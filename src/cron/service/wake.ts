@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isSubagentSessionKey, normalizeOptionalAgentId } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import {
   ACTIVE_WINDOW_LOOKAHEAD_MS,
   canCronScheduleReachActiveHours,
+  firstActiveCronRunAtMs,
   firstActiveIntervalRunAtMs,
   firstCronActiveTimeInRange,
   isCronWithinActiveHours,
@@ -11,6 +13,7 @@ import {
 import { isCronJobActive } from "../active-jobs.js";
 import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronServiceContract } from "../service-contract.js";
 import { resolveCronStaggerMs } from "../stagger.js";
 import type { CronJob, CronStoredJob } from "../types.js";
@@ -145,6 +148,7 @@ function resolveActivePickup(
   nowMs: number,
   userTimezone?: string,
   hookAction?: DeferredHookAction,
+  exactPickup = false,
 ): number | undefined {
   const activeHours = job.activeHours;
   if (!activeHours) {
@@ -159,32 +163,76 @@ function resolveActivePickup(
       ? resolveStableCronOffsetMs(job.id, resolveCronStaggerMs(schedule))
       : 0,
     userTimezone,
+    hookAction,
   );
-  if (reachable !== "unknown" || hookAction !== "wake") {
-    return reachable ? runAt : undefined;
+  if (reachable === false) {
+    return undefined;
+  }
+  if (
+    reachable === true &&
+    (!exactPickup || isCronWithinActiveHours(activeHours, runAt, userTimezone))
+  ) {
+    return runAt;
   }
   if (schedule.kind === "every") {
     const step = Math.floor(schedule.everyMs);
     const first = runAt + Math.ceil((pending - runAt) / step) * step;
     return firstActiveIntervalRunAtMs(activeHours, first, step, userTimezone);
   }
-  let through = pending + ACTIVE_WINDOW_LOOKAHEAD_MS;
-  let cursor = pending;
-  while (cursor <= through) {
-    const opening = firstCronActiveTimeInRange(activeHours, cursor, through, userTimezone);
-    const later = opening === undefined ? undefined : computeJobNextRunAtMs(job, opening - 1);
-    if (later === undefined) {
-      break;
-    }
-    if (isCronWithinActiveHours(activeHours, later, userTimezone)) {
-      return later;
-    }
-    if (cursor === pending) {
-      through = Math.max(through, later + 86_400_000);
-    }
-    cursor = later + 1;
+  const pickup = firstActiveCronRunAtMs(
+    activeHours,
+    pending,
+    (afterMs) => computeJobNextRunAtMs(job, afterMs),
+    userTimezone,
+    hookAction,
+  );
+  return pickup === undefined || hookAction === "wake" ? pickup : runAt;
+}
+
+export function resolveDeferredNoticePickupForRun(
+  state: CronServiceState,
+  execution: CronStoredJob,
+) {
+  const job = state.store?.jobs.find((candidate) => candidate.id === execution.id);
+  const runningAtMs = execution.state.runningAtMs;
+  if (
+    !job ||
+    runningAtMs === undefined ||
+    !isJobEnabled(job) ||
+    job.state.autoDisabled ||
+    !isRecurringTimeSchedule(job.schedule) ||
+    !canReceiveDeferredSessionEvents(job) ||
+    !job.activeHours ||
+    (job.activeHours.timezone ?? "user") !== "user" ||
+    !hasScheduledNextRunAtMs(job.state.nextRunAtMs) ||
+    !cronSchedulingInputsEqual(job, execution) ||
+    !isDeepStrictEqual(job.activeHours, execution.activeHours)
+  ) {
+    return undefined;
   }
-  return undefined;
+  const next = job.state.nextRunAtMs;
+  const zone = state.deps.resolveUserTimezone?.();
+  const pickup = resolveActivePickup(job, job.schedule, next, next, zone, "wake", true);
+  if (pickup === undefined) {
+    return undefined;
+  }
+  return (notBeforeRunAtMs: number) => {
+    if (notBeforeRunAtMs <= runningAtMs) {
+      const first = resolveActivePickup(
+        job,
+        job.schedule,
+        notBeforeRunAtMs,
+        notBeforeRunAtMs,
+        zone,
+        "wake",
+        true,
+      );
+      if (first === undefined || first <= runningAtMs) {
+        return undefined;
+      }
+    }
+    return pickup;
+  };
 }
 
 export async function rescheduleDeferredNotices(
@@ -262,9 +310,8 @@ export async function enqueueCronNotification(
     sessionKey,
     contextKey: `cron:${job.id}:${kind}`,
     jobId: job.id,
-    ...(kind === "auto-disabled" && notification.skipRepairAfterPost
-      ? { skipRepairAfterPost: true as const }
-      : {}),
+    ...(kind === "failure-alert" && notification.plainOnly ? { plainOnly: true as const } : {}),
+    ...(notification.skipRepairAfterPost ? { skipRepairAfterPost: true as const } : {}),
     ...(alertSession?.conversationKey ? { requireExactSessionKey: true as const } : {}),
     ...(privateFallback ? { deliver: false as const } : {}),
     ...(sessionKey ? {} : { createIfMissing: true as const }),

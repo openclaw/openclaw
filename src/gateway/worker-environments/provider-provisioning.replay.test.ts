@@ -95,12 +95,7 @@ describe("worker environment service provision replay", () => {
     const first = support.createService(provider());
 
     await expect(
-      first.createWithRequest({
-        profileId: "development",
-        idempotencyKey: "request-restart-replay",
-        machineClass: "large",
-        os: "os-a",
-      }),
+      create(first, "request-restart-replay", { machineClass: "large", os: "os-a" }),
     ).rejects.toMatchObject({
       code: "provider_failure",
     } satisfies Partial<WorkerEnvironmentServiceError>);
@@ -122,9 +117,7 @@ describe("worker environment service provision replay", () => {
 
     const restarted = support.createService(provider());
     await expect(
-      restarted.createWithRequest({
-        profileId: "development",
-        idempotencyKey: "request-restart-replay",
+      create(restarted, "request-restart-replay", {
         machineClass: "large",
         os: "os-a",
         beforeProvision: () => {

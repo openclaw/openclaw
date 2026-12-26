@@ -3,6 +3,10 @@ import {
   findStructuredAuthParamRanges,
   redactStructuredAuthHeaders,
 } from "../../packages/acp-core/src/structured-auth-redaction.js";
+import {
+  createDiagnosticSourceValuePredicate,
+  isSymbolicTokenizerValue,
+} from "../../packages/ai/src/utils/diagnostic-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { compileConfigRegex } from "../security/config-regex.js";
 import { readLoggingConfig } from "./config.js";
@@ -46,6 +50,7 @@ import {
 import {
   AWS_SECRET_ACCESS_KEY_FIELD_KEYS,
   AWS_SECRET_ACCESS_KEY_MATCHER,
+  BARE_PASS_ASSIGNMENT_MATCHER,
   createBackendRedactPatterns,
   DEFAULT_REDACT_PATTERNS,
   FORM_BODY_KEY_INVISIBLE_CHARS,
@@ -70,14 +75,14 @@ type RedactSensitiveMode = "off" | "tools";
 type LoggingConfig = OpenClawConfig["logging"];
 
 const DEFAULT_REDACT_MODE: RedactSensitiveMode = "tools";
-const backendPatterns = createBackendRedactPatterns();
+const backendPatterns = createBackendRedactPatterns(createDiagnosticSourceValuePredicate);
 const shellReferencePreservingPatterns = new WeakSet<ResolvedRedactPattern>();
 const builtInResolvedPatterns = new WeakSet<ResolvedRedactPattern>();
 const vendorResolvedPatterns = new WeakMap<ResolvedRedactPattern, () => boolean>();
 const vendorSources = new Set(VENDOR_TOKEN_REDACT_PATTERNS);
 const chunkUnsafePatterns = new WeakSet<ResolvedRedactPattern>();
 const canonicalBuiltInSources = new Set<string>(
-  DEFAULT_REDACT_PATTERNS.filter((entry): entry is string => typeof entry === "string"),
+  backendPatterns.defaultPatterns.filter((entry): entry is string => typeof entry === "string"),
 );
 const formAwareEqualsAssignmentPatterns = new WeakSet<ResolvedRedactPattern>();
 let defaultResolvedPatterns: ResolvedRedactPattern[] | undefined;
@@ -217,19 +222,23 @@ function parsePattern(raw: RedactPattern): ResolvedRedactPattern | null {
   return pattern;
 }
 
-function resolvePatterns(value?: readonly RedactPattern[]): ResolvedRedactPattern[] {
+function resolvePatterns(
+  value?: readonly RedactPattern[],
+  onResolved?: (pattern: ResolvedRedactPattern, index: number) => void,
+): ResolvedRedactPattern[] {
   if (usesBuiltInRedactPatterns(value)) {
-    defaultResolvedPatterns ??= DEFAULT_REDACT_PATTERNS.map(parsePattern).filter(
-      (re): re is ResolvedRedactPattern => Boolean(re),
-    );
+    defaultResolvedPatterns ??= backendPatterns.defaultPatterns
+      .map(parsePattern)
+      .filter((re): re is ResolvedRedactPattern => Boolean(re));
     return defaultResolvedPatterns;
   }
   const combined = new Set<ResolvedRedactPattern>();
   let invalid = !Array.isArray(value);
-  for (const raw of Array.isArray(value) ? value : []) {
+  for (const [index, raw] of (Array.isArray(value) ? value : []).entries()) {
     const resolved = parsePattern(raw);
     if (resolved) {
       combined.add(resolved);
+      onResolved?.(resolved, index);
     } else {
       invalid = true;
     }
@@ -255,6 +264,7 @@ function usesBuiltInRedactPatterns(value?: readonly RedactPattern[]): boolean {
   return (
     value === undefined ||
     value === DEFAULT_REDACT_PATTERNS ||
+    value === backendPatterns.defaultPatterns ||
     (Array.isArray(value) && value.length === 0)
   );
 }
@@ -545,6 +555,20 @@ function usesBoundedScan(pattern: ResolvedRedactPattern): pattern is RegExp {
   );
 }
 
+let vendorTokenPatterns: ResolvedRedactPattern[] | undefined;
+
+// Approval displays must not interpret code as structured log fields. Compile
+// only vendor patterns, without the config parser's fallback to default rules.
+export function redactVendorTokens(text: string): string {
+  if (!couldMatchVendorRedactPatterns(text)) {
+    return text;
+  }
+  vendorTokenPatterns ??= VENDOR_TOKEN_REDACT_PATTERNS.map(parsePattern).filter(
+    (pattern): pattern is ResolvedRedactPattern => pattern !== null,
+  );
+  return applyRedactionEdits(text, collectTextPatternEdits(text, vendorTokenPatterns));
+}
+
 export function redactText(
   text: string,
   patterns: ResolvedRedactPattern[],
@@ -679,7 +703,7 @@ function resolveToolPayloadRedaction(
   const userPatterns = loggingConfig?.redactPatterns;
   const patterns =
     Array.isArray(userPatterns) && userPatterns.length > 0
-      ? [...userPatterns, ...DEFAULT_REDACT_PATTERNS]
+      ? [...userPatterns, ...backendPatterns.defaultPatterns]
       : userPatterns;
   return { mode: "tools", patterns };
 }
@@ -740,18 +764,50 @@ export function redactDiagnosticSupportBundleFile(
   if (file.mediaType !== "application/json" && file.mediaType !== "application/x-ndjson") {
     return { ...file, content: redactToolPayloadText(file.content) };
   }
-  const { patterns } = resolveRedactOptions(resolveToolPayloadRedaction());
-  return {
-    ...file,
-    content: redactJsonRecord(
-      file.content,
+  const loggingConfig = readLoggingConfig();
+  const configuredCount = Array.isArray(loggingConfig?.redactPatterns)
+    ? loggingConfig.redactPatterns.length
+    : 0;
+  const configured = new Set<ResolvedRedactPattern>();
+  const patterns = resolvePatterns(
+    resolveToolPayloadRedaction(loggingConfig ?? {}).patterns,
+    (pattern, index) => {
+      if (index < configuredCount) {
+        configured.add(pattern);
+      }
+    },
+  );
+  const configuredPatterns = patterns.filter((pattern) => configured.has(pattern));
+  const builtinPatterns = patterns.filter((pattern) => !configured.has(pattern));
+  const isValuePattern = (pattern: ResolvedRedactPattern) =>
+    pattern === BARE_PASS_ASSIGNMENT_MATCHER || pattern === backendPatterns.configAssignment;
+  const redact = (
+    content: string,
+    valuePatterns: ResolvedRedactPattern[],
+    recordPatterns: ResolvedRedactPattern[],
+  ) =>
+    redactJsonRecord(
+      content,
       { value: { structured: false, primitiveMask: false }, children: new Map() },
-      [[], [{ patterns, visitMatches: visitTextPatternMatches }]],
+      [
+        [{ patterns: valuePatterns, visitMatches: visitTextPatternMatches }],
+        [{ patterns: recordPatterns, visitMatches: visitTextPatternMatches }],
+      ],
       prepareRedactionCapture,
       () => [],
       () => [],
       (field) => getTextRecordEdits(field, "tools", false),
-      () => true,
+      () => false,
+    );
+  const content = configuredPatterns.length
+    ? redact(file.content, [], configuredPatterns)
+    : file.content;
+  return {
+    ...file,
+    content: redact(
+      content,
+      builtinPatterns.filter(isValuePattern),
+      builtinPatterns.filter((pattern) => !isValuePattern(pattern)),
     ),
   };
 }
@@ -898,6 +954,7 @@ export function redactSecrets<T>(value: T): T {
 
 function preservesStructuredReference(key: string, value: string): boolean {
   return (
+    isSymbolicTokenizerValue(key, value) ||
     (key.toLowerCase() === "session" && STRUCTURED_INTERNAL_SOURCE_PATH_VALUE_RE.test(value)) ||
     isShellReferenceToKey(key, value)
   );
@@ -1162,7 +1219,7 @@ export function redactLogRecordForTransport(
 }
 
 export function getDefaultRedactPatterns(): RedactPattern[] {
-  return [...DEFAULT_REDACT_PATTERNS];
+  return [...backendPatterns.defaultPatterns];
 }
 
 export function redactSensitiveLines(

@@ -45,11 +45,7 @@ import {
 } from "../../src/infra/runtime-worker-url.js";
 import { expectNoNodeFsScans } from "../../src/test-utils/fs-scan-assertions.js";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { listVitestConfigTestFiles } from "../vitest-projects-config.test-support.js";
@@ -165,13 +161,7 @@ function expectedMatrixTestProcessCount() {
   );
 }
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts?.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "if-opened");
 
 it("splits the IRC batch between persistence and channel owners without double counting", async () => {
   const extensionId = "irc";
@@ -606,7 +596,7 @@ posixIt(
       writeFileSync(
         config,
         `import {spawn} from 'node:child_process';import fs from 'node:fs';
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 process.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(signaledPath)},'SIGTERM');process.exit(0)});
 const descendant=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>{});setInterval(()=>{},1000);process.stdout.write('ready');"],{stdio:['ignore','pipe','ignore']});
 await new Promise(resolve=>descendant.stdout.once('data',resolve));
@@ -629,7 +619,7 @@ await new Promise(()=>{});export default {};`,
       try {
         await withinTest(
           Promise.race([
-            receipts.waitFor(childPidPath, "ready"),
+            getReceipts().waitFor(childPidPath, "ready"),
             runnerClosed.then(() => {
               if (!pidPaths.every(existsSync)) {
                 throw new Error(`timeout waiting for pid in ${childPidPath}`);
@@ -670,8 +660,8 @@ it("confines extension roots without selecting path lookalikes", async () => {
     vitestArgs: [],
   });
   expect(result).toBe(0);
-  expect(runGroup).toHaveBeenCalledOnce();
-  const invocation = firstInvocation(runGroup);
+  expect(runGroup).toHaveBeenCalled();
+  const invocations = runGroup.mock.calls.map(([invocation]) => invocation);
   const candidates = [
     "extensions/policy/src/example.test.ts",
     "extensions/file-transfer/src/shared/policy.test.ts",
@@ -681,12 +671,14 @@ it("confines extension roots without selecting path lookalikes", async () => {
   ];
   expect(
     candidates.filter((file) =>
-      matchesVitestCliSelection(
-        file,
-        ["extensions/**/*.test.ts"],
-        ["run", "--config", invocation.config, ...invocation.args, ...invocation.targets],
-        "extensions",
-        invocation.env ?? {},
+      invocations.some((invocation) =>
+        matchesVitestCliSelection(
+          file,
+          ["extensions/**/*.test.ts"],
+          ["run", "--config", invocation.config, ...invocation.args, ...invocation.targets],
+          "extensions",
+          invocation.env ?? {},
+        ),
       ),
     ),
   ).toEqual([

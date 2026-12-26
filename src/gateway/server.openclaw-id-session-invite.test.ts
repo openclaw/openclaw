@@ -1,6 +1,6 @@
-import http, { createServer, type IncomingMessage } from "node:http";
+import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import {
   formatIrohEndpointKey,
   generateEd25519Signer,
@@ -13,11 +13,11 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFreePort } from "../test-utils/ports.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
-import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { readStoredClaw, writeStoredClaw } from "./openclaw-id/claw-store.js";
 import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
 import { linkedClaw } from "./openclaw-id/openclaw-id.test-support.js";
 import { startGatewayServerCore } from "./server-start.js";
+import { observeOpenClawIdPeers } from "./server.openclaw-id-peers.test-support.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
@@ -105,26 +105,7 @@ async function runScenario(mode: Mode, signal: AbortSignal) {
   for (const member of Object.values(members)) {
     peers.set(member.origin, formatIrohEndpointKey((await generateEd25519Signer()).publicKey));
   }
-  // oxlint-disable-next-line typescript/unbound-method -- The observer supplies the original server receiver.
-  const emit = http.Server.prototype.emit;
-  const intercepted = vi.spyOn(http.Server.prototype, "emit").mockImplementation(function (
-    this: http.Server,
-    event,
-    ...args
-  ) {
-    if (event === "upgrade" || event === "request") {
-      const req = args[0] as IncomingMessage;
-      const peerKey = req.headers.origin ? peers.get(req.headers.origin) : undefined;
-      if (peerKey) {
-        markGatewayIngressTransport(req, {
-          kind: "openclaw-id-tunnel",
-          peerKey,
-          clientIp: "fd7a:115c:a1e0::1",
-        });
-      }
-    }
-    return emit.call(this, event, ...args);
-  });
+  const intercepted = observeOpenClawIdPeers(peers);
   try {
     await state.writeConfig({
       agents: {

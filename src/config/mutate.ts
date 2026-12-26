@@ -48,7 +48,7 @@ import {
   assertManagedRuntimeEnvPublicationCurrent,
   resolveManagedRuntimeEnvBaseline,
 } from "./io.runtime-env.js";
-import { configWriteCommittedSnapshot } from "./io.types.js";
+import { configWriteCommittedSnapshot, configWriteSecretMigration } from "./io.types.js";
 import { recoverConfigWriteFailure } from "./io.write-errors.js";
 import {
   injectExplicitlySetPaths,
@@ -539,6 +539,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               params.snapshot.path,
               runtimeConfigToWrite,
               params.writeOptions?.runtimeRefresh,
+              params.snapshot,
             );
             assertManagedRuntimeEnvPublicationCurrent(runtimeEnvBaseline.publication);
           } else {
@@ -597,6 +598,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
             beforeCommit: params.writeOptions?.beforeCommit,
             assertBeforePublish: params.writeOptions?.assertBeforePublish,
             skipOutputLogs: params.writeOptions?.skipOutputLogs,
+            skipBackup: params.writeOptions && configWriteSecretMigration in params.writeOptions,
             preCommitRuntimePreflight: async () => {
               await callerPreCommit?.(runtimeConfigToWrite);
             },

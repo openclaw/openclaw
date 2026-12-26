@@ -9,6 +9,10 @@ import {
   isProviderAuthProfileConfigured,
   isProviderAuthProfileConfiguredAsync,
 } from "openclaw/plugin-sdk/provider-auth";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawStateDatabaseAsync,
+} from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSpeechDirectivePolicy } from "../test-support/speech-directive-policy.test-support.js";
 
@@ -158,10 +162,15 @@ describe("MiniMax auth and synthesis", () => {
   });
 
   afterEach(async () => {
-    clearRuntimeAuthProfileStoreSnapshots();
-    vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
+    try {
+      await closeOpenClawAgentDatabasesAsync();
+      await closeOpenClawStateDatabaseAsync();
+      clearRuntimeAuthProfileStoreSnapshots();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
     await rm(stateDir, { recursive: true, force: true });
   });
 
@@ -337,7 +346,11 @@ describe("MiniMax auth and synthesis", () => {
     vi.resetModules();
     vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => ({
       ...(await importOriginal<typeof import("./model-profiles/speech.generated.js")>()),
-      MINIMAX_SPEECH_DEFAULTS: { voice: "Chinese (Mandarin)_Lively_Girl", speed: 1.25 },
+      MINIMAX_SPEECH_DEFAULTS: {
+        voice: "Chinese (Mandarin)_Lively_Girl",
+        speed: 1.25,
+        outputFormat: "wav",
+      },
     }));
     try {
       const factory = await import("./speech-provider-factory.js");
@@ -360,7 +373,7 @@ describe("MiniMax auth and synthesis", () => {
       expect(providerConfig.voiceId).toBe("Chinese (Mandarin)_Lively_Girl");
       expect(providerConfig.speed).toBeUndefined();
       mockAudioResponse();
-      await changed.synthesize({
+      const file = await changed.synthesize({
         text: "Test",
         cfg: {},
         providerConfig,
@@ -369,6 +382,38 @@ describe("MiniMax auth and synthesis", () => {
       });
       expect(firstFetchBody()).toMatchObject({
         voice_setting: { voice_id: "Chinese (Mandarin)_Lively_Girl", speed: 1.25 },
+        audio_setting: { format: "wav", sample_rate: 32000 },
+        output_format: "hex",
+      });
+      expect(file).toMatchObject({
+        outputFormat: "wav",
+        fileExtension: ".wav",
+        voiceCompatible: false,
+      });
+
+      fetchMock.mockClear();
+      mockAudioResponse("wav-input");
+      transcode.mockResolvedValueOnce(Buffer.from("opus-output"));
+      const note = await changed.synthesize({
+        text: "Note",
+        cfg: {},
+        providerConfig,
+        providerOverrides: { voiceId: "custom", speed: 1.5 },
+        target: "voice-note",
+        timeoutMs: 30000,
+      });
+      expect(firstFetchBody()).toMatchObject({
+        voice_setting: { voice_id: "custom", speed: 1.5 },
+        audio_setting: { format: "wav", sample_rate: 32000 },
+      });
+      expect(transcode).toHaveBeenCalledWith(
+        expect.objectContaining({ audioBuffer: Buffer.from("wav-input"), inputExtension: "wav" }),
+      );
+      expect(note).toEqual({
+        audioBuffer: Buffer.from("opus-output"),
+        outputFormat: "opus",
+        fileExtension: ".opus",
+        voiceCompatible: true,
       });
     } finally {
       vi.doUnmock("./model-profiles/speech.generated.js");

@@ -30,6 +30,8 @@ export const DiagnosticsConfigSchema = z
         sampleRate: z.number().min(0).max(1).optional(),
         flushIntervalMs: z.number().int().nonnegative().optional(),
         captureContent: z.boolean().optional(),
+        controlUi: z.boolean().optional(),
+        postgresTraceComment: z.boolean().optional(),
       })
       .optional(),
     cacheTrace: z

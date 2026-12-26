@@ -3,8 +3,13 @@ import { inheritOptionFromParent } from "../command-options.js";
 
 export type GatewayRunOpts = Partial<
   Record<(typeof GATEWAY_RUN_VALUE_KEYS)[number], unknown> &
-    Record<Exclude<(typeof GATEWAY_RUN_BOOLEAN_KEYS)[number], "claudeCliLogs">, boolean>
+    Record<
+      Exclude<(typeof GATEWAY_RUN_BOOLEAN_KEYS)[number], "claudeCliLogs" | "devAmbientChannels">,
+      boolean
+    >
 > & {
+  /** @deprecated Use ambientChannels. */
+  devAmbientChannels?: boolean;
   /** @deprecated Use cliBackendLogs. */
   claudeCliLogs?: boolean;
 };
@@ -19,7 +24,7 @@ const GATEWAY_RUN_VALUE_KEYS = [
   "tailscale",
   "wsLog",
   "rawStreamPath",
-  "dangerouslyAllowSessionsAsUser",
+  "dangerouslyAllowWorkerMessagesAsUser",
 ] as const;
 
 const GATEWAY_RUN_BOOLEAN_KEYS = [

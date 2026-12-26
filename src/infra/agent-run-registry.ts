@@ -157,6 +157,7 @@ export function registerAgentRunContext(
   existing.preserveSessionActivity ??= context.preserveSessionActivity;
   for (const key of [
     "isControlUiVisible",
+    "webchatCompactionNotices",
     "projectSessionActive",
     "projectSessionLifecycle",
     "projectSessionMessages",
@@ -644,6 +645,9 @@ export function clearAgentRunContext(
     if (!lifecycleGeneration || owners.lifecycleGeneration === lifecycleGeneration) {
       const wasClearRequested = owners.clearRequested;
       owners.clearRequested = true;
+      if (!wasClearRequested && state.metrics) {
+        owners.clearRequestedAt = performance.now();
+      }
       for (const [ownerClaimId, listener] of owners.clearListeners ?? []) {
         if (ownerClaimId === existing?.delegatedAuthority?.claimId) {
           continue;
@@ -657,6 +661,9 @@ export function clearAgentRunContext(
     return;
   }
   const removed = state.contexts.delete(runId);
+  if (removed && state.metrics) {
+    state.metrics.clears++;
+  }
   state.sequenceResetHandler?.(runId);
   clearAgentRunUsage(runId, lifecycleGeneration ?? existing?.lifecycleGeneration);
   if (removed) {
@@ -721,7 +728,9 @@ export function sweepStaleRunContexts(maxAgeMs = 30 * 60 * 1000): number {
     const lastSeen = context.lastActiveAt ?? context.registeredAt;
     const age = lastSeen ? now - lastSeen : Infinity;
     if (age > maxAgeMs) {
-      state.contexts.delete(runId);
+      if (state.contexts.delete(runId) && state.metrics) {
+        state.metrics.sweeps++;
+      }
       state.sequenceResetHandler?.(runId);
       clearAgentRunUsage(runId, context.lifecycleGeneration);
       state.owners.delete(runId);

@@ -7,6 +7,7 @@ import { WARM_IMAGE_COMMAND_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 import {
   checkpointCommand,
   CHECKPOINT_ID_PATTERN,
+  CrabboxCheckpointDeletePendingError,
   deleteCheckpoint,
   type MaintenanceContext,
   type CheckpointContext,
@@ -14,6 +15,7 @@ import {
 import {
   crabboxWarmImageHoldingLeaseIds,
   isCrabboxWarmImageHeld,
+  WARM_IMAGE_MAX_ENTRIES,
   withoutCrabboxWarmImageOperation,
   type WarmProfileRecord,
 } from "./crabbox-worker-warm-image-records.js";
@@ -25,6 +27,8 @@ import {
 
 type RetirementContext = CheckpointContext | MaintenanceContext;
 
+const RETIREMENT_RETRY_MS = 5 * 60_000;
+
 export function createCrabboxWarmImageRetirement(dependencies: {
   openStore: () => ReturnType<typeof openCrabboxWarmImageStore>;
   isLeaseActive: (leaseId: string) => boolean;
@@ -33,6 +37,7 @@ export function createCrabboxWarmImageRetirement(dependencies: {
   deleteEmptyProfile: (key: string) => Promise<boolean>;
 }) {
   const { openStore, warnOnce, deleteEmptyProfile } = dependencies;
+  const retirementRetries = new Map<string, number>();
   const assertCurrent = (context: RetirementContext) => {
     context.assertCurrent?.();
     context.signal?.throwIfAborted();
@@ -121,6 +126,19 @@ export function createCrabboxWarmImageRetirement(dependencies: {
     if (!matches(await openStore().lookup(key))) {
       return;
     }
+    const periodic = "binaries" in context && context.periodic;
+    const generation = JSON.stringify([
+      key,
+      operation.checkpointId,
+      record.image?.checkpointId,
+      record.image?.createdAtMs,
+      record.previous?.checkpointId,
+      record.previous?.createdAtMs,
+    ]);
+    const retryAt = retirementRetries.get(generation);
+    if (periodic && retryAt !== undefined && performance.now() < retryAt) {
+      return;
+    }
     try {
       if (!(await deleteCheckpoint(context, operation.checkpointId, remainingMs))) {
         return;
@@ -128,12 +146,27 @@ export function createCrabboxWarmImageRetirement(dependencies: {
     } catch (error) {
       assertCurrent(context);
       if (matches(await openStore().lookup(key))) {
+        if (periodic && error instanceof CrabboxCheckpointDeletePendingError) {
+          if (retryAt === undefined && retirementRetries.size >= WARM_IMAGE_MAX_ENTRIES) {
+            const oldest = retirementRetries.keys().next();
+            if (!oldest.done) {
+              retirementRetries.delete(oldest.value);
+            }
+          }
+          retirementRetries.set(
+            generation,
+            retryAt === undefined ? 0 : performance.now() + RETIREMENT_RETRY_MS,
+          );
+        } else if (periodic) {
+          retirementRetries.delete(generation);
+        }
         dependencies.warn(
           `Crabbox warm image checkpoint retirement (${operation.checkpointId} deletion obligation retained; retry during periodic maintenance or next warm-image-enabled worker teardown; inspect with openclaw crabbox warm-images) failed: ${coerceErrorMessage(error)}`,
         );
       }
       return;
     }
+    retirementRetries.delete(generation);
     await openStore().update(key, (current) => {
       assertCurrent(context);
       if (!current || !matches(current)) {

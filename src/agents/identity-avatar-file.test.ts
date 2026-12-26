@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { AVATAR_MAX_DATA_URL_CHARS } from "../shared/avatar-limits.js";
 import { AVATAR_MAX_BYTES } from "../shared/avatar-policy.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import {
   localAgentAvatarRevision,
   prepareLocalAgentAvatarFile,
@@ -120,17 +120,15 @@ it("reuses a cached avatar without synchronous filesystem calls on the request t
 it("does not submit new worker work when shutdown overlaps asynchronous freshness checks", async () => {
   const { prepare } = createWorkspace("original");
   await prepare();
-  const started = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   vi.spyOn(fs.promises, "stat").mockImplementationOnce(async () => {
-    started.resolve();
-    await release.promise;
+    await gate.hold();
     throw new Error("file no longer available");
   });
   const pending = prepare();
-  await started.promise;
+  await gate.entered;
   const shutdown = drainGlobalSingletonLifecycleState();
-  release.resolve();
+  gate.release();
   expect(await pending).toEqual({ ok: false, reason: "unreadable" });
   await shutdown;
   expect(pool.run).toHaveBeenCalledOnce();
@@ -210,26 +208,23 @@ it.each(["changed", "unchanged"])(
     const { write, prepare, file } = createWorkspace();
     sources.forEach((source) => write(source, body));
     await prepare(sources[0]!);
-    const started = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     if (change === "changed") {
       write(sources[0]!, Buffer.alloc(AVATAR_MAX_BYTES, 1));
       pool.run.mockImplementationOnce(async (input: LocalAgentAvatarRead) => {
         const result = structuredClone(readLocalAgentAvatarSnapshot(input));
-        started.resolve();
-        await release.promise;
+        await gate.hold();
         return result;
       });
     } else {
       const stat = await fs.promises.stat(file(sources[0]!), { bigint: true });
       vi.spyOn(fs.promises, "stat").mockImplementationOnce(async () => {
-        started.resolve();
-        await release.promise;
+        await gate.hold();
         return stat;
       });
     }
     const pending = prepare(sources[0]!);
-    await started.promise;
+    await gate.entered;
     let oldest;
     try {
       oldest = await prepare(sources[1]!);
@@ -237,7 +232,7 @@ it.each(["changed", "unchanged"])(
         await prepare(source);
       }
     } finally {
-      release.resolve();
+      gate.release();
       await pending;
     }
     expect(Object.is(await prepare(sources[1]!), oldest)).toBe(false);

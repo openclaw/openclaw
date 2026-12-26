@@ -2,13 +2,15 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import {
   createGatewayRequestMock,
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import { filterSessionRows } from "../sessions/navigation.ts";
+import { setSessionInvolvement } from "../sessions/session-involvement-write.runtime.ts";
 import {
   createRosterFixture,
   rosterRow,
@@ -33,8 +35,12 @@ function observe(store: ReturnType<typeof rosterActivityStore>, listener = () =>
 function createStore(
   load: (params: unknown) => Promise<SessionsListResult>,
   subscribe = async () => ({ subscribed: true }),
+  write?: () => Promise<unknown>,
 ) {
   const request = createGatewayRequestMock(async (method, params) => {
+    if (write && (method === "sessions.setInvolvement" || method === "sessions.delete")) {
+      return write();
+    }
     if (method === "sessions.subscribe") {
       return subscribe();
     }
@@ -62,6 +68,40 @@ function createStoreForRequest(request: ReturnType<typeof createGatewayRequestMo
 }
 
 describe("roster activity lifecycle", () => {
+  it("retains ordered agent IDs only while the roster order is unchanged", async () => {
+    const { store, context } = createStore(async () => result());
+    observe(store);
+    await store.refresh();
+    const { agentIds, cards } = store.snapshot;
+    expect(agentIds).toEqual(["main", "ember"]);
+    await store.refresh();
+    expect(store.snapshot.cards).not.toBe(cards);
+    expect(store.snapshot.agentIds).toBe(agentIds);
+
+    const list = context.agents.state.agentsList!;
+    context.agents.state.agentsList = { ...list, agents: list.agents.toReversed() };
+    await store.refresh();
+    expect(store.snapshot.agentIds).toEqual(["ember", "main"]);
+    expect(agentIds).toEqual(["main", "ember"]);
+  });
+
+  it("admits an explicit filter during a held reconnect and discards the replaced window", async () => {
+    vi.useFakeTimers();
+    const load = vi.fn(async () => result("Filtered"));
+    const { store, context } = createStore(load);
+    const release = holdReconnectReply(context.gateway.snapshot.client!);
+    observe(store);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(load).not.toHaveBeenCalled();
+    store.setInvolvingMe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(load).toHaveBeenCalledOnce();
+    expect(store.snapshot.involvingMe).toBe(true);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
   it("completes the current membership window while agent metadata is pending", async () => {
     vi.useFakeTimers();
     const page = createDeferred<SessionsListResult>();
@@ -172,19 +212,42 @@ describe("roster activity lifecycle", () => {
       kind: "direct",
       updatedAt: 300 - index,
     }));
-    const page = (offset: number) => ({
-      ...result("", true, rows.slice(offset, offset + 100)),
-      totalCount: 400,
-      nextOffset: offset + 100,
-    });
+    const current = rosterRow({ key: rows[0]!.key, sessionId: "held", updatedAt: 300 });
+    const winner = { key: current.key, text: "Latest", timestamp: 20 };
+    const fallback = { key: "agent:main:older", text: "Earlier", timestamp: 10 };
+    rows[0] = { ...current, lastAssistantMessage: winner };
+    const key = "agent:ember:old";
+    const runnerUp = rosterRow({ key: rows[1]!.key, sessionId: "second", updatedAt: 299 });
+    rows[1] = { ...runnerUp, lastAssistantMessage: { text: "Other", timestamp: 11 } };
+    const reply = { key, timestamp: 4, text: "Ready" };
+    let running = true;
+    let hidden = false;
+    const page = (offset: number) => {
+      const activeKeys = running ? [key] : undefined;
+      const main = {
+        agentId: "main",
+        reply: rows[0]?.lastAssistantMessage ? winner : fallback,
+      };
+      const ember = { agentId: "ember", reply, activeKeys };
+      return {
+        ...result("", true, rows.slice(offset, offset + 100)),
+        totalCount: 400,
+        nextOffset: offset + 100,
+        agentActivity: offset === 200 ? (hidden ? [main] : [main, ember]) : undefined,
+      };
+    };
     const second = createDeferred<SessionsListResult>();
     cleanups.push(() => second.resolve(page(100)));
     const load = vi.fn(async (params: unknown) => {
       const offset = Number(Reflect.get(params as object, "offset") ?? 0);
       expect(Reflect.get(params as object, "limit")).toBe(100);
+      expect(Reflect.get(params as object, "includeAgentActivity")).toBe(
+        offset === 200 ? true : undefined,
+      );
       return offset === 100 ? second.promise : page(offset);
     });
-    const { store } = createStore(load);
+    const { store, emit } = createStore(load);
+    store.setInvolvingMe(true);
     observe(store);
     await vi.advanceTimersByTimeAsync(0);
     expect(store.snapshot.membershipReady).toBe(false);
@@ -193,7 +256,117 @@ describe("roster activity lifecycle", () => {
     expect(store.snapshot.membershipReady).toBe(true);
     expect(store.snapshot.result?.sessions).toEqual(rows);
     expect(load).toHaveBeenCalledTimes(3);
+    expect(store.snapshot.cards[1]).toMatchObject({
+      activeNow: true,
+      lastActiveAt: 0,
+      preview: undefined,
+      assistantPreview: "Ready",
+    });
+    const update = (id: string, hide: boolean) => {
+      const session = rosterRow({
+        key: `agent:ember:${id}`,
+        sessionId: id,
+        updatedAt: 1,
+        hasActiveRun: running,
+        hiddenFromInvolvingMe: hide,
+      });
+      emit({ reason: "patch", sessionKey: session.key, session, ancestorSessions: [] });
+    };
+    update("other", true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(load).toHaveBeenCalledTimes(3);
+    running = false;
+    update("old", false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(store.snapshot.cards[1]?.activeNow).toBe(false);
+    hidden = true;
+    update("old", true);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(store.snapshot.cards[1]?.assistantPreview).toBeUndefined();
+    store.setInvolvingMe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.snapshot.cards[0]?.assistantPreview).toBe("Latest");
+    const clearReply = async (row: GatewaySessionRow) => {
+      const session = { ...row, lastAssistantMessage: null };
+      emit({ reason: "transcript", sessionKey: row.key, session, ancestorSessions: [] });
+      await vi.advanceTimersByTimeAsync(5000);
+    };
+    const reads = load.mock.calls.length;
+    rows[1] = { ...runnerUp, updatedAt: 300 };
+    await clearReply(rows[1]);
+    expect(load).toHaveBeenCalledTimes(reads);
+    rows[0] = { ...current, updatedAt: 301 };
+    await clearReply(rows[0]);
+    expect(store.snapshot.cards[0]?.assistantPreview).toBe("Earlier");
   });
+
+  it.each(["hide", "hide outside the window", "delete", "confirm hide"])(
+    "follows local visibility changes for %s",
+    async (action) => {
+      const key = "agent:ember:notes";
+      const reply = { key, text: "Ready", timestamp: 2 };
+      const recent = { key, updatedAt: 3 };
+      const row = rosterRow({
+        ...recent,
+        sessionId: "notes",
+        hiddenFromInvolvingMe: false,
+        hasActiveRun: true,
+        lastAssistantMessage: reply,
+      });
+      const other = rosterRow({ key: "agent:ember:other", sessionId: "other" });
+      const write = createDeferred();
+      const dispatched = createDeferred();
+      const outside = action === "hide outside the window" || action === "confirm hide";
+      const agentActivity = [{ agentId: "ember", reply, activeKeys: [key] }];
+      const { store, sessions } = createStore(
+        async (params) =>
+          Reflect.get(params as object, "agentId") === "ember"
+            ? result("", false, [row, other])
+            : { ...result("", false, outside ? [] : [row]), agentActivity },
+        undefined,
+        () => {
+          dispatched.resolve();
+          return write.promise;
+        },
+      );
+      store.setInvolvingMe(true);
+      observe(store);
+      const card = () => store.snapshot.cards[1];
+      await vi.waitFor(() => expect(card()?.activeNow).toBe(true));
+      if (outside) {
+        const list = sessions.observeList({ agentId: "ember", archivedFilter: "all" }, () => {});
+        cleanups.push(() => list.dispose());
+        await list.refresh();
+        expect(store.snapshot.result?.sessions).toEqual([]);
+      }
+      const hide = (item: GatewaySessionRow) =>
+        sessions.setInvolvement(
+          { key: item.key, agentId: "ember", expectedSessionId: item.sessionId!, hidden: true },
+          setSessionInvolvement,
+        );
+      const pending =
+        action === "delete"
+          ? sessions.delete(key, { agentId: "ember", expectedSessionId: "notes" })
+          : hide(row);
+      const during = card();
+      await dispatched.promise;
+      if (action === "confirm hide") {
+        write.resolve();
+        await pending;
+        await hide(other);
+        expect(card()?.assistantPreview).toBeUndefined();
+        return;
+      }
+      write.reject(new Error("Write failed"));
+      await expect(pending).rejects.toThrow("Write failed");
+      expect(during).toMatchObject({
+        activeNow: false,
+        assistantPreview: undefined,
+        lastActiveAt: 0,
+      });
+      expect(card()).toMatchObject({ activeNow: true, assistantPreview: "Ready" });
+    },
+  );
 
   it.each(["groups", "stores", "catalogChanged"])(
     "coalesces broad %s invalidation into one authoritative refresh",
@@ -340,9 +513,7 @@ describe("roster activity lifecycle", () => {
     expect(sessions.state.error).toBe(operationError);
     notify.mockClear();
     firstSubscription.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Session updates unavailable",
+      gatewayRequestError("UNAVAILABLE", "Session updates unavailable", {
         retryable: true,
         retryAfterMs: 100,
       }),

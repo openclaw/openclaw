@@ -20,7 +20,7 @@ const ASSISTANT_OVERFLOW_PATTERNS = [
   /maximum context length is \d+ tokens/i,
   /exceeds (?:the )?maximum allowed input length of [\d,]+ tokens?/i,
   /input \(\d+ tokens\) is longer than the model'?s context length \(\d+ tokens\)/i,
-  /exceeds the limit of \d+/i,
+  /exceeds the limit of (?![\d,]+\s*bytes?\b)\d+/i,
   /(?:exceeds the available context size|context size has been exceeded)/i,
   /decoder prompt \(length [\d,]+\)(?: plus the number of requested output tokens \(at least 1\))? is longer than the maximum model length of [\d,]+/i,
   /engine prompt length [\d,]+ exceeds the max_model_len [\d,]+/i,
@@ -43,13 +43,15 @@ const ASSISTANT_OVERFLOW_PATTERNS = [
   /^413\s*(?:status code)?\s*\(no body\)/i,
 ];
 
+const CONTEXT_LIMIT_413_EVIDENCE = String.raw`(?:\btokens?\b|context|\btpm\b|request_too_large)`;
+
 const FAILOVER_EXPLICIT_OVERFLOW_PATTERNS = [
   REQUEST_BUDGET_OVERFLOW_RE,
   /request_too_large/i,
   /context_overflow/i,
   CONFIGURED_CONTEXT_SIZE_OVERFLOW_RE,
   /invalid_argument[\s\S]*maximum number of tokens/i,
-  /request exceeds the maximum size/i,
+  /request exceeds the maximum size(?!\s*(?:of\s+|:\s*)?[\d,]+\s*bytes?\b)/i,
   /context length exceeded/i,
   /maximum context length/i,
   /prompt is too long/i,
@@ -64,7 +66,7 @@ const FAILOVER_EXPLICIT_OVERFLOW_PATTERNS = [
   /exceeds the model'?s maximum context/i,
   /max_tokens[\s\S]*exceed[\s\S]*context/i,
   /input(?: length[\s\S]*exceed[\s\S]*context| \([\d,]+\s*tokens?\) is longer than (?:the )?model'?s context length)/i,
-  /413[\s\S]*too large/i,
+  new RegExp(String.raw`^(?=[\s\S]*${CONTEXT_LIMIT_413_EVIDENCE})[\s\S]*413[\s\S]*too large`, "i"),
   /context_window_exceeded/i,
   /input length [\d,]+\s+tokens? exceeds the model limit/i,
   /`?inputs`? tokens \+ `?max_new_tokens`? must be <= [\d,]+/i,
@@ -90,6 +92,12 @@ const CONTEXT_OVERFLOW_PATTERN_SCOPES = {
     /context.*overflow|context window.*(too (?:large|long)|exceed|over|limit|max(?:imum)?|requested|sent|tokens)|prompt.*(too (?:large|long)|exceed|over|limit|max(?:imum)?)|(?:request|input).*(?:context|window|length|token).*(too (?:large|long)|exceed|over|limit|max(?:imum)?)/i,
   ],
   "context-window-too-small": [/context window.*(too small|minimum is)/i],
+  "request-body-too-large": [
+    new RegExp(
+      String.raw`^\s*(?:http\s*)?413\b(?![\s\S]*${CONTEXT_LIMIT_413_EVIDENCE})[\s\S]*(?:too large|(?:request(?: body)?|content-length) exceeds the (?:limit of|maximum size(?: of)?):?\s*[\d,]+\s*bytes?\b)`,
+      "i",
+    ),
+  ],
   "tpm-rate-limit-hint": [/\btpm\b|tokens per minute/i],
   "rate-limit-hint": [
     /rate limit|too many requests|requests per (?:minute|hour|day)|quota|throttl|429\b|tokens per day/i,

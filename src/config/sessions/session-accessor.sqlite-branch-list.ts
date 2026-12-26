@@ -61,7 +61,7 @@ export async function listSessionBranches(
     const writeToken = readSqliteDatabaseWriteTokenForPath(database.path);
     const cached = readCachedSessionBranchSummaries(database.path, sourceKey, writeToken);
     if (writeToken !== undefined && cached?.writeToken === writeToken) {
-      return { status: "ok", branches: cloneSessionBranchSummaries(cached.branches) };
+      return { status: "ok", branches: cached.branches };
     }
     const key = JSON.stringify([database.path, sourceKey, writeToken]);
     const load = async () => {

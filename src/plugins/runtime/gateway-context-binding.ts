@@ -1,3 +1,4 @@
+import { isProxy } from "node:util/types";
 import type {
   GatewayContextResolver,
   GatewayRequestContext,
@@ -13,7 +14,11 @@ const {
   gatewayContextLifetimeKey,
   GatewayContextBinding,
   GatewayContextLifetime,
+  canonicalResolverCache,
 } = resolveGlobalSingleton(Symbol.for("openclaw.gatewayContextBindings"), () => {
+  const resolverCache = {
+    entries: new WeakMap<object, GatewayContextResolver | null>(),
+  };
   class Binding {
     readonly #owner: object;
     #resolver: GatewayContextResolver | undefined;
@@ -37,6 +42,13 @@ const {
     }
 
     static set(binding: Binding, resolver: GatewayContextResolver | undefined): void {
+      if (
+        typeof binding.#owner === "function" &&
+        binding.#resolver !== resolver &&
+        resolverCache.entries.has(binding.#owner)
+      ) {
+        resolverCache.entries = new WeakMap();
+      }
       binding.#resolver = resolver;
     }
   }
@@ -64,6 +76,7 @@ const {
     gatewayContextLifetimeKey: Symbol("gatewayContextLifetime"),
     GatewayContextBinding: Binding,
     GatewayContextLifetime: Lifetime,
+    canonicalResolverCache: resolverCache,
   };
 });
 type GatewayContextBinding = InstanceType<typeof GatewayContextBinding>;
@@ -113,17 +126,36 @@ export function getGatewayContextResolver(owner: object): GatewayContextResolver
 export function getCanonicalGatewayContextResolver(
   resolver: GatewayContextResolver,
 ): GatewayContextResolver | undefined {
+  const cache = canonicalResolverCache?.entries;
+  const cached = cache?.get(resolver);
+  if (cached !== undefined) {
+    return cached ?? undefined;
+  }
   const seen = new Set<GatewayContextResolver>();
+  let cacheable = true;
   let current = resolver;
+  let canonical: GatewayContextResolver | null = null;
   while (!seen.has(current)) {
+    const cachedParent = cacheable ? cache?.get(current) : undefined;
+    if (cachedParent !== undefined) {
+      canonical = cachedParent;
+      break;
+    }
     seen.add(current);
+    cacheable &&= !isProxy(current);
     const parent = getGatewayContextResolver(current);
     if (!parent) {
-      return current;
+      canonical = current;
+      break;
     }
     current = parent;
   }
-  return undefined;
+  if (cache && cacheable) {
+    for (const visited of seen) {
+      cache.set(visited, canonical);
+    }
+  }
+  return canonical ?? undefined;
 }
 
 export function hasGatewayContextOwner(

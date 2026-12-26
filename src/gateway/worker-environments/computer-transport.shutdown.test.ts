@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { resetAgentRunRegistryForTest } from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
@@ -53,8 +53,7 @@ it.each(["current", "lease", "epoch", "connection", "pairing", "after-handler-lo
     }
     context.nodeRegistry = registry;
     context.logGateway = createSubsystemLogger("gateway/computer-shutdown-test");
-    const handlerEntered = createDeferred();
-    const resumeHandler = createDeferred();
+    const handlerGate = createEnteredGate();
     const respond = (index: number) => {
       const frame = frames[index]!;
       return dispatchAuthorizationRequest(
@@ -66,8 +65,7 @@ it.each(["current", "lease", "epoch", "connection", "pairing", "after-handler-lo
           extraHandlers: {
             "node.invoke.result": async (options) => {
               if (index === 1 && boundary === "after-handler-load") {
-                handlerEntered.resolve();
-                await resumeHandler.promise;
+                await handlerGate.hold();
               }
               await handleNodeInvokeResult(options);
             },
@@ -123,13 +121,12 @@ it.each(["current", "lease", "epoch", "connection", "pairing", "after-handler-lo
       }
       const response = respond(1);
       if (boundary === "after-handler-load") {
-        await awaitGateBeforeSettlement(
-          handlerEntered.promise,
+        await handlerGate.waitForEntry(
           response,
           "cleanup reply was rejected before reaching its handler",
         );
         h.state.environment = { ...h.state.environment, leaseId: "replacement" };
-        resumeHandler.resolve();
+        handlerGate.release();
         expect(await response).toHaveBeenCalledWith(true, { ok: true, ignored: true }, undefined);
       } else if (boundary === "current") {
         expect(await response).toHaveBeenCalledWith(true, { ok: true }, undefined);
@@ -145,7 +142,7 @@ it.each(["current", "lease", "epoch", "connection", "pairing", "after-handler-lo
       expect(tryBeginGatewayRootWorkAdmission()).toBeNull();
       expect(frames).toHaveLength(2);
     } finally {
-      resumeHandler.resolve();
+      handlerGate.release();
       registry.unregister(client.connId);
       registry.unregister("replacement");
       await (closing ?? prepared.close("test finished")).catch(() => {});

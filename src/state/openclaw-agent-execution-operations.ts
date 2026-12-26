@@ -9,11 +9,7 @@ import type {
 } from "../config/sessions/session-entry-read.types.js";
 import type { SessionEntryWritePostimages } from "../config/sessions/session-entry-write-postimage.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import {
-  deferSqliteWorkerCommitReceipt,
-  takeSqliteWorkerOperationAdmissionAttachment,
-} from "../infra/sqlite-worker-operation-admission.js";
-import { readTrajectoryRuntimeRetentionLease } from "../trajectory/runtime-retention.contract.js";
+import { deferSqliteWorkerCommitReceipt } from "../infra/sqlite-worker-operation-admission.js";
 import type { createAgentDatabaseMaintenanceOwner } from "./openclaw-agent-execution-maintenance.js";
 import { loadAgentToolUsageOperations } from "./openclaw-agent-execution-tool-usage.worker.js";
 import {
@@ -251,10 +247,22 @@ export async function prepareAgentNativeBindingOperation(
 
 async function loadAgentTrajectoryOperations() {
   const kernel = await import("../trajectory/runtime-store.sqlite.js");
-  const retention = await import("../trajectory/runtime-retention.sqlite.js");
   const archive = await import("../trajectory/runtime-archive.sqlite.js");
+  const { retireTrajectoryLogSource } = await import("../trajectory/runtime-log-source.worker.js");
   return {
-    "trajectory.archive.advance": (input: { now: number }, { writeTransaction, admit }) =>
+    "trajectory.log.retire": (
+      input: { sessionId: string; digest: string },
+      { writeTransaction, admit },
+    ) =>
+      writeTransaction("trajectory.log.retire", "Trajectory upgrade", ({ db }) => {
+        retireTrajectoryLogSource(db, input.sessionId, input.digest);
+        admit("commit");
+        return true;
+      }),
+    "trajectory.archive.advance": (
+      input: { now: number; logRuns?: number },
+      { writeTransaction, admit },
+    ) =>
       writeTransaction(
         "trajectory.archive.advance",
         "Trajectory archive registration",
@@ -262,21 +270,26 @@ async function loadAgentTrajectoryOperations() {
           if (isPostgresSqlConnection(db)) {
             throw new Error("Trajectory archive registration requires SQLite.");
           }
-          const result = archive.advanceTrajectoryArchive(db, input.now);
+          const result = archive.advanceTrajectoryArchive(db, input.now, input.logRuns);
           const status = archive.readTrajectoryArchiveStatusInDatabase(db, input.now);
           admit("commit");
           return { ...status, ...result };
         },
       ),
     "trajectory.archive.ack": (
-      input: { cursor: number; now: number },
+      input: { cursor: number; now: number; logged?: boolean },
       { writeTransaction, admit },
     ) =>
       writeTransaction("trajectory.archive.ack", "Trajectory archive acknowledgement", ({ db }) => {
         if (isPostgresSqlConnection(db)) {
           throw new Error("Trajectory archive acknowledgement requires SQLite.");
         }
-        const result = archive.acknowledgeTrajectoryArchive(db, input.cursor, input.now);
+        const result = archive.acknowledgeTrajectoryArchive(
+          db,
+          input.cursor,
+          input.now,
+          input.logged,
+        );
         admit("commit");
         return result;
       }),
@@ -306,31 +319,6 @@ async function loadAgentTrajectoryOperations() {
             receipt !== undefined,
           ),
       ).receipt.windowFacts;
-    },
-    "trajectory.retention.begin": (_input: undefined, { open }) => {
-      return retention.beginTrajectoryRuntimeRetention(
-        open().db,
-        readTrajectoryRuntimeRetentionLease(takeSqliteWorkerOperationAdmissionAttachment()),
-      );
-    },
-    "trajectory.retention.delete": (
-      input: Parameters<typeof retention.selectTrajectoryRuntimeRetentionBatch>[1],
-      { open, writeTransaction, admit },
-    ) => {
-      const database = open();
-      const batch = retention.selectTrajectoryRuntimeRetentionBatch(database.db, input);
-      if (batch.refresh) {
-        return retention.deleteTrajectoryRuntimeRetention(database, batch);
-      }
-      return writeTransaction(
-        "trajectory.runtime.retention.delete",
-        "Trajectory retention",
-        (current) => {
-          const result = retention.deleteTrajectoryRuntimeRetention(current, batch);
-          admit("commit");
-          return result;
-        },
-      );
     },
   } satisfies Handlers;
 }
@@ -389,6 +377,36 @@ async function loadSessionColdOperations() {
         return deleted;
       });
       return { ...rows, elapsedMs: performance.now() - startedAt };
+    },
+  } satisfies Handlers;
+}
+
+async function loadSessionDeletedStateOperations() {
+  const { deleteDetachedSessionStateUnitInTransaction } =
+    await import("../config/sessions/session-deleted-state.kernel.js");
+  return {
+    "session.deletedState.sweep": (
+      input: Parameters<typeof deleteDetachedSessionStateUnitInTransaction>[1],
+      { open, writeTransaction, admit },
+    ) => {
+      const startedAt = performance.now();
+      const progress = writeTransaction(
+        "session.deleted-state.sweep",
+        "Deleted session cleanup",
+        (database) => {
+          const deleted = deleteDetachedSessionStateUnitInTransaction(database, input);
+          admit("commit");
+          return deleted;
+        },
+      );
+      if (progress.rows > 0) {
+        open().walMaintenance.reclaimFreePages({
+          checkpointMode: "PASSIVE",
+          maxPages: 0,
+          beforeMutation: () => admit("transaction"),
+        });
+      }
+      return { ...progress, elapsedMs: performance.now() - startedAt };
     },
   } satisfies Handlers;
 }
@@ -605,14 +623,14 @@ export function createAgentWorkerOperationLoaders(
     "session.nativeBindings.delete": loadAgentNativeBindingOperations,
     "session.messageCut.commit": loadAgentMessageCutOperations,
     "session.messageCut.preflight": loadAgentMessageCutOperations,
+    "trajectory.log.retire": loadAgentTrajectoryOperations,
     "trajectory.events.append": loadAgentTrajectoryOperations,
     "trajectory.archive.advance": loadAgentTrajectoryOperations,
     "trajectory.archive.ack": loadAgentTrajectoryOperations,
-    "trajectory.retention.begin": loadAgentTrajectoryOperations,
-    "trajectory.retention.delete": loadAgentTrajectoryOperations,
     "session.archives.preparePublication": loadAgentArchiveOperations,
     "session.archives.recordPublication": loadAgentArchiveOperations,
     "session.cold.sweep": loadSessionColdOperations,
+    "session.deletedState.sweep": loadSessionDeletedStateOperations,
     "session.transcript.initialize": loadAgentTranscriptOperations,
     "session.transcript.rawDelta.read": loadAgentTranscriptReadOperations,
     "session.transcript.watermark.read": loadAgentTranscriptReadOperations,
@@ -645,6 +663,7 @@ export function createAgentWorkerOperationLoaders(
     "toolUsage.firstSeen": loadAgentToolUsageOperations,
     "toolUsage.reset": loadAgentToolUsageOperations,
     "toolUsage.import": loadAgentToolUsageOperations,
+    "usageCache.claimMoved": loadUsageCacheOperations,
     "usageCache.writeRollup": loadUsageCacheOperations,
     "usageCache.writeQuarters": loadUsageCacheOperations,
     "usageCache.prune": loadUsageCacheOperations,

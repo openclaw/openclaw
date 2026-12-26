@@ -12,7 +12,7 @@ const readUsage = vi.mocked(readCodexAppServerUsage);
 beforeEach(() => readUsage.mockReset());
 
 function usageContext(
-  overrides: Partial<ProviderFetchUsageSnapshotContext> = {},
+  overrides: Partial<ProviderFetchUsageSnapshotContext>,
 ): ProviderFetchUsageSnapshotContext {
   return {
     config: {},

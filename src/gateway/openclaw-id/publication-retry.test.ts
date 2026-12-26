@@ -8,6 +8,7 @@ import {
   signStatement,
   type SignedStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { DiscoveryRequestError } from "./discovery-client.js";
 import { linkedClaw, nowSeconds, type LinkedClaw } from "./openclaw-id.test-support.js";
 import {
@@ -301,8 +302,7 @@ describe("publication retry (OCF-313)", () => {
     let seq = 1;
     const published: number[] = [];
     const writes: Array<[pending: boolean, publishedSeq: number | undefined]> = [];
-    const clearReached = Promise.withResolvers<void>();
-    const clearReleased = Promise.withResolvers<void>();
+    const clearGate = createEnteredGate();
     const retry = createPublicationRetry({
       publish: async () => {
         published.push(seq);
@@ -316,18 +316,17 @@ describe("publication retry (OCF-313)", () => {
       current: () => undefined,
       setPending: async (pending) => {
         if (!pending && published.length === 1) {
-          clearReached.resolve();
-          await clearReleased.promise;
+          await clearGate.hold();
         }
         writes.push([pending, published.at(-1)]);
       },
       log: log(),
     });
     const first = retry.request();
-    await clearReached.promise;
+    await clearGate.entered;
     seq = 2;
     await retry.request();
-    clearReleased.resolve();
+    clearGate.release();
     await first;
     expect(published).toEqual([1, 2]);
     expect(writes).toEqual([

@@ -247,6 +247,8 @@ export function buildMinimaxSpeechProvider({
         await import("openclaw/plugin-sdk/ssrf-runtime");
       const { assertMinimaxBaseResp, normalizeMinimaxHexAudio } =
         await import("./media-provider-runtime.js");
+      // Keep file metadata and the voice-note decoder aligned with the requested audio bytes.
+      const { outputFormat } = MINIMAX_SPEECH_DEFAULTS;
       let audioBuffer: Buffer;
       const { response, release } = await fetchWithSsrFGuard({
         url: `${config.baseUrl}/v1/t2a_v2`,
@@ -267,10 +269,11 @@ export function buildMinimaxSpeechProvider({
               vol: overrides.vol ?? config.vol ?? 1,
               pitch: overrides.pitch ?? config.pitch ?? 0,
             },
-            audio_setting: { format: "mp3", sample_rate: 32000 },
+            audio_setting: { format: outputFormat, sample_rate: 32000 },
           }),
         },
         timeoutMs: safeTimeoutMs,
+        signal: req.signal,
         policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
         auditContext: "minimax.tts",
       });
@@ -290,7 +293,7 @@ export function buildMinimaxSpeechProvider({
         const { transcodeAudioBufferToOpus } = await import("openclaw/plugin-sdk/media-runtime");
         const opusBuffer = await transcodeAudioBufferToOpus({
           audioBuffer,
-          inputExtension: "mp3",
+          inputExtension: outputFormat,
           tempPrefix: "tts-minimax-",
           timeoutMs: req.timeoutMs,
         });
@@ -303,8 +306,8 @@ export function buildMinimaxSpeechProvider({
       }
       return {
         audioBuffer,
-        outputFormat: "mp3",
-        fileExtension: ".mp3",
+        outputFormat,
+        fileExtension: `.${outputFormat}`,
         voiceCompatible: false,
       };
     },

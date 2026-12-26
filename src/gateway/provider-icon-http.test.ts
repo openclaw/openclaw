@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readImageProbeFromHeader } from "../media/image-ops.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import { resolveProviderPresentation } from "./provider-presentation.js";
 import { AUTH_TOKEN, sendRequest, withGatewayServer } from "./server-http.test-harness.js";
 
@@ -38,10 +39,7 @@ function iconUrl(cfg: OpenClawConfig): string {
   }
   return icon.url;
 }
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 describe("provider artwork through authenticated Gateway HTTP", () => {
   it("serves only configured raster files, strips artwork to PNG, and observes presentation reloads", async () => {
@@ -127,7 +125,6 @@ describe("provider artwork through authenticated Gateway HTTP", () => {
     );
     writeFileSync(path.join(dir, "broken.png"), PNG.subarray(0, 20));
     writeFileSync(path.join(dir, "large.png"), Buffer.concat([PNG, Buffer.alloc(2 * 1024 * 1024)]));
-    writeFileSync(path.join(dir, "valid.png"), PNG);
     const outside = dirs.make("provider-icon-outside-namespace-");
     writeFileSync(path.join(outside, "valid.png"), PNG);
     symlinkSync(path.join(outside, "valid.png"), path.join(dir, "linked.png"));

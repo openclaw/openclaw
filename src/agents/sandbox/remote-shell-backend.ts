@@ -127,6 +127,7 @@ class RemoteShellSandboxBackendImpl {
           this.pendingExecs.set(finalizeToken, { session, cleanup: prepared.cleanup });
           return {
             argv: prepared.argv,
+            ...(prepared.launch ? { launch: prepared.launch } : {}),
             env: prepared.env,
             cwd: prepared.cwd,
             stdinMode: "pipe-open",

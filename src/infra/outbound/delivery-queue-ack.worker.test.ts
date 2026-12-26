@@ -9,6 +9,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { deriveDeliveryQueueRetentionColumns } from "../delivery-queue-retention-columns.js";
 import { captureDeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
@@ -30,10 +31,7 @@ import {
 
 describe("outbound acknowledgement worker", () => {
   const fixtures = installDeliveryQueueTmpDirHooks();
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   async function claimedDelivery(
     extra: Partial<Parameters<typeof enqueueDelivery>[0]> = {},

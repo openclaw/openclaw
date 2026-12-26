@@ -109,7 +109,7 @@ export async function ensureEmptyWorktreeSource(params: {
       (await readPendingWorktrees(context.environment)).some(
         ({ record }) => path.relative(sourceRoot, record.repoRoot) === "",
       ) ||
-      (await readRegistryWorktrees(context.environment, {}, context)).some(
+      (await readRegistryWorktrees(context.environment, { unordered: true }, context)).some(
         (record) => path.relative(sourceRoot, record.repoRoot) === "",
       );
     context.admission.assertCurrent();
@@ -204,7 +204,7 @@ async function removeUnusedSource(
   ) {
     return;
   }
-  const records = await readRegistryWorktrees(context.environment, {}, context);
+  const records = await readRegistryWorktrees(context.environment, { unordered: true }, context);
   context.admission.assertCurrent();
   params.signal?.throwIfAborted();
   commitGuard();

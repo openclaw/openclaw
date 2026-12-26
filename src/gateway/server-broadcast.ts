@@ -13,7 +13,7 @@ import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
 import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "./events.js";
 import {
-  approvalEventWithoutReviewEvidence,
+  approvalEventForReleasedClient,
   supportsApprovalReviewEvidence,
 } from "./exec-approval-participation-detail.js";
 import { projectHealthSummary } from "./health/presentation.js";
@@ -141,6 +141,7 @@ function frameWithSequence(
   seq: number,
   payload: FramePayload,
   recipientProfileId?: string,
+  sharedPrefix = false,
 ): SerializedGatewayFrame {
   const recipient =
     recipientProfileId === undefined
@@ -148,10 +149,13 @@ function frameWithSequence(
       : `,"recipientProfileId":${JSON.stringify(recipientProfileId)}`;
   const suffix = Buffer.from(`,"seq":${seq}${base.stateVersionFragment}${recipient}}`);
   if (Buffer.isBuffer(payload)) {
-    return new SerializedGatewayFrame([base.prefix, payload, suffix]);
+    return new SerializedGatewayFrame([base.prefix, payload, suffix], sharedPrefix);
   }
   const chunks = typeof payload === "string" ? ([Buffer.from(payload)] as const) : payload;
-  return new SerializedGatewayFrame([base.prefix, ...chunks, suffix]);
+  return new SerializedGatewayFrame(
+    [base.prefix, ...chunks, suffix],
+    sharedPrefix && typeof payload !== "string",
+  );
 }
 
 export function createGatewayBroadcaster(params: {
@@ -259,7 +263,7 @@ export function createGatewayBroadcaster(params: {
     const unscopedConnIds = params.clients.unscopedSessionRecipients(event, payload);
     const sessionMessageSubscribers = params.sessionMessageSubscribers;
     const narrationPayload = narration.prepareNarrationPayload(event, payload);
-    const withoutReviewEvidence = approvalEventWithoutReviewEvidence(event, payload);
+    const withoutReviewEvidence = approvalEventForReleasedClient(event, payload);
     const tool =
       narrationPayload && isPlainEventPayload(payload) && payload.stream === "tool"
         ? payload
@@ -361,11 +365,13 @@ export function createGatewayBroadcaster(params: {
       : recipientConnIds
         ? params.clients.getByConnectionIds(recipientConnIds)
         : params.clients;
+    const singleRecipient = (Array.isArray(recipients) ? recipients.length : recipients.size) === 1;
     for (const c of recipients) {
       if (
         !params.clients.has(c) ||
         opts?.excludeConnIds?.has(c.connId) ||
         !isOpen(c) ||
+        (event === "presence" && c.presenceDeferred) ||
         (modelWaitStatus &&
           !hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.MODEL_WAIT_STATUS)) ||
         (opts?.excludeClientCapability &&
@@ -615,8 +621,7 @@ export function createGatewayBroadcaster(params: {
           projectSession = params.prepareSessionEventProjection?.(event, payload, {
             sessionKeys,
             agentId,
-            singleRecipient:
-              (Array.isArray(recipients) ? recipients.length : recipients.size) === 1,
+            singleRecipient,
             ...(opts?.prepareSessionProjection
               ? { prepareSessionProjection: opts.prepareSessionProjection }
               : {}),
@@ -669,7 +674,13 @@ export function createGatewayBroadcaster(params: {
         }
         frame = sequenceFrames.get(nextSeq);
         if (frame === undefined) {
-          frame = frameWithSequence(fields, nextSeq, payloadFragment, recipientProfileId);
+          frame = frameWithSequence(
+            fields,
+            nextSeq,
+            payloadFragment,
+            recipientProfileId,
+            !singleRecipient,
+          );
           sequenceFrames.set(nextSeq, frame);
         }
         if (sessionEventMetrics === null) {

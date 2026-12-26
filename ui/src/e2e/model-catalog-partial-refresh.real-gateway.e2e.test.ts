@@ -195,7 +195,7 @@ suite.define(() => {
           });
           await page.addInitScript(() => {
             localStorage.setItem(
-              "openclaw:control-ui:community-invite:v2",
+              "openclaw:control-ui:community-invite:v3",
               JSON.stringify({ dismissedAtMs: 1770000000000 }),
             );
           });

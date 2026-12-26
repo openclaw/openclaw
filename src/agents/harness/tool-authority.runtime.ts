@@ -20,6 +20,7 @@ import {
 } from "../../sessions/session-controller.state.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
 import {
+  createInactiveAdmittedRunError,
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
@@ -52,14 +53,17 @@ type ToolAuthorityAttempt = Pick<
   | "modelId"
   | "sandboxSessionKey"
   | "messageChannel"
-  | "toolsAllow"
   | "disableTools"
   | "runId"
   | "abortSignal"
   | "sessionTarget"
   | "toolAuthorityFingerprint"
   | "userTurnTranscriptRecorder"
-> & { hostCapabilities?: AgentHarnessAttemptParamsV2["hostCapabilities"] };
+> & {
+  exactToolGrant?: import("../../shared/tool-grant.js").ExactToolGrant;
+  toolsAllow?: ReplyToolAuthorityInput["toolsAllow"];
+  hostCapabilities?: AgentHarnessAttemptParamsV2["hostCapabilities"];
+};
 
 export async function withPreparedEmbeddedRunToolAuthority<T, Attempt extends ToolAuthorityAttempt>(
   internal: Pick<
@@ -117,7 +121,10 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
   const instance = admitted.operationalRunInstance;
   const assertAdmitted = resolveAdmittedRunActiveAssertion(admitted, abortSignal);
   if (!assertAdmitted) {
-    throw new Error("The agent run ended. Start a new turn to retry.");
+    throw createInactiveAdmittedRunError(
+      admitted,
+      "The agent run ended. Start a new turn to retry.",
+    );
   }
   const inherited = getGatewayToolCallerIdentity();
   const source = inherited?.operationalRunInstance === instance ? inherited : undefined;
@@ -178,7 +185,7 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
     : prepareReplyToolAuthority(
         {
           originatingChannel: attempt.messageChannel,
-          toolsAllow: attempt.toolsAllow,
+          toolsAllow: attempt.exactToolGrant ?? attempt.toolsAllow,
           disableTools: attempt.disableTools,
           operatorAuthority,
           run: {
@@ -249,12 +256,13 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
     internal.bindWatchdogAttempt?.(watchdogAttempt);
   }
   const { hostCapabilities, userTurnTranscriptRecorder } = attempt;
-  let executeAttempt: (() => Promise<T>) | undefined = run.bind(undefined, {
+  const preparedAttempt = {
     ...attempt,
     abortSignal,
     replyOperation: turn,
     toolAuthorityFingerprint: fingerprint,
-  });
+  };
+  let executeAttempt: (() => Promise<T>) | undefined = run.bind(undefined, preparedAttempt);
   const runPrepared = () =>
     withSessionTranscriptQuestionAnswers(
       userTurnTranscriptRecorder,
@@ -306,8 +314,7 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
         sessionKey,
         operationalRunInstance: instance,
         personalToolParticipants,
-        webchatMcpRequester: captureRunMcpRequester({
-          ...attempt,
+        webchatMcpRequester: captureRunMcpRequester(preparedAttempt, {
           operatorAuthority,
           assertActive: assertReplyActive,
           participants: operation?.personalToolParticipants,

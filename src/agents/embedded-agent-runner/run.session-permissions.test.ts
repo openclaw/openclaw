@@ -188,6 +188,64 @@ describe("embedded run permissions and timeout delivery", () => {
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
   });
 
+  it("runs under the admitted grant even when a caller forwards another mode and root", async () => {
+    const { createOperationalRunInstanceRef, prepareAgentRunAdmission } =
+      await import("../admitted-run-context.js");
+    const params = createPluginHarnessRunParams(state);
+    const preparedRunAdmission = prepareAgentRunAdmission({
+      cfg: {},
+      operationalRunInstance: createOperationalRunInstanceRef(params.runId),
+      executionGrant: { permissionMode: "read-only", sessionRoot: state.workspaceDir },
+      facts: {
+        runId: params.runId,
+        agentId: "main",
+        ingress: { kind: "system", boundary: "session-permissions-test", state: "present" },
+      },
+    });
+    mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt) => {
+      expect(attempt).toMatchObject({
+        permissionMode: "read-only",
+        sessionRoot: state.workspaceDir,
+      });
+      return makeAttemptResult({ assistantTexts: ["Read-only"] });
+    });
+
+    await run({ preparedRunAdmission, permissionMode: "full" });
+
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps scheduled owner read-only mode across a permission restart", async () => {
+    const { createOperationalRunInstanceRef, prepareAgentRunAdmission } =
+      await import("../admitted-run-context.js");
+    const { runId } = createPluginHarnessRunParams(state);
+    const preparedRunAdmission = prepareAgentRunAdmission({
+      cfg: {},
+      operationalRunInstance: createOperationalRunInstanceRef(runId),
+      executionGrant: { permissionMode: "read-only", scheduledOwnerReadOnly: true },
+      facts: {
+        runId,
+        agentId: "main",
+        ingress: { kind: "system", boundary: "session-permissions-test", state: "present" },
+      },
+    });
+    let applied: Promise<boolean> | undefined;
+    mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt) => {
+      applied = requestPermissionChange(attempt.permissionChange!, "workspace");
+      return makeAttemptResult({ aborted: true });
+    });
+    mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt) => {
+      expect(attempt).toMatchObject({
+        permissionMode: "read-only",
+        execOverrides: { mode: "deny" },
+      });
+      expect(attempt.permissionChange!.applied()).toBe(true);
+      return makeAttemptResult({ assistantTexts: ["Continued"] });
+    });
+    await run({ preparedRunAdmission });
+    await expect(applied).resolves.toBe(true);
+  });
+
   it("coalesces rapid permission selections and rejects stale attempt acknowledgements", async () => {
     let superseded: Promise<boolean> | undefined;
     let latest: Promise<boolean> | undefined;

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createComponent, createSignal } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { retainGatewayResponsePayload } from "../../../../../packages/gateway-client/src/protocol-request.js";
 import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
 import { createDeferred as deferred } from "../../../../../test/helpers/promise.js";
@@ -11,6 +11,7 @@ import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import * as toast from "../../../lib/toast.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -112,12 +113,7 @@ describe("ClawHub chat recommendations", () => {
     iconFetch.catalog.mockReset().mockResolvedValue(null);
     iconFetch.plugin.mockReset().mockResolvedValue(null);
   });
-  afterEach(() => {
-    document.body.replaceChildren();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ clearBody: true, realTimers: true, unstubGlobals: true });
 
   it("shares card wakeups and skips snapshots that cannot change load admission", () => {
     const { client } = createClient(async () => detail(false));
@@ -469,7 +465,7 @@ describe("ClawHub chat recommendations", () => {
     expect(notify).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ severity: "warning", message: "Link a phone to finish setup." }),
     );
-    expect(part(card, "installed svg")).toBeNull();
+    expect(part(card, "installed svg")).not.toBeNull();
     expect(part(card, "install")).toBeNull();
     expect(part(card, "dismiss")).toBeNull();
     expect(part(card, "listing")).not.toBeNull();
@@ -501,14 +497,16 @@ describe("ClawHub chat recommendations", () => {
   });
 
   it("waits for the authorization URL before opening a tab and offers a primary link if blocked", async () => {
+    await import("../../../components/wizard-step-controls.tsx");
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     const progress = deferred<unknown>();
     const prompt = deferred<unknown>();
+    const completion = deferred<unknown>();
     const next = vi
       .fn()
       .mockReturnValueOnce(progress.promise)
       .mockReturnValueOnce(prompt.promise)
-      .mockResolvedValue({ done: true, status: "done" });
+      .mockReturnValue(completion.promise);
     const url = "https://authorization.example/connect";
     const { card, harness, client } = mount(async (method) => {
       if (method === "plugins.inspect") {
@@ -594,7 +592,7 @@ describe("ClawHub chat recommendations", () => {
         expect.anything(),
       );
       expect(part(card, "status")?.textContent?.trim()).toBe("Installed");
-      expect(part(card, "installed svg")).toBeNull();
+      expect(part(card, "installed svg")).not.toBeNull();
       expect(part(card, "status .btn__spinner")).toBeNull();
       part(card, "sign-in")!.click();
       await waitForSolid(() =>
@@ -1059,18 +1057,48 @@ describe("ClawHub chat recommendations", () => {
   });
 
   it.each([
-    ["https://clawhub.ai", undefined, true],
-    ["https://other.example", undefined, false],
-    ["https://clawhub.ai", "skills-sh:openclaw/skills/calendar", false],
+    ["https://other.example", "@openclaw/calendar"],
+    ["https://clawhub.ai", "@other/calendar"],
+    [undefined, undefined],
   ] as const)(
-    "matches native skill identity (%s, %s) and keeps its agent in the detail link",
-    async (registry, requestedReference, installed) => {
+    "loads the saved skill without transferring its badge to %s %s",
+    async (registry, installRef) => {
+      const { card } = mount(
+        async (method) =>
+          method === "skills.detail"
+            ? {
+                registry,
+                installRef,
+                skill: { slug: "calendar", displayName: "Updated Calendar" },
+                owner: { handle: "openclaw" },
+              }
+            : { skills: [] },
+        skillRecommendation,
+        "research",
+      );
+      await vi.waitFor(() => expect(part(card, "name")?.textContent).toContain("Updated Calendar"));
+      expect(part(card, "install")).not.toBeNull();
+      expect(card.querySelector(".plugin-official-badge")).toBeNull();
+    },
+  );
+
+  it.each([
+    ["https://clawhub.ai", undefined, true, true],
+    ["https://other.example", undefined, false, true],
+    ["https://clawhub.ai", "skills-sh:openclaw/skills/calendar", false, true],
+    ["https://other.example", undefined, false, undefined],
+    ["https://other.example", undefined, false, false],
+  ] as const)(
+    "matches native skill identity (%s, %s, installed %s, official %s) and keeps its agent in the detail link",
+    async (registry, requestedReference, installed, isOfficial) => {
       const skill = skillRecommendation;
       const { card, context } = mount(
         async (method) =>
           method === "skills.detail"
             ? {
-                skill: { displayName: "Calendar", isOfficial: true },
+                registry: skill.registry,
+                installRef: skill.skillRef,
+                skill: { displayName: "Calendar", isOfficial },
                 owner: { handle: "openclaw" },
               }
             : {
@@ -1098,6 +1126,9 @@ describe("ClawHub chat recommendations", () => {
         ).not.toBeNull(),
       );
       expect(Boolean(part(card, "installed"))).toBe(installed);
+      expect(Boolean(card.querySelector(".plugin-official-badge"))).toBe(
+        isOfficial ?? skill.official,
+      );
       expectPublisher(card, skill.name);
       part(card, "listing")!.click();
       expect(context.navigate).toHaveBeenCalledWith("skills", {

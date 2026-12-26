@@ -249,6 +249,9 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
   const authority = { assertCurrent: () => params.assertCommitAllowed?.(), authorize() {} };
   const captured = captureSessionActorStorageOwner(target, authority);
   if (captured) {
+    if (params.skipChangedExactRows) {
+      return (await params.update([])).result;
+    }
     const env = cloneEnvWithPlatformSemantics(
       params.env ?? { OPENCLAW_STATE_DIR: path.resolve(captured.path, "../../../..") },
     );
@@ -293,7 +296,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
   const scope =
     creation?.scope ??
     admission ??
-    (isMainThread ? await prepareSqliteScope(target) : resolveSqliteScope(target));
+    (isMainThread ? await prepareSqliteScope(target, params.signal) : resolveSqliteScope(target));
   scope.path ??= resolveOpenClawAgentSqlitePath(toDatabaseOptions(scope));
   const preparedWrite = await runPreparedSqliteSessionWrite(
     scope,
@@ -494,6 +497,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
               labelOwnerKeys,
               includeLabelOwners: params.includeLabelOwners,
               validationKeys: [...validationKeys],
+              skipChangedExactRows: params.skipChangedExactRows,
               replacements: applicable,
               checkPendingArchiveRecovery: params.checkPendingArchiveRecovery,
               consumePendingReset: params.consumePendingReset,
@@ -587,8 +591,9 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     },
     "session.entry-replacements",
     params.withCommit,
-    admission ? () => prepareSqliteScope(target) : undefined,
+    admission ? () => prepareSqliteScope(target, params.signal) : undefined,
     params.fieldPatch ? "worker" : "foreground",
+    params.signal,
   );
   const committed = preparedWrite.result;
   await finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
@@ -654,6 +659,40 @@ export async function applySessionEntryExactReplacements<T>(params: {
       sessionKey,
     })),
   );
+}
+
+export async function settleSessionEntryExactReplacements(params: {
+  agentId: string;
+  signal?: AbortSignal;
+  env?: NodeJS.ProcessEnv;
+  storePath: string;
+  sessionKeys: readonly string[];
+  assertCommitAllowed: () => void;
+  update: (entries: SessionEntryReplacementSnapshot[]) => Iterable<SessionEntryReplacement>;
+}): Promise<ReadonlySet<string>> {
+  const committed = new Set<string>();
+  await applySqliteSessionEntryReplacementProjection(
+    {
+      ...params,
+      skipChangedExactRows: true,
+      onCommittedEntries: (entries) => {
+        for (const key of entries.keys()) {
+          committed.add(key);
+        }
+      },
+      update: (entries) => {
+        params.signal?.throwIfAborted();
+        return { result: undefined, replacements: params.update(entries) };
+      },
+    },
+    (replacements) =>
+      [...(replacements ?? [])].map(({ entry, sessionKey }) => ({
+        archiveUndo: { kind: "invalidate" },
+        entry,
+        sessionKey,
+      })),
+  );
+  return committed;
 }
 
 export async function applySessionEntryCanonicalReplacements<T>(

@@ -24,6 +24,7 @@ import { BASE_MODEL_PROFILE_YAML } from "../model-profiles/base.generated.js";
 import * as builtInModelProfiles from "../model-profiles/built-in.js";
 import { createParticipationTestAuthority } from "../participation-ceiling.test-support.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
+import { buildAgentSystemPromptParts } from "../system-prompt.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import { TOOL_CALL_RAW_TOOL_NAME, createToolSearchTools } from "../tool-search.js";
@@ -330,8 +331,8 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     },
   );
 
-  it("uses a selected profile's mode and search limits in local and placed Tool Search controls", async () => {
-    const resolveFixture = prepareOpenClawModelProfiles(
+  function directoryProfileFixture() {
+    return prepareOpenClawModelProfiles(
       {
         schemaVersion: 2,
         profiles: [
@@ -361,6 +362,75 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       },
       { fallbackProfileId: "openclaw/base", baseProfileIds: ["openclaw/base"] },
     );
+  }
+
+  it.each([
+    {
+      explicit: false,
+      mode: "tools",
+      guidance: "Call dispatch_action",
+      defaultCount: 5,
+      maxCount: 10,
+    },
+    {
+      explicit: true,
+      mode: "directory",
+      guidance: "Call a unique name directly",
+      defaultCount: 1,
+      maxCount: 2,
+    },
+  ])(
+    "runs $mode Tool Search locally and after placement on a compact model",
+    async ({ explicit, mode, guidance, defaultCount, maxCount }) => {
+      const modelProfile = directoryProfileFixture()({
+        providerId: "test",
+        canonicalModelId: "fixture",
+        runtime: "embedded",
+        task: "chat",
+      });
+      const params: Omit<RuntimeOptions, "modelToolsEnabled"> = {
+        runtimePlan: { modelProfile },
+        model: { toolSearchMode: "tools", compat: { codeMode: "preferred" } },
+        config: { tools: { codeMode: false, ...(explicit ? { toolSearch: true } : {}) } },
+      };
+      const presentation = preparePresentation(params);
+      expect(presentation.codeMode.enabled).toBe(false);
+      expect(presentation.toolSearch).toMatchObject({
+        enabled: true,
+        mode,
+        searchDefaultLimit: defaultCount,
+        maxSearchLimit: maxCount,
+      });
+      const names = Array.from({ length: 12 }, (_, i) => `fixture_${i}`);
+      const local = rawRuntime(params);
+      const worker = createPreparedAgentHarnessToolSurfaceRuntime({
+        presentation: structuredClone(presentation),
+        modelToolsEnabled: true,
+      });
+      runtimes.push(worker);
+      const searches = [local, worker].map((runtime) => {
+        const surface = runtime.compactTools(tools(names));
+        expect(toolNames(surface.tools)).toEqual(searchControlNames);
+        expect(surface.catalog.catalogToolCount).toBe(names.length);
+        const policy = surface.promptToolPolicy.apply();
+        expect(policy.callableToolNames).toEqual(expect.arrayContaining(names));
+        expect(policy.toolSchemaDirectoryPrompt).toContain(guidance);
+        return getTool(surface.tools, "tool_search");
+      });
+      expect(expectDefined(searches[0], "local search").parameters).toEqual(
+        expectDefined(searches[1], "placed search").parameters,
+      );
+      for (const search of searches) {
+        const omitted = await search.execute("fixture-default", { query: "fixture" });
+        const capped = await search.execute("fixture-maximum", { query: "fixture", limit: 20 });
+        expect(omitted.details).toHaveLength(defaultCount);
+        expect(capped.details).toHaveLength(maxCount);
+      }
+    },
+  );
+
+  it("uses a selected profile's mode and search limits in local and placed Tool Search controls", async () => {
+    const resolveFixture = directoryProfileFixture();
     vi.spyOn(builtInModelProfiles, "resolveBuiltInModelProfile").mockImplementation(resolveFixture);
     const params: Omit<RuntimeOptions, "modelToolsEnabled"> = {
       config: { tools: { codeMode: false } },
@@ -507,13 +577,26 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
   });
 
   it.each([
+    ["named base", undefined, true, true, ["exec", "wait", "fixture_direct"]],
     ["automatic Code Mode", "auto", true, false, ["exec", "wait", "fixture_direct"]],
+    ["capable model", "auto", false, true, [...searchControlNames, "fixture_direct"]],
+    [
+      "explicit off on a preferred model",
+      false,
+      true,
+      true,
+      [...searchControlNames, "fixture_direct"],
+    ],
     ["direct tools", false, false, false, ["fixture_read", "fixture_direct"]],
     ["Tool Search", false, false, true, [...searchControlNames, "fixture_direct"]],
   ] as const)(
     "preserves the local %s projection after transporting prepared facts",
     async (_mode, codeMode, preferred, search, expected) => {
-      const config: OpenClawConfig = { tools: { codeMode, toolSearch: search } };
+      const config: OpenClawConfig = {
+        tools: { codeMode, toolSearch: search },
+        agents:
+          codeMode === undefined ? { defaults: { modelProfile: "openclaw/base" } } : undefined,
+      };
       const model = { compat: { codeMode: preferred ? "preferred" : "capable" } };
       const params = { config, model, modelProvider: "test", modelId: "model" };
       const presentation = preparePresentation(params);
@@ -540,17 +623,47 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       expect(workerSurface.tools.map(projectAgentToolDefinition)).toEqual(
         localSurface.tools.map(projectAgentToolDefinition),
       );
+      const capture = (surface: typeof localSurface, codeModeActive: boolean) => {
+        const policy = surface.promptToolPolicy.apply();
+        return {
+          schemas: JSON.stringify(surface.tools.map(projectAgentToolDefinition)),
+          prompt: buildAgentSystemPromptParts({
+            workspaceDir: "/workspace",
+            toolNames: toolNames(surface.tools),
+            capabilityToolNames: [...policy.callableToolNames],
+            codeModeActive,
+            toolSchemaDirectoryPrompt: policy.toolSchemaDirectoryPrompt,
+          }).systemPrompt,
+        };
+      };
+      const before = capture(workerSurface, worker.codeModeControlsEnabled);
+      expect(before).toEqual(capture(localSurface, local.codeModeControlsEnabled));
+      expect(presentation.toolSearch.enabled).toBe(search && !presentation.codeMode.enabled);
       if (presentation.codeMode.enabled || search) {
         expect(worker.toolSearchCatalogRef?.current?.entries.map((entry) => entry.id)).toEqual([
           "openclaw:fixture:fixture_read",
         ]);
         expect(workerSurface.promptToolPolicy.apply().callableToolNames).toContain("fixture_read");
       }
-      if (search) {
+      if (presentation.codeMode.enabled) {
+        expect(before.prompt).toContain("Run JavaScript Code Mode");
+        expect(before.prompt).not.toContain("Run shell; pty");
+        const result = await runUntilCompleted({
+          execTool: getTool(workerSurface.tools, "exec"),
+          waitTool: getTool(workerSurface.tools, "wait"),
+          code: 'const [tool] = await catalog.search("fixture_read"); return await tool({});',
+        });
+        expect(result).toMatchObject({
+          status: "completed",
+          value: { marker: "prepared catalog result" },
+        });
+      } else if (search) {
+        expect(before.prompt).not.toContain("Run JavaScript Code Mode");
         const call = getTool(workerSurface.tools, "dispatch_action");
         const result = await call.execute("prepared-call", { id: "fixture_read", args: {} });
         expect(JSON.stringify(result)).toContain("prepared catalog result");
       }
+      expect(capture(workerSurface, worker.codeModeControlsEnabled)).toEqual(before);
     },
   );
 

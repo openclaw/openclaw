@@ -21,10 +21,66 @@ import {
   mentionRoles,
 } from "./mention-inbox.test-support.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { expectRpcFailure, expectRpcSuccess } from "./rpc-frame.test-support.js";
 import { soloClient } from "./server-methods/sessions-sharing.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 
 type MentionFixture = Parameters<Parameters<typeof withInbox>[0]>[0];
+
+it("omits invitation options when an admin mentions a guest creator or guest reader", () => {
+  const cfg = mentionRoles({
+    administrator: { agents: "*", scopes: ["operator.admin"], sessions: { others: "none" } },
+    guest: {
+      agents: "*",
+      scopes: ["operator.sessions.read"],
+      sessions: { others: "invited", maxInvitedAccess: "send" },
+    },
+  });
+  return withInbox(async (f) => {
+    setUserProfileRole(f.bob.id, "administrator");
+    f.bobClient.connect.scopes = ["operator.admin"];
+    setUserProfileRole(f.alice.id, "guest");
+    setUserProfileRole(f.carol.id, "guest");
+    await addSessionMemberInWorker(
+      { agentId: "main", sessionKey: SESSION_KEY },
+      { identityId: f.carol.id, addedBy: f.alice.id, access: "read" },
+    );
+    const result = await f.call("users.mentionable", { sessionKey: SESSION_KEY }, f.bobClient);
+    if (!result.ok || !validateUsersMentionableResult(result.payload)) {
+      throw new Error("Invalid mention directory response");
+    }
+    expect(result.payload.users.map((user) => user.profileId)).toEqual(
+      expect.arrayContaining([f.alice.id, f.carol.id]),
+    );
+    for (const user of result.payload.users) {
+      expect(user.inviteAccessOptions).toBeUndefined();
+    }
+  }, cfg);
+});
+
+it.each(["view", "suggest"] as const)(
+  "keeps participation choices for a nonmember with %s access across sessions",
+  (others) => {
+    const cfg = mentionRoles({
+      guest: {
+        agents: "*",
+        scopes: ["operator.sessions.read"],
+        sessions: { others, maxInvitedAccess: "send" },
+      },
+    });
+    return withInbox(async (f) => {
+      setUserProfileRole(f.bob.id, "guest");
+      expect(
+        await f.call("users.mentionable", { sessionKey: SESSION_KEY, query: "Bob" }, f.aliceClient),
+      ).toMatchObject({
+        ok: true,
+        payload: {
+          users: [{ profileId: f.bob.id, inviteAccessOptions: ["read", "suggest", "send"] }],
+        },
+      });
+    }, cfg);
+  },
+);
 
 it("ranks only current-chat speakers by sent recency, then silent members and stable directory fallback", async () => {
   await withInbox(async (f) => {
@@ -223,10 +279,7 @@ it("propagates a response exception once after directory preparation fails", () 
       .mockRejectedValueOnce(new Error("synthetic directory failure"));
     const responseError = new Error("synthetic response failure");
     const onResponse = vi.fn<GatewayRequestHandlerOptions["respond"]>((ok, _payload, error) => {
-      expect({ ok, error }).toMatchObject({
-        ok: false,
-        error: { code: "UNAVAILABLE", retryable: true },
-      });
+      expectRpcFailure({ ok, error }, { code: "UNAVAILABLE", retryable: true });
       throw responseError;
     });
     try {
@@ -426,10 +479,7 @@ it("applies creation and current visibility policy without accepting unavailable
   withInbox(async (f) => {
     const list = (params: Record<string, unknown>) =>
       f.call("users.mentionable", params, f.aliceClient);
-    expect(await list({ agentId: "main" })).toMatchObject({
-      ok: true,
-      payload: { truncated: false },
-    });
+    expectRpcSuccess(await list({ agentId: "main" }), { truncated: false });
     expectUsers(await list({ agentId: "main", visibility: "draft" }), []);
     expect(await list({ agentId: "missing" })).toMatchObject({ ok: false });
     const session = { sessionKey: SESSION_KEY };

@@ -12,6 +12,7 @@ import {
   repairOpenClawStateDatabaseSchema,
   runOpenClawStateWriteTransaction,
 } from "../../../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { requireNativeSqliteDatabase } from "../../../test-utils/native-sqlite.js";
 import {
   observeQueries,
@@ -25,6 +26,7 @@ import {
 } from "./subagent-registry-state.fixture.test-support.js";
 import { bindSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import { writeSubagentRunValuesInDatabase } from "./subagent-registry.store.kernel.js";
+import { readAllSubagentRunsInWorker } from "./subagent-registry.store.read.js";
 import {
   isReleasedSubagentRunRecord,
   releasedSubagentPayloadFilter,
@@ -94,6 +96,30 @@ describe("subagent registry sqlite store", () => {
       await fs.rm(tempStateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
       tempStateDir = null;
     }
+  });
+
+  it("drops settled payloads during resident reads and keeps pending delivery and full reads intact", async () => {
+    const settled = createRun({
+      task: "kept task ".repeat(64),
+      cleanupCompletedAt: 290,
+      delivery: { status: "delivered" },
+    });
+    const pending = createRun({
+      runId: "pending",
+      childSessionKey: "agent:main:subagent:pending",
+      createdAt: 200,
+      delivery: { status: "pending" },
+    });
+    saveRuns(pending, settled);
+    const context = captureOpenClawStateWorkerContext();
+    const resident = await readAllSubagentRunsInWorker(context, "resident");
+    expect([...resident.keys()]).toEqual([settled.runId, pending.runId]);
+    expect(resident.get(settled.runId)?.task).toBe(settled.task.slice(0, 160));
+    expect(resident.get(settled.runId)?.completion?.resultText).toBeUndefined();
+    expect(resident.get(pending.runId)).toMatchObject(pending);
+    const full = await readAllSubagentRunsInWorker(context);
+    expect(full.get(settled.runId)).toMatchObject(settled);
+    expect(full.get(pending.runId)).toMatchObject(pending);
   });
 
   it("commits terminal removal facts with deletion and rolls both back on failure", () => {
@@ -463,6 +489,31 @@ describe("subagent registry sqlite store", () => {
     closeOpenClawStateDatabaseForTest();
     expectCanonical(loadSubagentRegistryFromSqlite().get(run.runId));
   });
+
+  it.each(["expired", "task-missing"] as const)(
+    "restores v2026.12.16 discarded results without reviving stale waits (%s)",
+    (discardReason) => {
+      const legacy = `{
+        "runId":"old", "childSessionKey":"agent:main:subagent:old", "requesterSessionKey":"agent:main:main",
+        "requesterDisplayKey":"main", "task":"saved work", "cleanup":"keep", "createdAt":100,
+        "expectsCompletionMessage":true, "execution":{"status":"terminal","endedAt":250},
+        "completion":{"required":true,"resultText":"saved result"},
+        "delivery":{"status":"discarded","discardReason":"${discardReason}","discardedAt":300},
+        "pauseReason":"sessions_yield", "waitForMessage":true, "requesterSettleWake":{"status":"pending","attemptCount":0}
+      }`;
+      saveRuns(createRun({ runId: "old", childSessionKey: "agent:main:subagent:old" }));
+      writePayload("old", legacy);
+      const runs = loadSubagentRegistryFromSqlite(reopen());
+      expect(runs.get("old")).toMatchObject({
+        ...JSON.parse(legacy),
+        pauseReason: undefined,
+        waitForMessage: undefined,
+        requesterSettleWake: undefined,
+      });
+      saveSubagentRegistryToSqlite(runs);
+      expect(loadSubagentRegistryFromSqlite(reopen())).toEqual(runs);
+    },
+  );
 
   it("upgrades v2026.11.10 retire intent from either location to the row fact", () => {
     const fromWake = createRun({

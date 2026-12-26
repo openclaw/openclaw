@@ -136,35 +136,6 @@ export async function resolveExecHostApprovalContext(params: {
   return { approvals, hostSecurity, hostAsk, askFallback };
 }
 
-async function resolveExecApprovalUnavailableState(params: {
-  turnSourceChannel?: string;
-  turnSourceAccountId?: string;
-  preResolvedDecision: string | null | undefined;
-}): Promise<{
-  initiatingSurface: ExecApprovalInitiatingSurfaceState;
-  sentApproverDms: boolean;
-  unavailableReason: ExecApprovalUnavailableReason | null;
-}> {
-  const initiatingSurface = await resolveExecApprovalInitiatingSurfaceStateAsync({
-    channel: params.turnSourceChannel,
-    accountId: params.turnSourceAccountId,
-  });
-  const sentApproverDms = false;
-  const unavailableReason =
-    params.preResolvedDecision === null
-      ? "no-approval-route"
-      : initiatingSurface.kind === "disabled"
-        ? "initiating-platform-disabled"
-        : initiatingSurface.kind === "unsupported"
-          ? "initiating-platform-unsupported"
-          : null;
-  return {
-    initiatingSurface,
-    sentApproverDms,
-    unavailableReason,
-  };
-}
-
 type DefaultExecApprovalRequestParams = {
   warnings: string[];
   approvalRunningNoticeMs: number;
@@ -182,15 +153,20 @@ async function createAndRegisterDefaultExecApprovalRequest(
     resolveExpiresAtMsFromDurationMs(DEFAULT_EXEC_APPROVAL_TIMEOUT_MS) ?? 0;
   const warningText = params.warnings.length ? `${params.warnings.join("\n")}\n\n` : "";
   const approvalSlug = params.createApprovalSlug(approvalId);
+  const initiatingSurface = await resolveExecApprovalInitiatingSurfaceStateAsync({
+    channel: params.turnSourceChannel,
+    accountId: params.turnSourceAccountId,
+  });
   const registration = await params.register(approvalId);
   const preResolvedDecision = registration.finalDecision;
-  const { initiatingSurface, sentApproverDms, unavailableReason } =
-    await resolveExecApprovalUnavailableState({
-      turnSourceChannel: params.turnSourceChannel,
-      turnSourceAccountId: params.turnSourceAccountId,
-      preResolvedDecision,
-    });
-
+  const unavailableReason =
+    preResolvedDecision === null
+      ? "no-approval-route"
+      : initiatingSurface.kind === "disabled"
+        ? "initiating-platform-disabled"
+        : initiatingSurface.kind === "unsupported"
+          ? "initiating-platform-unsupported"
+          : null;
   return {
     approvalId,
     approvalSlug,
@@ -199,7 +175,7 @@ async function createAndRegisterDefaultExecApprovalRequest(
     preResolvedDecision,
     hasAlternateDeliveryRoute: registration.hasAlternateDeliveryRoute,
     initiatingSurface,
-    sentApproverDms,
+    sentApproverDms: false,
     unavailableReason,
   };
 }

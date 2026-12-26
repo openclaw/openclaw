@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../../agents/entered-gate.test-support.js";
 import { createTalkClientGatewayControlOwner } from "../client-gateway-control.js";
 import { controlContext, sessionTarget } from "../client-gateway-control.test-support.js";
 
@@ -9,8 +10,7 @@ it.each(["success", "provider failure", "transcript failure"])(
   "Gateway provider transcript drain: final snapshots precede logical cleanup without reopening actions (%s)",
   async (outcome) => {
     const failure = new Error(outcome);
-    const providerStarted = createDeferred();
-    const finishProvider = createDeferred();
+    const providerGate = createEnteredGate();
     const finishWrite = createDeferred();
     const writes: Promise<void>[] = [];
     const saved: string[] = [];
@@ -47,8 +47,7 @@ it.each(["success", "provider failure", "transcript failure"])(
     await owner.adoptProvider(async () => {
       owner.control.onTranscript?.("user", "cancel", true);
       owner.control.onTranscript?.("assistant", "unfinished fragment", false);
-      providerStarted.resolve();
-      await finishProvider.promise;
+      await providerGate.hold();
       if (outcome === "provider failure") {
         throw failure;
       }
@@ -57,14 +56,14 @@ it.each(["success", "provider failure", "transcript failure"])(
     const closing = owner.close().catch((error: unknown) => error);
     try {
       expect(() => owner.assertOpen()).toThrow("closed");
-      await providerStarted.promise;
+      await providerGate.entered;
       expect(appendTranscript).toHaveBeenCalledExactlyOnceWith({
         entryId: expect.any(String),
         role: "user",
         text: "cancel",
       });
       expect([flushTranscript.mock.calls, closeLogicalSession.mock.calls]).toEqual([[], []]);
-      finishProvider.resolve();
+      providerGate.release();
       await vi.waitFor(() => expect(flushTranscript).toHaveBeenCalledOnce());
       owner.control.onTranscript?.("user", "late after disposal", true);
       expect(closeLogicalSession).not.toHaveBeenCalled();
@@ -75,7 +74,7 @@ it.each(["success", "provider failure", "transcript failure"])(
       owner.control.onTranscript?.("assistant", "late after logical close", true);
       expect(appendTranscript).toHaveBeenCalledOnce();
     } finally {
-      finishProvider.resolve();
+      providerGate.release();
       finishWrite.resolve();
       await closing;
     }

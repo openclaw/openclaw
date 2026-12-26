@@ -65,6 +65,12 @@ async function finalizeSessionDeliverySettlement(params: {
     await finalize(params.entry.id, params.queueContext);
     return true;
   } catch (error) {
+    if (error instanceof SessionDeliveryDeferredError) {
+      params.log.info(
+        `session delivery: ${phase} deferred for ${params.entry.id}: ${error.message}`,
+      );
+      return false;
+    }
     params.log.error(`session delivery: ${phase} failed for ${params.entry.id}: ${String(error)}`);
     return false;
   }

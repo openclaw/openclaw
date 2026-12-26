@@ -8,13 +8,17 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { isRetryableGhJsonErrorMessage } from "./ci-run-timings.mjs";
 import {
-  readTimingCapture,
+  visitTimingCapture,
   writeTimingCapture,
   timingRunSchema,
   type CapturedTimingRun,
   type TimingSource,
 } from "./lib/ci-test-timings-capture.mts";
-import { refitTestTimings, type CiTimingRun } from "./lib/ci-test-timings-refit.mts";
+import {
+  createTestTimingRefit,
+  refitTestTimings,
+  type CiTimingRun,
+} from "./lib/ci-test-timings-refit.mts";
 import { CI_TIMING_PROFILES, ciTestTimingsSchema } from "./lib/ci-test-timings-schema.mts";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
 import { execPlainGhAsync } from "./lib/plain-gh.mjs";
@@ -43,22 +47,27 @@ type TimingJob = z.infer<typeof jobPageSchema>["jobs"][number] & {
   kind: CiTimingRun["logs"][number]["kind"];
 };
 
-type JobPageResponse = { body: string; observedAt: number };
+type JobPageResponse = { payload: z.infer<typeof jobPageSchema>; observedAt: number };
 
-async function readGh(args: string[]): Promise<string> {
+async function readGh(args: string[]): Promise<string>;
+async function readGh(args: string[], json: true): Promise<unknown>;
+async function readGh(args: string[], json = false): Promise<unknown> {
   const retryDelays = [1000, 3000, 6000];
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await execPlainGhAsync(args, {
+      const text = await execPlainGhAsync(args, {
         timeout: 120_000,
         stdio: ["ignore", "pipe", "pipe"],
       });
+      return json ? JSON.parse(text) : text;
     } catch (error) {
       const detail =
         error instanceof Error
           ? `${(error as NodeJS.ErrnoException).code ?? ""} ${error.message}`
           : String(error);
-      if (attempt === retryDelays.length || !isRetryableGhJsonErrorMessage(detail)) {
+      const retryable =
+        (json && error instanceof SyntaxError) || isRetryableGhJsonErrorMessage(detail);
+      if (attempt === retryDelays.length || !retryable) {
         throw new Error(`GitHub read failed (${args.join(" ")}): ${detail.trim()}`, {
           cause: error,
         });
@@ -97,15 +106,52 @@ async function main() {
       "Use --capture or --replay separately; capture must not overwrite --out or use --dry-run.",
     );
   }
-  const capture = values.replay ? await readTimingCapture(values.replay) : undefined;
-  const seedTooling = capture?.seedTooling ?? toolingRunIds.length > 0;
   const repo = z
     .string()
     .regex(/^[\w.-]+\/[\w.-]+$/u)
     .parse(values.repo);
-  if (capture && capture.repository !== repo) {
-    throw new Error("Timing capture repository does not match --repo. No timing file written.");
-  }
+  const readPrevious = () => {
+    try {
+      return ciTestTimingsSchema.parse(JSON.parse(readFileSync(values.out, "utf8")));
+    } catch {
+      return undefined;
+    }
+  };
+  let previous = values.replay ? readPrevious() : undefined;
+  const changedUiCounts: number[] = [];
+  const replayRuns: Omit<CapturedTimingRun, "logs">[] = [];
+  let replay:
+    | {
+        refit: ReturnType<typeof createTestTimingRefit>;
+        contributors: ReturnType<typeof createTestTimingRefit>;
+        seedTooling: boolean;
+      }
+    | undefined;
+  const capture = values.replay
+    ? await visitTimingCapture(values.replay, {
+        header(metadata) {
+          if (metadata.repository !== repo) {
+            throw new Error(
+              "Timing capture repository does not match --repo. No timing file written.",
+            );
+          }
+          replay = {
+            refit: createTestTimingRefit(previous, { seedTooling: metadata.seedTooling }),
+            contributors: createTestTimingRefit(undefined, { seedTooling: metadata.seedTooling }),
+            seedTooling: metadata.seedTooling,
+          };
+        },
+        run(run) {
+          replay!.refit.addRun(forRefit(run, true));
+          if (replay!.seedTooling || run.source === "main") {
+            replay!.contributors.addRun(forRefit(run));
+          }
+          const { logs: _logs, ...metadata } = run;
+          replayRuns.push(metadata);
+        },
+      })
+    : undefined;
+  const seedTooling = capture?.seedTooling ?? toolingRunIds.length > 0;
   const upper = capture?.upper ?? new Date().toISOString();
   const lower = capture?.lower ?? new Date(Date.parse(upper) - 7 * 86_400_000).toISOString();
   const inWindow = (timestamp: string) =>
@@ -135,7 +181,7 @@ async function main() {
     !capture && (await readGh(["api", "--help"])).includes("--allow-escape-sequences")
       ? ["--allow-escape-sequences"]
       : [];
-  const runs: CapturedTimingRun[] = capture?.runs ?? [];
+  const runs: CapturedTimingRun[] = [];
   const seenRuns = new Map<number, string>();
   const seenJobs = new Map<number, string>();
   async function readJobPage(
@@ -143,11 +189,16 @@ async function main() {
     attempt: number,
     page: number,
   ): Promise<JobPageResponse> {
-    const body = await readGh([
-      "api",
-      `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
-    ]);
-    return { body, observedAt: Date.now() };
+    const payload = jobPageSchema.parse(
+      await readGh(
+        [
+          "api",
+          `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
+        ],
+        true,
+      ),
+    );
+    return { payload, observedAt: Date.now() };
   }
   function prefetchJobPage(runId: number, attempt: number, page: number) {
     return readJobPage(runId, attempt, page).then(
@@ -155,12 +206,13 @@ async function main() {
       (reason: unknown) => ({ status: "rejected", reason }) as const,
     );
   }
-  async function readRun(
+  async function readRunInventory(
     run: z.infer<typeof runSchema>,
     source: TimingSource,
-    firstPage?: PromiseSettledResult<JobPageResponse>,
+    jobIdentities: Map<number, string>,
+    pageLookahead: number,
+    signal?: AbortSignal,
   ) {
-    const logs: CiTimingRun["logs"] = [];
     const jobsByAttempt: TimingJob[][] = [];
     let afterCutoff = false;
     let pages = 0;
@@ -171,14 +223,12 @@ async function main() {
       let total: number | undefined;
       const pendingPages = new Map<number, Promise<PromiseSettledResult<JobPageResponse>>>();
       const requestPage = (page: number) => {
+        signal?.throwIfAborted();
         if (pages >= 25) {
           throw new Error(`Job pagination limit reached for run ${run.id}`);
         }
         pages += 1;
-        const request =
-          attempt === 1 && page === 1 && firstPage
-            ? Promise.resolve(firstPage)
-            : prefetchJobPage(run.id, attempt, page);
+        const request = prefetchJobPage(run.id, attempt, page);
         pendingPages.set(page, request);
         return request;
       };
@@ -203,8 +253,7 @@ async function main() {
             }
             throw error;
           }
-          const payload = jobPageSchema.parse(JSON.parse(response.body));
-          const { observedAt } = response;
+          const { payload, observedAt } = response;
           if (total !== undefined && total !== payload.total_count) {
             throw new Error(`Job pagination changed for run ${run.id} attempt ${attempt}`);
           }
@@ -220,14 +269,14 @@ async function main() {
               );
             }
             const identity = JSON.stringify(job);
-            if (seenJobs.has(job.id) && seenJobs.get(job.id) !== identity) {
+            if (jobIdentities.has(job.id) && jobIdentities.get(job.id) !== identity) {
               throw new Error(`Job ${job.id} changed during pagination`);
             }
             jobIds.add(job.id);
-            if (seenJobs.has(job.id)) {
+            if (jobIdentities.has(job.id)) {
               continue;
             }
-            seenJobs.set(job.id, identity);
+            jobIdentities.set(job.id, identity);
             if (job.conclusion !== "success") {
               continue;
             }
@@ -268,7 +317,8 @@ async function main() {
                       : compactJob
                         ? "tooling"
                         : undefined
-                    : source === "main" && job.name.startsWith("checks-ui-e2e (")
+                    : source === "main" &&
+                        /^checks-ui-e2e(?:-real-gateway)?(?: \(\d+\/\d+\))?$/u.test(job.name)
                       ? "uiE2e"
                       : compactJob || extensionJob
                         ? "compact"
@@ -285,7 +335,8 @@ async function main() {
           if (jobIds.size > total || payload.jobs.length === 0 || page === 25) {
             throw new Error(`Job pagination incomplete for run ${run.id} attempt ${attempt}`);
           }
-          const lastPrefetchPage = page + Math.min(3, Math.ceil((total - jobIds.size) / 100));
+          const lastPrefetchPage =
+            page + Math.min(pageLookahead, Math.ceil((total - jobIds.size) / 100));
           for (let nextPage = page + 1; nextPage <= lastPrefetchPage; nextPage += 1) {
             if (!pendingPages.has(nextPage)) {
               if (pages >= 25) {
@@ -299,9 +350,41 @@ async function main() {
         await Promise.all(pendingPages.values());
       }
     }
+    return { jobsByAttempt, afterCutoff };
+  }
+  function prefetchRunInventory(
+    run: z.infer<typeof runSchema>,
+    source: TimingSource,
+    pageLookahead = 3,
+    signal?: AbortSignal,
+  ) {
+    const jobIdentities = new Map<number, string>();
+    const result = readRunInventory(run, source, jobIdentities, pageLookahead, signal).then(
+      (value) => ({ status: "fulfilled", value }) as const,
+      (reason: unknown) => ({ status: "rejected", reason }) as const,
+    );
+    return { jobIdentities, result };
+  }
+  async function readRun(
+    run: z.infer<typeof runSchema>,
+    source: TimingSource,
+    prefetched = prefetchRunInventory(run, source),
+  ) {
+    const inventory = await prefetched.result;
+    for (const [id, identity] of prefetched.jobIdentities) {
+      if (seenJobs.has(id) && seenJobs.get(id) !== identity) {
+        throw new Error(`Job ${id} changed during pagination`);
+      }
+      seenJobs.set(id, identity);
+    }
+    if (inventory.status === "rejected") {
+      throw inventory.reason;
+    }
+    const { jobsByAttempt, afterCutoff } = inventory.value;
     if (afterCutoff) {
       return null;
     }
+    const logs: CiTimingRun["logs"] = [];
     for (const [index, timingJobs] of jobsByAttempt.entries()) {
       const attempt = index + 1;
       const attemptLogs = await Promise.allSettled(
@@ -365,7 +448,7 @@ async function main() {
             .filter((file) => /\.e2e\.test\.[cm]?[jt]sx?$/u.test(file))
         : [];
     if (changedUiFiles.length > 0) {
-      console.log(`UI file samples excluded after source changes: ${changedUiFiles.length}`);
+      changedUiCounts.push(changedUiFiles.length);
     }
     return {
       id: run.id,
@@ -381,12 +464,13 @@ async function main() {
       ...(run.source === "pull-request" ? { pullRequestMergeRef: true } : {}),
     };
   }
-  function validateContributors() {
-    const fresh = refitTestTimings(
+  function validateContributors(
+    fresh = refitTestTimings(
       runs.filter((run) => seedTooling || run.source === "main").map((run) => forRefit(run)),
       undefined,
       { seedTooling },
-    );
+    ),
+  ) {
     const ids = new Set(CI_TIMING_PROFILES.flatMap((profile) => fresh.contributingRunIds[profile]));
     if (seedTooling) {
       if (
@@ -454,11 +538,9 @@ async function main() {
     const maxPages = Math.min(25, Math.ceil(1000 / pageSize));
     for (let page = 1; page <= maxPages; page += 1) {
       const payload = pageSchema.parse(
-        JSON.parse(
-          await readGh([
-            "api",
-            `repos/${repo}/actions/workflows/${workflow}/runs?${query}&page=${page}`,
-          ]),
+        await readGh(
+          ["api", `repos/${repo}/actions/workflows/${workflow}/runs?${query}&page=${page}`],
+          true,
         ),
       );
       expectedTotal ??= payload.total_count;
@@ -480,8 +562,18 @@ async function main() {
               .map((run) => run.id),
           ),
         ];
-        const firstPages = new Map<number, Promise<PromiseSettledResult<JobPageResponse>>>(
-          candidateIds.map((id) => [id, prefetchJobPage(id, 1, 1)]),
+        const inventoryController = new AbortController();
+        const pageLookahead = Math.min(3, Math.floor(4 / candidateIds.length));
+        const inventories = new Map(
+          candidateIds.map((id) => [
+            id,
+            prefetchRunInventory(
+              batch.find((run) => run.id === id)!,
+              source,
+              pageLookahead,
+              inventoryController.signal,
+            ),
+          ]),
         );
         try {
           for (const run of batch) {
@@ -499,7 +591,7 @@ async function main() {
             }
             let timingRun: Awaited<ReturnType<typeof readRun>>;
             try {
-              timingRun = await readRun(run, source, await firstPages.get(run.id));
+              timingRun = await readRun(run, source, inventories.get(run.id));
             } catch (error) {
               if (!(error instanceof UnavailableTimingRunError)) {
                 throw error;
@@ -536,7 +628,8 @@ async function main() {
             }
           }
         } finally {
-          await Promise.all(firstPages.values());
+          inventoryController.abort();
+          await Promise.all([...inventories.values()].map((inventory) => inventory.result));
         }
       }
       if (listed.size >= expectedTotal) {
@@ -549,7 +642,7 @@ async function main() {
     throw new Error(`Run pagination limit reached for ${workflow}; reduce --runs`);
   }
   if (capture) {
-    validateContributors();
+    validateContributors(replay!.contributors.finish());
   } else if (seedTooling) {
     const toolingRunSchema = runSchema.extend({
       conclusion: z.literal("success"),
@@ -558,7 +651,7 @@ async function main() {
     });
     for (const id of toolingRunIds) {
       const run = toolingRunSchema.parse(
-        JSON.parse(await readGh(["api", `repos/${repo}/actions/runs/${id}`])),
+        await readGh(["api", `repos/${repo}/actions/runs/${id}`], true),
       );
       if (run.id !== id) {
         throw new Error(`Requested tooling run ${id} returned run ${run.id}`);
@@ -609,22 +702,26 @@ async function main() {
     console.log(`Captured ${runs.length} timing cohorts; no timing file written.`);
     return;
   }
-  const timingRuns = runs.map((run) => forRefit(run, true));
+  const timingRuns = capture ? [] : runs.map((run) => forRefit(run, true));
+  for (const excludedCount of changedUiCounts) {
+    console.log(`UI file samples excluded after source changes: ${excludedCount}`);
+  }
+  const measuredRuns = capture ? replayRuns : runs;
   const packedReleaseRunIds = new Set(
-    runs.filter((run) => run.source === "packed-release").map((run) => run.id),
+    measuredRuns.filter((run) => run.source === "packed-release").map((run) => run.id),
   );
-  let previous;
-  try {
-    previous = ciTestTimingsSchema.parse(JSON.parse(readFileSync(values.out, "utf8")));
-  } catch {}
+  if (!capture) {
+    previous = readPrevious();
+  }
   const { timings, changes, runIds, contributingRunIds, rejectedWorkerKeys, parentSamples } =
+    replay?.refit.finish() ??
     refitTestTimings(timingRuns, previous, {
       seedTooling,
     });
   const { blacksmith, github, boat, toolingBlacksmith, toolingGithub, toolingBoat } =
     contributingRunIds;
   const prRunIds = new Set(
-    runs.filter((run) => run.source === "pull-request").map((run) => run.id),
+    measuredRuns.filter((run) => run.source === "pull-request").map((run) => run.id),
   );
   const mainBlacksmith = blacksmith.filter(
     (id) => !prRunIds.has(id) && !packedReleaseRunIds.has(id),

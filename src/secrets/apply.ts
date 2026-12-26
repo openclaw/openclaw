@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
+import { dirname, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { loadAuthProfileStoreForSecretsRuntime } from "../agents/auth-profiles.js";
 import { AUTH_STORE_VERSION } from "../agents/auth-profiles/constants.js";
@@ -18,8 +20,12 @@ import {
   captureAuthProfileStorePersistenceSnapshot,
   restoreAuthProfileStorePersistenceSnapshot,
 } from "../agents/auth-profiles/store.js";
+import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
+import { CONFIG_BACKUP_COUNT } from "../config/backup-rotation.js";
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
+import { configWriteSecretMigration } from "../config/io.types.js";
+import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import {
   collectEnvSecretRefIds,
   copyConfigResolutionFactsThroughRewrite,
@@ -29,7 +35,10 @@ import {
   resolveSecretInputRef,
   type SecretProviderConfig,
 } from "../config/types.secrets.js";
+import { visitConfigValueTree } from "../config/value-tree.js";
+import { pathMayExistSync } from "../infra/path-existence.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
+import { isSensitiveFieldKey } from "../logging/redact.js";
 import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
 import {
   findPluginConfigEntry,
@@ -37,6 +46,7 @@ import {
   normalizePluginConfigId,
 } from "../plugins/plugin-config-trust.js";
 import { resolveUserPath } from "../utils.js";
+import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { listAuthProfileStoreTargets, type AuthProfileStoreTarget } from "./auth-store-paths.js";
 import { createSecretsConfigIO, writeTextFileAtomic } from "./config-io.js";
@@ -257,6 +267,7 @@ async function projectPlanState(params: {
     resolved: resolveTarget(target),
   }));
   const scrubbedValues = new Set<string>();
+  const scrubbedObjects: Record<string, unknown>[] = [];
   const providerTargets = new Set<string>();
   let configChanged = false;
 
@@ -277,7 +288,9 @@ async function projectPlanState(params: {
       continue;
     }
 
-    if (applySecretRefTargetMutation(nextConfig, target, resolved, scrubbedValues)) {
+    if (
+      applySecretRefTargetMutation(nextConfig, target, resolved, scrubbedValues, scrubbedObjects)
+    ) {
       configChanged = true;
     }
     if (
@@ -475,6 +488,8 @@ async function projectPlanState(params: {
     authStoreEnv,
     configSnapshot: snapshot,
     configPath,
+    scrubbedValues,
+    scrubbedObjects,
     configWriteOptions: writeOptions,
     authStores,
     envRawByPath,
@@ -575,15 +590,42 @@ function ensureAuthProfileContainer(params: {
   });
 }
 
+function asSecretObject(value: unknown): Record<string, unknown> | undefined {
+  let object = value;
+  if (typeof value === "string") {
+    if (!value.trimStart().startsWith("{")) {
+      return undefined;
+    }
+    try {
+      object = JSON.parse(value.trim());
+    } catch {
+      return undefined;
+    }
+  }
+  return isRecord(object) && Object.keys(object).length > 0 && !coerceSecretRef(object)
+    ? object
+    : undefined;
+}
+
 function applySecretRefTargetMutation(
   root: Record<string, unknown>,
   target: SecretsPlanTarget,
   resolved: ResolvedPlanTargetEntry["resolved"],
   scrubbedValues: Set<string>,
+  scrubbedObjects?: Record<string, unknown>[],
 ): boolean {
   const previous = getPath(root, resolved.pathSegments);
   if (isNonEmptyString(previous)) {
     scrubbedValues.add(previous.trim());
+  }
+  if (
+    scrubbedObjects &&
+    (isRecord(previous) || resolved.entry.expectedResolvedValue === "string-or-object")
+  ) {
+    const object = asSecretObject(previous);
+    if (object) {
+      scrubbedObjects.push(object);
+    }
   }
   if (resolved.entry.secretShape === "sibling_ref") {
     const refPathTokens = resolved.refPathTokens;
@@ -627,11 +669,77 @@ function restoreFileSnapshot(
   writeTextFileAtomic(pathname, snapshot.content, snapshot.mode || 0o600, env);
 }
 
+function warnAboutConfigCopies(projected: Awaited<ReturnType<typeof projectPlanState>>) {
+  const { configPath, configWriteOptions, scrubbedValues, scrubbedObjects, warnings } = projected;
+  if (!scrubbedValues.size && !scrubbedObjects.length) {
+    return;
+  }
+  const warningValues = new Set(scrubbedValues);
+  for (const object of scrubbedObjects) {
+    visitConfigValueTree(object, (value, path) => {
+      if (isNonEmptyString(value) && isSensitiveFieldKey(path.at(-1) ?? "")) {
+        warningValues.add(value.trim());
+      }
+      return true;
+    });
+  }
+  const matchesString = (value: unknown) =>
+    typeof value === "string" &&
+    warningValues.has(value.trim()) &&
+    !coerceSecretRef(value) &&
+    !isNonSecretApiKeyMarker(value);
+  const includes = Object.values(configWriteOptions.includeFileTargetsForWrite ?? {});
+  const matches: string[] = [];
+  const suffixes = Array.from({ length: CONFIG_BACKUP_COUNT }, (_, i) =>
+    i ? `.bak.${i}` : ".bak",
+  );
+  for (const file of new Set([configPath, ...includes])) {
+    for (const suffix of [...suffixes, ".last-good"]) {
+      const filePath = file + suffix;
+      if (!pathMayExistSync(filePath)) {
+        continue;
+      }
+      const name = relative(dirname(configPath), filePath);
+      try {
+        const { buffer } = readRegularFileSync({ filePath, maxBytes: 16 * 1024 * 1024 });
+        let found = false;
+        visitConfigValueTree(parseJsonWithJson5Fallback(buffer.toString("utf8")), (value) => {
+          found ||= matchesString(value);
+          if (!found && scrubbedObjects.length > 0) {
+            const object = asSecretObject(value);
+            if (object) {
+              found = scrubbedObjects.some((old) => isDeepStrictEqual(old, object));
+              if (!found && typeof value === "string") {
+                visitConfigValueTree(object, (nested) => {
+                  found ||= matchesString(nested);
+                  return !found;
+                });
+              }
+            }
+          }
+          return !found;
+        });
+        if (found) {
+          matches.push(name);
+        }
+      } catch {
+        warnings.push(`Couldn’t check ${name} for old secrets. Review this copy separately.`);
+      }
+    }
+  }
+  if (matches.length) {
+    warnings.push(
+      `Existing copies still contain these keys: ${matches.join(", ")}. OpenClaw will leave them unchanged, so rotate the affected keys with your provider.`,
+    );
+  }
+}
+
 export async function runSecretsApply(params: {
   plan: SecretsApplyPlan;
   env?: NodeJS.ProcessEnv;
   write?: boolean;
   allowExec?: boolean;
+  onWarnings?: (warnings: readonly string[]) => void | Promise<void>;
 }): Promise<SecretsApplyResult> {
   const env = params.env ?? process.env;
   const write = params.write === true;
@@ -647,6 +755,12 @@ export async function runSecretsApply(params: {
     allowExecInDryRun,
   });
   const changedFiles = [...projected.changedFiles].toSorted();
+  if (changedFiles.length > 0) {
+    projected.warnings.unshift(
+      "OpenClaw won’t back up your config files during this migration. This avoids copying plain-text keys.",
+    );
+    warnAboutConfigCopies(projected);
+  }
   const result: SecretsApplyResult = {
     mode: write ? "write" : "dry-run",
     changed: changedFiles.length > 0,
@@ -660,6 +774,9 @@ export async function runSecretsApply(params: {
     warningCount: projected.warnings.length,
     warnings: projected.warnings,
   };
+  if (write) {
+    await params.onWarnings?.(result.warnings);
+  }
   if (!write || changedFiles.length === 0) {
     return result;
   }
@@ -667,15 +784,6 @@ export async function runSecretsApply(params: {
   const io = createSecretsConfigIO({ env });
   const snapshots = new Map<string, FileSnapshot>();
   const authStoreSnapshots: AuthStoreSnapshot[] = [];
-  const capture = (pathname: string) => {
-    if (!snapshots.has(pathname)) {
-      snapshots.set(pathname, captureFileSnapshot(pathname));
-    }
-  };
-  capture(projected.configPath);
-  for (const pathname of projected.envRawByPath.keys()) {
-    capture(pathname);
-  }
   for (const { target, store, credentialsRaw, stateRaw } of projected.authStores.values()) {
     const persistence = captureAuthProfileStorePersistenceSnapshot(
       target.kind === "agent" ? target.agentDir : undefined,
@@ -692,15 +800,10 @@ export async function runSecretsApply(params: {
     authStoreSnapshots.push({ target, store, persistence });
   }
 
-  try {
-    await replaceConfigFile({
-      nextConfig: projected.nextConfig,
-      snapshot: projected.configSnapshot,
-      writeOptions: projected.configWriteOptions,
-      io,
-      afterWrite: { mode: "auto" },
-    });
+  const writeOptions = { ...projected.configWriteOptions, [configWriteSecretMigration]: true };
+  writeOptions.beforeCommit = () => {
     for (const [pathname, raw] of projected.envRawByPath.entries()) {
+      snapshots.set(pathname, captureFileSnapshot(pathname));
       writeTextFileAtomic(pathname, raw, 0o600, env);
     }
     for (const snapshot of authStoreSnapshots) {
@@ -719,7 +822,21 @@ export async function runSecretsApply(params: {
         }
       }
     }
+  };
+
+  try {
+    await replaceConfigFile({
+      nextConfig: projected.nextConfig,
+      snapshot: projected.configSnapshot,
+      writeOptions,
+      io,
+      afterWrite: { mode: "auto" },
+    });
   } catch (err) {
+    const failure = new Error(`Secrets apply failed: ${String(err)}`, { cause: err });
+    if (err instanceof ConfigWritePostCommitError && err.rollbackStatus !== "restored") {
+      throw failure;
+    }
     for (const [pathname, snapshot] of snapshots.entries()) {
       try {
         restoreFileSnapshot(pathname, snapshot, env);
@@ -738,7 +855,7 @@ export async function runSecretsApply(params: {
         );
       } catch {}
     }
-    throw new Error(`Secrets apply failed: ${String(err)}`, { cause: err });
+    throw failure;
   }
 
   return result;

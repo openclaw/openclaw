@@ -393,6 +393,7 @@ function appendVoiceTranscript(
                 await publishTranscriptUpdate(transcriptTarget, {
                   message: appended.message,
                   messageId: appended.messageId,
+                  ...(appended.anchor ? { anchor: appended.anchor } : {}),
                 });
               }
 

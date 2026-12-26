@@ -265,6 +265,9 @@ export async function handleBashChatCommand(params: {
             sessionId: entrySessionId,
             sessionKey: params.sessionKey,
             workspaceDir: params.workspaceDir,
+            // The command runs through the Gateway's exec tool, which needs the
+            // placement's executable backend, as in an agent turn.
+            nativeTools: true,
           })
         : undefined;
     const sandbox = runtime.sandboxRequired
@@ -290,6 +293,7 @@ export async function handleBashChatCommand(params: {
     const execTool = createExecTool({
       scopeKey,
       agentId,
+      spillOwner: entrySessionId ? { agentId, sessionId: entrySessionId } : undefined,
       allowBackground: true,
       timeoutSec,
       sessionKey: params.sessionKey,

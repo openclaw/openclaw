@@ -13,6 +13,7 @@ import type { JsonSchema } from "../../lib/config-form-utils.ts";
 import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
 import { createInitialConfigState } from "../../lib/config/config-state-model.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
+import { invalidateModelCatalogCache } from "../../lib/model-catalog-cache.ts";
 import "../../lib/toast-host.tsx";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -54,6 +55,7 @@ describe("Search settings", () => {
       scopes?: string[];
       config?: Record<string, unknown>;
       modelsResponse?: Promise<ModelCatalogResult>;
+      getModelsResponse?: () => Promise<ModelCatalogResult>;
       waitReady?: boolean;
     } = {},
   ) {
@@ -77,7 +79,9 @@ describe("Search settings", () => {
           : method === "webSearch.test"
             ? testResponse
             : method === "models.list"
-              ? (options.modelsResponse ?? Promise.resolve({ models: [] }))
+              ? (options.getModelsResponse?.() ??
+                options.modelsResponse ??
+                Promise.resolve({ models: [] }))
               : method === "plugins.credentials.inspect"
                 ? Promise.resolve({ baseHash: "one", credential: { kind: "missing" } })
                 : Promise.resolve({});
@@ -361,6 +365,78 @@ describe("Search settings", () => {
       page.expectText("Configured");
     },
   );
+
+  it("updates the model picker when cold catalog discovery completes", async () => {
+    let catalog: ModelCatalogResult = {
+      models: [],
+      pendingProviders: ["example"],
+    };
+    const page = await mount({ getModelsResponse: async () => catalog });
+    const pickerLabel = () =>
+      page.element.querySelector(".model-picker .picker-select__trigger")?.textContent;
+    expect(pickerLabel()).toContain("Agent default · example/local");
+    expect(page.calls("models.list")).toHaveLength(1);
+    expect(page.calls("models.list")[0]?.[1]).toEqual({ agentId: "main", view: "configured" });
+
+    catalog = { models: [{ id: "local", name: "Discovered model", provider: "example" }] };
+    invalidateModelCatalogCache(page.snapshot.client!, { agentId: "main" });
+    page.gateway.publishEvent({
+      type: "event",
+      event: "chat.metadata.changed",
+      payload: { agentId: "main", modelCatalogChanged: true },
+    });
+    await waitForSolid(() => expect(pickerLabel()).toContain("Agent default · Discovered model"));
+    expect(page.calls("models.list")).toHaveLength(2);
+    expect(page.calls("webSearch.status")).toHaveLength(1);
+  });
+
+  it.each([499, 500])("keeps large model catalogs searchable at %i models", async (length) => {
+    if (length === 500) {
+      await import("../../components/select-picker-window.tsx");
+    }
+    const models = Array.from({ length }, (_, index) => ({
+      id: `model-${index}`,
+      name: `Model ${index}`,
+      provider: "example",
+    }));
+    const page = await mount({ modelsResponse: Promise.resolve({ models }) });
+    const picker = page.element.querySelector(".model-picker")!;
+    const trigger = picker.querySelector<HTMLButtonElement>(".picker-select__trigger")!;
+    const options = () => picker.querySelectorAll<HTMLElement>('[role="option"]');
+    trigger.click();
+    await expect.poll(() => options().length).toBeGreaterThan(0);
+    if (length === 499) {
+      expect(options()).toHaveLength(500);
+      return;
+    }
+    expect(options().length).toBeLessThan(50);
+    expect(options()[0]?.getAttribute("aria-setsize")).toBe("501");
+
+    const search = picker.querySelector<HTMLInputElement>(".picker-select__search")!;
+    editInput(search, "Model 499", false);
+    await expect
+      .poll(() =>
+        document
+          .getElementById(search.getAttribute("aria-activedescendant")!)
+          ?.getAttribute("data-value"),
+      )
+      .toBe("example/model-499");
+    expect(options()).toHaveLength(1);
+    await userEvent.keyboard("{Enter}");
+    await page.settle();
+    expect(page.calls("webSearch.status").at(-1)?.[1]).toEqual({
+      agentId: "main",
+      modelProvider: "example",
+      modelId: "model-499",
+    });
+
+    trigger.click();
+    await expect.poll(() => options()[1]?.getAttribute("data-value")).toBe("");
+    options()[1]!.click();
+    await page.settle();
+    expect(page.calls("webSearch.status").at(-1)?.[1]).toEqual({ agentId: "main" });
+    expect(page.calls("models.list")).toHaveLength(1);
+  });
 
   it("offers no test when the route has nothing to test", async () => {
     const page = await mount({

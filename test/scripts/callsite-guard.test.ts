@@ -65,13 +65,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function fixture() {
+function fixture({ escapedOnly = false }: { escapedOnly?: boolean } = {}) {
   const root = dirs.make("openclaw-callsite-guard-");
   const { write, file } = fixtureFiles(root);
   write("package.json", "{}");
   write("pnpm-workspace.yaml", "packages: []\n");
   write("src/a.ts", "blocked();\n(blocked as () => void)();\nbl\\u006fcked();\n");
   write("src/b.tsx", "const view = <div />;\nblocked();\n");
+  write("src/unrelated.ts", "export const value = 1;\n");
+  if (escapedOnly) {
+    write("src/escaped.ts", "bl\\u006fcked();\n");
+  }
   write("src/skip.ts", "blocked();\n");
   write("src/ignored.test.ts", "blocked();\n");
   return {
@@ -89,6 +93,13 @@ it.each([true, false])(
     const output = vi.spyOn(console, "error").mockImplementation(() => {});
     await runCallsiteGuard({
       ...fixture(),
+      sourceRoots: [
+        "src/a.ts",
+        "src/b.tsx",
+        "src/unrelated.ts",
+        "src/skip.ts",
+        "src/ignored.test.ts",
+      ],
       sortViolations: sort,
       allowCallsite: (site) => site === "src/a.ts:1",
       findCallLines: (_content, _file, source) =>
@@ -104,9 +115,32 @@ it.each([true, false])(
       "Use the owner.",
     ]);
     expect(process.exitCode).toBe(1);
-    expect(stats).toEqual({ snapshots: 0, created: 2, disposed: 2, live: 0, peak: 1, closed: 1 });
+    expect(stats).toEqual({ snapshots: 0, created: 3, disposed: 3, live: 0, peak: 1, closed: 1 });
   },
 );
+
+it("skips irrelevant syntax without losing escaped or TSX callsites", async () => {
+  const output = vi.spyOn(console, "error").mockImplementation(() => {});
+  await runCallsiteGuard({
+    ...fixture({ escapedOnly: true }),
+    shouldParseSource: (content) => content.includes("blocked") || content.includes("\\"),
+    findCallLines: (_content, _file, source) =>
+      collectCallExpressionLines(source, (call) => {
+        const callee = unwrapExpression(call.expression);
+        return ts.isIdentifier(callee) && callee.text === "blocked" ? callee : null;
+      }),
+  });
+  expect(output.mock.calls.map(([line]) => line)).toEqual([
+    "Forbidden calls:",
+    "- src/a.ts:1",
+    "- src/a.ts:2",
+    "- src/a.ts:3",
+    "- src/b.tsx:2",
+    "- src/escaped.ts:1",
+    "Use the owner.",
+  ]);
+  expect(stats).toEqual({ snapshots: 0, created: 3, disposed: 3, live: 0, peak: 1, closed: 1 });
+});
 
 it("releases the source and compiler when the scanner throws", async () => {
   await expect(

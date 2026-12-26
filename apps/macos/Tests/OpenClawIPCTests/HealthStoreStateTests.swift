@@ -107,6 +107,13 @@ struct HealthStoreStateTests {
         try #require(result == -1 && (errno == EPERM || errno == EACCES))
     }
 
+    @Test @MainActor func `completed health check without channels reports healthy`() throws {
+        try Self.withSnapshot([:], order: []) { store in
+            #expect(store.state == .ok)
+            #expect(store.summaryLine == "No channels configured")
+        }
+    }
+
     @Test @MainActor func `current channel lifecycle reports healthy`() throws {
         try Self.withSnapshot([
             "telegram": ["running": true, "connected": true, "lifecycle": "ready"],

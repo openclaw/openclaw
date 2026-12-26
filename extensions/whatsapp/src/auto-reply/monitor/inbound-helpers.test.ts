@@ -2,10 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as whatsappIdentity from "../../identity.js";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
 import { noteGroupMember } from "./group-members.js";
 import {
+  groupHistoryScope,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
 } from "./inbound-context.js";
@@ -32,6 +34,24 @@ const historyEntry = (name: string, phone: string, body: string) => ({
 });
 
 describe("whatsapp inbound context visibility", () => {
+  it("keeps unquoted group history without resolving quote identities", () => {
+    using identities = vi.spyOn(whatsappIdentity, "getComparableIdentityValues");
+    const source = { id: "note", sender: "Alice", body: "Delivery is Thursday" };
+    const entry = { messageId: source.id, sender: source.sender, body: source.body };
+    const senderIds = ["111@s.whatsapp.net"];
+    const scope = groupHistoryScope(
+      new Map([["123@g.us", [source]]]),
+      "123@g.us",
+      undefined,
+      [entry],
+      [{ entry: source, senderIds }],
+      null,
+    );
+    expect(scope.senders.get(entry)).toBe(senderIds);
+    expect(scope.replyTarget).toBeUndefined();
+    expect(identities).not.toHaveBeenCalled();
+  });
+
   it("filters non-allowlisted group history from supplemental context", () => {
     const allowed = historyEntry("Alice", "+111", "Allowed context");
     const history = resolveVisibleWhatsAppGroupHistory({

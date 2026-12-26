@@ -99,7 +99,7 @@ describe("on-demand prepared worker admission", () => {
         profileId: "development",
         attachedSessionIds: [],
         profileSnapshot: {
-          executionMode: "worker-turn",
+          executionMode: "remote-exec",
           project: {
             root: f.projectPath,
             baseCommit,
@@ -180,7 +180,7 @@ describe("on-demand prepared worker admission", () => {
       f.provider.destroy = destroyProvider;
       const intent = await f.service.prepareProjectIntent("development", {
         projectPath: f.projectPath,
-        executionMode: "worker-turn",
+        executionMode: "remote-exec",
         setupAuthorized: true,
       });
       const { environmentId } = await support.testState.store.createIntent({

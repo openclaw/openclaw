@@ -21,7 +21,7 @@ import type {
 import type { ModelCatalogEntry } from "../../api/types.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { ModelPicker } from "../../components/solid/model-picker.tsx";
+import { MIN_WINDOWED_MODELS, ModelPicker } from "../../components/solid/model-picker.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import {
   RetryAction,
@@ -48,7 +48,7 @@ import {
 import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { isComposingKeyboardEvent, recordCompositionEnd } from "../../lib/ime.ts";
-import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
+import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { projectAgentSelection } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -116,6 +116,9 @@ export function SearchPage() {
   );
   const testResult = createMemo(() => testRequest());
   const [models, setModels] = createSignal<ModelCatalogEntry[]>([]);
+  const modelCatalog = new ModelCatalogReader(() => setModels(modelCatalog.snapshot.models), {
+    isPresented: active,
+  });
   const [model, setModel] = createSignal("");
   const [selectedProvider, setSelectedProvider] = createSignal<string | null>(null);
   const [setupTarget, setSetupTarget] = createSignal(createSettingsTargetId());
@@ -178,6 +181,7 @@ export function SearchPage() {
     const stopSelection = selectionProjection.subscribe(syncAgent);
     return () => {
       disposed = true;
+      modelCatalog.clear();
       stopRuntime();
       stopSelection();
     };
@@ -194,6 +198,7 @@ export function SearchPage() {
     credentialPresentation.retire();
     invalidateTest();
     setResult(null);
+    modelCatalog.clear();
     setModels([]);
   }
 
@@ -253,13 +258,8 @@ export function SearchPage() {
         .then(() => runtime.ensureSchemaLoaded())
         .catch(() => undefined);
     }
-    void loadModelCatalog(scope.client, { agentId: selected.agentId })
-      .then((catalog) => {
-        if (active() && gateway.isCurrent(scope) && selected.agentId === selection().agentId) {
-          setModels(catalog?.models ?? []);
-        }
-      })
-      .catch(() => undefined);
+    modelCatalog.bind(context.gateway, { agentId: selected.agentId });
+    void modelCatalog.read();
     const request = (async () => {
       try {
         if (!hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)) {
@@ -596,6 +596,7 @@ export function SearchPage() {
                         description={current().model.runtimeLabel}
                         control={
                           <ModelPicker
+                            windowed={models().length >= MIN_WINDOWED_MODELS}
                             label={t("searchPage.model")}
                             value={model()}
                             options={searchModelOptions(

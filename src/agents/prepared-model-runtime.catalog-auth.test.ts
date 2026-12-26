@@ -58,6 +58,7 @@ describe("prepared account catalog observations", () => {
     const cold = await owner.acquire({ ...request, allowDiscovery: false });
     expect(cold.outcomes).toEqual([]);
     expect(cold.hasPublishedCatalog).toBe(false);
+    expect(owner.readPublishedOutcomes(request.profileId, tokenCredential)).toBeUndefined();
     expect(load).not.toHaveBeenCalled();
     const first = await owner.acquire(request);
     expect(first.hasPublishedCatalog).toBe(true);
@@ -67,6 +68,12 @@ describe("prepared account catalog observations", () => {
     const refreshed = await owner.acquire({ ...request, refresh: true });
     expect(load).toHaveBeenCalledTimes(2);
     expect(first.isCurrent()).toBe(false);
+    expect(owner.readPublishedOutcomes(request.profileId, tokenCredential)).toEqual(
+      refreshed.outcomes,
+    );
+    expect(
+      owner.readPublishedOutcomes(request.profileId, { ...tokenCredential, token: "other" }),
+    ).toBeUndefined();
     const failure = new Error("Discovery unavailable");
     load.mockRejectedValueOnce(failure);
     await expect(owner.acquire({ ...request, refresh: true })).rejects.toBe(failure);
@@ -87,6 +94,9 @@ describe("prepared account catalog observations", () => {
     expect(replacement.isCurrent()).toBe(true);
     expect(load).toHaveBeenCalledTimes(5);
     retirement.abort();
+    expect(() => owner.readPublishedOutcomes(request.profileId, tokenCredential)).toThrow(
+      "changed",
+    );
     await expect(owner.acquire(request)).rejects.toThrow("changed");
     expect(load).toHaveBeenCalledTimes(5);
   });

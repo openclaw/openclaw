@@ -3,6 +3,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionActivitySummary as ActivitySummaryView } from "../../packages/gateway-protocol/src/schema/sessions-activity-summary.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { isDefinitiveRunLifecycle } from "../agents/agent-run-terminal-outcome.js";
+import { resolveAgentEntry } from "../agents/agent-scope-config.js";
 import { resolveModelFallbackError } from "../agents/failover-error.js";
 import { findErrorProperty } from "../agents/failover/error.js";
 import {
@@ -26,7 +27,9 @@ import { computeBackoff } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GatewayScheduledJob, GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
 import {
   isCronSessionKey,
   isIncognitoSessionKey,
@@ -79,7 +82,7 @@ const MAX_RETRIES = 3;
 const RETRY_BACKOFF = { initialMs: 30_000, maxMs: RETRY_MS, factor: 2, jitter: 0.2 };
 const MAX_CALLS_PER_HOUR = 40;
 const HOUR_MS = 3_600_000;
-const MODEL_TIMEOUT_MS = 20_000;
+const DEFAULT_RECAP_TIMEOUT_SECONDS = 20;
 const OMISSION_NOTICE = "(Some oversized messages were omitted.)";
 
 type RecapTarget = { agentId: string; sessionKey: string; sessionId: string; storePath: string };
@@ -319,6 +322,7 @@ export function createSessionActivitySummaries(deps: {
       state.calls = 0;
     }
     const { ref } = route;
+    const callsBeforeRun = state.calls;
     const priorBackoff = ref ? modelBackoffs.get(ref) : undefined;
     let authority: ReturnType<typeof createActivitySummaryAuthority> | undefined;
     let partial = false;
@@ -399,9 +403,13 @@ export function createSessionActivitySummaries(deps: {
       };
       publish(state, "updating");
       if (work) {
+        const timeoutMs =
+          (resolveAgentEntry(cfg, state.agentId)?.activityRecapTimeoutSeconds ??
+            cfg.agents?.defaults?.activityRecapTimeoutSeconds ??
+            DEFAULT_RECAP_TIMEOUT_SECONDS) * 1_000;
         const timer = setTimeout(
           () => controller.abort(new Error("Activity recap timed out")),
-          MODEL_TIMEOUT_MS,
+          timeoutMs,
         );
         try {
           const assertRequestCurrent = () => {
@@ -447,7 +455,7 @@ export function createSessionActivitySummaries(deps: {
                 messages: notes,
                 omittedContent: omitted,
               }),
-              timeoutMs: MODEL_TIMEOUT_MS,
+              timeoutMs,
               abortSignal: controller.signal,
               assertCurrent: assertRequestCurrent,
               answerTokenBudget: 240,
@@ -533,7 +541,13 @@ export function createSessionActivitySummaries(deps: {
             hasLongWindowRateLimitEvidence(formatErrorMessage(candidate)) ? true : undefined,
           );
         state.failures += 1;
-        state.retryPending = transient && state.failures <= MAX_RETRIES;
+        const busyRegistration =
+          state.calls === callsBeforeRun &&
+          error instanceof PluginStateStoreError &&
+          error.operation === "register" &&
+          error.code === "PLUGIN_STATE_WRITE_FAILED" &&
+          isSqliteLockError(error.cause);
+        state.retryPending = (transient || busyRegistration) && state.failures <= MAX_RETRIES;
         let delay = RETRY_MS;
         if (transient && ref) {
           const failures = (modelBackoffs.get(ref)?.failures ?? 0) + 1;

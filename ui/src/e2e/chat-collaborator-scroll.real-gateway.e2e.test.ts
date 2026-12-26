@@ -280,7 +280,7 @@ suite.define(() => {
             for (const [index, page] of pages.entries()) {
               await page.addInitScript(() =>
                 localStorage.setItem(
-                  "openclaw:control-ui:community-invite:v2",
+                  "openclaw:control-ui:community-invite:v3",
                   JSON.stringify({ dismissedAtMs: 1770000000000 }),
                 ),
               );
@@ -324,7 +324,7 @@ suite.define(() => {
                   name: people[index]!.name,
                   identity: { type: "profile", id: profileIds[index] },
                 },
-                authMethod: "trusted-proxy",
+                authMethod: "device-token",
                 connId: expect.any(String),
               });
             }

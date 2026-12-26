@@ -15,7 +15,7 @@ function resolveShardTimingsPath(cwd = process.cwd(), env = process.env): string
 }
 
 export function createShardTimingSample(spec: VitestShardTimingSpec, durationMs: number) {
-  if (spec.watchMode || !Number.isFinite(durationMs) || durationMs <= 0) {
+  if (spec.watchMode || spec.nonRunCommand || !Number.isFinite(durationMs) || durationMs <= 0) {
     return null;
   }
 

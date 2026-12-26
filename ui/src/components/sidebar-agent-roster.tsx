@@ -3,7 +3,6 @@ import { isSessionRouteId, pathForAgentPanel } from "../app-route-paths.ts";
 import { togglePinnedAgent } from "../app/bootstrap-navigation-preferences.ts";
 import { registerAgentsHomeEnglish } from "../i18n/locales/en-agents-home.ts";
 import { canDeleteAgent, deleteAgent } from "../lib/agents/delete-agent.ts";
-import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { useApplication } from "../lib/reactive/context.ts";
@@ -28,7 +27,6 @@ import { Menu, type MenuEntry } from "./solid/menu.tsx";
 import {
   SessionGlyph,
   TeamSessionSlots,
-  sessionRunVisibility,
   type TeamSessionSlotsProps,
 } from "./solid/session-presentation.tsx";
 import "../styles/sidebar-agent-roster.css";
@@ -59,25 +57,22 @@ function cachedRosterCards(host: RosterHost) {
 export function SidebarAgentRoster(props: {
   host: RosterHost;
   active: boolean;
+  roster: RosterHost["sessionData"]["rosterSnapshot"];
   sections: SidebarVisibleSections["sections"];
 }) {
   const context = useApplication();
   const hostProjection = createMemo(() => projectOwner(props.host, (host) => host));
   const presented = () => props.active;
   const host = createParkedProjection(() => hostProjection().read(), presented);
-  const store = rosterActivityStore(context);
   const agents = projectOwner(context.agents, (owner) => owner);
   const isDeleting = (id: string) => agents.read().isDeleting(id);
-  const snapshot = createParkedProjection(() => {
-    host();
-    return store.snapshot;
-  }, presented);
+  const snapshot = createParkedProjection(() => props.roster, presented);
   const cached = createMemo(() => cachedRosterCards(host()));
   const cards = createParkedProjection(() => {
     if (cached()) {
       return cached()!;
     }
-    return snapshot().cards.map((card) =>
+    return (snapshot()?.cards ?? []).map((card) =>
       Object.assign({}, card, {
         target: sessionNavigationTarget({
           context,
@@ -258,18 +253,22 @@ export function SidebarAgentRoster(props: {
       />
     );
   };
-  const error = () => snapshot().error ?? snapshot().subscriptionError;
+  const error = () =>
+    host().sessionData.rosterLoadFailed || snapshot()?.error || snapshot()?.subscriptionError;
   return (
     <openclaw-sidebar-agent-roster>
       {renderSessionListFrame(
         host,
         <div class="sidebar-agent-roster">
           <Show when={error()}>
-            <button class="sidebar-agent-roster__link" onClick={() => void store.refresh()}>
+            <button
+              class="sidebar-agent-roster__link"
+              onClick={() => void host().sessionData.refreshSidebarSessions()}
+            >
               {t("agentsHome.loadFailed")}
             </button>
           </Show>
-          <Show when={snapshot().loading && cards().length === 0}>
+          <Show when={snapshot()?.loading && cards().length === 0}>
             <span role="status" aria-label={t("common.loading")} class="skeleton skeleton-line" />
           </Show>
           <Show when={pinnedCards().length > 0}>
@@ -307,7 +306,6 @@ export function SidebarAgentRoster(props: {
                               circular
                               content={<AgentIdentityAvatar agent={card()} />}
                               running={card().activeNow}
-                              runVisibility={sessionRunVisibility}
                             />
                           </span>
                           <span class="sidebar-pinned-agent__name">{card().name}</span>
@@ -322,7 +320,7 @@ export function SidebarAgentRoster(props: {
                           <span class="sidebar-pinned-agent__preview">
                             {card().assistantPreview ||
                               t(
-                                snapshot().loading
+                                snapshot()?.loading
                                   ? "common.loading"
                                   : "agentsHome.noAssistantMessage",
                               )}
@@ -442,7 +440,6 @@ export function SidebarAgentRoster(props: {
                     circular
                     content={<AgentIdentityAvatar agent={card()} />}
                     running={card().activeNow}
-                    runVisibility={sessionRunVisibility}
                   />
                 }
               >

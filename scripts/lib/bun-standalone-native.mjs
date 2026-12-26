@@ -12,7 +12,8 @@ const TABLE_MARKER = "__OPENCLAW_STANDALONE_NATIVE_TABLE__";
 const NATIVE_LIBRARY = /\.(?:dylib|dll|so(?:\.\d+)*)$/;
 const NATIVE_ADDON = /\.node$/;
 const RESOURCE = /\.wasm$/;
-const COPILOT_RUNTIME_PACKAGE = /^@github\/copilot-sdk-(?:darwin|linux|linuxmusl|win32)-/;
+const DISK_PROGRAM_PACKAGES = new Set(["chrome-devtools-mcp"]);
+const COPILOT_RUNTIME_PACKAGE = /^@microsoft\/copilot-sdk-(?:darwin|linux|linuxmusl|win32)-/;
 const LICENSE = /^(?:licen[cs]e|copying|notice)(?:[.-].*)?$/i;
 const slash = (filename) => filename.split(path.sep).join("/");
 
@@ -168,6 +169,11 @@ function resourceCategory(filename, executable, packageName) {
   }
   if (COPILOT_RUNTIME_PACKAGE.test(packageName)) {
     return copilotRuntimeResource(packageName, filename) ? "externalRuntime" : undefined;
+  }
+  if (DISK_PROGRAM_PACKAGES.has(packageName)) {
+    return filename.startsWith("build/") && !/\.(?:map|d\.[cm]?ts)$/.test(filename)
+      ? "externalRuntime"
+      : undefined;
   }
   if (NATIVE_ADDON.test(filename)) {
     return "nativeAddons";
@@ -632,15 +638,13 @@ export function createStandaloneNativeAdapter({
       ) {
         retainRuntimeReference(
           filename,
-          node.source?.value ?? bindings.lexicalBindings.constantString(node.source),
+          staticString(node.source) ?? bindings.lexicalBindings.constantString(node.source),
         );
       }
       if (node.type === "CallExpression") {
         const argument = node.arguments[0];
         const specifier =
-          argument?.type === "Literal"
-            ? argument.value
-            : bindings.lexicalBindings.constantString(argument);
+          staticString(argument) ?? bindings.lexicalBindings.constantString(argument);
         if (typeof specifier === "string" && isBuiltin(specifier)) {
           builtinModules.add(specifier);
         }
@@ -655,7 +659,7 @@ export function createStandaloneNativeAdapter({
         const origin =
           !bindings.isBound(callee) && callee.name === "require" ? filename : opaqueOrigin;
         if (origin) {
-          const target = retainRuntimeReference(origin, node.arguments[0]?.value);
+          const target = retainRuntimeReference(origin, staticString(node.arguments[0]));
           if (admitModules && !resolveCall && opaqueOrigin && target && /\.[cm]?js$/.test(target)) {
             admitModule(target);
           }
@@ -695,6 +699,9 @@ export function createStandaloneNativeAdapter({
       if (directory !== runtimeRoot) {
         for (const dependency of rootOwner.dependencies.values()) {
           declaredPluginDependencies.add(dependency);
+          if (DISK_PROGRAM_PACKAGES.has(dependency.manifest.name)) {
+            runtimeReferenced.add(dependency);
+          }
         }
       }
     }

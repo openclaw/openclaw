@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
@@ -39,8 +38,8 @@ struct SettingsHubTests {
         }
     }
 
-    @Test("Account header names the person and adds the email only when it is not the name")
-    func accountHeaderNamesPersonAndDistinctEmail() throws {
+    @Test
+    func `Account header names the person and adds the email only when it is not the name`() throws {
         func profile(_ json: String) -> SettingsAccount.Answer {
             SettingsAccount.Answer(selfProfile: Data(#"{"profile":\#(json)}"#.utf8))
         }
@@ -63,8 +62,8 @@ struct SettingsHubTests {
         #expect(SettingsAccount.Answer(selfProfile: Data("{}".utf8)) == .unreadable)
     }
 
-    @Test("External portrait revalidates even with a cached image")
-    func externalPortraitRevalidatesCachedImage() {
+    @Test
+    func `External portrait revalidates even with a cached image`() {
         let external = SettingsAccount.Answer(selfProfile: Data(
             #"{"profile":{"id":"p1","displayName":"Avery","updatedAt":1,"hasAvatar":false}}"#.utf8))
         let uploaded = SettingsAccount.Answer(selfProfile: Data(
@@ -76,8 +75,8 @@ struct SettingsHubTests {
         #expect(uploaded.shouldLoadAvatar(cached: nil))
     }
 
-    @Test("Account header shape hint follows readable answers per Gateway")
-    func accountHeaderShapeFollowsReadableAnswers() throws {
+    @Test
+    func `Account header shape hint follows readable answers per Gateway`() throws {
         let suite = "SettingsHubTests.accountShape.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -466,10 +465,16 @@ struct SettingsHubTests {
     func `settings Dashboard never renders a plain Gateway error body`(
         response: (statusCode: Int, mimeType: String, body: String, renders: Bool)) async throws
     {
-        let server = try SettingsHubHTTPFixture(
-            body: response.body, status: response.statusCode, contentType: response.mimeType)
+        let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [])
+        server.httpResponse = { _ in
+            .init(
+                status: response.statusCode,
+                headers: ["Content-Type": response.mimeType, "Cache-Control": "no-store"],
+                body: Data(response.body.utf8))
+        }
         defer { server.stop() }
-        let fixture = try await DashboardResponseFixture(url: server.start())
+        let url = try #require(URL(string: "http://127.0.0.1:\(server.port)/settings"))
+        let fixture = DashboardResponseFixture(url: url)
         let text = try await fixture.load()
         let visibleText = response.mimeType == "text/html" ? "Sign in" : response.body
         if response.renders {
@@ -478,6 +483,9 @@ struct SettingsHubTests {
         } else {
             #expect(text == nil)
             #expect(fixture.compatibility.loadError == .http(response.statusCode))
+        }
+        try await TestWait.state("settings response connection to close") {
+            server.activeConnectionCount == 0
         }
     }
 }
@@ -491,27 +499,63 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
     private let url: URL
     private let webView: WKWebView
     private let coordinator: AuthenticatedControlUIWebViewCoordinator
-    private let navigation = AsyncThrowingStream<WKNavigationResponsePolicy, any Error>.makeStream()
+    private var navigation = AsyncThrowingStream<WKNavigationResponsePolicy, any Error>.makeStream()
+    private let documentState: AuthenticatedControlUIDocumentState?
 
-    init(url: URL) {
+    init(
+        url: URL,
+        documentState: AuthenticatedControlUIDocumentState? = nil,
+        usesEmbedCompatibility: Bool = true)
+    {
         self.url = url
+        self.documentState = documentState
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         self.webView = WKWebView(frame: .zero, configuration: configuration)
         self.coordinator = AuthenticatedControlUIWebViewCoordinator(
-            url: url, tls: nil, usesNativeEmbed: true, embedCompatibility: self.compatibility)
+            url: url,
+            tls: nil,
+            usesNativeEmbed: usesEmbedCompatibility,
+            embedCompatibility: usesEmbedCompatibility ? self.compatibility : nil,
+            documentState: documentState)
         super.init()
+        self.coordinator.attachNativeAuthDocument(to: self.webView)
         self.webView.navigationDelegate = self
     }
 
     /// A cancelled main-frame response has no new document to read.
     func load() async throws -> String? {
+        self.navigation = AsyncThrowingStream<WKNavigationResponsePolicy, any Error>.makeStream()
         self.webView.load(URLRequest(url: self.url))
         var events = self.navigation.stream.makeAsyncIterator()
         guard let policy = try await events.next() else { throw CancellationError() }
         guard policy == .allow else { return nil }
         let text = try await self.webView.evaluateJavaScript("document.documentElement?.innerText ?? ''")
         return try #require(text as? String)
+    }
+
+    func terminateDocument() {
+        self.coordinator.webViewWebContentProcessDidTerminate(self.webView)
+    }
+
+    func reload() async throws {
+        self.navigation = AsyncThrowingStream<WKNavigationResponsePolicy, any Error>.makeStream()
+        self.documentState?.reload()
+        self.coordinator.reloadIfRequested(in: self.webView)
+        var events = self.navigation.stream.makeAsyncIterator()
+        guard try await events.next() != nil else { throw CancellationError() }
+    }
+
+    func stop() {
+        AuthenticatedControlUIWebView.dismantleUIView(self.webView, coordinator: self.coordinator)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        self.coordinator.webView(webView, didStartProvisionalNavigation: navigation)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        self.coordinator.webView(webView, didCommit: navigation)
     }
 
     func webView(
@@ -528,19 +572,27 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
         }
     }
 
-    func webView(_: WKWebView, didFinish _: WKNavigation!) {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        self.coordinator.webView(webView, didFinish: navigation)
         self.finishLoad(.allow)
     }
 
-    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: any Error) {
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: any Error)
+    {
+        self.coordinator.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
         self.navigation.continuation.finish(throwing: error)
     }
 
-    func webView(_: WKWebView, didFail _: WKNavigation!, withError error: any Error) {
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        self.coordinator.webView(webView, didFail: navigation, withError: error)
         self.navigation.continuation.finish(throwing: error)
     }
 
-    func webViewWebContentProcessDidTerminate(_: WKWebView) {
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        self.coordinator.webViewWebContentProcessDidTerminate(webView)
         self.navigation.continuation.finish(throwing: WKError(.webContentProcessTerminated))
     }
 
@@ -960,9 +1012,14 @@ final class SettingsHubVisualProofTests: XCTestCase {
         <body style="font: 17px -apple-system; padding: 24px; color: #222; background: white">
         <h1>Settings</h1><p>Manage your Gateway preferences.</p></body></html>
         """
-        let fixture = try SettingsHubHTTPFixture(body: html)
+        let fixture = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [])
+        fixture.httpResponse = { _ in
+            .init(
+                headers: ["Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"],
+                body: Data(html.utf8))
+        }
         defer { fixture.stop() }
-        let fixtureURL = try await fixture.start(until: deadline)
+        let fixtureURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(fixture.port)/settings"))
 
         let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
         let gatewayController = GatewayConnectionController(appModel: model, startDiscovery: false)
@@ -1024,6 +1081,7 @@ final class SettingsHubVisualProofTests: XCTestCase {
             try await self.attach(
                 controller.view, named: "settings-older-dashboard-after-native-upgrade-banner", webView: webView)
             XCTAssertGreaterThan(webView.convert(webView.bounds, to: controller.view).minY, frame.minY + 40)
+            try await waitForDashboardCondition(until: deadline) { fixture.activeConnectionCount == 0 }
         } catch {
             let currentView = Self.findWebView(in: controller.view)
             let currentFrame = currentView.map { $0.convert($0.bounds, to: controller.view) }
@@ -1035,7 +1093,7 @@ final class SettingsHubVisualProofTests: XCTestCase {
                 "currentWebView=\(String(describing: currentView.map(ObjectIdentifier.init)))",
                 "url=\(currentView?.url?.absoluteString ?? "nil")",
                 "loading=\(currentView?.isLoading == true)",
-                "HTTP requests=\(fixture.requestCount)",
+                "HTTP requests=\(fixture.requests.count)",
                 "body=\(bodyText.prefix(300))",
             ].joined(separator: "; ")
             try? await self.attach(controller.view, named: "settings-older-dashboard-native-banner-failure")
@@ -1065,94 +1123,6 @@ final class SettingsHubVisualProofTests: XCTestCase {
             return webView
         }
         return view.subviews.lazy.compactMap { Self.findWebView(in: $0) }.first
-    }
-}
-
-@MainActor
-final class SettingsHubHTTPFixture {
-    private struct Client {
-        let connection: NWConnection
-        var request = Data()
-    }
-
-    private let listener: NWListener
-    private let response: Data
-    private var clients: [UUID: Client] = [:]
-    private var stopped = false
-    private(set) var requestCount = 0
-
-    init(body text: String, status: Int = 200, contentType: String = "text/html; charset=utf-8") throws {
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        self.listener = try NWListener(using: parameters, on: .any)
-        let body = Data(text.utf8)
-        let header = "HTTP/1.1 \(status) Fixture\r\nContent-Type: \(contentType)\r\n" +
-            "Content-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-        self.response = Data(header.utf8) + body
-        self.listener.newConnectionHandler = { [weak self] connection in
-            Task { @MainActor [weak self] in
-                guard let self, !self.stopped, self.clients.count < 8 else {
-                    connection.cancel()
-                    return
-                }
-                let id = UUID()
-                self.clients[id] = Client(connection: connection)
-                connection.start(queue: .main)
-                self.receive(id)
-            }
-        }
-    }
-
-    func start(until deadline: ContinuousClock.Instant? = nil) async throws -> URL {
-        self.listener.start(queue: .main)
-        try await waitForDashboardCondition(until: deadline) {
-            switch self.listener.state {
-            case .ready, .failed, .cancelled: true
-            default: false
-            }
-        }
-        if case let .failed(error) = listener.state {
-            throw error
-        }
-        let port = try XCTUnwrap(listener.port)
-        return try XCTUnwrap(URL(string: "http://127.0.0.1:\(port.rawValue)/settings"))
-    }
-
-    func stop() {
-        self.stopped = true
-        self.listener.cancel()
-        for client in self.clients.values {
-            client.connection.cancel()
-        }
-        self.clients.removeAll()
-    }
-
-    private func receive(_ id: UUID) {
-        guard let client = clients[id] else { return }
-        client.connection.receive(minimumIncompleteLength: 1, maximumLength: 8192 - client.request.count) {
-            [weak self] data, _, complete, error in
-            Task { @MainActor [weak self] in
-                guard let self, var client = self.clients[id] else { return }
-                if let data {
-                    client.request.append(data)
-                }
-                self.clients[id] = client
-                if client.request.range(of: Data("\r\n\r\n".utf8)) != nil {
-                    self.requestCount += 1
-                    client.connection.send(content: self.response, completion: .contentProcessed { [weak self] _ in
-                        Task { @MainActor [weak self] in self?.close(id) }
-                    })
-                } else if complete || error != nil || client.request.count >= 8192 {
-                    self.close(id)
-                } else {
-                    self.receive(id)
-                }
-            }
-        }
-    }
-
-    private func close(_ id: UUID) {
-        self.clients.removeValue(forKey: id)?.connection.cancel()
     }
 }
 

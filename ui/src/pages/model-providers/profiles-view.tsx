@@ -6,6 +6,7 @@ import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { moveArrayEntry } from "../../lib/array-order.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
+import { profileIdentity } from "../../lib/model-account-label.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -24,6 +25,8 @@ import { reorderByArrow, startProfileRowDrag } from "./profile-reorder.ts";
 import { needsOAuthSignIn, profileStatus, providerStatusCoversAccount } from "./view-status.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
+
+export { profileIdentity };
 
 export function showProfileActionError(error: unknown): void {
   showToast({
@@ -70,8 +73,8 @@ export type ProviderProfilesViewProps = {
   onRenameProfile: (profileId: string, displayName: string) => Promise<boolean>;
   onRequestLogout: (pending: ModelProviderPendingLogout) => void;
   loginBusy?: boolean;
-  canSignInAgain?: () => boolean;
-  onSignInAgain?: () => void;
+  canSignInAgain?: (provider: string, account: string) => boolean;
+  onSignInAgain?: (provider: string, account: string) => void;
 };
 
 export function apiKeySource(card: ModelProviderCard): string | undefined {
@@ -142,37 +145,12 @@ function profileGroups(card: ModelProviderCard, drafts: Record<string, string[]>
   });
 }
 
-const PROFILE_KIND_KEYS = {
-  api_key: "modelProviders.profiles.kindApiKey",
-  token: "modelProviders.profiles.kindToken",
-  oauth: "modelProviders.profiles.kindOauth",
-} as const;
-
-export function profileIdentity(
-  profile: ProviderProfile,
-  profiles: readonly ProviderProfile[],
-  displayName = profile.displayName,
-): string {
-  const named = displayName || profile.email;
-  if (named) {
-    return named;
-  }
-  const kind = t(PROFILE_KIND_KEYS[profile.type]);
-  const sameKind = profiles.filter(
-    (candidate) =>
-      candidate.type === profile.type &&
-      !candidate.email &&
-      !(candidate === profile ? displayName : candidate.displayName),
-  );
-  return sameKind.length > 1
-    ? t("modelProviders.profiles.kindNumbered", {
-        kind,
-        number: String(sameKind.indexOf(profile) + 1),
-      })
-    : kind;
-}
-
-function ProfileIdentity(props: { profile: ProviderProfile; identity: string; avatar?: boolean }) {
+function ProfileIdentity(props: {
+  profile: ProviderProfile;
+  identity: string;
+  avatar?: boolean;
+  title?: string;
+}) {
   const meta = () => profileMeta(props.profile);
   return (
     <>
@@ -183,7 +161,7 @@ function ProfileIdentity(props: { profile: ProviderProfile; identity: string; av
       </Show>
       <div class="model-providers__profile-copy">
         <div class="filters">
-          <strong title={props.profile.profileId}>{props.identity}</strong>
+          <strong title={props.title}>{props.identity}</strong>
           <Show when={props.profile.planLabel}>
             {(label) => <span class="chip">{label()}</span>}
           </Show>
@@ -476,7 +454,8 @@ function ProviderProfileRow(
       ? logoutTarget()?.oauthAccountActions
       : undefined;
   const logoutLabel = () => t("modelProviders.logout.actionFor", { account: props.identity });
-  const canSignInAgain = () => needsOAuthSignIn(profile()) && props.canSignInAgain?.() === true;
+  const canSignInAgain = () =>
+    needsOAuthSignIn(profile()) && props.canSignInAgain?.(provider(), props.identity) === true;
   const logoutBlocked = () =>
     !props.canMutate ? (props.mutationBlockedReason ?? "") : logoutLabel();
   const logoutDisabled = () =>
@@ -560,7 +539,13 @@ function ProviderProfileRow(
       </Show>
       <Show
         when={renaming()}
-        fallback={<ProfileIdentity profile={profile()} identity={props.identity} />}
+        fallback={
+          <ProfileIdentity
+            profile={profile()}
+            identity={props.identity}
+            title={profile().profileId}
+          />
+        }
       >
         <ProfileNameEditor
           name={draft() ?? ""}
@@ -625,7 +610,7 @@ function ProviderProfileRow(
             aria-label={t("modelProviders.profiles.signInAgainFor", { account: props.identity })}
             title={!props.canMutate ? (props.mutationBlockedReason ?? "") : ""}
             disabled={!props.canMutate || props.loginBusy}
-            onClick={() => props.onSignInAgain?.()}
+            onClick={() => props.onSignInAgain?.(provider(), props.identity)}
           >
             {t("modelProviders.profiles.signInAgain")}
           </button>

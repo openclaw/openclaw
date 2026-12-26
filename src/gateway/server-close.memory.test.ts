@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
@@ -55,7 +55,7 @@ const beforeSettlement = (
   settlement: Promise<unknown>,
   signal: AbortSignal,
   phase: string,
-) => withinTest(awaitGateBeforeSettlement(gate, settlement, `Settled before ${phase}`), signal);
+) => waitForGate(gate, settlement, `Settled before ${phase}`, signal);
 
 async function createFixture(label: string) {
   const original = captureActivePluginRegistrySnapshot();
@@ -124,8 +124,7 @@ async function createFixture(label: string) {
 
 it("settles accepted Memory sync before closing its existing executor", async ({ signal }) => {
   const fixture = await createFixture("gateway-memory-sync-close");
-  const embeddingEntered = createDeferredCore();
-  const releaseEmbedding = createDeferredCore();
+  const embeddingGate = createEnteredGate();
   const closePreludeEntered = createDeferredCore();
   const beforeEmbedBatch = vi.fn(async () => {});
   fixture.config.memory!.search!.sources = ["memory"];
@@ -153,10 +152,7 @@ it("settles accepted Memory sync before closing its existing executor", async ({
       shared.db
         .prepare("SELECT lease_id FROM agent_database_leases WHERE path = ? ORDER BY lease_id")
         .all(agentPath);
-    beforeEmbedBatch.mockImplementation(async () => {
-      embeddingEntered.resolve();
-      await releaseEmbedding.promise;
-    });
+    beforeEmbedBatch.mockImplementation(embeddingGate.wait);
     const acceptedLeases = readLeases();
     expect(acceptedLeases.length).toBeGreaterThan(0);
     expect(requests()).toContainEqual(agentOpen);
@@ -177,11 +173,11 @@ it("settles accepted Memory sync before closing its existing executor", async ({
       },
     });
     void syncing.catch(() => {});
-    await beforeSettlement(embeddingEntered.promise, syncing, signal, "accepted embedding");
+    await beforeSettlement(embeddingGate.entered, syncing, signal, "accepted embedding");
     assert(closing, "Memory sync did not report progress before embedding");
     await beforeSettlement(closePreludeEntered.promise, closing, signal, "close prelude");
     expect(readLeases()).toEqual(acceptedLeases);
-    releaseEmbedding.resolve();
+    embeddingGate.release();
     await syncing;
     await closing;
     expect(requests()).not.toContainEqual(agentOpen);
@@ -197,7 +193,7 @@ it("settles accepted Memory sync before closing its existing executor", async ({
     expect(cached.get()).toMatchObject({ count: 0 });
     expect(live.all(agentPath)).toEqual([]);
   } finally {
-    releaseEmbedding.resolve();
+    embeddingGate.release();
     await Promise.allSettled([syncing, closing]);
     try {
       await fixture.cleanup();

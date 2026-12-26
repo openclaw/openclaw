@@ -6,6 +6,7 @@ import type {
   ModelDecisionCapabilities,
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { hasHttpUrlPrefix, isHttpsUrl } from "@openclaw/net-policy/url-protocol";
 import { validatePluginUiCapabilities } from "../../packages/gateway-protocol/src/plugin-ui-capabilities.js";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { normalizeTrimmedStringList } from "../../packages/normalization-core/src/string-normalization.js";
@@ -46,6 +47,11 @@ export const PLUGIN_MANIFEST_FILENAME = "openclaw.plugin.json";
 const MAX_PLUGIN_MANIFEST_BYTES = 256 * 1024;
 const CORE_RESERVED_PLUGIN_IDS = new Set(["node-mcp", "openclaw"]);
 const VALID_PLUGIN_KINDS: ReadonlySet<string> = new Set<PluginKind>(["memory", "context-engine"]);
+const MANIFEST_LINK_KEYS = [
+  ["homepage"],
+  ["privacyPolicyUrl", "privacyPolicyURL"],
+  ["termsOfServiceUrl", "termsOfServiceURL"],
+] as const;
 
 export function isCoreReservedPluginId(id: string): boolean {
   return CORE_RESERVED_PLUGIN_IDS.has(normalizePluginPolicyId(id));
@@ -53,6 +59,24 @@ export function isCoreReservedPluginId(id: string): boolean {
 
 function normalizeCatalogEntry(value: unknown) {
   return value === undefined ? undefined : (normalizeOptionalString(value) ?? "");
+}
+
+function readManifestLinks(raw: Record<string, unknown>, warnings: string[]) {
+  const links: Partial<Record<(typeof MANIFEST_LINK_KEYS)[number][0], string>> = {};
+  for (const keys of MANIFEST_LINK_KEYS) {
+    for (const key of keys) {
+      if (raw[key] === undefined) {
+        continue;
+      }
+      const link = normalizeOptionalString(raw[key]);
+      if (link && hasHttpUrlPrefix(link) && isHttpsUrl(link)) {
+        links[keys[0]] = link;
+        break;
+      }
+      warnings.push(`ignoring invalid plugin manifest ${key}: expected an absolute HTTPS URL`);
+    }
+  }
+  return links;
 }
 
 function parsePluginKind(raw: unknown): PluginKind | PluginKind[] | undefined {
@@ -511,6 +535,7 @@ export function loadPluginManifest(
   }
   const uiCapabilities = validatePluginUiCapabilities(raw.uiCapabilities);
   const recommendedPrompts = validatePluginRecommendedPrompts(raw.recommendedPrompts);
+  const recipes = capabilityNormalizers.validatePluginManifestRecipes(raw.recipes);
   const controlUiResult = loadPluginControlUiDeclaration({
     rootDir,
     controlUi: raw.controlUi,
@@ -536,22 +561,25 @@ export function loadPluginManifest(
     return fail(`invalid plugin manifest themes: ${themesResult.error}`);
   }
 
+  const warnings: string[] = [];
+  const links = readManifestLinks(raw, warnings);
+  if (!uiCapabilities.ok) {
+    warnings.push(`ignoring invalid plugin manifest uiCapabilities: ${uiCapabilities.error}`);
+  }
+  if (!recommendedPrompts.ok) {
+    warnings.push(
+      `ignoring invalid plugin manifest recommendedPrompts: ${recommendedPrompts.error}`,
+    );
+  }
+  if (!recipes.ok) {
+    warnings.push(`ignoring invalid plugin manifest recipes: ${recipes.error}`);
+  }
   return cacheResult({
     ok: true,
-    ...(!uiCapabilities.ok || !recommendedPrompts.ok
-      ? {
-          warnings: [
-            ...(!uiCapabilities.ok
-              ? [`ignoring invalid plugin manifest uiCapabilities: ${uiCapabilities.error}`]
-              : []),
-            ...(!recommendedPrompts.ok
-              ? [`ignoring invalid plugin manifest recommendedPrompts: ${recommendedPrompts.error}`]
-              : []),
-          ],
-        }
-      : {}),
+    ...(warnings.length ? { warnings } : {}),
     manifest: {
       ...manifestBeforeDashboard,
+      ...links,
       dashboard: dashboardResult.dashboard,
       controlUi: controlUiResult.value,
       ...(uiCapabilities.ok && uiCapabilities.capabilities !== undefined
@@ -560,6 +588,7 @@ export function loadPluginManifest(
       ...(recommendedPrompts.ok && recommendedPrompts.recommendedPrompts !== undefined
         ? { recommendedPrompts: recommendedPrompts.recommendedPrompts }
         : {}),
+      ...(recipes.ok && recipes.recipes !== undefined ? { recipes: recipes.recipes } : {}),
       themes: themesResult.themes,
       mcpServers: capabilityNormalizers.normalizeManifestMcpServers(raw.mcpServers),
       skills: normalizeTrimmedStringList(raw.skills),

@@ -7,7 +7,8 @@ export function canInviteNewFromMentions(context: ApplicationContext): boolean {
   return (
     context.config.current.openclawIdEnabled === true &&
     readGatewayOperatorAccess(snapshot).canAdmin &&
-    isGatewayMethodAdvertised(snapshot, "openclawId.authority") === true &&
+    (isGatewayMethodAdvertised(snapshot, "openclawId.membership") === true ||
+      isGatewayMethodAdvertised(snapshot, "openclawId.authority") === true) &&
     isGatewayMethodAdvertised(snapshot, "session.members.setAccess") === true
   );
 }

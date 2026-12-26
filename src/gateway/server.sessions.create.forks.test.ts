@@ -7,8 +7,13 @@ import {
   replaceDiscoveredContextTokenCache,
 } from "../agents/context-cache.js";
 import { resetContextWindowCacheForTest } from "../agents/context.test-support.js";
+import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
+import { enqueueFollowupRun } from "../auto-reply/reply/queue.js";
+import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import type { InternalFollowupRun } from "../auto-reply/reply/queue/types.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
+import { contextBudgetStatusFixture } from "../config/sessions/context-budget.test-support.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -19,6 +24,7 @@ import {
   isColdPluginRuntimeLoaded,
 } from "../plugins/test-helpers/cold-plugin-fixtures.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
+import { retireSessionControllerInput } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import {
   forkableClaudeCliBackend,
@@ -695,6 +701,194 @@ test.each<{
   },
 );
 
+test("sessions.create keeps explicit fork settings and validates the inherited model", async () => {
+  const { storePath } = await createSessionStoreDir();
+  testState.agentConfig = { model: { primary: "anthropic/claude-opus-5-6" } };
+  agentDiscoveryMock.enabled = true;
+  agentDiscoveryMock.models = [
+    {
+      id: "claude-opus-5-6",
+      name: "Selectable model",
+      provider: "anthropic",
+      reasoning: true,
+      contextWindows: [
+        { id: "200k", label: "200K", contextWindow: 200_000 },
+        { id: "1m", label: "1M", contextWindow: 1_000_000 },
+      ],
+      contextWindowDefault: "1m",
+    },
+    {
+      id: "gpt-4.1",
+      name: "Non-reasoning parent model",
+      provider: "openai",
+      reasoning: false,
+      contextWindows: [{ id: "128k", label: "128K", contextWindow: 128_000 }],
+      contextWindowDefault: "128k",
+    },
+  ];
+  const parentKey = "agent:main:main";
+  const pinnedParentKey = "agent:main:pinned-parent";
+  const defaultParentKey = "agent:main:default-parent";
+  const wideParentKey = "agent:main:wide-parent";
+  const existingTargetKey = "agent:main:existing-target";
+  const pinnedSelection = {
+    providerOverride: "openai",
+    modelOverride: "gpt-4.1",
+    contextWindow: "128k",
+    thinkingLevel: "off",
+  };
+  await writeSessionStore({
+    entries: {
+      [parentKey]: sessionStoreEntry("sess-parent", {
+        contextWindow: "200k",
+        thinkingLevel: "low",
+      }),
+      [pinnedParentKey]: sessionStoreEntry("sess-pinned-parent", pinnedSelection),
+      [defaultParentKey]: sessionStoreEntry("sess-default-parent", {
+        ...pinnedSelection,
+        modelOverrideSource: "default",
+        contextWindow: "200k",
+        thinkingLevel: "low",
+      }),
+      [wideParentKey]: sessionStoreEntry("sess-wide-parent", { contextWindow: "1m" }),
+      [existingTargetKey]: sessionStoreEntry("sess-existing-target", {
+        modelProvider: "anthropic",
+        model: "claude-opus-5-6",
+        contextWindow: "200k",
+        contextTokens: 200_000,
+        contextTokensSource: "runtime",
+        contextBudgetStatus: contextBudgetStatusFixture({
+          provider: "anthropic",
+          model: "claude-opus-5-6",
+          sessionId: "sess-existing-target",
+        }),
+      }),
+    },
+  });
+  for (const [sessionKey, sessionId] of [
+    [parentKey, "sess-parent"],
+    [pinnedParentKey, "sess-pinned-parent"],
+    [defaultParentKey, "sess-default-parent"],
+  ] as const) {
+    await seedSessionTranscript({
+      sessionId,
+      sessionKey,
+      storePath,
+      messages: [
+        { role: "assistant", content: [{ type: "text", text: "saved reply" }], stopReason: "stop" },
+      ],
+    });
+  }
+
+  for (const [patch, expected] of [
+    [{ contextWindow: "1m" }, { contextWindow: "1m", thinkingLevel: "low" }],
+    [{ thinkingLevel: "high" }, { contextWindow: "200k", thinkingLevel: "high" }],
+    [{}, { contextWindow: "200k", thinkingLevel: "low" }],
+  ] as const) {
+    const created = await directSessionReq<CreatedSession>("sessions.create", {
+      parentSessionKey: parentKey,
+      fork: true,
+      ...patch,
+    });
+    expect(created.ok, JSON.stringify(created.error)).toBe(true);
+    const key = requireNonEmptyString(created.payload?.key, "created session key");
+    expect(created.payload?.entry).toMatchObject(expected);
+    expect(loadSessionEntry({ sessionKey: key, storePath })).toMatchObject(expected);
+  }
+  for (const [name, patch, message] of [
+    ["thinking", { thinkingLevel: "high" }, /thinkingLevel.*(?:not supported|use off)/i],
+    ["context", { contextWindow: "1m" }, /contextWindow/i],
+  ] as const) {
+    const key = `agent:main:rejected-fork-${name}`;
+    const rejected = await directSessionReq("sessions.create", {
+      key,
+      parentSessionKey: pinnedParentKey,
+      fork: true,
+      ...patch,
+    });
+    expect(rejected.ok, JSON.stringify(rejected)).toBe(false);
+    expect(rejected.error).toMatchObject({
+      code: "INVALID_REQUEST",
+      message: expect.stringMatching(message),
+    });
+    expect(loadSessionEntry({ sessionKey: key, storePath })).toBeUndefined();
+  }
+  const inheritedModel = await directSessionReq<CreatedSession>("sessions.create", {
+    parentSessionKey: pinnedParentKey,
+    fork: true,
+    contextWindow: "128k",
+  });
+  expect(inheritedModel.ok, JSON.stringify(inheritedModel.error)).toBe(true);
+  expect(inheritedModel.payload?.entry).toMatchObject(pinnedSelection);
+  const inheritedKey = requireNonEmptyString(inheritedModel.payload?.key, "inherited model key");
+  expect(loadSessionEntry({ sessionKey: inheritedKey, storePath })).toMatchObject(pinnedSelection);
+  expect(loadSessionEntry({ sessionKey: pinnedParentKey, storePath })).toMatchObject(
+    pinnedSelection,
+  );
+  expect(loadSessionEntry({ sessionKey: parentKey, storePath })).toMatchObject({
+    contextWindow: "200k",
+    thinkingLevel: "low",
+  });
+
+  expect(loadSessionEntry({ sessionKey: existingTargetKey, storePath })).toMatchObject({
+    contextWindow: "200k",
+    contextTokens: 200_000,
+    contextTokensSource: "runtime",
+  });
+  const reused = await directSessionReq<CreatedSession>(
+    "sessions.create",
+    { key: existingTargetKey, parentSessionKey: wideParentKey, contextWindow: "1m" },
+    {
+      client: {
+        connect: gatewayConnect(["operator.admin"]),
+      },
+    },
+  );
+  expect(reused.ok, JSON.stringify(reused.error)).toBe(true);
+  expect(reused.payload?.entry.contextWindow).toBe("1m");
+  const updated = loadSessionEntry({ sessionKey: existingTargetKey, storePath });
+  for (const entry of [reused.payload?.entry, updated]) {
+    expect
+      .soft(entry?.contextTokens, "changed target must clear context accounting")
+      .toBeUndefined();
+    expect
+      .soft(entry?.contextTokensSource, "changed target must clear context accounting")
+      .toBeUndefined();
+    expect
+      .soft(entry?.contextBudgetStatus, "changed target must clear context accounting")
+      .toBeUndefined();
+  }
+  const followingDefault = await directSessionReq<CreatedSession>("sessions.create", {
+    parentSessionKey: defaultParentKey,
+    fork: true,
+    thinkingLevel: "high",
+    contextWindow: "1m",
+  });
+  expect(
+    followingDefault.ok,
+    `default-following model must use its current default: ${JSON.stringify(followingDefault.error)}`,
+  ).toBe(true);
+  expect(followingDefault.payload).toMatchObject({
+    entry: { modelOverrideSource: "default", thinkingLevel: "high", contextWindow: "1m" },
+    resolved: { modelProvider: "anthropic", model: "claude-opus-5-6" },
+  });
+  const defaultKey = requireNonEmptyString(
+    followingDefault.payload?.key,
+    "default-following child key",
+  );
+  expect(loadSessionEntry({ sessionKey: defaultKey, storePath })).toMatchObject({
+    modelOverrideSource: "default",
+    thinkingLevel: "high",
+    contextWindow: "1m",
+  });
+  expect(loadSessionEntry({ sessionKey: defaultParentKey, storePath })).toMatchObject({
+    ...pinnedSelection,
+    modelOverrideSource: "default",
+    contextWindow: "200k",
+    thinkingLevel: "low",
+  });
+});
+
 test("sessions.create preserves write-scoped fresh selection but gates adopted rows", async () => {
   const { storePath } = await createSessionStoreDir();
   agentDiscoveryMock.enabled = true;
@@ -870,6 +1064,43 @@ test("sessions.create preserves write-scoped fresh selection but gates adopted r
     message: "missing scope: operator.admin",
   });
 
+  const profile = prepareCandidateModelProfile({
+    provider: "openai",
+    modelId: "gpt-test-a",
+    wireModelId: "gpt-test-a",
+    runtime: "openclaw",
+  });
+  const queueSelection = (pathForStore: string) => {
+    const queued: InternalFollowupRun = createQueueTestRun(
+      { prompt: "queued" },
+      {
+        sessionKey: existingKey,
+        sessionId: "sess-existing",
+        agentId: "main",
+        model: "gpt-test-a",
+        thinkLevel: "low",
+        config: getRuntimeConfig(),
+        hasSessionModelOverride: true,
+        modelOverrideSource: "user",
+      },
+    );
+    queued.run.preparedModelProfile = profile;
+    expect(
+      enqueueFollowupRun(existingKey, queued, { mode: "followup" }, "none", undefined, false, {
+        storePath: pathForStore,
+      }),
+    ).toBe(true);
+    const input = expectDefined(queued.controllerInput, "queued selection");
+    onTestFinished(async () => {
+      retireSessionControllerInput(input);
+      await input.settlement.promise;
+    });
+    return queued;
+  };
+  const foreign = queueSelection(path.join(path.dirname(storePath), "other", "sessions.json"));
+  const primary = queueSelection(storePath);
+  expect(primary.controllerInput?.mailbox).not.toBe(foreign.controllerInput?.mailbox);
+
   const admin = await directSessionReq<CreatedSession>(
     "sessions.create",
     { key: existingKey, model: "openai/gpt-test-b", thinkingLevel: "high", fastMode: true },
@@ -883,6 +1114,10 @@ test("sessions.create preserves write-scoped fresh selection but gates adopted r
     fastMode: true,
   });
   expect(admin.payload?.entry?.contextWindow).toBeUndefined();
+  expect(primary.run).toMatchObject({ model: "gpt-test-b", thinkLevel: "high" });
+  expect(primary.run.preparedModelProfile).toBeUndefined();
+  expect(foreign.run).toMatchObject({ model: "gpt-test-a", thinkLevel: "low" });
+  expect(foreign.run.preparedModelProfile).toBe(profile);
   const stored = loadSessionEntry({ sessionKey: existingKey, storePath });
   expect(stored?.modelOverride).toBe("gpt-test-b");
   expect(stored?.contextWindow).toBeUndefined();

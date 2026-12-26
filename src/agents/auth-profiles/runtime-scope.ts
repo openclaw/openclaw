@@ -9,6 +9,11 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import type { AuthProfileStore } from "./types.js";
 
+export const catalogAuthProfileScope = resolveGlobalSingleton(
+  Symbol.for("openclaw.catalogAuthProfileScope"),
+  () => new AsyncLocalStorage<(store: AuthProfileStore) => AuthProfileStore>(),
+);
+
 type AuthProfileRuntimeMode =
   | { kind: "env-only" }
   | { kind: "agent-dir"; agentDir: string; sharedStore?: AuthProfileStore; env: NodeJS.ProcessEnv };

@@ -164,7 +164,11 @@ it("rejects missing placeholders in artifact-derived macOS strings before writin
     );
     probe.catalogs.set(
       path.resolve("apps/.i18n/native/fr.json"),
-      JSON.stringify(artifact({ [id]: "Restant" })),
+      JSON.stringify({
+        version: 3,
+        locale: "fr",
+        translations: { [`native.android.remaining ${id}`]: "Restant" },
+      }),
     );
     await expect(apple.compileMacosLocalizations(output)).rejects.toThrow(
       'placeholder drift in fr for "Remaining %@"',

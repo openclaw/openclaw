@@ -12,6 +12,7 @@ import { clearOpenClawDatabaseQuarantine } from "../state/openclaw-quarantine-st
 import { seedOpenClawDatabaseQuarantine } from "../state/openclaw-quarantine-store.test-support.js";
 import {
   closeOpenClawStateDatabaseByPath,
+  closeOpenClawStateDatabaseByPathAsync,
   openClawStateDatabaseCache,
   recordOpenClawStateDatabaseOpenFailure,
 } from "../state/openclaw-state-db-cache.js";
@@ -666,7 +667,7 @@ describe("plugin-state-store.errors", () => {
     const store = openAsyncStore({ namespace: "quarantine" });
     await store.register("k", true);
     const path = resolveOpenClawStateSqlitePath();
-    closePluginStateDatabase();
+    await closeOpenClawStateDatabaseByPathAsync(path);
     const expected = {
       code: "PLUGIN_STATE_OPEN_FAILED",
       path,

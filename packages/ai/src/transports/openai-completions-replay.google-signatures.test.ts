@@ -15,7 +15,7 @@ function replayedTool(
   options: {
     sourceApi?: string;
     thoughtSignature?: string;
-  } = {},
+  },
 ) {
   const assistant = {
     ...createAssistantOutput(model),
@@ -124,6 +124,13 @@ it.each([
   ["unsigned gemini-3-flash-preview", geminiModel, undefined, undefined, google(skip)],
   ["unsigned gemini-3.8-flash", gemini("gemini-3.8-flash"), undefined, undefined, google(skip)],
   ["unsigned gemini-4-argon", gemini("gemini-4-argon"), undefined, undefined, google(skip)],
+  [
+    "unsigned mapped gemini-helium",
+    { ...gemini("gemini-helium"), thinkingLevelMap: { minimal: "minimal", xhigh: "xhigh" } },
+    undefined,
+    undefined,
+    google(skip),
+  ],
 ] as const)("replays %s", (_name, model, sourceApi, thoughtSignature, expected) => {
   expect(replayedTool(model, { sourceApi, thoughtSignature })).toEqual(expected);
 });

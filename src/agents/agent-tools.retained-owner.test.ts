@@ -10,6 +10,7 @@ import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { createOpenClawCodingToolsInternalAsync } from "./agent-tools.js";
 import { createAgentTurnTaintState } from "./embedded-agent-runner/run/turn-taint-state.js";
+import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import {
   withGatewayToolCallerIdentity,
   getGatewayToolCallerIdentity,
@@ -100,13 +101,7 @@ it.each([
                   }),
               pluginExecutionAuthority: authority,
               isTurnTainted: taint.isTainted,
-              toolConstructionPlan: {
-                includeBaseCodingTools: false,
-                includeShellTools: false,
-                includeChannelTools: false,
-                includeOpenClawTools: true,
-                includePluginTools: false,
-              },
+              toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
             });
             const gateway = tools.find((tool) => tool.name === toolName);
             if (policyDenied) {
@@ -253,13 +248,7 @@ it.each(["sessions", "portal"] as const)(
                   trigger: "event",
                   inputProvenance: { kind: "internal_system" },
                   pluginExecutionAuthority: authority,
-                  toolConstructionPlan: {
-                    includeBaseCodingTools: false,
-                    includeShellTools: false,
-                    includeChannelTools: false,
-                    includeOpenClawTools: true,
-                    includePluginTools: false,
-                  },
+                  toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
                 });
                 const tool = tools.find((value) => value.name === toolName);
                 assert(tool);

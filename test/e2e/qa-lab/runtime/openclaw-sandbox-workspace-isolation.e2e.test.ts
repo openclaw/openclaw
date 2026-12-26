@@ -22,6 +22,7 @@ import {
 import { readObjectPath } from "../../../../src/shared/dot-path.js";
 import { loadBundledPluginFacade } from "../../../../src/test-utils/bundled-plugin-public-surface.js";
 import { captureEnv, setTestEnvValue } from "../../../../src/test-utils/env.js";
+import { cleanupSessionStateForTest } from "../../../../src/test-utils/session-state-cleanup.js";
 
 afterEach(clearRuntimeConfigSnapshot);
 
@@ -96,6 +97,7 @@ async function createFixture(name: string, prefix: string) {
         await execDocker(["rm", "-f", runtimeId], { allowFailure: true });
       }
       await beforeRestore?.();
+      await cleanupSessionStateForTest({ stateDir, rootPath: root });
       env.restore();
       await fs.rm(root, { recursive: true, force: true });
     },

@@ -4,6 +4,8 @@ scenario:
   id: agent-run-identity-inspection
   surface: gateway
   coverage:
+    primary:
+      - gateway.identity-and-decision-receipts
     secondary:
       - gateway.identity-and-presence-apis
   objective: Verify an operator can inspect one local execution, discover repeated same-session executions, and select each immutable identity context through the audit CLI before and after Gateway restart.

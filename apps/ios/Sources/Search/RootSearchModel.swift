@@ -64,8 +64,17 @@ struct RootSearchPageResults {
         if changedQuery {
             self.ids = ranked
         } else {
+            let matching = Set(RootSearchRanking.pages(base: base + catalog, catalog: [], query: query).map(\.id))
+            self.ids.removeAll { !matching.contains($0) }
             let seen = Set(self.ids)
-            self.ids += ranked.filter { !seen.contains($0) }.prefix(max(0, ranked.count - seen.count))
+            let baseIDs = Set(base.map(\.id))
+            var catalogVacancies = RootSearchRanking.catalogLimit - seen.subtracting(baseIDs).count
+            self.ids += ranked.filter { id in
+                guard !seen.contains(id) else { return false }
+                if baseIDs.contains(id) { return true }
+                catalogVacancies -= 1
+                return catalogVacancies >= 0
+            }
         }
         let byID = Dictionary((base + catalog).lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.pages = self.ids.compactMap { byID[$0] }
@@ -351,7 +360,7 @@ final class RootSearchModel {
         await skills
     }
 
-    private func load(_ kind: NativeToolSettingsScreen.Kind, agentID: String, namesOnly: Bool, request: Request) async {
+    private func load(_ kind: NativeToolSettingsKind, agentID: String, namesOnly: Bool, request: Request) async {
         var params: [String: AnyCodable] = namesOnly ? ["projection": AnyCodable("names")] : [:]
         if kind == .skills { params["agentId"] = AnyCodable(agentID) }
         let read = OpenClawChatGatewayRequest(method: kind.readMethod, params: params, timeoutMs: 15000)

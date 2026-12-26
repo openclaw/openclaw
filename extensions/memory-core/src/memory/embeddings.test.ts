@@ -114,6 +114,43 @@ describe("createEmbeddingProvider", () => {
     ).rejects.toThrow(missingBedrockCredentialsError.message);
   });
 
+  it.each(["primary", "fallback"] as const)(
+    "does not run setup-error hooks after a cancelled %s factory settles",
+    async (phase) => {
+      const controller = new AbortController();
+      const cancelled = new Error("Embedding setup cancelled");
+      const formatSetupError = vi.fn(coerceErrorMessage);
+      const cancelledCreate: MemoryEmbeddingProviderAdapter["create"] = async () => {
+        await Promise.resolve();
+        controller.abort(cancelled);
+        throw missingBedrockCredentialsError;
+      };
+      registerTestMemoryAdapter(
+        createMissingCredentialsAdapter(
+          phase === "primary" ? { create: cancelledCreate, formatSetupError } : {},
+        ),
+      );
+      const fallbackCreate = vi.fn(cancelledCreate);
+      registerTestMemoryAdapter({
+        id: "ollama",
+        create: fallbackCreate,
+        formatSetupError,
+      });
+
+      await expect(
+        createEmbeddingProvider({
+          ...createOptions("bedrock"),
+          fallback: "ollama",
+          signal: controller.signal,
+        }),
+      ).rejects.toBe(cancelled);
+      expect(formatSetupError).not.toHaveBeenCalled();
+      if (phase === "primary") {
+        expect(fallbackCreate).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("drops the fallback remote config when it contains only primary-provider fields", () => {
     expect(resolveEmbeddingProviderFallbackRemote(undefined)).toBeUndefined();
     expect(
@@ -252,6 +289,8 @@ describe("createEmbeddingProvider", () => {
     expect(fallbackCreate).toHaveBeenCalledWith(
       expect.objectContaining({ provider: "ollama", model: expectedModel }),
     );
+    expect(fallbackCreate.mock.calls[0]![0]).not.toHaveProperty("dimensions");
+
     expect(result.provider?.model).toBe(expectedModel);
   });
 

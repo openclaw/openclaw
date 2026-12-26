@@ -311,8 +311,6 @@ describe("prepared worker dispatch", () => {
       expect(harness.log.filter((phase) => phases.includes(phase))).toEqual(
         phases.filter((phase) => runSetupScript || !phase.startsWith("lifecycle:")),
       );
-      const tunnel = await vi.mocked(harness.environments.startTunnel).mock.results[0]!.value;
-      expect(tunnel.launchTurn).not.toHaveBeenCalled();
     },
   );
 

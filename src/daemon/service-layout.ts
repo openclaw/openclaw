@@ -131,6 +131,12 @@ function resolveSystemdScopeFromServicePath(
 }
 
 export function resolveServiceEntrypointIndex(args: readonly string[]): number | undefined {
+  return resolveServiceInvocation(args)?.entrypoint;
+}
+
+export function resolveServiceInvocation(
+  args: readonly string[],
+): { entrypoint: number; kind: "gateway" | "node" } | undefined {
   const { position: script } = isStandaloneRuntimeExecutable(args[0] ?? "")
     ? { position: { kind: "not-runtime" } }
     : resolveRuntimeScriptPosition(args);
@@ -156,8 +162,9 @@ export function resolveServiceEntrypointIndex(args: readonly string[]): number |
       }
       command += consumed;
     }
-    if (args[command] === "gateway" || (args[command] === "node" && args[command + 1] === "run")) {
-      return entrypoint;
+    const kind = args[command];
+    if (kind === "gateway" || (kind === "node" && args[command + 1] === "run")) {
+      return { entrypoint, kind };
     }
   }
   return undefined;
@@ -350,6 +357,26 @@ export async function gatewayServiceCommandOverlapsPhysicalInstallation(
     return true;
   }
   return haveSameDirectoryIdentity(destination, serving);
+}
+
+export async function gatewayServiceCommandUsesTree(
+  root: string,
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+): Promise<boolean> {
+  const index = resolveServiceEntrypointIndex(command.programArguments);
+  const raw = index === undefined ? undefined : command.programArguments[index];
+  const cwd = command.workingDirectory;
+  const entry =
+    raw &&
+    (path.isAbsolute(raw) ? raw : cwd && path.isAbsolute(cwd) ? path.resolve(cwd, raw) : undefined);
+  if (!entry) {
+    return true;
+  }
+  const [rootReal, entryReal] = await Promise.all([tryRealpath(root), tryRealpath(entry)]);
+  return (
+    isPathInside(rootReal, entryReal) ||
+    (await haveSameDirectoryIdentity(rootReal, path.dirname(entryReal)))
+  );
 }
 
 export async function gatewayServiceCommandMatchesRoot(

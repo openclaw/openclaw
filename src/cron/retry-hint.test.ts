@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatSessionWorkStartChange } from "../config/sessions/work-start-error.js";
 import { resolveCronExecutionRetryHint } from "./retry-hint.js";
 import {
   preExecutionTimeoutErrorMessage,
@@ -53,6 +54,8 @@ describe("resolveCronExecutionRetryHint", () => {
       'CronSessionLifecycleClaimError: Session "agent:main:cron:job-1" changed while starting work. Retry.',
       'Error: Session "agent:main:cron:job-1" changed while starting work. Retry.',
       'Error: Session "agent:main:cron:job-1" was deleted while starting work. Retry.',
+      `CronSessionLifecycleClaimError: ${formatSessionWorkStartChange("agent:main:cron:job-1", "cron claim lost")}`,
+      `Error: ${formatSessionWorkStartChange("agent:main:cron:job-1", "session replaced")}`,
     ]) {
       expect(resolveCronExecutionRetryHint({ error: message, retryOn: ["network"] })).toEqual({
         retryable: true,
