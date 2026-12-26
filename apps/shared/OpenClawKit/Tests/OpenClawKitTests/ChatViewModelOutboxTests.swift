@@ -93,6 +93,7 @@ private struct OutboxSendError: Error, LocalizedError {
 
 actor OutboxTransportState {
     enum BranchListingBehavior: Sendable {
+        case branches([OpenClawChatSessionBranch])
         case unsupportedTransport
         case legacyAdminScopeRejection
         case unknownMethodRejection
@@ -359,6 +360,8 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
     {
         await self.state.branchListGate?.wait()
         switch await self.state.recordBranchListing() {
+        case let .branches(branches):
+            return OpenClawChatSessionBranchesResponse(branches: branches)
         case .unsupportedTransport:
             throw NSError(
                 domain: "OpenClawChatTransport",
@@ -1528,6 +1531,44 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.sentMessages == [queued.text])
         #expect(await transport.state.branchListCalls == 1)
         #expect(model.outboxRetryTask == nil)
+    }
+
+    @Test(arguments: [true, false]) @MainActor
+    func `a background chat with several branches sends only while it is on the same one`(
+        isSameBranch: Bool) async throws
+    {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let scope = OpenClawChatOutboxScope(sessionKey: "other", agentID: "main")
+        try #require(await store.updateLastActiveLeafEntryID("last-read", expectedEpoch: 0, for: scope))
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "background", text: "Written offline", createdAt: Date().timeIntervalSince1970, sessionKey: "other")))
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = .branches([("new-tip", true), ("abandoned", false)].map { id, active in
+                OpenClawChatSessionBranch(
+                    leafEntryId: id, headline: "", messageCount: 2, updatedAt: nil, active: active)
+            })
+            $0.staleHistoryRows = [AnyCodable([
+                "role": "assistant",
+                "content": [["type": "text", "text": "Earlier reply"]],
+                "timestamp": 1000.0,
+                "__openclaw": ["id": isSameBranch ? "last-read" : "another-path"],
+            ] as [String: Any])]
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [60000])
+        defer { model.detachTransport() }
+        model.applyTransportHealth(true)
+        while await store.loadCommands().contains(where: { $0.status == .queued || $0.status == .sending }) {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        #expect(await transport.state.sentMessages == (isSameBranch ? ["Written offline"] : []))
+        #expect(await store.loadCommands().map(\.status) == [isSameBranch ? .awaitingConfirmation : .failed])
     }
 
     @Test @MainActor func `reconnect backs off a failed branch lookup without consuming a send attempt`() async throws {

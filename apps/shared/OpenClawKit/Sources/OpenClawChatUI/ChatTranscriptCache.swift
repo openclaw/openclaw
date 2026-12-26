@@ -1155,7 +1155,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                         lastError: lastError)
                     invalidated = true
                 } else {
-                    let advancedOnActivePath = previousState.lastActiveLeafEntryID.map {
+                    let isOnlyPath = leaf != nil && branchLeafEntryIDs.count == 1
+                    let advancedOnActivePath = isOnlyPath || previousState.lastActiveLeafEntryID.map {
                         activeTranscriptEntryIDs.contains($0)
                     } ?? false
                     if previousState.lastActiveLeafEntryID != leaf,
