@@ -1003,6 +1003,28 @@ it("doesn't read the reconnect list for a closed dialog", async () => {
   expect(request).toHaveBeenCalledExactlyOnceWith("openclawId.status", {});
 });
 
+it("keeps checking while the Gateway is due to restart the tunnel", async () => {
+  useWaitTimers();
+  const retrying: OpenClawIdStatusResult = {
+    ...active,
+    status: { state: "on", tunnel: { state: "unavailable", retryInMs: 60_000 } },
+  };
+  const { request } = open(retrying);
+  await shows("Starting remote access");
+  request.mockResolvedValueOnce(retrying);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Starting remote access");
+  expect(refreshButton()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
+
+it("offers Refresh at once when the tunnel won't restart by itself", async () => {
+  open({ ...active, status: { state: "on", tunnel: { state: "unavailable" } } });
+  await shows("isn’t ready yet");
+  expect(refreshButton()).toBeDefined();
+});
+
 it("offers Refresh again on time when the read it started hangs", async () => {
   useWaitTimers();
   const { request } = open({ ...active, status: { state: "failed" } });

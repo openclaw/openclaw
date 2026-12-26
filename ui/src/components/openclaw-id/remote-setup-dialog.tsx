@@ -110,7 +110,7 @@ function connecting({ status }: OpenClawIdStatusResult) {
       return {
         failed:
           (state !== "on" && state !== "standby") ||
-          tunnel?.state === "unavailable" ||
+          (tunnel?.state === "unavailable" && tunnel.retryInMs === undefined) ||
           tunnel?.state === "key_refused",
         waiting: "openclawId.standbyChecking",
         stopped: "openclawId.remoteNotReady",
@@ -128,6 +128,7 @@ function progressKey(next: OpenClawIdStatusResult) {
     status.reason,
     status.tunnel?.state,
     status.tunnel?.relayOnline,
+    status.tunnel?.retryInMs !== undefined,
     link.linked,
     pendingSetup?.bindingDigest,
   ]);
