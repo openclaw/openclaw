@@ -33,45 +33,62 @@ describe("resolveContextEngineCompletionRuntimeContext verified window provenanc
 
   it.each([
     [
-      "modelsConfig 1M window",
-      { tokens: 1_048_576, source: "modelsConfig" as const },
+      "verified 1M window without lower input cap",
+      200_000,
       1_048_576,
-      1_048_576,
-      1_048_576,
-    ],
-    [
-      "model catalog 1M window",
-      { tokens: 1_048_576, source: "model" as const },
       1_048_576,
       1_048_576,
       1_048_576,
     ],
     [
-      "modelsConfig 1M window capped to smaller effective budget",
-      { tokens: 180_000, referenceTokens: 1_048_576, source: "modelsConfig" as const },
+      "verified 1M window with lower configured contextTokens cap",
+      200_000,
+      1_048_576,
       180_000,
       1_048_576,
       180_000,
     ],
     [
-      "synthetic default fallback stays placeholder",
-      { tokens: 200_000, source: "default" as const },
-      200_000,
-      200_000,
-      200_000,
+      "already-resolved 1M modelContextWindow with lower input cap and no separate verified window",
+      1_048_576,
+      undefined,
+      180_000,
+      1_048_576,
+      180_000,
     ],
     [
-      "agentContextTokens source does not override model window",
-      { tokens: 180_000, source: "agentContextTokens" as const },
+      "catalog 1.05M modelContextWindow with lower catalog contextTokens cap",
+      1_050_000,
+      1_050_000,
+      272_000,
+      1_050_000,
+      272_000,
+    ],
+    [
+      "synthetic placeholder without verified window stays placeholder",
+      200_000,
+      undefined,
       180_000,
       200_000,
       180_000,
     ],
   ])(
     "handles unpinned matching plugin-harness turn with %s",
-    (_label, contextWindowInfo, contextTokenBudget, expectedWindow, expectedBudget) => {
+    (
+      _label,
+      modelContextWindow,
+      verifiedModelContextWindow,
+      contextTokenBudget,
+      expectedWindow,
+      expectedBudget,
+    ) => {
       const context = resolveContextEngineCompletionRuntimeContext(
-        { ...baseParams, contextTokenBudget, contextWindowInfo },
+        {
+          ...baseParams,
+          modelContextWindow,
+          verifiedModelContextWindow,
+          contextTokenBudget,
+        },
         sameModelResult,
         false,
         undefined,
@@ -85,12 +102,12 @@ describe("resolveContextEngineCompletionRuntimeContext verified window provenanc
     },
   );
 
-  it("keeps runtime-reported capacity ahead of configured fallback while preserving host budget", () => {
-    const context = resolveContextEngineCompletionRuntimeContext(
+  it("keeps uncapped runtime capacity ahead of verified window while rejecting capped runtime-configured overrides", () => {
+    const uncapped = resolveContextEngineCompletionRuntimeContext(
       {
         ...baseParams,
-        contextTokenBudget: 1_048_576,
-        contextWindowInfo: { tokens: 1_048_576, source: "modelsConfig" },
+        contextTokenBudget: 180_000,
+        verifiedModelContextWindow: 1_048_576,
       },
       {
         ...sameModelResult,
@@ -100,20 +117,84 @@ describe("resolveContextEngineCompletionRuntimeContext verified window provenanc
       false,
       undefined,
     );
-    expect(context).toEqual({
+    expect(uncapped).toEqual({
       provider: baseParams.provider,
       modelId: baseParams.modelId,
       modelContextWindow: 900_000,
-      tokenBudget: 1_048_576,
+      tokenBudget: 180_000,
+    });
+
+    const cappedUnpinned = resolveContextEngineCompletionRuntimeContext(
+      {
+        ...baseParams,
+        modelContextWindow: 1_048_576,
+        verifiedModelContextWindow: 1_048_576,
+        contextTokenBudget: 180_000,
+        authoredContextTokenCap: 180_000,
+      },
+      {
+        ...sameModelResult,
+        contextTokens: 180_000,
+        contextTokensSource: "runtime-configured",
+      },
+      false,
+      undefined,
+    );
+    expect(cappedUnpinned).toEqual({
+      provider: baseParams.provider,
+      modelId: baseParams.modelId,
+      modelContextWindow: 1_048_576,
+      tokenBudget: 180_000,
+    });
+
+    const cappedPinnedWithVerifiedWindow = resolveContextEngineCompletionRuntimeContext(
+      {
+        ...baseParams,
+        verifiedModelContextWindow: 1_048_576,
+        authoredContextTokenCap: 180_000,
+      },
+      {
+        ...sameModelResult,
+        contextTokens: 180_000,
+        contextTokensSource: "runtime-configured",
+      },
+      true,
+      undefined,
+    );
+    expect(cappedPinnedWithVerifiedWindow).toEqual({
+      provider: baseParams.provider,
+      modelId: baseParams.modelId,
+      modelContextWindow: 1_048_576,
+      tokenBudget: 180_000,
+    });
+
+    const cappedPinnedWithoutVerifiedWindow = resolveContextEngineCompletionRuntimeContext(
+      {
+        ...baseParams,
+        authoredContextTokenCap: 500_000,
+      },
+      {
+        ...sameModelResult,
+        contextTokens: 475_000,
+        contextTokensSource: "runtime-configured",
+      },
+      true,
+      undefined,
+    );
+    expect(cappedPinnedWithoutVerifiedWindow).toEqual({
+      provider: baseParams.provider,
+      modelId: baseParams.modelId,
+      modelContextWindow: 475_000,
+      tokenBudget: 475_000,
     });
   });
 
-  it("never leaks verified window metadata across a model switch or synthetic default on pinned turns", () => {
+  it("never leaks verified window metadata across a model switch or unverified pinned turns", () => {
     const switched = resolveContextEngineCompletionRuntimeContext(
       {
         ...baseParams,
         contextTokenBudget: 1_048_576,
-        contextWindowInfo: { tokens: 1_048_576, source: "modelsConfig" },
+        verifiedModelContextWindow: 1_048_576,
       },
       {
         ...createAttemptResult(),
@@ -124,28 +205,13 @@ describe("resolveContextEngineCompletionRuntimeContext verified window provenanc
     );
     expect(switched).toEqual({ provider: "other-provider", modelId: "other-model" });
 
-    const pinnedWithoutProvenance = resolveContextEngineCompletionRuntimeContext(
-      { ...baseParams },
+    const pinnedWithoutVerifiedWindow = resolveContextEngineCompletionRuntimeContext(
+      { ...baseParams, contextTokenBudget: 180_000 },
       sameModelResult,
       true,
       undefined,
     );
-    expect(pinnedWithoutProvenance).toEqual({
-      provider: baseParams.provider,
-      modelId: baseParams.modelId,
-    });
-
-    const pinnedWithSyntheticDefault = resolveContextEngineCompletionRuntimeContext(
-      {
-        ...baseParams,
-        contextTokenBudget: 200_000,
-        contextWindowInfo: { tokens: 200_000, source: "default" },
-      },
-      sameModelResult,
-      true,
-      undefined,
-    );
-    expect(pinnedWithSyntheticDefault).toEqual({
+    expect(pinnedWithoutVerifiedWindow).toEqual({
       provider: baseParams.provider,
       modelId: baseParams.modelId,
     });
@@ -153,8 +219,8 @@ describe("resolveContextEngineCompletionRuntimeContext verified window provenanc
     const pinnedWithVerifiedSameModel = resolveContextEngineCompletionRuntimeContext(
       {
         ...baseParams,
-        contextTokenBudget: 1_048_576,
-        contextWindowInfo: { tokens: 1_048_576, source: "modelsConfig" },
+        contextTokenBudget: 180_000,
+        verifiedModelContextWindow: 1_048_576,
       },
       sameModelResult,
       true,

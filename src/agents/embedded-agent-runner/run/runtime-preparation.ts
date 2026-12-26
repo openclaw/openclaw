@@ -603,7 +603,9 @@ export async function prepareEmbeddedRunTransport(input: {
           agentHarness,
           pluginHarnessOwnsTransport,
           effectiveModel: models.effective,
-          modelContextWindow: models.runtime.contextWindow,
+          modelContextWindow:
+            resolvedRuntimeModel.verifiedModelContextWindow ?? models.runtime.contextWindow,
+          verifiedModelContextWindow: resolvedRuntimeModel.verifiedModelContextWindow,
           contextTokenBudget: resolvedRuntimeModel.contextTokenBudget,
           authoredContextTokenCap: resolvedRuntimeModel.authoredContextTokenCap,
           contextWindowInfo: resolvedRuntimeModel.contextWindowInfo,

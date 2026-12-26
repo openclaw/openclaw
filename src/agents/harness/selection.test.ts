@@ -1445,62 +1445,98 @@ describe("runAgentHarnessAttempt", () => {
 
   it.each([
     [
-      "verified modelsConfig 1M window without telemetry",
-      { tokens: 1_048_576, source: "modelsConfig" as const },
+      "verified 1M window without telemetry",
+      200_000,
       1_048_576,
+      1_048_576,
+      { tokens: 1_048_576, source: "modelsConfig" as const },
       undefined,
       undefined,
       1_048_576,
       1_048_576,
     ],
     [
-      "verified modelsConfig 1M window with lower effective budget",
-      { tokens: 180_000, referenceTokens: 1_048_576, source: "modelsConfig" as const },
+      "verified 1M window with lower configured contextTokens cap",
+      1_048_576,
+      1_048_576,
       180_000,
+      { tokens: 180_000, source: "modelsConfig" as const },
       undefined,
       undefined,
       1_048_576,
       180_000,
     ],
     [
-      "verified modelsConfig 1M window with runtime telemetry override",
-      { tokens: 1_048_576, source: "modelsConfig" as const },
+      "catalog 1.05M window with lower catalog contextTokens cap",
+      1_050_000,
+      1_050_000,
+      272_000,
+      { tokens: 272_000, source: "model" as const },
+      undefined,
+      undefined,
+      1_050_000,
+      272_000,
+    ],
+    [
+      "verified 1M window with uncapped runtime telemetry override",
+      200_000,
       1_048_576,
+      180_000,
+      { tokens: 180_000, source: "modelsConfig" as const },
       900_000,
       "runtime" as const,
       900_000,
+      180_000,
+    ],
+    [
+      "verified 1M window preserves full capacity under capped runtime-configured telemetry",
       1_048_576,
+      1_048_576,
+      180_000,
+      { tokens: 180_000, source: "modelsConfig" as const },
+      180_000,
+      "runtime-configured" as const,
+      1_048_576,
+      180_000,
     ],
   ])(
     "forwards verified same-model window metadata on unpinned plugin-harness completion: %s",
     async (
       _label,
-      contextWindowInfo,
+      modelContextWindow,
+      verifiedModelContextWindow,
       contextTokenBudget,
+      contextWindowInfo,
       reported,
       source,
       expectedWindow,
       expectedBudget,
     ) => {
       const { admission, params, record } = createRecordedContextAttempt("unpinned-1m-harness");
+      let harnessReceivedInternalField = false;
       registerHarness({
-        runAttempt: async (attempt) => ({
-          ...createAttemptResult("session-1"),
-          runtimeModelSelection: { provider: attempt.provider, model: attempt.modelId },
-          ...(reported === undefined
-            ? {}
-            : { contextTokens: reported, contextTokensSource: source }),
-          contextEngineTerminalAnchor: createTerminalAnchor(),
-        }),
+        runAttempt: async (attempt) => {
+          harnessReceivedInternalField = "verifiedModelContextWindow" in attempt;
+          return {
+            ...createAttemptResult("session-1"),
+            runtimeModelSelection: { provider: attempt.provider, model: attempt.modelId },
+            ...(reported === undefined
+              ? {}
+              : { contextTokens: reported, contextTokensSource: source }),
+            contextEngineTerminalAnchor: createTerminalAnchor(),
+          };
+        },
       });
       params.agentHarnessRuntimeOverride = "codex";
       params.sessionTarget = createTurnTarget(admission.storePath, admission.sessionId);
-      params.modelContextWindow = 200_000;
+      params.modelContextWindow = modelContextWindow;
+      params.verifiedModelContextWindow = verifiedModelContextWindow;
       params.contextTokenBudget = contextTokenBudget;
       params.contextWindowInfo = contextWindowInfo;
 
       await runAgentHarnessAttempt(params);
 
+      expect(harnessReceivedInternalField).toBe(false);
       expect(record).toHaveBeenCalledOnce();
       expect(record.mock.calls[0]?.[0]?.runtimeContext).toEqual({
         provider: params.provider,
