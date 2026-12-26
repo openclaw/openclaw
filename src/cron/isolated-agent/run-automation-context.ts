@@ -7,6 +7,7 @@ import { appendCronJobScratchPrompt, buildCronCommandBody } from "../run-prompt.
 import { readCronScratchSnapshot } from "../scratch-read.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../store/paths.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
+import { hasSkillReferenceOptIn } from "../skill-reference-semantics.js";
 import type { CronStoredJob } from "../types.js";
 import { buildCurrentConversationContextBlock } from "./run-current-context.js";
 
@@ -104,7 +105,7 @@ async function resolveCronAutomationMessage(params: {
     params.isExternalHook ||
     !isDetachedCronSessionTarget(job.sessionTarget) ||
     job.payload.kind !== "agentTurn" ||
-    job.skillReferenceSemantics !== "explicit-v1" ||
+    !hasSkillReferenceOptIn(job.skillReferenceSemantics, savedMessage) ||
     runtimeSuffix === undefined
       ? jobMessage
       : (await expandCronExplicitSkillReferences({

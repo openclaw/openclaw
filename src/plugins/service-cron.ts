@@ -1,5 +1,5 @@
 import { normalizeCronJobCreate, normalizeCronJobPatch } from "../cron/normalize.js";
-import { stripSkillReferenceSemantics, toPublicCronJob } from "../cron/public-job.js";
+import { stripSkillReferenceSemantics } from "../cron/public-job.js";
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
 import type { GatewayCronServiceContract } from "../gateway/server-cron-contract.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
@@ -99,7 +99,7 @@ export function createPluginServiceCronGetter(params: {
         commitGuard();
         const jobs = await cron.list(opts);
         commitGuard();
-        return jobs.map((job) => toPublicCronJob(job));
+        return jobs.map((job) => stripSkillReferenceSemantics(job));
       },
       add: async (input) => {
         commitGuard();
@@ -131,10 +131,19 @@ export function createPluginServiceCronGetter(params: {
   };
 }
 
+const pluginHookCronServices = new WeakMap<
+  PluginHookGatewayCronService,
+  PluginHookGatewayCronService
+>();
+
 export function createPluginHookCronService(
   cron: PluginHookGatewayCronService,
 ): PluginHookGatewayCronService {
-  return {
+  const existing = pluginHookCronServices.get(cron);
+  if (existing) {
+    return existing;
+  }
+  const service: PluginHookGatewayCronService = {
     ...(cron.isEnabled ? { isEnabled: () => cron.isEnabled!() } : {}),
     list: async (opts) =>
       (await cron.list(opts)).map((job) => stripSkillReferenceSemantics(job)),
@@ -143,4 +152,6 @@ export function createPluginHookCronService(
     remove: (id) => cron.remove(id),
     removeStaleJobFamily: (family) => cron.removeStaleJobFamily(family),
   };
+  pluginHookCronServices.set(cron, service);
+  return service;
 }

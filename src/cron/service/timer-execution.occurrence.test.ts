@@ -7,6 +7,7 @@ import {
   unadmittedScheduledOccurrence,
   type ScheduledOccurrence,
 } from "../scheduled-occurrence.js";
+import { stampSkillReferenceSemantics } from "../skill-reference-semantics.js";
 import type { CronStoredJob } from "../types.js";
 import type { CronServiceDeps } from "./state.js";
 import { executeJobCore } from "./timer-execution.js";
@@ -247,7 +248,7 @@ describe("trigger saved-message wiring", () => {
     state.deps.runIsolatedAgentJob = vi.fn(runIsolatedAgentJob);
     const job: CronStoredJob = {
       ...makeCronJob({ payload: { kind: "agentTurn", message: saved } }),
-      skillReferenceSemantics: "explicit-v1",
+      skillReferenceSemantics: stampSkillReferenceSemantics(saved),
       trigger: { script: "return { fire: true }" },
     };
     const result = await executeJobCore(state, job, undefined, {

@@ -52,6 +52,7 @@ import {
 } from "./jobs-validation.js";
 import { normalizeOptionalAgentId, normalizeRequiredName } from "./normalize.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
+import { stampSkillReferenceSemantics } from "../skill-reference-semantics.js";
 import { mergeCronPayload } from "./payload-merge.js";
 import { describeCronHostExecutionRestriction } from "./state.js";
 
@@ -215,7 +216,7 @@ function reconcileSkillReferenceSemantics(
     return;
   }
   if (isDetachedCronSessionTarget(job.sessionTarget)) {
-    job.skillReferenceSemantics = "explicit-v1";
+    job.skillReferenceSemantics = stampSkillReferenceSemantics(job.payload.message);
   } else {
     delete job.skillReferenceSemantics;
   }
@@ -306,7 +307,7 @@ export function createJob(
         ? normalizeCronScriptPayload(structuredClone(input.payload))
         : structuredClone(input.payload),
     ...(input.payload.kind === "agentTurn" && isDetachedCronSessionTarget(input.sessionTarget)
-      ? { skillReferenceSemantics: "explicit-v1" as const }
+      ? { skillReferenceSemantics: stampSkillReferenceSemantics(input.payload.message) }
       : {}),
     delivery: resolveInitialCronDelivery(input),
     failureAlert: input.failureAlert,

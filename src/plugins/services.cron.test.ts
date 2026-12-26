@@ -211,6 +211,7 @@ it("keeps the stored skill marker out of plugin-facing job responses", async () 
     sessionTarget: "isolated" as const,
     wakeMode: "now" as const,
     payload: { kind: "agentTurn" as const, message: "Run $manual-skill." },
+    state: { queuedAtMs: 1_700_000_000_000, runningReceiptId: "receipt-1" },
   };
   const added = (await service.add(input)) as Record<string, unknown>;
   expect(added).not.toHaveProperty("skillReferenceSemantics");
@@ -224,10 +225,19 @@ it("keeps the stored skill marker out of plugin-facing job responses", async () 
   expect(updated.payload).toMatchObject({ message: "Run $manual-skill now." });
   const listed = await service.list({ includeDisabled: true });
   expect(listed[0]).not.toHaveProperty("skillReferenceSemantics");
+  expect(listed[0]?.state).toMatchObject({
+    queuedAtMs: 1_700_000_000_000,
+    runningReceiptId: "receipt-1",
+  });
 
   const hookCron = createPluginHookCronService(
     cron as unknown as Parameters<typeof createPluginHookCronService>[0],
   );
+  expect(
+    createPluginHookCronService(
+      cron as unknown as Parameters<typeof createPluginHookCronService>[0],
+    ),
+  ).toBe(hookCron);
   const hookListed = await hookCron.list({ includeDisabled: true });
   expect(hookListed[0]).not.toHaveProperty("skillReferenceSemantics");
   const hookAdded = (await hookCron.add({

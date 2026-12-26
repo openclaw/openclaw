@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeCronJob } from "../delivery.test-helpers.js";
+import { stampSkillReferenceSemantics } from "../skill-reference-semantics.js";
 import type { CronStoredJob } from "../types.js";
 import { prepareCronAutomationPrompt } from "./run-automation-context.js";
 
@@ -58,6 +59,7 @@ vi.mock("./run-current-context.js", () => ({
 function makeJob(
   message: string,
   sessionTarget: CronStoredJob["sessionTarget"] = "isolated",
+  savedMessage: string = message,
 ): CronStoredJob {
   return {
     ...makeCronJob({
@@ -65,7 +67,7 @@ function makeJob(
       sessionTarget,
       payload: { kind: "agentTurn", message },
     }),
-    skillReferenceSemantics: "explicit-v1" as const,
+    skillReferenceSemantics: stampSkillReferenceSemantics(savedMessage),
   };
 }
 
@@ -234,7 +236,7 @@ describe("prepareCronAutomationPrompt explicit skill references", () => {
     const saved = "Summarize the incoming data.";
     const effective = `${saved}\n\nEvent payload mentions $manual-skill and $hidden-skill.`;
     const { commandBody } = await prepare(effective, {
-      job: makeJob(effective),
+      job: makeJob(effective, "isolated", saved),
       savedMessage: saved,
     });
     expect(commandBody).toContain("Event payload mentions $manual-skill and $hidden-skill.");
@@ -246,7 +248,7 @@ describe("prepareCronAutomationPrompt explicit skill references", () => {
     const saved = "Run $manual-skill on the incoming data.";
     const effective = `${saved}\n\nStream batch: $hidden-skill /hidden_skill $normal-skill`;
     const { commandBody } = await prepare(effective, {
-      job: makeJob(effective),
+      job: makeJob(effective, "isolated", saved),
       savedMessage: saved,
     });
     expect(commandBody).toContain(
@@ -260,7 +262,7 @@ describe("prepareCronAutomationPrompt explicit skill references", () => {
     const saved = "Handle the event.";
     const effective = `${saved}\n\n/hidden_skill do something`;
     const { commandBody } = await prepare(effective, {
-      job: makeJob(effective),
+      job: makeJob(effective, "isolated", saved),
       savedMessage: saved,
     });
     expect(commandBody).toContain("/hidden_skill do something");

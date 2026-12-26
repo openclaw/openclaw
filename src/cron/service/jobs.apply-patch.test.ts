@@ -5,6 +5,7 @@ import { makeCronJob } from "../delivery.test-helpers.js";
 import { projectCronJobThroughStorageCodec } from "../store/row-codec.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
 import { toPublicCronJob } from "../public-job.js";
+import { stampSkillReferenceSemantics } from "../skill-reference-semantics.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "./jobs.js";
 
 function makeJob(overrides: Partial<CronStoredJob> = {}): CronStoredJob {
@@ -305,8 +306,8 @@ describe("skill reference semantics marker", () => {
       { deps: { nowMs: () => 1_700_000_000_000, defaultAgentId: "main" } },
       createInput("Run $manual-skill."),
     );
-    expect(job.skillReferenceSemantics).toBe("explicit-v1");
-    expect(projectCronJobThroughStorageCodec(job).skillReferenceSemantics).toBe("explicit-v1");
+    expect(job.skillReferenceSemantics).toMatch(/^explicit-v1:/);
+    expect(projectCronJobThroughStorageCodec(job).skillReferenceSemantics).toBe(job.skillReferenceSemantics);
     expect(toPublicCronJob(job)).not.toHaveProperty("skillReferenceSemantics");
   });
 
@@ -323,13 +324,13 @@ describe("skill reference semantics marker", () => {
   it("stamps a legacy job when the message is deliberately edited", () => {
     const job = makeJob({ payload: { kind: "agentTurn", message: "Run $manual-skill." } });
     applyJobPatch(job, { payload: { kind: "agentTurn", message: "Run $manual-skill now." } });
-    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+    expect(job.skillReferenceSemantics).toMatch(/^explicit-v1:/);
   });
 
   it("stamps when the payload becomes an agentTurn on a detached job", () => {
     const job = makeJob({ payload: { kind: "systemEvent", text: "tick" } });
     applyJobPatch(job, { payload: { kind: "agentTurn", message: "Run $manual-skill." } });
-    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+    expect(job.skillReferenceSemantics).toMatch(/^explicit-v1:/);
   });
 
   it.each(["main", "session:agent:main:main"] as const)(
@@ -348,7 +349,7 @@ describe("skill reference semantics marker", () => {
       { deps: { nowMs: () => 1_700_000_000_000, defaultAgentId: "main" } },
       createInput("Run $manual-skill.", "current"),
     );
-    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+    expect(job.skillReferenceSemantics).toMatch(/^explicit-v1:/);
   });
 
   it("retargeting to isolated without a message edit does not stamp", () => {
@@ -359,7 +360,7 @@ describe("skill reference semantics marker", () => {
     applyJobPatch(job, { sessionTarget: "isolated" });
     expect(job.skillReferenceSemantics).toBeUndefined();
     applyJobPatch(job, { payload: { kind: "agentTurn", message: "Run $manual-skill now." } });
-    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+    expect(job.skillReferenceSemantics).toMatch(/^explicit-v1:/);
   });
 
   it("message edit on a main job does not stamp, even after later retarget", () => {
@@ -378,11 +379,11 @@ describe("skill reference semantics marker", () => {
     (sessionTarget) => {
       const job = makeJob({
         sessionTarget: "isolated",
-        skillReferenceSemantics: "explicit-v1",
+        skillReferenceSemantics: stampSkillReferenceSemantics("Run $manual-skill."),
         payload: { kind: "agentTurn", message: "Run $manual-skill." },
       });
       applyJobPatch(job, { sessionTarget });
-      expect(job.skillReferenceSemantics).toBe("explicit-v1");
+      expect(job.skillReferenceSemantics).toMatch(/^explicit-v1:/);
       applyJobPatch(job, { payload: { kind: "agentTurn", message: "Run $hidden-skill." } });
       expect(job.skillReferenceSemantics).toBeUndefined();
       applyJobPatch(job, { sessionTarget: "isolated" });
@@ -393,17 +394,17 @@ describe("skill reference semantics marker", () => {
   it("keeps the opt-in when a session-targeted edit leaves the message unchanged", () => {
     const job = makeJob({
       sessionTarget: "main",
-      skillReferenceSemantics: "explicit-v1",
+      skillReferenceSemantics: stampSkillReferenceSemantics("Run $manual-skill."),
       payload: { kind: "agentTurn", message: "Run $manual-skill." },
     });
     applyJobPatch(job, { name: "Renamed" });
     applyJobPatch(job, { payload: { kind: "agentTurn", message: "Run $manual-skill." } });
-    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+    expect(job.skillReferenceSemantics).toMatch(/^explicit-v1:/);
   });
 
   it("invalidates the opt-in when the payload stops being an agentTurn", () => {
     const job = makeJob({
-      skillReferenceSemantics: "explicit-v1",
+      skillReferenceSemantics: stampSkillReferenceSemantics("Run $manual-skill."),
       payload: { kind: "agentTurn", message: "Run $manual-skill." },
     });
     applyJobPatch(job, { payload: { kind: "command", argv: ["true"] } });
@@ -413,12 +414,12 @@ describe("skill reference semantics marker", () => {
   it("declarative replacement while session-targeted invalidates the opt-in", () => {
     const job = makeJob({
       sessionTarget: "main",
-      skillReferenceSemantics: "explicit-v1",
+      skillReferenceSemantics: stampSkillReferenceSemantics("Run $manual-skill."),
       payload: { kind: "agentTurn", message: "Run $manual-skill." },
     });
     const opts = { enabledExplicit: false, nowMs: 1_700_000_000_000 };
     applyDeclarativeJobSpec(job, createInput("Run $manual-skill.", "main"), opts);
-    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+    expect(job.skillReferenceSemantics).toMatch(/^explicit-v1:/);
     applyDeclarativeJobSpec(job, createInput("Run $hidden-skill.", "main"), opts);
     expect(job.skillReferenceSemantics).toBeUndefined();
   });
@@ -429,6 +430,6 @@ describe("skill reference semantics marker", () => {
     applyDeclarativeJobSpec(job, createInput("Run $manual-skill."), opts);
     expect(job.skillReferenceSemantics).toBeUndefined();
     applyDeclarativeJobSpec(job, createInput("Run $manual-skill now."), opts);
-    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+    expect(job.skillReferenceSemantics).toMatch(/^explicit-v1:/);
   });
 });
