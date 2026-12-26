@@ -203,9 +203,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           run: (prepare) => params.timing.measure("fallback_prepare_harness", prepare),
         },
         resolveRuntimeOverride,
-        resolveAuthProfileId: (provider, model) =>
+        resolveAuthProfileId: (provider, model, profileId) =>
           resolveRunAuthProfile(
-            resolveFallbackCandidateRun(params.effectiveRun, provider, model),
+            resolveFallbackCandidateRun(params.effectiveRun, provider, model, profileId),
             provider,
             { config: params.runtimeConfig },
           ).authProfileId,
@@ -257,7 +257,12 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         params.state.attemptedRuntimeProvider = provider;
         params.state.attemptedRuntimeModel = model;
         const useCliExecution = runOptions.route.kind === "cli";
-        const candidateRun = resolveFallbackCandidateRun(params.effectiveRun, provider, model);
+        const candidateRun = resolveFallbackCandidateRun(
+          params.effectiveRun,
+          provider,
+          model,
+          runOptions.authProfileId,
+        );
         bindSourceReplyDeliveryRuntime(candidateRun, sourceReplyDeliveryRuntime);
         const candidateSourceReplyDeliveryMode =
           sourceReplyDeliveryModeOrigin === "runtime_default" && useCliExecution

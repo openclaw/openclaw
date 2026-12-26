@@ -25,11 +25,14 @@ import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
   createMockReplyOperation,
+  fallbackAttemptOptions,
   getRawExecuteAgentTurnForTest,
   makeTestSessionStorePath,
+  runFallbackCandidate,
   runInitialFallbackAttempt,
   type FallbackRunnerParams,
   setupAgentRunnerExecutionTestState,
+  useProductionEmbeddedRunExecutionParamsForTest,
 } from "./agent-runner-execution.test-support.js";
 import { createReplyTurnLedger } from "./dispatch-from-config.turn-ledger.js";
 import { createQueueCase } from "./queue.case.test-support.js";
@@ -118,6 +121,35 @@ describe("ordinary session event execution", () => {
       createMinimalRunAgentTurnParams({ followupRun: createFollowupRun(overrides()) }),
     );
     expect(state.runEmbeddedAgentMock).toHaveBeenLastCalledWith(expect.objectContaining({ lane }));
+  });
+
+  it.each(["openai", "anthropic"])("uses the scheduled fallback from %s", async (provider) => {
+    await useProductionEmbeddedRunExecutionParamsForTest();
+    const scheduledAutomation = createScheduledAutomation();
+    scheduledAutomation.job.inferenceBinding = {
+      source: "auto",
+      provider: "openai",
+      profileId: "openai:subscription",
+      authRequirement: "subscription",
+    };
+    const followupRun = createFollowupRun({
+      scheduledAutomation,
+      provider,
+      authProfileId: provider === "openai" ? "openai:subscription" : "anthropic:primary",
+      authProfileIdSource: "user",
+    });
+    state.runWithModelFallbackMock.mockImplementationOnce((params: FallbackRunnerParams) =>
+      runFallbackCandidate(params, "openai", "gpt-4.1", {
+        ...fallbackAttemptOptions(params, "rate_limit"),
+        configuredFallbackProfileId: provider === "openai" ? "openai:backup" : undefined,
+      }),
+    );
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+    await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+    expect(state.runEmbeddedAgentMock.mock.lastCall?.[0]).toMatchObject({
+      authProfileId: provider === "openai" ? "openai:backup" : "openai:subscription",
+      allowAuthProfileFallback: false,
+    });
   });
 
   it("tells a queued scheduled turn when its workspace was recreated", async () => {

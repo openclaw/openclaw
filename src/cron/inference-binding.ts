@@ -37,6 +37,28 @@ export function resolveCronSubscriptionPin(
     : undefined;
 }
 
+export function resolveCronFallbackAuth(
+  job: CronStoredJob | undefined,
+  current: { provider: string; authProfileId?: string },
+  provider: string,
+  fallbackProfileId?: string,
+) {
+  if (!job || (provider === current.provider && !fallbackProfileId)) {
+    return undefined;
+  }
+  const saved = resolveCronSubscriptionPin(job, provider, undefined);
+  if (!saved) {
+    return undefined;
+  }
+  if (
+    provider === current.provider &&
+    (job.inferenceBinding?.source !== "auto" || current.authProfileId !== saved)
+  ) {
+    return undefined;
+  }
+  return { authProfileId: fallbackProfileId ?? saved, authProfileIdSource: "user" as const };
+}
+
 export function isMissingCronPinnedProfile(error: unknown, profileId: string | undefined): boolean {
   return (
     profileId !== undefined &&

@@ -2,6 +2,7 @@ import {
   providersShareAuthScope,
   type ProviderAuthAliasLookupParams,
 } from "../../agents/provider-auth-aliases.js";
+import { resolveCronFallbackAuth } from "../../cron/inference-binding.js";
 import type { FollowupRun } from "./queue.js";
 
 export function resolveRunAuthProfile(
@@ -25,7 +26,12 @@ export function resolveFallbackCandidateRun(
   run: FollowupRun["run"],
   provider: string,
   model: string,
+  fallbackId?: string,
 ): FollowupRun["run"] {
+  const auth = resolveCronFallbackAuth(run.scheduledAutomation?.job, run, provider, fallbackId);
+  if (auth) {
+    return { ...run, provider, model, ...auth };
+  }
   const probe = run.autoFallbackPrimaryProbe;
   const isPrimaryProbeCandidate = probe && provider === probe.provider && model === probe.model;
   if (

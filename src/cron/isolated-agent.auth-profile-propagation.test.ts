@@ -150,8 +150,8 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     await state.cleanup();
   });
 
-  it.each(["user", "auto", "removed"])("keeps a saved %s account", async (kind) => {
-    const source = kind === "auto" ? "auto" : "user";
+  it.each(["user", "auto", "removed", "fallback"])("keeps a saved %s account", async (kind) => {
+    const source = kind === "auto" || kind === "fallback" ? "auto" : "user";
     const profileId = kind === "user" ? platformId : subscriptionId;
     await saveProfiles({
       [platformId]: apiKey(),
@@ -162,17 +162,36 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     >("../agents/auth-profiles/session-override.js");
     h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
     h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
-      expect(request).toMatchObject({
-        authProfileId: profileId,
-        authProfileIdSource: "user",
-        allowAuthProfileFallback: false,
-      });
       request.userTurnTranscriptRecorder?.markBlocked();
+      if (kind === "fallback" && h.runEmbeddedAgentMock.mock.calls.length === 1) {
+        return { payloads: [], meta: { yielded: true } };
+      }
       return { payloads: [{ text: "pinned account" }], meta: { agentMeta: {} } };
     });
 
+    const cfg = config(kind === "user" ? `openai/gpt-4.1@${subscriptionId}` : undefined);
+    if (kind === "fallback") {
+      cfg.agents!.defaults!.model = { primary: claudeRef, fallbacks: ["openai/gpt-4.1"] };
+      h.resolveConfiguredModelRefMock.mockReturnValue({
+        provider: "anthropic",
+        model: claudeModel,
+      });
+      const wake = await import("../agents/bash-process-registry.js");
+      vi.spyOn(wake, "openExecYieldResume").mockReturnValueOnce({
+        next: async () => "Command completed",
+        [Symbol.dispose]: vi.fn(),
+      });
+      h.runWithModelFallbackMock.mockImplementationOnce(
+        async (params: TestModelFallbackRunnerParams) => ({
+          result: await runFallbackModelAttempt(params, "openai", "gpt-4.1", "rate_limit"),
+          provider: "openai",
+          model: "gpt-4.1",
+          attempts: [],
+        }),
+      );
+    }
     const run = runWithConfig(
-      config(kind === "user" ? `openai/gpt-4.1@${subscriptionId}` : undefined),
+      cfg,
       makeAuthJob({
         inferenceBinding: {
           source,
@@ -189,7 +208,14 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     }
     const result = await run;
     expect(result.status, result.error).toBe("ok");
-    expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+    expect(h.runEmbeddedAgentMock).toHaveBeenCalledTimes(kind === "fallback" ? 2 : 1);
+    for (const [request] of h.runEmbeddedAgentMock.mock.calls) {
+      expect(request).toMatchObject({
+        authProfileId: profileId,
+        authProfileIdSource: "user",
+        allowAuthProfileFallback: false,
+      });
+    }
     expect(h.runCliAgentMock).not.toHaveBeenCalled();
   });
 

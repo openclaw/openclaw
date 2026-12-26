@@ -39,6 +39,7 @@ import { deliveryContextFromSession } from "../../utils/delivery-context.read.js
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
+import { resolveCronFallbackAuth } from "../inference-binding.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
@@ -147,13 +148,17 @@ export function createCronPromptExecutor(
 
   let sandboxPlacement: CronSandboxPlacement | undefined;
 
-  const resolveLiveAuth = (provider: string) =>
-    resolveProviderIdForAuth(provider, { config: params.cfgWithAgentDefaults }) ===
-    resolveProviderIdForAuth(params.liveSelection.provider, {
-      config: params.cfgWithAgentDefaults,
-    })
+  const resolveLiveAuth = (provider: string, fallbackId?: string) => {
+    const auth = resolveCronFallbackAuth(params.job, params.liveSelection, provider, fallbackId);
+    if (auth) {
+      return auth;
+    }
+    const scope = { config: params.cfgWithAgentDefaults };
+    return resolveProviderIdForAuth(provider, scope) ===
+      resolveProviderIdForAuth(params.liveSelection.provider, scope)
       ? params.liveSelection
       : undefined;
+  };
   return async (
     promptText: string,
     runStartedAt: number,
@@ -287,7 +292,8 @@ export function createCronPromptExecutor(
             entry: params.cronSession.sessionEntry,
             cfg: params.cfgWithAgentDefaults,
           }),
-        resolveAuthProfileId: (provider) => resolveLiveAuth(provider)?.authProfileId,
+        resolveAuthProfileId: (provider, _model, profileId) =>
+          resolveLiveAuth(provider, profileId)?.authProfileId,
       },
       thinking: params.thinking,
       behavior: { kind: "command-rpc", hasCommittedSideEffect: currentAttemptCommittedMedia },
@@ -297,7 +303,7 @@ export function createCronPromptExecutor(
         currentContextSnapshot = undefined;
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
-        const liveAuth = resolveLiveAuth(providerOverride);
+        const liveAuth = resolveLiveAuth(providerOverride, runOptions.authProfileId);
         params.lifecycle.beginAttempt();
         attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
         if (params.abortSignal?.aborted) {
@@ -601,6 +607,13 @@ export function createCronPromptExecutor(
         const result = await runCronEmbeddedAgent(embeddedRunParams, params, (snapshot) => {
           currentContextSnapshot = snapshot;
         });
+        if (
+          result.meta?.yielded &&
+          params.job.inferenceBinding?.authRequirement === "subscription"
+        ) {
+          params.liveSelection.authProfileId = embeddedRunParams.authProfileId;
+          params.liveSelection.authProfileIdSource = embeddedRunParams.authProfileIdSource;
+        }
         bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
           result.meta?.systemPromptReport,
         );
