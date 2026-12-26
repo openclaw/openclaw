@@ -389,6 +389,25 @@ describe("runNodeDaemonInstall", () => {
     expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
   });
 
+  it("expands a home-relative config path with the home from the state directory's .env", async () => {
+    const stateDir = launcherDirs.make("openclaw-node-dotenv-");
+    const home = launcherDirs.make("openclaw-node-home-");
+    writeFileSync(
+      path.join(stateDir, ".env"),
+      `OPENCLAW_HOME=${home}\nOPENCLAW_CONFIG_PATH=~/node.json\n`,
+    );
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("OPENCLAW_HOME", home);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "~/node.json");
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+      environment: { OPENCLAW_STATE_DIR: stateDir },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("~/node.json");
+  });
+
   it("accepts a config path the service reads from gateway.env", async () => {
     const home = launcherDirs.make("openclaw-node-home-");
     await fs.mkdir(path.join(home, ".config", "openclaw"), { recursive: true });

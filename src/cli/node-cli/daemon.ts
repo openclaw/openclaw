@@ -144,7 +144,7 @@ function formatNodeStateSelectors(
   ];
 }
 
-function resolveStartupConfigSelector(env: NodeJS.ProcessEnv): string | undefined {
+function resolveStartupEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const startupEnv: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(env).filter(([, value]) => value !== undefined),
   );
@@ -152,18 +152,19 @@ function resolveStartupConfigSelector(env: NodeJS.ProcessEnv): string | undefine
     env: startupEnv,
     stateEnvPath: path.join(resolveStateDir(env), ".env"),
   });
-  return startupEnv.OPENCLAW_CONFIG_PATH?.trim() || undefined;
+  return startupEnv;
 }
 
 function formatNodeServiceConfigMismatch(
   serviceEnv: NodeJS.ProcessEnv,
   workingDirectory: string | undefined,
 ): { message: string; hints: string[] } | undefined {
-  const selector = resolveStartupConfigSelector(serviceEnv);
+  const startupEnv = resolveStartupEnv(serviceEnv);
+  const selector = startupEnv.OPENCLAW_CONFIG_PATH?.trim();
   const serviceConfig =
     selector && workingDirectory && !path.isAbsolute(selector) && !selector.startsWith("~")
       ? path.resolve(workingDirectory, selector)
-      : resolveConfigPath({ ...serviceEnv, OPENCLAW_CONFIG_PATH: selector });
+      : resolveConfigPath(startupEnv);
   const shellConfig = resolveConfigPath(process.env);
   if (normalizePathForComparison(serviceConfig) === normalizePathForComparison(shellConfig)) {
     return undefined;
@@ -415,10 +416,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   }
   const shellConfig = resolveConfigPath(process.env);
   const freshShellEnv = { ...process.env, OPENCLAW_CONFIG_PATH: undefined };
-  const freshShellConfig = resolveConfigPath({
-    ...freshShellEnv,
-    OPENCLAW_CONFIG_PATH: resolveStartupConfigSelector(freshShellEnv),
-  });
+  const freshShellConfig = resolveConfigPath(resolveStartupEnv(freshShellEnv));
 
   const recordedRuntime =
     opts.runtime === undefined &&
