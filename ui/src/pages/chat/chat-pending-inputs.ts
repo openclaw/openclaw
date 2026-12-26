@@ -124,7 +124,7 @@ export function setQueuedInputs(
   view: ChatPendingInputView,
   queuedInputs: ChatPendingInputView["queuedInputs"],
   page?: ChatPendingInputsPage,
-  source?: Pick<PendingInputRequest, "before" | "kind"> | "delta",
+  before?: number | "delta",
 ) {
   const ids = new Set(queuedInputs.map((input) => input.id));
   const bounds = view.queuedInputPageBounds;
@@ -134,23 +134,13 @@ export function setQueuedInputs(
   const pageIds = new Set(
     page?.items.filter((input) => input.queued && ids.has(input.id)).map((input) => input.id),
   );
-  if (page && source !== "delta") {
+  if (page && before !== "delta") {
     if (isCompletePendingInputPage(page)) {
       order = [...ids];
     } else {
-      let at = order.length;
-      const before = source?.before;
-      if (before !== undefined) {
-        const shared = order.findLastIndex((id) => pageIds.has(id));
-        if (shared >= 0) {
-          at = shared + 1;
-        } else if (source?.kind === "discovery") {
-          const newer = order.findIndex((id) => (bounds?.get(id) ?? 0) >= before);
-          if (newer >= 0) {
-            at = newer;
-          }
-        }
-      }
+      const newer =
+        before === undefined ? -1 : order.findIndex((id) => (bounds?.get(id) ?? 0) >= before);
+      let at = newer < 0 ? order.length : newer;
       for (const id of [...pageIds].toReversed()) {
         const anchor = order.indexOf(id);
         if (anchor < 0) {

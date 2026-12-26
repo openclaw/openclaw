@@ -561,7 +561,7 @@ export async function fetchPendingInputPage(
         receipts,
         inputRunIds,
       );
-      setQueuedInputs(view, queuedInputs, page, request);
+      setQueuedInputs(view, queuedInputs, page, request.before);
       view.queuedCount = page.queuedCount ?? view.queuedCount;
       recordPendingInputUpdate(state, view, inputRunIds);
       if (request.kind === "discovery" || request.before === undefined) {
