@@ -25,6 +25,12 @@ it.each([
     args: { path: "runtime-tool-fixture-missing-directory" },
   },
   {
+    tool: "session_status",
+    prompt:
+      'tool search qa failure target=session_status. Call session_status exactly once with sessionKey="runtime-tool-fixture-missing-session" to exercise the unknown-session rejection. Do not correct the key, call it with other arguments, or retry. Then summarize the error.',
+    args: { sessionKey: "runtime-tool-fixture-missing-session" },
+  },
+  {
     tool: "sessions_spawn",
     prompt:
       'QA routing marker: tool search qa failure target=sessions_spawn. Call sessions_spawn directly exactly once with task="". Do not repair, omit, replace, or retry the empty task. Do not call tool_search. Summarize the actual rejection.',

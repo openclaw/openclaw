@@ -639,7 +639,7 @@ describe("refreshChat", () => {
       await refreshPageChat(asChatPageHost(host), { scheduleScroll: false });
       await sendRequested.promise;
       await resumeStoredChatOutboxes(host);
-      expectRpc(host.request, "chat.send", expect.objectContaining(expectedSend));
+      expectRpc(host.request, "chat.send", expect.objectContaining(expectedSend), global);
       expect(host.chatQueue).toEqual([]);
 
       if (expectedSend.sessionKey === "global") {
@@ -931,6 +931,7 @@ describe("handleSendChat", () => {
         host.request,
         "chat.send",
         expect.objectContaining({ message, sessionKey: "agent:main" }),
+        false,
       );
       expect(host.request).not.toHaveBeenCalledWith("chat.abort", expect.anything());
       expect(host.chatMessage).toBe("");
@@ -967,7 +968,12 @@ describe("handleSendChat", () => {
 
       if (attached) {
         expect(dispatchClientPresentation).not.toHaveBeenCalled();
-        expectRpc(host.request, "chat.send", expect.objectContaining({ message: chatMessage }));
+        expectRpc(
+          host.request,
+          "chat.send",
+          expect.objectContaining({ message: chatMessage }),
+          false,
+        );
       } else {
         if (chatMessage.startsWith("/btw")) {
           expect(openSessionCompanion).toHaveBeenCalledWith("summarize this");
@@ -1048,12 +1054,17 @@ describe("handleSendChat", () => {
       settingsPatch.resolve(success);
       await send;
       if (success) {
-        expectRpc(host.request, "chat.send", {
-          sessionKey: "agent:main",
-          message: "start over",
-          queueMode: "interrupt",
-          idempotencyKey: expect.any(String),
-        });
+        expectRpc(
+          host.request,
+          "chat.send",
+          {
+            sessionKey: "agent:main",
+            message: "start over",
+            queueMode: "interrupt",
+            idempotencyKey: expect.any(String),
+          },
+          false,
+        );
         expect(host.request).toHaveBeenCalledTimes(1);
         expect(host).toMatchObject({ chatMessage: "new draft", chatRunId: "redirect-run" });
       } else {
@@ -1454,7 +1465,7 @@ describe("handleSendChat", () => {
     scrollToEnd.mockClear();
 
     settings.resolve(true);
-    await waitForFast(() => expectRpc(host.request, "chat.send"));
+    await waitForFast(() => expectRpc(host.request, "chat.send", expect.anything(), false));
     ack.resolve({ status: "started", runId: "accepted-run" });
     await send;
     await Promise.resolve();
@@ -1863,7 +1874,7 @@ describe("handleSendChat", () => {
         emitActivity(previousRunId);
       }
       const sending = handleSendChat(host);
-      await waitForFast(() => expectRpc(host.request, "chat.send"));
+      await waitForFast(() => expectRpc(host.request, "chat.send", expect.anything(), false));
       const payload = findRequestPayload(host.request, "chat.send", "pending send");
       const runId = payload.idempotencyKey;
       if (typeof runId !== "string") {
@@ -1977,7 +1988,7 @@ describe("handleSendChat", () => {
     expect(cards()).toMatchObject(expected);
     host.chatMessage = "Which template?";
     const sending = handleSendChat(host);
-    await waitForFast(() => expectRpc(host.request, "chat.send"));
+    await waitForFast(() => expectRpc(host.request, "chat.send", expect.anything(), false));
     const pending = cards();
     ack.resolve({ status: "started", runId: "next" });
     await sending;

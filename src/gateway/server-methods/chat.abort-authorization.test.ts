@@ -4,6 +4,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { onSessionRunStopped } from "../../sessions/session-run-stopped.js";
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createGatewaySubagentRuntime } from "../server-plugin-subagent-runtime.js";
@@ -245,6 +246,29 @@ describe("chat.abort queued-turn contract", () => {
     expect(requireLastRespondCall(respond)[0]).toBe(true);
     expectResult(respond, ["queued-1", "active-1"]);
     expect(order).toEqual(["queued-abort", "active-abort"]);
+  });
+
+  it("tells Stop listeners when a session Stop leaves another client's run", async () => {
+    const own = createActiveRun("main", { owner: { connId: "conn-owner", deviceId: "dev-owner" } });
+    const other = createActiveRun("main", {
+      owner: { connId: "conn-other", deviceId: "dev-other" },
+    });
+    const context = createChatAbortContext({
+      sources: [
+        ["own-1", own],
+        ["other-1", other],
+      ],
+    });
+    const stops: unknown[] = [];
+    const unsubscribe = onSessionRunStopped((event) => stops.push(event));
+    try {
+      expectResult(await abortAsOwner({ context }), ["own-1"]);
+    } finally {
+      unsubscribe();
+    }
+    expect(own.input.abortSignal.aborted).toBe(true);
+    expect(other.input.abortSignal.aborted).toBe(false);
+    expect(stops).toMatchObject([{ runIds: ["own-1"], wholeChat: false }]);
   });
 
   it("cancels a waiting channel input outside the RPC registry", async () => {

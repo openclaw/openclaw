@@ -4,16 +4,24 @@ import {
   isSyntheticMissingToolResult,
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import { createSessionTranscriptActiveContextReader } from "./session-accessor.sqlite-active-context-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
-import { resolveParentForkSourceTranscript } from "./session-accessor.sqlite-parent-fork.js";
+import {
+  resolveParentForkContextSource,
+  resolveParentForkSourceTranscript,
+} from "./session-accessor.sqlite-parent-fork.js";
+import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import { prepareTranscriptEventReadQuery } from "./session-accessor.sqlite-read.js";
+import type { ResolvedTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 import { relinkSelectedTranscriptEntry } from "./transcript-tree.js";
 
+const MAX_CONTEXT_FORK_BYTES = 16 * 1024 * 1024;
 const sourceSeq = Symbol("parent-fork-source-seq");
 type PlannedRecord = Record<string, unknown> & { [sourceSeq]?: number };
 
@@ -139,6 +147,33 @@ export function planSqliteParentForkSource(
     }
     return resolveParentForkSourceTranscript(entries, forkFrom);
   });
+}
+
+export function readSqliteParentForkContextSource(
+  database: OpenClawAgentDatabase,
+  scope: ResolvedTranscriptReadScope,
+) {
+  try {
+    const snapshot = readCurrentProjectionSnapshot(
+      database,
+      scope,
+      createSessionTranscriptActiveContextReader(
+        {
+          compaction: true,
+          forkFrom: "current",
+          ignoreReadFence: true,
+          maxMaterializedBytes: MAX_CONTEXT_FORK_BYTES,
+        },
+        true,
+      ),
+    );
+    return snapshot.kind === "value" ? resolveParentForkContextSource(snapshot.value) : null;
+  } catch (error) {
+    if (error instanceof SqliteJsonlReadBudgetExceededError) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 export function hydrateSqliteParentForkEvent(
