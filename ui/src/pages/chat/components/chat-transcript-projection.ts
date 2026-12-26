@@ -355,7 +355,11 @@ export function projectChatTranscript(
     (!props.historyPagination?.hasMore || search.open);
   const { isDirectThread, avatarPlacement } = resolveTranscriptAvatarPlacement(props, chatItems);
   transcript.layout.configureRows(props, avatarPlacement, searchFiltering || recovery.revision > 0);
-  const isLoading = props.loading && transcriptItems.length === 0 && !hasTypingActors;
+  const isLoading =
+    props.loading &&
+    transcriptItems.length === 0 &&
+    !hasTypingActors &&
+    !realtimeConversation.hasEntries();
   const showLoadingSkeleton = isLoading && props.selectedSession?.hasMessages === true;
   transcript.layout.ready &&= isEmpty;
   const presented =
