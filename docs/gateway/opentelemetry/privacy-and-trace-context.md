@@ -53,7 +53,7 @@ The name must match a current `mcp.servers` entry. A server record alone, bundle
 
 Both transports keep an existing `traceparent` and only add automatic context for sampled, recording spans.
 
-The [CLI backend loopback bridge](/gateway/cli-backends#bundle-mcp-overlays) makes the active turn's trace available to plugin tool handlers. A plugin can use the diagnostic SDK to continue that trace on downstream requests. The bridge uses the Gateway's turn context, not trace headers supplied by the caller. Connections reused by another turn do not carry over the previous trace.
+The [CLI backend loopback bridge](/gateway/cli-backends#bundle-mcp-overlays) makes the active turn's trace available to plugin tool handlers. A plugin can use the diagnostic SDK to continue that trace on downstream requests. The bridge uses the Gateway's turn context, not trace headers supplied by the caller. Connections reused by another turn do not carry over the previous trace. Automatic forwarding from the bridge to another MCP server requires `mcp.traceContextTargets`. A `traceparentOrigins` entry alone does not opt in loopback calls.
 
 With `OPENCLAW_OTEL_PRELOADED=1`, OpenClaw cannot verify that the external SDK exports spans. It does not add automatic MCP trace context in that mode.
 

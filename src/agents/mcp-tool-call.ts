@@ -10,12 +10,13 @@ import {
   type Transport,
 } from "@modelcontextprotocol/client";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import {
-  getActiveDiagnosticTraceContext,
-  runWithDiagnosticTraceContext,
-} from "../infra/diagnostic-trace-context.js";
-import { startDiagnosticMcpRequest } from "../infra/diagnostic-trace-propagation.js";
+  captureMcpRequestScope,
+  startDiagnosticMcpRequest,
+} from "../infra/diagnostic-trace-propagation.js";
 import type { BundleMcpSession } from "./agent-bundle-mcp-runtime-shared.js";
+import { isMcpConnectTimeout } from "./mcp-client-lifecycle.js";
 import { isMcpRequestTimeoutError, McpSessionInputRefusalError } from "./mcp-error.js";
 import { mcpToolCallOutcomeSchema } from "./mcp-sdk-compatibility.js";
 
@@ -57,7 +58,7 @@ export async function traceMcpHandshake(
   }: Pick<BundleMcpSession, "serverName" | "transportType" | "transport">,
   connect: () => Promise<void>,
 ): Promise<void> {
-  const parent = getActiveDiagnosticTraceContext();
+  const { trace: parent, run } = captureMcpRequestScope();
   if (!parent) {
     return connect();
   }
@@ -104,7 +105,7 @@ export async function traceMcpHandshake(
     // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
     transport.onmessage = onReply;
     try {
-      await runWithDiagnosticTraceContext(span.trace, () => send.call(transport, message, options));
+      await run(span.trace, () => send.call(transport, message, options));
     } catch (error) {
       finish(failureForError(error, options?.requestSignal));
       throw error;
@@ -113,6 +114,9 @@ export async function traceMcpHandshake(
   methods.send = tracedSend;
   try {
     await connect();
+  } catch (error) {
+    pending?.(isMcpConnectTimeout(error) ? { type: "timeout" } : failureForError(error, undefined));
+    throw error;
   } finally {
     pending?.({ type: "_OTHER" });
     if (methods.send === tracedSend) {

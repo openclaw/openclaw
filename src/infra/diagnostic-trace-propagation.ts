@@ -1,3 +1,4 @@
+import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   createChildDiagnosticTraceContext,
@@ -5,6 +6,7 @@ import {
   freezeDiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
   isValidDiagnosticTraceFlags,
+  runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 
@@ -140,6 +142,22 @@ export function getActivePropagatedDiagnosticTraceContext(): DiagnosticTraceCont
   return exported && freezeDiagnosticTraceContext(exported);
 }
 
+const mcpLoopback = new AsyncContext<true>(Symbol.for("openclaw.mcpLoopbackTrace"));
+
+export function runWithMcpLoopbackTrace<T>(
+  trace: DiagnosticTraceContext | undefined,
+  run: () => T,
+): T {
+  return mcpLoopback.run(true, () => runWithDiagnosticTraceContext(trace, run));
+}
+
+export function captureMcpRequestScope() {
+  return {
+    trace: getActiveDiagnosticTraceContext(),
+    run: mcpLoopback.getStore() ? runWithMcpLoopbackTrace : runWithDiagnosticTraceContext,
+  };
+}
+
 export function startDiagnosticMcpRequest(
   request: McpRequest,
   parent = getActiveDiagnosticTraceContext(),
@@ -170,6 +188,9 @@ export function startDiagnosticMcpRequest(
 }
 
 export function captureMcpTrace(includeState: boolean) {
+  if (!includeState && mcpLoopback.getStore()) {
+    return undefined;
+  }
   const bridge = tracePropagationState.activeBridge;
   const trace = getActiveDiagnosticTraceContext();
   if (!bridge || !trace) {

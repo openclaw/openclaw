@@ -1,9 +1,11 @@
+import { InMemoryTransport, SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { openMcpTraceProbe as openProbe } from "../../test/helpers/mcp-trace-probe.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
+import { traceMcpHandshake } from "./mcp-tool-call.js";
 
 const first = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
 const second = { traceId: "3".repeat(32), spanId: "4".repeat(16) };
@@ -159,6 +161,29 @@ it("distinguishes cancellation after dispatch from a timeout without recording t
     ),
   ).rejects.toBe(reason);
   expect(end.mock.calls).toEqual([[{ type: "cancelled" }]]);
+});
+
+it("records a timeout after the handshake write succeeds but no reply arrives", async () => {
+  const end = vi.fn();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      startMcpRequest: () => end,
+      resolveTraceContext: () => undefined,
+    }),
+  );
+  const [transport, peer] = InMemoryTransport.createLinkedPair();
+  await Promise.all([transport.start(), peer.start()]);
+  onTestFinished(() => transport.close());
+  const timeout = new SdkError(SdkErrorCode.RequestTimeout, "private timeout");
+  await expect(
+    runWithDiagnosticTraceContext(first, () =>
+      traceMcpHandshake({ transport, transportType: "stdio", serverName: "probe" }, async () => {
+        await transport.send({ jsonrpc: "2.0", id: 1, method: "initialize" });
+        throw timeout;
+      }),
+    ),
+  ).rejects.toBe(timeout);
+  expect(end.mock.calls).toEqual([[{ type: "timeout" }]]);
 });
 
 it("keeps a configured parent instead of an exported one", async () => {
