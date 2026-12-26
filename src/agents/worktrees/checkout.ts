@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
 import { readGitMetadataDirectories } from "../../infra/git-root.js";
@@ -418,6 +419,58 @@ async function hasCopiedTemplateMarker(destination: string, source: string) {
   throw new Error("Worktree clone marker changed; preserve the checkout for recovery.");
 }
 
+const UPSTREAM_RETRY_DELAYS_MS = [0, 100, 400];
+
+// Git would write a new branch's upstream into the shared repository config, and a
+// leftover or busy config.lock then fails the whole checkout. The branch is created
+// with --no-track, and the upstream git would have chosen is set here, best effort.
+async function resolveManagedUpstream(input: CheckoutOptions): Promise<string | undefined> {
+  const options = gitOptions(input);
+  const setting = await runGit(
+    input.repoRoot,
+    ["config", "--get", "branch.autoSetupMerge"],
+    options,
+  );
+  if (setting.code === 0 && /^(?:false|no|off|0|simple)$/iu.test(setting.stdout.trim())) {
+    return undefined;
+  }
+  const ref = await runGit(
+    input.repoRoot,
+    ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", input.base],
+    options,
+  );
+  const name = ref.code === 0 ? ref.stdout.trim() : "";
+  return name.startsWith("refs/remotes/") ? name : undefined;
+}
+
+async function trackManagedUpstream(
+  input: CheckoutOptions,
+  branch: string,
+  upstream: string,
+): Promise<void> {
+  let stderr = "";
+  for (const delay of UPSTREAM_RETRY_DELAYS_MS) {
+    if (delay) {
+      await sleep(delay, undefined, { signal: input.signal });
+    }
+    const result = await runGit(
+      input.repoRoot,
+      ["branch", `--set-upstream-to=${upstream}`, branch],
+      gitOptions(input),
+    );
+    if (result.code === 0) {
+      return;
+    }
+    stderr = result.stderr.trim();
+    if (!stderr.includes("could not lock config file")) {
+      break;
+    }
+  }
+  log.warn(
+    `Managed worktree branch ${branch} was created without upstream ${upstream}; Git could not write ${path.join(input.commonDir, "config")} (is ${path.join(input.commonDir, "config.lock")} left behind?): ${stderr.split("\n").find((line) => line.startsWith("error:")) ?? stderr}`,
+  );
+}
+
 export async function addManagedWorktree(input: CheckoutOptions): Promise<CheckoutResult> {
   const existingBranch = typeof input.branch === "object" ? input.branch.name : undefined;
   const createdBranch = typeof input.branch === "string" ? input.branch : undefined;
@@ -469,6 +522,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     }
   }
   await assertExistingSeed();
+  const upstream = createdBranch ? await resolveManagedUpstream(input) : undefined;
   const added = await timeWorktreePreparationPhase("registration", () =>
     runGit(
       input.repoRoot,
@@ -476,7 +530,11 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
         "worktree",
         "add",
         "--no-checkout",
-        ...(existingBranch ? [] : createdBranch ? ["-b", createdBranch] : ["--detach"]),
+        ...(existingBranch
+          ? []
+          : createdBranch
+            ? ["--no-track", "-b", createdBranch]
+            : ["--detach"]),
         "--",
         input.destination,
         existingBranch ?? input.base,
@@ -508,6 +566,9 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   const expectedHeadRef = expectedRef ?? (createdBranch ? `refs/heads/${createdBranch}` : "HEAD");
   if (!commit || headRef !== expectedHeadRef || (expectedCommit && commit !== expectedCommit)) {
     throw new Error("Worktree registration changed during creation; preserve it for recovery.");
+  }
+  if (createdBranch && upstream) {
+    await trackManagedUpstream(input, createdBranch, upstream);
   }
   const options = { ...input, base: commit };
   let preserve = false;

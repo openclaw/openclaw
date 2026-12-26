@@ -306,6 +306,25 @@ exec git-upload-pack "$1"
     ).toBe("origin/remote-only");
   });
 
+  it("creates a tracking worktree when a config lock is never released", async () => {
+    await addRemote(root, repo);
+    const lock = path.join(repo, ".git", "config.lock");
+    await fs.writeFile(lock, "held\n", { flag: "wx" });
+    try {
+      const created = await service.create({
+        repoRoot: repo,
+        name: "config-locked",
+        baseRef: "origin/main",
+      });
+      const base = await git(repo, "rev-parse", "origin/main");
+      expect(await git(created.path, "rev-parse", "HEAD")).toBe(base);
+      expect(await git(created.path, "symbolic-ref", "HEAD")).toBe(`refs/heads/${created.branch}`);
+      expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+    } finally {
+      await fs.rm(lock, { force: true });
+    }
+  });
+
   it("normalizes dashed refs and revision expressions before creating branches", async () => {
     const initialCommit = await git(repo, "rev-parse", "HEAD");
     await fs.writeFile(path.join(repo, "history.txt"), "second\n");
