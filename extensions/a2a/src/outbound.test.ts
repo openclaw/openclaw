@@ -89,7 +89,7 @@ beforeEach(() => {
   fetchMock = vi.fn<typeof fetch>();
   cardFetch = vi
     .fn<typeof fetch>()
-    .mockImplementation(async () => new Response(null, { status: 404 }));
+    .mockImplementation(async () => new Response(null, { status: 503 }));
   vi.spyOn(globalThis, "fetch").mockImplementation((url, init) =>
     init?.method === "GET" ? cardFetch(url, init) : fetchMock(url, init),
   );
@@ -125,6 +125,64 @@ describe("A2A outbound channel delivery", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(handoff).toHaveBeenCalledTimes(2);
   });
+
+  it.each([404, 410])(
+    "delivers to a cardless 0.3 peer on the first write (HTTP %s)",
+    async (status) => {
+      cardFetch.mockResolvedValueOnce(new Response(null, { status }));
+      fetchMock.mockImplementationOnce(async (_url, init) => {
+        const { id, method } = parseA2aRequestBody(init?.body);
+        if (method !== "message/send") {
+          return rpcError();
+        }
+        return Response.json({ jsonrpc: "2.0", id, result: { kind: "task", id: "legacy-task-1" } });
+      });
+      await expect(send()).resolves.toMatchObject({ taskId: "legacy-task-1" });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(new Headers(fetchMock.mock.calls[0]![1]?.headers).get("a2a-version")).toBe("0.3");
+    },
+  );
+
+  it("retries a correlated rejection from a cardless 1.0 peer with the same message ID", async () => {
+    cardFetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    fetchMock
+      .mockImplementationOnce(async (_url, init) =>
+        rpcError(-32601, "Method not found", parseA2aRequestBody(init?.body).id),
+      )
+      .mockResolvedValueOnce(rpcTask("modern"));
+    await expect(send()).resolves.toMatchObject({ messageId: "modern" });
+    const calls = fetchMock.mock.calls.map(
+      ([, init]) =>
+        parseA2aRequestBody(init?.body) as {
+          id: string;
+          method: string;
+          params: { message: { messageId: string } };
+        },
+    );
+    expect(calls.map((rpc) => rpc.method)).toEqual(["message/send", "SendMessage"]);
+    expect(calls[0]!.id).not.toBe(calls[1]!.id);
+    expect(calls[0]!.params.message.messageId).toEqual(expect.any(String));
+    expect(calls[1]!.params.message.messageId).toBe(calls[0]!.params.message.messageId);
+    expect(calls[1]!.params.message).toMatchObject({
+      role: "ROLE_USER",
+      parts: [{ text: "hello" }],
+    });
+    expect(
+      fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("a2a-version")),
+    ).toEqual(["0.3", "1.0"]);
+  });
+
+  it.each([undefined, null, "wrong-id"])(
+    "never repeats a cardless send on an ambiguous rejection (%s)",
+    async (id) => {
+      cardFetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      fetchMock.mockResolvedValueOnce(rpcError(-32601, "Method not found", id));
+      await expect(send()).rejects.toThrow(
+        id === undefined ? "outboundProtocolVersion" : "mismatched request ID",
+      );
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
 
   it("retries the legacy dotted method exactly once when canonical dispatch is unavailable", async () => {
     fetchMock
@@ -407,6 +465,7 @@ describe("A2A outbound channel delivery", () => {
         taskId: "shared",
         source: "prior-session",
         contextId: "ctx",
+        protocolVersion: "1.0",
         generation: currentReceiptGeneration(),
       });
       expect(getTaskReceipt(scope, "shared")).toBeDefined();
@@ -441,6 +500,7 @@ describe("A2A outbound channel delivery", () => {
       taskId: "shared-direct",
       source: "prior-session",
       contextId: "ctx",
+      protocolVersion: "1.0",
       generation: currentReceiptGeneration(),
     });
     fetchMock.mockResolvedValueOnce(
@@ -467,6 +527,7 @@ describe("A2A outbound channel delivery", () => {
       taskId: "shared-malformed",
       source: "prior-session",
       contextId: "ctx",
+      protocolVersion: "1.0",
       generation: currentReceiptGeneration(),
     });
     fetchMock.mockImplementationOnce(async (_url, init) =>

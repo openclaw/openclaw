@@ -118,7 +118,7 @@ function fixture() {
   });
   const cardFetch = vi
     .fn<typeof fetch>()
-    .mockImplementation(async () => new Response(null, { status: 404 }));
+    .mockImplementation(async () => new Response(null, { status: 503 }));
   vi.spyOn(globalThis, "fetch").mockImplementation((url, init) =>
     init?.method === "GET" ? cardFetch(url, init) : fetchMock(url, init),
   );

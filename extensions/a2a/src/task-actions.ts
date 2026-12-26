@@ -97,6 +97,7 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
       accountId: ctx.accountId,
       to,
       method: "GetTask",
+      receiptProtocolVersion: directOperator ? undefined : receipt?.protocolVersion,
       rpcParams: { id: taskId, historyLength: 0 },
       assertCurrent,
     });

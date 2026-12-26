@@ -143,7 +143,15 @@ describe("A2A channel message adapter", () => {
   it("keeps authority current through preferred and legacy registered sends", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
       if (init?.method === "GET") {
-        return new Response(null, { status: 404 });
+        return Response.json({
+          supportedInterfaces: [
+            {
+              url: "https://peer.example.test/a2a/v1",
+              protocolVersion: "1.0",
+              protocolBinding: "JSONRPC",
+            },
+          ],
+        });
       }
       assert(typeof init?.body === "string", "expected a serialized A2A request body");
       const { id } = JSON.parse(init.body) as { id: string };

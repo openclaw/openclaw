@@ -143,9 +143,9 @@ Add a peer URL when OpenClaw should send messages to another A2A agent. Set `out
 
 Address outbound messages to `a2a:hermes`. OpenClaw uses the configured URL and keeps one conversation context per peer. A peer needs a `url` to receive messages.
 
-For a peer that only understands A2A 0.3 and has no public Agent Card, set `channels.a2a.peers.hermes.outboundProtocolVersion` to `"0.3"`. This uses `message/send` and `tasks/get` from the first request. Pin `"1.0"` for a peer that only accepts the current methods. Both settings skip discovery and disable protocol retries.
+To skip discovery and use one version exclusively, set `channels.a2a.peers.hermes.outboundProtocolVersion` to `"0.3"` or `"1.0"`. This also disables protocol retries.
 
-If you omit the setting, OpenClaw checks `/.well-known/agent-card.json` on the same origin without credentials or redirects. It selects 0.3 only when the card declares 0.3 and advertises the exact configured URL for JSON-RPC. Other peers start with 1.0. The card cannot change where OpenClaw sends a message.
+By default OpenClaw checks `/.well-known/agent-card.json` on the same origin without credentials or redirects. The card cannot change the configured destination. OpenClaw starts with 0.3 if the card advertises that version for the exact JSON-RPC endpoint or if the card is absent (HTTP 404 or 410). This preserves delivery to older peers that omit the request ID when rejecting unsupported methods. All other responses, including timeouts, start with 1.0. For a cardless 1.0-only peer that cannot return a matching ID on a method rejection, pin `"1.0"` before sending.
 
 Peers receive only the agent's final replies, not status notices or error details. A failed run marks its task `TASK_STATE_FAILED` with the reason `Agent run failed`.
 
@@ -173,8 +173,10 @@ in `taskId`; an empty ID cannot authorize a read.
 { "action": "read", "channel": "a2a", "target": "hermes", "messageId": "<remote-task-id>" }
 ```
 
-In automatic mode, OpenClaw starts with A2A 1.0 for peers without a matching legacy card. It uses `GetTask` for reads or `SendMessage` for
-sends. It retries once with A2A 0.3 (`tasks/get` or `message/send`) only when a JSON-RPC
+A delegated read uses the version that accepted the task, even if the Agent Card
+goes offline. An explicit pin takes precedence. In automatic mode, OpenClaw can
+switch once from 1.0 (`SendMessage`, `GetTask`) to 0.3 (`message/send`,
+`tasks/get`), or from 0.3 to 1.0 when the card was absent, only when a JSON-RPC
 2.0 error echoes the request ID and reports method not found (`-32601`) or
 version not supported (`-32009`). An error without a matching ID cannot trigger
 a second send. Native A2A sends reject `bestEffort: false` before contacting

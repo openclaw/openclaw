@@ -31,7 +31,13 @@ export function taskReceiptSource(source?: {
  * stops. It is shared by the task action and the plain outbound send surfaces so that
  * every accepted send reconciles the same map.
  */
-export type TaskReceipt = { source: string; contextId: string; createdAt: number };
+export type TaskReceipt = {
+  source: string;
+  contextId: string;
+  createdAt: number;
+  /** The dialect which actually accepted this task, including a compatibility retry. */
+  protocolVersion: "0.3" | "1.0";
+};
 
 const receipts = new Map<string, TaskReceipt>();
 // Only pending reads hold these markers. Expiration blocks future admission,
@@ -153,6 +159,7 @@ export function recordAcceptedSend(input: {
   source: string | undefined;
   contextId: string | undefined;
   generation: number;
+  protocolVersion: TaskReceipt["protocolVersion"] | undefined;
 }): boolean {
   // A response without a task ID carries no key we could reconcile.
   if (!input.taskId) {
@@ -170,6 +177,7 @@ export function recordAcceptedSend(input: {
   if (
     collision ||
     source === undefined ||
+    input.protocolVersion === undefined ||
     input.generation !== receiptGeneration ||
     !isStorableContextId(contextId)
   ) {
@@ -179,7 +187,12 @@ export function recordAcceptedSend(input: {
     receipts.delete(key);
     return false;
   }
-  receipts.set(key, { source, contextId, createdAt: Date.now() });
+  receipts.set(key, {
+    source,
+    contextId,
+    createdAt: Date.now(),
+    protocolVersion: input.protocolVersion,
+  });
   pruneTaskReceipts();
   return true;
 }
