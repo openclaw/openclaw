@@ -48,3 +48,22 @@ it("waits for a pause before refreshing for activity alone", async () => {
   expect(read).toHaveBeenCalledTimes(2);
   observer.dispose();
 });
+
+it("shows a change that arrives during a slow refresh while the Gateway is busy", async () => {
+  const { read, observer, emit } = observe();
+  const slow = Promise.withResolvers<void>();
+  read.mockReturnValueOnce(slow.promise);
+  void observer.refresh();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(read).toHaveBeenCalledTimes(2);
+  emit({});
+  for (let index = 0; index < 3; index++) {
+    await vi.advanceTimersByTimeAsync(200);
+    emit({ activityOnly: true });
+  }
+  expect(read).toHaveBeenCalledTimes(2);
+  slow.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(read).toHaveBeenCalledTimes(3);
+  observer.dispose();
+});

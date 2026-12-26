@@ -33,7 +33,7 @@ export function observePeople(
   let generation = 0;
   let inFlight: Promise<void> | undefined;
   let pending = false;
-  let changeScheduled = false;
+  let changeWaiting = false;
   const timer = createPeopleRefreshTimer(() => void refresh());
 
   const refresh = (): Promise<void> => {
@@ -46,6 +46,7 @@ export function observePeople(
       return inFlight;
     }
     pending = false;
+    changeWaiting = false;
     const current = generation;
     const isCurrent = () => !disposed && !host.signal.aborted && current === generation;
     const request = read(isCurrent).finally(() => {
@@ -68,10 +69,10 @@ export function observePeople(
     pending = true;
     // Steady activity may delay its own refresh, but never one for a change to people.
     const activityOnly = asNullableRecord(payload)?.activityOnly === true;
-    if (activityOnly && changeScheduled && timer.pending) {
+    if (activityOnly && changeWaiting) {
       return;
     }
-    changeScheduled = !activityOnly;
+    changeWaiting = !activityOnly;
     timer.schedule();
   });
   const stopConnection = host.subscribe(() => {
@@ -86,6 +87,7 @@ export function observePeople(
     generation += 1;
     inFlight = undefined;
     pending = false;
+    changeWaiting = false;
     timer.cancel();
     if (connected) {
       void refresh();
