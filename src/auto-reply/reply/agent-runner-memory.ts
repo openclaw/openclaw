@@ -213,6 +213,7 @@ export async function runMemoryFlushIfNeeded(
         : undefined),
   );
   let persistenceToolCallSucceeded = false;
+  let promptReused = false;
   let preparedAttempt: Awaited<
     ReturnType<typeof import("./memory-flush-prepare.js").prepareMemoryFlushAttempt>
   >;
@@ -333,6 +334,7 @@ export async function runMemoryFlushIfNeeded(
       abortSignal: deferredLifecycle.signal,
       runCandidate: async (provider, model, runOptions) => {
         stallGuard?.setModel(provider, model);
+        promptReused = false;
         const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
         const keepPin =
           !sessionRuntimeOverride ||
@@ -359,6 +361,9 @@ export async function runMemoryFlushIfNeeded(
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
           ...stallGuard?.runObservers(deferredLifecycle.signal),
+          onMemoryFlushPromptReused: (reused) => {
+            promptReused = reused;
+          },
           agentHarnessId: keepPin
             ? resolveCompatibleAgentRuntimeForProvider({
                 provider,
@@ -437,6 +442,7 @@ export async function runMemoryFlushIfNeeded(
     }
     const outgrewSessionPrompt =
       params.reusePrompt === true &&
+      promptReused &&
       !persistenceToolCallSucceeded &&
       !deferredLifecycle.signal.aborted &&
       isLikelyContextOverflowError(formatErrorMessage(error));

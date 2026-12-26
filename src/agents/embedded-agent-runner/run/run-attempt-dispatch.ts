@@ -469,6 +469,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     runCleanupSettlement: params.runCleanupSettlement,
     joinObservation: params.joinObservation,
     onMemoryFlushModelProgress: params.onMemoryFlushModelProgress,
+    onMemoryFlushPromptReused: params.onMemoryFlushPromptReused,
     permissionChange: input.permissionChange,
     admittedRunContext: params.admittedRunContext,
     startedAtMs: runInput.startedAtMs,

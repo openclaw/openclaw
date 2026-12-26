@@ -329,12 +329,13 @@ async function runEmbeddedAttemptOwned(
       toolsEnabled,
       toolsRaw,
     } = preparedToolBase;
-    if (
-      flush &&
+    const reusesFlushPrompt =
+      flush !== undefined &&
       (toolSearchControlsEnabledForRun ||
         codeModeControlsEnabledForRun ||
-        toolsRaw.every((tool) => flush.memoryFlushPin.tools.some((pin) => pin.name === tool.name)))
-    ) {
+        toolsRaw.every((tool) => flush.memoryFlushPin.tools.some((pin) => pin.name === tool.name)));
+    params.onMemoryFlushPromptReused?.(reusesFlushPrompt);
+    if (reusesFlushPrompt) {
       params = { ...params, ...flush };
     }
     releasePreparedTools = preparedToolBase.releaseTools;
