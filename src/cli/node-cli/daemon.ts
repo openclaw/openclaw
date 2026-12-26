@@ -115,7 +115,9 @@ function formatNodeStateSelectors(
   ];
 }
 
-function resolveUnsavedNodeWrapper(programArguments: readonly string[] | undefined) {
+async function resolveUnsavedNodeWrapper(
+  programArguments: readonly string[] | undefined,
+): Promise<{ path?: string; refusal?: string }> {
   const [launcher, command, action] = programArguments ?? [];
   if (
     !launcher ||
@@ -125,12 +127,26 @@ function resolveUnsavedNodeWrapper(programArguments: readonly string[] | undefin
     isNodeRuntime(launcher) ||
     isBunRuntime(launcher)
   ) {
-    return undefined;
+    return {};
+  }
+  const choose = `Set OPENCLAW_WRAPPER to the wrapper to keep using one, or to an empty value to start OpenClaw directly, then run ${formatCliCommand("openclaw node install --force")} again.`;
+  let standalone: boolean;
+  try {
+    standalone = isStandaloneRuntimeExecutable(launcher);
+  } catch {
+    return {
+      refusal: `Node service starts through ${launcher}, which could not be identified as a wrapper or an OpenClaw build. ${choose}`,
+    };
+  }
+  if (standalone) {
+    return {};
   }
   try {
-    return isStandaloneRuntimeExecutable(launcher) ? undefined : launcher;
+    return { path: await resolveOpenClawWrapperPath(launcher) };
   } catch {
-    return undefined;
+    return {
+      refusal: `Node service starts through ${launcher}, which is no longer an executable file. ${choose}`,
+    };
   }
 }
 
@@ -187,17 +203,12 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     opts.runtimePath === undefined &&
     opts.restoreServiceCli === undefined
   ) {
-    const launcher = resolveUnsavedNodeWrapper(existingManagedCommand?.programArguments);
-    if (launcher) {
-      try {
-        unsavedWrapper = await resolveOpenClawWrapperPath(launcher);
-      } catch {
-        fail(
-          `Node service starts through ${launcher}, which is no longer an executable file. Set OPENCLAW_WRAPPER to the wrapper to keep using one, or to an empty value to start OpenClaw directly, then run ${formatCliCommand("openclaw node install --force")} again.`,
-        );
-        return;
-      }
+    const unsaved = await resolveUnsavedNodeWrapper(existingManagedCommand?.programArguments);
+    if (unsaved.refusal) {
+      fail(unsaved.refusal);
+      return;
     }
+    unsavedWrapper = unsaved.path;
   }
   const installEnv: NodeJS.ProcessEnv = {
     ...process.env,
