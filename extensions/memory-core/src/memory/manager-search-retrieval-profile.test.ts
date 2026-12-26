@@ -1,11 +1,11 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CURRENT_RANKING_FLAGS,
+  createRankingFlagsForTest,
   resolveMemoryRankingFlags,
   shouldCompleteKeywordVectorScores,
   type RankingFlags,
-} from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createRankingFlagsForTest } from "../../../../packages/memory-host-sdk/src/host/ranking-profile.js";
+} from "../../../../packages/memory-host-sdk/src/host/ranking-profile.js";
 import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
 import * as memorySearchKnn from "./manager-search-knn.js";
 import { MemorySearchRetrieval } from "./manager-search-retrieval.js";

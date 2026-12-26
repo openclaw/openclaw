@@ -1,5 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { DEFAULT_MEMORY_RANKING_PROFILE } from "../../packages/memory-host-sdk/src/host/ranking-profile.js";
+import type { MemoryRankingProfile } from "../../packages/memory-host-sdk/src/host/ranking-profile.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   normalizeConfiguredMemoryExtraPaths,
@@ -50,7 +51,14 @@ export type ResolvedMemorySearchConfig = Omit<
   | "remote"
   | "store"
   | "sync"
+  // Re-added below so the additive `query.rankingProfile` stays optional on the
+  // published shape: values constructed against the pre-profile fields remain
+  // assignable, and an absent profile means `"current"` at runtime.
+  | "query"
 > & {
+  query: Omit<ProducedMemorySearchConfig["query"], "rankingProfile"> & {
+    rankingProfile?: MemoryRankingProfile;
+  };
   inputFormat?: { query: string; document: string };
   inputType?: string;
   queryInputType?: string;

@@ -3,6 +3,7 @@ import { formatErrorMessage, toErrorObject } from "openclaw/plugin-sdk/error-run
 import {
   createSubsystemLogger,
   resolveAgentWorkspaceDir,
+  resolveEffectiveMemoryRankingProfile,
   resolveMemoryRankingFlags,
   resolveMemorySearchConfig,
   resolveUserPath,
@@ -580,22 +581,26 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     snapshot?: ReturnType<typeof collectMemoryStatusSnapshot>,
   ): MemoryProviderStatus {
     const aggregateState = snapshot?.aggregate;
-    const configuredRankingProfile: MemoryRankingProfile =
-      this.settings.query.rankingProfile ?? "current";
     const postgres = this.publishedDatabase.admission?.engine === "postgres";
     // PostgreSQL runs all three mechanisms at current semantics; report the
-    // configured profile plus a no-op note so status never implies the PG
-    // path applied the profile.
+    // configured profile plus a no-op note so status never implies the PG path
+    // applied it. The active profile comes from the same resolver search uses.
+    const configuredRankingProfile: MemoryRankingProfile =
+      this.settings.query.rankingProfile ?? "current";
+    const activeRankingProfile = resolveEffectiveMemoryRankingProfile({
+      profile: configuredRankingProfile,
+      postgresBackend: postgres,
+    });
     const rankingProfile = {
       configured: configuredRankingProfile,
-      active: postgres ? ("current" as const) : configuredRankingProfile,
+      active: activeRankingProfile,
       applied: !postgres,
       ...(postgres
         ? {
             note: "profile not applied on the PostgreSQL keyword path; all ranking mechanisms use current semantics",
           }
         : {}),
-      flags: resolveMemoryRankingFlags(postgres ? "current" : configuredRankingProfile),
+      flags: resolveMemoryRankingFlags(activeRankingProfile),
     };
     // A current recorded refusal means search runs keyword-only, as after a bootstrap failure.
     const refusal = this.projectStatusEmbeddingRefusal(snapshot?.embeddingRefusal);

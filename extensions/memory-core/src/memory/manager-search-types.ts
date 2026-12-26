@@ -35,13 +35,13 @@ export type MemoryKeywordWorkerQuery = {
     sourceFilter: MemorySourceFilter;
   };
   /**
-   * Worker-boundary serialized ranking-profile selection. Optional with
-   * "current" defaults so older callers/requests stay behavior-identical.
+   * Worker-boundary serialized fallback decision. Optional with "current"
+   * defaults so older callers/requests stay behavior-identical. Only the
+   * keyword worker's own mechanism crosses this boundary; vector-score gating
+   * and BM25 scaling are applied by the caller that owns fusion.
    */
   ranking?: {
     legacyKeywordFallback?: boolean;
-    gateVectorScoreCompletion?: boolean;
-    rawKeywordScaling?: boolean;
   };
   includeRecallMetadata?: boolean;
 };
@@ -79,4 +79,10 @@ export type MemoryKeywordWorkerResult = {
   recallData?: MemoryRecallData;
   body: QueryResult<BodyKeywordSearchResult[]>;
   path: QueryResult<PathKeywordSearchResult[]>;
+  /**
+   * Per-term probe failures under `lexical-priority`. Kept apart from
+   * `body.error`/`path.error` so a failed supplemental probe cannot discard the
+   * strict match or sibling probes that succeeded.
+   */
+  supplemental?: { errors: string[] };
 };

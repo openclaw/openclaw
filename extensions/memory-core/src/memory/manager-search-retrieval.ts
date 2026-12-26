@@ -319,8 +319,6 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
         ? {
             ranking: {
               legacyKeywordFallback: ranking.legacyKeywordFallback,
-              gateVectorScoreCompletion: ranking.gateVectorScoreCompletion,
-              rawKeywordScaling: ranking.rawKeywordScaling,
             },
           }
         : {}),
@@ -357,6 +355,9 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     }
     if (result.path.error) {
       log.warn(`memory search: path keyword query failed: ${result.path.error}`);
+    }
+    for (const error of result.supplemental?.errors ?? []) {
+      log.warn(`memory search: lexical-priority probe failed: ${error}`);
     }
     const bodyResults = result.body.rows.map((entry) => Object.assign(entry, { pathScore: 0 }));
     const merged = this.mergeKeywordSearchHits(

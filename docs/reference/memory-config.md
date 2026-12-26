@@ -404,7 +404,7 @@ OpenClaw syncs and watches memory files automatically. There are no timing setti
 
 ### File-watcher pressure
 
-The warning "Memory file watching is tracking ..." gives the number of watched paths. It does not mean that you reached a host limit.
+The warning "Memory file watching is tracking ..." counts watched paths; it is not a host limit.
 
 1. Remove `memory.search.extraPaths` entries you do not need, or narrow their directories. Global and per-agent entries are combined, so an empty per-agent list does not remove global ones.
 2. Limit depth with a simple `pattern`. `*/README.md` watches two levels. Patterns with `**`, braces, brackets, parentheses, or `.`/`..` segments do not reduce watching.
@@ -415,26 +415,15 @@ The warning "Memory file watching is tracking ..." gives the number of watched p
 
 ## Hybrid search config
 
-| Key                | Type     | Default | Description                                                                              |
-| ------------------ | -------- | ------- | ---------------------------------------------------------------------------------------- |
-| `query.maxResults` | `number` | `6`     | Max memory hits returned before injection                                                |
-| `query.minScore`   | `number` | `0.35`  | Minimum relevance score before recency decay, including importance and project weighting |
-| `query.rankingProfile` | `string` | `"current"` | Hybrid ranking policy: `"current"` or `"lexical-priority"` (search-time only) |
+| Key                    | Type     | Default     | Description                                                                              |
+| ---------------------- | -------- | ----------- | ---------------------------------------------------------------------------------------- |
+| `query.maxResults`     | `number` | `6`         | Max memory hits returned before injection                                                |
+| `query.minScore`       | `number` | `0.35`      | Minimum relevance score before recency decay, including importance and project weighting |
+| `query.rankingProfile` | `string` | `"current"` | Hybrid ranking policy; see [ranking profiles](/concepts/memory-search#ranking-profiles)  |
 
 `query.maxResults` applies to `memory_search` with `corpus=memory` or `corpus=sessions`. `corpus=wiki` and `corpus=all` default to 10. A `maxResults` in the tool call overrides either.
 
-`query.rankingProfile` selects the hybrid ranking policy: `"current"` (default) or
-`"lexical-priority"` (search-time only). It is resolved per agent:
-`agents.entries.<id>.memory.search.query.rankingProfile` overrides
-`memory.search.query.rankingProfile`, which overrides the built-in `"current"`
-default. The `"lexical-priority"` profile restores thin-pool per-term lexical
-probes with original-query ranking/exact-path routing, gates keyword-candidate
-vector-score completion, and uses raw BM25 keyword scaling. It keeps the
-headroom-preserving lexical boost. The profile is search-time only, so toggling
-it never reindexes. The PostgreSQL keyword path always uses `"current"`
-semantics; status reports that no-op explicitly.
-
-Built-in hybrid search weights semantic matches at `0.7` and keyword matches at `0.3`. Maximal marginal relevance (MMR) uses a lambda of `0.7`. These values are fixed.
+Built-in hybrid search weights semantic matches at `0.7` and keyword matches at `0.3`; MMR uses a lambda of `0.7`. These values are fixed.
 
 Dated daily notes lose rank as they age, by half every 30 days. `MEMORY.md`, `USER.md`, and other evergreen files do not.
 

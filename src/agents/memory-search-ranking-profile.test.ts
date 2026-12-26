@@ -7,6 +7,7 @@ import {
   stageActivePluginRegistry,
 } from "../plugins/runtime.js";
 import { resolveMemorySearchConfig, resolveMemorySearchIndexConfig } from "./memory-search.js";
+import type { ResolvedMemorySearchConfig } from "./memory-search.js";
 
 function baseConfig(overrides: OpenClawConfig = {}): OpenClawConfig {
   return {
@@ -76,5 +77,23 @@ describe("memory search rankingProfile resolution", () => {
     expect(resolved?.query).not.toHaveProperty("gateVectorScoreCompletion");
     expect(resolved?.query).not.toHaveProperty("rawKeywordScaling");
     expect(resolved?.query).not.toHaveProperty("rankingFlags");
+  });
+
+  it("keeps the published query shape assignable without rankingProfile", () => {
+    // Regression guard: `rankingProfile` is additive on the published shape, so
+    // a consumer value built against the pre-profile fields still type-checks.
+    const legacyQuery: ResolvedMemorySearchConfig["query"] = {
+      maxResults: 6,
+      minScore: 0.35,
+      hybrid: {
+        enabled: true,
+        vectorWeight: 0.7,
+        textWeight: 0.3,
+        candidateMultiplier: 4,
+        mmr: { enabled: true, lambda: 0.7 },
+        temporalDecay: { enabled: true, halfLifeDays: 30 },
+      },
+    };
+    expect(legacyQuery.rankingProfile).toBeUndefined();
   });
 });

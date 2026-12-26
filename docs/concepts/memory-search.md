@@ -99,6 +99,19 @@ Dated notes lose ranking weight with age: a 30-day-old note keeps 50% of its wei
 
 If several notes say nearly the same thing, search prefers a similarly relevant note with different content. This does not run for keyword-only or vector-only searches.
 
+### Ranking profiles
+
+`memory.search.query.rankingProfile` selects the hybrid ranking policy. It is opt-in, resolved per agent through `agents.entries.<id>.memory.search.query.rankingProfile`, and applies to hybrid retrieval only.
+
+| Profile               | Keyword retrieval                                                                                                                     |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `"current"` (default) | One strict query. Only an empty result broadens to any single term.                                                                   |
+| `"lexical-priority"`  | Strict query first, then per-term probes while the non-exact candidate pool is thin, gated vector-score completion, raw BM25 scaling. |
+
+The lexical profile recovers notes that a strong single term or an exact path matches but a strict full-query match misses. It ranks some queries lower, so compare it against your own notes before adopting it: run `openclaw memory search` with the same queries under both profiles. Switching profiles is search-time only and never reindexes.
+
+Keyword-only lookups (`lexicalOnly` tool calls, Active Memory trigger recall), fts-only providers, and PostgreSQL keep `"current"` semantics. On PostgreSQL, `openclaw memory status --json` reports the configured profile as inactive (`active: "current"`, `applied: false`).
+
 ## Multimodal memory
 
 With an embedding model that supports media, such as `gemini-embedding-2`, you can index images and audio alongside Markdown and find them with text queries. This applies only to files under `memory.search.extraPaths`. The model must support every configured media type unless you opt in to partial indexing. See [Multimodal memory](/reference/memory-config#multimodal-memory).

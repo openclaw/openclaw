@@ -2,8 +2,9 @@ import { getAgentWorkspaceAccess } from "openclaw/plugin-sdk/agent-workspace-run
 import { formatErrorMessage, readErrorName } from "openclaw/plugin-sdk/error-runtime";
 import { classifyMemoryMultimodalPath } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import {
-  CURRENT_RANKING_FLAGS,
+  appliesRankingProfile,
   createSubsystemLogger,
+  resolveEffectiveMemoryRankingProfile,
   resolveMemoryRankingFlags,
   resolveUserPath,
   type RankingFlags,
@@ -57,15 +58,17 @@ function shouldPropagateSearchSyncError(error: unknown): boolean {
 export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
   /**
    * Resolved internal ranking flags for this search. PostgreSQL runs the
-   * current semantics for all three mechanisms (the profile is not
-   * implemented there), so status can never report an active profile that the
-   * PG path did not apply.
+   * current semantics for all three mechanisms (the profile is not implemented
+   * there), so status can never report an active profile the PG path did not
+   * apply. Both search and status ask the same resolver for that backend split.
    */
   private resolveRankingFlags(): RankingFlags {
-    if (this.publishedDatabase.admission?.engine === "postgres") {
-      return CURRENT_RANKING_FLAGS;
-    }
-    return resolveMemoryRankingFlags(this.settings.query.rankingProfile);
+    return resolveMemoryRankingFlags(
+      resolveEffectiveMemoryRankingProfile({
+        profile: this.settings.query.rankingProfile,
+        postgresBackend: this.publishedDatabase.admission?.engine === "postgres",
+      }),
+    );
   }
 
   async search(query: string, opts?: MemoryIndexSearchOptions): Promise<MemorySearchResult[]> {
@@ -181,10 +184,18 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       (opts?.lexicalOnly === true || this.providerRequirement.mode === "fts-only") &&
       sourceFilterList.length === 1 &&
       sourceFilterList[0] === "sessions";
-    const ranking = this.resolveRankingFlags();
+    // The profile is documented for hybrid retrieval only; one shared decision
+    // keeps lexical-only callers and fts-only providers on the contract they
+    // were tuned against.
+    const hybridRetrieval = appliesRankingProfile({
+      hybridEnabled: hybrid.enabled,
+      lexicalOnly: opts?.lexicalOnly === true,
+      ftsOnlyProvider: this.providerRequirement.mode === "fts-only",
+    });
+    const ranking = hybridRetrieval ? this.resolveRankingFlags() : undefined;
     const keywordOptions = {
       boostFallbackRanking: true,
-      ranking,
+      ...(ranking ? { ranking } : {}),
       signal: opts?.signal,
       fuseRecallMetadata,
       excludedSessionPaths: new Array<string>(),
@@ -647,7 +658,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         keyword: keywordResults.map((entry) => ({ ...entry, rankingScore: entry.score })),
         vectorWeight: hybrid.vectorWeight,
         textWeight: hybrid.textWeight,
-        keywordScoreScale: ranking.rawKeywordScaling ? "identity" : "current",
+        keywordScoreScale: ranking?.rawKeywordScaling ? "identity" : "current",
         isNonTextMediaPath: (path) =>
           classifyMemoryMultimodalPath(path, this.settings.multimodal) !== null,
         mmr: hybrid.mmr,

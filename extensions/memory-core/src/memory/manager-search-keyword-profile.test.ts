@@ -11,11 +11,16 @@ const OPTIONS = {
   boostFallbackRanking: true,
 };
 
-function search(db: DatabaseSync, query: string, ranking?: { legacyKeywordFallback?: boolean }) {
+function search(
+  db: DatabaseSync,
+  query: string,
+  ranking?: { legacyKeywordFallback?: boolean },
+  limit = OPTIONS.limit,
+) {
   return searchKeywordWithFallback({
     db,
-    body: { ...OPTIONS, query, ftsTable: "memory_index_chunks_fts" },
-    path: { ...OPTIONS, query, pathFtsTable: "memory_index_paths_fts" },
+    body: { ...OPTIONS, query, ftsTable: "memory_index_chunks_fts", limit },
+    path: { ...OPTIONS, query, pathFtsTable: "memory_index_paths_fts", limit },
     ...(ranking ? { ranking } : {}),
   });
 }
@@ -96,11 +101,91 @@ describe("lexical-priority keyword fallback", () => {
       const expectedScore = (quad!.textScore + lexicalBoost) / (1 + lexicalBoost);
       expect(quad!.score).toBeCloseTo(expectedScore, 12);
       expect(quad!.score).toBeGreaterThan(quad!.textScore);
-      // Path exact-path routing uses the original query, not a probe term.
+      // Path exact-path routing uses the original query, not a probe term. The
+      // per-term probe must still surface the note through the path index.
       const exact = result.path.rows.find((row) => row.id === "quad");
-      if (exact) {
-        expect(exact.exactPathSpecificity).toBe(0);
-      }
+      expect(exact).toBeDefined();
+      expect(exact?.exactPathSpecificity).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("does not broaden a strict query whose term extraction is unchanged", async () => {
+    const { db, schema } = createMemorySearchDb();
+    if (!schema.ftsAvailable) {
+      db.close();
+      return;
+    }
+    try {
+      insertKeywordFixture(db, {
+        id: "both",
+        path: "memory/notes/both.md",
+        text: "quad hydra queue",
+      });
+      insertKeywordFixture(db, {
+        id: "solo",
+        path: "memory/notes/solo.md",
+        text: "quad only",
+      });
+      // The strict query already matched. Extracting terms reproduces the same
+      // term set, so per-term probes could only weaken the strict hit (#161165
+      // guard): the partial `solo` note must not be pulled in.
+      const result = await search(db, "quad hydra", { legacyKeywordFallback: true });
+      expect(result.body.rows.map((row) => row.id)).toContain("both");
+      expect(result.body.rows.map((row) => row.id)).not.toContain("solo");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("probes when body and path hits are the same chunk, counting it once", async () => {
+    const { db, schema } = createMemorySearchDb();
+    if (!schema.ftsAvailable) {
+      db.close();
+      return;
+    }
+    try {
+      // This chunk matches the strict query through both indexes, so it is one
+      // eligible hit. Counting its two rows separately fills a pool of 2 and
+      // suppresses the probe that would find `beta`.
+      insertKeywordFixture(db, {
+        id: "alpha",
+        path: "memory/alpha/how-to-build.md",
+        text: "explains how to build alpha safely",
+      });
+      insertKeywordFixture(db, {
+        id: "beta",
+        path: "memory/notes/beta.md",
+        text: "build the queue instead",
+      });
+      const result = await search(db, "how to build alpha", { legacyKeywordFallback: true }, 2);
+      const ids = result.body.rows.map((row) => row.id);
+      expect(ids).toContain("alpha");
+      expect(result.path.rows.map((row) => row.id)).toContain("alpha");
+      expect(ids).toContain("beta");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("keeps the merged probe pool inside one limit", async () => {
+    const { db, schema } = createMemorySearchDb();
+    if (!schema.ftsAvailable) {
+      db.close();
+      return;
+    }
+    try {
+      // Three notes match the `quad` probe and two more match `hydra`. The
+      // probes could contribute five ordinary rows; the restored policy caps the
+      // combined pool at the single candidate limit.
+      insertKeywordFixture(db, { id: "q1", path: "memory/notes/q1.md", text: "quad one" });
+      insertKeywordFixture(db, { id: "q2", path: "memory/notes/q2.md", text: "quad two" });
+      insertKeywordFixture(db, { id: "q3", path: "memory/notes/q3.md", text: "quad three" });
+      insertKeywordFixture(db, { id: "h1", path: "memory/notes/h1.md", text: "hydra one" });
+      insertKeywordFixture(db, { id: "h2", path: "memory/notes/h2.md", text: "hydra two" });
+      const result = await search(db, "quad hydra", { legacyKeywordFallback: true }, 2);
+      expect(result.body.rows.length).toBeLessThanOrEqual(2);
     } finally {
       db.close();
     }

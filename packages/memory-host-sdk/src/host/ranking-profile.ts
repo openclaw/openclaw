@@ -57,6 +57,35 @@ export function resolveMemoryRankingFlags(
 }
 
 /**
+ * Retrieval shapes the profile is documented to affect: hybrid retrieval only.
+ * Keyword-only lookups (`lexicalOnly` callers such as Active Memory trigger
+ * recall) and fts-only providers keep the keyword contract they were tuned
+ * against, so one decision covers search and any future caller.
+ */
+export function appliesRankingProfile(params: {
+  hybridEnabled: boolean;
+  lexicalOnly: boolean;
+  ftsOnlyProvider: boolean;
+}): boolean {
+  return params.hybridEnabled && !params.lexicalOnly && !params.ftsOnlyProvider;
+}
+
+/**
+ * Single source of truth for the backend split: PostgreSQL implements only the
+ * current keyword semantics, so a configured profile is inert there. Search and
+ * `memory status` both ask this function instead of each re-deciding it.
+ */
+export function resolveEffectiveMemoryRankingProfile(params: {
+  profile: MemoryRankingProfile | undefined;
+  postgresBackend: boolean;
+}): MemoryRankingProfile {
+  if (params.postgresBackend) {
+    return DEFAULT_MEMORY_RANKING_PROFILE;
+  }
+  return params.profile ?? DEFAULT_MEMORY_RANKING_PROFILE;
+}
+
+/**
  * Whether stored vector scores for keyword candidates outside the primary
  * vector window should be completed into the fusion result set. The
  * pre-completion candidate set is preserved by the caller either way.
