@@ -194,8 +194,8 @@ This uses the Gateway's Browser panel and `operator.admin` browser permission. T
 
 ### Sessions
 
-- Type `#` and part of a session's title at the end of a message to list matching sessions. Tap one to insert a [session link](/web/control-ui/chat#session-links-in-messages) the agent can follow. `#` alone lists recent sessions.
-- Cron and system-created sessions are hidden from ordinary lists. Open **Threads → Automations** to find them. Active Memory helpers stay out of ordinary lists and Overview, even after interrupted recall; explicit searches still find them.
+- End a message with `#` and part of a title to insert a [session link](/web/control-ui/chat#session-links-in-messages).
+- Cron and system-created sessions appear only under **Threads → Automations**. Active Memory helpers stay out of ordinary lists and Overview, even after interrupted recall; explicit searches still find them.
 - Long-press a thread and choose **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local, omitted on Sundays). **Wake session** brings one back early; a real inbound message or completed run also wakes it. Snooze never stops runs, messages, or automations. Archived and protected sessions cannot be snoozed.
 - The sidebar marks sessions waiting for an answer or approval.
 
