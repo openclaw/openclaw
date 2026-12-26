@@ -1,5 +1,24 @@
 import type { CommandOperatorKind } from "./types.js";
 
+function isEscaped(source: string, index: number): boolean {
+  let backslashes = 0;
+  for (let cursor = index - 1; cursor >= 0 && source[cursor] === "\\"; cursor -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+function lineContinuationLength(source: string, index: number): number {
+  const next = source[index + 1];
+  if (next === "\n") {
+    return 2;
+  }
+  if (next === "\r") {
+    return source[index + 2] === "\n" ? 3 : 2;
+  }
+  return 0;
+}
+
 function skipSingleQuoted(source: string, start: number): number | null {
   const end = source.indexOf("'", start + 1);
   return end < 0 ? null : end + 1;
@@ -304,8 +323,12 @@ function skipDoubleQuoted(source: string, start: number): number | null {
       return index + 1;
     }
     if (char === "\\") {
-      const next = source[index + 1];
-      if (next === undefined || next === "\n" || next === "\r") {
+      const continuation = lineContinuationLength(source, index);
+      if (continuation > 0) {
+        index += continuation;
+        continue;
+      }
+      if (source[index + 1] === undefined) {
         return null;
       }
       index += 2;
@@ -337,6 +360,70 @@ function skipDoubleQuoted(source: string, start: number): number | null {
         index = end;
         continue;
       }
+    }
+    index += 1;
+  }
+  return null;
+}
+
+function skipCasePattern(source: string, start: number): number | null {
+  let index = start;
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  while (index < source.length) {
+    const char = source[index]!;
+    if (escaped) {
+      escaped = false;
+      index += 1;
+      continue;
+    }
+    if (quote === "'") {
+      if (char === "'") {
+        quote = null;
+      }
+      index += 1;
+      continue;
+    }
+    if (quote === '"') {
+      if (char === "\\") {
+        escaped = true;
+        index += 1;
+        continue;
+      }
+      if (char === '"') {
+        quote = null;
+      }
+      index += 1;
+      continue;
+    }
+    if (char === "\\") {
+      escaped = true;
+      index += 1;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      index += 1;
+      continue;
+    }
+    if (char === "`") {
+      const end = skipBacktick(source, index);
+      if (end === null) {
+        return null;
+      }
+      index = end;
+      continue;
+    }
+    if (char === "$" && source[index + 1] === "(") {
+      const end = skipCommandSubstitution(source, index);
+      if (end === null) {
+        return null;
+      }
+      index = end;
+      continue;
+    }
+    if (char === ")") {
+      return index + 1;
     }
     index += 1;
   }
@@ -478,6 +565,10 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
   let wordStarted = false;
   let wordStart = 0;
   let segmentHasNonAssignmentWord = false;
+  let caseDepth = 0;
+  let caseHeader = false;
+  let casePattern = false;
+  let caseAfterTerminator = false;
   const assignmentWord = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
   const controlWords = [
     "if",
@@ -542,6 +633,44 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
   let index = 0;
   while (index < source.length) {
     const char = source[index]!;
+    if (caseAfterTerminator && char !== " " && char !== "\t" && char !== "\n" && char !== "\r") {
+      caseAfterTerminator = false;
+      if (
+        !(
+          source.startsWith("esac", index) &&
+          (index + 4 === source.length || /[\s;|&()]/u.test(source[index + 4]!))
+        )
+      ) {
+        casePattern = true;
+        continue;
+      }
+    }
+    if (!wordStarted && caseHeader) {
+      if (
+        source.startsWith("in", index) &&
+        (index + 2 === source.length || /[\s;|&()]/u.test(source[index + 2]!))
+      ) {
+        caseHeader = false;
+        casePattern = true;
+        hasCommand = false;
+        wordStarted = false;
+        segmentHasNonAssignmentWord = false;
+        index += 2;
+        continue;
+      }
+    }
+    if (casePattern) {
+      const end = skipCasePattern(source, index);
+      if (end === null) {
+        return null;
+      }
+      casePattern = false;
+      hasCommand = false;
+      wordStarted = false;
+      segmentHasNonAssignmentWord = false;
+      index = end;
+      continue;
+    }
     if (!wordStarted && !segmentHasNonAssignmentWord) {
       const controlWord = controlWords.find(
         (word) =>
@@ -550,6 +679,18 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
             /[\s;|&()]/u.test(source[index + word.length]!)),
       );
       if (controlWord) {
+        if (controlWord === "case") {
+          caseDepth += 1;
+          caseHeader = true;
+        } else if (controlWord === "esac") {
+          caseDepth = Math.max(0, caseDepth - 1);
+          caseHeader = false;
+          casePattern = false;
+          caseAfterTerminator = false;
+          hasCommand = false;
+          wordStarted = false;
+          segmentHasNonAssignmentWord = false;
+        }
         index += controlWord.length;
         continue;
       }
@@ -605,8 +746,12 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
       continue;
     }
     if (char === "\\") {
-      const next = source[index + 1];
-      if (next === undefined || next === "\n" || next === "\r") {
+      const continuation = lineContinuationLength(source, index);
+      if (continuation > 0) {
+        index += continuation;
+        continue;
+      }
+      if (source[index + 1] === undefined) {
         return null;
       }
       beginContent(index);
@@ -697,7 +842,9 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
       finishWord(index);
       const previous = source[index - 1];
       const next = source[index + 1];
-      if (previous === ">" || previous === "<" || next === ">") {
+      const previousRedirect =
+        (previous === ">" || previous === "<") && !isEscaped(source, index - 1);
+      if (previousRedirect || next === ">") {
         beginContent(index);
         index += 1;
         continue;
@@ -717,7 +864,7 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
     }
     if (char === "|") {
       finishWord(index);
-      if (source[index - 1] === ">") {
+      if (source[index - 1] === ">" && !isEscaped(source, index - 1)) {
         beginContent(index);
         index += 1;
         continue;
@@ -752,6 +899,7 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
         if (char === ";" && source[index] === "&") {
           index += 1;
         }
+        caseAfterTerminator = caseDepth > 0;
         continue;
       }
       if (!addSeparator("sequence")) {

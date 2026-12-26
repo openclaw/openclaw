@@ -40,6 +40,7 @@ it.each([
   wrapper("git status && ./scripts/run.sh"),
   wrapper("if git diff --quiet; then git clean -fd; fi"),
   direct("bash -c 'case x in x) true ;; esac'", ["bash", "-c", "case x in x) true ;; esac"]),
+  direct("bash -c 'case x in x|y) true ;; esac'", ["bash", "-c", "case x in x|y) true ;; esac"]),
   wrapper("gog-wrapper calendar events"),
   direct("sh -c '$0 \"$@\"' xargs echo SAFE", ["sh", "-c", '$0 "$@"', "xargs", "echo", "SAFE"]),
   direct('sh -c \'$0 "$@"\' touch "$(id)"', ["sh", "-c", '$0 "$@"', "touch", "$(id)"]),

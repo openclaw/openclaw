@@ -1840,6 +1840,8 @@ export async function explainShellCommand(
     const hasUnsupportedTopologyShape = [...output.shapes].some((shape) =>
       UNSUPPORTED_TOPOLOGY_SHAPES.has(shape),
     );
+    const isWrapperInvocation =
+      topLevelCommands.length === 1 && output.risks.some((risk) => risk.kind === "shell-wrapper");
     const normalizedOperatorKind = (kind: CommandOperatorKind) =>
       kind === "newline-sequence" ? "sequence" : kind === "stderr-pipe" ? "pipe" : kind;
     const topologyMismatch = (params: {
@@ -1870,7 +1872,7 @@ export async function explainShellCommand(
       );
     };
     const hasMismatch =
-      (!hasUnsupportedTopologyShape &&
+      ((!hasUnsupportedTopologyShape || isWrapperInvocation) &&
         topologyMismatch({
           commandSource: source,
           context: "top-level",
