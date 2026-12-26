@@ -1797,6 +1797,19 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "No",
     },
     {
+      name: "an identified answer continuing after a tool start behind earlier visible text, then a silent token",
+      events: [
+        chunk("First.", "a"),
+        chunk("N", "b"),
+        toolStart,
+        chunk("o", "b"),
+        toolDone,
+        chunk("NO_REPLY", "c"),
+      ],
+      text: "First.\n\nNo",
+      visible: "First.\n\nNo",
+    },
+    {
       name: "identified whitespace before a tool call, then a silent token in the same message",
       events: [
         chunk("Checking.", "a"),

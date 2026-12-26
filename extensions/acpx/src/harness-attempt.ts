@@ -636,9 +636,10 @@ export async function runAcpHarnessAttempt(params: {
         silentSegmentToolStartCount = segmentFirstSubstantiveToolStartCount;
       }
     } else if (segmentText.trim()) {
-      if (!text.trim()) {
-        textPhaseToolStartCount = segmentLastSubstantiveToolStartCount;
-      }
+      textPhaseToolStartCount = Math.max(
+        textPhaseToolStartCount,
+        segmentLastSubstantiveToolStartCount,
+      );
       text = joinedText();
       silentSegmentToolStartCount = undefined;
     }
