@@ -88,3 +88,19 @@ it("enumerates hints once per lookup and preserves child precedence", () => {
   expect(labels()).toEqual(["updated", "default"]);
   expect(reads).toBe(2);
 });
+
+it("reads current leaf hints without preparing a child lookup", () => {
+  const hints = { "group.flag": { label: "first" } };
+  const response = {
+    version: "test",
+    generatedAt: "test",
+    schema: { properties: { group: { properties: { flag: { type: "boolean" } } } } },
+    uiHints: hints,
+  };
+  expect(lookupConfigSchema(response, "group.flag")).toMatchObject({
+    hint: { label: "first" },
+    children: [],
+  });
+  hints["group.flag"] = { label: "second" };
+  expect(lookupConfigSchema(response, "group.flag")?.hint?.label).toBe("second");
+});

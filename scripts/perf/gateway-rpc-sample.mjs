@@ -2,12 +2,24 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+
+export async function startBuiltGateway(...args) {
+  const entries = readdirSync("dist").filter(
+    (name) =>
+      /^server-[\w-]+\.mjs$/.test(name) &&
+      readFileSync(join("dist", name), "utf8").includes("startGatewayServerLive"),
+  );
+  assert.equal(entries.length, 1, "Build the Gateway first");
+  const { startGatewayServer } = await import(pathToFileURL(join("dist", entries[0])).href);
+  return startGatewayServer(...args);
+}
 
 function stackCounts({ nodes, samples }, frames) {
   const hits = Object.fromEntries(frames.map((key) => [key, 0]));
@@ -66,6 +78,13 @@ async function serve({ start, frames, instrument }) {
     if (mode === "close") {
       await server.close();
       process.send("closed", () => process.exit(0));
+      return;
+    }
+    if (mode === "collect") {
+      global.gc();
+      global.gc();
+      const { heapUsed, rss } = process.memoryUsage();
+      process.send({ heapUsed, rss });
       return;
     }
     if (mode === "end") {
@@ -166,9 +185,9 @@ async function clientRun(root, probe) {
     { mode: 0o600 },
   );
 
-  const child = fork(process.argv[1], ["--foreground-probe"], {
+  const child = fork(process.argv[1], ["--foreground-probe", ...(probe.built ? ["--built"] : [])], {
     env,
-    execArgv: probe.built ? [] : ["--import", "./scripts/tsx.mjs"],
+    execArgv: ["--expose-gc", ...(probe.built ? [] : ["--import", "./scripts/tsx.mjs"])],
     stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
   const closed = once(child, "close");
@@ -224,7 +243,8 @@ async function clientRun(root, probe) {
       return { value, row };
     }
     const idle = async (label, duration = 500) => (await sample(label, () => delay(duration))).row;
-    rows = await probe.measure({ client, sample, idle, root });
+    const collect = async (label) => ({ label, ...(await send("collect")), load: loadavg()[0] });
+    rows = await probe.measure({ client, sample, idle, collect, root });
   } finally {
     try {
       await client?.stopAndWait({ timeoutMs: 5000 });

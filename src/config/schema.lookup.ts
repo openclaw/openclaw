@@ -509,6 +509,18 @@ export function isConfigSchemaPureRecordPath(
   );
 }
 
+function createHintPathSplitter() {
+  const parts = new Map<string, string[]>();
+  return (path: string) => {
+    let parsed = parts.get(path);
+    if (!parsed) {
+      parsed = splitLookupPath(path);
+      parts.set(path, parsed);
+    }
+    return parsed;
+  };
+}
+
 function buildLookupChildren(
   schema: JsonSchemaObject,
   path: string,
@@ -576,20 +588,10 @@ export function lookupConfigSchema(
     return null;
   }
 
-  const hintEntries = Object.entries(response.uiHints);
-  const hintParts = new Map<string, string[]>();
-  const splitHintPath = schemaHasChildren(current)
-    ? (hintPath: string): string[] => {
-        let cachedParts = hintParts.get(hintPath);
-        if (!cachedParts) {
-          cachedParts = splitLookupPath(hintPath);
-          hintParts.set(hintPath, cachedParts);
-        }
-        return cachedParts;
-      }
-    : splitLookupPath;
+  const hintEntries = schemaHasChildren(current) ? Object.entries(response.uiHints) : undefined;
+  const splitHintPath = hintEntries ? createHintPathSplitter() : splitLookupPath;
   const resolvedHint = findWildcardHintMatch({
-    uiHints: hintEntries,
+    uiHints: hintEntries ?? response.uiHints,
     path: normalizedPath,
     splitPath: splitHintPath,
   });
@@ -600,12 +602,14 @@ export function lookupConfigSchema(
     reloadKind: reloadMetadata?.kind,
     hint: resolvedHint?.hint,
     hintPath: resolvedHint?.path,
-    children: buildLookupChildren(
-      current,
-      wantsRoot ? "" : normalizedPath,
-      hintEntries,
-      splitHintPath,
-      resolveReloadMetadata,
-    ),
+    children: hintEntries
+      ? buildLookupChildren(
+          current,
+          wantsRoot ? "" : normalizedPath,
+          hintEntries,
+          splitHintPath,
+          resolveReloadMetadata,
+        )
+      : [],
   };
 }
