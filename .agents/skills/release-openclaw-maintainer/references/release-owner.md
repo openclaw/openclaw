@@ -60,6 +60,10 @@ arbitrary later candidate. A new channel, identity, scope, or material risk
 requires a new decision. Tool access and green CI are not approval; enforced
 signing and workflow environment gates still apply.
 
+While awaiting a prior release’s publication, continue only independently
+authorized qualification, check ownership and the expected tip before advancing
+shared refs, and verify the prior release’s publication receipts before publishing.
+
 Carry explicit channel/contact restrictions and approved gate exceptions through
 candidate changes and handoffs alongside that authority. A version-wide grant
 remains scoped to that version; an attempt-bound grant does not expand to later
