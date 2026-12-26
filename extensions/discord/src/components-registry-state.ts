@@ -13,6 +13,8 @@ export type DiscordRegistryStore<T extends { id: string }> = Pick<
   "register" | "lookup" | "consume" | "delete"
 >;
 
+const noPersistentRuntime = (): object | undefined => undefined;
+
 export const discordComponentRegistryState = resolveGlobalSingleton(
   Symbol.for("openclaw.discord.componentRegistryState"),
   () => ({
@@ -22,7 +24,7 @@ export const discordComponentRegistryState = resolveGlobalSingleton(
     persistentComponentStore: undefined as DiscordRegistryStore<DiscordComponentEntry> | undefined,
     persistentModalStore: undefined as DiscordRegistryStore<DiscordModalEntry> | undefined,
     persistentRegistryDisabled: false,
-    persistentRuntime: undefined as object | undefined,
+    persistentRuntime: noPersistentRuntime(),
   }),
   (state) =>
     state.withRegistryLock(async () => {

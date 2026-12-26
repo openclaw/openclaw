@@ -330,26 +330,21 @@ function createAsyncKeyedStore<T>(
       });
     },
     lookup: async (key) => {
-      const normalizedKey = validateKey(key, "lookup");
+      const input = { ...admitted(), key: validateKey(key, "lookup") };
       // SAFETY: This namespace stores the caller's serialized JSON value type.
-      return (await lookupPluginStateInWorker({ ...admitted(), key: normalizedKey })) as
-        | T
-        | undefined;
+      return (await lookupPluginStateInWorker(input)) as T | undefined;
     },
     lookupMany: async (keys) => {
-      const normalizedKeys = prepareLookupKeys(keys);
+      const input = { ...admitted(), keys: prepareLookupKeys(keys) };
       // SAFETY: Successful slots carry this namespace's caller-selected JSON value type.
-      return (await lookupManyPluginStateInWorker({
-        ...admitted(),
-        keys: normalizedKeys,
-      })) as Array<Result<T | undefined, PluginStateStoreError>>;
+      return (await lookupManyPluginStateInWorker(input)) as Array<
+        Result<T | undefined, PluginStateStoreError>
+      >;
     },
     consume: async (key) => {
-      const normalizedKey = validateKey(key, "consume");
+      const input = { ...admitted(), key: validateKey(key, "consume") };
       // SAFETY: The atomically consumed value has this namespace's caller-selected JSON type.
-      return (await consumePluginStateInWorker({ ...admitted(), key: normalizedKey })) as
-        | T
-        | undefined;
+      return (await consumePluginStateInWorker(input)) as T | undefined;
     },
     delete: async (key, opts) => {
       const normalizedKey = validateKey(key, "delete");
