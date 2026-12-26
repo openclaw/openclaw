@@ -902,6 +902,44 @@ describe("canonical session message recovery", () => {
 });
 
 describe("chat state render lifecycle", () => {
+  it("keeps the draft debounce deadline through tool activity and transcript adoption", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.stubGlobal("sessionStorage", createStorageMock());
+    const { controller } = createOwner(createRenderer());
+    const state = createPageState(
+      createChatPageStateContext(),
+      controller.createRenderLifecycle(),
+      {
+        sessionKey: "agent:main:typing",
+        dispatchEvent: () => true,
+      },
+    );
+    controller.attach(state);
+    controller.composerPersistence.start();
+    const saved = () => loadChatComposerState(state, state.sessionKey).snapshot?.draft;
+    const run = chatRunPresentation(state);
+    state.handleChatDraftChange("part");
+    run.publishToolMessages([{ toolCallId: "read" }], true, ["read"]);
+    expect(saved()).toBeUndefined();
+    state.handleChatDraftChange("partial");
+    vi.advanceTimersByTime(150);
+    state.chatMessages = [textMessage("result", "assistant")];
+    expect(saved()).toBeUndefined();
+    vi.advanceTimersByTime(50);
+    expect(saved()).toBe("partial");
+
+    state.handleChatDraftChange("complete");
+    state.chatReplyTarget = { messageId: "earlier", text: "question" };
+    state.composerDraftChanged?.();
+    expect(loadChatComposerState(state, state.sessionKey).snapshot).toMatchObject({
+      draft: "complete",
+      replyTarget: state.chatReplyTarget,
+    });
+  });
+
   it.each([
     [
       { name: "  Buns  ", avatar: "🦞" },
