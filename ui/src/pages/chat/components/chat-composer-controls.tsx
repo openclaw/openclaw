@@ -311,7 +311,8 @@ export function renderChatPrimaryActionsSolid(
   const MicrophonePicker = renderMicrophonePickerSolid;
   const hasComposedContent = () => Boolean(props.draft.trim() || props.hasAttachments);
   const sending = () =>
-    props.sending && (Boolean(props.suggestionComposer) || !hasComposedContent());
+    props.sending &&
+    (Boolean(props.suggestionComposer) || props.recalling || !hasComposedContent());
   const labels = () =>
     props.suggestionComposer
       ? (["chat.sessionSuggestions.suggest", "chat.sessionSuggestions.suggestMessage"] as const)
