@@ -507,7 +507,9 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       gatewayStatus: mergedChrome
         ? (gatewayStatus ?? null)
         : (gatewayStatus ?? {
-            kind: resolveGatewayStatus(sharingSnapshot),
+            kind: resolveGatewayStatus(sharingSnapshot, {
+              syncingCachedChat: this.syncingCachedChat,
+            }),
             lastError: sharingSnapshot.lastError,
             onRetry: this.context.gateway.connect,
           }),

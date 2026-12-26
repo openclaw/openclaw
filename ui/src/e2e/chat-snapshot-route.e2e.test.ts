@@ -3,48 +3,18 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { pathForSession } from "../app-session-path-builder.ts";
 import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { readOutboxQueue } from "./chat-outbox-payloads.test-support.ts";
+import {
+  cachedRoute,
+  openCachedRoute as openSnapshot,
+} from "./chat-snapshot-route.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
 const suite = createControlUiE2eSuite({ name: "Snapshot route admission" });
-const id = "b1c2cd3c-1234-4321-9876-123456789abc";
-const sessionKey = `agent:main:chat:${id}`;
-const transcript = "The cached conversation is ready before route resolution.";
-const row = createControlUiSessionRow(sessionKey, "Snapshot conversation", 1);
-
-async function openCachedRoute(page: Page) {
-  const gateway = await installMockGateway(page, {
-    subscriptionInitialHistory: false,
-    sessionKey,
-    authMethod: "trusted-proxy",
-    authMode: "trusted-proxy",
-    sessions: [],
-    heldMethods: ["sessions.resolve", "chat.startup", "chat.send"],
-    sessionTranscripts: {
-      [sessionKey]: { messages: [{ role: "assistant", content: transcript }] },
-    },
-    methodResponses: {
-      "sessions.describe": { session: row },
-      "sessions.resolve": { ok: true, ...row },
-    },
-  });
-  await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-  await gateway.waitForRequest("chat.startup");
-  await gateway.resolveDeferred("chat.startup");
-  await page.getByText(transcript, { exact: true }).waitFor();
-  await page.waitForFunction(() =>
-    Object.keys(localStorage).some((key) => key.startsWith("openclaw.control.bootRecord.v1:")),
-  );
-  await page.evaluate(async () => {
-    const pane = document.querySelector(".chat-pane-cache__pane--active");
-    await Reflect.get(pane!, "sessionSnapshotStore").flush();
-  });
-  return gateway;
-}
+const { id, sessionKey, transcript, row } = cachedRoute;
+const openCachedRoute = (page: Page) => openSnapshot(page, suite.server.baseUrl);
 
 suite.define(() => {
   it("keeps live metadata actions available while only message delivery waits for confirmation", async () => {

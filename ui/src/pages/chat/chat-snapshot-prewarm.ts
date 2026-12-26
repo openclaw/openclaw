@@ -62,7 +62,10 @@ function matchesDockingViewport(layout: unknown): boolean {
   }
 }
 
-export function prewarmChatSnapshot(cacheKey: string): Promise<void> {
+export function prewarmChatSnapshot(
+  cacheKey: string,
+  { joinDetails = false }: { joinDetails?: boolean } = {},
+): Promise<void> {
   discardPrewarmedChatSnapshot();
   const generation = snapshotStoreGeneration;
   const entry: PrewarmedSnapshot = {
@@ -77,10 +80,13 @@ export function prewarmChatSnapshot(cacheKey: string): Promise<void> {
         const details = asOptionalRecord(snapshot?.details);
         const docking = asOptionalRecord(details?.docking);
         if (docking?.wide === true && matchesDockingViewport(docking.layout)) {
-          entry.detailsReady = loadChatDetailsDesktopComposition().then(
+          const ready = loadChatDetailsDesktopComposition().then(
             () => undefined,
             () => undefined,
           );
+          if (joinDetails) {
+            entry.detailsReady = ready;
+          }
         }
         return record;
       })

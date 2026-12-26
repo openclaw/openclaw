@@ -30,8 +30,15 @@ export type GatewayStatusSnapshot = Pick<
 
 export function resolveGatewayStatus(
   snapshot: GatewayStatusSnapshot,
-  refreshRequired = false,
-  historyRecovering = false,
+  {
+    refreshRequired,
+    historyRecovering,
+    syncingCachedChat,
+  }: {
+    refreshRequired?: boolean;
+    historyRecovering?: boolean;
+    syncingCachedChat?: boolean;
+  } = {},
 ): GatewayStatus | null {
   if (refreshRequired || snapshot.phase === "reload-required") {
     return "reload-required";
@@ -46,13 +53,16 @@ export function resolveGatewayStatus(
     return "suspended";
   }
   if (snapshot.phase === "connecting") {
-    return snapshot.offlineStable ? "connecting" : null;
+    return snapshot.offlineStable && !syncingCachedChat ? "connecting" : null;
   }
   if (snapshot.phase === "starting") {
     return "starting";
   }
   if (snapshot.phase === "connected") {
-    return snapshot.client?.recoveryScopeReady === false || historyRecovering ? "restoring" : null;
+    return historyRecovering ||
+      (!syncingCachedChat && snapshot.client?.recoveryScopeReady === false)
+      ? "restoring"
+      : null;
   }
   if (snapshot.offlineStable) {
     return snapshot.phase === "reconnecting" ? "reconnecting" : "offline";

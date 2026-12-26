@@ -172,6 +172,23 @@ describe("Control UI document shell", () => {
     }
   });
 
+  it("keeps a cached chat reload joined when appearance settings are unreadable", () => {
+    const win = createIsolatedWindow("https://gateway.example.test/chat/main/saved");
+    try {
+      Object.defineProperty(win, "navigation", {
+        value: { activation: { navigationType: "reload" } },
+      });
+      win.localStorage.setItem("openclaw.control.settings.v1:wss://gateway.example.test", "{");
+      win.localStorage.setItem("openclaw.control.bootRecord.v1:wss://gateway.example.test", "{}");
+      installShell(win, "__zod_globalConfig");
+      const root = win.document.documentElement;
+      expect(root.hasAttribute("data-openclaw-boot-reload")).toBe(true);
+      expect(root.getAttribute("data-openclaw-warm-frame")).toBe("holding");
+    } finally {
+      win.frameElement?.remove();
+    }
+  });
+
   it.each(["load", "error"])("activates the nonblocking entry stylesheet on %s", (eventType) => {
     const win = createIsolatedWindow();
     installShell(win, "__zod_globalConfig");

@@ -13,6 +13,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { chatInputOwnerForContext, type ChatInputRegion } from "../../app/chat-input-owner.ts";
 import { pendingReconnectReplyScope } from "../../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { createQuestionPromptState } from "../../app/question-prompt.ts";
 import type { GatewayStatusProps } from "../../components/gateway-status.ts";
 import type { SessionPanelToggleSlot } from "../../components/session-panel-toggle-buffer.ts";
@@ -318,6 +319,34 @@ export abstract class ChatPaneStateOwner {
       this.state &&
       this.state.client === this.context?.gateway.snapshot.client &&
       isChatHistoryRetrying(this.state),
+    );
+  }
+  get syncingCachedChat(): boolean {
+    const state = this.state;
+    if (
+      !state?.currentSessionId ||
+      state.client?.recoveryScopeReady !== false ||
+      !state.client.offlineRecoveryScope
+    ) {
+      return false;
+    }
+    const gateway = this.context.gateway;
+    const { snapshot } = gateway;
+    return (
+      state.client === snapshot.client &&
+      state.chatMessages.length > 0 &&
+      !state.chatQueue.length &&
+      !snapshot.deferredIntentCount &&
+      !snapshot.lastError &&
+      !this.historyRecovering &&
+      !gatewayPresentationScope(gateway).readyOnce &&
+      (snapshot.phase === "connected" ||
+        (snapshot.phase === "connecting" &&
+          state.client.connected &&
+          !document.documentElement.hasAttribute("data-openclaw-boot-reload"))) &&
+      state.chatMessagesBySession.get(
+        resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }),
+      )?.snapshot.sessionId === state.currentSessionId
     );
   }
   get transcriptReady(): boolean {

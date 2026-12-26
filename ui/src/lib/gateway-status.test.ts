@@ -49,7 +49,10 @@ it("resolves lifecycle precedence, offline grace, and read recovery", () => {
   ];
   for (const [snapshot, expected, refresh, recovering] of cases) {
     expect(
-      resolveGatewayStatus({ ...connected, ...snapshot }, refresh, recovering),
+      resolveGatewayStatus(
+        { ...connected, ...snapshot },
+        { refreshRequired: refresh, historyRecovering: recovering },
+      ),
       JSON.stringify([snapshot, refresh, recovering]),
     ).toBe(expected);
   }

@@ -70,6 +70,11 @@ function prewarmBootChat(
       },
       { sessionKey },
     ),
+    {
+      joinDetails:
+        target?.namespace === "dashboard" ||
+        document.documentElement.hasAttribute("data-openclaw-boot-reload"),
+    },
   );
 }
 
