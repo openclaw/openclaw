@@ -294,11 +294,9 @@ describe("shared chat history transient recovery", () => {
     "paces equivalent automatic refreshes after failure (%s)",
     async (change) => {
       const page = { messages: [{ role: "assistant", content: "Recovered" }] };
-      const request = vi
-        .fn()
-        .mockResolvedValueOnce({ messages: [] })
-        .mockRejectedValueOnce(requestError("RATE_LIMITED", "Busy", true, 2_000))
-        .mockResolvedValue(page);
+      const request = vi.fn().mockResolvedValue(page);
+      request.mockResolvedValueOnce({ messages: [] });
+      request.mockRejectedValueOnce(requestError("RATE_LIMITED", "Busy", true, 2_000));
       const host = makeChatHost({ requestHandlers: { "chat.history": request } });
       const options = { automatic: true, fresh: true, deferBranches: true };
       const refresh = () => loadChatHistory(host, options);

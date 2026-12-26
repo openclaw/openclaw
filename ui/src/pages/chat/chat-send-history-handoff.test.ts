@@ -114,14 +114,12 @@ it("sends two turns while an old refresh is pending and reconciles both replies"
   vi.useFakeTimers();
   const loading = loadChatHistory(host, { deferBranches: true });
   const sending = handleSendChat(host, "Finish now");
-  let followUp: ReturnType<typeof handleSendChat> | undefined;
   try {
     await vi.dynamicImportSettled();
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
     await sending;
     await vi.advanceTimersByTimeAsync(31_000);
-    followUp = handleSendChat(host, "Next question");
-    await vi.dynamicImportSettled();
+    await handleSendChat(host, "Next question");
     expect(host.chatLoading).toBe(true);
     const sends = requestCalls(host.request, "chat.send").map(([, params]) => params);
     expect(sends).toMatchObject([{ message: "Finish now" }, { message: "Next question" }]);
@@ -129,7 +127,7 @@ it("sends two turns while an old refresh is pending and reconciles both replies"
   } finally {
     vi.useRealTimers();
     held.resolve(initial);
-    await Promise.all([loading, sending, followUp]);
+    await Promise.all([loading, sending]);
     host.sessions.dispose();
   }
   expect(host.chatDisplayedLeafEntryId).toBe("after");
