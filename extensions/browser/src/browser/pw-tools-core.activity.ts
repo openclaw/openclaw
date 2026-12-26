@@ -37,15 +37,36 @@ export async function getPageTextViaPlaywright(
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, controller.signal])
     : controller.signal;
-  const extractionTimeoutError = () =>
-    new BrowserActionError(
-      `Page text extraction timed out after ${timeout}ms${
-        opts.selector ? ` waiting for selector ${JSON.stringify(opts.selector)}` : ""
-      }`,
+  // The fixed reader deadline (PR #153420) bounds the whole read so a stalled
+  // browser cannot hang the tool, and its error must say which operation the
+  // deadline interrupted: only a selector wait is an ordinary action failure;
+  // a stalled attach or document check still points at the browser itself.
+  let phase: "attach" | "document-check" | "selector" = "attach";
+  const deadlineError = () => {
+    if (phase === "selector") {
+      return new BrowserActionError(
+        `Page text extraction timed out after ${timeout}ms${
+          opts.selector ? ` waiting for selector ${JSON.stringify(opts.selector)}` : ""
+        }. Take a fresh snapshot${opts.selector ? " or try another selector" : ""}.`,
+      );
+    }
+    if (phase === "attach") {
+      return new Error(
+        `Page text extraction timed out after ${timeout}ms while attaching to the browser page ` +
+          "(Playwright attach did not complete). Check that the browser/CDP endpoint is running " +
+          "and reachable; if this is a sandboxed session, check that the sandbox browser is running.",
+      );
+    }
+    return new Error(
+      `Page text extraction timed out after ${timeout}ms while checking the current document ` +
+        "(the committed-document check did not complete). Retry the read; if it keeps timing " +
+        "out, check that the browser/CDP endpoint is running and reachable.",
     );
+  };
   const read = async () => {
     signal.throwIfAborted();
     const page = await getPageForTargetId(opts);
+    phase = "document-check";
     return await withPageDocumentRead(
       page,
       { ...opts, signal },
@@ -55,6 +76,7 @@ export async function getPageTextViaPlaywright(
           frame: page.mainFrame(),
           signal,
           run: async (assertCurrent) => {
+            phase = "selector";
             let locator = page.locator(opts.selector ?? "body").first();
             if (!opts.selector) {
               for (const selector of ["article", "main"]) {
@@ -75,14 +97,16 @@ export async function getPageTextViaPlaywright(
                 signal,
               });
             } catch (error) {
-              const timedOut =
-                error instanceof Error &&
-                (error.name === "TimeoutError" || /timeout/i.test(error.message));
+              // Playwright reconstructs real timeouts as a typed TimeoutError.
+              // Matching the message would also catch selector syntax errors
+              // that merely contain the selector text (e.g. "#timeout{").
+              const timedOut = error instanceof Error && error.name === "TimeoutError";
               if (timedOut && !opts.signal?.aborted) {
-                throw extractionTimeoutError();
+                throw deadlineError();
               }
               throw error;
             }
+            phase = "document-check";
             assertCurrent();
             return text;
           },
@@ -91,7 +115,7 @@ export async function getPageTextViaPlaywright(
   };
   const text = await withTimeout(awaitActionWithAbort(read(), signal), timeout, {
     createError: () => {
-      const error = extractionTimeoutError();
+      const error = deadlineError();
       controller.abort(error);
       return error;
     },

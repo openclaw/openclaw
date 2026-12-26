@@ -101,6 +101,105 @@ it("reports a missing selector locator timeout as an extraction failure", async 
     code: "ACT_OPERATION_FAILED",
     message: expect.stringContaining('waiting for selector "#absent"'),
   });
+  expect(error).toMatchObject({
+    message: expect.stringContaining("Take a fresh snapshot or try another selector"),
+  });
+});
+
+it("preserves a selector syntax error that contains the word timeout", async () => {
+  const syntaxError = new Error(
+    'locator.innerText: Unexpected token "{" while parsing selector "#timeout{"',
+  );
+  installTextPage(
+    {},
+    {
+      innerText: async () => {
+        throw syntaxError;
+      },
+    },
+  );
+  const error = await readText({ ...target, selector: "#timeout{" }).catch(
+    (caught: unknown) => caught,
+  );
+  expect(error).toBe(syntaxError);
+  expect(error).not.toBeInstanceOf(BrowserActionError);
+});
+
+it("blames a stalled Playwright attach on the browser, not the selector", async () => {
+  vi.useFakeTimers();
+  const attach = heldAction<never>();
+  session.getPageForTargetId.mockImplementationOnce(() => attach.run());
+  const pending = readText({ ...target, selector: "#absent" });
+  const outcome = pending.catch((error: unknown) => error);
+  try {
+    await attach.started;
+    await vi.advanceTimersByTimeAsync(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS);
+    const error = await outcome;
+    expect(error).not.toBeInstanceOf(BrowserActionError);
+    expect(error).toMatchObject({
+      message: expect.stringContaining("while attaching to the browser page"),
+    });
+    expect(error).toMatchObject({
+      message: expect.stringContaining("sandbox browser is running"),
+    });
+    expect((error as Error).message).not.toContain("waiting for selector");
+  } finally {
+    attach.resolve(undefined as never);
+    await pending.catch(() => {});
+    vi.useRealTimers();
+  }
+});
+
+it("blames a stalled final document check on that check, not the selector", async () => {
+  vi.useFakeTimers();
+  let frameTreeReads = 0;
+  const finalCheck = heldAction<never>();
+  harness.setPwToolsCoreCurrentPage({
+    context: () => ({
+      newCDPSession: async () => ({
+        send: async (method: string) => {
+          if (method !== "Page.getFrameTree") {
+            return {};
+          }
+          frameTreeReads += 1;
+          if (frameTreeReads > 1) {
+            return await finalCheck.run();
+          }
+          return {
+            frameTree: {
+              frame: { id: "1", loaderId: "loader-1", url: "https://example.com/" },
+            },
+          };
+        },
+        detach: async () => {},
+      }),
+    }),
+    locator: () => ({
+      first: () => ({
+        innerText: async () => "Loaded text",
+      }),
+    }),
+  });
+  const pending = readText({
+    ...target,
+    selector: "p",
+    assertCurrentUrlAllowed: async () => {},
+  });
+  const outcome = pending.catch((error: unknown) => error);
+  try {
+    await finalCheck.started;
+    await vi.advanceTimersByTimeAsync(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS);
+    const error = await outcome;
+    expect(error).not.toBeInstanceOf(BrowserActionError);
+    expect(error).toMatchObject({
+      message: expect.stringContaining("while checking the current document"),
+    });
+    expect((error as Error).message).not.toContain("waiting for selector");
+  } finally {
+    finalCheck.resolve(undefined as never);
+    await pending.catch(() => {});
+    vi.useRealTimers();
+  }
 });
 
 it("rejects text the locator read from a document that replaced the page", async () => {
