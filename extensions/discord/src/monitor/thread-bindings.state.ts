@@ -28,6 +28,8 @@ type ThreadBindingsGlobalState = {
   tokensByAccountId: Map<string, string>;
   reusableWebhooksByAccountChannel: Map<string, { webhookId: string; webhookToken: string }>;
   persistByAccountId: Map<string, boolean>;
+  /** Open provider leases per shared manager; only the last release stops it. */
+  managerLeases?: WeakMap<ThreadBindingManager, number>;
   loadedBindings: boolean;
   loadingBindings?: Promise<void>;
   loadedPersistentBindings: boolean;
