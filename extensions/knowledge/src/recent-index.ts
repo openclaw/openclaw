@@ -69,6 +69,10 @@ class RecentRecords {
     return this.loaded.size >= MAX_CHECKED_RECORDS;
   }
   private parse(file: string, raw: string): LoadedRecord | undefined {
+    this.recordChars += raw.length;
+    if (this.recordChars > MAX_RECORD_CHARS) {
+      throw new ScanRequired();
+    }
     try {
       const record = parseRecord(file, raw, this.scope, (descriptor) =>
         readSourceDescriptor(this.scopedRoot, descriptor),
@@ -122,10 +126,6 @@ class RecentRecords {
           .where("id", "=", id)
           .where("hash", "!=", ""),
       );
-      this.recordChars += row?.raw.length ?? 0;
-      if (this.recordChars > MAX_RECORD_CHARS) {
-        throw new ScanRequired();
-      }
       this.stored.set(id, row && { ...row, record: this.parse(row.path, row.raw) });
     }
     return this.stored.get(id);
