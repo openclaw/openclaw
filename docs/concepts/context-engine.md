@@ -190,16 +190,24 @@ long compactions so that they do not time out. See
 
 Optional members:
 
-| Member                         | Kind   | Purpose                                                                                                              |
-| ------------------------------ | ------ | -------------------------------------------------------------------------------------------------------------------- |
-| `bootstrap(params)`            | Method | Initialize engine state for a session, for example import history. Called once when the engine first sees a session. |
-| `maintain(params)`             | Method | Transcript maintenance after bootstrap, a successful turn, or compaction.                                            |
-| `commitTurn(params)`           | Method | Atomically store an accepted turn. See [Durable turns](#durable-turns).                                              |
-| `ingestBatch(params)`          | Method | Ingest all messages of a completed turn at once.                                                                     |
-| `afterTurn(params)`            | Method | Post-run lifecycle work (persist state, trigger background compaction).                                              |
-| `prepareSubagentSpawn(params)` | Method | Set up shared state for a child session before it starts.                                                            |
-| `onSubagentEnded(params)`      | Method | Clean up after a subagent ends.                                                                                      |
-| `dispose()`                    | Method | Release engine-instance resources when the owning operation ends, after any retained work finishes.                  |
+| Member                         | Kind   | Purpose                                                                                                                            |
+| ------------------------------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `bootstrap(params)`            | Method | Prepare engine state for a session, for example import history. Runs before every turn of a session that already has a transcript. |
+| `maintain(params)`             | Method | Transcript maintenance after bootstrap, a successful turn, or compaction.                                                          |
+| `commitTurn(params)`           | Method | Atomically store an accepted turn. See [Durable turns](#durable-turns).                                                            |
+| `ingestBatch(params)`          | Method | Ingest all messages of a completed turn at once.                                                                                   |
+| `afterTurn(params)`            | Method | Post-run lifecycle work (persist state, trigger background compaction).                                                            |
+| `prepareSubagentSpawn(params)` | Method | Set up shared state for a child session before it starts.                                                                          |
+| `onSubagentEnded(params)`      | Method | Clean up after a subagent ends.                                                                                                    |
+| `dispose()`                    | Method | Release engine-instance resources when the owning operation ends, after any retained work finishes.                                |
+
+`bootstrap()` is not a session-start hook. OpenClaw calls it while preparing each
+turn, in the embedded runtime and in CLI backends, whenever the session already
+has a transcript. Make repeated calls safe: keep one-time work behind a
+per-session marker instead of resetting state in `bootstrap()`. To import
+history, store the
+[transcript cursor](/plugins/sdk-runtime/agent#context-engine-transcript-cursor)
+as a watermark so each call reads only new entries.
 
 Return promises from engine methods and `dispose()` so the host can wait for them.
 Cleanup may take up to 10 seconds; change this with
