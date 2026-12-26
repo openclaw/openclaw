@@ -381,6 +381,39 @@ describe("Discord monitor dispatch", () => {
     );
   });
 
+  it("starts rejoin without waiting for the thread title update", async () => {
+    const { client, fetch } = createHarness();
+    const pendingRename = createDeferred<number>();
+    lifecycle.renameDiscordThreadSessions.mockReturnValueOnce(pendingRename.promise);
+    const dispatched = client.dispatchGatewayEvent("THREAD_UPDATE", {
+      ...thread(false),
+      name: "Renamed",
+    });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    pendingRename.resolve(1);
+    await dispatched;
+  });
+
+  it("passes the bound fork session key to the thread title update", async () => {
+    const { client } = createHarness();
+    lifecycle.getThreadBindingManager.mockReturnValueOnce({
+      unbindThread: lifecycle.unbindThread,
+      getByThreadId: vi.fn(() => ({
+        targetSessionKey: "agent:main:fork:abc",
+        agentId: "main",
+        metadata: {},
+      })),
+    });
+    await client.dispatchGatewayEvent("THREAD_UPDATE", { ...thread(false), name: "Renamed" });
+    expect(lifecycle.renameDiscordThreadSessions).toHaveBeenCalledWith({
+      cfg: {},
+      threadId: "thread-42",
+      threadName: "Renamed",
+      boundSessionKey: "agent:main:fork:abc",
+      boundAgentId: "main",
+    });
+  });
+
   it("keeps membership claims independent for two account clients", async () => {
     const first = createHarness({ accountId: "account-a" });
     const second = createHarness({ accountId: "account-b" });

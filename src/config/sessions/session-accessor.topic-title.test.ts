@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveGatewaySessionDisplayName } from "../../gateway/session-utils-display.js";
+import { prepareSessionEntryPatch } from "../../plugin-sdk/session-store-runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
@@ -143,11 +144,13 @@ it("projects Discord thread titles to the Gateway row without retitling shared o
   );
 
   // A later display-only rename patches topicName in place; recency is preserved.
-  await replaceSessionEntry(threadScope, {
-    ...recorded,
-    sessionId: recorded?.sessionId ?? "thread",
-    updatedAt: recorded?.updatedAt ?? 123,
-    topicName: "Renamed by hand",
+  await prepareSessionEntryPatch({
+    agentId: "main",
+    storePath,
+    sessionKey: threadKey,
+    preserveActivity: true,
+    prepare: (entry) =>
+      entry.topicName === "Renamed by hand" ? null : { topicName: "Renamed by hand" },
   });
   const renamed = loadSessionEntry(threadScope);
   expect(renamed?.updatedAt).toBe(recorded?.updatedAt);

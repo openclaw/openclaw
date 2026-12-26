@@ -233,7 +233,11 @@ export function registerDiscordMonitorListeners(params: {
     new DiscordReactionListener(reactionListenerOptions),
     new DiscordReactionRemoveListener(reactionListenerOptions),
   );
-  const threadUpdateListener = new DiscordThreadUpdateListener(params.cfg, params.logger);
+  const threadUpdateListener = new DiscordThreadUpdateListener(
+    params.cfg,
+    params.accountId,
+    params.logger,
+  );
   register(
     threadUpdateListener,
     new DiscordThreadReadyListener(threadUpdateListener),

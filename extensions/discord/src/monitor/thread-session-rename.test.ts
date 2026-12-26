@@ -1,5 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   consumePendingDiscordThreadName,
   renameDiscordThreadSessions,
@@ -61,6 +61,10 @@ describe("renameDiscordThreadSessions", () => {
     hoisted.resolveStorePath.mockReset().mockReturnValue("/tmp/openclaw-sessions.json");
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("saves the thread name as topicName without touching channel identity fields", async () => {
     const store: Record<string, Entry> = {
       [MATCHED_KEY]: { groupChannel: "#general", space: "1578088371077644418" },
@@ -104,5 +108,65 @@ describe("renameDiscordThreadSessions", () => {
     expect(hoisted.listSessionEntriesByKeyAsync).not.toHaveBeenCalled();
     expect(await rename("Same")).toBe(1);
     expect(store[MATCHED_KEY].topicName).toBe("Same");
+  });
+
+  it("renames the bound fork session row that has no thread segment", async () => {
+    const store: Record<string, Entry> = {
+      "agent:main:fork:abc": { topicName: "Old name" },
+    };
+    setupStore(store);
+
+    expect(
+      await renameDiscordThreadSessions({
+        cfg: {},
+        threadId: THREAD_ID,
+        threadName: "Fork title",
+        boundSessionKey: "agent:main:fork:abc",
+        boundAgentId: "main",
+      }),
+    ).toBe(1);
+    expect(store["agent:main:fork:abc"].topicName).toBe("Fork title");
+  });
+
+  it("settles the latest name after the first session write commits", async () => {
+    vi.useFakeTimers();
+    const store: Record<string, Entry> = {};
+    setupStore(store);
+
+    expect(await rename("Renamed by hand", "1000")).toBe(0);
+    store["agent:main:discord:channel:1000"] = { topicName: "Initial name" };
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(store["agent:main:discord:channel:1000"].topicName).toBe("Renamed by hand");
+    expect(consumePendingDiscordThreadName("1000")).toBeUndefined();
+  });
+
+  it("does not let a generated name overwrite a manual rename", async () => {
+    const pendingStore: Record<string, Entry> = {};
+    setupStore(pendingStore);
+    expect(await rename("Manual name", "1001")).toBe(0);
+    expect(
+      await renameDiscordThreadSessions({
+        cfg: {},
+        threadId: "1001",
+        threadName: "Generated name",
+        onlyReplaceNames: ["Initial name"],
+      }),
+    ).toBe(1);
+    expect(consumePendingDiscordThreadName("1001")).toBe("Manual name");
+
+    const store: Record<string, Entry> = {
+      "agent:main:discord:channel:1002": { topicName: "Manual name" },
+    };
+    setupStore(store);
+    expect(
+      await renameDiscordThreadSessions({
+        cfg: {},
+        threadId: "1002",
+        threadName: "Generated name",
+        onlyReplaceNames: ["Initial name"],
+      }),
+    ).toBe(1);
+    expect(store["agent:main:discord:channel:1002"].topicName).toBe("Manual name");
   });
 });
