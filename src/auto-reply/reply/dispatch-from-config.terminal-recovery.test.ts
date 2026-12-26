@@ -1,16 +1,25 @@
+import fs from "node:fs";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { FailoverError } from "../../agents/failover-error.js";
-import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
+import {
+  formatBillingErrorMessage,
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+} from "../../agents/failover/user-copy.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import {
   readAgentRunTerminalError,
   readAgentRunTerminalOutcome,
 } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { setVerbose } from "../../global-state.js";
-import { onDiagnosticEvent, type DiagnosticEventPayload } from "../../infra/diagnostic-events.js";
+import {
+  onInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticEventPayload,
+} from "../../infra/diagnostic-events.js";
 import { applyLoggingConfig, flushLogger, resetLogger } from "../../logging/logger.js";
 import {
   createReplyOperation,
@@ -22,6 +31,7 @@ import { exactToolGrant, projectToolGrant } from "../../shared/tool-grant.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { handleReplyAgentRunError } from "./agent-runner-core.js";
 import { buildKnownAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import {
   createDispatcher,
@@ -113,19 +123,32 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     DiagnosticEventPayload,
     { type: "message.processed" | "message.dispatch.completed" }
   >[];
+  let warningEvents: DiagnosticEventPayload[];
   let unsubscribe: () => void;
+  let file: string;
+  async function resolverWarnings() {
+    await flushLogger();
+    return (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n") : []).filter(
+      (line) => line.includes("reply resolver failed") && /"logLevelName":"WARN"/i.test(line),
+    );
+  }
 
   beforeEach(() => {
     resetLogger();
     setVerbose(false);
     vi.stubEnv("OPENCLAW_LOG_LEVEL", undefined);
     vi.stubEnv("OPENCLAW_TEST_FILE_LOG", "1");
+    file = path.join(tempDirs.make("dispatch-diagnostics-"), "gateway.log");
     applyLoggingConfig({
-      file: path.join(tempDirs.make("dispatch-diagnostics-"), "gateway.log"),
+      file,
       consoleLevel: "silent",
     });
     failureEvents = [];
-    unsubscribe = onDiagnosticEvent((event) => {
+    warningEvents = [];
+    unsubscribe = onInternalDiagnosticEvent((event) => {
+      if (event.type === "log.record" && event.message === "reply resolver failed") {
+        warningEvents.push(event);
+      }
       if (event.type === "message.processed" || event.type === "message.dispatch.completed") {
         failureEvents.push(event);
       }
@@ -193,11 +216,12 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     { name: "debug", logging: { level: "debug" }, detail: true },
   ] as const)("recovers a visible partial with $name diagnostics", async ({ logging, detail }) => {
     applyLoggingConfig({
-      file: path.join(tempDirs.make("dispatch-diagnostic-level-"), "gateway.log"),
+      file,
       consoleLevel: "silent",
       ...logging,
       redactPatterns: ["private-start-.*?-private-end"],
     });
+    const runId = `trace/${"z".repeat(150)}`;
     const secret = "sk-ant-abcdefghijklmnopqrstuvwxyz";
     const customSecret = `private-start-${"x".repeat(2_500)}-private-end`;
     const resolverError = new Error(
@@ -222,7 +246,10 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     };
     const dispatchParams = createVisibleDispatchParams(replyResolver, {
       cfg: { diagnostics: { enabled: true } },
-      replyOptions: { onPartialReply: vi.fn(async () => (detail ? true : undefined)) },
+      replyOptions: {
+        runId,
+        onPartialReply: vi.fn(async () => (detail ? true : undefined)),
+      },
     });
 
     const result = await dispatchReplyFromConfig(dispatchParams);
@@ -252,6 +279,134 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
         text: "OpenClaw couldn’t finish this reply.",
       }),
     );
+    const warnings = await resolverWarnings();
+    expect(warnings).toHaveLength(1);
+    const warning = expectDefined(warnings[0], "reply resolver warning");
+    await waitForDiagnosticEventsDrained();
+    expect(warningEvents).toHaveLength(1);
+    expect(JSON.stringify(warningEvents)).not.toContain("preserved-after-redaction");
+    expect(JSON.parse(warning)["1"]).toMatchObject({
+      runId,
+      error: { message: expect.stringContaining("preserved-after-redaction") },
+    });
+    expect(warning).not.toContain(secret);
+    expect(warning).not.toContain("x".repeat(64));
+  });
+
+  it.each([
+    { delivery: "tool", mode: "automatic", fails: true },
+    { delivery: "tool", mode: "message_tool_only", fails: true },
+    { delivery: "partial+tool", mode: "automatic", fails: true },
+    { delivery: "none", mode: "automatic", fails: true },
+    { delivery: "tool", mode: "message_tool_only", fails: false },
+    { delivery: "text", mode: "automatic", fails: false },
+  ] as const)(
+    "settles $delivery delivery in $mode (resolver failure=$fails)",
+    async ({ delivery, mode, fails }) => {
+      const onObservedReplyDelivery = vi.fn();
+      const params = createVisibleDispatchParams(
+        async (_ctx, options) => {
+          await options?.turnAdoptionLifecycle?.onAdopted();
+          if (delivery === "partial+tool") {
+            await options?.onPartialReply?.({ text: "partial" });
+          }
+          if (delivery === "tool" || delivery === "partial+tool") {
+            options?.replyOperation?.markSourceReplyDelivered();
+          }
+          options?.onAgentRunTerminalOutcome?.("completed");
+          if (fails) {
+            throw Object.assign(new Error("settlement timed out"), {
+              code: "ETIMEDOUT",
+            });
+          }
+          return delivery === "text" ? { text: "direct answer" } : undefined;
+        },
+        {
+          replyOptions: {
+            ...adoptedOptions(),
+            onObservedReplyDelivery,
+            onPartialReply: vi.fn(),
+            sourceReplyDeliveryMode: mode,
+          },
+        },
+      );
+      const result = await dispatchReplyFromConfig(params);
+      expect(readAgentRunTerminalOutcome(result)).toBe(fails ? "failed" : "completed");
+      if (delivery === "tool") {
+        expect(params.dispatcher.sendFinalReply).not.toHaveBeenCalled();
+        if (fails) {
+          expect(result.observedReplyDelivery).toBe(true);
+          expect(onObservedReplyDelivery).toHaveBeenCalledOnce();
+        }
+      } else {
+        expect(params.dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith(
+          fails
+            ? expect.objectContaining({
+                isError: true,
+                text: "OpenClaw couldn’t finish this reply.",
+              })
+            : { text: "direct answer" },
+        );
+        if (delivery === "partial+tool") {
+          expect(onObservedReplyDelivery).not.toHaveBeenCalled();
+        }
+      }
+      const warnings = await resolverWarnings();
+      expect(warnings).toHaveLength(fails ? 1 : 0);
+      if (fails) {
+        const warning = expectDefined(warnings[0], "reply resolver warning");
+        expect(warning).toContain('"failureKind":"timeout"');
+        expect(warning).toContain("settlement timed out");
+        expect(JSON.parse(warning)["1"]).not.toHaveProperty("runId");
+      }
+    },
+  );
+
+  it.each(["automatic", "message_tool_only"] as const)(
+    "logs a post-run failure without a second notice after a source reply (%s)",
+    async (mode) => {
+      const secret = "sk-ant-abcdefghijklmnopqrstuvwxyz";
+      const params = createVisibleDispatchParams(
+        async (sessionCtx, options) => {
+          const replyOperation = expectDefined(options?.replyOperation, "reply operation");
+          replyOperation.markSourceReplyDelivered();
+          if (mode === "message_tool_only") {
+            await options?.onObservedReplyDelivery?.();
+          }
+          return handleReplyAgentRunError(new Error(`post-run failure: ${secret}`), {
+            replyOperation,
+            sessionCtx,
+            userTurnAccepted: true,
+            resolveVisibleReplyDelivery: async () => false,
+            replyExpectation: "required",
+            resolvedVerboseLevel: "off",
+            returnWithQueuedFollowupDrain: (value) => value,
+          });
+        },
+        { replyOptions: { sourceReplyDeliveryMode: mode } },
+      );
+      const result = await dispatchReplyFromConfig(params);
+      expect.soft(params.dispatcher.sendFinalReply).not.toHaveBeenCalled();
+      expect.soft(readAgentRunTerminalOutcome(result)).toBe("failed");
+      const warnings = await resolverWarnings();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("post-run failure:");
+      expect(warnings[0]).not.toContain(secret);
+    },
+  );
+
+  it("rethrows an error before the run when only a reset hook message was delivered", async () => {
+    const resolverError = new Error("session preparation failed");
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      await options?.onObservedReplyDelivery?.();
+      throw resolverError;
+    };
+
+    await expect(
+      dispatchReplyFromConfig(
+        createVisibleDispatchParams(replyResolver, { replyOptions: adoptedOptions() }),
+      ),
+    ).rejects.toBe(resolverError);
   });
 
   it("rethrows post-run dispatch errors after a completed run with no visible reply", async () => {
@@ -294,25 +449,36 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     },
   );
 
-  it("records a terminal agent failure before the first visible reply", async () => {
-    const resolverError = new Error("provider failed before output");
-    let replyOperation: ReturnType<typeof createReplyOperation> | undefined;
-    const replyResolver: ReplyResolver = async (_ctx, options) => {
-      replyOperation = options?.replyOperation;
-      options?.onAgentRunTerminalOutcome?.("failed");
-      throw resolverError;
-    };
-    const dispatchParams = createVisibleDispatchParams(replyResolver, {
-      replyOptions: { sourceReplyDeliveryMode: "message_tool_only" },
-    });
+  it.each(["automatic", "message_tool_only"] as const)(
+    "settles an unadopted terminal failure before the first visible reply (%s)",
+    async (mode) => {
+      const resolverError = new Error("provider failed before output");
+      let replyOperation: ReturnType<typeof createReplyOperation> | undefined;
+      const replyResolver: ReplyResolver = async (_ctx, options) => {
+        replyOperation = options?.replyOperation;
+        options?.onAgentRunTerminalOutcome?.("failed");
+        throw resolverError;
+      };
+      const dispatchParams = createVisibleDispatchParams(replyResolver, {
+        replyOptions: { sourceReplyDeliveryMode: mode },
+      });
 
-    const result = await dispatchReplyFromConfig(dispatchParams);
+      const result = await dispatchReplyFromConfig(dispatchParams);
 
-    expectFailure(replyOperation, resolverError);
-    expect(result).toMatchObject(expectedNoQueuedReplyResult());
-    expect(readAgentRunTerminalOutcome(result)).toBe("failed");
-    expect(dispatchParams.dispatcher.sendFinalReply).not.toHaveBeenCalled();
-  });
+      expectFailure(replyOperation, resolverError);
+      expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+      if (mode === "automatic") {
+        expect(dispatchParams.dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith({
+          text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+          isError: true,
+        });
+      } else {
+        expect(result).toMatchObject(expectedNoQueuedReplyResult());
+        expect(dispatchParams.dispatcher.sendFinalReply).not.toHaveBeenCalled();
+      }
+      expect(await resolverWarnings()).toHaveLength(1);
+    },
+  );
 
   it("records a stopped run as aborted, not completed", async () => {
     const replyResolver: ReplyResolver = async (_ctx, options) => {

@@ -136,22 +136,29 @@ explicit error. Generic secret-egress request audit lines, including refusals,
 stay at `debug`. Structured `secret.egress` events still count every outcome,
 and certificate failures retain their actionable warning.
 
-When reply dispatch consumes a thrown error after a partial reply or an adopted
-turn, its terminal `message.dispatch.completed` and `message.processed`
-diagnostics retain the failure outcome, identifiers, and timing. The extra
-free-form cause is omitted at the default `info` file level and less verbose
-levels, including from diagnostic subscribers and telemetry exports.
+When reply dispatch recovers from a resolver exception, the Gateway logs a
+`reply resolver failed` warning even when diagnostics are off. The warning
+includes the redacted cause in `error.message`, the run ID as supplied (if
+present), whether a completed reply was delivered, the error category and, when
+recognized, the failure kind or HTTP status. A confirmed final reply gets no
+duplicate failure notice unless part of a streamed reply was also visible.
+A reply cut off mid-response still gets a notice.
+
+The terminal `message.dispatch.completed` and `message.processed` diagnostics
+retain the failure outcome, identifiers, and timing. At the default `info` file
+level and less verbose levels, diagnostic subscribers and telemetry exports do
+not receive the free-form cause.
 
 To collect that cause in the events' `error` field, enable `diagnostics.enabled`
 and set the effective **file** `logging.level` to `debug` or `trace`. The existing
 `OPENCLAW_LOG_LEVEL` and `--log-level` overrides apply; `logging.consoleLevel` or
 `--verbose` alone do not enable it. Chat notices stay generic.
 
-The cause uses mandatory built-in credential redaction plus
-`logging.redactPatterns`, then is capped at 2,048 UTF-16 code units without
-splitting a surrogate pair. Redaction is not a guarantee that arbitrary private
-text is removed: debug causes can still contain provider or user content. Treat
-debug logs and telemetry as sensitive, and return to `info` after diagnosis.
+Both the warning and diagnostic cause use built-in credential redaction plus
+`logging.redactPatterns` before the 2,048 UTF-16 code unit limit is applied.
+The limit never splits a surrogate pair. Redaction can leave private provider
+or user text in the cause. Treat Gateway logs and debug telemetry as sensitive,
+and return to `info` after diagnosis.
 
 Responses output-identity conflicts record the event type, output position,
 expected and observed item types, and whether a tool call completed, without
