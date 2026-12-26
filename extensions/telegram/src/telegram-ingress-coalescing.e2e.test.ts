@@ -699,6 +699,7 @@ describe("Telegram durable ingress coalescing", () => {
     });
     const queue = openTelegramIngressQueue({ stateDir });
     try {
+      const dispatched = captureNextDownstreamTurn();
       monitor.start();
       await withinTest(monitor.admit(voiceUpdate({ updateId: 901, messageId: 1 })), signal);
       await withinTest(
@@ -709,18 +710,14 @@ describe("Telegram durable ingress coalescing", () => {
       expect(getFileCalls).toHaveLength(1);
       await advanceInsideWatchdog(130_000, signal);
       expect(getFileCalls).toHaveLength(3);
-      await withinTest(
-        vi.waitFor(
-          async () => {
-            monitor.requestDrain();
-            await vi.advanceTimersByTimeAsync(1_000);
-            expect(await queue.listPending({ limit: "all" })).toEqual([]);
-            expect(await queue.listClaims()).toEqual([]);
-          },
-          { timeout: 10_000 },
-        ),
-        signal,
-      );
+      // Fake time controls the download budget. Durable admission uses real storage.
+      await withinTest(dispatched, signal);
+      await withinTest(monitor.waitForDeferredClaims(), signal);
+      monitor.requestDrain();
+      await withinTest(monitor.waitForIdle(), signal);
+      await withinTest(monitor.waitForDeferredClaims(), signal);
+      expect(await queue.listPending({ limit: "all" })).toEqual([]);
+      expect(await queue.listClaims()).toEqual([]);
       expect(getFileCalls).toHaveLength(3);
       const bodies = downstreamTurns.mock.calls.map(([ctx]) => ctx.Body).join("\n");
       expect(bodies).toContain("[media unavailable: download failed]");

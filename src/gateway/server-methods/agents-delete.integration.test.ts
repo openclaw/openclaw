@@ -436,8 +436,13 @@ it.for(["active", "restart-draining"] as const)(
                     }
                     return readSummaries(scope);
                   });
-                await expect(operations.delete()).rejects.toThrow("synthetic inventory failure");
-                inventory.mockRestore();
+                try {
+                  await expect(operations.delete({ signal })).rejects.toThrow(
+                    "synthetic inventory failure",
+                  );
+                } finally {
+                  inventory.mockRestore();
+                }
                 expect(readAgentDeletionJournal(agentId)).toMatchObject({
                   phase: "draining",
                   cleanupCompleted: false,
@@ -595,6 +600,11 @@ it.for(["active", "restart-draining"] as const)(
                   });
                   expect(opened.manager, opened.error).not.toBeNull();
                   await withinTest(scanStarted.promise, signal);
+                  // The worker is running. Do not expose the bundled catalog to Gateway reloads.
+                  memoryEnv.dispose();
+                  expect(process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS).toBe(
+                    deletionGatewayEnv.OPENCLAW_DISABLE_BUNDLED_PLUGINS,
+                  );
                   const readMemoryLeases = () => {
                     using shared = new DatabaseSync(sharedDatabasePath, { readOnly: true });
                     return shared
@@ -605,7 +615,7 @@ it.for(["active", "restart-draining"] as const)(
                   };
                   const memoryLeases = readMemoryLeases();
                   expect(memoryLeases.length).toBeGreaterThan(0);
-                  deletingRecreated = operations.delete();
+                  deletingRecreated = operations.delete({ signal });
                   void deletingRecreated.catch(() => {});
                   await withinTest(
                     awaitGateBeforeSettlement(
@@ -635,7 +645,6 @@ it.for(["active", "restart-draining"] as const)(
                   await memory.runtime.closeAllMemorySearchManagers?.();
                   await disposePluginRegistryInstances(memory.registry);
                 }
-                memoryEnv.dispose();
                 await operations.recreate();
                 await exerciseLateSessionWritesDuringDeletion({
                   state,

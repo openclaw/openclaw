@@ -11,6 +11,7 @@ import {
   createOpenClawAgentDatabasePathMatcher,
   isIncognitoOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.paths.js";
+import { isReservedSystemAgentId } from "../../system-agent/agent-id.js";
 import {
   listSqliteTargetCandidatePathsForSessionStorePath,
   parseSqliteTargetSuffixIndex,
@@ -68,6 +69,16 @@ export function readSessionStoreRegistryRows(
   return registry ?? listOpenClawRegisteredAgentDatabases({ env });
 }
 
+function needsNativeOwnerCheck(storePath: string, directoryId: string, agentId?: string) {
+  return Boolean(
+    agentId &&
+    normalizeAgentId(agentId) !== directoryId &&
+    storePath.endsWith(".sqlite") &&
+    directoryId !== LEGACY_IMPLICIT_AGENT_ID &&
+    !isReservedSystemAgentId(directoryId),
+  );
+}
+
 export async function prepareSqliteTargetFromSessionStorePath(
   storePath: string,
   options: Pick<ResolveSqliteStoreTargetOptions, "agentId" | "defaultAgentId" | "env"> = {},
@@ -75,7 +86,10 @@ export async function prepareSqliteTargetFromSessionStorePath(
 ): Promise<ResolvedSqliteStoreTarget> {
   signal?.throwIfAborted();
   const unsuffixed = resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath);
-  if (unsuffixed.agentId) {
+  if (
+    unsuffixed.agentId &&
+    !needsNativeOwnerCheck(storePath, unsuffixed.agentId, options.agentId)
+  ) {
     return unsuffixed;
   }
   const env = captureSessionTranscriptStorageEnvironment(options.env ?? process.env);
@@ -288,6 +302,27 @@ export function resolveSqliteTargetFromSessionStorePath(
     return { agentId: requestedAgentId, path: unsuffixedTarget.path };
   }
   if (unsuffixedTarget.agentId) {
+    // Never redirect a logical sessions.json locator. An explicit historical SQLite
+    // file must agree with both the registry and its own schema before admission.
+    if (
+      requestedAgentId &&
+      needsNativeOwnerCheck(storePath, unsuffixedTarget.agentId, requestedAgentId)
+    ) {
+      const { registeredOwners } = resolvePersistedOwners(
+        unsuffixedTarget.path,
+        readSessionStoreRegistryRows(options.registeredDatabases, options.env, options.onReadError),
+        options.isSameDatabasePath ?? createOpenClawAgentDatabasePathMatcher(),
+        options,
+      );
+      if (
+        registeredOwners.length === 1 &&
+        registeredOwners[0] === requestedAgentId &&
+        resolveDatabaseOwner(unsuffixedTarget.path, options.readCandidates, options.onReadError) ===
+          requestedAgentId
+      ) {
+        return { agentId: requestedAgentId, path: unsuffixedTarget.path };
+      }
+    }
     return unsuffixedTarget;
   }
   if (unsuffixedTarget.shared) {
@@ -326,20 +361,20 @@ export function resolveSqliteTargetFromSessionStorePath(
   return resolveCustomStoreSqlitePath({ unsuffixedPath: unsuffixedTarget.path, options });
 }
 
+export function listOwnedSqliteTargets(candidates: readonly string[]) {
+  return candidates.flatMap((candidate) => {
+    const agentId = resolveDatabaseOwner(candidate);
+    return agentId ? [{ path: candidate, agentId }] : [];
+  });
+}
+
 export function listDurableSqliteTargetOwnersForSessionStorePath(storePath: string): string[] {
-  const owners = new Set<string>();
-  for (const candidatePath of listSqliteTargetCandidatePathsForSessionStorePath(storePath)) {
-    const owner = resolveDatabaseOwner(candidatePath);
-    if (owner) {
-      owners.add(owner);
-    }
-  }
-  return [...owners];
+  const candidates = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
+  const targets = listOwnedSqliteTargets(candidates);
+  return [...new Set(targets.map((target) => target.agentId))];
 }
 
 export function listDurableSqliteTargetPathsForSessionStorePath(storePath: string): string[] {
-  const candidates = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
-  return candidates.filter(
-    (candidatePath, index) => index === 0 || resolveDatabaseOwner(candidatePath) !== undefined,
-  );
+  const [primary, ...siblings] = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
+  return [primary!, ...listOwnedSqliteTargets(siblings).map((target) => target.path)];
 }

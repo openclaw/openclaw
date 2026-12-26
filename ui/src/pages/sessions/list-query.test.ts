@@ -10,20 +10,22 @@ const filters = {
 };
 
 describe("sessions list query", () => {
-  it("asks the Gateway for one group and one owner", () => {
+  it("asks the Gateway for one device, group and owner", () => {
     const query = buildSessionsListQuery("main", {
       ...filters,
+      deviceFilter: "node:studio",
       groupFilter: "Research",
       ownerFilter: "profile-ada",
     });
     expect(query).toMatchObject({ group: "Research", ownerId: "profile-ada" });
     expect(buildSessionListParams(query)).toMatchObject({
+      environmentId: "node:studio",
       group: "Research",
       ownerId: "profile-ada",
     });
   });
 
-  it("keeps a group-filtered roster on authoritative reads", () => {
+  it("keeps device and group filters on authoritative reads", () => {
     const primary = {
       includeDerivedTitles: true,
       includeLastMessage: true,
@@ -32,15 +34,17 @@ describe("sessions list query", () => {
       configuredAgentsOnly: true,
     };
     expect(isPrimarySessionListQuery(primary)).toBe(true);
+    expect(isPrimarySessionListQuery({ ...primary, environmentId: "gateway" })).toBe(false);
     expect(isPrimarySessionListQuery({ ...primary, group: "Research" })).toBe(false);
   });
 
   it("lets a deep link find its session whatever the filters say", () => {
     const query = buildSessionsListQuery(
       "main",
-      { ...filters, groupFilter: "Research", ownerFilter: "profile-ada" },
+      { ...filters, deviceFilter: "gateway", groupFilter: "Research", ownerFilter: "profile-ada" },
       "agent:main:linked",
     );
+    expect(query).not.toHaveProperty("environmentId");
     expect(query).not.toHaveProperty("group");
     expect(query).not.toHaveProperty("ownerId");
   });

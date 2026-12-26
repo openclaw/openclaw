@@ -138,8 +138,7 @@ export function createTelegramInboundBuffers({
     entries: readonly TelegramDebounceEntry[],
     participants: readonly TelegramSpooledReplayDeferredParticipant[],
   ): Promise<TelegramDebounceEntry[]> => {
-    // One budget for the whole burst, like an album.
-    const mediaRuntime = resolveMediaRuntime(participants);
+    using mediaRuntime = resolveMediaRuntime(participants);
     const hydrated: TelegramDebounceEntry[] = [];
     for (const entry of entries) {
       const media = await entry.hydrateMedia?.(mediaRuntime);
@@ -150,6 +149,7 @@ export function createTelegramInboundBuffers({
     }
     return hydrated;
   };
+  const updateIdOf = (entry: TelegramDebounceEntry) => entry.ctx.update?.update_id ?? 0;
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
@@ -329,14 +329,34 @@ export function createTelegramInboundBuffers({
     },
   });
 
-  const cancelPending = ({ chatId, threadSpec, senderId }: TelegramPendingInboundTarget) => {
+  const cancelPending = ({
+    chatId,
+    threadSpec,
+    senderId,
+    stopUpdateId,
+  }: TelegramPendingInboundTarget) => {
     if (!senderId) {
       return 0;
     }
     const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
     cancelledCount = 0;
-    inboundDebouncer.cancelKey(
+    let lastCancelled: TelegramDebounceEntry | undefined;
+    inboundDebouncer.cancelKeyWhere(
       buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId }),
+      (entry) => {
+        const continuesCancelled =
+          lastCancelled !== undefined &&
+          isNearLimit(lastCancelled) &&
+          lastCancelled.debounceLane === "default" &&
+          entry.debounceLane === "default" &&
+          entry.msg.message_id === lastCancelled.msg.message_id + 1 &&
+          entry.msg.date - lastCancelled.msg.date <= 1;
+        if (updateIdOf(entry) > (stopUpdateId ?? Infinity) && !continuesCancelled) {
+          return false;
+        }
+        lastCancelled = entry;
+        return true;
+      },
     );
     return cancelledCount;
   };

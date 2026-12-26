@@ -403,7 +403,7 @@ export function createTelegramInboundMedia({
       }
       const allMedia: TelegramMediaRef[] = [];
       const selection = new Map<string, Message | "exclude">();
-      const mediaRuntime = resolveMediaRuntime(entry.spooledReplayParticipants);
+      using mediaRuntime = resolveMediaRuntime(entry.spooledReplayParticipants);
       let skippedCount = 0;
       const albumMediaKinds = new Set<TelegramMediaKind>();
       for (const { ctx, msg } of entry.messages) {

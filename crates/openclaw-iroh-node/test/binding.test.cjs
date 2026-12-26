@@ -30,6 +30,7 @@ const API = {
     "closed",
     "openBi",
     "pathKind",
+    "receivedDatagrams",
     "remoteId",
     "rttMs",
     "setMaxConcurrentBiStreams",

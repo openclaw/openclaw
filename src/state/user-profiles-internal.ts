@@ -211,6 +211,8 @@ export function setUserProfileEmailBinding(
   }
 }
 
+export const CHANNEL_IDENTITY_PROVIDER = "channel.identity";
+
 export const userProfileDisplaySelection = [
   "id",
   "display_name",
@@ -262,6 +264,23 @@ export function selectProfileDisplayEntries(db: EngineConnection, ids?: string[]
               eb
                 .selectFrom("user_profile_identities")
                 .select("profile_id")
+                .where("provider", "not in", [
+                  openClawIdProfileProvider,
+                  openClawIdInvitePlaceholderProvider,
+                  CHANNEL_IDENTITY_PROVIDER,
+                ])
+                .whereRef("profile_id", "=", "user_profiles.id"),
+            )
+            .as("has_other_identity")
+        : eb.val(0).as("has_other_identity"),
+    )
+    .select((eb) =>
+      tableExists(db, "user_profile_identities")
+        ? eb
+            .exists(
+              eb
+                .selectFrom("user_profile_identities")
+                .select("profile_id")
                 .where("provider", "=", openClawIdInvitePlaceholderProvider)
                 .whereRef("profile_id", "=", "user_profiles.id"),
             )
@@ -273,6 +292,7 @@ export function selectProfileDisplayEntries(db: EngineConnection, ids?: string[]
     ({
       gateway_owner_created_at,
       has_openclaw_id_identity,
+      has_other_identity,
       invite_placeholder,
       ...row
     }): [string, ProfileDisplayRow] => [
@@ -280,6 +300,7 @@ export function selectProfileDisplayEntries(db: EngineConnection, ids?: string[]
       {
         ...row,
         ...(has_openclaw_id_identity ? { hasOpenClawIdIdentity: true } : {}),
+        ...(has_other_identity ? { hasOtherIdentity: true } : {}),
         ...(invite_placeholder ? { invitePlaceholder: true } : {}),
         ...(gateway_owner_created_at == null
           ? {}
@@ -650,6 +671,7 @@ export function bindPreparedUserProfileIdentity(
           emails: [...(bindings.emailsByProfile.get(profileId) ?? [])].toSorted(),
           ...projectUserProfileGitHubFacts(rows.get(profileId)),
           ...(rows.get(profileId)?.hasOpenClawIdIdentity ? { hasOpenClawIdIdentity: true } : {}),
+          ...(rows.get(profileId)?.hasOtherIdentity ? { hasOtherIdentity: true } : {}),
           assignedRole: profile.assignedRole,
           githubLogin: profile.githubLogin,
         },

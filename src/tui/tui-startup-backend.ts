@@ -68,10 +68,9 @@ export function createDeferredTuiBackend(params: {
     }
     started = true;
     loadPromise = params.load().then((backend) => {
-      const resolved = backend as ExitAwareBackend;
-      loadedBackend = resolved;
-      connection.url = resolved.connection.url;
-      return resolved;
+      loadedBackend = backend;
+      connection.url = backend.connection.url;
+      return backend;
     });
     void loadPromise
       .then(async (backend) => {
@@ -110,9 +109,9 @@ export function createDeferredTuiBackend(params: {
     return backend;
   };
 
-  const callOptional = async (
+  const callOptional = async <T>(
     key: keyof TuiBackend,
-    invoke: (backend: ExitAwareBackend) => Promise<unknown>,
+    invoke: (backend: ExitAwareBackend) => Promise<T>,
   ) => {
     const backend = await awaitReadyBackend();
     if (typeof backend[key] !== "function") {
@@ -215,9 +214,7 @@ export function createDeferredTuiBackend(params: {
       return await (await awaitReadyBackend()).loadHistory(opts);
     },
     async loadImage(opts) {
-      return (await callOptional("loadImage", (backend) => backend.loadImage!(opts))) as Awaited<
-        ReturnType<NonNullable<TuiBackend["loadImage"]>>
-      >;
+      return await callOptional("loadImage", (backend) => backend.loadImage!(opts));
     },
     async listSessions(opts) {
       return await (await awaitReadyBackend()).listSessions(opts);
@@ -247,24 +244,18 @@ export function createDeferredTuiBackend(params: {
       return await callOptional("listPluginApprovals", (backend) => backend.listPluginApprovals!());
     },
     async resolvePluginApproval(id, decision) {
-      return (await callOptional("resolvePluginApproval", (backend) =>
+      return await callOptional("resolvePluginApproval", (backend) =>
         backend.resolvePluginApproval!(id, decision),
-      )) as Awaited<ReturnType<NonNullable<TuiBackend["resolvePluginApproval"]>>>;
+      );
     },
     async listQuestions() {
-      return (await callOptional("listQuestions", (backend) =>
-        backend.listQuestions!(),
-      )) as Awaited<ReturnType<NonNullable<TuiBackend["listQuestions"]>>>;
+      return await callOptional("listQuestions", (backend) => backend.listQuestions!());
     },
     async getQuestion(id) {
-      return (await callOptional("getQuestion", (backend) => backend.getQuestion!(id))) as Awaited<
-        ReturnType<NonNullable<TuiBackend["getQuestion"]>>
-      >;
+      return await callOptional("getQuestion", (backend) => backend.getQuestion!(id));
     },
     async resolveQuestion(req) {
-      return (await callOptional("resolveQuestion", (backend) =>
-        backend.resolveQuestion!(req),
-      )) as Awaited<ReturnType<NonNullable<TuiBackend["resolveQuestion"]>>>;
+      return await callOptional("resolveQuestion", (backend) => backend.resolveQuestion!(req));
     },
   };
 
@@ -273,43 +264,33 @@ export function createDeferredTuiBackend(params: {
     facade.subscribeSessionEvents = async () =>
       await callOptional("subscribeSessionEvents", (backend) => backend.subscribeSessionEvents!());
     facade.abortSession = async (opts) =>
-      (await callOptional("abortSession", (backend) => backend.abortSession!(opts))) as Awaited<
-        ReturnType<NonNullable<TuiBackend["abortSession"]>>
-      >;
+      await callOptional("abortSession", (backend) => backend.abortSession!(opts));
     facade.startFirstRunWelcome = async (sessionKey) =>
-      (await callOptional("startFirstRunWelcome", (backend) =>
+      await callOptional("startFirstRunWelcome", (backend) =>
         backend.startFirstRunWelcome!(sessionKey),
-      )) as Awaited<ReturnType<NonNullable<TuiBackend["startFirstRunWelcome"]>>>;
+      );
     facade.listCommands = async (opts) =>
-      (await callOptional("listCommands", (backend) => backend.listCommands!(opts))) as Awaited<
-        ReturnType<NonNullable<TuiBackend["listCommands"]>>
-      >;
+      await callOptional("listCommands", (backend) => backend.listCommands!(opts));
     facade.getTaskSuggestionActionCapabilities = () =>
       readyBackend?.getTaskSuggestionActionCapabilities?.() ?? {
         canAccept: false,
         canDismiss: false,
       };
     facade.listTaskSuggestions = async () =>
-      (await callOptional("listTaskSuggestions", (backend) =>
-        backend.listTaskSuggestions!(),
-      )) as Awaited<ReturnType<NonNullable<TuiBackend["listTaskSuggestions"]>>>;
+      await callOptional("listTaskSuggestions", (backend) => backend.listTaskSuggestions!());
     facade.acceptTaskSuggestion = async (taskId) =>
-      (await callOptional("acceptTaskSuggestion", (backend) =>
+      await callOptional("acceptTaskSuggestion", (backend) =>
         backend.acceptTaskSuggestion!(taskId),
-      )) as Awaited<ReturnType<NonNullable<TuiBackend["acceptTaskSuggestion"]>>>;
+      );
     facade.dismissTaskSuggestion = async (taskId) =>
-      (await callOptional("dismissTaskSuggestion", (backend) =>
+      await callOptional("dismissTaskSuggestion", (backend) =>
         backend.dismissTaskSuggestion!(taskId),
-      )) as Awaited<ReturnType<NonNullable<TuiBackend["dismissTaskSuggestion"]>>>;
+      );
   } else {
     facade.runGoalCommand = async (opts) =>
-      (await callOptional("runGoalCommand", (backend) => backend.runGoalCommand!(opts))) as Awaited<
-        ReturnType<NonNullable<TuiBackend["runGoalCommand"]>>
-      >;
+      await callOptional("runGoalCommand", (backend) => backend.runGoalCommand!(opts));
     facade.runUsageCostCommand = async (opts) =>
-      (await callOptional("runUsageCostCommand", (backend) =>
-        backend.runUsageCostCommand!(opts),
-      )) as Awaited<ReturnType<NonNullable<TuiBackend["runUsageCostCommand"]>>>;
+      await callOptional("runUsageCostCommand", (backend) => backend.runUsageCostCommand!(opts));
   }
 
   return facade;

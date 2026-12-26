@@ -1,9 +1,11 @@
 import { normalizeAgentId } from "../routing/session-key.js";
+import type { TuiPendingImageAttachment } from "./tui-image-attachments.js";
 
 export type QueuedStartupSubmit = {
   text: string;
   sessionKey: string;
   agentId: string;
+  attachments?: readonly TuiPendingImageAttachment[];
 };
 
 export type StartupSubmitTakeResult =
@@ -23,6 +25,7 @@ export function createTuiStartupSubmitQueue() {
         text: entry.text,
         sessionKey: entry.sessionKey,
         agentId: normalizeAgentId(entry.agentId),
+        ...(entry.attachments !== undefined ? { attachments: [...entry.attachments] } : {}),
       };
       return true;
     },

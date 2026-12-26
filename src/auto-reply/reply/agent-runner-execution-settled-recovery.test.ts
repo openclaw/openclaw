@@ -4,7 +4,36 @@ import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-
 import { setupExecutionSuite } from "./agent-runner-execution-suite.test-support.js";
 
 useBundledProviderPolicyArtifactsForTest(["openai", "anthropic"]);
-const { state, runTurn, terminalEvents } = await setupExecutionSuite();
+const { state, runTurn, runRawTurn, terminalEvents } = await setupExecutionSuite();
+
+it.each([false, true])(
+  "keeps the missing model reason and any existing provider details (observed=%s)",
+  async (observed) => {
+    const details = { provider: "anthropic", model: "claude", httpStatus: 404 };
+    const reason = "model_not_found";
+    const message = "Prompt failed";
+    state.runEmbeddedAgentMock.mockImplementationOnce(
+      async (params: RunEmbeddedAgentInternalParams) => {
+        if (observed) {
+          await params.onAgentEvent?.({
+            stream: "lifecycle",
+            data: {
+              phase: "finishing",
+              error: message,
+              errorObservation: { ...details, failoverReason: reason },
+            },
+          });
+        }
+        return { meta: { error: { kind: "incomplete_turn", reason, message } } };
+      },
+    );
+    const { runId } = await runRawTurn();
+    expect(terminalEvents(runId)[0]?.data.errorObservation).toEqual({
+      failoverReason: reason,
+      ...(observed ? details : {}),
+    });
+  },
+);
 
 it.each([false, true])(
   "settles the selected attempt through the real candidate and backstop (later failure=%s)",

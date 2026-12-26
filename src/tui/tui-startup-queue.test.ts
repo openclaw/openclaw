@@ -45,6 +45,27 @@ describe("createTuiStartupSubmitQueue", () => {
     });
     expect(queue.cancel()).toBeNull();
   });
+
+  it("preserves explicit empty attachment snapshots separately from omitted attachments", () => {
+    const queue = createTuiStartupSubmitQueue();
+    expect(
+      queue.enqueue({
+        text: "text only during startup",
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        attachments: [],
+      }),
+    ).toBe(true);
+    expect(queue.takeForDispatch({ sessionKey: "agent:main:main", agentId: "main" })).toEqual({
+      kind: "dispatch",
+      entry: {
+        text: "text only during startup",
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        attachments: [],
+      },
+    });
+  });
 });
 
 describe("createEditorSubmitHandler startup queue integration", () => {
@@ -89,5 +110,32 @@ describe("createEditorSubmitHandler startup queue integration", () => {
     expect(text).toBe("second prompt");
     expect(history).toEqual(["first prompt"]);
     expect(onBlockedMessageSubmit).not.toHaveBeenCalled();
+  });
+
+  it("does not add empty strings to history for startup-queued image-only submits", () => {
+    let text = "";
+    const history: string[] = [];
+    const submit = createEditorSubmitHandler({
+      editor: {
+        getText: () => text,
+        getExpandedText: () => text,
+        setText: (value: string) => {
+          text = value;
+        },
+        addToHistory: (value: string) => {
+          history.push(value);
+        },
+      },
+      handleCommand: vi.fn(),
+      sendMessage: vi.fn(),
+      handleBangLine: vi.fn(),
+      onSubmitError: vi.fn(),
+      hasPendingAttachments: () => true,
+      admitMessage: () => ({ status: "blocked", reason: "disconnected" }),
+      onStartupQueueSubmit: () => "queued",
+    });
+
+    submit("");
+    expect(history).toEqual([]);
   });
 });

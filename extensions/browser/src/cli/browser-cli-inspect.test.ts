@@ -2,6 +2,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
+import { createNonExitingRuntime, defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SnapshotResult } from "../browser/client.js";
@@ -152,6 +153,22 @@ describe("browser cli snapshot defaults", () => {
     expect(request).not.toHaveBeenCalled();
     expect(runtime.error).not.toHaveBeenCalled();
     expect(runtime.exit).not.toHaveBeenCalled();
+  });
+
+  it.each(["snapshot", "screenshot"])("preserves JSON failures for %s", async (command) => {
+    const args = [command, "--timeout", "bad"];
+    const argv = process.argv;
+    process.argv = ["node", "openclaw", "browser", "--json", ...args];
+    vi.spyOn(defaultRuntime, "exit").mockImplementation(createNonExitingRuntime().exit);
+    try {
+      await expect(runBrowserInspect(args, true)).rejects.toMatchObject({
+        name: "ExpectedCliError",
+        message: "--timeout must be a positive integer.",
+      });
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      process.argv = argv;
+    }
   });
 
   it("keeps an existing AI snapshot when publication fails", async () => {

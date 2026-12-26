@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   decodeMemoryEmbedding,
   encodeMemoryEmbedding,
@@ -337,8 +338,12 @@ it("rebuilds a persisted v2026.11.5 CJK scope hash on normal search", async () =
 
   const manager = await fixture.getFreshManager(cfg, "default");
   expect(await manager.search("alpha", { lexicalOnly: true })).toEqual(alphaResult);
+  await vi.waitFor(() => expect(withDatabase(dbPath, readMeta).scopeHash).toBe(configuredHash), {
+    timeout: 30_000,
+    interval: 50,
+  });
+  expect(await manager.search("alpha", { lexicalOnly: true })).toEqual(alphaResult);
   expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
-  expect(withDatabase(dbPath, readMeta).scopeHash).toBe(configuredHash);
   expect(
     withDatabase(
       dbPath,
@@ -437,39 +442,70 @@ it("keeps an existing media index until partial indexing is explicitly enabled",
   }
 });
 
-it("rebuilds changed extra-path scope without serving stale rows", async () => {
-  const oldPath = path.join(fixture.paths.workspace, "notes", "old");
-  const newPath = path.join(fixture.paths.workspace, "notes", "new");
-  await fs.mkdir(oldPath, { recursive: true });
-  await fs.mkdir(newPath, { recursive: true });
-  await fs.writeFile(path.join(oldPath, "entry.md"), "Retired quokka token.");
-  await fs.writeFile(path.join(newPath, "entry.md"), "Current wibble token.");
-  const oldConfig = fixture.createConfig({
-    extraPaths: [oldPath],
-    multimodal: stableMultimodal,
-    vectorEnabled: false,
-  });
-  const dbPath = await publishIndex(oldConfig);
-  const newConfig = fixture.createConfig({
-    extraPaths: [newPath],
-    multimodal: stableMultimodal,
-    vectorEnabled: false,
-  });
-
-  const manager = await fixture.getFreshManager(newConfig, "default");
-  expect(await manager.search("quokka", { lexicalOnly: true })).toEqual([]);
-  expect(await manager.search("wibble", { lexicalOnly: true })).toEqual(
-    expect.arrayContaining([expect.objectContaining({ path: "notes/new/entry.md" })]),
+it("serves only in-scope notes while a changed folder scope rebuilds", async () => {
+  const folder = (name: string) => path.join(fixture.paths.workspace, "notes", name);
+  const write = async (dir: string, text: string) => {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, "entry.md"), text);
+  };
+  await write(folder("kept"), "Alpha kept note.");
+  await write(folder("removed"), "Alpha removed note.");
+  await write(folder("added"), "Alpha added note.");
+  await write(path.join(fixture.paths.memory, "private"), "Alpha excluded note.");
+  await fs.writeFile(
+    path.join(fixture.paths.workspace, "USER.md"),
+    "- Alpha excluded profile. <!-- trigger: alpha profile -->\n",
   );
-  expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
-  expect(withDatabase(dbPath, readMeta).scopeHash).toBe(
-    resolveConfiguredScopeHash({
-      workspaceDir: fixture.paths.workspace,
-      extraPaths: [newPath],
-      multimodal: stableMultimodal,
-    }),
+  const settings = { multimodal: stableMultimodal, vectorEnabled: false };
+  const dbPath = await publishIndex(
+    fixture.createConfig({ ...settings, extraPaths: [folder("kept"), folder("removed")] }),
   );
-  await closeManager(manager);
+  const publishedScope = withDatabase(dbPath, readMeta).scopeHash;
+  const extraPaths = [folder("kept"), folder("added")];
+  const excludePaths = ["memory/private/**", "USER.md"];
+  const started = createDeferred<void>();
+  const release = createDeferred<void>();
+  provider.beforeEmbedBatch = () => {
+    started.resolve();
+    return release.promise;
+  };
+  try {
+    const manager = await fixture.getFreshManager(
+      fixture.createConfig({ ...settings, extraPaths, excludePaths }),
+      "default",
+    );
+    const paths = async () =>
+      (await manager.search("alpha")).map((result) => result.path).toSorted();
+    const stillInScope = ["memory/2026-01-12.md", "notes/kept/entry.md"];
+    expect(await paths()).toEqual(stillInScope);
+    await started.promise;
+    expect(await paths()).toEqual(stillInScope);
+    expect(await manager.listTriggerCandidates()).toEqual([]);
+    expect(withDatabase(dbPath, readMeta).scopeHash).toBe(publishedScope);
+    release.resolve();
+    await vi.waitFor(
+      async () =>
+        expect(await paths()).toEqual([
+          "memory/2026-01-12.md",
+          "notes/added/entry.md",
+          "notes/kept/entry.md",
+        ]),
+      { timeout: 30_000, interval: 50 },
+    );
+    expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+    expect(withDatabase(dbPath, readMeta).scopeHash).toBe(
+      resolveConfiguredScopeHash({
+        workspaceDir: fixture.paths.workspace,
+        extraPaths,
+        excludePaths,
+        multimodal: stableMultimodal,
+      }),
+    );
+    await closeManager(manager);
+  } finally {
+    release.resolve();
+    provider.beforeEmbedBatch = null;
+  }
 });
 
 it.each(

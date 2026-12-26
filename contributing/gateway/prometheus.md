@@ -361,6 +361,11 @@ framing or compression, without another serialization or per-row work. No cursor
 offset, identifier, text, or raw limit values become labels; each observed
 combination uses one sample in the shared cap.
 
+`openclaw_chat_history_resets_total{shape,reason}` counts the `reset` replies among
+those requests. The reason is decided where the Gateway already decides to reset, with
+no extra reads, and travels out-of-band: the reply itself is still `{ kind: "reset" }`.
+At most 54 combinations exist (6 shapes, 9 reasons).
+
 `openclaw_cron_list_requests_total` uses `source`, `scope`, `compact`, and `page`,
 with at most 24 label combinations. `source` has the same meaning as for model
 catalog reads. `scope` records parameter presence: `session` when `sessionKey` is

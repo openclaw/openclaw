@@ -77,13 +77,14 @@ const TELEGRAM_MEDIA_BATCH_BUDGET_MS = 2 * 60_000;
 const TELEGRAM_LOCAL_MEDIA_BATCH_BUDGET_MS =
   4 * TELEGRAM_LOCAL_GET_FILE_REQUEST_TIMEOUT_MS + 30_000;
 
-function createMediaBatchBudget(timeoutMs: number): AbortSignal {
+function createMediaBatchBudget(timeoutMs: number) {
   const budget = new AbortController();
-  setTimeout(
+  const timer = setTimeout(
     () => budget.abort(new Error("Telegram media budget for this message ran out")),
     timeoutMs,
-  ).unref?.();
-  return budget.signal;
+  );
+  timer.unref?.();
+  return { budget: budget.signal, [Symbol.dispose]: () => clearTimeout(timer) };
 }
 
 function resolveRetainedTelegramMedia(params: {
@@ -191,7 +192,7 @@ export function createTelegramMessagePipeline({
       ...mediaRuntimeOptions,
       resolveLimit: resolveInboundMediaLimit,
       abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
-      budget: createMediaBatchBudget(
+      ...createMediaBatchBudget(
         isConfiguredLocalBotApi
           ? TELEGRAM_LOCAL_MEDIA_BATCH_BUDGET_MS
           : TELEGRAM_MEDIA_BATCH_BUDGET_MS,
@@ -539,7 +540,7 @@ export function createTelegramMessagePipeline({
         }).include;
       };
       const replyCtx = params.ctx;
-      const mediaRuntime = resolveMediaRuntime(
+      using mediaRuntime = resolveMediaRuntime(
         spooledReplayParticipants,
         params.spooledReplayAbortSignal,
       );

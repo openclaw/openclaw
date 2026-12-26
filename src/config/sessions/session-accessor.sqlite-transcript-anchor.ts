@@ -14,10 +14,10 @@ import { canFilterTranscriptEventId } from "./session-accessor.sqlite-history-na
 import { resolveVisibleHistoryMessageSequenceAt } from "./session-accessor.sqlite-history-projection.js";
 import {
   readCurrentProjectionSnapshot,
+  readTranscriptIdentityByEventId,
   selectActiveTranscriptIdentityRows,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
-import { readTranscriptIdentityByEventId } from "./session-accessor.sqlite-read.js";
 import type {
   ResolvedTranscriptReadScope,
   ResolvedTranscriptScope,

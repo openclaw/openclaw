@@ -20,6 +20,7 @@ import {
 } from "../agents/harness/runtime-plugin-load-plan.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../agents/runtime-plugins.js";
 import { SessionManager } from "../agents/sessions/index.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { clearAgentRunContext } from "../infra/agent-run-registry.js";
@@ -31,7 +32,10 @@ import { resolvePluginMetadataSnapshotAsync } from "../plugins/plugin-metadata-s
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { getPluginRegistryForContext } from "../plugins/runtime/gateway-request-scope.js";
-import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import {
+  runOutsidePluginRuntimeGenerationScope,
+  withPluginRuntimeGenerationScope,
+} from "../plugins/runtime/generation-scope.js";
 import { getPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
@@ -52,7 +56,7 @@ import {
   resolveToolFreeCliSetupError,
   SETUP_INFERENCE_REMOTE_TEST_TIMEOUT_MS,
   SETUP_INFERENCE_TEST_TIMEOUT_MS,
-  SetupInferenceCancelledError,
+  throwIfSetupInferenceCancelled,
   type SetupInferenceFailureStatus,
   SetupInferenceOwnerDriftError,
   setupInferenceLog,
@@ -155,9 +159,12 @@ export async function runSetupInferenceTurn(params: {
     ...(params.signal ? { abortSignal: params.signal } : {}),
   };
   try {
-    if (params.signal?.aborted) {
-      throw new SetupInferenceCancelledError();
-    }
+    const assertCurrent = () =>
+      throwIfSetupInferenceCancelled({
+        signal: params.signal,
+        assertCurrent: params.assertSourceCurrent,
+      });
+    assertCurrent();
     registerHiddenSetupInferenceProbeRun(runId, route.agentId, sessionKey);
     const cliError = await resolveToolFreeCliSetupError(route);
     if (cliError) {
@@ -167,6 +174,16 @@ export async function runSetupInferenceTurn(params: {
     if (profileError) {
       return failed("auth", profileError);
     }
+    // The manual wizard can reach this probe without a config write. Prepare
+    // the operator's worker policy outside the candidate's plugin generation.
+    const { captureRuntimeConfigAsyncReader, getRuntimeConfigSnapshot } =
+      await import("../config/io.js");
+    if (!getRuntimeConfigSnapshot()) {
+      await runOutsidePluginRuntimeGenerationScope(() =>
+        captureRuntimeConfigAsyncReader({ assertCurrent })(),
+      );
+    }
+    assertCurrent();
     let result: AgentRunResultView;
     if (route.runner === "cli") {
       const { runCliAgent: runCli } = await import("../agents/cli-runner.js");
@@ -198,9 +215,7 @@ export async function runSetupInferenceTurn(params: {
         modelRun: true,
       });
     }
-    if (params.signal?.aborted) {
-      throw new SetupInferenceCancelledError();
-    }
+    throwIfSetupInferenceCancelled({ signal: params.signal });
     const terminalError = extractAgentRunTerminalError(result);
     if (terminalError) {
       throw new Error(terminalError);
@@ -427,7 +442,7 @@ export async function verifySetupInference(
     return {
       ok: false,
       status: "unavailable",
-      error: "No OpenClaw config exists. Run `openclaw onboard` first.",
+      error: `No OpenClaw config exists. Run \`${formatRecoveryCommand("openclaw onboard")}\` first.`,
     };
   }
   if (!snapshot.valid) {
@@ -564,7 +579,7 @@ export async function verifySetupInferenceConfig(
       error:
         params.modelTarget === "primary"
           ? "No primary model is configured for this agent. Choose one in Model Setup, then retry."
-          : "No agent model is configured. Run `openclaw onboard` first.",
+          : `No agent model is configured. Run \`${formatRecoveryCommand("openclaw onboard")}\` first.`,
     };
   }
   const route = params.agentDir

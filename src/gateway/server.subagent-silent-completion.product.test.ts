@@ -129,6 +129,21 @@ it("settles silent and visible parent completions once through the real provider
         if (target === "user" && text) {
           expect(JSON.stringify(history)).toContain(text === "NO_REPLY" ? "Child accepted." : text);
         }
+        if (text && text !== "NO_REPLY") {
+          completionRequests = 0;
+          completionReply = "Following the last visible message.";
+          const before = requests.length;
+          await gateway.client.request(
+            "agent",
+            { sessionKey, message: "1", idempotencyKey: `${key}_answer`, deliver: false },
+            { expectFinal: true },
+          );
+          const nextTurn = requests.slice(before).join("\n");
+          expect(nextTurn).toContain(childResult);
+          expect(nextTurn.includes(text), `${target} reply reaches the next turn`).toBe(
+            target === "user",
+          );
+        }
       }
     }
     expect(requests.some((body) => body.includes("NO_REPLY is not allowed"))).toBe(false);

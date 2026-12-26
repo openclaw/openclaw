@@ -396,6 +396,7 @@ export async function handleGatewayRequest(
         expectedProfileBinding: profileBinding,
         hasCurrentClientAuthority,
         markSessionSubscribePhase: subscribeDiagnostics?.mark ?? workboardDiagnostics?.mark,
+        traceSessionAccess: () => chatSendDiagnostics?.scope("detail.authority.session_access"),
         assertInvocationCurrent: () => {
           profileBinding?.assertCurrent();
           requestMutationAuthority.assertCurrent();
@@ -499,6 +500,10 @@ export async function handleGatewayRequest(
               respond: respondAuthorized,
               acceptsSerializedJson: opts.acceptsSerializedJson,
               acceptsDeflatedSegments: opts.acceptsDeflatedSegments,
+              onSessionQueueClearApplied: opts.onSessionQueueClearApplied,
+              onSessionLabelCommitted: opts.onSessionLabelCommitted,
+              onSessionMessageSubscriptionApplied: opts.onSessionMessageSubscriptionApplied,
+              takeSessionInterventionDecision: opts.takeSessionInterventionDecision,
               context,
               signal,
               ...(hasCurrentClientAuthority ? { hasCurrentClientAuthority } : {}),
