@@ -11,12 +11,16 @@ actor IOSChatMessageSubscriptions {
     private var tail: Task<Void, Error>?
     private var rejectsOpeningPage = false
 
+    struct OpeningPageRequest {
+        let cursor: String?
+    }
+
     @discardableResult
     func update(
         owner: UUID,
         target: OpenClawChatSessionTarget?,
         gateway: GatewayNodeSession,
-        requestingOpeningPage: Bool = false) async throws -> OpenClawChatOpeningPage?
+        openingPage: OpeningPageRequest? = nil) async throws -> OpenClawChatOpeningPage?
     {
         let previous = self.tail
         let attach = Task<(page: OpenClawChatOpeningPage?, retired: Set<OpenClawChatSessionTarget>), Error> {
@@ -42,11 +46,12 @@ actor IOSChatMessageSubscriptions {
                 let approvals = await Self.mayReceiveApprovals(gateway: gateway, route: route)
                 var params = request.params
                 if approvals { params["includeApprovals"] = AnyCodable(true) }
-                var bundled = requestingOpeningPage && scope == target && !self.rejectsOpeningPage
+                var bundled = openingPage != nil && scope == target && !self.rejectsOpeningPage
                 if bundled {
-                    let initialHistory: [String: AnyCodable] = [
+                    var initialHistory: [String: AnyCodable] = [
                         "maxBytes": AnyCodable(IOSGatewayChatTransport.historyPageMaxBytes),
                     ]
+                    if let cursor = openingPage?.cursor { initialHistory["cursor"] = AnyCodable(cursor) }
                     params["initialHistory"] = AnyCodable(initialHistory)
                 }
                 let data: Data
@@ -77,7 +82,8 @@ actor IOSChatMessageSubscriptions {
                 }
                 if bundled {
                     page = {
-                        guard let snapshot = Self.decodeOpeningPage(data), await gateway.currentRoute() == route
+                        guard let snapshot = Self.decodeOpeningPage(data, cursor: openingPage?.cursor),
+                              await gateway.currentRoute() == route
                         else { return nil }
                         return snapshot
                     }
@@ -106,7 +112,7 @@ actor IOSChatMessageSubscriptions {
         return nil
     }
 
-    private static func decodeOpeningPage(_ data: Data) -> OpenClawChatHistoryPayload? {
+    private static func decodeOpeningPage(_ data: Data, cursor: String?) -> OpenClawChatHistoryPayload? {
         struct Response: Decodable {
             struct History: Decodable {
                 let ok: Bool
@@ -118,9 +124,11 @@ actor IOSChatMessageSubscriptions {
             let initialHistory: History?
         }
         guard let response = try? JSONDecoder().decode(Response.self, from: data), response.subscribed,
-              let history = response.initialHistory, history.ok, let page = history.payload,
-              page.sessionKey == response.key, page.kind != "reset", page.kind != "delta",
-              page.messages != nil else { return nil }
+              let history = response.initialHistory, history.ok, let page = history.payload else { return nil }
+        if page.kind == "reset" { return cursor == nil ? nil : page }
+        guard page.messages != nil else { return nil }
+        if page.kind == "delta" { return cursor == nil ? nil : page }
+        guard page.sessionKey == response.key else { return nil }
         if IOSGatewayChatTransport.requiresDefaultOpeningHistoryWindow(page) { return nil }
         return page
     }

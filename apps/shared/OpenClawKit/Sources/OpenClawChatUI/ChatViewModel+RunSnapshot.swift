@@ -58,6 +58,67 @@ extension OpenClawChatViewModel {
         }
     }
 
+    struct RunsHeldAcrossGap {
+        let runIDs: Set<String>
+        let toolCalls: [String: OpenClawChatPendingToolCall]
+        let startup: ChatRunStartup?
+        var resumedRunIDs: Set<String> = []
+    }
+
+    func holdRunsAcrossGap() {
+        self.runsHeldAcrossGap = RunsHeldAcrossGap(
+            runIDs: (self.runsHeldAcrossGap?.runIDs ?? []).union(self.pendingRuns),
+            toolCalls: self.turnToolCallsById,
+            startup: self.runStartup)
+        // Events after the gap rebuild this bookkeeping, so the snapshot can tell them from older state.
+        self.cliAssistantStream = nil
+        for runID in self.pendingRuns {
+            self.clearLiveRunState(for: runID)
+        }
+    }
+
+    /// A live event settles a held run before the recovery snapshot does.
+    func settleRunsHeldAcrossGap(liveRunID runID: String) {
+        guard let held = self.runsHeldAcrossGap, self.liveRunStateByRunID[runID]?.terminal != true else { return }
+        if held.runIDs.contains(runID) {
+            self.runsHeldAcrossGap?.resumedRunIDs.insert(runID)
+        } else if held.resumedRunIDs.isEmpty, self.pendingRuns.isSubset(of: held.runIDs) {
+            self.releaseRunsHeldAcrossGap()
+        }
+    }
+
+    /// While a gap recovers, only newer text outranks the snapshot; a tool call keeps the run and lets
+    /// the snapshot restore the text the gap missed.
+    func recordLiveUpdate(for runID: String, carriesText: Bool) {
+        if self.runsHeldAcrossGap?.runIDs.contains(runID) == true {
+            self.settleRunsHeldAcrossGap(liveRunID: runID)
+            guard carriesText else { return }
+        }
+        self.invalidateRunSnapshots()
+    }
+
+    func releaseRunsHeldAcrossGap(continuing snapshotRunID: String? = nil) {
+        guard let held = self.runsHeldAcrossGap else { return }
+        self.runsHeldAcrossGap = nil
+        let runID = held.resumedRunIDs.first { self.pendingRuns == [$0] } ?? snapshotRunID
+        if let runID, held.runIDs.contains(runID), self.pendingRuns == [runID] {
+            self.pendingLocalUserEchoMessageIDsByRunID.removeAll()
+            if self.runStartup == held.startup { self.runStartup = nil }
+            self.turnToolCallsById = self.turnToolCallsById.filter { held.toolCalls[$0.key] != $0.value }
+            return
+        }
+        let ended = held.runIDs.intersection(self.pendingRuns).subtracting(held.resumedRunIDs)
+        self.gapReleasedRunIDs.formUnion(ended)
+        guard self.pendingRuns == ended else {
+            for runID in ended {
+                self.clearPendingRun(runID)
+            }
+            return
+        }
+        self.clearPendingRuns()
+        self.clearStreamingActivity()
+    }
+
     func adoptRun(runId: String, bufferedText: String) {
         // A terminal ID stays retired until an authoritative session snapshot
         // explicitly removes it; late deltas/history cannot resurrect the run.

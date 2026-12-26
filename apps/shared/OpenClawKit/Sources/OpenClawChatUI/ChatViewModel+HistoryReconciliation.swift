@@ -814,6 +814,9 @@ extension OpenClawChatViewModel {
         if self.usesWebConversation { self.loadWebConversationChrome()
             return
         }
+        guard await self.transport.hasLiveConnection() != false else {
+            return await self.pollHealthIfNeeded(force: true, sessionSnapshot: self.currentSessionSnapshot())
+        }
         let context = self.beginHistoryRequest()
         let refresh = await refreshHistoryAfterRun(historyRequest: context)
         guard self.isCurrentSession(context.session) else { return }
@@ -839,6 +842,7 @@ extension OpenClawChatViewModel {
             }
         }
         await pollHealthIfNeeded(force: true, sessionSnapshot: context.session)
+        if refresh.applied { await self.markCurrentSessionReadIfPresented(context.session) }
     }
 
     func canApplyHistory(_ request: HistoryRequest) -> Bool {
@@ -870,6 +874,7 @@ extension OpenClawChatViewModel {
         #if os(iOS)
         self.pendingRewind = nil
         #endif
+        self.runsHeldAcrossGap = nil
         self.sessionGeneration &+= 1
         self.invalidateHistoryCursor()
     }
