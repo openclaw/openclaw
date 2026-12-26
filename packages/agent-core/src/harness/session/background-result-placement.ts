@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "../../types.js";
+import type { SessionTreeEntry } from "../types.js";
 
 export const BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE = "openclaw.background-result-placement";
 
@@ -53,6 +54,24 @@ export function readBackgroundResultPlacement(
     throw invalid("resultEntryIds is not a non-empty list of ids");
   }
   return { afterEntryId: data.afterEntryId, resultEntryIds: data.resultEntryIds };
+}
+
+export function selectUnplacedBackgroundResults<T extends SessionTreeEntry>(
+  entries: readonly T[],
+): T[] {
+  const unplaced = new Map<string, T>();
+  for (const entry of entries) {
+    if (entry.type === "reset" || entry.type === "branch_summary") {
+      unplaced.clear();
+    }
+    if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
+      unplaced.set(entry.id, entry);
+    }
+    for (const id of readBackgroundResultPlacement(entry)?.resultEntryIds ?? []) {
+      unplaced.delete(id);
+    }
+  }
+  return [...unplaced.values()];
 }
 
 export function projectPlacedBackgroundResultMessage(message: AgentMessage): AgentMessage {
