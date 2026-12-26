@@ -70,7 +70,12 @@ vi.mock("../../wizard/clack-prompter.js", () => ({ createClackPrompter: vi.fn(()
 
 const { ClawHubRequestError } = await import("../../infra/clawhub-client.js");
 const { promosClaimCommand } = await import("./claim.js");
-const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() } satisfies RuntimeEnv;
+const runtime = {
+  log: vi.fn(),
+  error: vi.fn(),
+  exit: vi.fn(),
+  writeJson: vi.fn(),
+} satisfies RuntimeEnv;
 const runClaim = (opts: Parameters<typeof promosClaimCommand>[1] = {}) =>
   promosClaimCommand("spring-models", opts, runtime);
 const writtenModels = () => mocks.write.mock.calls[0]?.[0]?.sourceConfig.agents.defaults;
@@ -163,6 +168,7 @@ it("sets the suggested model as default with --set-default", async () => {
 it("emits a single JSON result and keeps informational lines off stdout when json is set", async () => {
   await runClaim({ setDefault: true, json: true });
   expect(runtime.log).not.toHaveBeenCalled();
+  expect(runtime.writeJson).toHaveBeenCalledTimes(1);
   const written = writtenModels();
   expect(written.model.primary).toBe(modelRef);
   expect(written.models).toHaveProperty([modelRef]);
@@ -172,6 +178,7 @@ it("keeps a reused-credentials claim quiet on stdout in json mode", async () => 
   mocks.choice.mockReturnValue({ ...authChoice, installed: true });
   await runClaim({ json: true });
   expect(runtime.log).not.toHaveBeenCalled();
+  expect(runtime.writeJson).toHaveBeenCalledTimes(1);
   expect(mocks.applyAuth).not.toHaveBeenCalled();
 });
 
