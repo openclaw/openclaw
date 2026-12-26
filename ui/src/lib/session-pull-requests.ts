@@ -12,6 +12,7 @@ import {
   SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
 import { operatorScopeSatisfied } from "../../../src/shared/operator-scope-compat.js";
+import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { createGatewayConnectionLifecycle } from "./gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "./gateway-methods.ts";
@@ -55,7 +56,7 @@ export type SessionPullRequestSnapshotStore = {
   watch: (
     owner: object,
     sessionKeys: readonly string[],
-    options?: { foreground?: boolean; passive?: boolean },
+    options?: { foreground?: boolean; passive?: boolean; automatic?: boolean },
   ) => void;
   unwatch: (owner: object) => void;
   load: (
@@ -88,7 +89,7 @@ export function sessionPullRequestsForGateway(
   }
   const watchedByOwner = new Map<
     object,
-    { keys: Set<string>; foreground: boolean; passive: boolean }
+    { keys: Set<string>; foreground: boolean; passive: boolean; explicit: boolean }
   >();
   let orderedWatchedKeys: string[] | undefined;
   let orderedRequestedKeys: string[] = [];
@@ -100,11 +101,12 @@ export function sessionPullRequestsForGateway(
     string,
     Set<(snapshot: ControlUiSessionPullRequestSnapshot | undefined) => void>
   >();
-  const pendingRefreshKeys = new Set<string>();
+  const pendingRefreshes = new Map<string, boolean>();
   const automaticRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const connection = createGatewayConnectionLifecycle(gateway.snapshot);
   let subscriptionMayExist = false;
-  let refreshing: readonly string[] | null = null;
+  let refreshing: Map<string, boolean> | null = null;
+  let deferred: Promise<boolean> | undefined;
 
   const canReadPullRequests = () =>
     canCallGatewayMethod(gateway.snapshot, SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, "operator.read");
@@ -188,9 +190,11 @@ export function sessionPullRequestsForGateway(
         automaticRefreshTimers.delete(key);
       }
     }
-    for (const key of pendingRefreshKeys) {
-      if (!requested.has(key)) {
-        pendingRefreshKeys.delete(key);
+    for (const refreshes of [pendingRefreshes, refreshing]) {
+      for (const key of refreshes?.keys() ?? []) {
+        if (!requested.has(key)) {
+          refreshes?.delete(key);
+        }
       }
     }
     for (const key of waiters.keys()) {
@@ -211,17 +215,25 @@ export function sessionPullRequestsForGateway(
 
   const isActive = () => watchedByOwner.size > 0 || listeners.size > 0 || waiters.size > 0;
 
+  const rememberRefresh = (key: string, explicit: boolean) => {
+    pendingRefreshes.set(key, explicit || pendingRefreshes.get(key) === true);
+  };
+
   const retainRefreshIntent = (keys: readonly string[]) => {
-    for (const key of refreshing ?? []) {
+    for (const [key, explicit] of refreshing ?? []) {
       if (keys.includes(key)) {
-        pendingRefreshKeys.add(key);
+        rememberRefresh(key, explicit);
       }
     }
   };
 
   const retireConnection = () => {
+    deferred = undefined;
     subscriptionMayExist = false;
     retainRefreshIntent(watchedKeys());
+    for (const key of pendingRefreshes.keys()) {
+      pendingRefreshes.set(key, false);
+    }
     lifecycle.clearRequest();
     refreshing = null;
     clearSnapshotsAndWaiters();
@@ -277,8 +289,8 @@ export function sessionPullRequestsForGateway(
         !operatorScopeSatisfied("operator.read", gateway.snapshot.hello?.auth?.scopes ?? [])
       ) {
         clearSnapshotsAndWaiters();
-        for (const key of watchedKeys()) {
-          refresh(key);
+        for (const key of requestedKeys()) {
+          enqueueRefresh(key);
         }
         return;
       }
@@ -375,6 +387,8 @@ export function sessionPullRequestsForGateway(
       lifecycle.clearRequest();
     },
     onDetach: () => {
+      deferred = undefined;
+      pendingRefreshes.clear();
       refreshing = null;
       snapshots.clear();
       for (const timer of automaticRefreshTimers.values()) {
@@ -411,20 +425,39 @@ export function sessionPullRequestsForGateway(
     if (refreshing !== null && !sameRequest) {
       retainRefreshIntent(desiredKeys);
     }
-    const sessionKeySet = new Set(sessionKeys);
-    const refreshSessionKeys = [...pendingRefreshKeys].filter((key) => sessionKeySet.has(key));
-    if (sameRequest && refreshSessionKeys.length === 0) {
+    const reply = pendingReconnectReply(client);
+    const refreshSessionKeys = sessionKeys.filter((key) =>
+      reply ? pendingRefreshes.get(key) : pendingRefreshes.has(key),
+    );
+    if (reply && (sessionKeys.length || passiveSessionKeys.length)) {
+      if (deferred !== reply) {
+        deferred = reply;
+        void reply.then((resume) => {
+          if (deferred === reply) {
+            deferred = undefined;
+            if (resume && gateway.snapshot.client === client) {
+              lifecycle.schedule();
+            }
+          }
+        });
+      }
+      if (
+        !refreshSessionKeys.length &&
+        ![...watchedByOwner.values()].some((watch) => watch.explicit)
+      ) {
+        return;
+      }
+    }
+    if (sameRequest && (refreshing || !refreshSessionKeys.length)) {
       if (!isActive()) {
         lifecycle.detach();
       }
       return;
     }
-    if (refreshing !== null && sameRequest) {
-      return;
-    }
-    refreshing = refreshSessionKeys;
+    refreshing = new Map();
     for (const key of refreshSessionKeys) {
-      pendingRefreshKeys.delete(key);
+      refreshing.set(key, pendingRefreshes.get(key) === true);
+      pendingRefreshes.delete(key);
     }
     subscriptionMayExist ||= sessionKeys.length > 0 || passiveSessionKeys.length > 0;
     lifecycle.send(
@@ -441,9 +474,7 @@ export function sessionPullRequestsForGateway(
           subscriptionMayExist = sessionKeys.length > 0 || passiveSessionKeys.length > 0;
         },
         onError: () => {
-          for (const key of refreshSessionKeys) {
-            pendingRefreshKeys.add(key);
-          }
+          retainRefreshIntent(requestedKeys());
           lifecycle.scheduleRetry(() => {
             if (lifecycle.attached && isActive()) {
               lifecycle.schedule();
@@ -455,7 +486,7 @@ export function sessionPullRequestsForGateway(
         },
         onSettled: (acknowledged) => {
           refreshing = null;
-          if (acknowledged && pendingRefreshKeys.size > 0) {
+          if (acknowledged && pendingRefreshes.size > 0) {
             lifecycle.schedule();
           }
         },
@@ -469,16 +500,18 @@ export function sessionPullRequestsForGateway(
   const watch = (
     owner: object,
     sessionKeys: readonly string[],
-    options: { foreground?: boolean; passive?: boolean } = {},
+    options: { foreground?: boolean; passive?: boolean; automatic?: boolean } = {},
   ) => {
     const wasActive = isActive();
     const next = new Set(sessionKeys.map((key) => key.trim()).filter(Boolean));
     const current = watchedByOwner.get(owner);
+    const explicit = options.foreground === true && !options.automatic;
     const unchanged =
       current === undefined
         ? next.size === 0
         : current.keys.size === next.size &&
           current.foreground === (options.foreground === true) &&
+          current.explicit === explicit &&
           current.passive === (options.passive === true) &&
           [...next].every((sessionKey) => current.keys.has(sessionKey));
     if (unchanged) {
@@ -490,6 +523,7 @@ export function sessionPullRequestsForGateway(
       watchedByOwner.set(owner, {
         keys: next,
         foreground: options.foreground === true,
+        explicit,
         passive: options.passive === true,
       });
     }
@@ -507,22 +541,27 @@ export function sessionPullRequestsForGateway(
     }
   };
 
+  function enqueueRefresh(key: string, explicit = false) {
+    clearTimeout(automaticRefreshTimers.get(key));
+    automaticRefreshTimers.delete(key);
+    rememberRefresh(key, explicit);
+    lifecycle.resetRetry();
+    lifecycle.schedule();
+  }
+
   function refresh(sessionKey: string, options: { automatic?: boolean } = {}): boolean {
     const key = sessionKey.trim();
     if (!key || !requestedKeys().includes(key)) {
       return false;
     }
-    clearTimeout(automaticRefreshTimers.get(key));
-    automaticRefreshTimers.delete(key);
     if (options.automatic) {
+      clearTimeout(automaticRefreshTimers.get(key));
       automaticRefreshTimers.set(
         key,
-        setTimeout(() => refresh(key), 5_000),
+        setTimeout(() => enqueueRefresh(key), 5_000),
       );
     } else {
-      pendingRefreshKeys.add(key);
-      lifecycle.resetRetry();
-      lifecycle.schedule();
+      enqueueRefresh(key, true);
     }
     return true;
   }

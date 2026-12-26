@@ -1103,10 +1103,44 @@ describe("steering waiting before a parallel batch", () => {
     );
   });
 
+  it("does not let an older steer interrupt a tool when delayed input arrives", async () => {
+    const tool = makeTool("first");
+    const execute = tool.execute;
+    tool.interruptible = true;
+    tool.execute = async (...args) => {
+      agent.admitSteeringMessage({ ...steer, content: "later" }, "after-tool")();
+      return execute(...args);
+    };
+    const { agent, requests } = captureAgent([tool], {
+      steeringMode: "all",
+      streamFn: createTurnSequenceStream(
+        [[makeCall("first")], [{ type: "text", text: "ok" }]],
+        [],
+        (_, turn) => {
+          if (turn === 1) {
+            agent.steer(steer);
+          }
+        },
+      ),
+    });
+    await agent.prompt("read a file");
+    expect(requests[1]?.slice(-3)).toMatchObject([
+      { role: "toolResult", isError: false },
+      steer,
+      { role: "user", content: "later" },
+    ]);
+  });
+
   it.each([
     { held: "a live-taken steer", liveTaken: true, ran: names },
     { held: "an undelivered steer", liveTaken: false, ran: [] as string[] },
-  ])("decides a later batch from $held held by an async checkpoint", async ({ liveTaken, ran }) => {
+    {
+      held: "a steer waiting for the tool",
+      liveTaken: false,
+      ran: [] as string[],
+      afterTool: true,
+    },
+  ])("decides a later batch with $held", async ({ liveTaken, ran, afterTool = false }) => {
     const log: string[] = [];
     const live = { role: "user" as const, content: "held steer", timestamp: 1 };
     const later = { role: "user" as const, content: "arrived later", timestamp: 3 };
@@ -1127,13 +1161,13 @@ describe("steering waiting before a parallel batch", () => {
           return stream;
         }
         void Promise.resolve().then(async () => {
-          if (liveTaken) {
+          if (liveTaken || afterTool) {
             options?.onActiveResponse?.({
               steer: async () => true,
               needsContinuation: () => false,
             });
           }
-          agent.steer(live);
+          agent.admitSteeringMessage(live, afterTool ? "after-tool" : undefined)();
           await Promise.resolve();
           await Promise.resolve();
           stream.push({ type: "start", partial: makeAssistantMessage([]) });

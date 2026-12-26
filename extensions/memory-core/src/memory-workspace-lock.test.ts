@@ -76,6 +76,22 @@ describe("memory workspace ordering", () => {
     expect(f.order).toEqual(["first", "nested", "second"]);
   });
 
+  it("queues work from a closed child scope until its parent releases the workspace", async () => {
+    const f = setup();
+    const resume = createDeferred<void>();
+    const { task } = await write(f.workspace, async () => {
+      const child = await write(f.workspace, async () => ({
+        task: resume.promise.then(() => write(f.workspace, f.step("resumed"))),
+      }));
+      resume.resolve();
+      await nextTurn();
+      f.order.push("parent");
+      return child;
+    });
+    await task;
+    expect(f.order).toEqual(["parent", "resumed"]);
+  });
+
   it("queues preparation resumed from an expired write scope behind the current writer", async () => {
     const f = setup();
     const resume = createDeferred<void>();

@@ -13,7 +13,6 @@ import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runt
 import {
   revokeSqliteDatabaseAdmissionsForPath,
   readSqliteDatabaseIntegrityVerification,
-  readSqliteDatabaseCleanClose,
   retireSqliteDatabaseAdmissionForPath,
 } from "../infra/sqlite-database-admission.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
@@ -43,7 +42,6 @@ import {
   closeOpenClawAgentDatabaseByPath as closeAgent,
   openOpenClawAgentDatabase as openAgent,
 } from "./openclaw-agent-db.js";
-import { removeAgentIntegrityMetadataForTest } from "./openclaw-agent-db.test-support.js";
 import type { AgentDatabaseExecutionScope } from "./openclaw-agent-execution-contract.js";
 import {
   createNativeIntegrityGeneration as nativeGeneration,
@@ -125,7 +123,7 @@ const makeEnv = (prefix: string) => ({
   OPENCLAW_STATE_DIR: fs.realpathSync(tempDirs.make(prefix)),
 });
 const checks = () => Array.from(new Int32Array(counter.checks));
-const initialized = (scope: AgentDatabaseExecutionScope, sessionId: string, agentId = "main") =>
+const initialized = (scope: AgentDatabaseExecutionScope, sessionId: string, agentId: string) =>
   scope.execute({
     type: "session.transcript.initialize",
     input: { sessionKey: `agent:${agentId}:${sessionId}`, sessionId },
@@ -248,7 +246,6 @@ it.each(["cleanup", "protocol"] as const)(
 it.each([
   ["verified", 0],
   ["two-leases", 0],
-  ["two-leases-missing-metadata", 0],
   ["two-leases-stale", 0],
   ["two-leases-unknown-owner", 0],
   ["two-leases-unclean", 0],
@@ -283,12 +280,6 @@ it.each([
       proof.startsWith("two-leases")
         ? claimOpenClawAgentDatabaseLease({ agentId: database.agentId, path: database.path, env })
         : undefined;
-    if (proof === "two-leases") {
-      expect(readSqliteDatabaseCleanClose(database.path)).toBe(false);
-    }
-    if (proof === "two-leases-missing-metadata") {
-      removeAgentIntegrityMetadataForTest(database.path);
-    }
     if (proof === "two-leases-stale" || proof === "two-leases-unknown-owner") {
       openOpenClawStateDatabase({ env })
         .db.prepare("UPDATE agent_database_leases SET owner_start_time = ? WHERE lease_id = ?")
@@ -309,7 +300,6 @@ it.each([
       database.db.exec("UPDATE auth_profile_state SET updated_at=2 WHERE state_key='checkpoint'");
       closeCachedOpenClawAgentDatabase(database);
       expect(database.db.isOpen).toBe(false);
-      expect(readSqliteDatabaseCleanClose(database.path)).toBe(false);
     } else if (closedHost) {
       closeAgent(database.path);
     }
@@ -384,7 +374,6 @@ it.each([
     await generation.close();
     expect(checks()).toEqual([expectedChecks, expectedChecks]);
     if (proof === "closed-host-blocked-last") {
-      expect(readSqliteDatabaseCleanClose(database.path)).toBe(true);
       expect(readSqliteDatabaseIntegrityVerification(database.path)?.verifiedAt).toBe(verifiedAt);
     }
   },
@@ -438,8 +427,6 @@ it("recovers killed owners without scans and leaves corruption verification to e
     expect(held).toMatchObject({ owner_pid: child.pid, owner_start_time: expect.any(Number) });
     if (agentId === "interrupted-admission") {
       expect(readSqliteDatabaseIntegrityVerification(pathname)).toBeUndefined();
-    } else {
-      expect(readSqliteDatabaseCleanClose(pathname)).toBe(false);
     }
     if (agentId === "checkpointed-wal") {
       expect(fs.statSync(`${pathname}-wal`).size).toBe(0);
@@ -502,7 +489,6 @@ it("recovers killed owners without scans and leaves corruption verification to e
     ).resolves.toMatchObject({ kind: "session-transcript-initialized", sessionKey });
     await generation.close();
     expect(readSqliteDatabaseIntegrityVerification(pathname)?.verifiedAt).toBeUndefined();
-    expect(fs.existsSync(`${pathname}.seal`)).toBe(false);
     clearOpenClawAgentDatabaseValidationCache(pathname);
     retireSqliteDatabaseAdmissionForPath(pathname);
     await using restart = nativeGeneration(fixture, context, assertCurrent);
@@ -510,7 +496,6 @@ it("recovers killed owners without scans and leaves corruption verification to e
     expect(checks(), agentId).toEqual(expectedChecks);
     await restart.close();
     expect(readSqliteDatabaseIntegrityVerification(pathname)).toBeUndefined();
-    expect(readSqliteDatabaseCleanClose(pathname)).toBe(false);
     using reopened = openNodeSqliteDatabase(pathname, { readOnly: true });
     expect(reopened.prepare("SELECT store_json FROM auth_profile_store").all()).toEqual([
       { store_json: '{"ok":true}' },

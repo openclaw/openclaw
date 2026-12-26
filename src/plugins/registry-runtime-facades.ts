@@ -1,3 +1,4 @@
+import { createDeferredObjectProxy } from "./deferred-object-proxy.js";
 import type { PluginRuntime } from "./runtime/types.js";
 
 function createRuntimeFacade<T extends { [K in keyof T]: (...args: never[]) => unknown }>(
@@ -9,15 +10,27 @@ function createRuntimeFacade<T extends { [K in keyof T]: (...args: never[]) => u
     if (cached && cached.source === source) {
       return cached.value;
     }
-    const value = { ...source };
-    for (const method of methods) {
-      Object.defineProperty(value, method, {
-        configurable: true,
-        enumerable: true,
-        writable: true,
-        value: (...args: unknown[]) => invoke(() => Reflect.apply(source[method], source, args)),
-      });
-    }
+    let built: T | undefined;
+    const value = createDeferredObjectProxy({
+      resolve: () => {
+        if (built) {
+          return built;
+        }
+        const next = { ...source };
+        for (const method of methods) {
+          Object.defineProperty(next, method, {
+            configurable: true,
+            enumerable: true,
+            writable: true,
+            value: (...args: unknown[]) =>
+              invoke(() => Reflect.apply(source[method], source, args)),
+          });
+        }
+        built = next;
+        return built;
+      },
+      isResolved: () => built !== undefined,
+    });
     cached = { source, value };
     return value;
   };

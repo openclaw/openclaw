@@ -1,9 +1,10 @@
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { catalogTool } from "../../agents/agent-bundle-mcp-fixture.test-support.js";
 import type { SessionMcpRuntime } from "../../agents/agent-bundle-mcp-types.js";
+import { createEnteredGate, waitForGate } from "../../agents/entered-gate.test-support.js";
 import { fetchMcpAppView, getMcpAppViewLease } from "../../agents/mcp-ui-resource.js";
 import { testing as mcpUiResourceTesting } from "../../agents/mcp-ui-resource.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
@@ -268,7 +269,7 @@ it.for([
       const policyEntered = createDeferredCore();
       const releasePolicy = createDeferredCore();
       const waitForPinGate = (gate: Promise<void>, message: string) =>
-        withinTest(awaitGateBeforeSettlement(gate, pin!, message), testSignal);
+        waitForGate(gate, pin!, message, testSignal);
       let pausePolicy = false;
       sourceView.view.authorizeAppInteraction = async () => {
         if (pausePolicy) {
@@ -280,8 +281,7 @@ it.for([
       const controller = new AbortController();
       board.broadcast.mockClear();
       const database = openOpenClawAgentDatabase({ agentId: target.agentId });
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const enteredGate = createEnteredGate();
       const putEntered = createDeferredCore();
       const resumePut = createDeferredCore();
       const putQueued = createDeferredCore();
@@ -306,11 +306,8 @@ it.for([
           });
           expect(revocation.mock.calls[0]?.[0]).toBe(true);
         }
-        reservation = runOpenClawAgentWorkerWrite(database, async () => {
-          entered.resolve();
-          await release.promise;
-        });
-        await withinTest(entered.promise, testSignal);
+        reservation = runOpenClawAgentWorkerWrite(database, enteredGate.wait);
+        await withinTest(enteredGate.entered, testSignal);
         destinationBefore = boardStore.readWidgetMcpApp(target, "destination");
         void destinationBefore.catch(() => {});
         resumePut.resolve();
@@ -318,7 +315,7 @@ it.for([
         pausePolicy = cancel || retire || sharing;
       } finally {
         resumePut.resolve();
-        release.resolve();
+        enteredGate.release();
         await reservation;
         try {
           if (pausePolicy) {

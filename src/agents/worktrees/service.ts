@@ -144,6 +144,40 @@ type WorktreeCreation =
   | ManagedWorktreeCreationOutcome
   | (() => Promise<ManagedWorktreeCreationOutcome>);
 
+async function runTemplateCleanup(
+  {
+    progress,
+    checkpoint,
+    assertCurrent,
+    retired,
+  }: {
+    progress: WorktreeGcProgress;
+    checkpoint: ManagedWorktreeGcParams["checkpoint"];
+    assertCurrent: () => void;
+    retired?: boolean;
+  },
+  collect: (onError: (error: unknown, id: string) => Promise<void>) => Promise<void>,
+): Promise<void> {
+  let checkpointing = false;
+  try {
+    await collect(async (error, id) => {
+      progress.error("templates", error, id);
+      checkpointing = true;
+      await checkpoint?.(progress.result);
+      assertCurrent();
+      checkpointing = false;
+    });
+  } catch (error) {
+    // A failed checkpoint belongs to the job, not to the removal that just finished.
+    if (checkpointing) {
+      throw error;
+    }
+    assertCurrent();
+    progress.error("templates", error);
+    log.warn(`${retired ? "retired " : ""}worktree template cleanup deferred: ${String(error)}`);
+  }
+}
+
 export class ManagedWorktreeService {
   private readonly envOverride: NodeJS.ProcessEnv | undefined;
   private readonly getConfig: ServiceOptions["getConfig"];
@@ -524,7 +558,10 @@ export class ManagedWorktreeService {
       { ...params, env: this.env, id: `branches:${pending.repoRoot}` },
       async (admission) => {
         const currentSlots = await readPendingWorktrees(this.env);
-        const currentRecords = await readRegistryWorktrees(this.env, { liveOnly: true });
+        const currentRecords = await readRegistryWorktrees(this.env, {
+          liveOnly: true,
+          reservationCandidatesFor: pending,
+        });
         const currentCollision =
           currentRecords.find(
             (record) =>
@@ -903,26 +940,23 @@ export class ManagedWorktreeService {
     };
     const phase = params.admitOrphanRemoval ? this.artifactSweeps++ % 4 : 0;
     const templatesFirst = phase === 0 || phase === 2;
-    const collectTemplates = async () => {
-      try {
-        await collectRetiredWorktreeTemplates(
-          this.env,
-          {
-            signal: params.signal,
-            commitGuard,
-            admitRemoval: params.admitOrphanRemoval,
-            beforeRemoval: params.beforeOrphanRemoval,
-            cursor: this.retiredTemplateCursor,
-            presentFirst: phase === 2,
-          },
-          (error, id) => progress.error("templates", error, id),
-        );
-      } catch (error) {
-        commitGuard();
-        progress.error("templates", error);
-        log.warn(`retired worktree template cleanup deferred: ${String(error)}`);
-      }
-    };
+    const collectTemplates = () =>
+      runTemplateCleanup(
+        { progress, checkpoint: params.checkpoint, assertCurrent: commitGuard, retired: true },
+        (onError) =>
+          collectRetiredWorktreeTemplates(
+            this.env,
+            {
+              signal: params.signal,
+              commitGuard,
+              admitRemoval: params.admitOrphanRemoval,
+              beforeRemoval: params.beforeOrphanRemoval,
+              cursor: this.retiredTemplateCursor,
+              presentFirst: phase === 2,
+            },
+            onError,
+          ),
+      );
     if (templatesFirst) {
       await collectTemplates();
     }
@@ -1025,25 +1059,24 @@ export class ManagedWorktreeService {
         checkpoint: () => params.checkpoint?.(progress.result) ?? Promise.resolve(),
       });
       await collect(protect, () => params.checkpoint?.(progress.result));
-      try {
-        if (await hasTemplatesAsync(this.env)) {
-          await collectWorktreeTemplates(
-            this.env,
-            now - IDLE_GC_MS,
-            {
-              signal: params.signal,
-              commitGuard: assertCurrent,
-              beforeRemoval: params.beforeTemplateRemoval,
-              excludeRetired: true,
-            },
-            (error, id) => progress.error("templates", error, id),
-          );
-        }
-      } catch (error) {
-        assertCurrent();
-        progress.error("templates", error);
-        log.warn(`worktree template cleanup deferred: ${String(error)}`);
-      }
+      await runTemplateCleanup(
+        { progress, checkpoint: params.checkpoint, assertCurrent },
+        async (onError) => {
+          if (await hasTemplatesAsync(this.env)) {
+            await collectWorktreeTemplates(
+              this.env,
+              now - IDLE_GC_MS,
+              {
+                signal: params.signal,
+                commitGuard: assertCurrent,
+                beforeRemoval: params.beforeTemplateRemoval,
+                excludeRetired: true,
+              },
+              onError,
+            );
+          }
+        },
+      );
       await params.checkpoint?.(progress.result);
       assertCurrent();
       if (!params.deferArtifacts) {

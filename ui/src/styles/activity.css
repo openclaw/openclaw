@@ -1515,7 +1515,6 @@ openclaw-activity-page {
 
   .activity-feed > .activity-feed__toolbar {
     position: relative;
-    flex-wrap: nowrap;
     gap: 4px;
   }
 
@@ -1524,7 +1523,7 @@ openclaw-activity-page {
   }
 
   .activity-feed > .activity-feed__toolbar .activity-feed__search {
-    flex: 1 1 0;
+    flex: 1 1 6rem;
     order: 0;
     min-width: 0;
   }

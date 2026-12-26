@@ -1,3 +1,4 @@
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { IMAGE_BLOCK_TOKENS } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
@@ -333,6 +334,9 @@ export function bindBoundedSeed(
     }
     assert();
     if (cut) {
+      log.warn(
+        `Older history omitted from new runtime thread: sessionId=${sessionId} sessionKey=${redactIdentifier(sessionKey)}`,
+      );
       await emitCompactionProgress({ phase: "context_bounded", message: BOUNDED_CONTEXT_NOTICE });
     }
     return bounded;

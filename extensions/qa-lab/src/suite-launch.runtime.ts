@@ -13,6 +13,14 @@ import {
   type QaEvidenceSummaryV3Entry,
   type QaEvidenceSummaryV3Json,
 } from "./evidence-summary.js";
+import {
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
+  QA_GOOGLE_ULTRA_LIVE_MODEL,
+  QA_GOOGLE_ULTRA_LOCAL_CLI_REQUIRED,
+  QA_GOOGLE_ULTRA_STATE_DIR,
+  selectsGoogleUltraLiveQa,
+  stripGoogleUltraQaStateEnv,
+} from "./google-ultra-admission.js";
 import { isQaFastModeEnabled } from "./model-selection.js";
 import { resolveQaRuntimeModelPair } from "./model-selection.runtime.js";
 import { DEFAULT_QA_PROVIDER_MODE } from "./providers/index.js";
@@ -617,7 +625,15 @@ async function prepareQaSuiteNativeRuntime(repoRoot: string) {
     "--config",
     "tsdown.ai.config.ts",
   ];
-  const result = await runPluginCommandWithTimeout({ argv, cwd: repoRoot, timeoutMs: 20 * 60_000 });
+  const result = await runPluginCommandWithTimeout({
+    argv,
+    cwd: repoRoot,
+    timeoutMs: 20 * 60_000,
+    env: {
+      [QA_GOOGLE_ULTRA_STATE_DIR]: undefined,
+      [QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR]: undefined,
+    },
+  });
   if (result.code !== 0) {
     throw new Error(`QA suite runtime preparation failed (${argv.join(" ")}): ${result.stderr}`);
   }
@@ -767,9 +783,14 @@ function testFileScenarioResultToSuiteScenario(
   };
 }
 
+function requiresExclusiveFlowSlot(scenario: QaSeedScenarioWithSource) {
+  return scenario.execution.kind === "flow" && scenario.execution.parallelSafe === false;
+}
+
 async function runUnifiedQaSuite(params: {
   plan: Extract<QaSuiteExecutionPlan, { kind: "unified" }>;
   runParams: QaSuiteRunParams | undefined;
+  googleUltraStateDir?: string;
 }): Promise<QaUnifiedSuiteResult & { observedCells: QaScenarioExecutionCell[] }> {
   if (params.plan.testFileScenariosByKind.size > 0) {
     rejectFlowOnlySuiteOptionsForUnifiedRun(params.runParams);
@@ -893,8 +914,12 @@ async function runUnifiedQaSuite(params: {
         resolveQaScenarioRuntimeRoute(scenario, providerMode, params.runParams),
       );
       const runtimeScenarioSet = new Set(runtimeFlowScenarios.map(({ scenario }) => scenario));
-      const ordinaryIsolatedFlowScenarios = isolatedFlowScenarios.filter(
+      const unroutedFlows = isolatedFlowScenarios.filter(
         (scenario) => !runtimeScenarioSet.has(scenario),
+      );
+      const exclusiveFlows = unroutedFlows.filter(requiresExclusiveFlowSlot);
+      const ordinaryIsolatedFlowScenarios = unroutedFlows.filter(
+        (scenario) => !requiresExclusiveFlowSlot(scenario),
       );
       const flowExclusiveKey = channelGroup.exclusiveKey;
       const sharedFlowPartitions = failFast
@@ -933,6 +958,11 @@ async function runUnifiedQaSuite(params: {
           concurrency: 1,
         })),
         ...isolatedFlowPartitions,
+        ...exclusiveFlows.map((scenario, index) => ({
+          kind: `isolated-exclusive-${index + 1}`,
+          scenarios: [scenario],
+          concurrency: 1,
+        })),
         ...runtimeFlowScenarios.map(({ runtime, scenario }, index) => ({
           kind: `runtime-${runtime}-${index + 1}`,
           scenarios: [scenario],
@@ -975,7 +1005,9 @@ async function runUnifiedQaSuite(params: {
         const task = {
           exclusiveKey: flowExclusiveKey,
           evidenceOwners: [owner],
-          weight: partition.concurrency,
+          weight: partition.scenarios.some(requiresExclusiveFlowSlot)
+            ? concurrency
+            : partition.concurrency,
           run: async () => {
             const unavailableDetails = channelGroup.channel
               ? unavailableChannelCredentialDetails.get(channelGroup.channel)
@@ -1112,6 +1144,9 @@ async function runUnifiedQaSuite(params: {
                   env: { OPENCLAW_E2E_USE_PREBUILT_DIST: "1" },
                 }),
             preparedDockerEvidence: kind === "script" ? preparedDockerEvidence : undefined,
+            ...(kind === "script" && params.googleUltraStateDir
+              ? { googleUltraStateDir: params.googleUltraStateDir }
+              : {}),
             ...(params.runParams?.failFast ? { failFast: true } : {}),
             ...(shouldLogQaSuiteProgress()
               ? { progress: (message: string) => writeQaSuiteProgress(true, message) }
@@ -1261,7 +1296,7 @@ async function runUnifiedQaSuite(params: {
   if (!concurrentFailed && scriptScenarios?.some(dockerBatch.dockerLaneName)) {
     try {
       preparedScriptEnv = await dockerBatch.prepareDockerE2eEnvironment({
-        env: process.env,
+        env: stripGoogleUltraQaStateEnv(process.env),
         outputDir,
         repoRoot,
         scenarios: scriptScenarios,
@@ -1418,13 +1453,44 @@ async function runUnifiedQaSuite(params: {
   };
 }
 
-export async function runQaSuite(runParams?: QaSuiteRunParams): Promise<QaSuiteRuntimeResult> {
+export function runQaSuite(runParams?: QaSuiteRunParams): Promise<QaSuiteRuntimeResult> {
+  return runQaSuiteInternal(runParams);
+}
+
+export async function runQaSuiteFromLocalCli(
+  runParams: QaSuiteRunParams,
+  explicitlyRequestedScenarioIds: readonly string[],
+): Promise<QaSuiteRuntimeResult> {
+  const requestsUltra = selectsGoogleUltraLiveQa(
+    runParams.providerMode,
+    explicitlyRequestedScenarioIds,
+  );
+  if (requestsUltra && runParams.primaryModel !== QA_GOOGLE_ULTRA_LIVE_MODEL) {
+    throw new Error(`Google AI Ultra live QA requires --model ${QA_GOOGLE_ULTRA_LIVE_MODEL}.`);
+  }
+  return await runQaSuiteInternal(
+    runParams,
+    requestsUltra ? process.env[QA_GOOGLE_ULTRA_STATE_DIR] : undefined,
+  );
+}
+
+async function runQaSuiteInternal(
+  runParams?: QaSuiteRunParams,
+  googleUltraStateDir?: string,
+): Promise<QaSuiteRuntimeResult> {
+  if (
+    selectsGoogleUltraLiveQa(runParams?.providerMode, runParams?.scenarioIds) &&
+    !googleUltraStateDir
+  ) {
+    throw new Error(QA_GOOGLE_ULTRA_LOCAL_CLI_REQUIRED);
+  }
   rejectRemovedQaChannelDriverSelection(runParams);
   const plan = await resolveSuiteExecutionPlan(runParams);
   if (plan.kind === "unified") {
     const { observedCells, ...result } = await runUnifiedQaSuite({
       runParams,
       plan,
+      googleUltraStateDir,
     });
     return {
       executionKind: "suite",

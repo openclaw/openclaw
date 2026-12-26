@@ -32,7 +32,10 @@ import {
   threadStartResult,
   turnStartResult,
 } from "./run-attempt-test-harness.js";
-import { attachSqliteSessionTarget } from "./sqlite-session.test-helpers.js";
+import {
+  attachSqliteSessionTarget,
+  readTranscriptMessagesByIdentity,
+} from "./sqlite-session.test-helpers.js";
 
 setupRunAttemptTestHooks();
 vi.mock("openclaw/plugin-sdk/node-selection-runtime", { spy: true });
@@ -138,6 +141,7 @@ it.each([
   "opaque-steer",
   "wait-before-admission",
   "yield-receipt",
+  "nested-yield",
   "code-mode-hook",
 ] as const)("preserves accepted follow-up through sessions_yield (%s)", async (scenario) => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -290,7 +294,37 @@ it.each([
     if (scenario === "wait-before-admission") {
       waitAfterAdmission = structuredClone(executionEvents.at(-1)?.data);
     }
-    expect(await yieldTurn("yield-parent")).toMatchObject({ success: true });
+    const nestedYield = scenario === "nested-yield";
+    if (nestedYield) {
+      const raw = (item: JsonObject) => parentItem(item, "rawResponseItem/completed");
+      const output = "Script running with cell ID 7\nWall time 1.0 seconds\nOutput:\n";
+      await raw({
+        type: "custom_tool_call",
+        name: "exec",
+        call_id: "older-cell",
+        input: "await work()",
+      });
+      await raw({ type: "custom_tool_call_output", call_id: "older-cell", output });
+      await raw({
+        type: "function_call",
+        name: "wait",
+        call_id: "wait-older",
+        arguments: JSON.stringify({ cell_id: "7" }),
+      });
+      await raw({ type: "function_call_output", call_id: "wait-older", output });
+      await raw({
+        type: "custom_tool_call",
+        name: "exec",
+        call_id: "yield-cell",
+        input: 'text(await tools.sessions_yield({message: "Waiting for children"}))',
+      });
+      await harness.notify({
+        method: "rawResponse/completed",
+        params: { threadId: "thread-1", turnId: "turn-1", responseId: "yield-response" },
+      });
+    }
+    const yieldId = nestedYield ? "exec-11111111-2222-4333-8444-555555555555" : "yield-parent";
+    expect(await yieldTurn(yieldId)).toMatchObject({ success: true });
     if (scenario === "yield-receipt") {
       await turn(childThreadId, turnB);
       claimedAfterStart = isClaimed();
@@ -310,8 +344,38 @@ it.each([
       );
       await turn(childThreadId, turnB, "B result");
     }
-    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-    expect(readAttemptTerminal(await run)).toMatchObject({ aborted: false, promptError: null });
+    if (nestedYield) {
+      await harness.waitForMethod("turn/interrupt");
+    } else {
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    }
+    const result = await run;
+    expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, promptError: null });
+    if (nestedYield) {
+      expect(result.yieldDetected).toBe(true);
+      const receipts = (await readTranscriptMessagesByIdentity(params)).filter(
+        (message) =>
+          message.role === "toolResult" &&
+          typeof message.toolCallId === "string" &&
+          ["older-cell", "wait-older", yieldId, "yield-cell"].includes(message.toolCallId),
+      );
+      expect(receipts).toEqual([
+        ...["older-cell", "wait-older"].map((toolCallId) =>
+          expect.objectContaining({
+            toolCallId,
+            content: [expect.objectContaining({ text: expect.stringContaining("Script running") })],
+          }),
+        ),
+        expect.objectContaining({ toolCallId: yieldId, isError: false }),
+        expect.objectContaining({
+          toolCallId: "yield-cell",
+          details: { status: "interrupted", reason: "sessions_yield" },
+          __openclaw: expect.objectContaining({
+            toolOutput: expect.objectContaining({ outcome: "unknown" }),
+          }),
+        }),
+      ]);
+    }
     await nativeHookRelayUnregisterQueue.flush();
     host.close();
     if (scenario !== "wait-before-admission" && scenario !== "yield-receipt") {

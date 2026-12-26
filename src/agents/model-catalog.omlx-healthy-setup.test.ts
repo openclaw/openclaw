@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { Command } from "commander";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { registerModelCapabilityCommands } from "../cli/capability-cli/model.js";
@@ -11,6 +12,7 @@ import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-
 import { loadInstalledPluginIndex } from "../plugins/installed-plugin-index.js";
 import { defaultRuntime } from "../runtime.js";
 import { withFetchPreconnect } from "../test-utils/fetch-mock.js";
+import { unstubGlobalsAndEnvs } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createNonExitingRuntimeEnv } from "../test-utils/plugin-runtime-env.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
@@ -74,10 +76,7 @@ async function inspect(id: string) {
   return sink.mock.lastCall?.[0] as ModelCatalogEntry;
 }
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+afterEach(unstubGlobalsAndEnvs);
 
 it.each([
   { name: "no flag", flag: undefined, existing: false },
@@ -90,6 +89,19 @@ it.each([
   "keeps healthy oMLX facts after setup: $name",
   async ({ flag, existing, sparse, different }) => {
     await withOpenClawTestState({ applyEnv: true }, async (state) => {
+      // Exercise real setup and cold catalog reads without indexing unrelated bundled plugins.
+      const bundled = path.join(state.root, "extensions");
+      await fs.cp(
+        path.resolve(import.meta.dirname, "../../extensions/omlx"),
+        path.join(bundled, "omlx"),
+        {
+          recursive: true,
+          filter: (source) => path.basename(source) !== "node_modules",
+        },
+      );
+      vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundled);
+      vi.stubEnv("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
+      vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_SOURCE_OVERLAYS", "1");
       vi.stubEnv("OMLX_API_KEY", undefined);
       const requests = stubHealthyListing();
       const agentDir = state.agentDir("main");
@@ -131,6 +143,7 @@ it.each([
       const original = await fs.readFile(state.configPath);
       const cold = await readCold();
       const index = loadInstalledPluginIndex({ config: cold, env: process.env });
+      expect(index.plugins.map((plugin) => plugin.pluginId)).toEqual(["omlx"]);
       await writePersistedInstalledPluginIndex(index, { env: process.env });
       await ensureOpenClawModelsJson(cold, agentDir, { providerDiscoveryProviderIds: ["omlx"] });
       expect(requests.length).toBeGreaterThan(setupRequests);

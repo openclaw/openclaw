@@ -117,17 +117,18 @@ export function createCanonicalMemberProfiles(
           await migrateSharedOpenClawIdMemberSources(input, assertCurrent);
         }
         let lostAccess: string | undefined;
+        let lowered = false;
         let changedProfile: string | undefined;
         const isMember = (members: AuthorityState["members"]) =>
           target.openclawIdAccountIds?.some((id) => Object.hasOwn(members, id)) ?? false;
+        const transition = {
+          before: isMember(membership.before),
+          after: isMember(membership.after),
+        };
         return {
           assignment: { accountId, profileId: profile.id, role, onlyIfUnassigned },
           assertCurrent,
           onRoleCommitted: (change) => {
-            const transition = {
-              before: isMember(membership.before),
-              after: isMember(membership.after),
-            };
             const enforced = (openclawIdMember: boolean) =>
               isOperatorRoleEnforcedFor(config, { profileId: change.profileId, openclawIdMember });
             if (
@@ -137,6 +138,7 @@ export function createCanonicalMemberProfiles(
               changedProfile = change.profileId;
             }
             if (roleChangeLosesAccess(config, change, target, transition)) {
+              lowered = true;
               lostAccess = change.profileId;
             }
           },
@@ -144,12 +146,22 @@ export function createCanonicalMemberProfiles(
             if (recoveredCommit) {
               changedProfile = profile.id;
               lostAccess = profile.id;
+              lowered = roleChangeLosesAccess(
+                config,
+                { profileId: profile.id, previousRole: target.role, role },
+                target,
+                transition,
+              );
             }
             if (changedProfile) {
               invalidateOperatorRolePolicy(changedProfile, { roleOnly: true });
             }
             if (lostAccess) {
-              await onAccessReduced?.(lostAccess);
+              const { stopAutomationsFor } = await import("../chat-abort-stop-work.js");
+              await Promise.all([
+                lowered && stopAutomationsFor(lostAccess),
+                onAccessReduced?.(lostAccess),
+              ]);
             }
           },
         };
@@ -207,7 +219,22 @@ export async function retainMemberProfiles(
       throw new Error("OpenClaw ID member role import changed; retry the role assignment.");
     }
   };
-  const members = next.authority?.members ?? {};
+  const membersOf = (record: StoredClaw | undefined): AuthorityState["members"] =>
+    record?.authority?.members ??
+    Object.fromEntries(
+      (record?.client_trust?.subjects ?? []).flatMap((s) =>
+        s.member
+          ? [
+              [
+                s.registration.accountId,
+                { role: s.member.role, peer_keys: s.devices.map((d) => d.peerKey), last_seen: {} },
+              ],
+            ]
+          : [],
+      ),
+    );
+  const members = membersOf(next);
+  const before = membersOf(previous);
   const accountIds = Object.keys(members);
   const approval = (record: StoredClaw | undefined, id: string) =>
     record?.member_approved_at && Object.hasOwn(record.member_approved_at, id)
@@ -243,7 +270,7 @@ export async function retainMemberProfiles(
   for (const accountId of accountIds) {
     const currentApproval = approval(next, accountId);
     const known = currentApproval === undefined ? approval(previous, accountId) : currentApproval;
-    const existingMember = Object.hasOwn(previous?.authority?.members ?? {}, accountId);
+    const existingMember = Object.hasOwn(before, accountId);
     const approved = source
       .filter(
         ([inviteId, entry]) =>
@@ -301,8 +328,8 @@ export async function retainMemberProfiles(
         requestedRole === undefined &&
           !freshApproval &&
           existingMember &&
-          previous?.authority?.members[accountId]?.role === members[accountId]!.role,
-        { before: previous?.authority?.members ?? {}, after: members },
+          before[accountId]?.role === members[accountId]!.role,
+        { before, after: members },
         requestedRole === undefined ? rolesCurrent : undefined,
       );
       if (prepared) {
@@ -313,9 +340,7 @@ export async function retainMemberProfiles(
         hasRoleInitialization = true;
       }
     }
-    const createdAt = Object.hasOwn(previous?.authority?.members ?? {}, accountId)
-      ? null
-      : Math.floor(Date.now() / 1000);
+    const createdAt = Object.hasOwn(before, accountId) ? null : Math.floor(Date.now() / 1000);
     approvedAt.set(accountId, known === undefined ? (report?.resolved_at ?? createdAt) : known);
   }
   const inviteReports = Object.fromEntries(

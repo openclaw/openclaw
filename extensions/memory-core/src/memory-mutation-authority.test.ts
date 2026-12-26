@@ -8,22 +8,20 @@ import {
 import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
 import * as sessionCorpus from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { openMemoryCoreStateStore } from "./memory-core-state-store.js";
 import {
   SHORT_TERM_LOCK_MAX_ENTRIES,
   SHORT_TERM_LOCK_NAMESPACE,
   memoryCoreWorkspaceStateKey,
   SESSION_BACKFILL_FILES_NAMESPACE,
-  openMemoryCoreStateStore,
   readMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
-import { listMemoryEntryOrigins, recordMemoryEntryOrigins } from "./memory-entry-origins.js";
-import { memoryOrigin } from "./memory-forget.suite.test-support.js";
+} from "./memory-core-state.js";
+import { commitMemoryContent } from "./memory-file-write.js";
 import { createMemoryForgetFixture } from "./memory-forget.test-helpers.js";
 import { withMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import { executeSessionBackfillBatch } from "./session-backfill.js";
 import { seedCanonicalTranscript } from "./session-ingestion.test-support.js";
-import { commitMemoryContent } from "./short-term-promotion-memory-write.js";
 import { resetMemoryCoreStateForTests } from "./test-helpers.js";
 
 let fixture: Awaited<ReturnType<typeof createMemoryForgetFixture>>;
@@ -44,7 +42,6 @@ function revocableOwner() {
     },
   };
 }
-const origin = (entryKey: string) => memoryOrigin(entryKey, "synthetic-session");
 
 beforeAll(async () => {
   fixture = await createMemoryForgetFixture("openclaw-memory-mutation-authority-");
@@ -114,15 +111,13 @@ describe("memory mutation authority at durable effects", () => {
     expect(await openStore().lookup("retained-store")).toBe("accepted");
   });
 
-  it.each(["state", "memory", "origin"] as const)(
+  it.each(["state", "memory"] as const)(
     "rechecks authority after preparation before writing %s",
     async (kind) => {
       const file = path.join(workspace, `${kind}.txt`);
       const state = { namespace, workspaceDir: workspace, key: kind };
       if (kind === "state") {
         await writeMemoryCoreWorkspaceEntry({ ...state, value: "accepted" });
-      } else if (kind === "origin") {
-        await recordMemoryEntryOrigins({ agentId: "main", origins: [origin("accepted")] });
       } else {
         await fs.writeFile(file, "accepted\n");
       }
@@ -131,9 +126,7 @@ describe("memory mutation authority at durable effects", () => {
         const writing =
           kind === "state"
             ? writeMemoryCoreWorkspaceEntry({ ...state, value: "revoked" })
-            : kind === "memory"
-              ? commitMemoryContent({ filePath: file, content: "revoked\n", tempPrefix: "memory" })
-              : recordMemoryEntryOrigins({ agentId: "main", origins: [origin("revoked")] });
+            : commitMemoryContent({ filePath: file, content: "revoked\n", tempPrefix: "memory" });
         owner.setCurrent(false);
         await writing;
       }).catch((error: unknown) => error);
@@ -144,10 +137,6 @@ describe("memory mutation authority at durable effects", () => {
         expect(await readMemoryCoreWorkspaceEntries(state)).toEqual([
           { key: kind, value: "accepted" },
         ]);
-      } else if (kind === "origin") {
-        expect(
-          await listMemoryEntryOrigins({ agentId: "main", entryKeys: ["accepted", "revoked"] }),
-        ).toEqual([origin("accepted")]);
       } else {
         expect(await read(file)).toBe("accepted\n");
       }

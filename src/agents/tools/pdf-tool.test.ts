@@ -249,7 +249,6 @@ it("selects later pages and reports partial extraction to both models", async ()
     expect.objectContaining({ pageNumbers: [21, 22], maxPages: 2, password: " secret " }),
   );
   const notice = "[Partial document: requested page selection limited to 2 pages.]";
-  expect(contextText()).toContain(notice);
   expect(contextText()).toContain(`${notice}\n`);
   expect(contextText()).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
   expect(result.content).toEqual(textContent(`${notice}\nfallback summary`));

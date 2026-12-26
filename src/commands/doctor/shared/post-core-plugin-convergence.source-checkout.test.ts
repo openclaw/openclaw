@@ -8,6 +8,7 @@ import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.
 import { runPluginUpdateCommand } from "../../../cli/plugins-update-command.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
+import { isPrereleaseSemverVersion } from "../../../infra/npm-registry-spec.js";
 import { filterRecordsToActive } from "../../../plugins/active-payload-verification.js";
 import { resolvePluginNpmGenerationProjectDir } from "../../../plugins/install-paths.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync as readRecords } from "../../../plugins/installed-plugin-index-records.js";
@@ -269,6 +270,12 @@ it.each([
   },
 );
 
+const { version: discordPackageVersion } = JSON.parse(
+  fs.readFileSync(path.join(process.cwd(), "extensions", "discord", "package.json"), "utf8"),
+) as { version: string };
+const discordInstallSpec = isPrereleaseSemverVersion(discordPackageVersion)
+  ? `@openclaw/discord@${discordPackageVersion}`
+  : "@openclaw/discord";
 const DISCORD_CORE_VERSION = "2026.9.6";
 const DISCORD_CONFIG: OpenClawConfig = { channels: { discord: { enabled: true, token: "x" } } };
 
@@ -381,7 +388,7 @@ describe("retired source-checkout plugin path records", () => {
           kind: "source-checkout-copy",
           pluginId: "discord",
           installPath: checkoutPluginDir,
-          installSpec: "@openclaw/discord",
+          installSpec: discordInstallSpec,
           installSource: "path",
         },
       ]);
@@ -468,7 +475,7 @@ describe("retired source-checkout plugin path records", () => {
         expect.stringContaining('Failed to replace source-checkout copy of plugin "discord"'),
       );
       expect(messages).toContain(
-        `Plugin "discord" still uses the OpenClaw source-checkout copy at ${checkoutPluginDir}. Run openclaw plugins install @openclaw/discord --force to replace it.`,
+        `Plugin "discord" still uses the OpenClaw source-checkout copy at ${checkoutPluginDir}. Run openclaw plugins install ${discordInstallSpec} --force to replace it.`,
       );
     } finally {
       await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));

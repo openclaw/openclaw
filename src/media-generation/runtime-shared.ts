@@ -162,6 +162,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     ...params.request,
     modelConfig: params.request.cfg.agents?.defaults?.mediaModels?.[params.capability],
     parseModelRef: parseGenerationModelRef,
+    capability: params.capability,
     listProviders: params.listProviders,
   });
   if (candidates.length === 0) {
@@ -301,6 +302,7 @@ type CapabilityModelCandidatesParams = {
   agentDir?: string;
   listProviders?: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
   autoProviderFallback?: boolean;
+  capability?: "image" | "music" | "video";
 };
 
 function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParams): {
@@ -325,6 +327,7 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     }
     return resolveCapabilityModelRefForProviders({
       raw: trimmed,
+      requireUniqueProvider: params.capability === "video",
       providers: getProviders(),
       parseModelRef: params.parseModelRef,
     });
@@ -332,6 +335,12 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
   const add = (raw: string | undefined, useProviderMetadata: boolean) => {
     const candidate = resolveCandidate(raw, useProviderMetadata);
     if (!candidate) {
+      const name = normalizeOptionalString(raw);
+      if (params.capability === "video" && name) {
+        throw new Error(
+          `Unknown configured model: ${name}. Use a provider/model reference or a model listed by a provider.`,
+        );
+      }
       return;
     }
     const key = `${candidate.provider}/${candidate.model}`;
@@ -352,16 +361,20 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     );
   }
 
-  const autoProviderFallbackEnabled = params.autoProviderFallback ?? true;
-  add(resolveAgentModelPrimaryValue(params.modelConfig), autoProviderFallbackEnabled);
-  for (const fallback of resolveAgentModelFallbackValues(params.modelConfig)) {
-    add(fallback, autoProviderFallbackEnabled);
+  const primary = resolveAgentModelPrimaryValue(params.modelConfig);
+  const fallbacks = resolveAgentModelFallbackValues(params.modelConfig);
+  const video = params.capability === "video";
+  const resolveNames = video || params.autoProviderFallback !== false;
+  add(primary, resolveNames);
+  for (const fallback of fallbacks) {
+    add(fallback, resolveNames);
   }
+  const allowAuto = params.autoProviderFallback ?? (!video || candidates.length === 0);
   return {
     candidates,
     add,
     fallbackParams:
-      autoProviderFallbackEnabled && params.listProviders
+      allowAuto && params.listProviders
         ? { cfg: params.cfg, agentDir: params.agentDir, listProviders: () => getProviders() }
         : undefined,
   };

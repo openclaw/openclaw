@@ -10,7 +10,7 @@ import { runQaGatewayCliCommand } from "./gateway-child-command.js";
 import { QaGatewayChildLifecycle } from "./gateway-child-lifecycle.js";
 import { resolveQaNodeExecPath } from "./node-exec.js";
 import { assertQaPerformanceAnswer } from "./performance-answer.js";
-import { compressQaPerformanceTraces } from "./performance-artifacts.js";
+import { compressQaPerformanceTraces, qaPerformanceTraceArgs } from "./performance-artifacts.js";
 import { createQaPerformanceSampler } from "./performance-sampling.js";
 import { readProcessTreeRssBytes } from "./process-tree-cpu.js";
 
@@ -188,7 +188,7 @@ describe("QA performance real process boundaries", () => {
   );
 
   it(
-    "captures actual CPU, compressed heap and trace diagnostics in a real Node process",
+    "captures CPU, heap and trace diagnostics while worker threads do heavy file I/O",
     { timeout: 20_000 },
     async () => {
       const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qa-performance-profile-"));
@@ -201,16 +201,14 @@ describe("QA performance real process boundaries", () => {
         cwd: dir,
         env: { ...process.env, OPENCLAW_QA_PERFORMANCE_PROFILE_DIR: dir },
         argsPrefix: [
-          "--trace-events-enabled",
-          "--trace-event-categories",
-          "v8,node",
-          "--trace-event-file-pattern",
-          path.join(dir, "trace-${pid}.json"),
+          ...qaPerformanceTraceArgs(dir),
           "--import",
           fileURLToPath(new URL("./performance-profiler.mjs", import.meta.url)),
           "--input-type=module",
           "--eval",
-          "process.stdout.write(String(Array.from({length:1000},(_,index)=>index*index).length));",
+          `import { Worker } from "node:worker_threads";
+          const source = 'const { existsSync } = require("node:fs"); for (let i = 0; i < 100_000; i++) existsSync("/missing");';
+          for (let i = 0; i < 6; i++) new Worker(source, { eval: true, execArgv: [] });`,
         ],
         args: ["--", "agent", "--local"],
       });
@@ -301,5 +299,55 @@ it(
       args: [],
     });
     await expect(fs.stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it(
+  "collects Gateway profiles only after the explicit finish signal",
+  { timeout: 20_000 },
+  async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qa-gateway-profile-trigger-"));
+    cleanups.push(() => fs.rm(dir, { recursive: true, force: true }));
+    const output = path.join(dir, "profiles");
+    await fs.mkdir(output);
+    const main = path.join(dir, "main.mjs");
+    await fs.writeFile(
+      main,
+      `
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+const directory = process.env.OPENCLAW_QA_PERFORMANCE_PROFILE_DIR;
+process.emit("beforeExit", 0);
+await sleep(250);
+assert.deepEqual(await fs.readdir(directory), []);
+process.kill(process.pid,"SIGUSR1");
+const marker = directory+"/complete-"+process.pid+".json";
+for (let attempt = 0; ; attempt++) {
+  try { await fs.access(marker); break; } catch {
+    if (attempt === 199) throw Error("profile completion marker missing");
+    await sleep(25);
+  }
+}
+assert.equal(JSON.parse(await fs.readFile(marker,"utf8")).pid,process.pid);
+`,
+    );
+    const lifetime = new QaGatewayChildLifecycle();
+    cleanups.push(() => lifetime.stop());
+    await runQaGatewayCliCommand({
+      lifetime,
+      executablePath: await resolveQaNodeExecPath(),
+      cwd: dir,
+      env: { ...process.env, OPENCLAW_QA_PERFORMANCE_PROFILE_DIR: output },
+      argsPrefix: [
+        "--import",
+        fileURLToPath(new URL("./performance-profiler.mjs", import.meta.url)),
+        main,
+      ],
+      args: ["gateway", "run"],
+    });
+    const files = await fs.readdir(output);
+    expect(files.some((file) => file.endsWith(".cpuprofile"))).toBe(true);
+    expect(files.some((file) => file.endsWith(".heapsnapshot.br"))).toBe(true);
   },
 );

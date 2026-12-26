@@ -12,6 +12,7 @@ import { verifyDeviceToken } from "../../infra/device-pairing-tokens.js";
 import { getPairedDevice } from "../../infra/device-pairing.js";
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import { linkedClaw } from "./openclaw-id.test-support.js";
 import { createOpenClawIdService } from "./service.js";
@@ -40,13 +41,7 @@ it.each(["owner", "operator", "viewer", "guest", "unconfigured-role"])(
     if (role !== "owner") {
       expect(
         await claw.authority.submit(
-          await claw.sign({
-            op: "add",
-            account_id: `acct-${role}`,
-            role,
-            peer_keys: [peer],
-            invite_id: null,
-          }),
+          await claw.sign(memberAddition(`acct-${role}`, role, [peer], null)),
           "tunnel",
         ),
       ).toMatchObject({ ok: true });

@@ -67,7 +67,7 @@ function createNormalizer(
   return { instance, provider };
 }
 
-function runtimePlan(normalize: ReturnType<typeof useNormalizer> = vi.fn()) {
+function runtimePlan(normalize: ReturnType<typeof useNormalizer>) {
   return { tools: { normalize, logDiagnostics: vi.fn() } } as unknown as AgentRuntimePlan;
 }
 

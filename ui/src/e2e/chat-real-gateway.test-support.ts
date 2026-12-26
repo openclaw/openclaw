@@ -18,11 +18,12 @@ export function createChatGatewayInstance(options: {
   defaults?: Record<string, unknown>;
   config?: Record<string, unknown>;
   entrypoint?: string[];
+  env?: NodeJS.ProcessEnv;
 }) {
   return createOpenClawTestInstance({
     name: options.name,
     entrypoint: options.entrypoint,
-    env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
+    env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined, ...options.env },
     config: {
       gateway: { controlUi: { enabled: true } },
       cron: { enabled: false },
@@ -78,6 +79,26 @@ export function connectChatGateway(instance: OpenClawTestInstance, signal: Abort
       closeMessage: "Chat fixture client closed during connect",
     },
   );
+}
+
+export function createChatGatewayFixture(instance: () => OpenClawTestInstance) {
+  let client: Awaited<ReturnType<typeof connectChatGateway>> | undefined;
+  return {
+    resources: {
+      async run(signal: AbortSignal) {
+        client = await connectChatGateway(instance(), signal);
+      },
+      async close() {
+        await client?.stopAndWait();
+      },
+    },
+    getClient: () => {
+      if (!client) {
+        throw new Error("Gateway fixture client is not connected");
+      }
+      return client;
+    },
+  };
 }
 
 export function callGateway(

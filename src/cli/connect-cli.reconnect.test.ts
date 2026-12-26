@@ -14,6 +14,7 @@ import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { configureNodeHost, loadNodeHostConfig } from "../node-host/config.js";
 import { encodePairingSetupCode } from "../pairing/setup-code-payload.js";
+import { restoreAndClearMocks } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { registerConnectCli } from "./connect-cli.js";
@@ -43,10 +44,7 @@ vi.mock("../node-host/runtime.js", () => ({
   }),
 }));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.clearAllMocks();
-});
+afterEach(restoreAndClearMocks);
 
 async function runConnect(args: string[]) {
   const program = new Command();
@@ -173,7 +171,9 @@ describe("connect setup-code replay", () => {
           ...args,
         ]);
 
-        expect(fixture.runtime.error).toHaveBeenCalledWith("Pairing setup code has expired.");
+        expect(fixture.runtime.error).toHaveBeenCalledWith(
+          expect.stringContaining("Reason: Pairing setup code has expired."),
+        );
         expect(fixture.runtime.exit).toHaveBeenCalledWith(1);
         expect(fixture.connected).not.toHaveBeenCalled();
         expect(await loadNodeHostConfig()).toEqual(saved);

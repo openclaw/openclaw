@@ -256,13 +256,41 @@ export type AgentConfigEntryTarget = {
 const AGENT_CONFIG_ENTRY_ID_PATTERN = /^[a-z0-9_][a-z0-9_-]{0,63}$/i;
 const BLOCKED_AGENT_CONFIG_ENTRY_IDS = new Set(["__proto__", "prototype", "constructor"]);
 
+function normalizedEntryKey(key: string) {
+  return AGENT_CONFIG_ENTRY_ID_PATTERN.test(key) ? normalizeAgentId(key) : null;
+}
+
 function normalizeAgentConfigEntryId(agentId: string): string | null {
-  const trimmedAgentId = agentId.trim();
-  if (!AGENT_CONFIG_ENTRY_ID_PATTERN.test(trimmedAgentId)) {
-    return null;
-  }
-  const normalizedAgentId = normalizeAgentId(trimmedAgentId);
-  return BLOCKED_AGENT_CONFIG_ENTRY_IDS.has(normalizedAgentId) ? null : normalizedAgentId;
+  const id = normalizedEntryKey(agentId.trim());
+  return id && !BLOCKED_AGENT_CONFIG_ENTRY_IDS.has(id) ? id : null;
+}
+
+function agentConfigEntries(config: Record<string, unknown> | null) {
+  return asConfigRecord(asConfigRecord(config?.agents)?.entries);
+}
+
+export function createAgentConfigEntryLookup(config: Record<string, unknown> | null) {
+  const entries = agentConfigEntries(config);
+  const keys = Object.keys(entries ?? {});
+  const byId = new Map<string, string>();
+  let next = 0;
+  return (agentId: string) => {
+    const id = normalizeAgentConfigEntryId(agentId);
+    if (!id) {
+      return null;
+    }
+    // Scan only as far as this roster needs. Keep the first authored key even if
+    // its value is malformed, just like the single-agent lookup.
+    while (!byId.has(id) && next < keys.length) {
+      const key = keys[next++]!;
+      const candidate = normalizedEntryKey(key);
+      if (candidate && !byId.has(candidate)) {
+        byId.set(candidate, key);
+      }
+    }
+    const key = byId.get(id);
+    return key ? asConfigRecord(entries?.[key]) : null;
+  };
 }
 
 export function resolveAgentConfigEntryTarget(
@@ -273,12 +301,9 @@ export function resolveAgentConfigEntryTarget(
   if (!normalizedAgentId) {
     return null;
   }
-  const agents = asConfigRecord(config?.agents);
-  const entries = asConfigRecord(agents?.entries);
+  const entries = agentConfigEntries(config);
   const authoredAgentId = Object.keys(entries ?? {}).find(
-    (candidate) =>
-      AGENT_CONFIG_ENTRY_ID_PATTERN.test(candidate) &&
-      normalizeAgentId(candidate) === normalizedAgentId,
+    (candidate) => normalizedEntryKey(candidate) === normalizedAgentId,
   );
   const entry = authoredAgentId ? entries?.[authoredAgentId] : undefined;
   if (!authoredAgentId || !isRecord(entry)) {

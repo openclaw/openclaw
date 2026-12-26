@@ -90,7 +90,7 @@ export function prepareProtocolValidators(selection = "all", root = repoRoot) {
     }
     execFileSync(process.execPath, ["--import", "./scripts/tsx.mjs", target.script], {
       cwd: root,
-      stdio: "inherit",
+      stdio: ["inherit", 2, 2],
     });
     const generated = hashOutputs();
     if (!generated) {

@@ -11,7 +11,6 @@ import {
   resolveMemoryHostEventArchivePath,
   type ReadyLegacyMemoryHostEventSource,
 } from "./doctor-host-event-sources.js";
-import { reportReview } from "./doctor-memory-reports.js";
 import { retiredMemoryEvents } from "./retired-memory-events.js";
 
 type StoredMemoryHostEvent = {
@@ -274,18 +273,6 @@ async function migrateLegacyMemoryHostEventSource(params: {
       source.storage === "archive" && previousCheckpoint ? previousCheckpoint.recordCount : 0;
     const pending = records.slice(firstCandidateOrdinal);
     const retired = retiredMemoryEvents(pending.map(({ value }) => value.event));
-    if (retired.size) {
-      const review = reportReview(
-        source.configuredWorkspaceDir,
-        params.context,
-        source.workspaceDir,
-      );
-      for (const { value } of pending) {
-        if (value.event.type === "memory.dream.completed") {
-          await review.capture(value.event);
-        }
-      }
-    }
     const candidateRecords = pending.filter(({ value }) => !retired.has(value.event));
     const store = params.context.openPluginStateKeyedStore<StoredMemoryHostEvent>({
       namespace: MEMORY_HOST_EVENTS_NAMESPACE,

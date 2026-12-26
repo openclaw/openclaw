@@ -11,9 +11,10 @@ import {
   type Accessor,
 } from "solid-js";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
-import { isMobileBrowserPlatform, keepMobileReturnNative } from "../lib/browser-platform.ts";
+import { isMobileBrowserPlatform } from "../lib/browser-platform.ts";
 import { MAX_HUMAN_MENTIONS } from "../lib/chat/human-mentions.ts";
 import { preserveComposerActionTarget } from "../lib/composer-input.ts";
+import { clearCompositionEnd, isComposingKeyboardEvent, recordCompositionEnd } from "../lib/ime.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
@@ -53,6 +54,7 @@ import {
 } from "./command-palette-input.tsx";
 import { createPaletteResults, matchesFilter } from "./command-palette-matches.ts";
 import { createModeGlide } from "./command-palette-mode-glide.ts";
+import { keepPaletteReturnNative } from "./command-palette-mode.ts";
 import { pageDestination, selectItem } from "./command-palette-navigation.ts";
 import { CommandPaletteResult } from "./command-palette-result.tsx";
 import type { CommandPaletteState } from "./command-palette-state.ts";
@@ -82,7 +84,7 @@ function handleKeydown(
   if (event.defaultPrevented) {
     return;
   }
-  if (props.composing || event.isComposing || event.keyCode === 229) {
+  if (props.composing || isComposingKeyboardEvent(event)) {
     event.stopPropagation();
     return;
   }
@@ -92,7 +94,7 @@ function handleKeydown(
   ) {
     return;
   }
-  if (keepMobileReturnNative(event)) {
+  if (keepPaletteReturnNative(event, props.mode)) {
     return;
   }
   if (event.key === "Enter" && event.repeat) {
@@ -206,11 +208,13 @@ function PaletteSearch(props: {
       pluginSearchFailed() ? t("palette.pluginSearchFailed") : null,
       current().sessionSearchFailed
         ? t("palette.searchFailed")
-        : current().sessionSearchIndexing
-          ? t("palette.searchIndexing")
-          : current().sessionSearchPartial
-            ? t("palette.searchPartial")
-            : null,
+        : current().sessionSearchPartial
+          ? t("palette.searchPartial")
+          : current().sessionSearchTruncation === "more"
+            ? t("palette.searchMore")
+            : current().sessionSearchTruncation === "none-recent"
+              ? t("palette.searchNoneRecent")
+              : null,
     ].filter((notice): notice is string => Boolean(notice));
   const searchSettled = () =>
     Boolean(current().searchQuery.trim()) &&
@@ -246,11 +250,6 @@ function PaletteSearch(props: {
               </button>
             )}
           </For>
-        </div>
-      </Show>
-      <Show when={sessionSearchPending() || catalogSearchPending()}>
-        <div class="cmd-palette__empty" role="status">
-          {t(sessionSearchPending() ? "palette.searchingSessions" : "palette.searchingCommands")}
         </div>
       </Show>
       <div
@@ -462,6 +461,9 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
             class={["cmd-palette agent-chat__input", { "cmd-palette--prompt": hideSearch() }]}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => handleKeydown(event, readCurrent, readResults, activeElement)}
+            onKeyUp={clearCompositionEnd}
+            onCompositionEnd={recordCompositionEnd}
+            onFocusOut={clearCompositionEnd}
             onDragEnter={drop.onDragenter}
             onDragLeave={drop.onDragleave}
             onDragOver={drop.onDragover}
@@ -558,13 +560,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     </div>
                   )}
                 >
-                  <Loading
-                    fallback={
-                      <div class="cmd-palette__empty" role="status">
-                        {t("palette.searchingSessions")}
-                      </div>
-                    }
-                  >
+                  <Loading>
                     <PaletteSearch
                       readProps={search}
                       readCurrentProps={readCurrent}
@@ -589,8 +585,16 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     <PaletteSessionModel draft={current().draft} revision={current()} />
                   </div>
                   <div class="agent-chat__composer-actions">
-                    <openclaw-tooltip prop:content={reason()} placement="bottom-end">
-                      <Show when={!reason()}>
+                    <openclaw-tooltip
+                      prop:content={
+                        reason() ??
+                        (isMobileBrowserPlatform()
+                          ? t("palette.startSessionBackground")
+                          : undefined)
+                      }
+                      placement="bottom-end"
+                    >
+                      <Show when={!reason() && !isMobileBrowserPlatform()}>
                         <span slot="content">
                           <ShortcutHint
                             label={t("palette.startSessionBackground")}
@@ -647,19 +651,19 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     shortcut={<Kbd keys={["↑", "↓"]} />}
                     label={t("palette.footer.navigate")}
                   />
-                  <Show when={!isMobileBrowserPlatform()}>
-                    <CommandPaletteHint
-                      shortcut={<Kbd keys="↵" />}
-                      label={t("palette.footer.select")}
-                    />
-                  </Show>
+                  <CommandPaletteHint
+                    shortcut={<Kbd keys="↵" />}
+                    label={t("palette.footer.select")}
+                  />
                 </Show>
               }
             >
-              <CommandPaletteHint
-                shortcut={<KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter} />}
-                label={t("palette.footer.send")}
-              />
+              <Show when={!isMobileBrowserPlatform()}>
+                <CommandPaletteHint
+                  shortcut={<KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter} />}
+                  label={t("palette.footer.send")}
+                />
+              </Show>
             </Show>
           </CommandPaletteDock>
         </div>

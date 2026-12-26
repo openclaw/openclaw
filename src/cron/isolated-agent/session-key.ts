@@ -1,9 +1,10 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import type { SessionScope } from "../../config/sessions/types.js";
 import { isCronSessionKey, toAgentStoreSessionKey } from "../../routing/session-key.js";
 import { normalizeCronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
-import type { CronJob } from "../types.js";
+import type { CronJob, CronStoredJob } from "../types.js";
 
 export function resolveCronAgentSessionKey(params: {
   sessionKey: string;
@@ -24,7 +25,7 @@ export function resolveCronAgentSessionKey(params: {
 }
 
 export function resolveCronRunSessionKeys(params: {
-  job: CronJob;
+  job: CronJob & Pick<CronStoredJob, "sourceConversation">;
   sessionKey?: string;
   agentId: string;
   cfg: { session?: { scope?: SessionScope; mainKey?: string } };
@@ -66,11 +67,17 @@ export function resolveCronRunSessionKeys(params: {
   const permissionSourceSessionKey = usesDetachedRunSession
     ? (sourceSessionKey ?? ownerSessionKey)
     : undefined;
+  const depthSourceSessionKey = usesDetachedRunSession
+    ? (permissionSourceSessionKey ??
+      normalizeOptionalString(job.owner?.sessionKey) ??
+      normalizeOptionalString(job.sourceConversation?.sessionKey))
+    : undefined;
   return {
     baseSessionKey,
     usesDetachedRunSession,
     agentSessionKey,
     sourceSessionKey,
     permissionSourceSessionKey,
+    depthSourceSessionKey,
   };
 }

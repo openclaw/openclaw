@@ -10,6 +10,7 @@ import type {
   RealtimeVoiceProviderPlugin,
   SpeechProviderPlugin,
 } from "../../../plugins/types.js";
+import { expectRpcFailure } from "../../rpc-frame.test-support.js";
 import { createApprovalClient } from "../../server-methods/approval-request.test-support.js";
 import { callGatewayHandler as callGatewayHandlerOnce } from "../../server-methods/skills.test-helpers.js";
 import * as fileTranscription from "../file-transcription.js";
@@ -101,10 +102,7 @@ function readCatalog(cfg: OpenClawConfig, params: Record<string, unknown> = {}) 
 afterEach(() => vi.useRealTimers());
 
 function expectWarming(result: unknown) {
-  expect(result).toMatchObject({
-    ok: false,
-    error: { retryable: true, details: { reason: "talk-catalog-warming" } },
-  });
+  expectRpcFailure(result, { retryable: true, details: { reason: "talk-catalog-warming" } });
 }
 
 beforeEach(() => {

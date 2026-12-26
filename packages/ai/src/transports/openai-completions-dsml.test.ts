@@ -96,6 +96,24 @@ it("keeps DeepSeek DSML state across native tool-call chunks", async () => {
   expect(JSON.stringify(events)).not.toContain("DSML");
 });
 
+it("delivers a complete inline code span before a native tool call", async () => {
+  const { output } = await runDsml([
+    makeCompletionsChunk({ content: "Checking `status`" }),
+    makeCompletionsChunk({ tool_calls: [nativeTool] }, "tool_calls"),
+  ]);
+
+  expect(output.content).toEqual([text("Checking `status`"), nativeCall]);
+});
+
+it("settles text held for an unclosed code span before a native tool call", async () => {
+  const { output } = await runDsml([
+    makeCompletionsChunk({ content: "Checking `x </|DSML|parameter> status" }),
+    makeCompletionsChunk({ tool_calls: [nativeTool] }, "tool_calls"),
+  ]);
+
+  expect(output.content).toEqual([text("Checking `x  status"), nativeCall]);
+});
+
 it.each(["tool_calls", "calls", " calls"])(
   "recovers streamed DSML %s parameter tool calls",
   async (kind) => {
@@ -108,6 +126,18 @@ it.each(["tool_calls", "calls", " calls"])(
     expect(JSON.stringify(events)).not.toContain("DSML");
   },
 );
+
+it("hides a bare DSML invoke block and orphan closing tags without executing them", async () => {
+  const content =
+    'Hallo <|DSML|invoke name="exec"><|DSML|parameter name="command">ls</|DSML|parameter></|DSML|invoke> einde' +
+    " en klaar.</｜｜DSML｜｜ parameter>";
+
+  const { output, events } = await runDsml(characterChunks(content));
+
+  expect(output.stopReason).toBe("stop");
+  expect(output.content).toEqual([text("Hallo  einde en klaar.")]);
+  expect(JSON.stringify(events)).not.toContain("DSML");
+});
 
 it("hides reported calls markup with slashless closing tags without executing it", async () => {
   const content =

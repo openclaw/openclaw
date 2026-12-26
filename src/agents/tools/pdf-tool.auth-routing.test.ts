@@ -8,6 +8,7 @@ import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metada
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import type { ProviderPlugin } from "../../plugins/types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createOAuthRefreshCredential } from "../auth-profiles/credential-fixtures.test-support.js";
 import { persistAuthProfileBatch } from "../auth-profiles/upsert-with-lock.js";
 import { createEmptyPreparedModelRuntimeFixture } from "../embedded-agent-runner/model.fixture.test-support.js";
@@ -21,10 +22,7 @@ import {
   withTempPdfAgentDir,
 } from "./pdf-tool.test-support.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function preparePdfTool(
   agentDir: string,

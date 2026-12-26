@@ -36,6 +36,7 @@ export function createTelegramStatusPublisher(
         channelReadyPatch({
           lastConnectedAt: at,
           lastEventAt: at,
+          lastDisconnect: null,
           ...(mode === "polling" ? createTransportActivityStatusPatch(at) : {}),
           mode,
         }),

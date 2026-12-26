@@ -21,7 +21,6 @@ import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js"
 import {
   createAssistant,
   createAssistantResultStream,
-  createOverflowAssistant,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
@@ -77,14 +76,10 @@ function dispatchSession(session: Submission["activeSession"]) {
   return session.agent.streamFn({} as never, { messages: session.messages } as never, {} as never);
 }
 
-function collectRequests(requests: Context["messages"][], text: string, overflow = false) {
+function collectRequests(requests: Context["messages"][], text: string) {
   streamMocks.streamSimple.mockImplementation((model, context) => {
     requests.push(structuredClone(context.messages));
-    return createAssistantResultStream(
-      overflow && requests.length === 1
-        ? createOverflowAssistant(model)
-        : createAssistant(model, text),
-    );
+    return createAssistantResultStream(createAssistant(model, text));
   });
 }
 
@@ -111,6 +106,38 @@ function toolResult(
 }
 
 describe("submitEmbeddedAttemptPrompt", () => {
+  it("records the first request's preparation waits before invoking the stream", async () => {
+    const { session } = await createTestSession({ sessionManager: SessionManager.inMemory() });
+    const waits: string[] = [];
+    const requests: string[][] = [];
+    streamMocks.streamSimple.mockImplementation((model) => {
+      requests.push([...waits]);
+      return createAssistantResultStream(createAssistant(model, "done"));
+    });
+    const transformContext = session.agent.transformContext;
+    await submitSession(session, {
+      beforePrompt: async () => {},
+      recordPrepWait: (name) => waits.push(name),
+      prepareRequestTokenPressure: () => ({ systemTokens: 0, toolTokens: 0 }),
+      compactBeforeRequest: async () => {},
+      startProviderRequestPreparation: () => waits.push("provider-entry"),
+    });
+
+    expect(requests).toEqual([
+      [
+        "model-dispatch.before-prompt",
+        "model-dispatch.prompt-preflight",
+        "model-dispatch.prompt-submission",
+        "model-dispatch.agent-loop-context",
+        "model-dispatch.stream-history-transform",
+        "model-dispatch.transcript-persistence",
+        "model-dispatch.token-pressure",
+        "provider-entry",
+      ],
+    ]);
+    expect(session.agent.transformContext).toBe(transformContext);
+  });
+
   it("withholds the model prompt when a scheduled notice cannot be handed off", async () => {
     const input = createBaseInput();
     const failure = new Error("Notice inbox is busy");

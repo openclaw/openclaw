@@ -40,9 +40,11 @@ if (request.op === "stage") {
   try { process.stdout.write(fs.readFileSync(contained(request.path))); }
   catch (e) { if(e.code !== "ENOENT") throw e; }
 } else if (request.op === "snapshot") {
-  const files = [];
   let total = 0;
   function walk(relative) {
+    // Node renames live compile-cache files during snapshots. Keep this scratch on the candidate.
+    if (relative === "runtime/node-compile-cache") return;
+    if (relative === "artifacts/profiling" && !request.profiles) return;
     const directory = contained(relative);
     if (!fs.existsSync(directory)) return;
     for (const entry of fs.readdirSync(directory, {withFileTypes:true})) {
@@ -50,14 +52,21 @@ if (request.op === "stage") {
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) walk(name);
       else if (entry.isFile()) {
-        const file = contained(name), stat = fs.lstatSync(file);
-        if (stat.size > 512 * 1024 * 1024 || (total += stat.size) > 1024 * 1024 * 1024) throw Error("projection readback limit");
-        files.push({path:name});
+        const file = contained(name);
+        if (fs.lstatSync(file).size > 512 * 1024 * 1024) throw Error("projection readback limit");
+        const data = fs.readFileSync(file);
+        if (data.length > 512 * 1024 * 1024 || (total += data.length) > 1024 * 1024 * 1024) throw Error("projection readback limit");
+        process.stdout.write(JSON.stringify({path:name,size:data.length}) + String.fromCharCode(10));
+        process.stdout.write(data);
       }
     }
   }
-  for (const relative of request.paths) walk(relative);
-  process.stdout.write(JSON.stringify(files));
+  try {
+    for (const relative of request.paths) walk(relative);
+  } catch (error) {
+    if (error.code !== "ENOENT" || !request.retryOnRotation) throw error;
+    process.exitCode = 75;
+  }
 } else if (request.op === "signal") {
   if (!Number.isSafeInteger(request.pid) || request.pid < 2 || !["SIGUSR1"].includes(request.signal)) throw Error("invalid target signal");
   process.kill(request.pid, request.signal);
@@ -70,7 +79,10 @@ if (request.op === "stage") {
   child.stdin.end(request.input);
   for (const signal of ["SIGTERM","SIGINT","SIGHUP"]) process.on(signal, () => child.kill(signal));
   child.once("error", () => { process.exitCode = 1; });
-  child.once("exit", code => { process.exitCode = code ?? 1; });
+  child.once("exit", (code, signal) => {
+    if (signal !== null) process.stderr.write("\ncandidate process terminated by signal " + signal + "\n");
+    process.exitCode = code ?? 1;
+  });
 } else throw Error("invalid projection operation");
 `;
 
@@ -118,11 +130,17 @@ export class Transport {
       ...Object.entries(this.transport.env).map(([k,v]) => k+"="+v),
       this.transport.binary, "-e", this.worker];
   }
-  request(request, binary = false) {
+  request(request, binary = false, timeout = 150000) {
+    const started = performance.now();
     const result = spawnSync(this.transport.prefix[0], this.argv(), {
       env:{PATH:process.env.PATH}, input:JSON.stringify({root:this.remoteRoot,...request}),
-      encoding:binary ? null : "utf8", maxBuffer:1536*1024*1024, timeout:150000, killSignal:"SIGKILL"
+      encoding:binary ? null : "utf8", maxBuffer:1536*1024*1024, timeout, killSignal:"SIGKILL"
     });
+    if (!result.error && result.status === 75 && request.op === "snapshot" && request.retryOnRotation) {
+      const remaining = Math.floor(timeout - (performance.now() - started));
+      if (remaining <= 0) throw Error("candidate snapshot timed out during rotation");
+      return this.request({...request, retryOnRotation:false}, binary, remaining);
+    }
     if(result.error || result.status !== 0) throw Error("candidate transport operation failed: " + (result.error?.message ?? result.stderr));
     return result.stdout;
   }
@@ -154,10 +172,17 @@ export class Transport {
     this.request({op:"stage",dirs,files});
     this.save(state);
   }
-  sync(paths = ["runtime", "artifacts"]) {
+  sync(paths = ["runtime", "artifacts"], profiles = false) {
     const state = this.state();
-    const files = JSON.parse(this.request({op:"snapshot",paths}));
-    for(const file of files) {
+    const snapshot = this.request({op:"snapshot",paths,profiles,retryOnRotation:true}, true);
+    for(let offset = 0; offset < snapshot.length;) {
+      const end = snapshot.indexOf(10, offset);
+      if (end < 0) throw Error("invalid candidate readback header");
+      const file = JSON.parse(snapshot.subarray(offset,end).toString("utf8"));
+      offset = end + 1;
+      if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > 512 * 1024 * 1024 || file.size > snapshot.length - offset) throw Error("invalid candidate readback size");
+      const remoteBytes = snapshot.subarray(offset,offset + file.size);
+      offset += file.size;
       if(typeof file.path !== "string" || file.path.split("/").some(p => !p || p === "." || p === "..") || !/^(runtime|artifacts)\//.test(file.path)) throw Error("invalid candidate readback path");
       const [kind,...parts] = file.path.split("/");
       if (!paths.includes(kind)) throw Error("unexpected candidate readback scope");
@@ -169,7 +194,6 @@ export class Transport {
         try { if(fs.lstatSync(target).isSymbolicLink()) throw Error("readback symbolic link"); }
         catch(e) { if(e.code !== "ENOENT") throw e; }
       }
-      const remoteBytes = this.request({op:"read",path:file.path}, true);
       let bytes = remoteBytes;
       if (kind === "runtime" && !bytes.includes(0)) bytes = Buffer.from(bytes.toString("utf8").split(this.remoteRoot + "/runtime").join(state.tempRoot).split(this.remoteRoot + "/artifacts").join(this.outputDir));
       state.hashes[file.path] = createHash("sha256").update(remoteBytes).digest("hex");
@@ -215,7 +239,14 @@ export class Transport {
           timer = setTimeout(()=>{child.kill("SIGKILL"); reject(Error("candidate command timed out"));},150000);
         }
         child.once("error",reject);
-        child.once("close",code=>resolve(code ?? 1));
+        child.once("close",(code,signal)=>{
+          if(signal !== null) {
+            const diagnostic = "\ncandidate transport terminated by signal " + signal + "\n";
+            stderr += diagnostic;
+            if(this.relay) process.stderr.write(diagnostic);
+          }
+          resolve(code ?? 1);
+        });
       });
       this.sync();
       return {code,stdout,stderr};
@@ -303,7 +334,7 @@ export async function createQaPerformanceTransport(params: {
       "wrapCommand" | "stop" | "binary" | "sync"
     > & {
       request(request: unknown): string;
-      sync(paths?: Array<"runtime" | "artifacts">): void;
+      sync(paths?: Array<"runtime" | "artifacts">, profiles?: boolean): void;
     };
   };
   const runtime = new Transport(config);
@@ -359,7 +390,7 @@ export async function createQaPerformanceTransport(params: {
       if (options?.keepTemp) {
         return;
       }
-      runtime.sync(["artifacts"]);
+      runtime.sync(["artifacts"], true);
       runtime.request({ op: "remove" });
       await fs.rm(controlDir, { recursive: true, force: true });
     },

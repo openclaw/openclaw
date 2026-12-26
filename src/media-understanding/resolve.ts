@@ -28,7 +28,11 @@ import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { toAgentRequestSessionKey } from "../routing/session-key.js";
 import { runtimeMediaModelSecretOwnerId } from "../secrets/runtime-media-secret-owner.js";
 import { DEFAULT_MEDIA_CONCURRENCY, MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
-import { resolveEffectiveMediaEntryCapabilities } from "./entry-capabilities.js";
+import {
+  mediaModelMatchRank,
+  preferredMediaModelRank,
+  resolveEffectiveMediaEntryCapabilities,
+} from "./entry-capabilities.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
 export type ResolvedMediaModelEntry = {
@@ -95,13 +99,14 @@ type MediaEntryRunParams = {
   entry: MediaUnderstandingModelConfig;
   cfg: OpenClawConfig;
   config?: MediaUnderstandingConfig;
-  request?: { timeoutMs?: number };
+  request?: { timeoutMs?: number; prompt?: string };
 };
 
 export type ResolveImageModelRequest = (
   entry: MediaUnderstandingModelConfig,
   headerNames: string[],
   useBearer: boolean,
+  useHeader?: boolean,
 ) => Promise<MediaUnderstandingModelConfig["request"]>;
 
 export async function resolveImageRequestEndpoint(
@@ -183,7 +188,7 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
   maxChars?: number;
   timeoutMs: number;
   prompt: string;
-  hasConfiguredPrompt: boolean;
+  hasExplicitPrompt: boolean;
 } {
   const { capability, entry, cfg } = params;
   const maxBytes = resolveMaxBytes(params);
@@ -206,11 +211,14 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
     maxBytes,
     maxChars,
     timeoutMs,
+    // An explicit request supplies the complete prompt. Output trimming
+    // still applies even when we omit the generated length hint.
     prompt:
-      maxChars && capability !== "audio"
+      params.request?.prompt ??
+      (maxChars && capability !== "audio"
         ? `${basePrompt} Respond in at most ${maxChars} characters.`
-        : basePrompt,
-    hasConfiguredPrompt: Boolean(configuredPrompt),
+        : basePrompt),
+    hasExplicitPrompt: params.request?.prompt !== undefined || Boolean(configuredPrompt),
   };
 }
 
@@ -288,12 +296,13 @@ export function resolveModelEntries(params: {
       });
     }
   });
-  const preferred = config?.preferredModel;
+  const preferred = config?.preferredModel?.trim();
   if (preferred) {
+    const pinned = Boolean(params.modelOverride);
     entries.sort(
       (left, right) =>
-        preferredMediaModelRank(right.entry, preferred) -
-        preferredMediaModelRank(left.entry, preferred),
+        preferredMediaModelRank(right.entry, preferred, pinned) -
+        preferredMediaModelRank(left.entry, preferred, pinned),
     );
   }
   if (params.modelOverride) {
@@ -308,29 +317,17 @@ export function resolveModelEntries(params: {
     if (exact) {
       return [exact];
     }
-    if (params.defaultModel === model) {
-      const implicit = candidates.find(({ entry }) => !entry.model?.trim());
-      if (implicit) {
-        return [{ ...implicit, entry: { ...implicit.entry, model } }];
-      }
-    }
-    return [{ entry: { provider, model } }];
+    const matching = (rank: number) =>
+      candidates.find(({ entry }) => mediaModelMatchRank(provider, entry.model, model) === rank);
+    const inherited =
+      matching(2) ??
+      matching(1) ??
+      (mediaModelMatchRank(provider, params.defaultModel, model) > 0
+        ? candidates.find(({ entry }) => !entry.model?.trim())
+        : undefined);
+    return [{ ...inherited, entry: { provider, ...inherited?.entry, model } }];
   }
   return entries;
-}
-
-function preferredMediaModelRank(entry: MediaUnderstandingModelConfig, preferred: string): number {
-  if (entry.type === "cli" || entry.command) {
-    return preferred === `cli:${entry.command ?? ""}` ? 2 : 0;
-  }
-  const model = entry.model?.trim();
-  if (!model) {
-    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 2 : 0;
-  }
-  if (preferred === `${entry.provider?.trim() ?? ""}/${model}`) {
-    return 2;
-  }
-  return preferred === model ? 1 : 0;
 }
 
 export function resolveConcurrency(cfg: OpenClawConfig): number {

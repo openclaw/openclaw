@@ -56,6 +56,30 @@ describe("durable environment capture", () => {
     });
   });
 
+  it("publishes both proxy cases and removes only managed lowercase aliases", () => {
+    const proxyUrl = "http://openclaw:test-token@127.0.0.1:9000";
+    const injected = createSecretEgressProxyEnvironment(
+      proxyUrl,
+      "/state/secret-egress-proxy/gateway-test/trust-bundle.pem",
+    );
+    expect(injected).toMatchObject({
+      HTTPS_PROXY: proxyUrl,
+      HTTP_PROXY: proxyUrl,
+      https_proxy: proxyUrl,
+      http_proxy: proxyUrl,
+    });
+    expect(
+      omitSecretEgressProxyEnvironment(
+        {
+          https_proxy: proxyUrl,
+          http_proxy: "http://corporate.invalid:3128",
+          no_proxy: "localhost",
+        },
+        "linux",
+      ),
+    ).toEqual({ http_proxy: "http://corporate.invalid:3128", no_proxy: "localhost" });
+  });
+
   it("removes a standalone proxy URL but preserves operator loopback proxies", () => {
     expect(
       omitSecretEgressProxyEnvironment({

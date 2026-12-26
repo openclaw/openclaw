@@ -155,7 +155,12 @@ it.each([
       { sessionKey: "private-session", ...params },
       { kind },
     );
-    expectWireResponse(events, "chatHistory", { shape, limitBucket, outcome: kind ?? "page" });
+    expectWireResponse(events, "chatHistory", {
+      shape,
+      limitBucket,
+      outcome: kind ?? "page",
+      ...(kind === "reset" ? { resetReason: "unknown" } : {}),
+    });
   },
 );
 

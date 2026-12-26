@@ -10,6 +10,7 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { mountSolid as mountComponent } from "../../test-helpers/solid-render.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import {
   createComposerContainer,
   createComposerProps,
@@ -241,7 +242,7 @@ it("publishes a restored persisted draft and queue after adopting their revision
   expect(view.textarea()).toBe(textarea);
 });
 
-it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
+it.each(["mention", "recall", "reopen", "reload", "reload during recall", "attachments"])(
   "restores the draft after a goal edit: %s",
   async (scenario) => {
     vi.stubGlobal("sessionStorage", createStorageMock());
@@ -256,6 +257,18 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
     const draft = "Ask @Alex tomorrow";
     const mentions = [{ profileId: "alex", start: 4, end: 9 }];
     state.handleChatDraftChange(draft, mentions);
+    const pasted = "x".repeat(1001);
+    if (scenario === "attachments") {
+      const attachments = owner.attachmentInputProps(state);
+      view.update(attachments);
+      appendChatAttachmentFiles(
+        [new File(["Original attachment"], "original.txt", { type: "text/plain" })],
+        attachments,
+      );
+      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(1));
+      view.textarea().dispatchEvent(createPasteEvent(pasted));
+      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(2));
+    }
     const press = (key: "ArrowUp" | "ArrowDown") =>
       state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
     if (scenario === "recall" || scenario === "reload during recall") {
@@ -268,11 +281,25 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
     await waitForSolid(() => expect(view.goal()?.textContent).toContain("Edit goal"));
     const field = view.textarea();
     expect(field.value).toBe(goal.objective);
-    const pasted = "x".repeat(1001);
-    field.focus();
-    field.setSelectionRange(field.value.length, field.value.length);
-    field.dispatchEvent(createPasteEvent(pasted));
-    await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + pasted));
+    if (scenario === "attachments") {
+      view.container.querySelector<HTMLButtonElement>(".chat-attachment-text-action")!.click();
+      await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + "\n\n" + pasted));
+      findComposerButton(view.container, "Remove original.txt").click();
+      appendChatAttachmentFiles(
+        [
+          new File(["Keep this addition"], "keep.txt", { type: "text/plain" }),
+          new File(["Discard this addition"], "discard.txt", { type: "text/plain" }),
+        ],
+        owner.attachmentInputProps(state),
+      );
+      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(2));
+      findComposerButton(view.container, "Remove discard.txt").click();
+    } else {
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+      field.dispatchEvent(createPasteEvent(pasted));
+      await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + pasted));
+    }
     if (scenario === "reopen") {
       edit().click();
       expect(state.chatMessage).toBe(goal.objective + pasted);
@@ -294,6 +321,14 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
     }
     expect(field.value).toBe(draft);
     expect(state.chatMentions).toEqual(mentions);
+    if (scenario === "attachments") {
+      expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(
+        ["Original attachment", pasted, "Keep this addition"].map(
+          (text) => "data:text/plain;base64," + btoa(text),
+        ),
+      );
+      expect(view.container.querySelector(".chat-attachment-text-action")).toBeTruthy();
+    }
   },
 );
 
