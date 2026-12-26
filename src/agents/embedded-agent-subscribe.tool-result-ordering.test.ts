@@ -759,7 +759,14 @@ describe("tool result ordering", () => {
       notice.resolve();
       await done;
       expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(false);
-      expect(h.subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
+      if (queuedInput) {
+        expect(h.subscription.answerSegments).toMatchObject([
+          { approvalDeliveryUnconfirmed: true },
+        ]);
+        expect(h.subscription.getLastToolError()).toBeUndefined();
+      } else {
+        expect(h.subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
+      }
       expect(decide).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           hasAssistantVisibleText: true,
@@ -816,9 +823,20 @@ describe("tool result ordering", () => {
         await done;
         expect(h.onToolResult).toHaveBeenCalledTimes(mode === "stopped" ? 1 : 2);
         expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(mode !== "stopped");
-        expect(h.subscription.getLastToolError()?.errorCode).toBe(
-          confirmed ? undefined : "approval_delivery_unconfirmed",
-        );
+        h.subscription.unsubscribe();
+        const lastToolError = h.subscription.getLastToolError();
+        expect.soft(lastToolError).toBeUndefined();
+        const statuses = buildEmbeddedRunPayloads({
+          assistantTexts: h.subscription.assistantTexts,
+          answerSegments: h.subscription.answerSegments,
+          lastAssistant: h.subscription.getCurrentAttemptAssistant(),
+          sessionKey: "agent:main:ordering",
+          lastToolError,
+          didSendDeterministicApprovalPrompt: h.subscription.didSendDeterministicApprovalPrompt(),
+        }).filter((payload) => payload.text?.includes("delivery is unconfirmed"));
+        expect(
+          statuses.map((payload) => getReplyPayloadMetadata(payload)?.precedingInputAnswer),
+        ).toEqual(confirmed ? [] : [true]);
       } finally {
         notice.resolve();
         next.resolve();
