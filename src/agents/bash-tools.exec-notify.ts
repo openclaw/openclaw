@@ -590,37 +590,33 @@ async function notifyOnExit(
             );
           }
           const { operatorSource: savedSource } = session;
-          const context = resolveGatewayContext();
           const authority = readSessionEventTargetOperatorAuthority(target);
           const holdRequester = () => {
             try {
-              return { release: authority?.retain?.() };
+              return authority?.retain?.();
             } catch {
               return undefined;
             }
           };
+          const admitRequester = (source: unknown, assertCurrent = () => {}) =>
+            captureOwedRequesterTarget(owed.to, source, resolveGatewayContext(), assertCurrent);
           const wake: OwedWake = {
             owed,
             sessionId: target.sessionId,
             requester: JSON.stringify(operatorSource),
             admit: savedSource
-              ? () =>
-                  captureOwedRequesterTarget(owed.to, savedSource, context, () =>
-                    target.assertCurrent?.(),
-                  )
+              ? () => admitRequester(savedSource, () => target.assertCurrent?.())
               : async (share) => {
-                  const held = holdRequester();
-                  if (!authority || held) {
-                    return { target, ...held };
+                  const release = holdRequester();
+                  if (!authority || release) {
+                    return { target, release };
                   }
-                  const requester = await share(authority, () =>
-                    captureOwedRequesterTarget(owed.to, operatorSource, context, () => {}),
-                  );
+                  const requester = await share(authority, () => admitRequester(operatorSource));
                   return { target: renewSessionEventTargetForHost(target, requester.target) };
                 },
             options: eventOptions,
           };
-          const release = holdRequester()?.release;
+          const release = holdRequester();
           session.exitNoticeStored = stored;
           beginNotifyOnExit(session);
           const settle = () => {
