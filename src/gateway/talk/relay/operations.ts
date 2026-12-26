@@ -320,7 +320,7 @@ export function submitTalkRealtimeRelayToolResult(
   if (
     params.options?.willContinue === true ||
     session.toolCalls.hasCancelled(params.callId) ||
-    (followers.length === 0 && !session.speech.hasEntries)
+    (followers.length === 0 && !session.speech.isBusy)
   ) {
     return submitRelayToolResult(session, params);
   }

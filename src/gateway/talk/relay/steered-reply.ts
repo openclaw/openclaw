@@ -298,7 +298,8 @@ export class SteeredReplyFollower implements SteeredReplies {
   ): Promise<void> {
     const { batch } = this;
     try {
-      await this.session.speech.speak(submit);
+      const { speech } = this.session;
+      await speech.handleRefusal(() => speech.speak(submit));
     } catch (error) {
       this.logRefusal(`a spoken reply (attempt ${attempt} of ${MAX_ATTEMPTS})`);
       if (!this.isCurrent || this.batch !== batch) {
@@ -320,7 +321,7 @@ export class SteeredReplyFollower implements SteeredReplies {
   /** The caller misses nothing when this is refused, so it doesn't count as a Talk error. */
   private async settleSilently(callId: string, result: unknown): Promise<void> {
     try {
-      await this.settle(callId, result, true);
+      await this.session.speech.handleRefusal(() => this.settle(callId, result, true));
     } catch {
       this.logRefusal("closing a consult without speech");
     }

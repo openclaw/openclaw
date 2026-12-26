@@ -146,6 +146,13 @@ describe("steered realtime relay consults", () => {
     request.onResponseDone?.({ status: "completed" });
   }
 
+  /** Gemini Live reports a refused tool result before it throws the same error. */
+  function refuseResult(): never {
+    const error = new Error("provider rejected");
+    request.onError?.(error);
+    throw error;
+  }
+
   async function playResponse() {
     keepSpeaking();
     await vi.advanceTimersByTimeAsync(PLAYBACK_MS + 250);
@@ -332,9 +339,7 @@ describe("steered realtime relay consults", () => {
   it.each([true, false])("sends a rejected answer again at the end (bound: %s)", async (bound) => {
     voiceBound(bound);
     steer("second");
-    bridge.submitToolResult.mockImplementationOnce(() => {
-      throw new Error("provider rejected");
-    });
+    bridge.submitToolResult.mockImplementationOnce(refuseResult);
     reply("The answer");
     await vi.advanceTimersByTimeAsync(0);
     await end();
@@ -375,11 +380,14 @@ describe("steered realtime relay consults", () => {
     }
 
     function refuse(times: number) {
-      const send = forced ? bridge.sendUserMessage : bridge.submitToolResult;
       for (let i = 0; i < times; i += 1) {
-        send.mockImplementationOnce(() => {
-          throw new Error("provider rejected");
-        });
+        if (forced) {
+          bridge.sendUserMessage.mockImplementationOnce(() => {
+            throw new Error("provider rejected");
+          });
+        } else {
+          bridge.submitToolResult.mockImplementationOnce(refuseResult);
+        }
       }
     }
 
@@ -447,14 +455,27 @@ describe("steered realtime relay consults", () => {
       expect(relayErrors()).toEqual([LOST_REPLY]);
     });
 
+    it("keeps the closing message behind the last recovered answer", async () => {
+      startConsult("first");
+      steerSecond();
+      refuse(5);
+      reply("The answer");
+      await vi.advanceTimersByTimeAsync(6_000);
+      await end();
+      expect(sent().at(-1)).toBe("The answer");
+      void submit("first", { result: "All done" });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(results().some(([callId]) => callId === "first")).toBe(false);
+      await playResponse();
+      expect(results().at(-1)).toEqual(["first", { result: "All done" }]);
+    });
+
     it("speaks recovered answers one after another when the run ends", async () => {
       steerSecond();
       refuse(5);
       reply("The answer");
       await vi.advanceTimersByTimeAsync(6_000);
-      bridge.submitToolResult.mockImplementation(() => {
-        throw new Error("provider rejected");
-      });
+      bridge.submitToolResult.mockImplementation(refuseResult);
       steer("third");
       reply("The third answer");
       await vi.advanceTimersByTimeAsync(6_000);
@@ -482,6 +503,30 @@ describe("steered realtime relay consults", () => {
     expect(laterTexts()).toEqual(["Checking the rest", "Checking the rest", "Almost done"]);
   });
 
+  it("still reports other provider errors while it submits an answer", async () => {
+    steer("second");
+    bridge.submitToolResult.mockImplementationOnce(() => {
+      request.onError?.(new Error("something else"));
+    });
+    reply("The answer");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(relayErrors()).toEqual(["Realtime provider error."]);
+  });
+
+  it("reports the error when a refused answer ends the connection", async () => {
+    steer("second");
+    bridge.submitToolResult.mockImplementationOnce(() => {
+      const error = new Error("connection lost");
+      request.onError?.(error);
+      request.onClose?.("error");
+      throw error;
+    });
+    reply("The answer");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(relayErrors()).toEqual(["Realtime provider error."]);
+    expect(results()).toHaveLength(1);
+  });
+
   it("drops refused later text when the run fails", async () => {
     voiceBound(false);
     steer("second");
@@ -501,9 +546,7 @@ describe("steered realtime relay consults", () => {
   it("answers the newest consult when the provider rejects closing an older one", async () => {
     steer("second");
     steer("third");
-    bridge.submitToolResult.mockImplementationOnce(() => {
-      throw new Error("provider rejected");
-    });
+    bridge.submitToolResult.mockImplementationOnce(refuseResult);
     reply("The answer");
     await vi.advanceTimersByTimeAsync(0);
     expect(results().slice(1)).toEqual([["third", { result: "The answer" }]]);

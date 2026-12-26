@@ -17,6 +17,7 @@ export type RelaySpeechHost = {
   isConnected: () => boolean;
   isContinuous: () => boolean;
   onFailure: (error: unknown) => void;
+  onProviderError: (error: Error) => void;
 };
 
 /** Submits spoken results one after another, each once the previous one has been heard. */
@@ -27,6 +28,9 @@ export class RelaySpeechQueue {
   private playbackEndsAt = 0;
   private entries: Array<SpeechEntry & { epoch: number | undefined; notBefore?: number }> = [];
   private timer?: ReturnType<typeof setTimeout>;
+  private isSpeaking = false;
+  private handledSubmissions = 0;
+  private readonly heldErrors = new Map<unknown, () => void>();
 
   constructor(private readonly host: RelaySpeechHost) {}
 
@@ -52,22 +56,24 @@ export class RelaySpeechQueue {
     this.playbackEndsAt = 0;
   }
 
-  get hasEntries(): boolean {
+  /** Whether a result is waiting here, or the last one from here hasn't been heard yet. */
+  get isBusy(): boolean {
     const epoch = this.host.epoch();
-    return this.entries.some((entry) => entry.epoch === epoch);
+    return (
+      this.entries.some((entry) => entry.epoch === epoch) || (this.isSpeaking && !this.isQuiet())
+    );
   }
 
   enqueue(entry: SpeechEntry): void {
     this.entries.push({ ...entry, epoch: this.host.epoch() });
-    if (!this.timer) {
-      this.pump();
-    }
+    this.pump();
   }
 
   /** Submits something the voice will speak; a refused submission leaves nothing to wait for. */
   async speak(submit: () => void | Promise<void>): Promise<void> {
     const until = Date.now() + RESPONSE_WAIT_MS;
     this.acceptedUntil = until;
+    this.isSpeaking = true;
     try {
       await submit();
     } catch (error) {
@@ -75,6 +81,41 @@ export class RelaySpeechQueue {
         this.acceptedUntil = 0;
       }
       throw error;
+    }
+  }
+
+  /** Runs a submission whose refusal the caller handles, so it isn't an error of the session. */
+  async handleRefusal(submit: () => Promise<void>): Promise<void> {
+    this.handledSubmissions += 1;
+    try {
+      await submit();
+    } catch (error) {
+      this.heldErrors.delete(error);
+      throw error;
+    } finally {
+      this.handledSubmissions -= 1;
+    }
+  }
+
+  /** Providers may report a refusal right before they throw it, so wait briefly for that. */
+  reportProviderError(error: Error): void {
+    if (this.handledSubmissions === 0) {
+      this.host.onProviderError(error);
+      return;
+    }
+    const report = () => {
+      if (this.heldErrors.get(error) === report) {
+        this.heldErrors.delete(error);
+        this.host.onProviderError(error);
+      }
+    };
+    this.heldErrors.set(error, report);
+    setTimeout(report, 0);
+  }
+
+  flushProviderErrors(): void {
+    for (const report of this.heldErrors.values()) {
+      report();
     }
   }
 
@@ -127,11 +168,12 @@ export class RelaySpeechQueue {
     while (this.isQuiet()) {
       const entry = this.entries.shift();
       if (!entry) {
+        this.isSpeaking = false;
         return;
       }
       void this.submit(entry).catch(this.host.onFailure);
     }
-    if (this.entries.length > 0) {
+    if (this.entries.length > 0 || (this.isSpeaking && epoch !== undefined)) {
       clearTimeout(this.timer);
       this.timer = setTimeout(() => this.pump(), POLL_MS);
       this.timer.unref?.();
