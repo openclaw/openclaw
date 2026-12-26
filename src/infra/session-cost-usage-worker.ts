@@ -221,9 +221,12 @@ export async function executeUsageCostWorker(
               !Number.isSafeInteger(source.appliedSeq) ||
               source.appliedSeq < checkpoint.maxSeq ||
               source.checkpointMtimeMs === null ||
-              source.checkpointMtimeMs !== checkpoint.mtimeMs ||
-              (source.appliedSeq === checkpoint.maxSeq &&
-                source.checkpointGeneration !== (checkpoint.generation ?? null))))
+              (source.appliedSeq > checkpoint.maxSeq
+                ? source.checkpointMtimeMs !== checkpoint.mtimeMs
+                : !matchesUsageCostSqliteMutation(checkpoint, {
+                    mtimeMs: source.checkpointMtimeMs,
+                    generation: source.checkpointGeneration,
+                  }))))
         ) {
           checkpoints.push(undefined);
           continue;
