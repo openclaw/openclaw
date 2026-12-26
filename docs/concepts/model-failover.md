@@ -344,6 +344,7 @@ When fallback stops early, the log records `model_fallback_chain_stopped` with a
 | `caller_signal_aborted`        | The run was stopped. `abortCause`, when known, is `user-stop`, `rpc`, `watchdog`, `restart`, `superseded`, `timeout`, or `external_signal`. |
 | `local_runtime_coordination`   | Session state changed.                                                                                                                      |
 | `transcript_not_continuable`   | The transcript cannot continue.                                                                                                             |
+| `returned_terminal_error`      | A model returned a final error and the turn could not be retried.                                                                           |
 
 When every account for a model is rate-limited, chat names the accounts by number, for example "Retry with account 1 in 10 minutes. Account 2 resets in 60 minutes." The numbers follow the order that `openclaw models auth list --provider <id>` shows.
 
