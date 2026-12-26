@@ -62,6 +62,87 @@ function expectRpcPoints(
 const healthRpc = { type: "gateway.rpc", method: "health" } as const;
 const completed = { durationMs: 100, outcome: "completed" } as const;
 
+test("exports the HTTP server span and resolves its real ID for live and late children", async () => {
+  const parent = createDiagnosticTraceContext();
+  const request = createChildDiagnosticTraceContext(parent);
+  let start:
+    | ((
+        trace: DiagnosticTraceContext,
+        method: string,
+        scheme: "http" | "https",
+      ) => (statusCode?: number) => void)
+    | undefined;
+  let resolve: ((trace: DiagnosticTraceContext) => DiagnosticTraceContext | undefined) | undefined;
+  await startOtelService({
+    traces: true,
+    configure(ctx) {
+      const diagnostics = ctx.internalDiagnostics!;
+      ctx.internalDiagnostics = {
+        ...diagnostics,
+        registerTracePropagationBridge(bridge) {
+          start = bridge.startGatewayHttpSpan;
+          resolve = bridge.resolveTraceContext;
+          return diagnostics.registerTracePropagationBridge!(bridge);
+        },
+      };
+    },
+  });
+  const end = start?.(request, "POST", "https");
+  const live = resolve?.(request);
+  const message = { channel: "web", trace: request };
+  emit({ type: "message.dispatch.started", ...message, source: "http" });
+  emit({ type: "message.processed", ...message, ...completed });
+  await waitForDiagnosticEventsDrained();
+  expect(spanNamed(sdk.exporter.getFinishedSpans(), "POST")).toBeUndefined();
+  end?.(503);
+  start?.(createDiagnosticTraceContext(), "CUSTOM", "http")(404);
+  const run = { runId: "late", trace: createChildDiagnosticTraceContext(request) };
+  emit({ type: "run.started", ...run });
+  emit({ type: "run.completed", ...run, ...completed });
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  const server = spanNamed(spans, "POST");
+  expect(server).toMatchObject({
+    kind: SpanKind.SERVER,
+    parentSpanContext: { traceId: parent.traceId, spanId: parent.spanId, isRemote: true },
+    attributes: {
+      "http.request.method": "POST",
+      "http.response.status_code": 503,
+      "url.scheme": "https",
+      "error.type": "503",
+    },
+    status: { code: SpanStatusCode.ERROR },
+  });
+  expect(live?.spanId).toBe(server?.spanContext().spanId);
+  expect(spanNamed(spans, "openclaw.message.processed")?.parentSpanContext?.spanId).toBe(
+    live?.spanId,
+  );
+  expect(spanNamed(spans, "HTTP")).toMatchObject({
+    attributes: { "http.request.method": "_OTHER", "http.response.status_code": 404 },
+    status: { code: SpanStatusCode.UNSET },
+  });
+  const child = spanNamed(spans, "openclaw.run")!;
+  expect(child.parentSpanContext?.spanId).toBe(server?.spanContext().spanId);
+  expect(child.attributes["openclaw.parent_missing"]).toBeUndefined();
+});
+
+test("marks only unresolved local parents, not intentional roots", async () => {
+  await startOtelService({ traces: true });
+  const root = createDiagnosticTraceContext();
+  for (const runTrace of [
+    root,
+    createChildDiagnosticTraceContext(createDiagnosticTraceContext()),
+  ]) {
+    const run = { runId: "example", trace: runTrace };
+    emit({ type: "run.started", ...run });
+    emit({ type: "run.completed", ...run, ...completed });
+  }
+  await waitForDiagnosticEventsDrained();
+  const runs = sdk.exporter.getFinishedSpans().filter((span) => span.name === "openclaw.run");
+  expect(runs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
+  expect(runs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([undefined, true]);
+});
+
 function installContext() {
   context.disable();
   expect(context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())).toBe(
