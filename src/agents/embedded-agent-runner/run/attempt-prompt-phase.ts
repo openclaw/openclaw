@@ -22,7 +22,10 @@ import {
   promptCacheKeepWarmCandidateKey,
 } from "../../prompt-cache-keep-warm-candidates.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
-import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
+import {
+  createCompactionRequestBudget,
+  readCompactionOutputLimit,
+} from "../../sessions/compaction/request-budget.js";
 import {
   createFreshLlmBoundaryTokenEstimator,
   SAFETY_MARGIN,
@@ -520,14 +523,19 @@ export async function runEmbeddedAttemptPromptPhase(
         shouldBoundForkHistory ||
         (attempt.trigger === "memory" && attempt.sessionPersistence === "detached")
       ) {
+        const explicitMaxTokens = resolveMaxTokensParam(effectiveExtraParams);
+        const transportOutput = readCompactionOutputLimit(
+          await sessionRuntime.transport.resolveOutputTokens?.(attempt.model, {
+            maxTokens: explicitMaxTokens,
+            hasTools: activeSession.agent.state.tools.length > 0,
+          }),
+        );
         const history = boundForkWorkingContext(
           activeSession.messages,
           compactionRequestBudget,
-          Math.min(
-            attempt.model.maxTokens,
-            resolveMaxTokensParam(effectiveExtraParams) ?? attempt.model.maxTokens,
-          ),
-          promptContext.projectHistoryForCurrentPrompt(activeSession.messages),
+          transportOutput.replyTokens ??
+            Math.min(attempt.model.maxTokens, explicitMaxTokens ?? attempt.model.maxTokens),
+          promptContext.previewHistoryForCurrentPrompt(activeSession.messages),
         );
         if (history !== activeSession.messages) {
           copiedHistoryBounded = true;
