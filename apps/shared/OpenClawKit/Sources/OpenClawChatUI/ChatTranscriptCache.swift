@@ -1189,9 +1189,15 @@ extension OpenClawChatSQLiteTranscriptCache {
                     } ?? false
                     let hasMoved = previousState.lastActiveLeafEntryID != leaf
                     let defersToGateway = hasMoved && leaf != nil && pending > 0 && gatewayChecksLeaf
-                    if hasMoved, !defersToGateway, !advancedOnActivePath, pending > 0 || leaf == nil {
-                        try Self.parkPendingCommands(db, gatewayID: gatewayID, scope: scope, lastError: lastError)
-                        invalidated = true
+                    if hasMoved, !advancedOnActivePath, pending > 0 || leaf == nil {
+                        // The Gateway does not check the last read entry of a steering message.
+                        try Self.parkPendingCommands(
+                            db,
+                            gatewayID: gatewayID,
+                            scope: scope,
+                            lastError: lastError,
+                            steeringOnly: defersToGateway)
+                        invalidated = db.changesCount > 0 || !defersToGateway
                     }
                     try Self.writeBranchState(
                         db,
@@ -1561,7 +1567,8 @@ extension OpenClawChatSQLiteTranscriptCache {
         gatewayID: String,
         scope: OpenClawChatOutboxScope,
         lastError: String,
-        excludingEpoch: Int? = nil) throws
+        excludingEpoch: Int? = nil,
+        steeringOnly: Bool = false) throws
     {
         try db.execute(
             sql: """
@@ -1573,6 +1580,7 @@ extension OpenClawChatSQLiteTranscriptCache {
             WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
               AND (? IS NULL OR branch_epoch <> ?)
               AND status IN ('queued', 'sending', 'awaiting_confirmation', 'failed')
+              AND (? = 0 OR (status <> 'failed' AND queue_mode = ?))
             """,
             arguments: [
                 self.outboxUnconfirmedError, self.outboxExplicitUnconfirmedRetry, self.outboxUnconfirmedError,
@@ -1582,6 +1590,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                 scope.agentID ?? "",
                 excludingEpoch,
                 excludingEpoch,
+                steeringOnly,
+                OpenClawChatQueueMode.steer.rawValue,
             ])
     }
 }

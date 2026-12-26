@@ -280,10 +280,11 @@ extension OpenClawChatViewModel {
             guard let state = await outbox.branchState(for: scope) else { return false }
             if state.hadPendingCommands {
                 guard let checksLeaf = await self.transport.gatewayChecksExpectedLeaf() else { return false }
-                // The Gateway does not check the last read entry of a steering message.
-                gatewayChecksLeaf = checksLeaf && !state.hasPendingSteer
+                gatewayChecksLeaf = checksLeaf
                 // A saved transcript does not show where the chat is now; wait for the live one.
-                if !gatewayChecksLeaf, visibleSession() != nil, self.isShowingCachedTranscript { return false }
+                if !checksLeaf || state.hasPendingSteer, visibleSession() != nil, self.isShowingCachedTranscript {
+                    return false
+                }
             }
         }
         let activeTranscriptEntryIDs = visibleSession() != nil
@@ -365,6 +366,7 @@ extension OpenClawChatViewModel {
               let failure = self.outboxFailuresByMessageID[messageID]?.version
         else { return }
         let session = self.currentSessionSnapshot()
+        let expectedSessionSettings = self.durableSessionSettingsExpectation()
         Task { [weak self] in
             guard let self else { return }
             var failure = failure
@@ -385,12 +387,21 @@ extension OpenClawChatViewModel {
                 guard await self.adoptChangedBranch(
                     scope, deliverySessionKey: deliverySessionKey, agentID: agentID)
                 else {
-                    self.errorText = String(localized: "Couldn’t send the message. Try again.")
+                    if self.isCurrentSession(session) {
+                        self.errorText = String(localized: "Reconnect, then try again.")
+                    }
                     return
                 }
-                failure = self.outboxFailuresByMessageID[messageID]?.version ?? failure
+                // Another chat may be on screen by now, so the new reason comes from the store.
+                if let command = await outbox.loadCommands().first(where: { $0.id == commandID }),
+                   command.attemptVersion == failure.attemptVersion
+                {
+                    failure = OpenClawChatOutboxRetryExpectation(
+                        attemptVersion: command.attemptVersion,
+                        retryCount: command.retryCount,
+                        lastError: command.lastError)
+                }
             }
-            let expectedSessionSettings = self.durableSessionSettingsExpectation()
             let result = await outbox.markCommandRetriedIfPresent(
                 id: commandID,
                 expectation: failure,

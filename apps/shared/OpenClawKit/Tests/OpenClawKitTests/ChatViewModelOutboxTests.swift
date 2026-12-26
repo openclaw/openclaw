@@ -1552,12 +1552,11 @@ struct ChatViewModelOutboxTests {
         #expect(model.outboxRetryTask == nil)
     }
 
-    @Test(arguments: [(true, true, nil), (true, false, nil), (false, true, nil), (true, true, .steer)]
-        as [(Bool, Bool, OpenClawChatQueueMode?)]) @MainActor
+    @Test(arguments: [(true, true, false), (true, false, false), (false, true, false), (true, true, true)]) @MainActor
     func `a background chat that moved is sent only when the Gateway accepts its last read entry`(
         gatewayChecksLeaf: Bool,
         isStillOnPath: Bool,
-        queueMode: OpenClawChatQueueMode?) async throws
+        hasSteering: Bool) async throws
     {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
@@ -1567,8 +1566,12 @@ struct ChatViewModelOutboxTests {
         let scope = OpenClawChatOutboxScope(sessionKey: "other", agentID: "main")
         try #require(await store.updateLastActiveLeafEntryID("last-read", expectedEpoch: 0, for: scope))
         try #require(await store.enqueueCommand(outboxTestCommand(
-            id: "background", text: "Written offline", createdAt: Date().timeIntervalSince1970, sessionKey: "other",
-            queueMode: queueMode)))
+            id: "background", text: "Written offline", createdAt: Date().timeIntervalSince1970, sessionKey: "other")))
+        if hasSteering {
+            try #require(await store.enqueueCommand(outboxTestCommand(
+                id: "steer", text: "Go left", createdAt: Date().timeIntervalSince1970, sessionKey: "other",
+                queueMode: .steer)))
+        }
         let transport = OutboxTestTransport(healthy: true)
         await transport.state.update {
             $0.supportsInputCustody = gatewayChecksLeaf
@@ -1585,9 +1588,11 @@ struct ChatViewModelOutboxTests {
             await Task.yield()
         }
         await model.outboxFlushTask?.value
-        let isSent = gatewayChecksLeaf && isStillOnPath && queueMode == nil
+        let isSent = gatewayChecksLeaf && isStillOnPath
         #expect(await transport.state.sentMessages == (isSent ? ["Written offline"] : []))
-        #expect(await store.loadCommands().map(\.status) == (isSent ? [] : [.failed]))
+        let held = await store.loadCommands()
+        #expect(held.map(\.id) == (isSent ? [] : ["background"]) + (hasSteering ? ["steer"] : []))
+        #expect(held.allSatisfy { $0.status == .failed })
         if !isSent { #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "new-tip") }
     }
 
@@ -1653,7 +1658,10 @@ struct ChatViewModelOutboxTests {
         let replaced = OutboxTransportState.BranchListingBehavior.branches([OpenClawChatSessionBranch(
             leafEntryId: "new-tip", headline: "", messageCount: 2, updatedAt: nil, active: true)])
         let gate = OutboxTestGate()
-        let transport = OutboxTestTransport(healthy: true)
+        let transport = OutboxTestTransport(healthy: true, sessions: [
+            outboxSessionEntry(key: "main", thinkingLevels: ["off"], permissionMode: .guarded),
+            outboxSessionEntry(key: "other", thinkingLevels: ["off"], permissionMode: .full),
+        ])
         await transport.state.update {
             $0.supportsInputCustody = true
             $0.advertisedMethods = ["sessions.branches.list"]
@@ -1681,9 +1689,18 @@ struct ChatViewModelOutboxTests {
         #expect(await store.loadCommands().map(\.status) == [.failed])
         #expect(await transport.state.sentMessages.isEmpty)
 
-        await transport.state.update { $0.branchListingBehavior = replaced }
+        let lookup = OutboxTestGate()
+        await transport.state.update {
+            $0.branchListingBehavior = replaced
+            $0.branchListGate = lookup
+        }
+        try await waitForOutboxState { relaunched.sessions.count == 2 }
         relaunched.retryOutboxMessage(messageID)
+        await lookup.waitUntilStarted()
+        relaunched.switchSession(to: "other")
+        await lookup.release()
         await transport.state.waitForState { $0.sentMessages == ["Written offline"] }
+        #expect(await transport.state.sentSessionSettings.last??.permissionMode == .guarded)
     }
 
     @Test @MainActor func `reconnect backs off a failed branch lookup without consuming a send attempt`() async throws {
