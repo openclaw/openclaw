@@ -1383,6 +1383,22 @@ configure_watchos_tls_fixture() {
 }
 
 validate_baseline_config() {
+  if [ -n "${1:-}" ]; then
+    case "$SCENARIO" in
+      acpx-openclaw-tools-bridge | bootstrap-persona | channel-post-core-restore | plugin-deps-cleanup | configured-plugin-installs | stale-source-plugin-shadow | tilde-log-path | meeting-transcripts-sqlite | versioned-runtime-deps | cron-scheduled-authority)
+        if node -e '
+          const fs = require("node:fs");
+          const recipe = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+          const step = recipe.steps.at(-1);
+          if (recipe.scenario !== process.argv[2] || step?.id !== "validate" || step.ok !== true) process.exit(1);
+          if (step.outputComplete !== true) process.exit(1);
+          process.stdout.write(step.stderr + step.stdout);
+        ' "$1" "$SCENARIO" >"$BASELINE_CONFIG_VALIDATE_LOG"; then
+          return 0
+        fi
+        ;;
+    esac
+  fi
   if ! openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw config validate >"$BASELINE_CONFIG_VALIDATE_LOG" 2>&1; then
     echo "generated baseline config failed baseline validation" >&2
     openclaw_e2e_print_log "$BASELINE_CONFIG_VALIDATE_LOG" >&2
@@ -3077,7 +3093,7 @@ run_missing_load_path_fixture seed
 if [ "$SCENARIO" = "watchos-direct-node" ]; then
   phase configure-watchos-tls configure_watchos_tls_fixture
 fi
-phase validate-baseline-config validate_baseline_config
+phase validate-baseline-config validate_baseline_config "$CONFIG_COVERAGE_JSON"
 run_missing_load_path_fixture baseline
 phase resolve-candidate resolve_candidate_version
 if [ "$SCENARIO" = base ] && [[ "$baseline_version" == *-beta.* ]] && [ "$CANDIDATE_KIND" = tarball ]; then
