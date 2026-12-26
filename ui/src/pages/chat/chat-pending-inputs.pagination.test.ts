@@ -384,6 +384,33 @@ describe("server-owned pending input pagination", () => {
     expect(host.chatQueue).toEqual([]);
   });
 
+  it.each([
+    { kind: "own message", message: input.message, latestIds: ["latest", "earlier"] },
+    {
+      kind: "command result",
+      message: {
+        role: "user",
+        content: [],
+        provenance: { kind: "internal_system", sourceTool: "exec" },
+      },
+      latestIds: ["latest"],
+    },
+  ])("returns to the latest page after a revoked $kind", async ({ message, latestIds }) => {
+    const revoked = { state: "cancelled", queued: undefined, endCause: "revoked" } as const;
+    const earlier = { ...queuedInput("earlier", 1), ...revoked, message };
+    const latest = queuedInput("latest", 2);
+    const host = makeHost((params: { pendingBefore?: number }) => ({
+      sessionId,
+      pendingInputs: { items: [params.pendingBefore === 2 ? earlier : latest], total: 2 },
+    }));
+    applyChatPendingInputs(host, { items: [latest], total: 2, nextBefore: 2 });
+    const ids = () => getChatPendingInputs(host)?.page.items.map((item) => item.id);
+    await loadChatPendingInputs(host, 2);
+    expect(ids()).toEqual(["earlier"]);
+    await loadChatPendingInputs(host);
+    expect(ids()).toEqual(latestIds);
+  });
+
   it("discovers the whole queue without changing pages and retains it until an exact receipt", async () => {
     let queued = true;
     const oldest = queuedInput("old", 1, "pending:old");
