@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setActivePluginRegistry } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import { createEmptyPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { deleteSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { expect, it, vi } from "vitest";
 import {
@@ -12,15 +14,19 @@ import {
 
 const fixture = createManagerIndexFixture(await import("./index.js"));
 
-const recallConfig = (activeMemory: boolean, vectors = false): OpenClawConfig => ({
-  ...fixture.createConfig({
+const registry = createEmptyPluginRegistry();
+setActivePluginRegistry(registry);
+const recallConfig = (reader: boolean, vectors = false): OpenClawConfig => {
+  registry.memoryTranscriptReaders = reader
+    ? [{ pluginId: "reader", reader: { agentIds: "all" } }]
+    : [];
+  return fixture.createConfig({
     ...(vectors ? {} : { provider: "none" }),
     rememberAcrossConversations: true,
     vectorEnabled: vectors,
     minScore: 0,
-  }),
-  plugins: { entries: { "active-memory": { enabled: activeMemory } } },
-});
+  });
+};
 const seedChat = (sessionId: string, content: string) =>
   fixture.seedSessionTranscript({
     sessionId,
