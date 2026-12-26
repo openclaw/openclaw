@@ -570,6 +570,7 @@ export function createModelSetup(
 
   function closeDiscovery() {
     if (props.inlineCatalog) {
+      wizardReturnFocus = null;
       selectManualProvider("");
       state.manualApiKey = "";
       state.moreSignInOpen = false;
@@ -610,10 +611,12 @@ export function createModelSetup(
       agentLabel: props.agentLabel ?? "",
       credentialChoices: props.credentialChoices ?? [],
       onClose: closeDiscovery,
-      onDiscoveryShown: () => {
+      onDiscoveryOpen: () => {
         if (needsDiscovery) {
           void detect();
         }
+      },
+      onDiscoveryShown: () => {
         if (state.wizardState.phase === "idle") {
           wizardReturnFocus?.focus({ preventScroll: true });
           wizardReturnFocus = null;

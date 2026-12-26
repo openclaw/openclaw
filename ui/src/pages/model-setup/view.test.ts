@@ -619,6 +619,24 @@ describe("renderModelSetup", () => {
     },
   );
 
+  it("reopens Advanced setup with a fresh provider picker while retaining the catalog", () => {
+    const view = props({ embedded: true, inlineCatalog: () => document.createElement("section") });
+    const container = mount(view);
+    const picker = () => container.querySelector(".model-setup-provider-select__trigger");
+    const first = picker();
+    expect(first).not.toBeNull();
+    const catalog = container.firstElementChild;
+    view.discoveryOpen = false;
+    renderSetup(view, container);
+    expect(container.firstElementChild).toBe(catalog);
+    expect(picker()).toBeNull();
+    view.discoveryOpen = true;
+    renderSetup(view, container);
+    expect(container.firstElementChild).toBe(catalog);
+    expect(picker()).not.toBeNull();
+    expect(picker()).not.toBe(first);
+  });
+
   it("notifies the discovery owner only when its own modal is shown", () => {
     const onDiscoveryShown = vi.fn();
     const container = mount(props({ embedded: true, onDiscoveryShown }));

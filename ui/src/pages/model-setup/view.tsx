@@ -308,7 +308,9 @@ function Ready(props: ModelSetupViewProps & { result: SystemAgentSetupDetectResu
         <CandidateRows {...props} />
         <Prepare {...props} />
         <SignIn {...props} />
-        <Manual {...props} detected={props.result} />
+        <Show when={props.discoveryOpen}>
+          <Manual {...props} detected={props.result} />
+        </Show>
       </Show>
     </>
   );
@@ -601,6 +603,11 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
         <openclaw-modal-dialog
           ref={(element) => props.onWizardDialog?.(element)}
           label={t("modelSetup.discovery.title")}
+          prop:onOpenChange={(open) => {
+            if (open) {
+              props.onDiscoveryOpen?.();
+            }
+          }}
           onModal-cancel={() => props.onClose?.()}
           onOverlay-after-show={(event: Event) =>
             event.target === event.currentTarget ? props.onDiscoveryShown?.() : undefined

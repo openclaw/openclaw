@@ -15,6 +15,7 @@ type OptionalOwnerProps =
   | "agentLabel"
   | "credentialChoices"
   | "onClose"
+  | "onDiscoveryOpen"
   | "onDiscoveryShown"
   | "cancellationNotice"
   | "activationUnresolved"

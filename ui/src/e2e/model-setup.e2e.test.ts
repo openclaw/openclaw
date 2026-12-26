@@ -426,8 +426,9 @@ suite.define(() => {
   });
   it("keeps the Close action inside a dense discovery panel before any scrolling", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-      await installSetupGateway(page, {
+      const gateway = await installSetupGateway(page, {
         featureMethods: [rpc.detect],
+        deferredMethods: [rpc.detect],
         methodResponses: {
           [rpc.detect]: {
             candidates: Array.from({ length: 12 }, (_, index) =>
@@ -444,6 +445,11 @@ suite.define(() => {
       await openModelSetup(page, suite.server.baseUrl);
       const panel = page.locator(".model-setup-discovery");
       const close = button(panel, "Close");
+      await gateway.waitForRequest(rpc.detect);
+      await close.waitFor();
+      await gateway.resolveDeferred(rpc.detect);
+      await expectCount(panel.locator("[data-candidate-kind]"), 12);
+      await pollRequestCount(gateway, rpc.detect).toBe(1);
       for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 900 });
         await expect
