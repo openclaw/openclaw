@@ -17,6 +17,41 @@ import {
 const log = { warn: vi.fn() };
 beforeEach(() => log.warn.mockClear());
 
+it("starts the Talk persistence grace period at close, not at early provider cleanup", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const gate = createDeferred();
+    let signal: AbortSignal | undefined;
+    const cleanup = vi.fn(() => {
+      signal = getAsyncWorkSignal();
+      signal?.addEventListener("abort", () => gate.resolve(), { once: true });
+      return gate.promise;
+    });
+    const close = prepareClose([{ connId: "early-provider" }], log);
+    register("early-provider", "realtime-relay", cleanup);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await runWithProcessCleanupBudget(
+        { deadline: performance.now() + 4_000, warn: log.warn },
+        async () => {
+          close.beginProviderClose();
+          expect(cleanup).toHaveBeenCalledOnce();
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(signal?.aborted).toBe(false);
+
+          const draining = close.drain();
+          await vi.advanceTimersByTimeAsync(1_100);
+          expect(signal?.aborted).toBe(true);
+          await draining;
+          expect(cleanup).toHaveBeenCalledOnce();
+        },
+      );
+    } finally {
+      gate.resolve();
+      await Promise.allSettled([close.drain()]);
+      vi.useRealTimers();
+    }
+  }));
+
 it.each(["reopened", "revoked"])("drains cleanup with %s admission", (admission) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const gate = createDeferred();
