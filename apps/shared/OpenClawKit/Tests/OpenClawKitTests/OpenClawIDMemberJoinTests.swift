@@ -57,7 +57,9 @@ struct OpenClawIDMemberJoinTests {
 
     @Test func `invite link and redemption match the TypeScript vectors`() throws {
         let vectors = try Vectors()
-        var link = try OpenClawIDInviteLink(vectors.text("invite", "link"))
+        let invitation = try vectors.text("invite", "link")
+        #expect(throws: OpenClawIDNodeEnrollmentError.invalidLink) { try OpenClawIDInviteLink(invitation + "&v=2") }
+        var link = try OpenClawIDInviteLink(invitation)
         #expect(try link.hostname == vectors.text("hostname"))
         #expect(try link.inviteID == vectors.text("invite", "invite_id"))
         #expect(try link.rootFingerprint == vectors.text("invite", "root_fp"))
@@ -65,8 +67,13 @@ struct OpenClawIDMemberJoinTests {
         let device = try vectors.identity("device_seed_hex")
         let peer = try vectors.identity("peer_seed_hex")
         let redemption = try OpenClawIDMemberJoinClient.redemption(
-            link: &link, clawID: vectors.text("claw_id"), accountID: vectors.text("account_id"), device: device,
-            peer: peer, label: vectors.text("label"), now: vectors.now)
+            link: &link,
+            clawID: vectors.text("claw_id"),
+            accountID: vectors.text("account_id"),
+            device: device,
+            peer: peer,
+            label: vectors.text("label"),
+            now: vectors.now)
         let expected = try vectors.value("redemption")
         // CryptoKit's Ed25519 signatures are randomized: both must verify over identical bytes.
         let fields: Set = ["v", "type", "body", "signer", "alg", "sig"]
@@ -104,7 +111,9 @@ struct OpenClawIDMemberJoinTests {
         let discovery = try Discovery(vectors: vectors, peer: peer.peerKey)
         let trust = TrustStore()
         let client = try OpenClawIDMemberJoinClient(
-            discoveryOrigin: #require(URL(string: "https://discovery.example")), trustStore: trust, http: discovery,
+            discoveryOrigin: #require(URL(string: "https://discovery.example")),
+            trustStore: trust,
+            http: discovery,
             now: { (try? vectors.now) ?? 0 })
         var link = try OpenClawIDInviteLink(vectors.text("invite", "link"))
         let clawID = try await client.clawID(hostname: link.hostname, session: Self.session)
@@ -112,7 +121,11 @@ struct OpenClawIDMemberJoinTests {
         try await client.bind(
             session: Self.session, device: vectors.identity("device_seed_hex"), peer: peer, label: "Example Mac")
         try await client.redeem(
-            &link, clawID: clawID, session: Self.session, device: vectors.identity("device_seed_hex"), peer: peer,
+            &link,
+            clawID: clawID,
+            session: Self.session,
+            device: vectors.identity("device_seed_hex"),
+            peer: peer,
             label: "Example Mac")
         let devicePub = try vectors.text("keys", "device_pub")
         #expect(await discovery.bound == [devicePub])
@@ -128,15 +141,22 @@ struct OpenClawIDMemberJoinTests {
         _ = try OpenClawIDNodeTrust.envelope(redemption, type: "InviteRedemption", signer: devicePub)
         // Pending: the account does not belong to the claw yet, then an approval lists W.
         let pending = try await client.admitted(
-            hostname: link.hostname, clawID: clawID, rootFingerprint: link.rootFingerprint, session: Self.session,
+            hostname: link.hostname,
+            clawID: clawID,
+            rootFingerprint: link.rootFingerprint,
+            session: Self.session,
             peer: peer)
         #expect(pending == nil)
         #expect(await trust.saved == nil)
-        try await discovery.approve(role: "viewer")
+        // Roles are opaque names; a claw-defined role is listed like any other.
+        try await discovery.approve(role: "participant")
         let joined = try await client.admitted(
-            hostname: link.hostname, clawID: clawID, rootFingerprint: link.rootFingerprint, session: Self.session,
+            hostname: link.hostname,
+            clawID: clawID,
+            rootFingerprint: link.rootFingerprint,
+            session: Self.session,
             peer: peer)
-        #expect(joined?.role == "viewer")
+        #expect(joined?.role == "participant")
         #expect(await trust.saved?.peerKey == peer.peerKey)
     }
 
@@ -147,12 +167,17 @@ struct OpenClawIDMemberJoinTests {
         try await discovery.approve(role: "operator")
         let trust = TrustStore()
         let client = try OpenClawIDMemberJoinClient(
-            discoveryOrigin: #require(URL(string: "https://discovery.example")), trustStore: trust, http: discovery,
+            discoveryOrigin: #require(URL(string: "https://discovery.example")),
+            trustStore: trust,
+            http: discovery,
             now: { (try? vectors.now) ?? 0 })
         await #expect(throws: OpenClawIDNodeEnrollmentError.rootMismatch) {
             try await client.admitted(
-                hostname: vectors.text("hostname"), clawID: vectors.text("claw_id"),
-                rootFingerprint: "fp:" + String(repeating: "ab", count: 32), session: Self.session, peer: peer)
+                hostname: vectors.text("hostname"),
+                clawID: vectors.text("claw_id"),
+                rootFingerprint: "fp:" + String(repeating: "ab", count: 32),
+                session: Self.session,
+                peer: peer)
         }
         #expect(await trust.saved == nil)
     }
@@ -162,14 +187,23 @@ struct OpenClawIDMemberJoinTests {
         let vectors = try Vectors()
         let trust = TrustStore()
         try await trust.observe(hostname: vectors.text("hostname"), state: .init(
-            clawID: vectors.text("claw_id"), rootFingerprint: vectors.text("invite", "root_fp"), bindingSequence: 1,
-            snapshotSequence: 1, snapshotIssuedAt: vectors.now, snapshotBindingSequence: 1))
+            clawID: vectors.text("claw_id"),
+            rootFingerprint: vectors.text("invite", "root_fp"),
+            bindingSequence: 1,
+            snapshotSequence: 1,
+            snapshotIssuedAt: vectors.now,
+            snapshotBindingSequence: 1))
         let refresh = {
             try await OpenClawIDDeviceRoute.refresh(
                 hostname: vectors.text("hostname"),
                 discoveryOrigin: #require(URL(string: "https://discovery.example")),
-                peer: vectors.identity("peer_seed_hex"), admission: admission, node: nil, session: Self.session,
-                store: trust, http: Hidden(), now: { (try? vectors.now) ?? 0 })
+                peer: vectors.identity("peer_seed_hex"),
+                admission: admission,
+                node: nil,
+                session: { Self.session },
+                store: trust,
+                http: Hidden(),
+                now: { (try? vectors.now) ?? 0 })
         }
         if admission == .member {
             await #expect(throws: OpenClawIDNodeEnrollmentError.notAdmitted) { _ = try await refresh() }
@@ -178,6 +212,25 @@ struct OpenClawIDMemberJoinTests {
                 _ = try await refresh()
             }
         }
+    }
+
+    @Test func `a renewal outage is not reported as an ended sign in`() async throws {
+        let vectors = try Vectors()
+        let trust = TrustStore()
+        try await trust.observe(hostname: vectors.text("hostname"), state: .init(
+            clawID: vectors.text("claw_id"), rootFingerprint: vectors.text("invite", "root_fp"), bindingSequence: 1,
+            snapshotSequence: 1, snapshotIssuedAt: vectors.now, snapshotBindingSequence: 1))
+        let refresh = { (session: @escaping () async throws -> OpenClawIDDiscoverySession?) in
+            try await OpenClawIDDeviceRoute.refresh(
+                hostname: vectors.text("hostname"),
+                discoveryOrigin: #require(URL(string: "https://discovery.example")),
+                peer: vectors.identity("peer_seed_hex"), admission: .member, node: nil, session: session,
+                store: trust, http: Hidden(), now: { (try? vectors.now) ?? 0 })
+        }
+        await #expect(throws: OpenClawIDDeviceRouteError.renewalUnavailable) {
+            _ = try await refresh { throw OpenClawIDDeviceRouteError.renewalUnavailable }
+        }
+        await #expect(throws: OpenClawIDDeviceRouteError.signInRequired) { _ = try await refresh { nil } }
     }
 
     private struct Hidden: OpenClawIDNodeEnrollmentHTTP {
@@ -195,6 +248,13 @@ struct OpenClawIDMemberJoinTests {
 
         func observe(hostname _: String, state: OpenClawIDNodeTrustState) throws {
             self.observed = try OpenClawIDNodeTrust.mergeObservation(state, with: self.observed)
+        }
+
+        func prepareEnrollment(_ request: OpenClawIDEnrollmentTrustRequest) throws {
+            if let replacement = try request.replacement(for: self.observed) {
+                self.observed = replacement
+                self.saved = nil
+            }
         }
 
         func commit(_ target: OpenClawIDNodeTrustTarget) throws {
@@ -267,11 +327,17 @@ struct OpenClawIDMemberJoinTests {
         private func descriptor() throws -> OpenClawIDCanonicalJSON {
             let now = try self.vectors.now
             let gateway = "ed25519:" + OpenClawIDNodeIdentity.hex(self.gateway.publicKey.rawRepresentation)
-            let binding = try OpenClawIDStatement.sign("ServerBinding", body: .object([
-                "claw_id": .string(self.vectors.text("claw_id")), "hostname": .string(self.vectors.text("hostname")),
-                "k_srv": .string("iroh:" + String(repeating: "5", count: 64)), "k_gw": .string(gateway),
-                "binding_seq": .integer(1), "root_epoch": .integer(1), "issued_at": .integer(now),
-            ]), signer: self.vectors.root)
+            let binding = try OpenClawIDStatement.sign(
+                "ServerBinding",
+                body: .object([
+                    "claw_id": .string(self.vectors.text("claw_id")),
+                    "hostname": .string(self.vectors.text("hostname")),
+                    "k_srv": .string("iroh:" + String(repeating: "5", count: 64)),
+                    "k_gw": .string(gateway),
+                    "binding_seq": .integer(1), "root_epoch": .integer(1),
+                    "issued_at": .integer(now),
+                ]),
+                signer: self.vectors.root)
             return try .object([
                 "v": .integer(1), "claw_id": .string(self.vectors.text("claw_id")), "transport": .string("iroh"),
                 "relay_url": .string("https://relay.example.test"), "root_pub": .string(self.vectors.root.signingKey),

@@ -20,6 +20,8 @@ import ai.openclaw.app.ui.image.safeRemoteImageStore
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,6 +68,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -363,12 +366,16 @@ fun ChatOutboxBubble(
   onRetry: () -> Unit,
   onDelete: () -> Unit,
 ) {
-  val failed = item.status == ChatOutboxStatus.Failed
-  val statusColor = if (failed) ClawTheme.colors.danger else ClawTheme.colors.warning
+  val statusColor =
+    when (item.status) {
+      ChatOutboxStatus.Stopped -> ClawTheme.colors.textMuted
+      ChatOutboxStatus.Failed -> ClawTheme.colors.danger
+      else -> ClawTheme.colors.warning
+    }
   val statusLabel =
     when (item.status) {
       ChatOutboxStatus.Queued -> {
-        nativeString("Queued — sends when reconnected")
+        nativeString("Queued")
       }
 
       ChatOutboxStatus.Sending -> {
@@ -377,6 +384,10 @@ fun ChatOutboxBubble(
 
       ChatOutboxStatus.Accepted -> {
         nativeString("Sent — confirming delivery…")
+      }
+
+      ChatOutboxStatus.Stopped -> {
+        nativeString("Aborted")
       }
 
       ChatOutboxStatus.Failed -> {
@@ -451,12 +462,12 @@ fun ChatOutboxBubble(
         color = statusColor,
         modifier = Modifier.weight(1f),
       )
-      if (failed && retryEnabled) {
+      if (item.canRetry && retryEnabled) {
         ChatOutboxAction(label = nativeString("Retry"), borderColor = ClawTheme.colors.accent, onClick = onRetry)
       }
       // Sending rows are mid-dispatch and accepted rows may already be delivered; both stay
       // action-free until reconciliation resolves them, so a delete can never race a send.
-      if (item.status == ChatOutboxStatus.Queued || failed) {
+      if (item.status == ChatOutboxStatus.Queued || !item.status.isPending) {
         ChatOutboxAction(label = nativeString("Delete"), borderColor = ClawTheme.colors.textMuted, onClick = onDelete)
       }
     }
@@ -753,7 +764,7 @@ fun ChatCodeBlock(
         )
       }
       if (ranges.size == 1) {
-        SelectionContainer {
+        SelectableCode {
           ChatCodeText(highlighted, rememberChatReaderAnchor())
         }
       } else {
@@ -823,7 +834,7 @@ fun ChatCodeBlock(
             // A separator-only range before an over-budget grapheme is already
             // represented by its neighbors; an empty Text would add a blank line.
             if (visibleStart <= visibleEnd) {
-              SelectionContainer {
+              SelectableCode {
                 ChatCodeText(highlighted.subSequence(visibleStart, visibleEnd))
               }
             }
@@ -834,6 +845,14 @@ fun ChatCodeBlock(
       }
     }
   }
+}
+
+@Composable
+private fun SelectableCode(content: @Composable () -> Unit) {
+  SelectionContainer(
+    modifier = Modifier.pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false).consume() } },
+    content = content,
+  )
 }
 
 @Composable

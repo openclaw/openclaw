@@ -1,4 +1,5 @@
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { MAX_TIMER_TIMEOUT_SECONDS } from "@openclaw/normalization-core/number-coercion";
 import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { AgentModelSchema, DecisionModelSchema } from "./zod-schema.agent-model.js";
@@ -9,9 +10,6 @@ export const WorkspaceFileModeSchema = z.enum(["0600", "0620", "0640", "0660"], 
     "Expected an octal string: 0600, 0620, 0640, or 0660 (owner read/write; group access optional)",
 });
 
-/** Persisted client-side summary ceiling; the active model token budget may require less. */
-export const AgentCompactionMaxSummaryCharsSchema = z.number().int().min(1_000).max(200_000);
-
 export const AgentRuntimePolicySchema = z
   .strictObject({
     id: z.string().optional(),
@@ -19,13 +17,9 @@ export const AgentRuntimePolicySchema = z
   .optional();
 
 const AgentModelRuntimeEntrySchema = z.strictObject({
-  /** Optional display/lookup alias for this provider/model entry. */
   alias: z.string().optional(),
-  /** Provider-specific API parameters (e.g., GLM-4.7 thinking mode). */
   params: z.record(z.string(), z.unknown()).optional(),
-  /** Optional agent execution runtime for this specific provider/model entry. */
   agentRuntime: AgentRuntimePolicySchema,
-  /** Additional explicit runtime choices in the model picker; does not change the default. */
   pickerRuntimes: z
     .array(
       z
@@ -38,9 +32,7 @@ const AgentModelRuntimeEntrySchema = z.strictObject({
     )
     .max(8)
     .optional(),
-  /** OpenClaw Code Mode override; omitted inherits the enclosing activation policy. */
   codeMode: z.boolean().optional(),
-  /** Enable streaming for this model (default: true, false for Ollama to avoid SDK issue #1205). */
   streaming: z.boolean().optional(),
 });
 
@@ -63,19 +55,14 @@ export const AgentModelMapSchema = z
   });
 
 export const AgentModelPolicySchema = z.strictObject({
-  /** Model refs allowed for session/run overrides. Empty or omitted allows any model. */
   allow: z.array(z.string()).optional(),
 });
 
 const AgentRuntimeAcpSchema = z
   .strictObject({
-    /** ACP harness adapter id (for example codex, claude). */
     agent: z.string().optional(),
-    /** Optional ACP backend override for this agent runtime. */
     backend: z.string().optional(),
-    /** Optional ACP session mode override. */
     mode: z.enum(["persistent", "oneshot"]).optional(),
-    /** Optional runtime working directory override. */
     cwd: z.string().optional(),
   })
   .optional();
@@ -87,6 +74,18 @@ const AgentRuntimeSchema = z
   ])
   .optional();
 
+/** Canonical agentprofiles namespace/name ref, or automatic selection. */
+export const AgentModelProfileSchema = z.union([
+  z.literal("auto"),
+  z.string().regex(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/),
+]);
+
+export const ActivityRecapTimeoutSecondsSchema = z
+  .number()
+  .int()
+  .positive()
+  .max(MAX_TIMER_TIMEOUT_SECONDS);
+
 export const AgentEntryBaseSchema = z.strictObject({
   id: z.string(),
   name: z.string().optional(),
@@ -97,7 +96,9 @@ export const AgentEntryBaseSchema = z.strictObject({
   cwd: z.string().optional(),
   agentDir: z.string().optional(),
   model: AgentModelSchema.optional(),
+  modelProfile: AgentModelProfileSchema.optional(),
   utilityModel: AgentModelSchema.optional(),
+  activityRecapTimeoutSeconds: ActivityRecapTimeoutSecondsSchema.optional(),
   decisionModel: DecisionModelSchema.optional(),
   models: AgentModelMapSchema.optional(),
   modelPolicy: AgentModelPolicySchema.optional(),
@@ -112,6 +113,7 @@ export const AgentEntryBaseSchema = z.strictObject({
     .optional(),
   bootstrapMaxChars: z.number().int().positive().optional(),
   bootstrapTotalMaxChars: z.number().int().positive().optional(),
+  sharedAgentsDir: z.string().trim().min(1).optional(),
   sharedUserDir: z.string().trim().min(1).optional(),
   experimental: z
     .strictObject({
@@ -123,6 +125,7 @@ export const AgentEntryBaseSchema = z.strictObject({
     .strictObject({
       delegationMode: z.enum(["suggest", "prefer"]).optional(),
       allowAgents: z.array(z.string()).optional(),
+      delegateToolsWithoutOwnAllowlist: z.boolean().optional(),
       delegateToolsTo: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)).optional(),
       model: AgentModelSchema.optional(),
       thinking: z.string().optional(),
@@ -132,12 +135,6 @@ export const AgentEntryBaseSchema = z.strictObject({
   embeddedAgent: z
     .strictObject({
       executionContract: z.union([z.literal("default"), z.literal("strict-agentic")]).optional(),
-    })
-    .optional(),
-  compaction: z
-    .strictObject({
-      /** Override the default persisted client-side summary character ceiling. */
-      maxSummaryChars: AgentCompactionMaxSummaryCharsSchema.optional(),
     })
     .optional(),
   params: z.record(z.string(), z.unknown()).optional(),

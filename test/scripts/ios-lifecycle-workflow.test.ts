@@ -25,6 +25,8 @@ function isTestCommand(command: Command) {
     command.args.some((arg) => arg === "test" || arg === "test-without-building")
   );
 }
+const startsSimulator = ({ tool, args }: Command) =>
+  tool === "simslim" || (tool === "xcrun" && args.includes("bootstatus"));
 const argsFor = (commands: Command[], tool: string) =>
   commands.filter((command) => command.tool === tool).map((command) => command.args);
 const selectedTests = (args: string[]) => args.filter((arg) => arg.startsWith("-only-testing:"));
@@ -52,7 +54,8 @@ const iosStep = findStep("Run focused iOS lifecycle simulator tests");
 const prepareStep = findStep("Prepare iOS simulator");
 const buildStep = findStep("Build iOS app");
 const configureStep = findStep("Configure iOS build and report simulator selection");
-const configuredSteps = [configureStep, prepareStep, buildStep];
+const bootStep = findStep("Boot iOS simulator");
+const configuredSteps = [configureStep, prepareStep, buildStep, bootStep];
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let pythonExecutable: string | undefined;
 
@@ -108,15 +111,11 @@ if (tool === "installer") {
 }
 `,
   );
-  // Exercise the restart helper itself below; this fixture checks workflow ordering.
   for (const tool of ["xcrun", "xcodebuild", "pnpm", "uname", "sysctl", "installer", "simslim"]) {
     const executable = path.join(bin, tool);
     writeFileSync(executable, `#!/bin/sh\nexec '${process.execPath}' '${runner}' '${tool}' "$@"\n`);
     chmodSync(executable, 0o755);
   }
-  // The build runner also uses Python to execute its logged shell command. Only
-  // intercept the restart helper; the inline build wrapper must still execute.
-  // Interpreter identity is stable across cases; wrappers and executions stay fixture-local.
   if (pythonExecutable === undefined) {
     const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
       encoding: "utf8",
@@ -311,20 +310,24 @@ it.skipIf(process.platform === "win32")(
     ).toEqual(["OpenClaw"]);
     expect(environment).not.toContain("IOS_TEST_BUILD_PREPARED=true");
     expect(commands.filter(isTestCommand)).toHaveLength(0);
+    expect(commands.filter(startsSimulator)).toHaveLength(0);
   },
 );
 
 describe("iOS simulator owner selection", () => {
-  it.each(["apps/swabble/Sources/SwabbleKit/Speech.swift", "scripts/lib/swift-toolchain.sh"])(
-    "selects both groups for shared owner %s",
-    (file) => {
-      const selected = resolveIosSimulatorTestSelection([file]);
-      expect(selected).toMatchObject({ voice: { selected: true }, lifecycle: { selected: true } });
-      for (const group of [selected.voice, selected.lifecycle]) {
-        expect(group.reasons.some((reason: string) => reason.includes(file))).toBe(group.selected);
-      }
-    },
-  );
+  it.each([
+    "apps/swabble/Sources/SwabbleKit/Speech.swift",
+    "scripts/lib/swift-toolchain.sh",
+    "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer.swift",
+    "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift",
+    "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatCameraFlipButton.swift",
+  ])("selects both groups for shared owner %s", (file) => {
+    const selected = resolveIosSimulatorTestSelection([file]);
+    expect(selected).toMatchObject({ voice: { selected: true }, lifecycle: { selected: true } });
+    for (const group of [selected.voice, selected.lifecycle]) {
+      expect(group.reasons.some((reason: string) => reason.includes(file))).toBe(group.selected);
+    }
+  });
 
   it("does not force full coverage for an unadmitted job", () => {
     expect(
@@ -379,6 +382,7 @@ it.skipIf(process.platform === "win32").each([
   { owner: "apps/ios/Tests/TalkModeConfigParsingTests.swift", groups: ["voice"] },
   { owner: "apps/ios/Tests/TalkTranscriptCompletionTests.swift", groups: ["voice"] },
   { owner: "apps/ios/Tests/ChatSendHydrationTests.swift", groups: ["lifecycle"] },
+  { owner: "apps/ios/Tests/ChatTypingFocusTests.swift", groups: ["lifecycle"] },
   {
     owner: "apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatSessionsCodingTests.swift",
     groups: ["lifecycle"],
@@ -402,6 +406,7 @@ it.skipIf(process.platform === "win32").each([
   const steps = admittedSimulatorSteps(selection);
   expect(steps).toContain(buildStep);
   expect(steps.includes(prepareStep)).toBe(groups.length > 0);
+  expect(steps.includes(bootStep)).toBe(groups.length > 0);
   const { result, commands, summary } = runSimulatorStep("voice-slim", steps, {
     IOS_SIMULATOR_SELECTION: JSON.stringify(selection),
   });
@@ -410,6 +415,7 @@ it.skipIf(process.platform === "win32").each([
     ({ tool, args }) => tool === "xcodebuild" && args.includes("build-for-testing"),
   );
   expect(builds).toHaveLength(1);
+  expect(commands.slice(0, commands.indexOf(builds[0]!)).some(startsSimulator)).toBe(false);
   expect(builds[0]?.settings).toBe(buildSettings);
   expect(builds[0]?.args).toContain(
     groups.length

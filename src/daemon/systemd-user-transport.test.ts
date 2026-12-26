@@ -26,6 +26,7 @@ import {
 } from "./systemd-service-files.js";
 import {
   readSystemdUserTransport as readTransport,
+  resolveSystemdUserServiceAccount,
   resolveSystemdUserTransport as resolveTransport,
 } from "./systemd-user-transport.js";
 
@@ -291,6 +292,30 @@ it("routes direct root through the machine manager", async () => {
   expect(await readTransport(env)).toEqual({ kind: "machine", user: "root" });
 });
 
+it.each([
+  { uid: 1000, username: "pi", route: "/run/user/1000/bus", account: "pi" },
+  { uid: 1000, username: "pi", route: "machine", account: "admin" },
+  { uid: 0, username: "root", route: "/tmp/dbus-custom", account: "root" },
+])(
+  "names $account when $username with USER=admin reaches $route",
+  async ({ uid, username, route, account }) => {
+    vi.spyOn(process, "geteuid").mockReturnValue(uid);
+    vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), username });
+    env = {
+      ...transportEnv(home),
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${route}`,
+      USER: "admin",
+      LOGNAME: "admin",
+      SUDO_USER: undefined,
+    };
+    exec.mockImplementation(async (_command, args) =>
+      args.includes("--machine") === (route === "machine") ? success(version) : missing,
+    );
+    await resolveTransport(env);
+    expect(await resolveSystemdUserServiceAccount(env)).toBe(account);
+  },
+);
+
 it.each([true, false])("rechecks timed-out admission (%s)", async (privateAvailable) => {
   if (privateAvailable) {
     await privateSocket(home);
@@ -330,7 +355,6 @@ async function stopFixture(latency = 0, failedAttempts = 0, scope: "user" | "sys
     commands: new Array<string>(),
     timeouts: new Array<number | undefined>(),
     warn: vi.fn(),
-    // A custody read can legitimately spend the lease database's five-second busy wait.
     guard: vi.fn<() => void>(() => (f.clock.now += 6000)),
     stop: (custodyMs = 0) =>
       withGatewayServiceUpdateAuthority(

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "../../cron/service.test-harness.js";
 import { createCronServiceState as createCronServiceStateBase } from "../../cron/service/state.js";
 import { onTimer } from "../../cron/service/timer.test-support.js";
@@ -163,7 +164,7 @@ describe("cron service timer seam coverage", () => {
       fire: true;
       state: { revision: number };
     }>();
-    const evaluationEntered = createDeferred();
+    const evaluationEntered = createTestCheckpoint();
     const evaluateCronTrigger = vi.fn(() => {
       evaluationEntered.resolve();
       return evaluation.promise;
@@ -186,11 +187,7 @@ describe("cron service timer seam coverage", () => {
 
     const result = executeJobCore(state, job, controller.signal);
     try {
-      await awaitGateBeforeSettlement(
-        evaluationEntered.promise,
-        result,
-        "Cron did not enter trigger evaluation",
-      );
+      await evaluationEntered.waitBefore(result, "Cron did not enter trigger evaluation");
       expect(evaluateCronTrigger).toHaveBeenCalledOnce();
       controller.abort(new Error("operator cancelled the scheduled run"));
       evaluation.resolve({ kind: "evaluated", fire: true, state: { revision: 2 } });
@@ -201,7 +198,6 @@ describe("cron service timer seam coverage", () => {
       expect(runScriptJob).not.toHaveBeenCalled();
       expect(runIsolatedAgentJob).not.toHaveBeenCalled();
     } finally {
-      // Abort before releasing evaluation so failed assertions cannot start payload work.
       controller.abort(new Error("operator cancelled the scheduled run"));
       evaluation.resolve({ kind: "evaluated", fire: true, state: { revision: 2 } });
       await result.catch(() => undefined);
@@ -281,6 +277,7 @@ describe("cron service timer seam coverage", () => {
       );
       const job = {
         ...createDueScriptJob({ now, sessionTarget: target }),
+        scheduledToolPolicy: { version: 1, mode: "trusted" } as const,
         agentId: undefined,
         sessionKey,
       };
@@ -342,6 +339,31 @@ describe("cron service timer seam coverage", () => {
       },
     });
   });
+
+  it.each([
+    { bestEffort: false, revision: 1 },
+    { bestEffort: true, revision: 2 },
+  ])(
+    "checkpoints a script according to webhook completion (bestEffort=$bestEffort)",
+    async ({ bestEffort, revision }) => {
+      const { state } = scriptFixture(
+        { status: "ok", notify: "report", stateChanged: true, state: { revision: 2 } },
+        { sendCronWebhook: async () => ({ status: "not-delivered", error: "HTTP 503" }) },
+      );
+      await writeJobs({
+        ...createDueScriptJob({ now }),
+        delivery: { mode: "webhook", to: "https://example.test/report", bestEffort },
+      });
+
+      await onTimer(state);
+
+      expect((await readJob()).state).toMatchObject({
+        lastRunStatus: "ok",
+        lastDeliveryStatus: "not-delivered",
+        triggerState: { revision },
+      });
+    },
+  );
 
   it("does not persist script state from a failed run", async () => {
     const { state } = scriptFixture({

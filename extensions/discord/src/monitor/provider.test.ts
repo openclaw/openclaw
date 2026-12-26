@@ -9,7 +9,7 @@ import {
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { RateLimitError, RequestClient } from "../internal/rest.js";
+import { DiscordError, RateLimitError, RequestClient } from "../internal/rest.js";
 import { firstMockArg } from "../test-support/mock-calls.js";
 import {
   baseConfig,
@@ -19,7 +19,10 @@ import {
 } from "../test-support/provider.test-support.js";
 import * as voiceCommands from "../voice/command.js";
 import { DiscordGuildJoinIntroductionListener } from "./listeners.guild-join.js";
-import { formatDiscordDeployErrorDetails } from "./provider.deploy-errors.js";
+import {
+  formatDiscordDeployErrorDetails,
+  formatDiscordDeployErrorMessage,
+} from "./provider.deploy-errors.js";
 import type { runDiscordGatewayLifecycle } from "./provider.lifecycle.js";
 
 const {
@@ -27,6 +30,7 @@ const {
   clientDeployCommandsMock,
   clientFetchUserMock,
   clientGetPluginMock,
+  createAgentComponentControlMock,
   createDiscordMessageHandlerMock,
   createDiscordNativeCommandMock,
   createdBindingManagers,
@@ -126,7 +130,8 @@ describe("monitorDiscordProvider", () => {
       fetchDiscordApplicationId: async () => "app-1",
       probeDiscordApplicationId: probeDiscordApplicationIdMock,
     }));
-    vi.doMock("../token.js", () => ({
+    vi.doMock("../token.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../token.js")>()),
       normalizeDiscordToken: (value?: string) => value,
     }));
     ({ monitorDiscordProvider } = await import("./provider.js"));
@@ -160,6 +165,7 @@ describe("monitorDiscordProvider", () => {
 
   function runProvider(overrides: Partial<Parameters<typeof monitorDiscordProvider>[0]> = {}) {
     return monitorDiscordProvider({
+      channelRuntime: createPluginRuntimeMock().channel,
       scheduler: createTestPluginServiceScheduler(),
       config: baseConfig(),
       runtime: baseRuntime(),
@@ -354,6 +360,17 @@ describe("monitorDiscordProvider", () => {
     } finally {
       createVoiceCommand.mockRestore();
     }
+  });
+
+  it("registers agent components with the host channel runtime", async () => {
+    const channelRuntime = createPluginRuntimeMock().channel;
+    configureAccount({ agentComponents: { enabled: true } });
+
+    await runProvider({ channelRuntime });
+
+    expect(createAgentComponentControlMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ channelRuntime }),
+    );
   });
 
   it("registers the native approval runtime context when exec approvals are enabled", async () => {
@@ -556,26 +573,29 @@ describe("monitorDiscordProvider", () => {
   });
 
   it("formats rejected Discord deploy entries with command details", () => {
-    const details = formatDiscordDeployErrorDetails({
-      status: 400,
-      discordCode: 50035,
-      rawBody: {
-        errors: Object.fromEntries([63, 65, 66, 67].map((index) => [index, { description: {} }])),
-      },
+    const body = {
+      message: "Invalid Form Body",
+      code: 50035,
+      errors: Object.fromEntries([63, 65, 66, 67].map((index) => [index, { description: {} }])),
+    };
+    const error = new DiscordError(new Response(null, { status: 400 }), body);
+    Object.assign(error, {
       deployRequestBody: Array.from({ length: 68 }, (_entry, index) => ({
         name: `command-${index}`,
         description: `description-${index}`,
       })),
     });
 
-    expect(details).toContain("status=400, code=50035, body=");
-    expect(details).toContain("rejected=");
-    for (const index of [63, 65, 66]) {
-      expect(details).toContain(
-        `#${index} fields=description name=command-${index} description="description-${index}"`,
-      );
-    }
-    expect(details).not.toContain("command-67");
+    const details = formatDiscordDeployErrorMessage(error) + formatDiscordDeployErrorDetails(error);
+    const rejected = [63, 65, 66]
+      .map(
+        (index) =>
+          `#${index} fields=description name=command-${index} description="description-${index}"`,
+      )
+      .join("; ");
+    expect(details).toBe(
+      `Invalid Form Body (status=400, code=50035) (body=${JSON.stringify(body)}, rejected=${rejected})`,
+    );
   });
 
   it("skips slash-command lifecycle REST when native commands are disabled", async () => {
@@ -594,39 +614,114 @@ describe("monitorDiscordProvider", () => {
     expect(mockLog(runtime.log)).not.toContain("cleared native commands");
   });
 
-  it.each([
-    ["blocked", { kind: "rejected", status: 401, error: new Error("Unauthorized") }, true],
-    [
-      "recovering",
-      { kind: "unavailable", status: null, error: new Error("fetch failed") },
-      undefined,
-    ],
-  ] as const)(
-    "publishes %s for an application-id failure before gateway startup",
-    async (lifecycle, result, terminalDisconnect) => {
-      const setStatus = vi.fn();
-      probeDiscordApplicationIdMock.mockResolvedValueOnce(result);
-      configureAccount({}, "unparseable.token");
-
-      await expect(runProvider({ setStatus })).rejects.toThrow(
-        "Failed to resolve Discord application id",
+  it.each<{
+    accountId: string;
+    discord: NonNullable<NonNullable<OpenClawConfig["channels"]>["discord"]>;
+    tokenPath: string;
+  }>([
+    {
+      accountId: "default",
+      discord: {
+        token: "fake-discord-channel-token",
+        accounts: { default: { token: "fake-discord-account-token" } },
+      },
+      tokenPath: "channels.discord.accounts.default.token",
+    },
+    {
+      accountId: "work",
+      discord: { token: "fake-discord-channel-token", accounts: { work: {} } },
+      tokenPath: "channels.discord.token",
+    },
+    {
+      accountId: "default",
+      discord: {},
+      tokenPath: "DISCORD_BOT_TOKEN",
+    },
+  ])("names $tokenPath for a 401", async ({ accountId, discord, tokenPath }) => {
+    const { resolveDiscordAccount } =
+      await vi.importActual<typeof import("../accounts.js")>("../accounts.js");
+    const config: OpenClawConfig = { channels: { discord } };
+    const error = new Error("Unauthorized");
+    const message = `Discord rejected the bot token for account "${accountId}" (401). Update ${tokenPath} with the current bot token from the Discord Developer Portal.`;
+    const setStatus = vi.fn();
+    vi.stubEnv("DISCORD_BOT_TOKEN", "fake-discord-env-token");
+    try {
+      resolveDiscordAccountMock.mockReturnValueOnce(
+        resolveDiscordAccount({ cfg: config, accountId }),
       );
+      probeDiscordApplicationIdMock.mockResolvedValueOnce({ kind: "rejected", status: 401, error });
 
+      await expect(runProvider({ config, accountId, setStatus })).rejects.toMatchObject({
+        message,
+        cause: error,
+      });
       expect(setStatus).toHaveBeenCalledWith(
         expect.objectContaining({
           connected: false,
-          lifecycle,
-          terminalDisconnect,
-          lastDisconnect:
-            result.status === null
-              ? expect.not.objectContaining({ status: expect.anything() })
-              : expect.objectContaining({ status: result.status }),
+          lifecycle: "blocked",
+          terminalDisconnect: true,
+          lastDisconnect: expect.objectContaining({ status: 401, error: "Unauthorized" }),
+          lastError: message,
         }),
       );
       expect(clientConstructorOptionsMock).not.toHaveBeenCalled();
       expect(monitorLifecycleMock).not.toHaveBeenCalled();
-    },
-  );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("publishes recovering for an application-id network failure", async () => {
+    const setStatus = vi.fn();
+    probeDiscordApplicationIdMock.mockResolvedValueOnce({
+      kind: "unavailable",
+      status: null,
+      error: new Error("fetch failed"),
+    });
+    configureAccount({}, "fake-discord-probe-token");
+
+    await expect(runProvider({ setStatus })).rejects.toThrow(
+      "Failed to resolve Discord application id",
+    );
+
+    expect(setStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connected: false,
+        lifecycle: "recovering",
+        terminalDisconnect: undefined,
+        lastDisconnect: expect.not.objectContaining({ status: expect.anything() }),
+      }),
+    );
+    expect(clientConstructorOptionsMock).not.toHaveBeenCalled();
+    expect(monitorLifecycleMock).not.toHaveBeenCalled();
+  });
+
+  it("names the rejected token when gateway metadata returns 401", async () => {
+    const token = "fake-discord-gateway-token";
+    const { fetchDiscordGatewayInfoWithTimeout } =
+      await vi.importActual<typeof import("./gateway-metadata.js")>("./gateway-metadata.js");
+    const gatewayError = await fetchDiscordGatewayInfoWithTimeout({
+      token,
+      fetchImpl: async () => new Response("401: Unauthorized", { status: 401 }),
+    }).catch((error: unknown) => error);
+    const gatewayPlugin = await import("./gateway-plugin.js");
+    const registration = vi
+      .spyOn(gatewayPlugin, "waitForDiscordGatewayPluginRegistration")
+      .mockRejectedValueOnce(gatewayError);
+    configureAccount({ applicationId: "123" }, token);
+
+    try {
+      await expect(
+        runProvider({ config: { channels: { discord: { token } } } }),
+      ).rejects.toMatchObject({
+        message:
+          'Discord rejected the bot token for account "default" (401). Update channels.discord.token with the current bot token from the Discord Developer Portal.',
+        cause: gatewayError,
+      });
+    } finally {
+      registration.mockRestore();
+    }
+  });
 
   it("publishes ready and disconnected status across the gateway lifecycle", async () => {
     installGateway(true);

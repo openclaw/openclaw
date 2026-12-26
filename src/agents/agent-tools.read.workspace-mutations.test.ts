@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -10,25 +9,43 @@ import { hostFileTools } from "./agent-tools.mutation.test-support.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("workspace mutations", () => {
-  afterEach(() => __setFsSafeTestHooksForTest());
+  it("creates the file and its parents under one workspace storage effect", async () => {
+    const root = tempDirs.make("openclaw-workspace-write-parents-");
+    let effects = 0;
+    let releases = 0;
+    const { write } = hostFileTools(root, {
+      workspaceOnly: true,
+      prepareHostFileMutation: async () => {
+        effects++;
+        return {
+          assertCurrent: () => expect(releases).toBeLessThan(effects),
+          release: () => {
+            releases++;
+          },
+        };
+      },
+    });
 
-  it("preserves a workspace file when cancelled during native write preparation", async () => {
+    await write("nested/file.txt", "new");
+    expect(await fs.readFile(path.join(root, "nested", "file.txt"), "utf8")).toBe("new");
+    expect(effects).toBe(1);
+    expect(releases).toBe(1);
+  });
+
+  it("preserves a workspace file when cancelled at the worker's mutation grant", async () => {
     const root = tempDirs.make("openclaw-workspace-cancelled-");
     const filePath = path.join(root, "memory.md");
     await fs.writeFile(filePath, "original\n");
-    const canonicalPath = await fs.realpath(filePath);
     const controller = new AbortController();
     const cancelled = new Error("Workspace write cancelled");
-    __setFsSafeTestHooksForTest({
-      beforePinnedWriteParentAdmission: async (targetPath) => {
-        if (targetPath === canonicalPath) {
-          controller.abort(cancelled);
-        }
-      },
-    });
     const { write } = hostFileTools(root, {
       workspaceOnly: true,
       abortSignal: controller.signal,
+      prepareHostFileMutation: async () => ({
+        assertCurrent() {
+          controller.abort(cancelled);
+        },
+      }),
     });
     await expect(write("memory.md", "replacement\n")).rejects.toThrow(cancelled.message);
     expect(await fs.readFile(filePath, "utf8")).toBe("original\n");

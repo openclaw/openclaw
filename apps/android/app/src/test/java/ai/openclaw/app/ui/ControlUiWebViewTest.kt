@@ -1,7 +1,7 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.AppearanceThemeMode
-import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.GatewayControlPage
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Looper
@@ -12,9 +12,15 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -40,7 +46,7 @@ class ControlUiWebViewTest {
     controller.get().setContent {
       OpenClawTheme(themeMode = AppearanceThemeMode.System) {
         ControlUiWebView(
-          page = NodeRuntime.GatewayControlPage(baseUrl = "https://gateway.example.test", tlsFingerprintSha256 = null),
+          page = GatewayControlPage(baseUrl = "https://gateway.example.test", tlsFingerprintSha256 = null),
           url = url,
           interactive = interactive,
           onExternalLink = external::add,
@@ -66,6 +72,80 @@ class ControlUiWebViewTest {
       interactive = false
       idleMainLooper()
       assertSame(preview, findWebView(controller.get().window.decorView))
+    } finally {
+      controller.pause().stop().destroy()
+      idleMainLooper()
+    }
+  }
+
+  @Test
+  @Config(sdk = [31])
+  fun desktopResizeRetainsTheViewerButTargetAndAuthenticationReplacementDoNot() {
+    val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    var page by mutableStateOf(GatewayControlPage("https://gateway.example.test", null, connectAuth = { _, _ -> JsonObject(emptyMap()) }))
+    var source by mutableStateOf("desktop-proof")
+    var height by mutableStateOf(600.dp)
+    var interactive by mutableStateOf(true)
+    var showing by mutableStateOf(true)
+    controller.get().setContent {
+      OpenClawTheme(themeMode = AppearanceThemeMode.System) {
+        Box(Modifier.height(height)) {
+          ControlUiScreenFrame(
+            title = "Desktop",
+            icon = SettingsRoute.Desktop.icon,
+            onBack = {},
+            compact = height < 240.dp,
+          ) {
+            if (showing) {
+              DesktopViewer(page = page, isConnected = true, source = source, interactive = interactive, onBack = { showing = false })
+            }
+          }
+        }
+      }
+    }
+    try {
+      idleMainLooper()
+      val original = requireNotNull(findWebView(controller.get().window.decorView))
+      assertTrue(original.url.orEmpty().startsWith("https://gateway.example.test/focus/desktop/source/desktop-proof"))
+      height = 180.dp
+      interactive = false
+      idleMainLooper()
+      assertSame(original, findWebView(controller.get().window.decorView))
+      height = 600.dp
+      interactive = true
+      idleMainLooper()
+      assertSame(original, findWebView(controller.get().window.decorView))
+
+      source = "replacement-proof"
+      idleMainLooper()
+      val retargeted = requireNotNull(findWebView(controller.get().window.decorView))
+      assertNotSame(original, retargeted)
+      assertTrue(retargeted.url.orEmpty().startsWith("https://gateway.example.test/focus/desktop/source/replacement-proof"))
+      page = GatewayControlPage("https://gateway.example.test", null, connectAuth = { _, _ -> JsonObject(emptyMap()) })
+      idleMainLooper()
+      assertNotSame(retargeted, findWebView(controller.get().window.decorView))
+
+      val active = requireNotNull(findWebView(controller.get().window.decorView))
+      val client = active.webViewClient
+      assertTrue(client.shouldOverrideUrlLoading(active, BrowserNavigationRequest("https://external.example.test/")))
+      idleMainLooper()
+      assertSame(active, findWebView(controller.get().window.decorView))
+      assertTrue(client.shouldOverrideUrlLoading(active, BrowserNavigationRequest("https://gateway.example.test/")))
+      idleMainLooper()
+      assertNull(findWebView(controller.get().window.decorView))
+
+      showing = true
+      idleMainLooper()
+      val reopened = requireNotNull(findWebView(controller.get().window.decorView))
+      assertNotSame(active, reopened)
+      assertTrue(reopened.url.orEmpty().startsWith("https://gateway.example.test/focus/desktop/source/replacement-proof"))
+      assertTrue(client.shouldOverrideUrlLoading(active, BrowserNavigationRequest("https://gateway.example.test/")))
+      idleMainLooper()
+      assertSame(reopened, findWebView(controller.get().window.decorView))
+
+      page = page.copy(tlsFingerprintSha256 = "task-proof-pin")
+      idleMainLooper()
+      assertNull(findWebView(controller.get().window.decorView))
     } finally {
       controller.pause().stop().destroy()
       idleMainLooper()
@@ -203,7 +283,10 @@ class ControlUiWebViewTest {
     return null
   }
 
-  private fun idleMainLooper() = shadowOf(Looper.getMainLooper()).idle()
+  private fun idleMainLooper() {
+    Snapshot.sendApplyNotifications()
+    shadowOf(Looper.getMainLooper()).idle()
+  }
 
   private data class MountedControlUiWebView(
     val controller: org.robolectric.android.controller.ActivityController<ComponentActivity>,
@@ -216,7 +299,7 @@ class ControlUiWebViewTest {
   }
 }
 
-private class BrowserNavigationRequest(
+internal class BrowserNavigationRequest(
   rawUrl: String,
   private val gesture: Boolean = false,
 ) : WebResourceRequest {
@@ -246,7 +329,7 @@ private object CrashedRenderProcessDetail : RenderProcessGoneDetail() {
 private fun TestControlUiWebView() {
   ControlUiWebView(
     page =
-      NodeRuntime.GatewayControlPage(
+      GatewayControlPage(
         baseUrl = "http://127.0.0.1",
         tlsFingerprintSha256 = null,
       ),

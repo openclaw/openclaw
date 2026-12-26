@@ -13,7 +13,9 @@ service, release, or publication step is part of this workflow.
 
 Pull requests from branches in the canonical repository run focused validation,
 including drafts, when a benchmark source, test, guide, workflow, or Knip entry
-changes. This job checks out the exact PR head and runs the focused tests on
+changes. After installing the pinned parser, the job skips validation if the only
+watched change is verified ordinary commentary in the Knip configuration. A mixed
+benchmark change or an unavailable comparison retains validation. The job checks out the exact PR head and runs the focused tests on
 Node 24.22.1, including real-process timeout and cancellation contracts, plus
 type, lint, format, workflow and Knip checks. It does not run the fifteen-flow
 baseline or upload a measurement artifact. The baseline remains manual-only.
@@ -44,9 +46,10 @@ workloads to these reviewed canonical repository commits:
 
 - Historical default: `79f5aeb133830a1db60b55cff3cf7a617086aa07`.
 - Reviewed landed workload: `ba284782cf1705d7e5f1f085b9cdefbb55932af6`.
+- December workload: `1b3297c99cd5eb1710aa00fcf0bf9641c5997068`.
 
 Defaults remain the historical workload, `all`, and `5`. Runtime validation rejects
-all other SHAs, including well-formed ones, before either checkout. Two mutually
+all other SHAs, including well-formed ones, before either checkout. Three mutually
 exclusive checkout steps use literal commit refs; the selected checkout identity
 is verified before installation. Adding a hosted workload requires a reviewed
 workflow change. The local CLI remains general and accepts `--workload-sha`.
@@ -57,10 +60,17 @@ The action-level cache switches remain off, but they do not revoke the runner's
 cache tokens. The fixed reviewed source choices restrict execution authority;
 input syntax checks alone do not establish that trust.
 
-For the first single-flow qualification, select the reviewed landed workload,
+Both older workloads reject the main/full profile because their canonical
+planner emits 70 jobs against its 69-job limit. Their failed runs are not
+baselines, and the workload choices remain available for reproduction.
+
+For the first single-flow qualification, select the December workload,
 `main`, and `1` to exercise the main-planning admission. A successful single flow proves
 that selected planning path works; it is not a fifteen-flow baseline or a repeatability result. The
-historical default main case can fail the frozen planner's job-cap admission;
+December workload has its own canonical planner policy and is not a comparable
+before/after arm for either failed workload. Qualify `cron` and `discord`
+individually against that same revision before collecting all fifteen flows.
+The historical default main case can fail the frozen planner's job-cap admission;
 selecting a different workload or case does not change that planner policy.
 
 Each of five repetitions runs these cases in order, without overlap:

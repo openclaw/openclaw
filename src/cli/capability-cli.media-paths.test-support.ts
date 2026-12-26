@@ -9,7 +9,6 @@ import type {
 import { defaultRuntime } from "../runtime.js";
 import { runCap } from "./capability-cli.test-harness.js";
 
-/** Audio and video `--file` paths resolve like the OS does; `--model` pins the requested model. */
 export function registerMediaPathCapabilityCliTests({
   mocks,
   tempDirs,
@@ -62,11 +61,14 @@ export function registerMediaPathCapabilityCliTests({
     },
   );
 
-  it("reports the recorded reason audio transcription was skipped", async () => {
-    mocks.transcribeAudioFile.mockResolvedValueOnce({
+  it.each([
+    ["audio", "transcribe", "memo.wav", mocks.transcribeAudioFile],
+    ["video", "describe", "clip.mp4", mocks.describeVideoFile],
+  ] as const)("reports the recorded reason %s was skipped", async (kind, action, file, runtime) => {
+    runtime.mockResolvedValueOnce({
       text: undefined,
       decision: {
-        capability: "audio",
+        capability: kind,
         outcome: "skipped",
         attachments: [
           {
@@ -78,11 +80,9 @@ export function registerMediaPathCapabilityCliTests({
         ],
       },
     });
-    await expect(runCap("infer", "audio", "transcribe", "--file", "memo.wav")).rejects.toThrow(
-      "exit 1",
-    );
+    await expect(runCap("infer", kind, action, "--file", file)).rejects.toThrow("exit 1");
     expect(defaultRuntime.error).toHaveBeenCalledWith(
-      expect.stringContaining("Exceeds 4096 bytes."),
+      expect.stringContaining(`Cannot ${action} ${path.resolve(file)}: Exceeds 4096 bytes.`),
     );
   });
 

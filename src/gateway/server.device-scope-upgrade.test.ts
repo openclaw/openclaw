@@ -276,6 +276,17 @@ describe("live device scope upgrade", () => {
     });
   });
 
+  test.each(["operator.session-share.read", "operator.session-share.steer"])(
+    "keeps %s out of ordinary device approvals",
+    async (scope) => {
+      const device = await openLimitedDevice(scope);
+      const request = await requestUpgrade(device.ws, ["operator.read", scope]);
+      expect(request).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
+      const { pending } = await devicePairing.listDevicePairing();
+      expect(pending.map((entry) => entry.deviceId)).not.toContain(device.deviceId);
+    },
+  );
+
   test("rejects a requested scope set narrower than the live connection", async () => {
     const limited = await openLimitedDevice("live-scope-upgrade-narrower");
     const response = await requestUpgrade(limited.ws, ["operator.approvals"]);

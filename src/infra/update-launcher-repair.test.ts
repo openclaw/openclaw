@@ -14,11 +14,6 @@ const GROUP = "v11/926ea0a51a5e60b563a5c9f5e53c1fda01ec614676ee4355740d8c425a806
 const STAGE = ".openclaw-update-native-lgohdt";
 const quoted = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
-/**
- * The live launcher an earlier updater published, as captured after a pnpm
- * `2026.11.4 -> 2026.11.5` update: every exec line and NODE_PATH name the removed
- * stage, and only the `cmd-shim-target` comment names the live install.
- */
 function publishedShim(
   home: string,
   recorded: string,
@@ -54,7 +49,6 @@ async function pnpmHome(base: string, globalName = "global", homeName = "pnpm-ho
     'console.log("live 2026.11.5", process.env.NODE_PATH ?? "");\n',
   );
   await fs.mkdir(path.join(home, "bin"));
-  // The shim prefers `$basedir/node`; this one reports exactly what the shell passed it.
   await fs.writeFile(
     path.join(home, "bin", "node"),
     `#!/bin/sh\n[ -e "$1" ] || { echo "missing: $1" >&2; exit 1; }\nprintf '%s\\n%s\\n' "$1" "$NODE_PATH"\n`,
@@ -62,7 +56,8 @@ async function pnpmHome(base: string, globalName = "global", homeName = "pnpm-ho
   );
   const launcher = path.join(home, "bin", "openclaw");
   const recorded = path.join(packageRoot, "openclaw.mjs");
-  await fs.writeFile(launcher, publishedShim(home, recorded), { mode: 0o755 });
+  await fs.writeFile(launcher, publishedShim(home, recorded));
+  await fs.chmod(launcher, 0o755);
   return { home, packageRoot, launcher };
 }
 
@@ -73,11 +68,8 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
 
   it.each([
     ["global", "pnpm-home"],
-    // An apostrophe below the pnpm home: the live target and NODE_PATH need `'\''`.
     ["team's global", "pnpm-home"],
-    // An apostrophe above it: pnpm spells the stage itself with `'\''` in NODE_PATH.
     ["global", "team's base/pnpm-home"],
-    // Every character a single-quoted word carries literally; `$'` is also a JS replacement token.
     [`odd "dir" $HOME $' \\ global`, "pnpm-home"],
   ])(
     "rewrites a launcher left pointing at the removed stage to the live install (%s under %s)",
@@ -85,17 +77,14 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
       withTestDir({ prefix: "launcher-repair-" }, async (base) => {
         const { home, packageRoot, launcher } = await pnpmHome(base, globalName, homeName);
         await expect(runFile(launcher)).rejects.toThrow();
-        // A FIFO with no writer on PATH would block any reader; the scan must skip it.
         await fs.mkdir(path.join(base, "fifo-bin"));
         await runFile("mkfifo", [path.join(base, "fifo-bin", "openclaw")]);
-        // A custom global directory name is found through PNPM_HOME, not the path layout.
         const env = { PNPM_HOME: home, PATH: path.join(base, "fifo-bin") };
         const launcherFacts = async () => {
           const stat = await fs.stat(launcher, { bigint: true });
           return [await fs.readFile(launcher, "utf8"), stat.mtimeNs, stat.ino, stat.mode];
         };
         const stale = await launcherFacts();
-        // Doctor's pending check reads the same facts and changes nothing.
         await expect(hasPublishedPnpmLauncherRepairWork({ root: packageRoot, env })).resolves.toBe(
           true,
         );
@@ -108,7 +97,6 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
         expect(repaired).toEqual([
           expect.objectContaining({ file: launcher, stage: path.join(home, STAGE) }),
         ]);
-        // The repaired shim still parses as shell and hands the exact live paths to node.
         const { stdout } = await runFile(launcher);
         const live = path.join(home, globalName, GROUP, "node_modules");
         const [entry, nodePath, end] = stdout.split("\n");
@@ -119,7 +107,6 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
         ]);
         expect((await fs.stat(launcher)).mode & 0o777).toBe(0o755);
         expect(await fs.readFile(launcher, "utf8")).not.toContain(STAGE);
-        // Repaired once; a second pass finds a current launcher and leaves no staging behind.
         await expect(repairPublishedPnpmLaunchers({ root: packageRoot, env })).resolves.toEqual({
           repaired: [],
           failed: [],
@@ -133,8 +120,6 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
 
   it("repairs a pnpm 11 grouped launcher from the Gateway's real package path without PNPM_HOME", async () =>
     withTestDir({ prefix: "launcher-repair-pnpm11-" }, async (base) => {
-      // Captured after a pnpm 11.28.13 update: the hash link selects a group whose
-      // project-local `.pnpm` store holds the package, and NODE_PATH names that live group.
       const { home, launcher } = await pnpmHome(base);
       const hashEntry = path.join(home, "global", "v11", "9440847f");
       const group = path.join(home, "global", "v11", "708-1a1f51a997e");
@@ -153,7 +138,6 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
       );
       await expect(runFile(launcher)).rejects.toThrow();
 
-      // The Gateway knows only its real path; pnpm's home comes from that path's layout.
       const { repaired, failed } = await repairPublishedPnpmLaunchers({
         root: realRoot,
         env: { PATH: path.join(base, "empty-path") },
@@ -167,12 +151,26 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
       expect([path.resolve(entry ?? ""), liveNodePath]).toEqual([recorded, nodePath]);
     }));
 
+  it("does not load a standalone executable that PATH lists as openclaw", async () =>
+    withTestDir({ prefix: "launcher-repair-standalone-" }, async (base) => {
+      const { home, packageRoot, launcher } = await pnpmHome(base);
+      await fs.truncate(launcher, 64 * 1024 * 1024);
+      const readFile = vi.spyOn(fs, "readFile");
+      const env = { PATH: path.join(home, "bin") };
+
+      expect(await repairPublishedPnpmLaunchers({ root: packageRoot, env })).toEqual({
+        repaired: [],
+        failed: [],
+      });
+      expect(await hasPublishedPnpmLauncherRepairWork({ root: packageRoot, env })).toBe(false);
+      expect(readFile.mock.calls.map(([file]) => file)).not.toContain(launcher);
+    }));
+
   it("leaves another account's launcher unchanged and reports why", async () =>
     withTestDir({ prefix: "launcher-repair-owner-" }, async (base) => {
       const { home, packageRoot, launcher } = await pnpmHome(base);
       const before = await fs.readFile(launcher, "utf8");
       const owner = (await fs.stat(launcher)).uid;
-      // This process now runs as a different account than the launcher's owner.
       vi.spyOn(process, "getuid").mockReturnValue(owner + 1);
 
       const { repaired, failed } = await repairPublishedPnpmLaunchers({
@@ -207,8 +205,6 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
 
   it("relocates a lexical shim from the bin path its shell and detection use", async () =>
     withTestDir({ prefix: "launcher-repair-lexical-" }, async (base) => {
-      // pnpm 10 shims resolve `$basedir` lexically. Here `bin` is a link into a directory
-      // two levels deeper, so the physical directory would resolve `../` elsewhere.
       const { home, packageRoot, launcher } = await pnpmHome(base);
       const realBin = path.join(base, "elsewhere", "deeper", "bin");
       await fs.mkdir(path.dirname(realBin), { recursive: true });
@@ -234,7 +230,6 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
 
       expect(failed).toEqual([]);
       expect(repaired).toEqual([expect.objectContaining({ file: launcher })]);
-      // Node resolves its entry argument lexically, from the bin path the shell reached.
       const live = `../global/${GROUP}/node_modules/openclaw/openclaw.mjs`;
       expect(await fs.readFile(launcher, "utf8")).toContain(`"\${basedir}"/${live} `);
       expect(path.resolve(home, "bin", live)).toBe(path.join(packageRoot, "openclaw.mjs"));
@@ -250,14 +245,12 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
       const { home, packageRoot, launcher } = await pnpmHome(base);
       let root = packageRoot;
       if (scenario === "stage still present") {
-        // A live stage belongs to an update in progress, not a leftover.
         await fs.mkdir(path.join(home, STAGE));
       } else if (scenario === "another installation") {
         root = path.join(base, "other", "openclaw");
         await fs.mkdir(root, { recursive: true });
         await fs.writeFile(path.join(root, "openclaw.mjs"), "");
       } else {
-        // The recorded entry is this installation's, but not the stage's live counterpart.
         const moved =
           scenario === "recorded target elsewhere"
             ? path.join(home, "global", "v11", "other-group", "openclaw.mjs")
@@ -273,7 +266,6 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
       }
       const before = await fs.readFile(launcher, "utf8");
 
-      // PNPM_HOME presents the launcher in every case, so each guard must refuse it.
       await expect(
         hasPublishedPnpmLauncherRepairWork({ root, env: { PNPM_HOME: home } }),
       ).resolves.toBe(false);

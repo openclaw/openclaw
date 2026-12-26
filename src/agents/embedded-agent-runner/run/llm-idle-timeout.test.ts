@@ -388,19 +388,20 @@ describe("streamWithIdleTimeout", () => {
     }
   });
 
-  it.each(["structural", "notified", "skew"] as const)(
+  it.each(["silent", "structural", "notified", "skew"] as const)(
     "restores the full idle budget after pre-stream tool activity (%s)",
     async (progress) => {
       const chunks =
-        progress !== "notified"
-          ? ([
-              [10, "first"],
-              [55, "second"],
-              [100, "third"],
-              [145, "fourth"],
-            ] as const)
-          : ([[80, "late"]] as const);
-      // The stale timestamp must be consumed once, not shorten later budgets.
+        progress === "silent"
+          ? []
+          : progress !== "notified"
+            ? ([
+                [10, "first"],
+                [55, "second"],
+                [100, "third"],
+                [145, "fourth"],
+              ] as const)
+            : ([[80, "late"]] as const);
       vi.advanceTimersByTime(1);
       notifyToolActivity(TEST_RUN);
       vi.advanceTimersByTime(20);
@@ -413,14 +414,24 @@ describe("streamWithIdleTimeout", () => {
       }
       const watched = sourceFixture(source, { runId: TEST_RUN });
       const iterator = (await watched.stream)[Symbol.asyncIterator]();
-      if (progress === "notified") {
+      if (progress === "silent") {
+        const next = iterator.next().catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(49);
+        expect(watched.onTimeout).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(watched.onTimeout).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ name: "LlmIdleTimeoutError" }),
+        );
+        expect(watched.signal()?.aborted).toBe(true);
+        expect(await next).toBe(watched.onTimeout.mock.calls[0]?.[0]);
+        source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
+      } else if (progress === "notified") {
         const next = iterator.next();
         setTimeout(() => notifyLlmRequestActivity(watched.signal()), 20);
         setTimeout(() => notifyLlmRequestActivity(watched.signal()), 40);
         await expectDelta(next, 80, "late");
       } else {
         await expectDelta(iterator.next(), 10, "first");
-        // Structural yields remain progress beyond the original two idle windows.
         for (const delta of ["second", "third", "fourth"]) {
           await expectDelta(iterator.next(), 45, delta);
         }
@@ -544,7 +555,6 @@ describe("streamWithIdleTimeout parked consumer", () => {
       api: "openai-chatgpt-responses",
       stopReason: "toolUse",
     });
-    // Match attempt-stream's production order: repair inside the watchdog.
     const watched = sourceFixture(
       source,
       undefined,
@@ -561,7 +571,6 @@ describe("streamWithIdleTimeout parked consumer", () => {
     });
     await expect(iterator.next()).resolves.toMatchObject({ value: { type: "toolcall_delta" } });
 
-    // Finish the producer between fragments, while the consumer handles the prefix.
     source.push({ type: "toolcall_delta", contentIndex: 0, delta: 'safe.txt"}', partial: message });
     source.push({
       type: "toolcall_end",
@@ -608,7 +617,6 @@ describe("streamWithIdleTimeout parked consumer", () => {
     const iterator = (await watched.stream)[Symbol.asyncIterator]();
     await expect(iterator.next()).resolves.toMatchObject({ done: false });
 
-    // Producer finishes while the consumer has not drained the terminal event.
     await vi.advanceTimersByTimeAsync(500);
     expect(watched.onTimeout).not.toHaveBeenCalled();
     expect(watched.signal()?.aborted).toBe(false);
@@ -655,7 +663,6 @@ it.each([
           stopReason: "aborted",
         });
         source.push({ type: "error", reason: "aborted", error });
-        // The producer finished in budget; a parked consumer may read it later.
         await vi.advanceTimersByTimeAsync(250);
         await expect(iterator.next()).resolves.toMatchObject({ value: { error } });
         return;
@@ -668,7 +675,6 @@ it.each([
       await vi.advanceTimersByTimeAsync(1);
       expect(outcome).toMatchObject({ name: "AbortError", cause: reason });
       expect(timedOut).not.toHaveBeenCalled();
-      // Caller preemption cannot release possibly write-capable producer cleanup.
       expect(work.hasPendingWork).toBe(true);
     } finally {
       source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));

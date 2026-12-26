@@ -45,7 +45,6 @@ export type UsageJsonExport = {
 };
 
 export type UsageRouteData = {
-  // Client identity alone cannot distinguish provider replacement or reconnect epochs.
   gateway: ApplicationContext["gateway"];
   gatewaySnapshot: ApplicationGatewaySnapshot;
   query: {
@@ -85,8 +84,8 @@ export type UsageDisplayState = {
 export type UsageDetailPresentation = {
   timeSeriesMode: "cumulative" | "per-turn";
   timeSeriesBreakdownMode: "total" | "by-type";
-  timeSeriesCursorStart: number | null; // Start of selected range (null = no selection)
-  timeSeriesCursorEnd: number | null; // End of selected range (null = no selection)
+  timeSeriesCursorStart: number | null;
+  timeSeriesCursorEnd: number | null;
 };
 
 export type { SessionLogEntry } from "../../../../src/infra/session-cost-usage.types.js";

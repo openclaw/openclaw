@@ -15,6 +15,7 @@ import * as attachmentFrameBudget from "../../shared/chat-attachment-frame-budge
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as artifactBase64 from "../artifacts-base64.js";
+import { expectRpcFailure, expectRpcSuccess } from "../rpc-frame.test-support.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { artifactsHandlers } from "./artifacts.js";
 import {
@@ -185,12 +186,9 @@ describe("artifacts RPC handlers", () => {
     expect(expired).not.toHaveProperty("localPath");
     const selected = { ...query, artifactId: initial.id };
     expect(expectOkPayload((await getArtifact(selected)).calls)).toEqual({ artifact: expired });
-    expect((await downloadArtifact(selected)).calls[0]).toMatchObject({
-      ok: false,
-      error: {
-        message: "file expired (scratch cleaned after 24 h)",
-        details: { type: "artifact_file_expired" },
-      },
+    expectRpcFailure((await downloadArtifact(selected)).calls[0], {
+      message: "file expired (scratch cleaned after 24 h)",
+      details: { type: "artifact_file_expired" },
     });
   });
 
@@ -214,9 +212,9 @@ describe("artifacts RPC handlers", () => {
       },
     );
 
-    expect(calls[0]).toMatchObject({
-      ok: false,
-      error: { code: "INVALID_REQUEST", message: expect.stringContaining("agent") },
+    expectRpcFailure(calls[0], {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("agent"),
     });
   });
 
@@ -494,19 +492,16 @@ describe("managed artifact lifecycle", () => {
       context: { getRuntimeConfig: () => ({}) } as never,
     });
 
-    expect(calls[0]).toMatchObject({
-      ok: true,
-      payload: {
-        artifacts: [
-          {
-            id: "artifact_managed_media_11111111-1111-4111-8111-111111111111",
-            type: "file",
-            title: "report.csv",
-            mimeType: "text/csv",
-            sizeBytes: 12,
-          },
-        ],
-      },
+    expectRpcSuccess(calls[0], {
+      artifacts: [
+        {
+          id: "artifact_managed_media_11111111-1111-4111-8111-111111111111",
+          type: "file",
+          title: "report.csv",
+          mimeType: "text/csv",
+          sizeBytes: 12,
+        },
+      ],
     });
   });
   it.each([undefined, 480])(
@@ -683,7 +678,6 @@ describe("artifact download lookup", () => {
     const download = await downloadArtifact({
       sessionKey: "agent:main:main",
       artifactId: secondArtifactId,
-      // Internal callers without a live connection retain the inline fallback.
       transport: "http",
     });
     const downloadPayload = expectOkPayload(download.calls) as {

@@ -1,20 +1,5 @@
-/**
- * Stream long answers through the production visible-text filters in 98-character chunks.
- * A JSON fence activates the tool-call checkpoint before ordinary newline-delimited prose.
- * Run the same command on base and candidate; allocation sampling includes collected objects.
- *
- * node --import ./scripts/tsx.mjs scripts/perf/text-projection-append-measure.ts \
- *   --mode timing --output .local/text-projection-timing.json
- * Repeat with --mode allocation --check-scaling (separate from timing); optional --turns 10 --chunk 98.
- * Use --workload reasoning to measure four successive 50-delta windows of a 22k-character
- * answer with repeated code fences and reasoning tags. Allocation per delta should remain
- * flat across windows. Compare the same script on base and candidate; use --turns 3 for
- * this workload. Correctness and delta replay run separately, outside measured windows.
- * This owner measurement supplements, not replaces, a matched Gateway load test.
- */
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -24,7 +9,11 @@ import {
 } from "../../src/agents/embedded-agent-utils.js";
 import { assistantVisibleTextFilters } from "../../src/shared/text/assistant-visible-text.js";
 import { createTextProjection } from "../../src/shared/text/text-projection.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import {
+  startCollectedHeapSampling,
+  startConnectedHeapSampling,
+  sumSampledHeapBytes,
+} from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -95,11 +84,7 @@ if (values.workload === "reasoning") {
       const projection = createAssistantVisibleStreamText("final_answer");
       for (const [window, windowChunks] of chunkWindows.entries()) {
         if (values.mode === "allocation") {
-          await inspector.post("HeapProfiler.startSampling", {
-            samplingInterval: 4096,
-            includeObjectsCollectedByMajorGC: true,
-            includeObjectsCollectedByMinorGC: true,
-          });
+          await startConnectedHeapSampling(inspector, 4096);
         }
         const cpu = process.cpuUsage();
         const started = performance.now();
@@ -111,9 +96,7 @@ if (values.workload === "reasoning") {
         let sampledBytes: number | undefined;
         if (values.mode === "allocation") {
           const { profile } = await inspector.post("HeapProfiler.stopSampling");
-          const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-            node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-          sampledBytes = sum(profile.head);
+          sampledBytes = sumSampledHeapBytes(profile.head);
         }
         assert.equal(projection.text, oracle[(window + 1) * 50 - 1]);
         windows.push({
@@ -183,9 +166,7 @@ for (const size of [16_384, 65_536, 262_144]) {
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
     inspector.disconnect();
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     await writeFile(`${output}.${size}.heapprofile`, JSON.stringify(profile));
   }
   results.push({
@@ -206,6 +187,5 @@ if (values["check-scaling"]) {
   assert(previous?.sampledBytesPerTurn !== undefined && current?.sampledBytesPerTurn !== undefined);
   const inputGrowth = current.sourceCharacters / previous.sourceCharacters;
   const allocationGrowth = current.sampledBytesPerTurn / previous.sampledBytesPerTurn;
-  // Allow twice the input growth for sampling/JIT variation, but reject quadratic copying.
   assert(allocationGrowth <= inputGrowth * 2, `superlinear allocation growth: ${allocationGrowth}`);
 }

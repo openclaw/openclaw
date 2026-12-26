@@ -47,7 +47,6 @@ it("adopts a peer process publication on a retained connection", async () => {
     )
     .run(finishedAtMs, finishedAtMs, run.runId);
 
-  // The restarted Gateway's watcher publishes from another process once the grace expires.
   const peer = new DatabaseSync(opened.path);
   try {
     peer.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION};
@@ -58,7 +57,6 @@ it("adopts a peer process publication on a retained connection", async () => {
 
   expect(() => assertCurrentStateRuntimeSchema(retained, opened.path)).not.toThrow();
 
-  // The updater's other read connections admit the published header.
   const reader = openNodeSqliteDatabase(opened.path, { readOnly: true });
   try {
     admitStateSchemaFacts(reader, opened.path);
@@ -83,7 +81,6 @@ it("adopts a peer process publication on a retained connection", async () => {
 it("admits a peer process publication for existing-schema writes", async () => {
   const options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("state-peer-existing-write-") } };
   const { opened } = await openDeferredState(options);
-  // The Gateway's watcher publishes the deferred version while a plugin lease write waits to BEGIN.
   const peer = spawn(
     process.execPath,
     [

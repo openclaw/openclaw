@@ -12,6 +12,7 @@ import type {
   OpenClawAgentDatabase,
   OpenClawAgentDatabaseOptions,
 } from "../../state/openclaw-agent-db.js";
+import { deferTrajectoryLogRemoval } from "../../trajectory/runtime-log.js";
 import { persistSessionTranscriptArchive } from "./session-accessor.sqlite-archive-store-kernel.js";
 import type {
   MaterializedSessionStateDeletePlan,
@@ -46,7 +47,12 @@ import {
   collectSessionStateIdsForEntry,
 } from "./session-accessor.sqlite-references.js";
 import { getSessionKysely, withSqliteSessionDatabase } from "./session-accessor.sqlite-scope.js";
+import { retainSessionColdFilesForReset } from "./session-cold-storage-reset-files.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import {
+  detachDeletedSessionStateInTransaction,
+  exceedsInlineSessionStateDeletion,
+} from "./session-deleted-state.kernel.js";
 import { shouldRemoveSessionEntry } from "./session-entry-lifecycle-removal.js";
 import { deleteSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
@@ -54,14 +60,19 @@ import type { SessionEntry } from "./types.js";
 
 export { shouldRemoveSessionEntry } from "./session-entry-lifecycle-removal.js";
 
-// Transcript-state reclamation owner. Planning stays async-free; transactions revalidate before delete.
-
 export function deleteMaterializedSessionStatePlans(
   database: OpenClawAgentDatabase,
   plans: readonly MaterializedSessionStateDeletePlan[],
   protectedSessionIds?: ReadonlySet<string>,
   excludedSessionKeys?: ReadonlySet<string>,
   diskBudget?: { preserveRecentMs?: number | null },
+  detachCold?: (
+    windows: readonly {
+      archive: NonNullable<ReturnType<typeof readSessionColdTranscript>>;
+      ownerKey: string | null;
+    }[],
+  ) => void,
+  detachLargeState = false,
 ): SessionLifecycleArchivedTranscript[] {
   if (plans.length === 0) {
     return [];
@@ -76,21 +87,49 @@ export function deleteMaterializedSessionStatePlans(
   for (const sessionId of protectedSessionIds ?? []) {
     referencedSessionIds.add(sessionId);
   }
+  const validated = [];
   for (const plan of plans) {
-    if (
-      referencedSessionIds.has(plan.sessionId) ||
-      readSessionColdTranscript(database.db, plan.sessionId)
-    ) {
+    if (referencedSessionIds.has(plan.sessionId)) {
       continue;
     }
-    const currentSnapshot = readSessionStateDeleteSnapshot(database.db, plan.sessionId);
+    const cold = readSessionColdTranscript(database.db, plan.sessionId);
+    const reclaimCold = plan.snapshot.coldArchiveSha256 !== undefined;
+    if (cold && !reclaimCold) {
+      if (detachCold) {
+        throw new Error("Cold transcript changed before detachment");
+      }
+      continue;
+    }
+    const currentSnapshot = readSessionStateDeleteSnapshot(
+      database.db,
+      plan.sessionId,
+      reclaimCold ? (cold ?? null) : undefined,
+    );
     if (!sqliteSessionStateDeleteSnapshotsEqual(currentSnapshot, plan.snapshot)) {
       throw new Error(`SQLite session state changed before deletion for ${plan.sessionId}`);
     }
+    if (detachCold && cold?.storage === "file" && currentSnapshot.generation !== cold.generation) {
+      throw new Error("Cannot verify the generation of the file-backed transcript");
+    }
+    validated.push({ plan, cold });
+  }
+  detachCold?.(
+    validated.flatMap(({ plan, cold }) =>
+      cold?.storage === "file" ? [{ archive: cold, ownerKey: plan.snapshot.sessionKey }] : [],
+    ),
+  );
+  for (const { plan, cold } of validated) {
     if (plan.archive) {
       persistSessionTranscriptArchive(database, plan);
     }
-    deleteSqliteSessionStateRows(database, plan.sessionId);
+    if (cold?.storage === "file" && !detachCold) {
+      retainSessionColdFilesForReset(database, cold);
+    }
+    deleteSqliteSessionStateRows(
+      database,
+      plan.sessionId,
+      detachLargeState && exceedsInlineSessionStateDeletion(plan.snapshot),
+    );
     if (plan.snapshot.lastSeq !== null && plan.archivedTranscript) {
       archivedTranscripts.push(plan.archivedTranscript);
     }
@@ -98,11 +137,10 @@ export function deleteMaterializedSessionStatePlans(
   return archivedTranscripts;
 }
 
-// Builds delete plans from the session ids owned by an entry after callers
-// have projected which ids remain referenced.
 export function planSessionStateAfterEntryRemoval(params: {
   archiveDirectory: string;
   archiveTranscript?: boolean;
+  reclaimCold?: boolean;
   database: OpenClawAgentDatabase;
   entry: SessionEntry;
   referencedSessionIds?: ReadonlySet<string>;
@@ -113,6 +151,7 @@ export function planSessionStateAfterEntryRemoval(params: {
   return candidates.flatMap((sessionId) => {
     const plan = planSessionStateDeleteIfUnreferenced({
       archiveTranscript: params.archiveTranscript,
+      reclaimCold: params.reclaimCold,
       archiveDirectory: params.archiveDirectory,
       database: params.database,
       reason: "deleted",
@@ -123,7 +162,6 @@ export function planSessionStateAfterEntryRemoval(params: {
   });
 }
 
-/** Raw Doctor removals also guard cold changes while the hot blob remains unchanged. */
 export function assertRawSessionEntryRemovalUnchanged(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionKey: string,
@@ -172,13 +210,10 @@ export function selectProjectedLifecycleRemovals(
           removal.expectedTranscriptSnapshot,
         )
       ) {
-        // Classification happens before the lifecycle writer lane. A stale fact
-        // must become a no-op so newly live state is never archived and deleted.
         continue;
       }
     }
     projectedRemovals.push({
-      // Capture each archive decision before an async builder can change its input.
       archiveTranscript: removal.archiveRemovedTranscript === true,
       expectedEntry: structuredClone(entry),
       removal,
@@ -231,8 +266,6 @@ export function finishProjectedLifecycleRemovalPlans(
   for (const plan of deletePlans) {
     const observedSnapshot = observedSnapshotsBySessionId.get(plan.sessionId);
     if (observedSnapshot) {
-      // Keep the delete plan bound to classification, even if another process
-      // changes the transcript after the initial projection comparison.
       plan.snapshot = observedSnapshot;
     }
   }
@@ -257,7 +290,6 @@ export function finishProjectedLifecycleRemovalPlans(
   return { deletePlans, removals: projectedRemovals };
 }
 
-/** Removal-only planning shares selection and reference policy with the async upsert owner. */
 export function projectSessionEntryLifecycleRemovalsInDatabase(
   database: OpenClawAgentDatabase,
   params: LifecycleRemovalProjectionInput,
@@ -311,8 +343,6 @@ export function readProjectedLifecycleStore(
   return store;
 }
 
-// Projects removals and upserts before archive materialization so same-call
-// upserts can keep a transcript live without producing a spurious archive.
 export async function projectSessionEntryLifecycleMutation(
   databaseOptions: OpenClawAgentDatabaseOptions,
   params: {
@@ -334,7 +364,6 @@ export async function projectSessionEntryLifecycleMutation(
         upsertedEntries,
       };
     }
-    // Builders can close the original handle; admit the reference snapshot again.
     return withSqliteSessionDatabase(databaseOptions, (database) => {
       return {
         ...finishProjectedLifecycleRemovalPlans(database, params.archiveDirectory, store, selected),
@@ -344,7 +373,6 @@ export async function projectSessionEntryLifecycleMutation(
   });
 }
 
-/** Builders run once outside SQL; commit rereads their exact prepared rows. */
 export async function buildProjectedLifecycleUpserts(
   store: Record<string, SessionEntry>,
   selected: ReturnType<typeof selectProjectedLifecycleRemovals>,
@@ -399,18 +427,23 @@ export async function buildProjectedLifecycleUpserts(
   return upsertedEntries;
 }
 
-function deleteSqliteSessionStateRows(database: OpenClawAgentDatabase, sessionId: string): void {
-  const db = getSessionKysely(database.db);
-  // The window row cascades canonical transcript tables, but FTS is virtual;
-  // clear its projection before dropping the owner row.
-  deleteSessionTranscriptIndexInTransaction(database.db, sessionId);
-  withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () =>
-    executeSqliteQuerySync(
-      database.db,
-      db.deleteFrom("session_windows").where("session_id", "=", sessionId),
-    ),
-  );
+export function deleteSqliteSessionStateRows(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
+  detach = false,
+): void {
+  if (!detach || !detachDeletedSessionStateInTransaction(database, sessionId)) {
+    const db = getSessionKysely(database.db);
+    deleteSessionTranscriptIndexInTransaction(database.db, sessionId);
+    withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () =>
+      executeSqliteQuerySync(
+        database.db,
+        db.deleteFrom("session_windows").where("session_id", "=", sessionId),
+      ),
+    );
+  }
   retireSqliteDatabaseWriteScopes(database.db, [sqliteSessionIdWriteScope(sessionId)]);
+  deferTrajectoryLogRemoval(database, sessionId);
   conversationPublication.stageRows(database, { removedWindows: [sessionId] });
 }
 

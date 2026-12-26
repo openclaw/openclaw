@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { formatCliCommand } from "../cli/command-format.js";
 import { sha256Hex } from "./crypto-digest.js";
 import { requireDirectorySync, syncDirectorySync } from "./directory-durability.js";
 import { resolveOpenClawPackageRoot } from "./openclaw-root.js";
@@ -32,8 +33,13 @@ import type {
 } from "./update-immutable-install-schema.js";
 import { directoryIdentity } from "./update-immutable-layout.js";
 
-/** Cold CLI recovery stays outside the control record's read-worker dependency graph. */
 export function readImmutableInstallRecordForRecovery(root: string) {
+  const stat = fsSync.lstatSync(root, { throwIfNoEntry: false });
+  if (process.platform === "win32" || !stat?.isDirectory() || stat.uid !== 0) {
+    throw new Error(
+      `${root} is not an immutable installation (a root-owned release directory), so \`openclaw update recover\` does not apply. Run \`${formatCliCommand("openclaw update status")}\` for the next step.`,
+    );
+  }
   const { control, journal, assertIdentity, assertFileSafe, validate, read } =
     captureImmutableControl(root);
   return prepareSqliteRollbackRecovery({
@@ -67,8 +73,6 @@ function helperIdentity(file: string): string {
 }
 
 function helperSource(runtime: string, copy: string, root: string): string {
-  // This launcher contains no recovery policy; the retained product owner admits
-  // the independent journal and obtains fresh native authority on every run.
   return `import fs from "node:fs";
 const runtime = ${JSON.stringify(runtime)};
 const entry = ${JSON.stringify(path.join(copy, "openclaw.mjs"))};
@@ -96,7 +100,6 @@ try {
 `;
 }
 
-/** Absolute in-tree links must move with the copy instead of borrowing the source. */
 async function relocateAbsoluteLinks(
   source: string,
   copy: string,

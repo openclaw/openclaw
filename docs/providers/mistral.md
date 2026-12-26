@@ -7,15 +7,14 @@ read_when:
 title: "Mistral"
 ---
 
-The official external `mistral` plugin registers four contracts: chat completions,
-media understanding (Voxtral batch transcription), realtime STT for Voice Call
-(Voxtral Realtime), and memory embeddings (`mistral-embed`).
+The external `mistral` plugin provides chat models, audio transcription (Voxtral),
+realtime speech-to-text for Voice Call, and memory embeddings.
 
 | Property         | Value                                       |
 | ---------------- | ------------------------------------------- |
 | Provider id      | `mistral`                                   |
-| Plugin           | `@openclaw/mistral-provider`                |
-| Auth env var     | `MISTRAL_API_KEY`                           |
+| Package          | `@openclaw/mistral-provider`                |
+| Auth env var     | `MISTRAL_API_KEY` (Bearer header)           |
 | Onboarding flag  | `--auth-choice mistral-api-key`             |
 | Direct CLI flag  | `--mistral-api-key <key>`                   |
 | API              | OpenAI-compatible (`openai-completions`)    |
@@ -25,78 +24,69 @@ media understanding (Voxtral batch transcription), realtime STT for Voice Call
 | Voxtral batch    | `voxtral-mini-latest` (audio transcription) |
 | Voxtral realtime | `voxtral-mini-transcribe-realtime-2602`     |
 
-## Getting started
-
-<Steps>
-  <Step title="Install the plugin">
-    ```bash
-    openclaw plugins install @openclaw/mistral-provider
-    ```
-
-    Installation applies to a running Gateway automatically; otherwise it takes effect
-    on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
-
-  </Step>
-  <Step title="Get your API key">
-    Create an API key in the [Mistral Console](https://console.mistral.ai/).
-  </Step>
-  <Step title="Run onboarding">
-    ```bash
-    openclaw onboard --auth-choice mistral-api-key
-    ```
-
-    Or pass the key directly:
-
-    ```bash
-    openclaw onboard --mistral-api-key "$MISTRAL_API_KEY"
-    ```
-
-  </Step>
-  <Step title="Set a default model">
-    ```json5
-    {
-      env: { vars: { MISTRAL_API_KEY: "sk-..." } },
-      agents: { defaults: { model: { primary: "mistral/mistral-large-latest" } } },
-    }
-    ```
-  </Step>
-  <Step title="Verify the model is available">
-    ```bash
-    openclaw models list --provider mistral
-    ```
-  </Step>
-</Steps>
+Follow [OpenAI-compatible providers](/providers/openai-compatible) for install,
+auth, and config. Create an API key in the
+[Mistral Console](https://console.mistral.ai/). Change
+`models.providers.mistral.baseUrl` only if you need a regional endpoint.
 
 ## Built-in LLM catalog
 
-| Model ref                        | Input       | Context | Max output | Notes                                                 |
-| -------------------------------- | ----------- | ------- | ---------- | ----------------------------------------------------- |
-| `mistral/mistral-large-latest`   | text, image | 262,144 | 16,384     | Default model                                         |
-| `mistral/mistral-medium-3-5`     | text, image | 262,144 | 8,192      | Mistral Medium 3.5; adjustable reasoning              |
-| `mistral/mistral-small-latest`   | text, image | 262,144 | 16,384     | Mistral Small 4 latest; adjustable `reasoning_effort` |
-| `mistral/mistral-small-2603`     | text, image | 262,144 | 16,384     | Mistral Small 4 pinned; adjustable `reasoning_effort` |
-| `mistral/codestral-latest`       | text        | 128,000 | 4,096      | Coding                                                |
-| `mistral/mistral-medium-2508`    | text, image | 128,000 | 8,192      | Deprecated; hidden; use Mistral Medium 3.5            |
-| `mistral/devstral-medium-latest` | text        | 262,144 | 32,768     | Deprecated; hidden; use Mistral Medium 3.5            |
+The tables show models with built-in metadata. After you sign in, the picker lists
+the models your API key can access, so it can show more or fewer.
 
-Browse the plugin catalog row before changing config:
+Refresh and list your account's models:
 
 ```bash
-openclaw models list --all --provider mistral --plain
+openclaw models list --refresh --provider mistral
 ```
+
+| Model ref                      | Input       | Context   | OpenClaw output cap | Notes                                 |
+| ------------------------------ | ----------- | --------- | ------------------- | ------------------------------------- |
+| `mistral/mistral-5-flash`      | text, image | 1,048,576 | 16,384              | Also `mistral-5-0-flash`              |
+| `mistral/mistral-5-nano`       | text, image | 1,048,576 | 16,384              | Also `mistral-5-0-nano`               |
+| `mistral/mistral-large-latest` | text, image | 1,048,576 | 16,384              | Default; Mistral Large 4              |
+| `mistral/mistral-large-4`      | text, image | 1,048,576 | 16,384              | Mistral Large 4                       |
+| `mistral/mistral-large-4-0`    | text, image | 1,048,576 | 16,384              | Mistral Large 4.0                     |
+| `mistral/mistral-small-latest` | text, image | 262,144   | 16,384              | Mistral Small 4 latest                |
+| `mistral/mistral-small-2603`   | text, image | 262,144   | 16,384              | Mistral Small 4 pinned                |
+| `mistral/mistral-medium-3-5`   | text, image | 262,144   | 8,192               | Deprecated; retires April 30, 2027    |
+| `mistral/codestral-latest`     | text        | 128,000   | 4,096               | Deprecated; retires December 31, 2026 |
+| `mistral/ministral-3b-latest`  | text, image | 131,072   | 16,384              | Ministral 3 3B (latest)               |
+| `mistral/ministral-3b-2512`    | text, image | 131,072   | 16,384              | Ministral 3 3B (2512)                 |
+| `mistral/ministral-8b-latest`  | text, image | 262,144   | 16,384              | Ministral 3 8B (latest)               |
+| `mistral/ministral-8b-2512`    | text, image | 262,144   | 16,384              | Ministral 3 8B (2512)                 |
+| `mistral/ministral-14b-latest` | text, image | 262,144   | 16,384              | Ministral 3 14B (latest)              |
+| `mistral/ministral-14b-2512`   | text, image | 262,144   | 16,384              | Ministral 3 14B (2512)                |
+
+Mistral also hosts these third-party models. They use your Mistral API key and
+[Mistral's prices](https://docs.mistral.ai/inference/pricing).
+
+| Model ref                          | Input       | Context   | OpenClaw output cap | Notes                                    |
+| ---------------------------------- | ----------- | --------- | ------------------- | ---------------------------------------- |
+| `mistral/zai-glm-5-4`              | text, image | 1,048,576 | 16,384              | Z.ai GLM 5.4                             |
+| `mistral/zai-glm-5-3`              | text        | 1,048,576 | 16,384              | Z.ai GLM 5.3                             |
+| `mistral/zai-glm-5-3-flash`        | text, image | 1,048,576 | 16,384              | Z.ai GLM 5.3 Flash                       |
+| `mistral/deepseek-v4-1-flash-1017` | text, image | 1,048,576 | 16,384              | DeepSeek V4.1 Flash 1017; public preview |
+
+[Mistral](https://docs.mistral.ai/models) has retired Medium 3.1 (`mistral-medium-2508`)
+and Devstral 2 (`devstral-medium-latest`). Switch existing chat configurations to
+`mistral/mistral-large-latest`.
 
 Smoke-test a model without starting the Gateway:
 
 ```bash
 openclaw infer model run --local \
-  --model mistral/mistral-medium-3-5 \
+  --model mistral/mistral-large-latest \
   --prompt "Reply with exactly: mistral-ok" \
   --json
 ```
 
 ## Audio transcription (Voxtral)
 
-Use Voxtral for batch audio transcription through the media understanding pipeline:
+Mistral schedules both Voxtral defaults below for retirement on April 30, 2027.
+See the [Voxtral 3 migration guide](https://docs.mistral.ai/studio/audio/migrate-from-voxtral-2) for changes to realtime sessions.
+
+Voxtral transcribes audio through [media understanding](/nodes/media-understanding):
 
 ```json5
 {
@@ -111,13 +101,24 @@ Use Voxtral for batch audio transcription through the media understanding pipeli
 }
 ```
 
-<Tip>
-The media transcription path uses `/v1/audio/transcriptions`. The default audio model for Mistral is `voxtral-mini-latest`.
-</Tip>
+## Control UI dictation
+
+To use Voxtral Realtime 3 for live text in the composer, configure a Mistral API
+key, then set:
+
+```json5
+{
+  talk: { transcription: { provider: "mistral" } },
+  agents: { defaults: { voiceModel: "mistral/voxtral-mini-transcribe-realtime-3-0" } },
+}
+```
+
+Without `voiceModel`, dictation uses `voxtral-mini-transcribe-realtime-2602`. It
+does not require Voice Call.
 
 ## Voice Call streaming STT
 
-The `mistral` plugin registers Voxtral Realtime as a Voice Call streaming STT provider.
+Voxtral Realtime can transcribe calls for Voice Call:
 
 | Setting      | Config path                                                            | Default                                                              |
 | ------------ | ---------------------------------------------------------------------- | -------------------------------------------------------------------- |
@@ -127,9 +128,8 @@ The `mistral` plugin registers Voxtral Realtime as a Voice Call streaming STT pr
 | Sample rate  | `...mistral.sampleRate`                                                | `8000`                                                               |
 | Target delay | `...mistral.targetStreamingDelayMs`                                    | `800`                                                                |
 
-The saved auth profile is used only when Mistral is the named provider, for example
-`streaming.provider: "mistral"`. Automatic selection counts only the config and
-environment keys.
+OpenClaw uses the saved auth profile only when you name Mistral, as in
+`streaming.provider: "mistral"`.
 
 ```json5
 {
@@ -154,37 +154,37 @@ environment keys.
 }
 ```
 
-<Note>
-OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can forward Twilio media frames directly. Use `encoding: "pcm_s16le"` and a matching `sampleRate` only if your upstream stream is already raw PCM.
-</Note>
+The defaults match Twilio audio. Use `encoding: "pcm_s16le"` and a matching
+`sampleRate` only if your upstream stream is raw PCM.
 
 ## Advanced configuration
 
 <AccordionGroup>
   <Accordion title="Adjustable reasoning">
-    `mistral/mistral-small-latest`, `mistral/mistral-small-2603`, and `mistral/mistral-medium-3-5` support [adjustable reasoning](https://docs.mistral.ai/studio-api/conversations/reasoning) on the Chat Completions API via `reasoning_effort` (`none` minimizes extra thinking in the output; `high` surfaces full thinking traces before the final answer).
+    | Model                                 | Thinking levels                       | Default |
+    | ------------------------------------- | ------------------------------------- | ------- |
+    | Mistral 5 Flash and Nano              | `low`, `high`, `max`                  | `high`  |
+    | Mistral Large 4                       | `low`, `medium`, `high`               | `high`  |
+    | GLM 5.3, GLM 5.3 Flash, and GLM 5.4   | `low`, `high`, `max`                  | `high`  |
+    | DeepSeek V4.1 Flash 1017              | `off`, `low`, `high`, `xhigh`, `max`  | `high`  |
+    | Mistral Small 4 and Medium 3.5        | `off` or `high`; `minimal` counts as `off` | `off` |
 
-    Thinking defaults to **off**. OpenClaw accepts these session thinking levels and maps them to Mistral's API:
-
-    | OpenClaw thinking level                                              | Mistral `reasoning_effort` |
-    | ----------------------------------------------------------------------- | --------------------------- |
-    | **off** / **minimal**                                                 | `none`                      |
-    | **low** / **medium** / **high** / **xhigh** / **adaptive** / **max** | `high`                       |
+    Models without `off` always reason. Mistral 5 Flash and Nano ignore `temperature`.
 
     <Warning>
-    Avoid combining Medium 3.5 reasoning mode with `temperature: 0`. The Mistral HTTP API has been reported to reject `reasoning_effort="high"` plus `temperature: 0` with a 400 response. Leave temperature unset, or turn thinking off/minimal so OpenClaw sends `reasoning_effort: "none"` before you set a low temperature.
+    Do not combine Medium 3.5 reasoning with `temperature: 0`. Mistral can reject the request with a 400 error. Leave temperature unset, or turn thinking off.
     </Warning>
 
-    Example model-scoped config for Medium 3.5 reasoning:
+    To use medium effort on Large 4:
 
     ```json5
     {
       agents: {
         defaults: {
-          model: { primary: "mistral/mistral-medium-3-5" },
+          model: { primary: "mistral/mistral-large-latest" },
           models: {
-            "mistral/mistral-medium-3-5": {
-              params: { thinking: "high" },
+            "mistral/mistral-large-latest": {
+              params: { thinking: "medium" },
             },
           },
         },
@@ -192,9 +192,19 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
     }
     ```
 
-    <Note>
-    Other Mistral catalog models do not use this parameter. Mistral's native Magistral models are deprecated. Use adjustable reasoning on Mistral Small 4 or Mistral Medium 3.5 for current API models.
-    </Note>
+    To change what a level sends, set `compat.reasoningEffortMap` on that model in
+    `openclaw.json`. For example, `{"low": "none"}` sends `none` for **low** on
+    `mistral-small-latest`. Levels you leave out keep the built-in effort.
+
+    For models without built-in metadata, set one of these on the model entry:
+
+    | Key | Effect |
+    | --- | --- |
+    | `compat.supportsReasoningEffort: true` | Sends the selected level unchanged. `false` never sends an effort. |
+    | `compat.supportedReasoningEfforts` | Lists the efforts the model accepts. Other levels use the nearest one. |
+    | `compat.reasoningEffortMap` or `thinkingLevelMap` | Maps each thinking level to an effort. |
+
+    Without any of these, OpenClaw sends no `reasoning_effort`.
 
   </Accordion>
 
@@ -211,22 +221,4 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
 
   </Accordion>
 
-  <Accordion title="Auth and base URL">
-    - Mistral auth uses `MISTRAL_API_KEY` (Bearer header).
-    - Provider base URL defaults to `https://api.mistral.ai/v1` and accepts the standard OpenAI-compatible chat-completions request shape.
-    - Onboarding default model is `mistral/mistral-large-latest`.
-    - Override the base URL under `models.providers.mistral.baseUrl` only when Mistral explicitly publishes a regional endpoint you need.
-
-  </Accordion>
 </AccordionGroup>
-
-## Related
-
-<CardGroup cols={2}>
-  <Card title="Model selection" href="/concepts/model-providers" icon="layers">
-    Choosing providers, model refs, and failover behavior.
-  </Card>
-  <Card title="Media understanding" href="/nodes/media-understanding" icon="microphone">
-    Audio transcription setup and provider selection.
-  </Card>
-</CardGroup>

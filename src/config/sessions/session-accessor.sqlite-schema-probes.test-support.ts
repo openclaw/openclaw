@@ -59,8 +59,6 @@ export function measureSqliteSchemaProbes(database: DatabaseSync, read: () => bo
   const prototype = native.StatementSync.prototype;
   const restores: Array<() => void> = [];
   let observingTablePragmas = false;
-  // These synthetic handles have no native authorizer. Preserve the owner's setter
-  // wrappers: using them for this passive observer would disable admitted caches.
   native.DatabaseSync.prototype.setAuthorizer.call(database, (action, name) => {
     if (observingTablePragmas && action === native.constants.SQLITE_PRAGMA) {
       for (const [pragma, counter] of pragmas) {
@@ -74,8 +72,6 @@ export function measureSqliteSchemaProbes(database: DatabaseSync, read: () => bo
   restores.push(() => native.DatabaseSync.prototype.setAuthorizer.call(database, null));
   const tablePragmas = (sql: string) => /\bpragma_(?:schema|user|data)_version\s*\(/i.test(sql);
   const recordStatement = (sql: string) => {
-    // Table-valued pragmas authorize when SQLite evaluates them, so a skipped
-    // CASE branch costs no probe. Cached direct pragmas still count every step.
     if (tablePragmas(sql)) {
       return;
     }

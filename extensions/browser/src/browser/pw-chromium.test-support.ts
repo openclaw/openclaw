@@ -6,6 +6,20 @@ import { getFreePort } from "./test-port.js";
 
 export type ChromiumTarget = { cdpUrl: string; targetId: string };
 
+export async function blockPasswordMarkerSetter(page: Page, mode: "ignore" | "throw") {
+  await page.evaluate((behavior) => {
+    Element.prototype.setAttribute = function (name, value) {
+      if (name === "data-openclaw-password") {
+        if (behavior === "throw") {
+          throw new Error("Marker unavailable");
+        }
+        return;
+      }
+      this.setAttributeNS(null, name, value);
+    };
+  }, mode);
+}
+
 export async function readTargetId(page: Page): Promise<string> {
   const session = await page.context().newCDPSession(page);
   try {
@@ -18,8 +32,8 @@ export async function readTargetId(page: Page): Promise<string> {
 export async function launchChromium(
   rootDir: string,
   options: Pick<BrowserContextOptions, "viewport" | "deviceScaleFactor"> & {
+    headless?: boolean;
     ignoreDefaultArgs?: string[];
-    /** "chromium" runs full Chromium headless instead of the headless shell, for chrome:// pages. */
     channel?: "chromium";
   } = {},
 ) {

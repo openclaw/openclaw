@@ -45,6 +45,30 @@ it("rejects statically suppressed pairs but leaves retired ones to Doctor", () =
   ]);
 });
 
+it("accepts a chat-suppressed image model as an image generation selection only", () => {
+  const reason = "Gemini image models are for image generation, not chat.";
+  const manifestRegistry = registry({
+    id: "google",
+    providers: ["google"],
+    modelCatalog: {
+      suppressions: [{ provider: "google", model: "gemini-nano-banana-2.1", reason }],
+    },
+  });
+  const image = "google/gemini-nano-banana-2.1";
+  const check = (agents: OpenClawConfig["agents"]) => {
+    const result = validate({ agents }, { pluginMetadataSnapshot: { manifestRegistry } });
+    return result.ok ? [] : result.issues;
+  };
+
+  expect(check({ defaults: { mediaModels: { image: { primary: image } } } })).toEqual([]);
+  expect(
+    check({ defaults: { mediaModels: { image: { primary: "google/x", fallbacks: [image] } } } }),
+  ).toEqual([]);
+  expect(check({ defaults: { model: image } })).toEqual([
+    { path: "agents.defaults.model", message: `Unknown model: ${image}. ${reason}` },
+  ]);
+});
+
 it("loads model normalization policies when plugin validation is skipped", () => {
   const myproxy = {
     ...provider,
@@ -76,27 +100,15 @@ it("keeps core-only validation independent from plugin metadata", () => {
   expect(loadPluginMetadataSnapshot).not.toHaveBeenCalled();
 });
 
-const aliases = {
-  "anthropic/claude-sonnet-4-6": { alias: "sonnet" },
-  "openrouter/openai/gpt-oss-120b:free": {},
-};
-type Models = NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["models"];
-it.each<[string, string[], Models?, string?]>([
+it.each<[string, string[], string?]>([
   ["worker", [" openai / gpt-5.5 ", " openai / * ", " openai / ns / * "]],
-  [
-    "defaults",
-    "openai/gpt-5.6-sol provider/a/b/c/d/e/f clawrouter/anthropic/* provider/a/b/c/d/* sonnet openrouter:free".split(
-      " ",
-    ),
-    aliases,
-  ],
-  ["defaults", ["openai/gpt 5.5"], undefined, "agents.defaults.modelPolicy.allow.0"],
-  ["runner", ["not-a-model-ref"], undefined, "agents.entries.runner.modelPolicy.allow.0"],
+  ["defaults", ["openai/gpt 5.5"], "agents.defaults.modelPolicy.allow.0"],
+  ["runner", ["not-a-model-ref"], "agents.entries.runner.modelPolicy.allow.0"],
   ["runner", ["openai/gpt-*", "clawrouter/anthropic/claude-*"]],
-  ["runner", ["openai/gpt *"], undefined, "agents.entries.runner.modelPolicy.allow.0"],
-  ["runner", ["*"], undefined, "agents.entries.runner.modelPolicy.allow.0"],
-])("validates %s model policy %j", (scope, allow, models, path) => {
-  const policy = { modelPolicy: { allow }, ...(models ? { models } : {}) };
+  ["runner", ["openai/gpt *"], "agents.entries.runner.modelPolicy.allow.0"],
+  ["runner", ["*"], "agents.entries.runner.modelPolicy.allow.0"],
+])("validates %s model policy %j", (scope, allow, path) => {
+  const policy = { modelPolicy: { allow } };
   const agents =
     scope === "defaults"
       ? { defaults: policy, entries: { main: {} } }

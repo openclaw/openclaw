@@ -3,7 +3,6 @@ import { resolveStateDir } from "../config/state-dir.js";
 import { getNodeTrustedWritableAncestors } from "./node-filesystem-policy.js";
 import { getSealedRuntimeSecureTempRoot } from "./sealed-runtime-registry.js";
 
-/** Preferred shared OpenClaw temp root on POSIX systems when ownership and permissions are safe. */
 export const DEFAULT_POSIX_TMP_ROOT = "/tmp/openclaw";
 
 type SecureDirStat = {
@@ -13,7 +12,6 @@ type SecureDirStat = {
   uid?: number;
 };
 
-/** Injectable filesystem/platform hooks for resolving the preferred temp root in tests. */
 export type ResolvePreferredOpenClawTmpDirOptions = {
   accessSync?: (path: string, mode?: number) => void;
   chmodSync?: (path: string, mode: number) => void;
@@ -22,13 +20,13 @@ export type ResolvePreferredOpenClawTmpDirOptions = {
   mkdirSync?: (path: string, opts: { recursive: boolean; mode?: number }) => void;
   platform?: NodeJS.Platform;
   preferredDir?: string;
-  /** Captured state fallback for filesystem work dispatched to another isolate. */
   stateDir?: string;
-  /** Coordination roots stay shared. Worker scratch must pass the child process's strict admission. */
   purpose?: "workspace" | "coordination" | "worker";
   tmpdir?: () => string;
   warn?: (message: string) => void;
 };
+
+export class UnsafeTempDirectoryError extends Error {}
 
 type ResolveSecureTempRoot =
   typeof import("@openclaw/fs-safe/secure-temp-root").resolveSecureTempRoot;
@@ -48,7 +46,6 @@ function loadResolveSecureTempRoot(): ResolveSecureTempRoot {
   if (typeof SEALED_RUNTIME_BUILD === "boolean" && SEALED_RUNTIME_BUILD) {
     throw new Error("sealed temp-root runtime was not registered before use");
   }
-  // Keep browser imports safe; load the Node-only resolver when a temp root is needed.
   if (typeof process.getBuiltinModule !== "function") {
     throw new Error("Node module loading is unavailable for secure temp-root resolution");
   }
@@ -62,24 +59,33 @@ function loadResolveSecureTempRoot(): ResolveSecureTempRoot {
 function assertSafeTempAncestors(
   root: string,
   options: ResolvePreferredOpenClawTmpDirOptions,
+  trustedWritableAncestors: readonly string[] | undefined,
 ): void {
   const platform = options.platform ?? process.platform;
-  // fs-safe owns Windows ACL admission and Android's trusted system/app-group policy.
   if (platform === "win32" || platform === "android") {
     return;
   }
   const fs = process.getBuiltinModule("fs");
   const lstat = options.lstatSync ?? fs.lstatSync;
-  // Supplied filesystem observations may describe virtual paths rather than host paths.
-  const canonicalRoot =
-    options.lstatSync && options.lstatSync !== fs.lstatSync
-      ? path.resolve(root)
-      : fs.realpathSync.native(root);
-  for (let directory = path.dirname(canonicalRoot); ; directory = path.dirname(directory)) {
+  let ancestor = path.dirname(path.resolve(root));
+  if (!options.lstatSync || options.lstatSync === fs.lstatSync) {
+    for (;;) {
+      try {
+        ancestor = fs.realpathSync.native(ancestor);
+        break;
+      } catch (error) {
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") {
+          throw error;
+        }
+        ancestor = path.dirname(ancestor);
+      }
+    }
+  }
+  for (let directory = ancestor; ; directory = path.dirname(directory)) {
     const stat = lstat(directory);
     const trustedAncestor =
       options.purpose !== "worker" &&
-      getNodeTrustedWritableAncestors()?.includes(directory) &&
+      trustedWritableAncestors?.includes(directory) &&
       stat.isDirectory() &&
       !stat.isSymbolicLink();
     if (
@@ -88,9 +94,11 @@ function assertSafeTempAncestors(
       (stat.mode & 0o1000) === 0 &&
       !trustedAncestor
     ) {
-      const quoted = `'${directory.replaceAll("'", "'\\''")}'`;
-      throw new Error(
-        `Temp workspace ancestor ${JSON.stringify(directory)} is group/world writable without sticky protection; have its owner run chmod +t ${quoted} for a shared temp directory or chmod go-w ${quoted} for a private ancestor.`,
+      const home = process.env.HOME;
+      const isHome = home && directory === (home.replace(/\/+$/, "") || "/");
+      const quoted = isHome ? '"$HOME"' : `'${directory.replaceAll("'", "'\\''")}'`;
+      throw new UnsafeTempDirectoryError(
+        `Directory ${isHome ? "$HOME" : JSON.stringify(directory)} is writable by group or others and has no sticky bit. Have its owner run chmod go-w ${quoted} for a private directory or chmod +t ${quoted} for a shared temp directory.`,
       );
     }
     if (path.dirname(directory) === directory) {
@@ -99,9 +107,15 @@ function assertSafeTempAncestors(
   }
 }
 
-/** Select a private root with trusted ancestors before consumers create disposable workspaces. */
 export function resolvePreferredOpenClawTmpDir(
   options: ResolvePreferredOpenClawTmpDirOptions = {},
+): string {
+  return resolvePreferredOpenClawTmpDirWithPolicy(options, getNodeTrustedWritableAncestors());
+}
+
+export function resolvePreferredOpenClawTmpDirWithPolicy(
+  options: ResolvePreferredOpenClawTmpDirOptions,
+  trustedWritableAncestors: readonly string[] | undefined,
 ): string {
   const resolveRoot = loadResolveSecureTempRoot();
   const rootOptions = {
@@ -119,42 +133,49 @@ export function resolvePreferredOpenClawTmpDir(
   }
   let rejected: unknown;
   try {
-    assertSafeTempAncestors(root, options);
+    assertSafeTempAncestors(root, options, trustedWritableAncestors);
     return root;
   } catch (error) {
     rejected = error;
   }
   const stateDir = options.stateDir ?? resolveStateDir();
   try {
+    assertSafeTempAncestors(
+      path.join(stateDir, "tmp", "openclaw"),
+      options,
+      trustedWritableAncestors,
+    );
     const fallbackRoot = resolveRoot({
       ...rootOptions,
       preferredDir: undefined,
       tmpdir: () => path.join(stateDir, "tmp"),
     });
-    assertSafeTempAncestors(fallbackRoot, options);
+    assertSafeTempAncestors(fallbackRoot, options, trustedWritableAncestors);
     (options.warn ?? console.warn)(
       `[openclaw] ${String(rejected)} Using private state temp dir: ${fallbackRoot}`,
     );
     return fallbackRoot;
   } catch (error) {
-    throw new Error(
-      `No safe OpenClaw temp root is available. Default root: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
+    if (error instanceof Error && rejected instanceof Error && error.message === rejected.message) {
+      throw error;
+    }
+    const Failure = rejected instanceof UnsafeTempDirectoryError ? UnsafeTempDirectoryError : Error;
+    throw new Failure(
+      `No safe directory is available. Preferred directory: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
       { cause: error },
     );
   }
 }
 
-/** Inspect the same preferred/fallback roots without creating or repairing directories. */
 export function resolveExistingPreferredOpenClawTmpDir(
   options: Pick<
     ResolvePreferredOpenClawTmpDirOptions,
-    "preferredDir" | "tmpdir" | "platform" | "warn"
+    "preferredDir" | "stateDir" | "tmpdir" | "platform" | "warn"
   > = {},
 ): string | undefined {
   const fs = process.getBuiltinModule("fs");
   const missing = new Error("No existing OpenClaw temp root.");
   try {
-    // Supplying observations disables fs-safe's descriptor repair; creation is denied explicitly.
     return resolvePreferredOpenClawTmpDir({
       ...options,
       accessSync: fs.accessSync,

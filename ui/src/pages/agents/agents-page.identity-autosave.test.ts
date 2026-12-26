@@ -2,7 +2,10 @@
 
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import {
+  createTestGatewayClient,
+  createGatewayRequestMock,
+} from "../../test-helpers/gateway-client.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
   agentsCapability,
@@ -12,8 +15,9 @@ import {
   snapshot,
 } from "./agents-page.test-support.ts";
 
-function identityContext(request: GatewayBrowserClient["request"]) {
-  const client = { request } as GatewayBrowserClient;
+function identityContext() {
+  const request = createGatewayRequestMock();
+  const client = createTestGatewayClient(request);
   const agents = agentsCapability(async () => ({ agentId: "main", workspace: "main", files: [] }));
   const context = pageContext(gateway(snapshot(client)), agents);
   context.agentIdentity.invalidate = vi.fn();
@@ -22,12 +26,11 @@ function identityContext(request: GatewayBrowserClient["request"]) {
     value: await task(client),
     refresh: { ok: true as const },
   });
-  return { client, context };
+  return { request, context };
 }
 
 it("debounces identity edits and automatically saves the latest name", async () => {
-  const request = vi.fn(async () => ({}));
-  const { context } = identityContext(request as GatewayBrowserClient["request"]);
+  const { request, context } = identityContext();
   const page = createAgentsPage(context);
   page.read().overview.onIdentityFieldChange("name", "First name");
   page.read().overview.onIdentityFieldChange("name", "Second name");
@@ -43,17 +46,17 @@ it("debounces identity edits and automatically saves the latest name", async () 
 
 it("saves a newer edit after route teardown while an older save is in flight", async () => {
   const firstUpdate = createDeferred<object>();
-  const request = vi.fn(async (method: string, params: { name?: string }) => {
-    if (method === "agents.update" && params.name === "First name") {
-      return firstUpdate.promise;
-    }
-    return {};
-  });
-  const { context } = identityContext(request as GatewayBrowserClient["request"]);
+  const { request, context } = identityContext();
+  request.mockReturnValueOnce(firstUpdate.promise);
   const firstPage = createAgentsPage(context);
   firstPage.read().overview.onIdentityFieldChange("name", "First name");
   firstPage.read().overview.onIdentitySave();
-  await waitForFast(() => expect(request).toHaveBeenCalledOnce());
+  await waitForFast(() =>
+    expect(request).toHaveBeenCalledExactlyOnceWith("agents.update", {
+      agentId: "main",
+      name: "First name",
+    }),
+  );
 
   firstPage.read().overview.onIdentityFieldChange("name", "Second name");
   firstPage.dispose();
@@ -70,31 +73,25 @@ it("saves a newer edit after route teardown while an older save is in flight", a
   );
 });
 
-it("does not replay a retained draft into a different Gateway", () => {
-  const firstRequest = vi.fn(async () => ({}));
-  const { context } = identityContext(firstRequest as GatewayBrowserClient["request"]);
-  const firstPage = createAgentsPage(context);
-  firstPage.read().overview.onIdentityFieldChange("name", "Private first-Gateway draft");
-  firstPage.dispose();
+it.each(["Gateway", "operator profile"])(
+  "does not restore a retained draft after a %s change",
+  (change) => {
+    const { request, context } = identityContext();
+    if (change === "operator profile") {
+      context.gateway.snapshot.selfUser = { id: "first-operator" };
+    }
+    const firstPage = createAgentsPage(context);
+    firstPage.read().overview.onIdentityFieldChange("name", "Private draft");
+    firstPage.dispose();
 
-  const secondRequest = vi.fn(async () => ({}));
-  const secondClient = { request: secondRequest } as unknown as GatewayBrowserClient;
-  Object.assign(context, { gateway: gateway(snapshot(secondClient)) });
-  const secondPage = createAgentsPage(context);
-  expect(secondPage.read().readData().identityDraft.name).toBeNull();
-  expect(secondRequest).not.toHaveBeenCalledWith("agents.update", expect.anything());
-});
-
-it("does not restore an unmounted draft after the operator profile changes", () => {
-  const request = vi.fn(async () => ({}));
-  const { context } = identityContext(request as GatewayBrowserClient["request"]);
-  context.gateway.snapshot.selfUser = { id: "first-operator" };
-  const firstPage = createAgentsPage(context);
-  firstPage.read().overview.onIdentityFieldChange("name", "Private first-profile draft");
-  firstPage.dispose();
-
-  context.gateway.snapshot.selfUser = { id: "second-operator" };
-  const secondPage = createAgentsPage(context);
-  expect(secondPage.read().readData().identityDraft.name).toBeNull();
-  expect(request).not.toHaveBeenCalledWith("agents.update", expect.anything());
-});
+    const nextRequest = change === "Gateway" ? createGatewayRequestMock() : request;
+    if (change === "Gateway") {
+      Object.assign(context, { gateway: gateway(snapshot(createTestGatewayClient(nextRequest))) });
+    } else {
+      context.gateway.snapshot.selfUser = { id: "second-operator" };
+    }
+    const secondPage = createAgentsPage(context);
+    expect(secondPage.read().readData().identityDraft.name).toBeNull();
+    expect(nextRequest).not.toHaveBeenCalledWith("agents.update", expect.anything());
+  },
+);

@@ -5,20 +5,22 @@ import type {
   ForkSessionEntryFromParentTargetResult,
   ForkSessionFromParentTranscriptParams,
   ForkSessionFromParentTranscriptResult,
+  SessionParentForkDecision,
 } from "./session-accessor.types.js";
 import type { SessionEntryPatchReceipt } from "./session-entry-patch.types.js";
 import type { SessionMessageCutIntent } from "./session-message-cut.types.js";
 import type { SessionEntry } from "./types.js";
 
-/** Data-only patches applied to the current child row by its writer. */
 export type ParentForkEntryPatch = {
-  /** Finish fresh child creation without replacing its current audience. */
   preserveVisibility?: boolean;
   skipExisting?: boolean;
   skipped?: Partial<SessionEntry>;
   forked?: Partial<SessionEntry>;
 };
-export type ParentForkEntryParams = Omit<ForkSessionEntryFromParentTargetParams, "commitGuard">;
+export type ParentForkTailOptions = { forkFrom?: "last-completed"; maxTokens?: number };
+export type ParentForkEntryParams = Omit<ForkSessionEntryFromParentTargetParams, "commitGuard"> & {
+  contextOnly?: boolean;
+};
 export type ParentForkEntryPreparation = {
   parentEntry?: SessionEntry;
   base?: SessionEntry;
@@ -56,8 +58,16 @@ export type SessionForkOperations = {
     output: ParentForkEntryPreparation;
   };
   "session.parentFork.source": {
-    input: { sessionId: string; forkFrom?: "last-completed" };
-    output: ParentForkSourceTranscript | null;
+    input: ParentForkTailOptions & {
+      sessionId: string;
+      decideFor?: SessionEntry;
+      contextOnly?: boolean;
+    };
+    output:
+      | ParentForkSourceTranscript
+      | SessionParentForkDecision
+      | { waitForIndex: boolean }
+      | null;
   };
   "session.parentFork.commit": { input: ParentForkCommit; output: SessionEntryPatchReceipt };
   "session.messageCut.fork": {

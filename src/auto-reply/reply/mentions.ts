@@ -36,8 +36,6 @@ const NAME_IDENTITY_GRAPHEME = new RegExp(`[${NAME_IDENTITY_CHARS}]`, "u");
 const NAME_GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function wrapDerivedMentionPattern(parts: ReturnType<typeof deriveNameParts>): string {
-  // Boundaries reach across optional edge decoration. Each branch owns its
-  // spacing seam because overlapping repetitions make raw stripping quadratic.
   const leading = parts.leading ? `(?:${parts.leading}${DECORATION_SPACING}|)` : "";
   const trailing = parts.trailing
     ? `(?:${DECORATION_SPACING}${parts.trailing}(?!${UNICODE_WORD_CHAR})|(?!${UNICODE_WORD_CHAR})(?!${DECORATION_SPACING}${parts.trailing}${UNICODE_WORD_CHAR}))`
@@ -54,20 +52,12 @@ function encodeOptionalJoiners(literal: string): string {
 }
 
 function escapeJoinerTolerantLiteral(literal: string): string {
-  // Matching runs on normalized text, which has joiners stripped, while
-  // stripping runs on the raw text that still carries them. A literal has to
-  // accept both forms or an identity built only from a ZWJ sequence can be
-  // stripped but never matched.
   if (!literal || JOINER_ONLY.test(literal)) {
-    // Nothing survives normalization. Emitting the optional joiner class alone
-    // would match the empty string, i.e. every message.
     return "";
   }
   return encodeOptionalJoiners(literal);
 }
 
-// Decoration is optional and consumed once in spelling order; separators remain
-// required. Encode positions independently so stripping cannot eat adjacent decoration.
 type NameUnit =
   | { kind: "token"; literal: string }
   | { kind: "separator"; literal: string }
@@ -133,7 +123,6 @@ function parseNameUnits(name: string): NameUnit[] {
   });
 }
 
-// Preserve literal separators with flexible whitespace and optional raw-text joiners.
 function encodeSeparator(unit: Extract<NameUnit, { kind: "separator" }>): string {
   return unit.literal
     .split(/(\s+|[\u200C\u200D]+)/u)
@@ -154,35 +143,25 @@ function encodeEdgeDecorationLiteral(unit: NameUnit | undefined): string {
   }
   const spelled = unit.spellings.join(OPTIONAL_JOINER_GAP);
   if (!spelled) {
-    // A markless edge is spelled with joiners and spacing alone. The joiners
-    // are taken at the core's seam, and the whitespace is the member's own.
     return encodeOptionalJoiners(unit.literal.replace(/[^\u200C\u200D]/gu, ""));
   }
   return spelled;
 }
 
-// Accept only the name's decoration, once, so stripping preserves unrelated punctuation.
 function encodeInteriorDecoration(unit: Extract<NameUnit, { kind: "decoration" }>): string {
   const spelled = unit.spellings.join(DECORATION_SPACING);
   if (!spelled) {
-    // Joiners vanish during matching; whitespace survives and remains required
-    // only when the original gap carried it.
     const joiners = encodeOptionalJoiners(unit.literal.replace(/[^\u200C\u200D]/gu, ""));
     return unit.spaced ? String.raw`${joiners}\s${DECORATION_SPACING}` : joiners;
   }
-  // A gap carrying whitespace keeps a one-separator floor so the bare
-  // concatenation of the surrounding words never matches.
   return `(?:${DECORATION_SPACING}${spelled}${DECORATION_SPACING}|\\s${unit.spaced ? "+" : "*"})`;
 }
 
 function deriveNameParts(name: string) {
   const units = parseNameUnits(name);
   if (!units.some((unit) => unit.kind === "token")) {
-    // No word run at all (e.g. a bare emoji or a punctuation string): match
-    // the name literally.
     return { leading: "", core: escapeJoinerTolerantLiteral(name), trailing: "" };
   }
-  // Edge separators stay in the core; only optional decoration moves outside it.
   const start = units[0]?.kind === "decoration" ? 1 : 0;
   const end = units.at(-1)?.kind === "decoration" ? units.length - 1 : units.length;
   let core = "";
@@ -338,14 +317,10 @@ export function stripStructuralPrefixes(text: string): string {
   if (!text) {
     return "";
   }
-  // Ignore wrapper labels, timestamps, and sender prefixes so directive-only
-  // detection still works in group batches that include history/context.
   if (
     text.trimStart().startsWith(HISTORY_CONTEXT_MARKER) ||
     text.trimStart().startsWith(RECENT_HISTORY_CONTEXT_MARKER)
   ) {
-    // Flat history has no trustworthy current-message range when users can quote
-    // marker text. Leave it non-command-shaped instead of guessing a boundary.
     return text.trim();
   }
   const afterEnvelope = text.replace(/^(?:[ \t]*\[[^\]\n]+\][ \t]*)+/, "");
@@ -386,7 +361,11 @@ export function stripMentions(
       warnRejected: false,
     });
   for (const re of [...configRegexes, ...providerRegexes]) {
-    result = result.replace(re, " ");
+    result = result.replace(new RegExp(`(?:${re.source})(?:!(?=\\s|$))?`, re.flags), (match) =>
+      // A bang separated from the mention by whitespace the pattern itself
+      // consumed is a separately written command, not mention punctuation.
+      match.endsWith("!") && /\s!$/.test(match) ? " !" : " ",
+    );
   }
   if (providerMentions?.stripMentions) {
     result = providerMentions.stripMentions({
@@ -396,9 +375,7 @@ export function stripMentions(
       agentId,
     });
   }
-  result = result.replace(/@[0-9+]{5,}/g, " ");
-  // A slash command keeps its text as in a direct message: /btw, /loop and other commands take
-  // multiline arguments, and collapsing whitespace would join their lines and drop indentation.
+  result = result.replace(/@[0-9+]{5,}(?:!(?=\s|$))?/g, " ");
   const stripped = result.trim();
   return stripped.startsWith("/") ? stripped : stripped.replace(/\s+/g, " ");
 }

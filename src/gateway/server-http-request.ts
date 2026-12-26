@@ -56,6 +56,8 @@ import {
 import {
   assertRemoteControlUiIngressCurrent,
   getRemoteControlUiIngressContext,
+  isManagedTailscaleServeRequest,
+  isOpenClawIdBrowserChannelRequest,
   markGatewayIngressTransport,
   prepareGatewayIngressAttribution,
   readGatewayIngressTransport,
@@ -65,6 +67,7 @@ import { normalizePluginNodeCapabilityScopedUrl } from "./plugin-node-capability
 import {
   handleProviderOAuthCallback,
   PROVIDER_OAUTH_CALLBACK_PATH,
+  PROVIDER_OAUTH_CONTINUE_PATH,
 } from "./provider-browser-auth.js";
 import {
   resolveRemoteControlUiHttpRoute,
@@ -107,13 +110,11 @@ import { handleNodeWorkspaceTransferHttpRequest } from "./worker-environments/no
 
 type GatewayHttpRequestStage = () => Promise<boolean> | boolean;
 
-/** Listener and service transports enter the same admission and route owner. */
 export function createGatewayHttpRequestHandler(
   opts: Omit<GatewayHttpServerOptions, "testListener" | "tlsOptions">,
 ): GatewayHttpRequestHandler {
   const {
     clients,
-    controlUiBasePath,
     controlUiRoot,
     handleHooksRequest,
     handlePluginRequest,
@@ -127,15 +128,25 @@ export function createGatewayHttpRequestHandler(
   } = opts;
   const getResolvedAuth = opts.getResolvedAuth ?? (() => resolvedAuth);
   const loadGatewayConfig = opts.getRuntimeConfig ?? getRuntimeConfig;
-  const controlUiRouteBasePath = normalizeControlUiBasePath(controlUiBasePath);
-  const pluginAssetRoot = controlUiPluginAssetRoot(controlUiRouteBasePath);
-  const publicSessionRoute = createControlUiSessionRoutes(opts);
+  const uiMount = (options: typeof opts) => {
+    const { controlUiBasePath } = options;
+    const controlUiRouteBasePath = normalizeControlUiBasePath(controlUiBasePath);
+    return {
+      options,
+      controlUiRouteBasePath,
+      pluginAssetRoot: controlUiPluginAssetRoot(controlUiRouteBasePath),
+      publicSessionRoute: createControlUiSessionRoutes(options),
+    };
+  };
+  const configuredUi = uiMount(opts);
+  const tunnelUi = configuredUi.controlUiRouteBasePath
+    ? uiMount({ ...opts, controlUiBasePath: "" })
+    : undefined;
   const handleServerRequest = (
     req: IncomingMessage,
     res: ServerResponse,
     expectation?: "continue" | "reject",
   ) => {
-    // Listener-owned pre-handlers (remote Control UI, OpenClaw ID tunnel) assign first.
     if (!readGatewayIngressTransport(req)) {
       markGatewayIngressTransport(req, opts.ingressTransport ?? { kind: "ordinary" });
     }
@@ -154,9 +165,11 @@ export function createGatewayHttpRequestHandler(
     res: ServerResponse,
     expectation?: "continue" | "reject",
   ): Promise<"failed" | undefined> {
+    const { options, controlUiRouteBasePath, pluginAssetRoot, publicSessionRoute } =
+      tunnelUi && isOpenClawIdBrowserChannelRequest(req) ? tunnelUi : configuredUi;
+    const { controlUiBasePath } = options;
     const remoteIngress = getRemoteControlUiIngressContext(req);
     assertRemoteControlUiIngressCurrent(remoteIngress);
-    // Legacy ports retain their plugin's raw URLs and wire responses, not Gateway endpoints.
     if (getWebhookLegacyListener(req)) {
       try {
         if (!(await handlePluginRequest?.(req, res)) && !res.writableEnded && !res.destroyed) {
@@ -176,11 +189,7 @@ export function createGatewayHttpRequestHandler(
       }
       return undefined;
     }
-    // Read only the published snapshot: even liveness and rejection responses need
-    // current headers without depending on config IO or auth resolution.
     setDefaultSecurityHeaders(res, getRuntimeConfigSnapshot()?.gateway?.http?.securityHeaders);
-    // Preserve Node's version/token classification while deferring its response
-    // until admission; reparsing Expect here would change HTTP/1.0 semantics.
     if (expectation === "reject") {
       res.writeHead(417);
       res.end();
@@ -190,7 +199,6 @@ export function createGatewayHttpRequestHandler(
       res.writeContinue();
     }
 
-    // Don't interfere with real WebSocket upgrades; ws handles the 'upgrade' event.
     if (isWebSocketUpgradeRequest(req)) {
       return undefined;
     }
@@ -209,8 +217,6 @@ export function createGatewayHttpRequestHandler(
         return undefined;
       }
       const requestPath = requestUrl.pathname;
-      // Share documents and images stay fetchable for previews, but never invite
-      // indexing, including static, unavailable, and rejected responses.
       if (isControlUiSharePath(requestPath, controlUiRouteBasePath)) {
         res.setHeader("X-Robots-Tag", "noindex, nofollow");
       }
@@ -248,7 +254,7 @@ export function createGatewayHttpRequestHandler(
         (!remoteIngress || remoteRoute === "document")
       ) {
         const { serveControlUiStartupRequest } = await import("./control-ui-availability.js");
-        if (await serveControlUiStartupRequest(req, res, startup, requestUrl, opts)) {
+        if (await serveControlUiStartupRequest(req, res, startup, requestUrl, options)) {
           return undefined;
         }
       }
@@ -259,8 +265,6 @@ export function createGatewayHttpRequestHandler(
       const configSnapshot = loadGatewayConfig();
       const controlUiEnabled =
         opts.controlUiEnabled ?? configSnapshot.gateway?.controlUi?.enabled ?? true;
-      // Pin endpoint admission and input limits to the same request snapshot.
-      // Only explicit server overrides survive config reloads.
       const openAiChatCompletionsConfig = configSnapshot.gateway?.http?.endpoints?.chatCompletions;
       const openResponsesConfig = configSnapshot.gateway?.http?.endpoints?.responses;
       const openAiChatCompletionsEnabled =
@@ -275,8 +279,6 @@ export function createGatewayHttpRequestHandler(
         trustedProxies,
         trustedProxy: getResolvedAuth().trustedProxy,
         allowRealIpFallback,
-        // HTTP authorization must observe Tailnet revocation on the next request.
-        // WebSocket upgrades retain the ordinary cache because they authenticate once.
         tailscaleWhois: (ip) =>
           readTailscaleWhoisIdentity(ip, undefined, { cacheTtlMs: 0, errorTtlMs: 0 }),
       });
@@ -286,16 +288,12 @@ export function createGatewayHttpRequestHandler(
         return undefined;
       }
       if (scopedNodeCapability.rewrittenUrl) {
-        // Scoped capability URLs are normalized before auth/routing so built-in handlers,
-        // plugin route matching, and audit context all see the same canonical path.
         req.url = scopedNodeCapability.rewrittenUrl;
       }
       const scopedRequestPath = scopedNodeCapability.pathname;
       const pluginPathContext = resolvePluginRoutePathContext(scopedRequestPath);
       const nodeCapability = resolvePluginNodeCapabilityRoute?.(pluginPathContext);
       const resolvedAuthValue = getResolvedAuth();
-      // Configured proxies can probe without a client identity; diagnostic details
-      // still require attribution and authorization in the probe owner.
       if (
         !remoteIngress &&
         (ingressAttribution.kind !== "unattributable-proxy" ||
@@ -422,7 +420,15 @@ export function createGatewayHttpRequestHandler(
         }),
       );
 
-      const devicePairingJoinShortcode = parseDevicePairingJoinRequestPath(scopedRequestPath);
+      const devicePairingJoinShortcode = await parseDevicePairingJoinRequestPath(
+        scopedRequestPath,
+        async (contextPath) =>
+          contextPath === "" ||
+          contextPath === controlUiRouteBasePath ||
+          (await (
+            await getDevicePairingJoinHttpModule()
+          ).isDevicePairingJoinContextPath(contextPath, configSnapshot)),
+      );
       if (devicePairingJoinShortcode !== null) {
         addAdmittedStage(true, async () =>
           (await getDevicePairingJoinHttpModule()).handleDevicePairingJoinHttpRequest({
@@ -445,8 +451,16 @@ export function createGatewayHttpRequestHandler(
         );
       }
 
-      addAdmittedStage(scopedRequestPath === PROVIDER_OAUTH_CALLBACK_PATH, () =>
-        handleProviderOAuthCallback(req, res),
+      addAdmittedStage(
+        scopedRequestPath === PROVIDER_OAUTH_CALLBACK_PATH ||
+          scopedRequestPath === PROVIDER_OAUTH_CONTINUE_PATH,
+        () => handleProviderOAuthCallback(req, res),
+      );
+      addAdmittedStage(
+        scopedRequestPath === "/api/chat/video-upload" ||
+          scopedRequestPath === `${controlUiRouteBasePath}/api/chat/video-upload`,
+        async () => (await import("./chat-video-upload.js")).receiveChatVideo(req, res, clients),
+        "video-upload",
       );
       addAdmittedStage(
         scopedRequestPath.startsWith(ARTIFACT_DOWNLOAD_PATH) ||
@@ -459,17 +473,12 @@ export function createGatewayHttpRequestHandler(
           }),
         "artifact",
       );
-      // Before hooks: an operator hooks.path of "/oauth" would otherwise claim
-      // this exact GET and 405 every provider redirect. The claim is exact-path
-      // and config-gated, so preceding hooks cannot shadow any hook route.
       addAdmittedStage(
         req.method === "GET" &&
           scopedRequestPath === "/oauth/mcp/callback" &&
           Boolean(opts.handleMcpOAuthCallbackRequest),
         () => opts.handleMcpOAuthCallbackRequest?.(req, res) ?? false,
       );
-      // The hook owner claims only its configured base path before entering HTTP admission;
-      // this unconditional dispatcher must stay plain so unrelated routes can fall through.
       addRequestStage(true, () => handleHooksRequest(req, res));
       addAdmittedStage(
         Boolean(opts.handleWatchNodeRequest) && scopedRequestPath.startsWith("/api/nodes/watch/"),
@@ -485,7 +494,10 @@ export function createGatewayHttpRequestHandler(
         (await getEmbeddingsHttpModule()).handleOpenAiEmbeddingsHttpRequest(req, res, routeAuth),
       );
       addAdmittedStage(scopedRequestPath === "/tools/invoke", async () =>
-        (await getToolsInvokeHttpModule()).handleToolsInvokeHttpRequest(req, res, operatorAuth()),
+        (await getToolsInvokeHttpModule()).handleToolsInvokeHttpRequest(req, res, {
+          ...operatorAuth(),
+          isStartupPluginRuntimeReady: opts.isStartupPluginRuntimeReady,
+        }),
       );
       addAdmittedStage(/^\/sessions\/[^/]+\/kill$/.test(scopedRequestPath), async () =>
         (await getSessionKillHttpModule()).handleSessionKillHttpRequest(req, res, routeAuth),
@@ -524,6 +536,7 @@ export function createGatewayHttpRequestHandler(
           async () =>
             (await loadHandler())(req, res, scopedRequestPath, {
               ...routeAuth,
+              clients,
               basePath: controlUiRouteBasePath,
             }),
           "resource",
@@ -588,8 +601,6 @@ export function createGatewayHttpRequestHandler(
           isCanvasDocumentHttpPath(scopedRequestPath),
         async () => (await getCanvasServeModule()).handleCanvasDocumentHttpRequest(req, res),
       );
-      // This page must remain reachable when a plugin route is broken so the
-      // operator can disable it. Other explicit plugin routes retain precedence.
       addRequestStage(
         controlUiEnabled &&
           isControlUiPluginManagerRequest({
@@ -606,20 +617,27 @@ export function createGatewayHttpRequestHandler(
         configSnapshot.mcp?.apps?.enabled === true &&
           (mcpAppRoute === "shell" || mcpAppRoute === "view"),
         async () => {
-          const standalone = await getMcpAppStandaloneModule();
-          return await standalone.handleMcpAppStandaloneHttpRequest(req, res, {
+          const { MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE, resolveSandboxOrigin } =
+            await import("./sandbox-view.js");
+          const sandboxOrigin = resolveSandboxOrigin(
+            configSnapshot.mcp?.apps?.sandboxOrigin,
+            isManagedTailscaleServeRequest(req, ingressAttribution),
+          );
+          if (sandboxOrigin === null && (req.method === "GET" || req.method === "HEAD")) {
+            respondPlainText(res, 503, MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE);
+            return true;
+          }
+          return (await getMcpAppStandaloneModule()).handleMcpAppStandaloneHttpRequest(req, res, {
             sandboxPort: configSnapshot.mcp?.apps?.sandboxPort,
-            sandboxOrigin: configSnapshot.mcp?.apps?.sandboxOrigin,
+            sandboxOrigin: sandboxOrigin ?? undefined,
+            policyContext: opts.getGatewayRequestContext?.(),
           });
         },
       );
-      // Core and recovery routes run first, then plugin routes, then read-only Control UI
-      // surfaces. Non-GET requests the SPA does not claim reach the startup 503 before final 404.
       if (handlePluginRequest && (!remoteIngress || remoteRoute === "plugin-panel")) {
         let pluginAuthorization: Awaited<
           ReturnType<typeof authorizePluginGatewayHttpRequestOrReply>
         > = null;
-        // Auth and dispatch stay separate so authorized context reaches the handler.
         requestStages.push(
           async () => {
             if (
@@ -633,8 +651,6 @@ export function createGatewayHttpRequestHandler(
             ) {
               return false;
             }
-            // Bypass paths come only from activated channel plugins; every other protected
-            // route must authorize before runtime scopes are derived.
             const { authorizePluginGatewayHttpRequestOrReply } = await getHttpAuthUtilsModule();
             const { resolvePluginRouteRuntimeOperatorScopes } =
               await getPluginRouteRuntimeScopesModule();
@@ -690,13 +706,13 @@ export function createGatewayHttpRequestHandler(
           "resource",
         );
       }
-      // Authenticated media also serves non-browser clients when dashboard hosting is disabled.
       addRequestStage(
         scopedRequestPath === resolveAssistantMediaRoutePath(controlUiBasePath),
         async () =>
           (await getControlUiAssistantMediaHandler(req.url, controlUiBasePath))?.(req, res, {
             ...controlUiRouteOptions,
             agentId: resolveAssistantAgentId(configSnapshot),
+            getGatewayRequestContext: opts.getGatewayRequestContext,
           }) ?? false,
         false,
         "assistant-media",
@@ -711,7 +727,6 @@ export function createGatewayHttpRequestHandler(
       );
       addRequestStage(controlUiEnabled, handleControlUiRequest, false, "document");
 
-      // A completed or disconnected response owns the request even when a stage reports fallthrough.
       for (const stage of requestStages) {
         assertRemoteControlUiIngressCurrent(remoteIngress);
         if ((await stage()) || res.destroyed || res.writableEnded) {
@@ -720,12 +735,16 @@ export function createGatewayHttpRequestHandler(
       }
 
       assertRemoteControlUiIngressCurrent(remoteIngress);
-      // Startup owns sidecar readiness. The plugin registry is still empty here, so an
-      // unclaimed path may be a plugin route that would otherwise dead-end as a transient 404.
       if (opts.isStartupPluginRuntimeReady?.() === false) {
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Retry-After", "1");
         respondPlainText(res, 503, "Plugin runtime is starting");
+        return undefined;
+      }
+      if (opts.isChannelAutostartSuppressed?.() === true) {
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("Retry-After", "1");
+        respondPlainText(res, 503, "Channel autostart is suppressed by crash-loop safe mode");
         return undefined;
       }
 
@@ -744,5 +763,10 @@ export function createGatewayHttpRequestHandler(
     }
   }
 
-  return Object.assign(handleServerRequest, { dispose: () => publicSessionRoute.dispose() });
+  return Object.assign(handleServerRequest, {
+    dispose() {
+      configuredUi.publicSessionRoute.dispose();
+      tunnelUi?.publicSessionRoute.dispose();
+    },
+  });
 }

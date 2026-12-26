@@ -1,15 +1,23 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { resetPreparedModelCatalogStateForTest } from "../agents/prepared-model-runtime.test-support.js";
+import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
 import { listSessionPendingInputs } from "../config/sessions/session-accessor.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
+import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
 import * as mediaStore from "../media/store.js";
-import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
+import {
+  captureGatewayRootWorkReleaseObserver,
+  getActiveGatewayRootWorkCount,
+} from "../process/gateway-work-admission.js";
 import * as sessionLifecycle from "../sessions/session-controller.lifecycle.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   observeGatewayRunExecution,
   waitForAgentCommandCall,
@@ -24,6 +32,7 @@ import {
   agentCommandMock,
   connectReq,
   installGatewayTestHooks,
+  prepareGatewayReplyRuntimeForTest,
   rpcReq,
   testState,
   writeSessionStore,
@@ -83,9 +92,8 @@ async function setVisionModel(models = [VISION_AGENT_MODEL]) {
 }
 async function setExplicitOwnership() {
   testState.agentsConfig = { ownership: "explicit", entries: { ops: {}, research: {} } };
-  const { clearConfigCache, clearRuntimeConfigSnapshot } = await import("../config/io.js");
+  const { clearRuntimeConfigSnapshot } = await import("../config/io.js");
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
 }
 
 async function setGatewayModelCatalogForTest(
@@ -177,7 +185,6 @@ describe("gateway server agent", () => {
     async (kind) => {
       const runId = `agent-bound-identity-${kind}`;
       const sessionKey = `agent:main:bound-identity-${kind}`;
-      // Expired under the one-minute reset, but not old enough for archival.
       const expiredAt = Date.now() - 120_000;
       testState.sessionConfig = { reset: { mode: "idle", idleMinutes: 1 } };
       const execution = await observeGatewayRunExecution({ method: "agent", runId });
@@ -235,9 +242,19 @@ describe("gateway server agent", () => {
     },
   );
 
-  test("discards sessionless offloaded media without a transcript owner", async () => {
+  test("discards sessionless offloaded media without a transcript owner", async ({
+    onTestFinished,
+    signal,
+  }) => {
     await setVisionModel();
-    vi.mocked(agentCommandMock).mockResolvedValueOnce(undefined);
+    const rootReleased = createDeferred<"settled" | "reset">();
+    vi.mocked(agentCommandMock).mockImplementationOnce(async () => {
+      const observeRelease = expectDefined(
+        captureGatewayRootWorkReleaseObserver(),
+        "sessionless agent root",
+      );
+      onTestFinished(observeRelease(rootReleased.resolve));
+    });
     const inboundBefore = await listInboundMedia();
     const runId = "sessionless-media-success";
     const attachments = [
@@ -258,7 +275,7 @@ describe("gateway server agent", () => {
     expect(call.sessionKey).toBeUndefined();
     expect(call.media).toHaveLength(2);
     expect(call.images).toHaveLength(1);
-    await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    expect(await withinTest(rootReleased.promise, signal)).toBe("settled");
     await expectNoNewInboundMedia(inboundBefore);
   });
 
@@ -311,6 +328,59 @@ describe("gateway server agent", () => {
       ).toHaveLength(1);
     },
   );
+
+  test.each([
+    { grant: "operator.admin", stamped: true },
+    { grant: "operator.write", stamped: true },
+    { grant: "operator.write", stamped: false },
+  ])("gateway call agent with $grant and explicit origin=$stamped", async ({ grant, stamped }) => {
+    const runId = `cli-origin-${grant}-${stamped}`;
+    const sessionKey = `agent:main:${runId}`;
+    await setTestSessionStore({ [sessionKey]: sessionEntry(runId) });
+    const { identity } = await pairDeviceIdentity({
+      name: runId,
+      role: "operator",
+      clientId: "cli",
+      clientMode: "cli",
+      scopes: [grant],
+    });
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    const token = (await getPairedDevice(identity.deviceId))?.tokens?.operator;
+    if (!token) {
+      throw new Error("expected paired CLI device token");
+    }
+    await storeDeviceAuthToken({ deviceId: identity.deviceId, ...token });
+    const provenance = stamped ? { kind: "external_user" } : undefined;
+    const request = withEnvAsync({ OPENCLAW_SHELL: undefined }, () =>
+      callGatewayFromCliWithTransport(
+        "agent",
+        {
+          port: String(gatewaySuite.port),
+          expectUrl: `ws://127.0.0.1:${gatewaySuite.port}`,
+          config: { gateway: { auth: { mode: "token" } } },
+          json: true,
+        },
+        { sessionKey, message: runId, idempotencyKey: runId, inputProvenance: provenance },
+        { sharedStateMode: "read-only", deviceIdentity: identity },
+      ),
+    );
+    const denied = stamped && grant === "operator.write";
+    if (denied) {
+      await expect(request).rejects.toThrow(
+        /system provenance fields require admin scope|device token scope mismatch/u,
+      );
+    } else {
+      await expect(request).resolves.toMatchObject({ status: "accepted" });
+      const final = await rpcReq(gatewaySuite.ws, "agent.wait", { runId, timeoutMs: 2_000 });
+      expect(final).toMatchObject({ ok: true, payload: { status: "ok" } });
+    }
+    const { items } = await listSessionPendingInputs(sessionTarget(runId, sessionKey));
+    const expectedInputs = denied ? [] : [[runId, provenance]];
+    expect(agentCommandMock.mock.calls.map(([opts]) => [opts.runId, opts.inputProvenance])).toEqual(
+      expectedInputs,
+    );
+    expect(items.map((item) => [item.runId, item.message.provenance])).toEqual(expectedInputs);
+  });
 
   test("agent rejects unknown reply channel", async () => {
     const inboundBefore = await listInboundMedia();
@@ -404,7 +474,7 @@ describe("gateway server agent", () => {
     ["gateway-client", "backend"],
     ["cli", "cli"],
   ] as const)(
-    "remote write-scoped %s/%s device cannot hide its prompt from the transcript",
+    "remote write-scoped %s/%s device cannot hide its prompt or stamp its origin",
     async (clientId, mode) => {
       const { readConfigFileSnapshot, writeConfigFile } = await import("../config/io.js");
       const previousConfig = (await readConfigFileSnapshot()).sourceConfig;
@@ -450,7 +520,19 @@ describe("gateway server agent", () => {
               message: "internal session-effect controls are reserved for backend callers.",
             },
           });
-          // The declared mode alone still admits ordinary turns.
+          const stamped = await rpcReq(ws, "agent", {
+            message: "a claimed direct request",
+            sessionKey: "main",
+            idempotencyKey: `remote-write-stamped-${mode}`,
+            inputProvenance: { kind: "external_user" },
+          });
+          expect(stamped).toMatchObject({
+            ok: false,
+            error: {
+              code: "INVALID_REQUEST",
+              message: "system provenance fields require admin scope",
+            },
+          });
           const visibleRunId = `remote-write-visible-${mode}`;
           const visible = await rpcReq(ws, "agent", {
             message: "an ordinary turn",

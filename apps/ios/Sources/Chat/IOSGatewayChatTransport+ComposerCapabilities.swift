@@ -11,7 +11,8 @@ extension IOSGatewayChatTransport {
 
     func loadComposerCapabilityCatalog(
         sessionKey: String,
-        agentID: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID: String?,
+        isLocalDraft: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         guard let route = await self.currentSessionMutationRoute() else {
             return OpenClawChatComposerCapabilityCatalog()
@@ -19,6 +20,9 @@ extension IOSGatewayChatTransport {
         async let operatorScopes = self.gateway.currentOperatorScopes(ifCurrentRoute: route)
         async let patchMethodAdvertised = self.gateway.supportsServerMethod(
             "sessions.patch",
+            ifCurrentRoute: route)
+        async let archiveMethodAdvertised = self.gateway.supportsServerMethod(
+            "skills.workshop.archive",
             ifCurrentRoute: route)
         async let settingsSupportRequest = self.sessionSettingsSupport(ifCurrentRoute: route)
         let scopes = await operatorScopes ?? []
@@ -43,21 +47,33 @@ extension IOSGatewayChatTransport {
                 sessionKey: target.sessionKey,
                 agentID: target.agentID),
             as: ToolsEffectiveResult.self,
-            canRead: canRead,
+            canRead: canRead && !isLocalDraft,
+            route: route)
+        let configSurface = await configRequest
+        let configuredServers = configSurface.value?.runtimeConfig.mcp?.servers ?? [:]
+        async let authRequest = self.composerResponse(
+            OpenClawChatGatewayRequests.composerMcpAuthStatus(),
+            as: McpAuthStatusResult.self,
+            canRead: canRead && configuredServers.values.contains { $0.auth == "oauth" },
             route: route)
         let (
-            configSurface,
+            authSurface,
             skillsSurface,
             toolsSurface,
             patchCapability,
+            archiveCapability,
             settingsSupport) = await (
-            configRequest,
+            authRequest,
             skillsRequest,
             toolsRequest,
             patchMethodAdvertised,
+            archiveMethodAdvertised,
             settingsSupportRequest)
         let patchAdvertised = patchCapability == true
         let sessionSettingsAvailable = settingsSupport.settingsContract && patchAdvertised
+        let defaultAgentID = await OpenClawChatSessionKey.agentID(
+            from: self.gateway.waitForCurrentMainSessionKey(ifCurrentRoute: route))
+        let workshopShowsAgent = targetAgentID == nil || targetAgentID == defaultAgentID
 
         guard await self.gateway.currentRoute() == route else {
             return OpenClawChatComposerCapabilityCatalog()
@@ -66,18 +82,22 @@ extension IOSGatewayChatTransport {
         let skillsReport = skillsSurface.value
         let effectiveTools = toolsSurface.value
         let toolsByServer = Self.composerToolsByServer(effectiveTools)
-        let noticesByServer = Self.composerNoticesByServer(effectiveTools)
-        let configuredServers = config?.runtimeConfig.mcp?.servers ?? [:]
+        var authByServer: [String: String] = [:]
+        for entry in authSurface.value?.servers ?? [] {
+            if let name = entry["serverName"]?.value as? String {
+                authByServer[name] = entry["state"]?.value as? String
+            }
+        }
         let connectorNames = Set(configuredServers.keys).union(toolsByServer.keys).sorted()
         let failedSurfaces = [
-            configSurface.failed ? String(localized: "Web Search and Connectors") : nil,
+            configSurface.failed ? String(localized: "Web search and connectors") : nil,
             skillsSurface.failed ? String(localized: "Skills") : nil,
-            toolsSurface.failed ? String(localized: "Tool Access") : nil,
+            toolsSurface.failed ? String(localized: "Tools") : nil,
         ].compactMap(\.self)
         let failureMessage = failedSurfaces.isEmpty
             ? nil
             : String(
-                format: String(localized: "Could not load: %@. Retry."),
+                format: String(localized: "Couldn’t load %@. Try again."),
                 failedSurfaces.joined(separator: ", "))
 
         return OpenClawChatComposerCapabilityCatalog(
@@ -99,7 +119,11 @@ extension IOSGatewayChatTransport {
                     name: name,
                     baseEnabled: configuredServers[name]?.enabled != false,
                     tools: toolsByServer[name] ?? [],
-                    notice: noticesByServer[name])
+                    status: Self.composerConnectorStatus(
+                        server: name,
+                        catalog: effectiveTools,
+                        hasTools: toolsByServer[name] != nil,
+                        auth: authByServer[name]))
             },
             skillsAvailable: skillsSurface.loaded,
             connectorsAvailable: configSurface.loaded,
@@ -110,6 +134,8 @@ extension IOSGatewayChatTransport {
             toolOverrideMutationRequiresGatewayUpgrade: sessionSettingsAvailable &&
                 !settingsSupport.settingsCAS,
             canSelectFullPermission: sessionSettingsAvailable && settingsSupport.settingsCAS && canAdmin,
+            learnedSkillArchiveAvailable: canAdmin && archiveCapability == true && workshopShowsAgent &&
+                config != nil && config?.runtimeConfig.gateway?.controlUi?.enabled != false,
             loadFailureMessage: failureMessage)
     }
 
@@ -162,10 +188,12 @@ extension IOSGatewayChatTransport {
         return OpenClawChatComposerSkill(
             key: skill.skillKey,
             name: skill.name,
+            description: skill.description,
             baseEnabled: !skill.disabled,
             missingDependencies: missingDependencies,
             blocked: skill.blockedByAllowlist == true || skill.platformIncompatible == true,
-            agentFiltered: skill.blockedByAgentFilter == true)
+            agentFiltered: skill.blockedByAgentFilter == true,
+            learned: skill.source == "openclaw-workshop")
     }
 
     static func composerToolsByServer(
@@ -184,6 +212,7 @@ extension IOSGatewayChatTransport {
                 label: entry.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? name
                     : entry.label,
+                description: entry.description,
                 baseEnabled: true,
                 sessionDenied: entry.deniedbysession == true))
         }
@@ -192,14 +221,29 @@ extension IOSGatewayChatTransport {
         }
     }
 
-    private static func composerNoticesByServer(_ result: ToolsEffectiveResult?) -> [String: String] {
-        var notices: [String: String] = [:]
-        for notice in result?.notices ?? [] {
-            for server in notice.servers ?? [] where notices[server] == nil {
-                notices[server] = notice.message
+    static func composerConnectorStatus(
+        server: String, catalog: ToolsEffectiveResult?, hasTools: Bool, auth: String?) -> OpenClawChatConnectorStatus?
+    {
+        // A saved shared grant is not a connection. An absent grant record says nothing about requester OAuth.
+        switch auth {
+        case "requires-authorization", "unauthenticated": return .signInRequired
+        case "pending-authorization": return .signInPending
+        default: break
+        }
+        guard let catalog else { return nil }
+        let notices = catalog.notices ?? []
+        if let error = notices.first(where: { $0.id == "mcp-server-diagnostic:\(server)" }) {
+            return .error(error.message)
+        }
+        for notice in notices where notice.servers?.contains(server) == true {
+            switch notice.id {
+            case "mcp-not-yet-connected": return .notConnected
+            case "mcp-not-yet-listed", "mcp-stale-catalog": return .toolsPending
+            default: continue
             }
         }
-        return notices
+        // A previous listing may survive reconnects. It proves discovery, not a live transport.
+        return hasTools ? .toolsListed : .noTools
     }
 
     func sendMessage(
@@ -248,6 +292,7 @@ extension IOSGatewayChatTransport {
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
+        if ScreenshotFixtureMode.failsSends { throw ScreenshotFixtureMode.sendTimeoutError }
         guard let route = await self.currentSessionMutationRoute(),
               let supportsRoutingContract = await gateway.supportsServerCapability(
                   .chatSendRoutingContract,
@@ -266,6 +311,8 @@ extension IOSGatewayChatTransport {
             thinking: thinking,
             idempotencyKey: idempotencyKey,
             attachments: attachments,
+            replyToId: target.replyToId,
+            mentions: target.mentions,
             ifCurrentRoute: route,
             distinguishPreDispatchRouteChange: true)
     }
@@ -280,6 +327,8 @@ extension IOSGatewayChatTransport {
         thinking: String?,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload],
+        replyToId: String? = nil,
+        mentions: [OpenClawChatHumanMention] = [],
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> OpenClawChatSendResponse
     {
@@ -304,13 +353,27 @@ extension IOSGatewayChatTransport {
             message: message,
             thinking: thinking,
             idempotencyKey: idempotencyKey,
-            attachments: attachments)
+            attachments: attachments,
+            replyToId: replyToId,
+            mentions: mentions)
         do {
             let res = try await gateway.request(
                 request,
                 ifCurrentRoute: expectedRoute,
-                distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
-            return try JSONDecoder().decode(OpenClawChatSendResponse.self, from: res)
+                distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange,
+                reportSocketLoss: true)
+            let response = try JSONDecoder().decode(OpenClawChatSendResponse.self, from: res)
+            // Only a newly admitted user send to Home represents a new interaction. Queueing a draft,
+            // opening Chat, and replaying an idempotent response must not seed the system suggestions.
+            if response.status == "started", let expectedRoute, let outboxGatewayID,
+               await self.gateway.currentRoute(ifGatewayID: outboxGatewayID) == expectedRoute,
+               let config = ShareGatewayRelaySettings.loadConfig(),
+               GatewayStableIdentifier.matches(config.gatewayStableID, outboxGatewayID),
+               let suggestion = IOSShareSuggestion(config), suggestion.contact.sessionKey == target.sessionKey
+            {
+                suggestion.donate()
+            }
+            return response
         } catch is GatewayNodeSessionRequestError {
             Self.logger.info("chat.send skipped because the captured route changed before dispatch")
             GatewayDiagnostics.log("chat.send skipped before dispatch: route changed")
@@ -337,8 +400,17 @@ private struct ComposerConfigSnapshot: Decodable, Sendable {
 }
 
 private struct ComposerRuntimeConfig: Decodable, Sendable {
+    let gateway: ComposerGatewayConfig?
     let mcp: ComposerMCPConfig?
     let tools: ComposerToolsConfig?
+}
+
+private struct ComposerGatewayConfig: Decodable, Sendable {
+    let controlUi: ComposerControlUIConfig?
+}
+
+private struct ComposerControlUIConfig: Decodable, Sendable {
+    let enabled: Bool?
 }
 
 private struct ComposerMCPConfig: Decodable, Sendable {
@@ -347,6 +419,7 @@ private struct ComposerMCPConfig: Decodable, Sendable {
 
 private struct ComposerMCPServer: Decodable, Sendable {
     let enabled: Bool?
+    let auth: String?
 }
 
 private struct ComposerToolsConfig: Decodable, Sendable {

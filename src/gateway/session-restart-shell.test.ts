@@ -47,7 +47,10 @@ it.each(["deliver", "replace-marker", "transcript-only"] as const)(
       const entry = await applySessionEntryOperation(target, {
         kind: "shell-call",
         runId,
-        call: { callId: "child", key: "private-receipt" },
+        call: {
+          callId: mode === "deliver" ? "child" : `call_123__thought__${"YWJj".repeat(7_500)}`,
+          key: "private-receipt",
+        },
         notice: route,
       });
       expect(entry?.delivery).toMatchObject({
@@ -86,17 +89,17 @@ it.each(["deliver", "replace-marker", "transcript-only"] as const)(
           transcriptOnly: mode === "transcript-only",
         });
         if (mode !== "replace-marker") {
-          await expect(paused).resolves.toBe(true);
+          await expect(paused).resolves.toBe(1);
           expect(handedOff).toEqual(mode === "deliver" ? ["original-chat"] : []);
-          expect(
-            (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart,
-          ).toBeUndefined();
+          const recovered = await readSessionEntryReadOnlyInWorker(target);
+          expect(recovered?.resumeAfterRestart).toBeUndefined();
+          expect(recovered?.pendingShellCalls).toBeUndefined();
         } else {
           await expect(paused).rejects.toThrow();
           expect(handedOff).toEqual([]);
-          expect(
-            (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart?.sourceRunId,
-          ).toBe("another-run");
+          const recovered = await readSessionEntryReadOnlyInWorker(target);
+          expect(recovered?.resumeAfterRestart?.sourceRunId).toBe("another-run");
+          expect(recovered?.pendingShellCalls).toEqual(entry?.pendingShellCalls);
         }
         expect(unexpected).not.toHaveBeenCalled();
       } finally {

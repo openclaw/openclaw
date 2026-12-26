@@ -1,4 +1,3 @@
-// The public artifact shares the invocation's verified native worker graph.
 export const updatePreflightTeamReportsEntrypoint = {
   currentModuleUrl: import.meta.url,
   sourceWorkerName: "../../../extensions/team-reports/database-port-api",

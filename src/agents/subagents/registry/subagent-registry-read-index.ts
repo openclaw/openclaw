@@ -1,4 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { createSubagentReadRequesterResolver } from "./subagent-child-owner-match.js";
 import { immutableSubagentRunSessionList, subagentRuns } from "./subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import {
@@ -17,14 +20,12 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { copySubagentRunRuntimeOwner, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 function captureRuntimeOwner(entry: SubagentRunRecord): SubagentRunReadRecord {
-  // Display facts never acquire authority; only this separate copy retains its live owner.
   return copySubagentRunRuntimeOwner(
     entry,
     Object.freeze({ ...immutableSubagentRunSessionList(entry) }),
   );
 }
 
-/** Capture only runtime owners selected by this projection, in the consuming frame. */
 export function captureSubagentSessionListReadIndex(
   runs: Map<string, SubagentRunReadRecord>,
   now = Date.now(),
@@ -32,15 +33,16 @@ export function captureSubagentSessionListReadIndex(
     const entry = subagentRuns.get(id);
     return entry ? [entry] : [];
   }),
+  cfg: OpenClawConfig | null = getRuntimeConfigSnapshot({ capture: true }),
 ): SubagentRunReadIndex<SubagentRunReadRecord> {
   return buildSubagentRunReadIndexFromRuns({
     runs,
     inMemoryRuns: Array.from(residentRuns, captureRuntimeOwner),
     now,
+    ...(cfg ? { resolveRequesterAgentId: createSubagentReadRequesterResolver(cfg) } : {}),
   });
 }
 
-/** One prepared projection supplies compact topology, selected payloads and current liveness. */
 export function withSubagentSessionListRead<S extends SubagentRunReadSelection, T>(
   sessionKeys: readonly string[],
   select: (latest: LatestSubagentRunReadIndex<SubagentRunReadRecord>) => S,
@@ -62,7 +64,6 @@ export function withSubagentSessionListRead<S extends SubagentRunReadSelection, 
   );
 }
 
-/** A resident list index consumes keyed publications until its source is replaced. */
 export function createSubagentSessionListReadIndex(
   source: SubagentSessionListReadView,
   now: number,
@@ -99,6 +100,7 @@ export function createSubagentSessionListReadIndex(
       changedChildren.clear();
       changedSwarmRequesters.clear();
       const nextIdentity = source.snapshotIdentity();
+      let patched: typeof index | undefined;
       if (replaced || identity !== nextIdentity) {
         for (const key of index.swarmRunsByRequesterSessionKey.keys()) {
           changedSwarmRequesters.add(key);
@@ -150,14 +152,15 @@ export function createSubagentSessionListReadIndex(
           }
         }
         if (changes.size) {
-          index = index.patch(changes, owners, clock);
+          patched = index.patch(changes, owners, clock);
+          index = patched;
           revision++;
         }
       }
       identity = nextIdentity;
       replaced = false;
       pending.clear();
-      return index.atTime(clock);
+      return patched ?? index.atTime(clock);
     },
   };
 }

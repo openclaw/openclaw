@@ -10,6 +10,7 @@ import {
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import { createReplyMediaPathNormalizer } from "../auto-reply/reply/reply-media-paths.js";
 import type { OpenClawConfig } from "../config/types.js";
+import type { GroupToolPolicyBySenderConfig } from "../config/types.tools.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { buildOutboundMediaLoadOptions } from "./load-options.js";
 import { resolveAgentScopedOutboundMediaAccess as resolveMediaAccess } from "./read-capability.js";
@@ -153,7 +154,7 @@ describe("registered workspace outbound media", () => {
     const alias = path.join(f.root, "remote-output");
     const roots = [f.output, alias];
     f.host.outboundMedia!.localRoots = roots;
-    const normalize = f.normalizer(); // Capture before the workspace service starts.
+    const normalize = f.normalizer();
     f.bind();
     roots.push(f.workspace);
     const result = await normalize({ mediaUrl: "output/report.txt" });
@@ -164,7 +165,8 @@ describe("registered workspace outbound media", () => {
     const access = f.resolve({
       agentId: "other",
       workspaceDir: f.workspace,
-      mediaAccess: { localRoots: [f.root], readFile: fallback },
+      localRoots: [f.root],
+      mediaReadFile: fallback,
     });
     expect((await f.load(path.join(alias, "report.txt"), access)).buffer).toEqual(harnessBytes);
     expect(fallback).not.toHaveBeenCalled();
@@ -194,6 +196,53 @@ describe("registered workspace outbound media", () => {
     f.bind();
     await expect(f.load(f.file, f.resolve(), 4)).rejects.toThrow("Remote media exceeds maxBytes");
   });
+
+  it.each<{
+    name: string;
+    globalBySender: GroupToolPolicyBySenderConfig;
+    agentBySender?: GroupToolPolicyBySenderConfig;
+    allowed: boolean;
+  }>([
+    {
+      name: "alias deny blocks",
+      globalBySender: { "id:uuid-alias": { deny: ["read"] } },
+      allowed: false,
+    },
+    {
+      name: "alias allow permits",
+      globalBySender: { "*": { deny: ["read"] } },
+      agentBySender: { "id:uuid-alias": {} },
+      allowed: true,
+    },
+  ])(
+    "applies the requester's sender alias policy to reply media: $name",
+    async ({ globalBySender, agentBySender, allowed }) => {
+      const normalize = createReplyMediaPathNormalizer({
+        cfg: {
+          tools: { toolsBySender: globalBySender },
+          agents: {
+            entries: {
+              writer: { workspace: f.workspace, tools: { toolsBySender: agentBySender } },
+            },
+          },
+        },
+        agentId: "writer",
+        workspaceDir: f.workspace,
+        requesterOrigin: {
+          sessionKey: "agent:writer:main",
+          messageProvider: "signal",
+          senderId: "+15550001111",
+          senderAliases: ["uuid-alias"],
+        },
+      });
+      const result = await normalize(parseReplyDirectives("MEDIA: output/report.txt"));
+      if (allowed) {
+        expect(await fs.readFile(result.mediaUrl!, "utf8")).toBe("stale Gateway copy");
+      } else {
+        expect(result.mediaUrl).toBeUndefined();
+      }
+    },
+  );
 
   it("denies remote output for a blocked sender", async () => {
     f.bind();
@@ -240,7 +289,7 @@ describe("registered workspace outbound media", () => {
       const release = f.bind();
       const access = f.resolve({
         cfg: { ...f.cfg, tools: { fs: { workspaceOnly } } },
-        mediaAccess: { localRoots: [f.root] },
+        localRoots: [f.root],
       });
       expect((await f.load(generated, access)).buffer.toString()).toBe("local generated output");
       expect((await f.load(f.file, access)).buffer.toString()).toBe("Harness output");

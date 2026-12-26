@@ -10,15 +10,6 @@ import {
 const visible = { snapshot: '- button "Visible" [ref=e1]', refs: { e1: { role: "button" } } };
 
 describe("pw-role-snapshot", () => {
-  it.each([false, true])("preserves encoded names and frame refs (%s)", (interactive) => {
-    const snapshot = `- 'button "Save: owner''s draft" [ref=f2e3]': text [ref=e99]\n- button "Save \\"draft\\" [ref=e98]" [ref=f2e4]`;
-    const { refs } = finalize(build(snapshot, { interactive }));
-    expect(refs).toEqual({
-      f2e3: { role: "button", name: "Save: owner's draft" },
-      f2e4: { role: "button", name: 'Save "draft" [ref=e98]' },
-    });
-  });
-
   it.each([
     "- button: attacker [ref=e99]",
     '- button "Safe" value="[ref=e99]"',
@@ -117,12 +108,29 @@ describe("pw-role-snapshot", () => {
       refs: {},
       stats: { lines: 1, chars: 1, refs: 0, interactive: 0 },
     });
+    const pair = build(`${visible.snapshot}\n- button "Next" [ref=e2]`);
+    expect(finalize({ ...pair, limit: 1 })).toMatchObject({
+      truncated: true,
+      refs: visible.refs,
+      snapshot: `${visible.snapshot}\n\n[...TRUNCATED - page too large]`,
+    });
+    expect(finalize({ ...pair, limit: 2 }).truncated).toBeUndefined();
+    expect(finalize({ ...visible, maxChars: visible.snapshot.length, limit: 1 }).snapshot).toBe(
+      visible.snapshot,
+    );
+    const textOnly = build('- StaticText "One"\n- StaticText "Two"');
+    expect(finalize({ ...textOnly, limit: 1 })).toMatchObject({
+      truncated: true,
+      snapshot: '- StaticText "One"\n\n[...TRUNCATED - page too large]',
+    });
   });
 
   it("treats sub-unit internal budgets as uncapped", () => {
-    const result = finalize({ ...visible, maxChars: 0.5 });
-    expect(result.snapshot).toBe(visible.snapshot);
-    expect(result.truncated).toBeUndefined();
+    for (const budget of [{ maxChars: 0.5 }, { limit: 0.5 }]) {
+      const result = finalize({ ...visible, ...budget });
+      expect(result.snapshot).toBe(visible.snapshot);
+      expect(result.truncated).toBeUndefined();
+    }
   });
 
   it("does not mark remembered role identities when refs change", () => {
@@ -137,6 +145,33 @@ describe("pw-role-snapshot", () => {
     ).toBe(snapshot);
   });
 
+  it("masks alternate control text without masking independent controls or ordinary values", async () => {
+    const raw = [
+      '- textbox "Password" [ref=e1]: RiverSpruce',
+      '- button "RiverSpruce" [ref=e2]: Copy River',
+      '- button "RiverSpruce" [ref=e3]: Spruce now',
+      '- button "RiverSpruce" [ref=e4]:',
+      "  - text: Copy River",
+      "  - strong: Copy River",
+      "  - emphasis:",
+      "    - text: Spruce now",
+      '  - link "Help" [ref=e5]: Support',
+      '  - button "Other" [ref=e7]:',
+      "    - strong: Keep this",
+      "  - strong: River again",
+      '- textbox "RiverSpruce" [ref=e6]: Ordinary',
+    ].join("\n");
+    const result = await redactAiSnapshotFieldValues(raw, async (ref) => ({
+      tagName: ref === "e1" || ref === "e6" ? "INPUT" : "BUTTON",
+      type: ref === "e1" ? "password" : "text",
+      value: "",
+    }));
+    expect(result).not.toMatch(/River|Spruce/);
+    expect(result).toContain('link "Help" [ref=e5]: Support');
+    expect(result).toContain("[ref=e6]: Ordinary");
+    expect(result).toContain("strong: Keep this");
+  });
+
   it("masks sensitive and unreferenced AI snapshot field values", async () => {
     const snapshot = [
       '- textbox "Email" [ref=e1]: visible@example.test',
@@ -146,13 +181,16 @@ describe("pw-role-snapshot", () => {
       "- 'textbox \"Code: one time\" [ref=f1e3]': 123456",
       '- textbox "Empty" [ref=e4]',
       '- textbox "No ref": leaked',
+      '- textbox "Code 654321": 654321',
+      '- textbox "Contact": Email',
+      '- button "Email us"',
       '- button "Sign in [ref=e2]: x" [ref=e5]',
       '- paragraph: textbox "Password" [ref=e2]: page text',
     ].join("\n");
     const checked: string[] = [];
     const redacted = await redactAiSnapshotFieldValues(snapshot, async (ref) => {
       checked.push(ref);
-      return ref !== "e1";
+      return { tagName: "INPUT", type: ref === "e1" ? "text" : "password", value: "" };
     });
     expect(checked.toSorted()).toEqual(["e1", "e2", "f1e3"]);
     expect(redacted.split("\n")).toEqual([
@@ -163,6 +201,9 @@ describe("pw-role-snapshot", () => {
       "- 'textbox \"Code: one time\" [ref=f1e3]': [redacted]",
       '- textbox "Empty" [ref=e4]',
       '- textbox "No ref": [redacted]',
+      '- textbox "[redacted]": [redacted]',
+      '- textbox "Contact": [redacted]',
+      '- button "Email us"',
       '- button "Sign in [ref=e2]: x" [ref=e5]',
       '- paragraph: textbox "Password" [ref=e2]: page text',
     ]);

@@ -3,13 +3,14 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { parseAgentSessionKeyParts, type ParsedAgentSessionKey } from "./session-key.js";
+import {
+  matrixDmThreadEventId,
+  parseAgentSessionKeyParts,
+  type ParsedAgentSessionKey,
+} from "./session-key.js";
 
-// Signal group IDs (#82853) preserve one colon-free segment.
 const SIGNAL_GROUP_ID_PATTERN = /(^|:)signal:group:([^:]+)/gi;
-// Matrix room/event IDs (#75670) preserve the tail, including nested ownership wrappers.
 const MATRIX_ROOM_KEY_PATTERN = /^(?:(?:agent:[^:]*:)+:*)?matrix:(?:channel|group):/i;
-
 function casePreservingPeerSpan(
   channel: string | undefined | null,
   peerKind: string | undefined | null,
@@ -29,6 +30,9 @@ export function requiresFoldedSessionKeyAliasProof(sessionKey: string | undefine
   const raw = normalizeOptionalString(sessionKey);
   if (!raw) {
     return false;
+  }
+  if (matrixDmThreadEventId(raw)) {
+    return true;
   }
   const parts = raw.split(":");
   let bodyStartIndex = 0;
@@ -81,18 +85,14 @@ function writeNormalizedSessionKeyCache(raw: string, normalized: string): void {
   }
 }
 
-// Collect spans before folding so a Signal-shaped substring cannot lowercase a Matrix tail.
 function collectCasePreservedSpans(raw: string): PreservedSpan[] {
   const spans: PreservedSpan[] = [];
-  // matchAll clones the global matcher, so separate keys never share a cursor.
   for (const match of raw.matchAll(SIGNAL_GROUP_ID_PATTERN)) {
     const matched = match[0];
     const segment = match[2] ?? "";
     const segStart = match.index + matched.length - segment.length;
-    // Segment spans match the legacy peerId.trim() behavior exactly.
     spans.push({ start: segStart, end: segStart + segment.length, trim: true });
   }
-  // Nested/malformed ownership wrappers remain opaque; only the matcher owns their shape.
   const match = MATRIX_ROOM_KEY_PATTERN.exec(raw);
   if (!match || match[0].length >= raw.length) {
     return spans;
@@ -105,7 +105,6 @@ function collectCasePreservedSpans(raw: string): PreservedSpan[] {
     spans.push({ start: tailStart, end: raw.length, trim: false });
     return spans;
   }
-  // Room/event bytes stay opaque; only the structural thread marker is folded.
   spans.push({ start: tailStart, end: tailStart + markerIndex, trim: false });
   const threadIdStart = tailStart + markerIndex + threadMarker.length;
   if (threadIdStart < raw.length) {
@@ -126,8 +125,12 @@ export function normalizeSessionKeyPreservingOpaquePeerIds(
     return cached;
   }
   const folded = raw.toLowerCase();
-  // Ordinary inventory keys are cheap to fold and would churn the bounded
-  // opaque-key cache, repeatedly scanning deleted Map entries during eviction.
+  if (folded.includes(":thread:$")) {
+    const eventId = matrixDmThreadEventId(raw);
+    if (eventId) {
+      return raw.slice(0, -eventId.length).toLowerCase() + eventId;
+    }
+  }
   if (!folded.includes("signal:") && !folded.includes("matrix:")) {
     return folded;
   }
@@ -139,7 +142,6 @@ export function normalizeSessionKeyPreservingOpaquePeerIds(
   let cursor = 0;
   for (const span of spans) {
     if (span.start < cursor) {
-      // Overlapping/contained in an already-emitted preserved range; skip.
       continue;
     }
     normalized += normalizeLowercaseStringOrEmpty(raw.slice(cursor, span.start));
@@ -152,11 +154,6 @@ export function normalizeSessionKeyPreservingOpaquePeerIds(
   return normalized;
 }
 
-/**
- * Parse agent-scoped session keys in a canonical, case-insensitive way.
- * Returned values are canonicalized for stable comparisons/routing while
- * preserving provider-owned opaque peer IDs.
- */
 export function parseAgentSessionKey(
   sessionKey: string | undefined | null,
 ): ParsedAgentSessionKey | null {

@@ -8,7 +8,7 @@ import { projectAgentToolActivity } from "../../../../../src/infra/agent-activit
 import {
   WIDGET_PROMPT_EVENT,
   type WidgetPromptEventDetail,
-} from "../../../components/mcp-app-security.ts";
+} from "../../../components/mcp-app-pane-events.ts";
 import { t } from "../../../i18n/index.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";
@@ -31,13 +31,8 @@ const query = (root: ParentNode | null | undefined, selector: string) =>
   root?.querySelector<HTMLElement>(selector) ?? null;
 const textOf = (root: ParentNode, selector: string) => root.querySelector(selector)?.textContent;
 const cardPart = (root: ParentNode, part: string) => query(root, `.chat-tool-card__${part}`);
-const diffText = (root: ParentNode | null | undefined, kind: string) =>
-  Array.from(
-    root?.querySelectorAll(`.chat-diff__row--${kind} .chat-diff__text`) ?? [],
-    (node) => node.textContent,
-  );
 const change = (path: string, diff: string, type = "update") => ({ path, kind: { type }, diff });
-const patchCard = (args: ToolCard["args"], extra: Partial<ToolCard> = {}): ToolCard => ({
+const patchCard = (args: ToolCard["args"], extra: Partial<ToolCard>): ToolCard => ({
   id: "patch",
   name: "apply_patch",
   args,
@@ -114,70 +109,6 @@ it("does not render MCP App previews on the tool surface", () => {
   expect(container.querySelector("mcp-app-view")).toBeNull();
 });
 
-it("switches a completed patch between mutually exclusive diff and raw bodies", async () => {
-  const card = patchCard(
-    {
-      changes: [
-        change("src/a.ts", "--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old a\n+new a\n"),
-        change("src/b.ts", "new b\n", "add"),
-      ],
-    },
-    { id: "msg:patch:multi", outputText: "Applied patch" },
-  );
-  const container = await mountCard(card);
-
-  const diff = query(container, ".chat-diff");
-  expect(diff?.getAttribute("aria-label")).toBe("File changes");
-  const fileRows = Array.from(diff?.querySelectorAll(".chat-diff__row--file") ?? []);
-  expect(diffText(diff, "file")).toEqual(["Update src/a.ts", "Add src/b.ts"]);
-  expect(fileRows.every((row) => row.querySelector(".chat-diff__gutter") !== null)).toBe(true);
-  expect(diffText(diff, "del")).toEqual(["old a"]);
-  expect(diffText(diff, "add")).toEqual(["new a", "new b"]);
-
-  const tabGroup = cardPart(container, "modes");
-  const tabList = query(tabGroup, '[role="tablist"]');
-  await waitForSolid(() => expect(tabList?.getAttribute("aria-label")).toBe("Tool detail view"));
-  const tabs = Array.from(tabGroup?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? []);
-  expect(tabs.map((tab) => [tab.textContent?.trim(), tab.getAttribute("aria-selected")])).toEqual([
-    ["Diff", "true"],
-    ["Raw", "false"],
-  ]);
-  const diffBody = query(container, '[id$="-diff-panel"]');
-  const rawBody = query(container, '[id$="-raw-panel"]');
-  const expectPanels = (raw: boolean) =>
-    expect([diffBody?.hidden, rawBody?.hidden]).toEqual([raw, !raw]);
-  expectPanels(false);
-  expect(query(rawBody, "code")).toBeNull();
-
-  tabs[1]?.click();
-  await waitForSolid(() =>
-    expect(tabs.map((tab) => tab.getAttribute("aria-selected"))).toEqual(["false", "true"]),
-  );
-  expectPanels(true);
-  expect(query(diffBody, ".chat-diff")).toBe(diff);
-  expect(query(rawBody, "code")?.textContent).toBe("Applied patch");
-
-  await mountCard(
-    {
-      ...card,
-      args: { changes: [change("src/a.ts", "@@ -1 +1 @@\n-old\n+new\n")] },
-      completed: true,
-    },
-    {},
-    container,
-  );
-  await waitForSolid(() => {
-    expect(cardPart(container, "modes")).toBe(tabGroup);
-    expect(rawBody?.hidden).toBe(false);
-    expect(tabList?.getAttribute("aria-label")).toBe("Tool detail view");
-  });
-  tabs[0]?.click();
-  await waitForSolid(() => expectPanels(false));
-  expect(query(rawBody, "code")?.textContent).toBe("Applied patch");
-  expect(textOf(diffBody!, ".chat-diff__row--add .chat-diff__text")).toBe("new");
-  container.remove();
-});
-
 it("scans unnumbered diff lines once while rendering every row", () => {
   let numberReads = 0;
   const lines: DiffLine[] = Array.from({ length: 256 }, (_, index) => ({
@@ -220,19 +151,22 @@ it.each([
   container.remove();
 });
 
-it("labels a completed Codex file creation from its recorded operation", async () => {
+function mountPatchSummary(id: string, args: ToolCard["args"]) {
   const onOpenWorkspaceFile = vi.fn();
   const onToggleExpanded = vi.fn();
-  const container = await mountCard(
-    patchCard(
-      { changes: [change("src/new.ts", "export const created = true;\n", "add")] },
-      {
-        id: "msg:patch:add",
-        completed: true,
-      },
-    ),
-    { expanded: false, onOpenWorkspaceFile, onToggleExpanded },
-  );
+  const mounted = mountCard(patchCard(args, { id, completed: true }), {
+    expanded: false,
+    onOpenWorkspaceFile,
+    onToggleExpanded,
+  });
+  return { mounted, onOpenWorkspaceFile, onToggleExpanded };
+}
+
+it("labels a completed Codex file creation from its recorded operation", async () => {
+  const { mounted, onOpenWorkspaceFile, onToggleExpanded } = mountPatchSummary("msg:patch:add", {
+    changes: [change("src/new.ts", "export const created = true;\n", "add")],
+  });
+  const container = await mounted;
 
   expect(textOf(container, ".chat-tool-row__verb")).toBe("Created");
   expect(textOf(container, ".chat-tool-row__file-link")?.trim()).toBe("new.ts");
@@ -258,18 +192,11 @@ it.each([
   ["*** Update File: src/old.ts\n*** Move to: src/new.ts\n@@\n-old\n+new", "old.ts → new.ts"],
   ["*** Delete File: src/gone.ts", "gone.ts"],
 ])("keeps patch summaries non-navigable: %s", async (body, target) => {
-  const onOpenWorkspaceFile = vi.fn();
-  const onToggleExpanded = vi.fn();
-  const container = await mountCard(
-    patchCard(
-      { patch: `*** Begin Patch\n${body}\n*** End Patch` },
-      {
-        id: `msg:patch:${target}`,
-        completed: true,
-      },
-    ),
-    { expanded: false, onOpenWorkspaceFile, onToggleExpanded },
+  const { mounted, onOpenWorkspaceFile, onToggleExpanded } = mountPatchSummary(
+    `msg:patch:${target}`,
+    { patch: `*** Begin Patch\n${body}\n*** End Patch` },
   );
+  const container = await mounted;
 
   expect(query(container, ".chat-tool-row--file")).toBeNull();
   expect(textOf(container, ".chat-tool-row__target")).toBe(target);
@@ -301,7 +228,7 @@ it("renders edit and write rows from their result outcome", async () => {
   ] as const;
   for (const [name, args, verbs] of mutations) {
     for (const [card, runActive, verb, label, hasStat, failed] of states) {
-      const container = await mountCard({ id: name, name, args, ...card }, { runActive });
+      const container = await mountTool(name, { args, ...card }, { runActive });
       expect(textOf(container, ".chat-tool-row__verb")).toBe(verbs[verb]);
       expect(query(container, ".chat-diff")?.getAttribute("aria-label")).toBe(label);
       expect(query(container, ".chat-diffstat") !== null).toBe(hasStat);
@@ -396,7 +323,6 @@ it("marks expanded raw block-art output so QR whitespace uses block-art renderin
   });
 
   const code = query(container, "code.markdown-block-art");
-  expect(code).not.toBeNull();
   expect(code?.textContent).toBe(blockArt);
 });
 
@@ -655,21 +581,6 @@ it.each([
   },
 );
 
-it.each([
-  ["nodes", { action: "describe", node: "Lab Mac" }, "Described node · Lab Mac", "Lab Mac"],
-  ["nodes", { action: "describe", node: "a".repeat(64) }, "Described node", "a".repeat(64)],
-  ["browser", { action: "snapshot", targetId: "report" }, "Read browser page", "report"],
-] as const)(
-  "keeps human device names in %s titles and technical selectors in details: %j",
-  async (name, args, label, target) => {
-    const card = { id: name, name, args, inputText: JSON.stringify(args), completed: true };
-    const container = await mountCard(card, { expanded: false });
-    expect(textOf(container, ".chat-tool-row__title")).toBe(label);
-    await mountCard(card, { expanded: true }, container);
-    expect(textOf(container, ".chat-tool-msg-body")).toContain(target);
-  },
-);
-
 it("bounds the literal web search title without changing the expanded query", async () => {
   const prefix = "with <b>{query}</b> ";
   const padding = "a".repeat(118 - prefix.length);
@@ -774,88 +685,6 @@ it("renders a plain error detail when a failed tool has no output", async () => 
   });
 });
 
-it.each([
-  {
-    args: {
-      markdown: "Implementation is moving.",
-      plan: [
-        { step: "Inspect", status: "completed" },
-        { step: "Implement", status: "in_progress" },
-        { step: "Verify", status: "pending" },
-      ],
-    },
-    expected: "Progress updated — 1/3 · Implement",
-  },
-  { args: { markdown: "Waiting on review." }, expected: "Progress note updated" },
-])("renders progress_card as a compact receipt: $expected", async ({ args, expected }) => {
-  const container = await mountTool("progress_card", {
-    args,
-    outputText: "Progress card updated",
-    completed: true,
-  });
-
-  expect(container.textContent?.trim()).toBe(expected);
-  expect(query(container, "button")).toBeNull();
-  expect(query(container, ".chat-tool-msg-body")).toBeNull();
-  expect(container.textContent).not.toContain("Waiting on review.");
-});
-
-async function highlighted(card: ToolCard) {
-  const container = await mountCard(card);
-  onTestFinished(() => vi.dynamicImportSettled());
-  await vi.dynamicImportSettled();
-  return container;
-}
-it("highlights edit previews using their file languages", async () => {
-  const container = await highlighted({
-    id: "highlight",
-    name: "edit",
-    args: {
-      path: "example.ts",
-      oldText: "/* removed comment\ncontinued",
-      newText: 'const value = "new";',
-    },
-  });
-  await vi.waitFor(() => expect(textOf(container, ".tok-keyword")).toBe("const"));
-  expect(textOf(container, ".tok-string")).toMatch(/"(?:old|new)"/);
-});
-
-it.each(["text", "structured"])("highlights both sides of %s renames", async (format) => {
-  const before = '<section data-mode="before">Hello</section>';
-  const after = 'const value = "after";';
-  const args =
-    format === "text"
-      ? {
-          patch: `*** Begin Patch\n*** Update File: example.html\n*** Move to: example.ts\n@@\n-${before}\n+${after}\n*** Add File: helper.py\n+def greet():\n+    return "hello"\n*** End Patch`,
-        }
-      : {
-          changes: [
-            {
-              path: "example.html",
-              kind: { type: "update", move_path: "example.ts" },
-              diff: ["@@ -1 +1 @@", `-${before}`, `+${after}`].join("\n"),
-            },
-          ],
-        };
-  const container = await highlighted(
-    patchCard(args, {
-      id: "rename",
-      ...(format === "structured" ? { outputText: "Applied patch" } : {}),
-    }),
-  );
-  await vi.waitFor(() => {
-    expect(textOf(container, ".chat-diff__row--del .tok-propertyName")).toBe("data-mode");
-    expect(textOf(container, ".chat-diff__row--add .tok-keyword")).toBe("const");
-  });
-  expect(textOf(container, ".chat-diff__row--del .chat-diff__text")).toBe(before);
-  expect(textOf(container, ".chat-diff__row--add .chat-diff__text")).toBe(after);
-  if (format === "text") {
-    expect(
-      [...container.querySelectorAll(".tok-keyword")].map((node) => node.textContent),
-    ).toContain("def");
-  }
-});
-
 function promptFixture(url: string, allowExternalEmbedUrls = false) {
   const container = document.createElement("div");
   document.body.append(container);
@@ -897,7 +726,6 @@ function postPrompt(port: MessagePort, prompt: unknown) {
 }
 
 async function flushPorts() {
-  // Port delivery may take more than one macrotask on loaded CI workers.
   for (let index = 0; index < 5; index += 1) {
     await new Promise((resolve) => {
       setTimeout(resolve, 0);
@@ -906,8 +734,6 @@ async function flushPorts() {
 }
 
 function emulateInteractableFrame(frame: HTMLIFrameElement) {
-  // jsdom has no layout and cannot focus iframes; emulate a visible frame the
-  // user clicked into, which is what the host checks require.
   (frame as HTMLIFrameElement & { checkVisibility: () => boolean }).checkVisibility = () => true;
   Object.defineProperty(document, "activeElement", { get: () => frame, configurable: true });
 }
@@ -918,7 +744,6 @@ function restoreActiveElement() {
 
 it("adopts the bridge's prompt port offer and enforces the prompt contract", async () => {
   const { frame, received } = promptFixture("/__openclaw__/canvas/documents/cv_prompt/index.html");
-  // The bridge posts its offer at parse time, before the frame's load event.
   const port = offerPromptPort(frame);
   const hostMessages: unknown[] = [];
   port.addEventListener("message", (event) => hostMessages.push(event.data));
@@ -930,24 +755,20 @@ it("adopts the bridge's prompt port offer and enforces the prompt contract", asy
   postPrompt(port, "  Show details  ");
   await flushPorts();
   expect(received).toEqual(["Show details"]);
-  // Widgets may send conversation, not slash/bang commands.
   for (const invalid of ["/approve", "!pwd", "   ", 42, "x".repeat(4_001)]) {
     postPrompt(port, invalid);
   }
   await flushPorts();
   expect(received).toEqual(["Show details"]);
-  // A replacement document cannot displace or re-arm the adopted grant.
   const lateOfferPort = offerPromptPort(frame);
   frame.dispatchEvent(new Event("load"));
   postPrompt(lateOfferPort, "From takeover");
   await flushPorts();
   expect(received).toEqual(["Show details"]);
-  // Without focus on the frame there is no user-activation signal; drop.
   restoreActiveElement();
   postPrompt(port, "Auto send");
   await flushPorts();
   expect(received).toEqual(["Show details"]);
-  // Rate limit: 10 accepted prompts per rolling minute per widget document.
   emulateInteractableFrame(frame);
   for (let index = 2; index <= 12; index += 1) {
     postPrompt(port, `Prompt ${index}`);

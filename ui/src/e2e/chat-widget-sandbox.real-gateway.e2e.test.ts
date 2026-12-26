@@ -148,7 +148,7 @@ suite.define(() => {
             type: "text",
             text:
               index === 8
-                ? `Cached warm connection transcript.\n\n| Item | Value |\n| --- | --- |\n${Array.from({ length: 24 }, (_, row) => `| Synthetic ${row} | Stored value |`).join("\n")}\n\n[Linked mission](/chat/main/d0effac9)\n\n![Synthetic image](/apple-touch-icon.png)`
+                ? `Cached warm connection transcript.\n\n| Item | Value |\n| --- | --- |\n${Array.from({ length: 24 }, (_, row) => `| Synthetic ${row} | Stored value |`).join("\n")}\n\n[Linked mission](/chat/main/3c4d5e6f)\n\n![Synthetic image](/apple-touch-icon.png)`
                 : `Synthetic tall row ${index}.\n\n${"Cached paragraph.\n\n".repeat(12)}`,
           },
         ]);
@@ -159,7 +159,6 @@ suite.define(() => {
         await page.addInitScript(installWarmConnectSocketTrace);
         await page.addInitScript(installWarmConnectIdentityGate);
         await page.goto(url);
-        // The entry probe reveals login or redirects into the app asynchronously.
         const login = page.getByRole("link", { name: "Log in", exact: true });
         await login.or(page.locator("openclaw-app")).first().waitFor();
         if (await login.isVisible()) {
@@ -264,18 +263,36 @@ suite.define(() => {
       const outer = frames.first();
       const inner = outer.contentFrame().frameLocator("iframe");
       await inner.getByRole("heading", { name: "Live widget proof" }).waitFor();
-      await inner.getByRole("textbox", { name: "Local note" }).fill("Persisted bytes, isolated UI");
+      const note = inner.getByRole("textbox", { name: "Local note" });
+      await note.fill("Persisted bytes, isolated UI");
+      expect(await note.inputValue()).toBe("Persisted bytes, isolated UI");
       expect(canvasReads).toEqual([{ docId }]);
       expect(await outer.getAttribute("src")).toContain("/mcp-app-sandbox");
-      const opaque = await inner.locator("body").evaluate(() => {
-        try {
-          void window.top?.document;
-          return false;
-        } catch {
-          return true;
-        }
-      });
-      expect(opaque).toBe(true);
+      const isOpaque = () =>
+        inner.locator("body").evaluate(() => {
+          try {
+            void window.top?.document;
+            return false;
+          } catch {
+            return true;
+          }
+        });
+      expect(await isOpaque()).toBe(true);
+
+      const retained = await outer.evaluateHandle((frame) => frame);
+      await outer.evaluate(
+        (frame: HTMLIFrameElement) =>
+          new Promise<void>((resolve) => {
+            frame.addEventListener("load", () => resolve(), { once: true });
+            frame.setAttribute("src", frame.src);
+          }),
+      );
+      expect(await note.inputValue({ timeout: 10_000 })).toBe("");
+      expect(await outer.evaluate((frame, original) => frame === original, retained)).toBe(true);
+      await note.fill("The reloaded widget responds");
+      expect(await note.inputValue()).toBe("The reloaded widget responds");
+      expect(await isOpaque()).toBe(true);
+      expect(canvasReads).toEqual([{ docId }]);
     });
   });
 

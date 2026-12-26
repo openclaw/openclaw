@@ -9,6 +9,7 @@ import { resolveSessionParentSessionKey } from "../channels/plugins/session-conv
 import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import {
   captureSessionActorStorageOwner,
+  readCapturedSessionActorEntry,
   runWithSessionActorStorage,
   type SessionActorStorageBinding,
 } from "../config/sessions/session-actor-storage-binding.js";
@@ -25,7 +26,6 @@ import {
 } from "./session-row-projection-record.js";
 import { withGatewaySessionStoreTarget } from "./session-utils-store-lookup.js";
 
-/** Private rows are detached display facts; membership is read at presentation. */
 export async function withMemorySessionRows<T>(
   binding: SessionActorStorageBinding | undefined,
   cfg: OpenClawConfig,
@@ -58,7 +58,6 @@ export async function withMemorySessionRows<T>(
         authority,
       )!;
       const { owner } = namespace;
-      // Queued publications outlive the turn handle, but never the session or caller's authority.
       const actor = await owner?.acquireExisting(query.key, {
         assertCurrent: () => authority.assertCurrent(),
         assertReadable: () => authority.assertCurrent(),
@@ -121,7 +120,7 @@ export async function withMemorySessionRows<T>(
                   type: "session.history.bounded-tail",
                   input: {
                     sessionId: entry.sessionId,
-                    options: { maxBytes: 256 * 1024, maxMessages: 1, offset: 0, readOnly: true },
+                    options: { maxBytes: 256 * 1024, maxMessages: 8, offset: 0, readOnly: true },
                   },
                 },
                 authority,
@@ -137,6 +136,7 @@ export async function withMemorySessionRows<T>(
               authority,
             ) > 0,
           transcriptAssistantMessage: "unknown",
+          transcriptPreview: title.fields.lastMessagePreview,
           activitySummaryWatermark: readSessionActivitySummary(entry)
             ? snapshot.transcript.watermark
             : undefined,
@@ -148,6 +148,12 @@ export async function withMemorySessionRows<T>(
                 await readRegistryWorktree(captureWorktreeRunEndContext(env), entry.worktree.id),
                 env,
                 assertCurrent,
+                {
+                  sessionKey: query.key,
+                  binding: entry.worktree,
+                  createdAt: entry.createdAt,
+                  updatedAt: entry.updatedAt,
+                },
               )
             : null,
           repositoryWorkspace:
@@ -233,7 +239,11 @@ export async function withMemorySessionRows<T>(
                 databaseFacts: { ...facts, entry: current.entry },
                 relatedRows,
                 titleFields: title.fields,
-                terminalModel: selectSessionTerminalFallbackModel(entry, tail?.events[0]?.event),
+                terminalModel: selectSessionTerminalFallbackModel(
+                  entry,
+                  tail?.events ?? [],
+                  tail?.newestContiguousEventCount,
+                ),
               },
             });
           },
@@ -291,7 +301,6 @@ export async function withMemorySessionRows<T>(
   }
 }
 
-/** Exact incognito acquisition never admits an ephemeral store to the resident roster. */
 export function readIncognitoSessionRow(params: {
   assertCurrent: () => void;
   cfg: OpenClawConfig;
@@ -308,7 +317,7 @@ export function readIncognitoSessionRow(params: {
   if (!current?.entry || !memory) {
     return undefined;
   }
-  const assertSessionCurrent = memory.owner?.captureSessionReadGuard(key);
+  const assertSessionCurrent = memory.owner?.captureSessionReadGuard(key, current.entry);
   return createIncognitoSessionRow({
     ...params,
     storePath: memory.path,
@@ -316,6 +325,9 @@ export function readIncognitoSessionRow(params: {
     membership: new Set(current.members.map((member) => member.identityId)),
     source: {
       identity: current.version.epoch,
+      // Parent changes do not reset the session. Resolve them on the retained
+      // owner at publication instead of replaying the entry from capture.
+      readEntry: () => readCapturedSessionActorEntry(memory, key),
       assertCurrent() {
         assertSessionCurrent?.();
         memory.authority.assertCurrent();

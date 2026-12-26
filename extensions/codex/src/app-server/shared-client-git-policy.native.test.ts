@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { createCodexNativeTestState } from "./native-app-server.test-support.js";
@@ -24,12 +25,16 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-// The pinned binary owns real writer locks; the loopback provider requires no credentials.
 it(
   "resumes a loaded native thread when catalog and turn Git policy preparation differ",
   { timeout: 60_000 },
   async (context) => {
-    const tempDirs = useAutoCleanupTempDirTracker(context.onTestFinished);
+    const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+      context.onTestFinished(async () => {
+        await closeOpenClawStateDatabaseAsync();
+        cleanup();
+      }),
+    );
     const root = await fs.realpath(tempDirs.make("codex-shared-git-policy-"));
     const native = await createCodexNativeTestState(root);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -86,7 +91,6 @@ it(
         startOptions: withCodexAppServerGitConfig(base, "'maintenance.auto=false' 'gc.auto=0'"),
       });
       try {
-        // A second native process fails here with "already has an active writer".
         const resumed = await turn.request(
           "thread/resume",
           { threadId: started.thread.id },

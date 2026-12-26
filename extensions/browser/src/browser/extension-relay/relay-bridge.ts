@@ -1,9 +1,5 @@
-/**
- * Bridge Playwright's CDP browser endpoint to the extension's chrome.debugger
- * transport. The bridge owns Target.* synthesis.
- */
 import { addAbortListener, once } from "node:events";
-import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isSelectableCdpBrowserTarget } from "../cdp-target-filter.js";
 import { resolveCreateTargetParams } from "./create-target-params.js";
@@ -17,18 +13,22 @@ import {
   toErrorPayload,
 } from "./relay-protocol.js";
 import { RelaySessionOwner, type RelaySessionClient } from "./relay-session-owner.js";
+import {
+  type PageRefusal,
+  classifyPageRefusal,
+  warnOnChangedPageRefusal,
+} from "./target-refusal.js";
 
 const log = createSubsystemLogger("browser").child("extension-relay");
 
-/** App-level keepalive interval; message traffic keeps the MV3 worker alive. */
 const EXTENSION_PING_INTERVAL_MS = 20_000;
 const EXTENSION_HELLO_TIMEOUT_MS = 10_000;
 
 const BROWSER_TARGET_ID = "openclaw-extension-relay";
-/** Playwright requires every attached page target to identify its browser context. */
 const BROWSER_CONTEXT_ID = "openclaw-extension-context";
 
 type BridgeSocket = {
+  readonly bufferedAmount: number;
   send: (data: string) => void;
   close: (code?: number, reason?: string) => void;
 };
@@ -48,19 +48,17 @@ type PendingExtensionCommand = {
 
 type TabState = {
   info: RelayTabInfo;
+  lastWarnedRefusal?: PageRefusal;
   claimants: Set<{ client: CdpClientState }>;
-  /** Target identity lasts until access/extension loss; only the session ends on detach. */
   target?: { id: string; sessionId?: string };
   attaching?: Promise<{ targetId: string; sessionId: string }>;
   retiring?: Promise<void>;
-  /** Native or extension loss invalidated attachment work that auto-attach clients expect restored. */
   restoreAttachment: boolean;
 };
 
 type CdpClientState = RelaySessionClient & {
   socket: BridgeSocket;
   autoAttach: boolean;
-  /** Root auto-attach tabs this client explicitly detached while discovery stays enabled. */
   detachedTabs: Set<number>;
   creating: Set<Promise<void>>;
 };
@@ -71,18 +69,12 @@ type ExtensionIdentity = {
   extensionVersion: string;
 };
 
-/**
- * One relay bridge per extension-driver profile. Accepts at most one extension
- * connection (a newer one replaces the old — MV3 workers restart freely) and
- * any number of CDP clients (pw-session caches one per cdpUrl in practice).
- */
 export class ExtensionRelayBridge {
   private extension: { socket: BridgeSocket; identity: ExtensionIdentity } | null = null;
   extensionGeneration = 0;
   private readonly extensionCandidates = new Set<BridgeSocket>();
   private readonly clients = new Set<CdpClientState>();
   private readonly tabs = new Map<number, TabState>();
-  /** Browser-level sessions created by Playwright for page-scoped CDP access. */
   private readonly browserSessions = new Map<string, CdpClientState>();
   private readonly sessions = new RelaySessionOwner(
     this.clients,
@@ -99,12 +91,10 @@ export class ExtensionRelayBridge {
   private missedPongs = 0;
   private readonly connectionEvents = new EventTarget();
 
-  /** True once an extension socket completed its hello handshake. */
   get extensionConnected(): boolean {
     return this.extension !== null;
   }
 
-  /** Wait for an authenticated extension hello without polling its CDP endpoint. */
   async waitForExtensionConnection(signal: AbortSignal, timeoutMs: number): Promise<boolean> {
     if (this.extensionConnected) {
       return true;
@@ -132,7 +122,6 @@ export class ExtensionRelayBridge {
     return [...this.tabs.values()].map((tab) => tab.info);
   }
 
-  /** Capture the exact extension connection and tab instance for one browser operation. */
   captureOperationTarget(
     targetId: string,
   ): ((() => string | undefined) & { isCurrent: () => boolean }) | undefined {
@@ -141,8 +130,6 @@ export class ExtensionRelayBridge {
     if (!extension || !target) {
       return undefined;
     }
-    // Chrome tab ids survive renderer swaps but can be reused by another browser;
-    // pin both the authenticated extension owner and the exact granted tab instance.
     const isCurrent = () =>
       this.extension === extension && this.tabs.get(target.tabId) === target.tab;
     return Object.assign(
@@ -151,14 +138,6 @@ export class ExtensionRelayBridge {
     );
   }
 
-  /**
-   * DevTools-style descriptors for `/json/list`: RelayTabInfo plus the `id`
-   * and `type` fields CDP discovery clients expect. `id` is the live debugger
-   * targetId once a tab is attached; before that it is the same `tab-<tabId>`
-   * discovery-only placeholder; native attachment never fabricates an identity.
-   * No per-target webSocketDebuggerUrl: all CDP traffic multiplexes over the
-   * single browser endpoint (`/cdp`).
-   */
   devtoolsTargetDescriptors(): Array<RelayTabInfo & { id: string; type: string }> {
     return [...this.tabs.values()].map((tab) => ({
       tabId: tab.info.tabId,
@@ -212,8 +191,6 @@ export class ExtensionRelayBridge {
         this.extensionCandidates.delete(socket);
         this.latestPromotedCandidateOrdinal = candidateOrdinal;
         if (this.extension) {
-          // Authentication happens before bridge attachment. Keep the active
-          // socket until its replacement also proves it can speak the relay protocol.
           log.info("extension reconnected; replacing previous relay connection");
           const previous = this.extension;
           previous.socket.close(4000, "replaced by newer extension connection");
@@ -319,13 +296,12 @@ export class ExtensionRelayBridge {
     this.stopPing();
     this.rejectExtensionCommands("extension disconnected");
     this.sessions.dispose();
-    // Retire attach work synchronously so a replacement snapshot cannot reuse
-    // a rejected promise. Keep the tab list so the same ids can be re-exposed.
     for (const tab of this.tabs.values()) {
       tab.restoreAttachment ||= tab.target?.sessionId !== undefined || tab.attaching !== undefined;
       tab.attaching = undefined;
       tab.retiring = undefined;
       tab.target = undefined;
+      tab.lastWarnedRefusal = undefined;
     }
   }
 
@@ -336,7 +312,6 @@ export class ExtensionRelayBridge {
       if (!owner || this.extension !== owner) {
         return;
       }
-      // An OPEN socket can outlive a dead worker; only its pong proves commands still arrive.
       if (++this.missedPongs > 2) {
         owner.socket.close(4000, "extension heartbeat timeout");
         if (this.extension === owner) {
@@ -454,8 +429,6 @@ export class ExtensionRelayBridge {
     if (!tab) {
       throw new Error(`tab ${tabId} is not available to OpenClaw`);
     }
-    // A pending claimant keeps the physical acquisition alive through announcement.
-    // Use a distinct token even for concurrent acquisitions by the same client.
     const claimant = { client };
     tab.claimants.add(claimant);
     try {
@@ -495,8 +468,6 @@ export class ExtensionRelayBridge {
     if (tab.attaching) {
       return await tab.attaching;
     }
-    // Even atomic creation completes in a continuation: the pending identity
-    // must be installed before a detach or extension replacement can retire it.
     const attachment =
       createdTargetId !== undefined
         ? Promise.resolve({ targetId: createdTargetId })
@@ -516,9 +487,6 @@ export class ExtensionRelayBridge {
       }
       const sessionId = `openclaw-tab-${tabId}-${this.nextSessionOrdinal++}`;
       const attached = { targetId, sessionId };
-      // Identity check, not just presence: the tab could have lost and regained
-      // access under the same tabId while this attach was in flight, replacing
-      // the TabState. Writing onto the new TabState would bind stale attach data.
       const current = this.tabs.get(tabId);
       if (current !== tab || this.extension !== extension || tab.attaching !== attaching) {
         throw new Error(`tab ${tabId} closed during attach`);
@@ -551,10 +519,6 @@ export class ExtensionRelayBridge {
         },
       );
       current.restoreAttachment = false;
-      // Chrome stops requestAnimationFrame in a hidden tab, and Playwright's click
-      // waits on it. Playwright's default bootstrap sent this; noDefaults drops it
-      // together with the forced light color scheme. It runs after the target is set
-      // so a failure leaves a known attachment that detachUnusedAttachments releases.
       await this.callExtension({
         type: "cdp",
         tabId,
@@ -567,7 +531,6 @@ export class ExtensionRelayBridge {
     try {
       return await attaching;
     } finally {
-      // A replacement extension may already have started a fresh attach for this tab.
       if (tab.attaching === attaching) {
         tab.attaching = undefined;
       }
@@ -580,8 +543,6 @@ export class ExtensionRelayBridge {
       type: "page",
       title: tab.info.title,
       url: tab.info.url,
-      // connectOverCDP owns this as a persistent default context, but still
-      // asserts that attached page events carry a non-empty context id.
       browserContextId: BROWSER_CONTEXT_ID,
       attached: Boolean(tab.target?.sessionId),
       canAccessOpener: false,
@@ -603,10 +564,8 @@ export class ExtensionRelayBridge {
     if (!this.extensionConnected) {
       return { error: "Extension is disconnected" };
     }
-    // Tabs can arrive while Chrome attaches the previous batch. Visit each tab
-    // generation once; only Chrome's permanent page refusal permits an omission.
     const identities = new Map<TabState, string | undefined>();
-    const skipped = new Map<TabState, { url: string; reason: string }>();
+    const skipped = new Map<TabState, PageRefusal | undefined>();
     while (this.extensionConnected) {
       const pending = [...this.tabs].filter(
         ([, tab]) =>
@@ -626,18 +585,7 @@ export class ExtensionRelayBridge {
               identities.set(tab, targetId);
             });
           } catch (error) {
-            // Exact Chromium page restrictions, not attachment conflicts,
-            // permission failures, timeouts, or retired tab generations.
-            if (
-              error instanceof Error &&
-              (error.message === "The extensions gallery cannot be scripted." ||
-                error.message === "Cannot access a chrome:// URL" ||
-                error.message ===
-                  "Cannot access a chrome-extension:// URL of different extension" ||
-                error.message === "Cannot attach to this target.")
-            ) {
-              skipped.set(tab, { url, reason: error.message });
-            }
+            skipped.set(tab, classifyPageRefusal(error, url));
           }
         }),
       );
@@ -652,13 +600,14 @@ export class ExtensionRelayBridge {
       }
       const refusal = skipped.get(tab);
       if (refusal && refusal.url === tab.info.url) {
-        log.warn(`Skipping tab ${tabId} during target enumeration: ${refusal.reason}`);
+        warnOnChangedPageRefusal(tab, refusal, log.warn);
         continue;
       }
       const targetId = identities.get(tab);
       if (!targetId || (!tab.target?.sessionId && this.autoAttachRecipients(tabId).length > 0)) {
         return { error: "Target identities are unavailable" };
       }
+      tab.lastWarnedRefusal = undefined;
       targetInfos.push(this.targetInfoForTab(tab, targetId));
     }
     return { targetInfos };
@@ -715,7 +664,6 @@ export class ExtensionRelayBridge {
       if (typeof request.id !== "number" || typeof request.method !== "string") {
         const id = typeof request.id === "number" ? request.id : null;
         const sessionId = typeof request.sessionId === "string" ? request.sessionId : undefined;
-        // Flat CDP routes responses by sessionId before matching the request id.
         client.socket.send(toErrorPayload(id, sessionId, "Invalid request", -32600));
         return;
       }
@@ -740,16 +688,11 @@ export class ExtensionRelayBridge {
           this.browserSessions.delete(sessionId);
         }
       }
-      // A socket can close before an earlier acquisition returns its native identity.
-      // Its acknowledgement includes the eventual detach, not only today's sessions.
       await Promise.all([cleanup, ...acquisitions, this.detachUnusedAttachments()]);
     };
     return { onMessage, onClose };
   }
 
-  /**
-   * Release a tab only after its last pending or delivered logical claimant leaves.
-   */
   private detachUnusedAttachments(): Promise<void> {
     if (!this.extension) {
       return Promise.resolve();
@@ -790,8 +733,6 @@ export class ExtensionRelayBridge {
         await this.callExtension({ type: "detach", tabId });
       }
     });
-    // This promise orders the current attempt, not native authority. After it
-    // settles, a fresh worker acquire must discharge exact native cleanup debt.
     tab.retiring = retiring;
     void retiring
       .finally(() => {
@@ -868,8 +809,6 @@ export class ExtensionRelayBridge {
     }
     const tabId = created.tabId;
     if (!this.clients.has(client) && !this.tabs.has(tabId)) {
-      // An abandoned creator never publishes an invented inventory entry.
-      // No tab record means no pending/delivered peer can own this handoff.
       if (typeof created.targetId === "string") {
         await this.callExtension({ type: "detach", tabId });
       }
@@ -882,8 +821,6 @@ export class ExtensionRelayBridge {
         restoreAttachment: false,
       });
     }
-    // Store 2.2.0 returns only tabId and still needs the separate attach.
-    // New workers own create/group/attach/rollback and return the attachment.
     await this.withAttachedTab(
       client,
       tabId,
@@ -907,8 +844,6 @@ export class ExtensionRelayBridge {
       this.respondError(client, request, err instanceof Error ? err.message : String(err));
     });
     if (session && request.method === "Page.getFrameTree") {
-      // Playwright's CRPage installs Runtime listeners after this reply. Worker access
-      // rechecks can delay it past native events; order only this session's Runtime enable.
       const ready = Promise.all([session.frameTreeRead, completed]).then(() => {});
       session.frameTreeRead = ready;
       void ready.then(() => {
@@ -988,7 +923,6 @@ export class ExtensionRelayBridge {
         return;
       }
       if (request.method === "Runtime.enable" && session.frameTreeRead) {
-        // Disable can retire this pending enable while a peer keeps the physical Runtime alive.
         const generation = session.runtimeGeneration;
         await session.frameTreeRead;
         if (
@@ -1037,13 +971,10 @@ export class ExtensionRelayBridge {
         return;
       }
       case "Browser.close": {
-        // Never close the user's real browser; end this automation client only.
         this.respond(client, request, {});
         client.socket.close(1000, "Browser.close");
         return;
       }
-      // Browser-level knobs chrome.debugger cannot reach; acknowledging keeps
-      // Playwright's default-context bootstrap happy with browser defaults.
       case "Browser.setDownloadBehavior":
       case "Target.setDiscoverTargets": {
         this.respond(client, request, {});
@@ -1094,8 +1025,6 @@ export class ExtensionRelayBridge {
         client.autoAttach = autoAttach;
         if (autoAttach) {
           client.detachedTabs.clear();
-          // Puppeteer's TargetManager treats this reply as the initial attachment
-          // barrier. Announce granted targets first so its first page list is complete.
           const attachResults = await Promise.allSettled(
             [...this.tabs]
               .filter(([, tab]) =>
@@ -1193,9 +1122,6 @@ export class ExtensionRelayBridge {
         return;
       }
       case "Target.getBrowserContexts": {
-        // Real Chrome reports only contexts made via Target.createBrowserContext
-        // here — never the default one — so the relay's answer is always empty.
-        // Puppeteer's connect bootstrap (chrome-devtools-mcp) requires this.
         this.respond(client, request, { browserContextIds: [] });
         return;
       }
@@ -1213,7 +1139,6 @@ export class ExtensionRelayBridge {
     }
   }
 
-  /** Close all sockets and reject pending work (relay shutdown). */
   dispose(): void {
     this.stopPing();
     this.rejectExtensionCommands("extension relay stopped");
@@ -1233,4 +1158,3 @@ export class ExtensionRelayBridge {
     this.tabs.clear();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

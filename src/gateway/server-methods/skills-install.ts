@@ -28,8 +28,6 @@ export const handleSkillsInstall = defineValidatedGatewayHandler(
       return;
     }
     const { cfg, workspaceDir: workspaceDirRaw } = resolved;
-    // Skill installs are intentionally routed by source; each source owns its
-    // validation, provenance checks, and result payload shape.
     if ("source" in p && p.source === "clawhub") {
       const input = {
         workspaceDir: workspaceDirRaw,
@@ -39,7 +37,6 @@ export const handleSkillsInstall = defineValidatedGatewayHandler(
         logger: context.logGateway,
         config: cfg,
       };
-      // A reconnect reattaches to the exact in-flight install instead of starting it again.
       const key = JSON.stringify([
         input.workspaceDir,
         input.slug,
@@ -102,8 +99,6 @@ export const handleSkillsInstall = defineValidatedGatewayHandler(
           respond(true, result, undefined);
           return;
         }
-        // Install owners return failure envelopes after rollback/lease cleanup. Retain
-        // their original policy refusal instead of flattening it to UNAVAILABLE.
         assertCommitAllowed?.();
         const errorCode =
           result.errorKind === "invalid-request"

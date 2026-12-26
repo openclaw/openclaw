@@ -1,6 +1,4 @@
 /* @vitest-environment jsdom */
-// Link reuses this browser's held OpenClaw ID sign-in and falls back to one device sign-in only
-// when there is none or the Gateway cannot reuse it (OCF-530).
 import { beforeEach, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 
@@ -12,13 +10,11 @@ vi.mock("../../components/openclaw-id/device-sign-in-dialog.tsx", () => ({
   showDeviceSignInDialog: dialog.show,
 }));
 
-// Built from the module instance link-profile.ts loaded (modules reset per case).
 async function refusal(code: string) {
   const { GatewayRequestError } = await import("../../api/gateway-connect-errors.ts");
   return new GatewayRequestError({ code: "INVALID_REQUEST", message: code, details: { code } });
 }
 
-// account.ts reads the stored account when it loads, so each case loads it afresh.
 async function linkWith(stored: { exp: number } | null, request: GatewayBrowserClient["request"]) {
   localStorage.clear();
   if (stored) {

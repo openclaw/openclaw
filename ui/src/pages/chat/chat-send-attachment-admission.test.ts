@@ -2,6 +2,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
@@ -9,12 +10,18 @@ import {
   storageTargetForComposer,
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import {
   createDeliveryAttachmentBatch,
   createStagedAttachment,
 } from "./chat-delivery-attachments.test-support.ts";
-import { makeChatHost } from "./chat-host.test-support.ts";
+import { makeChatHost, requireRecord } from "./chat-host.test-support.ts";
+import { resumeStoredChatOutboxes } from "./chat-outbox-drain.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { moveQueuedChatMessage } from "./chat-send-actions.ts";
+import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
@@ -40,7 +47,7 @@ async function enteredBeforeSettling(entered: Promise<unknown>, sending: Promise
   await Promise.race([
     entered,
     sending.then(() => {
-      throw new Error("Submission ended before payload write");
+      throw new Error("Submission ended before payload access");
     }),
   ]);
 }
@@ -84,10 +91,607 @@ async function expectPayload(
   ).toEqual(dataUrls);
 }
 
-it.each(["same owner", "connection", "recovery owner", "selected agent"])(
+it.each([false, true])(
+  "reconciles an offline attachment when the same account reconnects during payload admission (click: %s)",
+  async (click) => {
+    const send = vi.fn((p: unknown) => ({
+      runId: requireRecord(p, "send").idempotencyKey,
+      status: "started",
+    }));
+    const { host } = admissionFixture("Captured offline", {
+      currentSessionId: "first-session",
+      chatDisplayedLeafEntryId: "first-leaf",
+      requestHandlers: { "chat.send": send },
+    });
+    const gate = holdPayloadWrite();
+    const submission = handleSendChat(
+      host,
+      undefined,
+      undefined,
+      click ? new MouseEvent("click") : undefined,
+    );
+    try {
+      await enteredBeforeSettling(gate.entered.promise, submission);
+      host.client = createTestGatewayClient(host.request);
+      host.connectionEpoch = (host.connectionEpoch ?? 0) + 1;
+      host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
+      host.connected = true;
+    } finally {
+      gate.release.resolve();
+      await submission;
+    }
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      message: "Captured offline",
+      requireIdle: true,
+      sessionId: "first-session",
+      expectedSessionId: "first-session",
+      expectedLeafEntryId: "first-leaf",
+    });
+    expect(listStoredChatOutboxes(host)).toEqual([]);
+  },
+);
+
+it.each(["visible first", "background first", "history in flight", "background only"] as const)(
+  "keeps the guard when two conversations resume on the same client (%s)",
+  async (order) => {
+    const entered = createDeferred();
+    const release = createDeferred();
+    const key = "agent:main:delivery";
+    const history = idleChatHistory(key);
+    history.sessionInfo.sessionId = "destination";
+    const read = vi.fn(async () => {
+      entered.resolve();
+      await release.promise;
+      return history;
+    });
+    const send = vi.fn((params: unknown) => ({
+      runId: requireRecord(params, "delivery").idempotencyKey,
+      status: "started",
+      messageSeq: 1,
+    }));
+    const { host } = admissionFixture("Destination offline", {
+      sessionKey: key,
+      currentSessionId: "destination",
+      chatDisplayedLeafEntryId: "branch",
+      chatAttachments: [],
+      requestHandlers: { "chat.history": read, "chat.send": send },
+    });
+    await handleSendChat(host);
+    const item = expectDefined(host.chatQueue[0], "queued destination");
+    host.connected = true;
+    host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
+    const other = makeChatHost({
+      sessionKey: "agent:main:other",
+      currentSessionId: "other",
+      client: host.client,
+      sessions: host.sessions,
+      hello: host.hello,
+    });
+    onTestFinished(chatOutboxOwner(other).subscribe(other));
+    const resume = () => {
+      onTestFinished(chatOutboxOwner(host).subscribe(host));
+      return resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    };
+    let active = order === "visible first" ? resume() : undefined;
+    const background = resumeStoredChatOutboxes(other, chatOutboxDrainDependencies);
+    try {
+      if (order === "history in flight") {
+        await enteredBeforeSettling(entered.promise, background);
+      }
+      if (order === "background first" || order === "history in flight") {
+        active = resume();
+      }
+    } finally {
+      release.resolve();
+      await Promise.all([active, background]);
+    }
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      sessionKey: key,
+      expectedSessionId: "destination",
+      expectedLeafEntryId: "branch",
+      idempotencyKey: item.sendRunId,
+    });
+    expect(other.chatRunId).toBeNull();
+    if (order === "background only") {
+      expect(read).toHaveBeenCalledOnce();
+    } else {
+      expect(send.mock.calls[0]?.[0]).toMatchObject({ requireIdle: true });
+      expect(host.chatRunId).toBe(item.sendRunId);
+      expect(read).toHaveBeenCalledTimes(order === "history in flight" ? 1 : 0);
+    }
+    expect(listStoredChatOutboxes(other)).toEqual([]);
+  },
+);
+
+it.each([
+  { pause: "history", successor: false },
+  { pause: "history", successor: true },
+  { pause: "payload", successor: false },
+  { pause: "payload", successor: true },
+])(
+  "hands legacy history recovery to a live pane only (pause: $pause, successor: $successor)",
+  async ({ pause, successor }) => {
+    const entered = createDeferred();
+    const release = createDeferred();
+    const target = { currentSessionId: "physical", chatDisplayedLeafEntryId: "anchor" };
+    const send = vi.fn((params: unknown) => ({
+      runId: requireRecord(params, "send").idempotencyKey,
+      status: "started",
+      messageSeq: 1,
+    }));
+    const history = idleChatHistory();
+    history.sessionInfo.sessionId = "physical";
+    const { host } = admissionFixture("Offline attachment", {
+      ...target,
+      requestHandlers: {
+        "sessions.describe": { session: null },
+        "chat.history": async () => {
+          if (pause === "history") {
+            entered.resolve();
+            await release.promise;
+          }
+          return history;
+        },
+        "chat.send": send,
+      },
+    });
+    await handleSendChat(host);
+    const item = expectDefined(host.chatQueue[0], "retained input");
+    host.connected = true;
+    const detach = chatOutboxOwner(host).subscribe(host);
+    const next = makeChatHost({
+      ...target,
+      client: host.client,
+      sessions: host.sessions,
+      hello: host.hello,
+    });
+    if (successor) {
+      onTestFinished(chatOutboxOwner(next).subscribe(next));
+    }
+    if (pause === "payload") {
+      const read = payloadRead.readOutboxPayload;
+      vi.spyOn(payloadRead, "readOutboxPayload").mockImplementationOnce(async (...args) => {
+        const result = await read(...args);
+        entered.resolve();
+        await release.promise;
+        return result;
+      });
+    }
+    const draining = resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    let joined: Promise<void> | undefined;
+    try {
+      await enteredBeforeSettling(entered.promise, draining);
+      detach();
+      if (successor) {
+        joined = resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+      }
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await Promise.all([draining, joined]);
+    }
+    expect(host.chatRunId).toBeNull();
+    if (successor) {
+      expect(send).toHaveBeenCalledOnce();
+      expect(next.chatRunId).toBe(item.sendRunId);
+      expect(send.mock.calls[0]?.[0]).toMatchObject({
+        idempotencyKey: item.sendRunId,
+        expectedLeafEntryId: "anchor",
+        expectedSessionId: "physical",
+      });
+      expect(listStoredChatOutboxes(next)).toEqual([]);
+    } else {
+      expect(send).not.toHaveBeenCalled();
+      expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+        { id: item.id, sendAttempts: 0 },
+      ]);
+    }
+  },
+);
+
+it.each(
+  [
+    "guarded",
+    "described",
+    "describing text",
+    "describing attachments",
+    "describing on disconnect",
+    "describing on epoch change",
+    "describing into busy",
+    "describing with nobody left",
+    "unmount during second read",
+    "source reconnects",
+    "source disconnects",
+    "successor unmounts",
+    "successor leaves",
+    "successor disconnects",
+    "successor reconnects",
+    "other client",
+    "other owner",
+  ].flatMap((mode) => [false, true].map((joinFirst) => ({ mode, joinFirst }))),
+)(
+  "honors the visible owner after offline attachment hydration ($mode, join first: $joinFirst)",
+  async ({ mode, joinFirst }) => {
+    const target = { currentSessionId: "physical", chatDisplayedLeafEntryId: "anchor" };
+    const send = vi.fn((p: unknown) => ({
+      runId: requireRecord(p, "send").idempotencyKey,
+      status: "started",
+      messageSeq: 1,
+    }));
+    const session = {
+      ...idleChatHistory().sessionInfo,
+      sessionId: "physical",
+      activeLeafEntryId: "anchor",
+    };
+    let descriptions = 0;
+    const describing = mode.startsWith("describing ");
+    const guarded = !describing && mode !== "described";
+    const entered = createDeferred();
+    const release = createDeferred();
+    const { host, dataUrls } = admissionFixture("Offline attachment", {
+      ...target,
+      ...(mode === "describing text" ? { chatAttachments: [] } : {}),
+      requestHandlers: {
+        "sessions.describe": async () => {
+          descriptions++;
+          if (describing) {
+            entered.resolve();
+            await release.promise;
+          }
+          return mode === "describing into busy" && descriptions > 1
+            ? { session: { ...session, hasActiveRun: true } }
+            : { session };
+        },
+        "chat.history": { ...idleChatHistory(), sessionInfo: { ...session, hasActiveRun: true } },
+        "chat.send": send,
+      },
+    });
+    await handleSendChat(host);
+    const head = expectDefined(host.chatQueue[0], "offline head");
+    if (describing) {
+      host.chatMessage = "Second offline input";
+      await handleSendChat(host);
+      expect(host.chatQueue).toHaveLength(2);
+    }
+    host.connected = true;
+    if (guarded) {
+      host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
+    }
+    const next = makeChatHost({
+      ...target,
+      client: host.client,
+      sessions: host.sessions,
+      hello: host.hello,
+    });
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const detach = chatOutboxOwner(next).subscribe(next);
+    onTestFinished(detach);
+    const leave = (pane: ReturnType<typeof makeChatHost>) => {
+      pane.sessionKey = "agent:main:other";
+      pane.currentSessionId = "other-physical";
+      chatOutboxOwner(pane).syncHost(pane);
+    };
+    let detachedDuringRead = false;
+    if (!describing) {
+      const read = payloadRead.readOutboxPayload;
+      const reads = vi.spyOn(payloadRead, "readOutboxPayload");
+      reads.mockImplementationOnce(async (...args) => {
+        const payload = await read(...args);
+        entered.resolve();
+        await release.promise;
+        return payload;
+      });
+      if (mode === "unmount during second read") {
+        reads.mockImplementationOnce(async (...args) => {
+          const payload = await read(...args);
+          detach();
+          detachedDuringRead = true;
+          return payload;
+        });
+      }
+    }
+    const draining = resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    let joined: Promise<void> | undefined;
+    try {
+      await enteredBeforeSettling(entered.promise, draining);
+      if (!joinFirst) {
+        leave(host);
+      }
+      joined = resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+      if (joinFirst) {
+        leave(host);
+      }
+      if (mode === "source reconnects" || mode === "describing on epoch change") {
+        host.connectionEpoch += 1;
+      } else if (mode === "describing with nobody left") {
+        host.connected = false;
+        detach();
+      } else if (
+        mode === "source disconnects" ||
+        mode === "describing on disconnect" ||
+        mode === "describing into busy"
+      ) {
+        host.connected = false;
+      } else if (mode === "successor unmounts") {
+        detach();
+      } else if (mode === "successor leaves") {
+        leave(next);
+      } else if (mode === "successor disconnects") {
+        next.connected = false;
+      } else if (mode === "successor reconnects") {
+        next.connectionEpoch += 1;
+      } else if (mode === "other client") {
+        next.client = createTestGatewayClient(host.request);
+      } else if (mode === "other owner") {
+        next.settings = { ...next.settings, gatewayUrl: "ws://replacement.invalid" };
+      }
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await Promise.all([draining, joined]);
+    }
+    expect(host.chatRunId).toBeNull();
+    expect(detachedDuringRead).toBe(mode === "unmount during second read");
+    if (describing) {
+      expect(descriptions).toBe(mode === "describing with nobody left" ? 1 : 2);
+    }
+    if (mode === "describing into busy" || mode === "describing with nobody left") {
+      expect(send).not.toHaveBeenCalled();
+      expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+        { id: head.id, sendAttempts: 0 },
+        { text: "Second offline input", sendAttempts: 0 },
+      ]);
+      return;
+    }
+    if (
+      !describing &&
+      !["guarded", "described", "source reconnects", "source disconnects"].includes(mode)
+    ) {
+      expect(host.request).not.toHaveBeenCalled();
+      expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+        { id: head.id, sendAttempts: 0 },
+      ]);
+      return;
+    }
+    expect(send).toHaveBeenCalledOnce();
+    expect(next.chatRunId).toBe(head.sendRunId);
+    const params = requireRecord(send.mock.calls[0]?.[0], "handoff");
+    expect(params.requireIdle).toBe(guarded ? true : undefined);
+    expect(params).toMatchObject({
+      idempotencyKey: head.sendRunId,
+      sessionKey: head.sessionKey,
+      expectedSessionId: "physical",
+      sessionId: "physical",
+      expectedLeafEntryId: "anchor",
+    });
+    if (mode === "describing text") {
+      expect(params.attachments).toBeUndefined();
+    } else {
+      expect(params.attachments).toMatchObject(
+        dataUrls.map((url) => ({ content: url.split(",")[1] })),
+      );
+    }
+    if (describing) {
+      expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+        { text: "Second offline input", sendAttempts: 0 },
+      ]);
+    } else {
+      expect(listStoredChatOutboxes(host)).toEqual([]);
+    }
+  },
+);
+
+it.each(["alone", "sibling", "different conversation"])(
+  "does not start delivery on a pane retired during the initial attachment write (%s)",
+  async (mode) => {
+    const send = vi.fn((p: unknown) => ({
+      runId: requireRecord(p, "send").idempotencyKey,
+      status: "started",
+      messageSeq: 1,
+    }));
+    const target = { currentSessionId: "original", chatDisplayedLeafEntryId: "anchor" };
+    const { host, dataUrls } = admissionFixture("Retain the upload", {
+      ...target,
+      requestHandlers: { "chat.send": send },
+    });
+    const stop = chatOutboxOwner(host).subscribe(host);
+    onTestFinished(stop);
+    const gate = holdPayloadWrite();
+    const submission = handleSendChat(host, undefined, undefined, new MouseEvent("click"));
+    let next: ReturnType<typeof makeChatHost> | undefined;
+    try {
+      await enteredBeforeSettling(gate.entered.promise, submission);
+      host.client = createTestGatewayClient(host.request);
+      host.connectionEpoch += 1;
+      host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
+      host.connected = true;
+      if (mode !== "alone") {
+        next = makeChatHost({
+          ...target,
+          client: host.client,
+          sessions: host.sessions,
+          hello: host.hello,
+          ...(mode === "different conversation"
+            ? { sessionKey: "agent:main:other", currentSessionId: "other" }
+            : {}),
+        });
+        onTestFinished(chatOutboxOwner(next).subscribe(next));
+        await resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+      }
+      stop();
+    } finally {
+      gate.release.resolve();
+    }
+    expect(await submission).toBe(true);
+    expect(host.chatRunId).toBeNull();
+    if (mode === "sibling") {
+      expect(send).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0]?.[0]).toMatchObject({
+        requireIdle: true,
+        idempotencyKey: next?.chatRunId,
+        expectedSessionId: "original",
+        sessionId: "original",
+        expectedLeafEntryId: "anchor",
+        attachments: dataUrls.map((url) => ({ content: url.split(",")[1] })),
+      });
+      expect(listStoredChatOutboxes(host)).toEqual([]);
+    } else {
+      expect(send).not.toHaveBeenCalled();
+      const queue = listStoredChatOutboxes(host)[0]?.queue;
+      expect(queue).toMatchObject([
+        { sendAttempts: 0, sessionId: "original", expectedLeafEntryId: "anchor" },
+      ]);
+      await expectPayload(host, queue?.[0], dataUrls);
+    }
+  },
+);
+
+it("does not reacquire a retired pane when the offline head is reordered during hydration", async () => {
+  const send = vi.fn((p: unknown) => ({
+    runId: requireRecord(p, "send").idempotencyKey,
+    status: "started",
+    messageSeq: 1,
+  }));
+  const { host } = admissionFixture("first", {
+    currentSessionId: "physical",
+    chatDisplayedLeafEntryId: "anchor",
+    requestHandlers: { "chat.send": send },
+  });
+  const stop = chatOutboxOwner(host).subscribe(host);
+  onTestFinished(stop);
+  await handleSendChat(host);
+  host.chatMessage = "second";
+  await handleSendChat(host);
+  const [first, second] = host.chatQueue;
+  const entered = createDeferred();
+  const release = createDeferred();
+  const read = payloadRead.readOutboxPayload;
+  vi.spyOn(payloadRead, "readOutboxPayload").mockImplementationOnce(async (...args) => {
+    const result = await read(...args);
+    entered.resolve();
+    await release.promise;
+    return result;
+  });
+  host.connected = true;
+  host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
+  const draining = resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+  try {
+    await enteredBeforeSettling(entered.promise, draining);
+    expect(moveQueuedChatMessage(host, second!.id, first!.id)).toBe("moved");
+    stop();
+  } finally {
+    release.resolve();
+    await draining;
+  }
+  expect(send).not.toHaveBeenCalled();
+  expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+    { id: second!.id, sendAttempts: 0 },
+    { id: first!.id, sendAttempts: 0 },
+  ]);
+  const fresh = makeChatHost({
+    client: host.client,
+    hello: host.hello,
+    currentSessionId: "physical",
+  });
+  onTestFinished(chatOutboxOwner(fresh).subscribe(fresh));
+  await resumeStoredChatOutboxes(fresh, chatOutboxDrainDependencies);
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      message: "second",
+      requireIdle: true,
+      idempotencyKey: second!.sendRunId,
+    }),
+  );
+  expect(fresh.chatRunId).toBe(second!.sendRunId);
+  expect(listStoredChatOutboxes(fresh)[0]?.queue).toMatchObject([
+    { id: first!.id, sendAttempts: 0 },
+  ]);
+});
+
+it.each(["guarded", "described"])(
+  "resumes the original offline head after the last pane is replaced (%s)",
+  async (mode) => {
+    const target = { currentSessionId: "physical", chatDisplayedLeafEntryId: "anchor" };
+    const session = {
+      ...idleChatHistory().sessionInfo,
+      sessionId: "physical",
+      activeLeafEntryId: "anchor",
+    };
+    const gate = createDeferred();
+    const release = createDeferred();
+    const send = vi.fn((p: unknown) => ({
+      runId: requireRecord(p, "send").idempotencyKey,
+      status: "started",
+      messageSeq: 1,
+    }));
+    const { host } = admissionFixture("Reopened input", {
+      ...target,
+      requestHandlers: {
+        "sessions.describe": async () => {
+          gate.resolve();
+          await release.promise;
+          return { session };
+        },
+        "chat.send": send,
+      },
+    });
+    await handleSendChat(host);
+    const head = expectDefined(host.chatQueue[0], "offline head");
+    host.connected = true;
+    if (mode === "guarded") {
+      host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
+      const read = payloadRead.readOutboxPayload;
+      vi.spyOn(payloadRead, "readOutboxPayload").mockImplementationOnce(async (...args) => {
+        const result = await read(...args);
+        gate.resolve();
+        await release.promise;
+        return result;
+      });
+    }
+    const first = chatOutboxOwner(host);
+    const stop = first.subscribe(host);
+    onTestFinished(stop);
+    const draining = resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    let joined: Promise<void> | undefined;
+    let next: ReturnType<typeof makeChatHost>;
+    try {
+      await enteredBeforeSettling(gate.promise, draining);
+      stop();
+      await Promise.resolve();
+      next = makeChatHost({
+        ...target,
+        client: host.client,
+        sessions: host.sessions,
+        hello: host.hello,
+      });
+      const current = chatOutboxOwner(next);
+      expect(current === first, "released last pane before reopening").toBe(false);
+      onTestFinished(current.subscribe(next));
+      joined = resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await Promise.all([draining, joined]);
+    }
+    expect(send).toHaveBeenCalledOnce();
+    expect(host.chatRunId).toBeNull();
+    expect(next.chatRunId).toBe(head.sendRunId);
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      idempotencyKey: head.sendRunId,
+      sessionId: "physical",
+      expectedSessionId: "physical",
+      expectedLeafEntryId: "anchor",
+    });
+    expect(listStoredChatOutboxes(next)).toEqual([]);
+  },
+);
+
+it.each(["same owner", "same-account reconnect", "gateway", "recovery owner", "selected agent"])(
   "settles overlapping attachment admissions with %s",
   async (changedOwner) => {
-    const { host, dataUrls } = admissionFixture("Stale submission");
+    const { host, attachments, dataUrls } = admissionFixture("Stale submission");
     if (changedOwner === "selected agent") {
       host.sessionKey = "global";
       host.assistantAgentId = "main";
@@ -99,8 +703,11 @@ it.each(["same owner", "connection", "recovery owner", "selected agent"])(
     let current: ReturnType<typeof handleSendChat> | undefined;
     try {
       await enteredBeforeSettling(firstGate.entered.promise, stale);
-      if (changedOwner === "connection") {
+      if (changedOwner === "same-account reconnect") {
+        host.client = createTestGatewayClient(host.request);
         host.connectionEpoch = (host.connectionEpoch ?? 0) + 1;
+      } else if (changedOwner === "gateway") {
+        host.settings = { ...host.settings, gatewayUrl: "ws://replacement.invalid" };
       } else if (changedOwner === "selected agent") {
         host.assistantAgentId = "other";
       } else if (changedOwner === "recovery owner") {
@@ -115,7 +722,10 @@ it.each(["same owner", "connection", "recovery owner", "selected agent"])(
         host.chatMessage = "Newer draft";
         secondGate.release.resolve();
         await current;
-        expect(host).toMatchObject({ chatMessage: "Newer draft", chatAttachments: [] });
+        expect(host).toMatchObject({
+          chatMessage: "Newer draft",
+          chatAttachments: changedOwner === "same-account reconnect" ? attachments : [],
+        });
       }
     } finally {
       firstGate.release.resolve();
@@ -123,14 +733,15 @@ it.each(["same owner", "connection", "recovery owner", "selected agent"])(
       await Promise.all([stale, current]);
     }
     const queued = listStoredChatOutboxes(host)[0]?.queue ?? [];
-    expect(queued.map((item) => item.text)).toEqual(
-      changedOwner === "same owner"
+    expect(queued).toHaveLength(host.chatQueue.length);
+    expect(host.chatQueue.map((item) => item.text)).toEqual(
+      changedOwner === "same owner" || changedOwner === "same-account reconnect"
         ? ["Stale submission", "Current submission"]
         : ["Current submission"],
     );
     expect(host.chatMessage).toBe(changedOwner === "same owner" ? "" : "Newer draft");
     expect(host.chatAttachments).toEqual([]);
-    await expectPayload(host, queued.at(-1), dataUrls);
+    await expectPayload(host, host.chatQueue.at(-1), dataUrls);
     expect(host.request).not.toHaveBeenCalled();
   },
 );

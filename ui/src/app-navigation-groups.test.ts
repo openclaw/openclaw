@@ -2,7 +2,6 @@ import { expect, it } from "vitest";
 import {
   isSessionsHubRoute,
   isSettingsNavigationRoute,
-  normalizeSidebarEntries,
   pageTitleForRoute,
   visibleSettingsNavigationGroups,
 } from "./app-navigation.ts";
@@ -10,6 +9,7 @@ import type { NativeDeviceSettingsCapability as Device } from "./app/native-devi
 import { getStaticCommandPaletteCatalogItems } from "./components/command-palette-catalog-search.ts";
 import { settingsParentTarget, settingsNavigationOwnerRoute } from "./lib/settings-navigation.ts";
 import { findSettingsSearchBlocks } from "./pages/config/settings-search.ts";
+import { normalizeSidebarEntries } from "./sidebar-entries.ts";
 import { createChromeExtensionSetupResult } from "./test-helpers/chrome-extension-setup.ts";
 import {
   createIosNativeDeviceSettingsSnapshot,

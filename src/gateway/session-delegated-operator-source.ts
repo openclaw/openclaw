@@ -3,22 +3,10 @@ import { intersectParticipationCeilings } from "../agents/participation-ceiling.
 import type { SessionEntry } from "../config/sessions/types.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
-import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import { readSessionDelegatedParticipation } from "./session-principal-run-authority.js";
 
-export function readSessionDelegatedParticipation(entry: SessionEntry | undefined) {
-  if (!entry?.delegatedOperatorSource) {
-    return undefined;
-  }
-  const source = decodeQueuedOperatorRecoverySource(entry.delegatedOperatorSource);
-  if (source.kind !== "gateway" || !source.snapshot.participationCeiling) {
-    throw new Error("Delegated session requires its original participant source.");
-  }
-  return source.snapshot.participationCeiling;
-}
-
-/** Child turns restore immutable source custody through the same owner as queued and scheduled work. */
 export async function prepareSessionDelegatedOperatorAuthority(params: {
   context?: GatewayRequestContext;
   agentId: string;
@@ -66,10 +54,6 @@ export async function prepareSessionDelegatedOperatorAuthority(params: {
   }
 }
 
-/**
- * Selects participant custody for a system turn. When it returns custody or throws, the restored
- * requester source is released here; otherwise its caller keeps it.
- */
 export async function prepareSessionParticipantSystemTurnAuthority(params: {
   context: GatewayRequestContext;
   agentId: string;

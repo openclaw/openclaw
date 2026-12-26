@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { resolveSystemdUserUnitDir } from "../../node-runtime-env.mjs";
 import { hasErrnoCode } from "../infra/errno.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
@@ -16,7 +18,6 @@ import {
   ServiceStartRefusalError,
   ServiceOwnershipRefusalError,
   findServiceOwnershipRefusal,
-  SYSTEMD_STATE_SELECTOR_KEYS,
 } from "./service-inspection-error.js";
 import { resolveSystemdServiceStartRefusal } from "./service-runtime.js";
 import type {
@@ -38,8 +39,10 @@ import {
 } from "./systemd-environment-files.js";
 import { assertSystemdServiceAccount } from "./systemd-service-identity.js";
 import {
+  SYSTEMD_FILESYSTEM_MAPPINGS,
   canResolveSystemdStateFromHost,
   readSystemdAccountHome,
+  usesHostFilesystem,
 } from "./systemd-state-identity.js";
 import {
   parseSystemdEnvAssignments,
@@ -53,7 +56,7 @@ const SYSTEMD_NODE_DOTENV_FILENAME = "node.systemd.env";
 
 export function resolveSystemdUnitPathForName(env: GatewayServiceEnv, name: string): string {
   const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
-  return path.posix.join(home, ".config", "systemd", "user", `${name}.service`);
+  return path.posix.join(resolveSystemdUserUnitDir(home, env.XDG_CONFIG_HOME), `${name}.service`);
 }
 
 export function resolveSystemdServiceName(env: GatewayServiceEnv): string {
@@ -64,13 +67,6 @@ export function resolveSystemdServiceName(env: GatewayServiceEnv): string {
   return resolveGatewaySystemdServiceName(env.OPENCLAW_PROFILE);
 }
 
-/**
- * Unit-base names to probe for an installed gateway (or node/custom) service.
- *
- * When OPENCLAW_SYSTEMD_UNIT is set, only that explicit identity is used so
- * Node (`openclaw-node`) and operator-custom units keep working. Without an
- * override, use gateway profile candidates (current + legacy openclaw-<profile>).
- */
 export function resolveInstalledSystemdServiceNameCandidates(env: GatewayServiceEnv): string[] {
   const override = env.OPENCLAW_SYSTEMD_UNIT?.trim();
   if (override) {
@@ -88,11 +84,48 @@ const UNKNOWN_SYSTEMD_OVERRIDES = {
   environment: true,
 } satisfies GatewayServiceManagedOverrides;
 
+async function isSameRegularFileDirectoryAlias(
+  candidate: string,
+  target: string,
+  checkDeadline?: () => void,
+  allowSymlink = false,
+): Promise<boolean> {
+  if (candidate === target) {
+    return true;
+  }
+  if (path.posix.basename(candidate) !== path.posix.basename(target)) {
+    return false;
+  }
+  checkDeadline?.();
+  try {
+    const [candidateStat, targetStat] = await Promise.all([
+      fs.lstat(candidate, { bigint: true }),
+      fs.lstat(target, { bigint: true }),
+    ]);
+    if (
+      !(candidateStat.isFile() || (allowSymlink && candidateStat.isSymbolicLink())) ||
+      !sameFileIdentity(candidateStat, targetStat)
+    ) {
+      return false;
+    }
+    checkDeadline?.();
+    const [candidateDir, targetDir] = await Promise.all([
+      fs.realpath(path.posix.dirname(candidate)),
+      fs.realpath(path.posix.dirname(target)),
+    ]);
+    return candidateDir === targetDir;
+  } catch {
+    return false;
+  }
+}
+
+type SystemdCommandOptions = GatewayServiceReadOptions;
+
 async function readSystemdManagerCommand(
   env: GatewayServiceEnv,
   localDefinition: GatewayServiceCommandSnapshot | null,
   managedUnsetEnvironment: string[],
-  opts?: GatewayServiceReadOptions,
+  opts?: SystemdCommandOptions,
   locationOnly = false,
   expectedServiceAccount?: string,
 ): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {
@@ -102,6 +135,7 @@ async function readSystemdManagerCommand(
   const systemScope = target?.scope === "system";
   const unavailable = () => new Error("Effective systemd service command could not be inspected.");
   const inspection = opts?.requireLoaded ? opts.loadForInspection : undefined;
+  opts?.checkDeadline?.();
   const { query, binding, destination, close } = await createSystemdCommandQuery(
     env,
     unitName,
@@ -111,7 +145,6 @@ async function readSystemdManagerCommand(
   let effectiveExecutable: string | undefined;
   try {
     const assertAbsentWithoutLoading = async (): Promise<null> => {
-      // Missing loaded objects do not prove an authored/native unit definition is absent.
       const fileState = await query(
         systemdUnitCallArgs(destination, unitName, "GetUnitFileState"),
         ["s"],
@@ -139,7 +172,6 @@ async function readSystemdManagerCommand(
       ["o"],
     );
     if (!loaded) {
-      // GetUnit absence proves there is no loaded runtime, not that its saved definition is absent.
       if (locationOnly && opts?.requireLoaded) {
         await binding?.verify();
         return "not-loaded";
@@ -189,7 +221,6 @@ async function readSystemdManagerCommand(
     if (startRefusal && loadState === "masked") {
       throw new ServiceStartRefusalError(startRefusal);
     }
-    // LoadUnit also returns objects for missing units; only LoadState proves absence.
     if (loadState === "not-found") {
       return opts?.requireLoaded ? await assertAbsentWithoutLoading() : null;
     }
@@ -213,19 +244,23 @@ async function readSystemdManagerCommand(
         "WorkingDirectory",
         ...(locationOnly ? [] : ["Environment", "EnvironmentFiles", "UnsetEnvironment"]),
         ...(systemScope && !locationOnly ? ["User"] : []),
+        ...(opts?.requireHostLauncher ? Object.keys(SYSTEMD_FILESYSTEM_MAPPINGS) : []),
       ],
       [
         "a(sasbttttuii)",
         "s",
         ...(locationOnly ? [] : ["as", "a(sb)", "as"]),
         ...(systemScope && !locationOnly ? ["s"] : []),
+        ...(opts?.requireHostLauncher ? Object.values(SYSTEMD_FILESYSTEM_MAPPINGS) : []),
       ],
     );
     const [executions, workingDirectory, ...details] = properties ?? [];
+    opts?.checkDeadline?.();
     const [assignments, fileSpecs, unset, user] = locationOnly ? [[], [], [], details[0]] : details;
     const execution = Array.isArray(executions) && executions.length === 1 ? executions[0] : null;
     const programArguments = Array.isArray(execution) ? execution[1] : null;
     if (
+      (opts?.requireHostLauncher && !usesHostFilesystem(details.slice(systemScope ? 4 : 3))) ||
       !Array.isArray(execution) ||
       execution.length !== 10 ||
       typeof execution[0] !== "string" ||
@@ -251,7 +286,6 @@ async function readSystemdManagerCommand(
       !isStringArray(unset) ||
       unset.some((assignment) => !assignment || assignment.startsWith("="))
     ) {
-      // Invalid ExecStart must not hide a known hold before update preflight reads runtime.
       if (startRefusal) {
         throw new ServiceStartRefusalError(startRefusal);
       }
@@ -283,18 +317,6 @@ async function readSystemdManagerCommand(
               serviceUser: user,
               programArguments,
               workingDirectory: workingDirectory.replace(/^!/, ""),
-              selectors: Object.fromEntries(
-                SYSTEMD_STATE_SELECTOR_KEYS.flatMap((key) =>
-                  Object.hasOwn(inlineEnvironment, key) ? [[key, inlineEnvironment[key]]] : [],
-                ),
-              ),
-              selectorsIncomplete:
-                fileSpecs.length > 0 ||
-                unset.some((assignment) =>
-                  SYSTEMD_STATE_SELECTOR_KEYS.some(
-                    (key) => assignment === key || assignment.startsWith(`${key}=`),
-                  ),
-                ),
             }))
           : os.userInfo()
         : undefined;
@@ -303,26 +325,55 @@ async function readSystemdManagerCommand(
       (user === account.username ||
         user === String(account.uid) ||
         (user === "" && account.uid === 0));
+    const foreignServiceAccount =
+      account && !sameAccount && account.uid !== 0 && typeof user === "string"
+        ? user || "root"
+        : undefined;
 
     await binding?.verify();
+    const expectedUnitPath = systemScope
+      ? undefined
+      : (target?.unitPath ?? resolveSystemdUnitPath(env));
+    const effectiveSourcePath =
+      expectedUnitPath &&
+      (await isSameRegularFileDirectoryAlias(sourcePath, expectedUnitPath, opts?.checkDeadline))
+        ? expectedUnitPath
+        : sourcePath;
     if (locationOnly) {
       return {
         programArguments,
         workingDirectory: workingDirectory.replace(/^!/, ""),
-        sourcePath,
+        sourcePath: effectiveSourcePath,
       };
     }
-    const managedDefinition =
-      !systemScope && sourcePath === (target?.unitPath ?? resolveSystemdUnitPath(env))
-        ? localDefinition
-        : null;
+    const effectiveDropInPaths =
+      effectiveSourcePath === expectedUnitPath && sourcePath !== expectedUnitPath
+        ? await Promise.all(
+            dropInPaths.map(async (dropInPath) => {
+              const candidate = path.posix.join(
+                `${expectedUnitPath}.d`,
+                path.posix.basename(dropInPath),
+              );
+              return (await isSameRegularFileDirectoryAlias(
+                dropInPath,
+                candidate,
+                opts?.checkDeadline,
+                true,
+              ))
+                ? candidate
+                : dropInPath;
+            }),
+          )
+        : dropInPaths;
+    const managedDefinition = effectiveSourcePath === expectedUnitPath ? localDefinition : null;
     const managedOverrides =
       !reloadPending && managedDefinition
         ? await readSystemdDropInOverrides(
-            dropInPaths,
+            effectiveDropInPaths,
             managedUnsetEnvironment,
             env,
             fileSpecs,
+            opts?.checkDeadline,
           ).catch(() => UNKNOWN_SYSTEMD_OVERRIDES)
         : UNKNOWN_SYSTEMD_OVERRIDES;
     const snapshot = await buildSystemdCommandSnapshot({
@@ -330,22 +381,23 @@ async function readSystemdManagerCommand(
       workingDirectory: workingDirectory.replace(/^!/, ""),
       inlineEnvironment,
       environmentFileSpecs: fileSpecs,
+      checkDeadline: opts?.checkDeadline,
       unsetEnvironment: unset,
       failOnUnavailable: opts?.requireEffective,
     });
+    const remaining = opts?.checkDeadline?.();
     if (
       systemScope &&
       typeof user === "string" &&
       !Object.hasOwn(snapshot.environment ?? {}, "HOME")
     ) {
-      const home = sameAccount ? account.homedir : await readSystemdAccountHome(user);
+      const home = sameAccount ? account.homedir : await readSystemdAccountHome(user, remaining);
       if (
         !home ||
         unset.some((assignment) => assignment === "HOME" || assignment === `HOME=${home}`)
       ) {
         snapshot.stateIdentityUnverified = true;
       } else {
-        // systemd supplies User='s home; the inspecting account's HOME is unrelated.
         snapshot.environment = { ...snapshot.environment, HOME: home };
       }
     }
@@ -357,9 +409,10 @@ async function readSystemdManagerCommand(
     return {
       ...snapshot,
       ...(managedDefinition && managedOverrides ? { managedDefinition, managedOverrides } : {}),
-      sourcePath,
-      definitionPaths: [sourcePath, ...dropInPaths],
+      sourcePath: effectiveSourcePath,
+      definitionPaths: [effectiveSourcePath, ...effectiveDropInPaths],
       ...(reloadPending ? { reloadPending: true } : {}),
+      ...(foreignServiceAccount !== undefined ? { foreignServiceAccount } : {}),
     };
   } finally {
     await close();
@@ -371,7 +424,7 @@ async function readSystemdManagerCommand(
 
 export async function readSystemdServiceExecStart(
   env: GatewayServiceEnv,
-  options?: GatewayServiceReadOptions,
+  options?: SystemdCommandOptions,
 ): Promise<GatewayServiceCommandConfig | null> {
   const command = await readSystemdServiceCommand(env, options);
   if (command === "not-loaded") {
@@ -380,7 +433,6 @@ export async function readSystemdServiceExecStart(
   return command;
 }
 
-/** Root may inspect an explicitly selected service account; this grants no lifecycle authority. */
 export async function readSystemdServiceExecStartAsRoot(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
@@ -408,10 +460,11 @@ export async function readSystemdServiceExecStartAsRoot(
   return command;
 }
 
-/** Loaded artifact location only; never an environment or service-mutation grant. */
 export async function readSystemdServiceCommandLocation(
   env: GatewayServiceEnv,
   systemdReadTarget?: GatewayServiceReadOptions["systemdReadTarget"],
+  inspectionTimeoutMs = 5000,
+  requireLoaded = true,
 ): Promise<
   | { kind: "not-loaded" }
   | {
@@ -423,12 +476,15 @@ export async function readSystemdServiceCommandLocation(
     }
 > {
   return await withServiceInspectionBudget(async (inspectionBudget) => {
-    const deadline = inspectionBudget.now() + 5000;
+    const deadline = inspectionBudget.now() + inspectionTimeoutMs;
     const target =
       systemdReadTarget ??
       (await (
         await import("./systemd-scope.js")
-      ).findInstalledSystemdGatewayScope(env, { requireLoaded: true, timeoutMs: 5000 })) ??
+      ).findInstalledSystemdGatewayScope(env, {
+        requireLoaded,
+        timeoutMs: inspectionTimeoutMs,
+      })) ??
       undefined;
     const read = (systemdReadBinding?: GatewayServiceReadOptions["systemdReadBinding"]) => {
       const timeoutMs = deadline - inspectionBudget.now();
@@ -439,7 +495,7 @@ export async function readSystemdServiceCommandLocation(
         env,
         {
           requireEffective: true,
-          requireLoaded: true,
+          requireLoaded,
           systemdReadTarget: target,
           systemdReadBinding,
           timeoutMs,
@@ -448,7 +504,7 @@ export async function readSystemdServiceCommandLocation(
       );
     };
     let command: Awaited<ReturnType<typeof read>>;
-    if (target?.scope === "system") {
+    if (target?.scope === "system" || !requireLoaded) {
       command = await read();
     } else {
       const [{ withSystemdServiceReadBinding }, { admitSystemdServiceReadBinding }] =
@@ -468,15 +524,26 @@ export async function readSystemdServiceCommandLocation(
 
 async function readSystemdServiceCommand(
   env: GatewayServiceEnv,
-  options?: GatewayServiceReadOptions,
+  options?: SystemdCommandOptions,
   locationOnly = false,
   expectedServiceAccount?: string,
 ): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {
   try {
-    const target =
-      options?.systemdReadTarget ??
-      (await (await import("./systemd-scope.js")).findInstalledSystemdGatewayScope(env, options));
+    let target = options?.systemdReadTarget;
+    if (!target) {
+      const scope = await import("./systemd-scope.js");
+      target = (await scope.findInstalledSystemdGatewayScope(env, options)) ?? undefined;
+      if (
+        !target &&
+        options?.checkDeadline &&
+        (await scope.areSystemdServicePathsAbsent(env, options.checkDeadline))
+      ) {
+        options.onCommandInspection?.({ kind: "absent" });
+        return null;
+      }
+    }
     const opts = target ? { ...options, systemdReadTarget: target } : options;
+    opts?.checkDeadline?.();
     const unitPath = target?.unitPath ?? resolveSystemdUnitPath(env);
     const content = locationOnly
       ? null
@@ -495,7 +562,11 @@ async function readSystemdServiceCommand(
         locationOnly,
         expectedServiceAccount,
       );
-      opts?.onCommandInspection?.({ kind: command || content !== null ? "present" : "absent" });
+      opts?.onCommandInspection?.(
+        command || content !== null
+          ? { kind: "present", systemdReadTarget: target }
+          : { kind: "absent" },
+      );
       return command;
     }
     let execStart = "";
@@ -503,10 +574,14 @@ async function readSystemdServiceCommand(
     let inlineEnvironment: Record<string, string> = {};
     const environmentFileSpecs: SystemdEnvironmentFileSpec[] = [];
     const unsetEnvironment: string[] = [];
+    let section = "";
     for (const rawLine of splitSystemdLogicalLines(content ?? "")) {
       const line = rawLine.trim();
       const separator = line.indexOf("=");
-      if (separator < 0 || line.startsWith("#")) {
+      if (line.startsWith("[")) {
+        section = line;
+      }
+      if (separator < 0 || line.startsWith("#") || section !== "[Service]") {
         continue;
       }
       const directive = line.slice(0, separator).trim();
@@ -515,7 +590,6 @@ async function readSystemdServiceCommand(
         execStart = value;
       } else if (directive === "WorkingDirectory") {
         const expanded = expandSystemdSpecifier(value.replace(/^-/, ""), env);
-        // Undo the renderer's terminal /. without collapsing symlink-sensitive .. segments.
         workingDirectory = expanded.endsWith("/.") ? expanded.slice(0, -2) || "/" : expanded;
       } else if (directive === "Environment") {
         if (!value) {
@@ -539,7 +613,6 @@ async function readSystemdServiceCommand(
         }
       }
     }
-    // Only manager-effective EnvironmentFile entries are required; drop-ins can reset the base.
     const programArguments = parseSystemdExecStart(execStart).map((argument) =>
       expandSystemdSpecifier(argument, env),
     );
@@ -550,6 +623,7 @@ async function readSystemdServiceCommand(
           workingDirectory,
           inlineEnvironment,
           environmentFileSpecs,
+          checkDeadline: opts?.checkDeadline,
           unsetEnvironment,
         });
     const localDefinition = content === null ? null : managedDefinition;

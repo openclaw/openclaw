@@ -1,5 +1,6 @@
 import type { Worker } from "node:worker_threads";
 import type { OpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import type { DatabaseEngineId } from "./database-engine/types.js";
 import type {
   captureStateDatabaseAccess,
   StateDatabaseSchemaLease,
@@ -103,6 +104,7 @@ export type Slot = {
   pendingOpens: number;
 };
 export type Actor = {
+  databaseEngine?: DatabaseEngineId;
   nativeLostObservers?: Set<(reason: Error) => void>;
   runtimeGeneration?: RuntimeWorkerGeneration;
   nativeStopped: Promise<void>;
@@ -113,6 +115,7 @@ export type Actor = {
   id: number;
   key: string;
   identity: DatabasePathIdentity;
+  createdIdentity?: DatabasePathIdentity;
   databasePath: string;
   pathReferences: Map<string, number>;
   moduleUrl: string;
@@ -170,15 +173,13 @@ export type SqliteWorkerStoreOptions = {
   databasePath: string;
   input: unknown;
   existingOnly?: boolean;
-  /** External databases use separate admission and worker capacity. */
   isolation?: "external";
   admission?: { identity: string; birthtime?: string; assertCurrent(): void };
 };
 
 export type PreparedSqliteWorkerOpen = {
-  /** Agent preparation must not block shared-state intake or unrelated plugin actors. */
+  databaseEngine?: DatabaseEngineId;
   carrierClass?: Slot["carrierClass"];
-  /** The caching owner synchronously seals an idle client, or declines reclamation. */
   retireIdle?: () => Promise<void> | undefined;
   onNativeLost?: (reason: Error) => void;
   signal?: AbortSignal;
@@ -206,7 +207,6 @@ export type PreparedSqliteWorkerOpen = {
   stateContext?: SqliteWorkerStateContext;
 };
 
-/** Exact failed-admission custody; pathname cleanup can include unrelated actors. */
 export type SqliteWorkerAdmissionCleanup = {
   readonly pending: boolean;
   close(): Promise<void>;
@@ -223,6 +223,7 @@ export type SqliteWorkerClientBinding = Pick<
 
 export type SqliteWorkerOpenCustody = Pick<
   PreparedSqliteWorkerOpen,
+  | "databaseEngine"
   | "maintenanceScope"
   | "cleanupAccess"
   | "retainCleanup"
@@ -237,7 +238,6 @@ export type SqliteWorkerOpenCustody = Pick<
 export type SqliteWorkerInputRetention = "snapshot" | "stream";
 export type SqliteWorkerInputPreparation = {
   assertCurrent: () => void;
-  /** Transfer to a dispatch that reaches enqueue synchronously, before returning its Promise. */
   handoff<T>(dispatch: () => Promise<T>): Promise<T>;
   release(): void;
 };

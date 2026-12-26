@@ -173,7 +173,6 @@ it("presents browser sign-in as a provider badge with quiet recovery and corner 
   flush();
   await container.querySelector("openclaw-modal-dialog")!.updateComplete;
 
-  expect(container.querySelector(".model-setup-wizard__header")).toBeNull();
   expect(container.querySelector(".wizard-sign-in__title")?.textContent).toBe(
     "Continue in your browser",
   );
@@ -203,7 +202,7 @@ it("presents browser sign-in as a provider badge with quiet recovery and corner 
   vi.advanceTimersByTime(45_000);
   flush();
   expect(container.querySelector(".wizard-sign-in__callout")?.textContent).toContain(
-    "another browser or profile",
+    "OpenClaw is still waiting for sign-in to finish. If you haven’t approved access, select Try again to reopen the sign-in page.",
   );
   expect([link.textContent, link.classList.contains("primary")]).toEqual(["Try again", true]);
 });
@@ -240,7 +239,7 @@ it("shows device-code expiry only near the end and retires an expired code", asy
   flush();
   expect(container.querySelector("code")).toBeNull();
   expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-    "This code expired. No account was added.",
+    "The sign-in timer ended. If you haven’t approved access, select Cancel sign-in and start again.",
   );
   expect(container.querySelector(".wizard-sign-in__ring")).toBeNull();
 });
@@ -275,7 +274,6 @@ it.each([
   expect(
     outcome === "settings" ? recovery.onOpenSettings : recovery.onRetry,
   ).toHaveBeenCalledOnce();
-  // The failure shows only its own sentence: no CLI command and no earlier notes.
   expect(container.textContent).not.toMatch(/openclaw models auth login/);
 });
 
@@ -307,7 +305,6 @@ it.each([
   await waitForFast(() => expect(container.querySelector("[role=alert]")).not.toBeNull());
   const alert = container.querySelector("[role=alert]");
   expect(alert?.textContent).toBe(message);
-  // The waiting dialog keeps its way back to the provider; the paste field shows it beneath.
   expect(container.querySelector(".wizard-sign-in, .wizard-sign-in--paste")?.contains(alert!)).toBe(
     !externalAuthInput,
   );

@@ -7,11 +7,13 @@ import {
   createOperatorClient,
 } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createWizardSessionTracker } from "../server-wizard-sessions.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import {
   createAdmittedWizardSession,
   startGatewayWizard,
   whenAdmittedWizardSessionSettled,
 } from "./setup-admission.js";
+import { wizardHandlers } from "./wizard.js";
 
 it.each(["admission", "publication"])(
   "releases login setup when its connection closes before %s",
@@ -55,13 +57,9 @@ it.each(["admission", "publication"])(
         expect(createSession).not.toHaveBeenCalled();
       } else {
         await start;
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            message: "Setup is no longer available on this connection.",
-          }),
-        );
+        expectRpcError(respond, {
+          message: "Setup is no longer available on this connection.",
+        });
       }
       expect(context.wizardSessions.size).toBe(0);
       const replacement = expectDefined(
@@ -96,12 +94,54 @@ it("publishes a wizard that completed before its start reply", async () => {
       },
       createSession: () => new WizardSession(async () => {}),
     });
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      { sessionId: "fast-setup", done: false, status: "running" },
-      undefined,
-    );
+    expectRpcResult(respond, { sessionId: "fast-setup", done: false, status: "running" });
     const session = expectDefined(context.wizardSessions.get("fast-setup"), "fast session");
     expect(await session.next()).toMatchObject({ done: true, status: "done" });
+  });
+});
+
+it("refuses another admin connection's read of a connection-bound sign-in", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const owner = createOperatorClient({ profileId: "login-owner", scopes: ["operator.admin"] });
+    owner.connectionSignal = new AbortController().signal;
+    const other = createOperatorClient({ profileId: "other-admin", scopes: ["operator.admin"] });
+    const context = createContext();
+    Object.assign(context, createWizardSessionTracker());
+    const params = { sessionId: "bound-login" };
+    await startGatewayWizard({
+      request: {
+        req: { type: "req", id: "bound", method: "mcp.authLogin", params },
+        client: owner,
+        context,
+        respond: vi.fn(),
+        isWebchatConnect: () => false,
+      },
+      ...params,
+      connectionBound: true,
+      createSession: () =>
+        new WizardSession(async (prompter) => {
+          await prompter.confirm({ message: "Continue sign-in?" });
+        }),
+    });
+    const next = async (client: typeof owner) => {
+      const respond = vi.fn();
+      await expectDefined(
+        wizardHandlers["wizard.next"],
+        "wizard.next",
+      )({
+        req: { type: "req", id: "next", method: "wizard.next", params },
+        params,
+        client,
+        context,
+        respond,
+        isWebchatConnect: () => false,
+      });
+      return respond;
+    };
+    expectRpcError(await next(other), { details: { code: "WIZARD_NOT_FOUND" } });
+    expectRpcResult(await next(owner), expect.objectContaining({ done: false, status: "running" }));
+    const session = expectDefined(context.wizardSessions.get("bound-login"), "bound session");
+    session.cancel();
+    await whenAdmittedWizardSessionSettled(session);
   });
 });

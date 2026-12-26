@@ -2,7 +2,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptMaintenanceCheckpoint } from "./session-transcript-hydration.types.js";
 import { projectSessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
 
-/** Only a direct append chain can extend a replay without rebuilding logical branch navigation. */
 export function selectTranscriptMaintenanceSuffix(
   rows: Iterable<{ event: unknown; bytes: number }>,
   checkpoint: SessionTranscriptMaintenanceCheckpoint,
@@ -12,10 +11,10 @@ export function selectTranscriptMaintenanceSuffix(
   let parent = checkpoint.leafEntryId;
   let count = 0;
   let bytes = 0;
+  let writeBytes = 0;
   const events: Record<string, unknown>[] = [];
   for (const row of rows) {
-    bytes += row.bytes;
-    if (++count > 256 || bytes > 1024 * 1024) {
+    if (++count > 256) {
       return undefined;
     }
     const facts = projectSessionTranscriptReportFacts(row.event);
@@ -32,7 +31,12 @@ export function selectTranscriptMaintenanceSuffix(
     parent = facts.entry.id;
     const event = asOptionalRecord(row.event)!;
     if (facts.entry.type === "custom" && event.customType === customType) {
+      if ((writeBytes += row.bytes) > 8 * 1024 * 1024) {
+        return undefined;
+      }
       events.push(event);
+    } else if ((bytes += row.bytes) > 1024 * 1024) {
+      return undefined;
     }
   }
   return parent === leafEntryId ? events : undefined;

@@ -22,11 +22,18 @@ import {
   resolveTelegramPollActionGateState,
 } from "./accounts.js";
 import { TELEGRAM_MESSAGE_ACTION_MAP } from "./action-names.js";
-import { readTelegramMessageEffectId } from "./action-params.js";
+import {
+  readTelegramMessageEffectId,
+  resolveTelegramChatIdDeliveryTarget,
+} from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
 
 const loadTelegramActionRuntime = createLazyRuntimeModule(() => import("./action-runtime.js"));
+const TELEGRAM_TOPIC_TARGET_ALIASES = {
+  aliases: ["chatId", "chat_id"],
+  resolveDeliveryTarget: resolveTelegramChatIdDeliveryTarget,
+};
 
 async function handleTelegramRuntimeAction(
   ...args: Parameters<typeof import("./action-runtime.js").handleTelegramAction>
@@ -152,8 +159,6 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
             }),
           ),
         },
-        // The shared emoji parameter keeps react valid across channels; this
-        // contribution only adds Telegram-specific guidance for that parameter.
         actions: [],
       });
     }
@@ -212,6 +217,8 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     react: { aliases: ["messageId"], deliveryTargetAliases: [] },
     edit: { aliases: ["messageId"], deliveryTargetAliases: [] },
     delete: { aliases: ["messageId"], deliveryTargetAliases: [] },
+    "topic-create": TELEGRAM_TOPIC_TARGET_ALIASES,
+    "topic-edit": TELEGRAM_TOPIC_TARGET_ALIASES,
   },
   prepareSendPayload: async ({ ctx, to, payload }) => {
     rejectTelegramNativeButtonParams(ctx.params);
@@ -275,8 +282,6 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     } = params;
     return await handleTelegramRuntimeAction(
       {
-        // Authority stays in the host-owned options object below. Model tool
-        // arguments with these names must never reach the runtime as context.
         ...runtimeParams,
         action: telegramAction,
         accountId: accountId ?? undefined,
@@ -291,6 +296,7 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
         ...(ctx.mediaAccess !== undefined ? { mediaAccess: ctx.mediaAccess } : {}),
         mediaLocalRoots: ctx.mediaLocalRoots,
         mediaReadFile: ctx.mediaReadFile,
+        agentId: ctx.agentId ?? undefined,
         sessionKey: ctx.sessionKey,
         inboundEventKind: ctx.inboundEventKind,
         gatewayClientScopes: ctx.gatewayClientScopes,

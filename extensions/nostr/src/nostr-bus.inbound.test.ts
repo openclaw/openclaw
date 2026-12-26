@@ -1,12 +1,7 @@
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import * as guardPolicy from "openclaw/plugin-sdk/direct-dm-guard-policy";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginRuntime } from "../runtime-api.js";
@@ -140,9 +135,32 @@ async function startBus(
 }
 
 describe("startNostrBus inbound guards", () => {
-  beforeEach(async () => {
-    const created = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-nostr-ingress-"));
-    stateDir = await fs.realpath(created);
+  const dirs = useSessionStoreTempDirs(
+    (cleanup) =>
+      afterEach(async () => {
+        const failures: unknown[] = [];
+        try {
+          await activeBus?.close();
+        } catch (error) {
+          failures.push(error);
+        } finally {
+          activeBus = undefined;
+          mocks.handlers = [];
+          vi.useRealTimers();
+        }
+        try {
+          await cleanup();
+        } catch (error) {
+          failures.push(error);
+        }
+        if (failures.length) {
+          throw new AggregateError(failures, "Nostr inbound cleanup failed");
+        }
+      }),
+    "openclaw-nostr-ingress-",
+  );
+  beforeEach(() => {
+    stateDir = dirs.make();
     ingressQueue = createChannelIngressQueueForTests<Record<string, unknown>>({
       channelId: "nostr",
       accountId: "default",
@@ -152,18 +170,6 @@ describe("startNostrBus inbound guards", () => {
     mocks.handlers = [];
     ingressTasks = [];
     vi.resetAllMocks();
-  });
-
-  afterEach(async () => {
-    try {
-      await activeBus?.close();
-    } finally {
-      activeBus = undefined;
-      mocks.handlers = [];
-      vi.useRealTimers();
-      closeOpenClawStateDatabaseForTest();
-      await fs.rm(stateDir, { recursive: true, force: true });
-    }
   });
 
   it.for(["confirmed", "timeout", "remote close"])(
@@ -236,7 +242,6 @@ describe("startNostrBus inbound guards", () => {
       expect(mocks.subscriptionClose).toHaveBeenCalledWith("closed by caller");
       expect(mocks.close).not.toHaveBeenCalled();
     } finally {
-      // Failed ordering assertions must not strand close during fixture teardown.
       subscriptionClosed.resolve();
       await closing;
     }

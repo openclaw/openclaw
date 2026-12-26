@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import { importSqliteSessionRowsBatch } from "../config/sessions/session-accessor.sqlite-import.js";
@@ -14,6 +15,11 @@ import {
   waitForSessionTranscriptIndexReconcile,
 } from "../config/sessions/session-transcript-reconcile.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
+import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -21,9 +27,13 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { terminalAssistantMessage } from "./session-row-terminal-message.test-support.js";
-import { backfillSessionRowTranscriptFields } from "./session-row-transcript-backfill.js";
+import {
+  backfillSessionRowTranscriptFields,
+  readVisibleSessionActivityAt,
+} from "./session-row-transcript-backfill.js";
 import { backfillSessionRowTranscriptFieldsInDatabase } from "./session-row-transcript-backfill.worker.js";
 
 const generateConversationLabelWithFallback = vi.hoisted(() => vi.fn());
@@ -64,6 +74,14 @@ async function withColdStore(params: BackfillParams, read: () => Promise<void>) 
     await waitForSessionTranscriptIndexReconcile(options);
     await closeOpenClawAgentDatabaseByPathAsync(options.path, options.agentId);
   }
+}
+
+function clearPreview(params: BackfillParams) {
+  runOpenClawAgentWriteTransaction(({ db }) => {
+    db.prepare(
+      "UPDATE session_windows SET row_transcript_json = NULL, row_transcript_updated_at = NULL WHERE session_id = ?",
+    ).run(params.sessionId);
+  }, sessionDatabaseOptions(params));
 }
 
 function backfillInDatabase(params: BackfillParams) {
@@ -111,6 +129,262 @@ async function withSession(
 }
 
 describe("session row transcript backfill", () => {
+  it.each([false, true])(
+    "keeps turn-end activity ahead of later writes unless draining (drain=%s)",
+    async (drain) => {
+      await withSession(
+        async (params) => {
+          const options = sessionDatabaseOptions(params);
+          clearPreview(params);
+          const gate = createEnteredGate();
+          const held = runOpenClawAgentWorkerWrite(options, gate.wait);
+          await gate.entered;
+          const activity = readVisibleSessionActivityAt(params);
+          const later = runOpenClawAgentWorkerWrite(options, async () =>
+            withOpenClawAgentDatabaseReadOnly(
+              ({ db }) =>
+                db
+                  .prepare(
+                    "SELECT row_transcript_json IS NOT NULL AS saved FROM session_windows WHERE session_id = ?",
+                  )
+                  .get(params.sessionId),
+              options,
+            ),
+          );
+          try {
+            if (drain) {
+              markGatewayRestartDraining();
+            }
+            gate.release();
+            await held;
+            await expect(later).resolves.toEqual({ found: true, value: { saved: drain ? 0 : 1 } });
+            await expect(activity).resolves.toBe(drain ? undefined : 100);
+          } finally {
+            gate.release();
+            await Promise.allSettled([held, activity, later]);
+            if (drain) {
+              resetGatewayWorkAdmission();
+            }
+          }
+        },
+        [{ ...terminalAssistantMessage("Finished", "fixture"), timestamp: 100 }],
+      );
+    },
+  );
+
+  const activityCases = [100, 2_147_483_648, 1_795_914_508_633].flatMap((whole) =>
+    [0, 0.25, 0.75].flatMap((fraction) =>
+      ["single", "mixed"].map((layout) => ({ whole, fraction, layout })),
+    ),
+  );
+
+  it.each(activityCases)(
+    "keeps visible activity at $whole for fraction $fraction in a $layout transcript",
+    async ({ whole, fraction, layout }) => {
+      const timestamp = whole + fraction;
+      const messages: Array<Record<string, unknown>> = [
+        { ...terminalAssistantMessage("I am checking.", "realtime-voice"), timestamp },
+      ];
+      if (layout === "mixed") {
+        messages.unshift({
+          ...terminalAssistantMessage("Earlier reply.", "realtime-voice"),
+          timestamp: whole + 60_000,
+        });
+        messages.push(
+          { role: "user", content: "Follow-up.", timestamp: whole + 120_000 },
+          {
+            ...terminalAssistantMessage("Hidden reply.", "realtime-voice"),
+            display: false,
+            timestamp: whole + 180_000,
+          },
+        );
+      }
+      await withSession(async (params) => {
+        const verify = async () => {
+          await expect(backfillSessionRowTranscriptFields(params)).resolves.toMatchObject({
+            lastAssistantMessage: { text: "I am checking.", timestamp },
+          });
+          await expect(readVisibleSessionActivityAt(params)).resolves.toBe(whole);
+        };
+        await verify();
+        await withColdStore(params, verify);
+      }, messages);
+    },
+  );
+
+  it.each(["compaction", "reset"] as const)(
+    "keeps %s markers out of saved-message facts",
+    async (type) => {
+      await withSession(async (params) => {
+        await importSqliteSessionRowsBatch([
+          {
+            ...params,
+            entry: params.sessionEntry,
+            readTranscriptEvents: (append) => {
+              if (type === "compaction") {
+                append({
+                  type: "message",
+                  id: "reply",
+                  message: { ...terminalAssistantMessage("Finished", "fallback"), timestamp: 100 },
+                });
+                append({
+                  type,
+                  id: "marker",
+                  parentId: "reply",
+                  firstKeptEntryId: "reply",
+                  summary: "x".repeat(70 * 1024),
+                  tokensBefore: 100,
+                });
+              } else {
+                append({ type, id: "marker", reason: "reset" });
+              }
+            },
+          },
+        ]);
+        expect(backfillInDatabase(params)).toMatchObject(
+          type === "compaction"
+            ? {
+                hasMessages: true,
+                lastMessagePreview: "Finished",
+                lastAssistantMessage: { text: "Finished", timestamp: 100 },
+                terminalModel: { runId: "terminal-run", model: "fallback" },
+              }
+            : { hasMessages: false, terminalModel: null },
+        );
+      });
+    },
+  );
+
+  it("previews the visible failure after a text-only attempt, including after reload", async () => {
+    const quoted = "Example: <tool_call>fixture</tool_call>";
+    const notice = "No answer was returned.";
+    await withSession(async (params) => {
+      const readFacts = () =>
+        readSessionRowDatabaseFacts({
+          kind: "session-row-facts",
+          database: sessionDatabaseOptions(params),
+          env: process.env,
+          sessionKeys: [params.sessionKey],
+          transcript: true,
+        }).rows[0];
+      await sessionAccessor.persistSessionTranscriptTurn(params, {
+        messages: [
+          {
+            message: {
+              ...terminalAssistantMessage(quoted, "fixture"),
+              __openclaw: { runId: "failed-run" },
+            },
+          },
+        ],
+        touchSessionEntry: false,
+      });
+      expect(readFacts()?.transcriptPreview).toBe(quoted);
+      await recordGatewaySessionRunFailure({
+        target: params,
+        runId: "failed-run",
+        error: "fixture",
+        notice,
+      });
+      expect.soft(readFacts()).toMatchObject({
+        transcriptHasMessages: true,
+        transcriptTerminalModel: { runId: "failed-run", model: "fixture" },
+        transcriptPreview: notice,
+        transcriptAssistantMessage: { text: notice },
+      });
+      await withColdStore(params, async () => {
+        await expect(backfillSessionRowTranscriptFields(params)).resolves.toMatchObject({
+          lastMessagePreview: notice,
+          lastAssistantMessage: { text: notice },
+        });
+      });
+      await sessionAccessor.persistSessionTranscriptTurn(params, {
+        messages: [{ message: terminalAssistantMessage(quoted, "fixture") }],
+        touchSessionEntry: false,
+      });
+      expect(readFacts()).toMatchObject({
+        transcriptPreview: quoted,
+        transcriptAssistantMessage: { text: quoted },
+      });
+      expect(backfillInDatabase(params)).toMatchObject({
+        lastMessagePreview: quoted,
+        lastAssistantMessage: { text: quoted },
+      });
+    });
+  });
+
+  it("retains the failure across a run of hidden bookkeeping markers", async () => {
+    await withSession(async (params) => {
+      await importSqliteSessionRowsBatch([
+        {
+          ...params,
+          entry: params.sessionEntry,
+          readTranscriptEvents: (append) => {
+            append({
+              type: "message",
+              id: "attempt",
+              message: terminalAssistantMessage(
+                "Example: <tool_call>fixture</tool_call>",
+                "fixture",
+              ),
+            });
+            append({
+              type: "custom_message",
+              id: "failure",
+              parentId: "attempt",
+              timestamp: 100,
+              customType: "run-failed-before-reply",
+              content: "No answer was returned.",
+              display: true,
+              details: { runId: "terminal-run" },
+            });
+            for (let i = 0; i < 24; i++) {
+              append({
+                type: "custom",
+                customType: "fixture-metadata",
+                id: `control-${i}`,
+                parentId: i === 0 ? "failure" : `control-${i - 1}`,
+                data: {},
+              });
+            }
+          },
+        },
+      ]);
+      expect(backfillInDatabase(params)).toMatchObject({
+        lastMessagePreview: "No answer was returned.",
+      });
+    });
+  });
+
+  it("previews a failure notice without inventing a saved message", async () => {
+    await withSession(async (params) => {
+      const notice = "No answer was returned.";
+      await recordGatewaySessionRunFailure({
+        target: params,
+        runId: "failed-run",
+        error: "fixture",
+        notice,
+      });
+      expect(
+        readSessionRowDatabaseFacts({
+          kind: "session-row-facts",
+          database: sessionDatabaseOptions(params),
+          env: process.env,
+          sessionKeys: [params.sessionKey],
+        }).rows[0],
+      ).toMatchObject({
+        transcriptPreview: notice,
+        transcriptHasMessages: false,
+        transcriptTerminalModel: null,
+      });
+      await withColdStore(params, async () => {
+        await expect(backfillSessionRowTranscriptFields(params)).resolves.toMatchObject({
+          lastMessagePreview: notice,
+          hasMessages: false,
+        });
+      });
+    }, []);
+  });
+
   it("rebuilds cached heartbeat acknowledgements and retains the conversational assistant reply", async () => {
     await withSession(
       async (params) => {
@@ -121,6 +395,7 @@ describe("session row transcript backfill", () => {
             database: options,
             env: process.env,
             sessionKeys: [params.sessionKey],
+            transcript: true,
           }).rows[0];
         const fields = expectDefined(backfillInDatabase(params), "seeded transcript fields");
         runOpenClawAgentWriteTransaction(({ db }) => {
@@ -133,7 +408,10 @@ describe("session row transcript backfill", () => {
             params.sessionId,
           );
         }, options);
-        expect(readFacts()?.transcriptAssistantMessage).toBe("unknown");
+        expect(readFacts()?.transcriptAssistantMessage).toEqual({
+          text: "The rollout is verified.",
+          timestamp: 100,
+        });
         await expect(backfillSessionRowTranscriptFields(params)).resolves.toMatchObject({
           lastAssistantMessage: { text: "The rollout is verified.", timestamp: 100 },
         });
@@ -335,6 +613,31 @@ describe("session row transcript backfill", () => {
     },
   );
 
+  it("reuses a current terminal preview and repairs a stale position", async () => {
+    await withSession(
+      async (params) => {
+        const options = sessionDatabaseOptions(params);
+        const read = () =>
+          runOpenClawAgentWriteTransaction((database) => {
+            const changes = database.db.prepare("SELECT total_changes() AS count");
+            const before = changes.get()?.count;
+            const fields = backfillSessionRowTranscriptFieldsInDatabase(database, params);
+            expect(fields?.lastAssistantMessage).toEqual({ text: "Finished", timestamp: 100 });
+            return changes.get()?.count !== before;
+          }, options);
+        expect(read()).toBe(false);
+        runOpenClawAgentWriteTransaction(({ db }) => {
+          db.prepare(
+            "UPDATE session_windows SET row_transcript_json = json_set(row_transcript_json, '$.indexedSeq', -1, '$.lastAssistantMessage.timestamp', 42) WHERE session_id = ?",
+          ).run(params.sessionId);
+        }, options);
+        expect(read()).toBe(true);
+        expect(read()).toBe(false);
+      },
+      [{ ...terminalAssistantMessage("Finished", "fixture"), timestamp: 100 }],
+    );
+  });
+
   it("reads preview and terminal facts once and sees the next committed transcript", async () => {
     await withSession(
       async (params) => {
@@ -396,6 +699,7 @@ describe("session row transcript backfill", () => {
           database: options,
           env: process.env,
           sessionKeys: [params.sessionKey],
+          transcript: true,
         }).rows[0];
       const transcriptMtimeMs = runOpenClawAgentWriteTransaction(({ db }) => {
         db.prepare(
@@ -409,7 +713,7 @@ describe("session row transcript backfill", () => {
         }
         return row.transcript_updated_at;
       }, options);
-      expect(readFacts()?.transcriptPreview).toBeUndefined();
+      expect(readFacts()?.transcriptPreview).toBe("Found the slow query");
       await expect(backfillSessionRowTranscriptFields(params)).resolves.toEqual({
         hasMessages: true,
         lastMessagePreview: "Found the slow query",
@@ -442,13 +746,12 @@ describe("session row transcript backfill", () => {
           .db.prepare("SELECT transcript_updated_at FROM session_windows WHERE session_id = ?")
           .get(params.sessionId),
       ).toEqual({ transcript_updated_at: transcriptMtimeMs + 1 });
-      expect(readFacts()?.transcriptPreview).toBeUndefined();
+      expect(readFacts()?.transcriptPreview).toBe("Imported next");
       await expect(backfillSessionRowTranscriptFields(params)).resolves.toEqual({
         hasMessages: true,
         lastMessagePreview: "Imported next",
       });
       expect(readFacts()?.transcriptPreview).toBe("Imported next");
-      // Legacy events without a message or record timestamp cannot rank an agent's reply.
       expect(readFacts()?.transcriptAssistantMessage).toBeNull();
     });
   });
@@ -457,7 +760,8 @@ describe("session row transcript backfill", () => {
     await withSession(
       async (params) => {
         const options = sessionDatabaseOptions(params);
-        backfillInDatabase(params);
+        clearPreview(params);
+        await expect(readVisibleSessionActivityAt(params)).resolves.toBe(100);
         runOpenClawAgentWriteTransaction(({ db }) => {
           db.prepare(
             "UPDATE session_windows SET updated_at = 1, transcript_updated_at = 1, row_transcript_updated_at = 1, row_transcript_json = json_remove(row_transcript_json, '$.previewRevision') WHERE session_id = ?",

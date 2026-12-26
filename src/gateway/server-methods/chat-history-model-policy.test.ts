@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { contextBudgetStatusFixture } from "../../config/sessions/context-budget.test-support.js";
 import {
@@ -500,12 +500,8 @@ describe("historical model disclosure", () => {
       const savedEntry = loadSessionEntry(scope);
       const savedTranscript = await loadTranscriptEvents(scope);
       const rows = expectDefined(getSessionRowProjection(context), "row owner");
-      const ready = createDeferred();
-      const release = createDeferred();
-      const hold = async () => {
-        ready.resolve();
-        await release.promise;
-      };
+      const readyGate = createEnteredGate();
+      const hold = readyGate.wait;
       const held = async <T>(result: T | Promise<T>) => {
         const value = await result;
         await hold();
@@ -577,7 +573,7 @@ describe("historical model disclosure", () => {
           });
       try {
         await Promise.race([
-          ready.promise,
+          readyGate.entered,
           Promise.resolve(pending).then(() => {
             throw new Error("Read published before reaching the held boundary");
           }),
@@ -598,7 +594,7 @@ describe("historical model disclosure", () => {
         }
         committed = structuredClone(f.cfg);
         f.setPolicy(committed, ["example/allowed"]);
-        release.resolve();
+        readyGate.release();
         await pending;
         const payload = response(respond);
         if (stage === "retained") {
@@ -641,7 +637,7 @@ describe("historical model disclosure", () => {
         expect(loadSessionEntry(scope)).toEqual(savedEntry);
         expect(await loadTranscriptEvents(scope)).toEqual(savedTranscript);
       } finally {
-        release.resolve();
+        readyGate.release();
         try {
           await pending;
         } finally {

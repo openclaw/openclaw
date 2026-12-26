@@ -79,6 +79,17 @@ describe("discord directory live lookups", () => {
     },
   );
 
+  it("finds a group by its full directory or bare ID but not by an ID fragment", async () => {
+    const id = "123456789012345678";
+    mockDirectoryResponses({ "/guilds/g1/channels": [{ id, name: "general" }] });
+    const find = async (query: string) =>
+      (await listDiscordDirectoryGroupsLive(makeParams({ query }))).map((row) => row.id);
+    const printed = `channel:${id}`;
+    expect(await find(printed)).toEqual([printed]);
+    expect(await find(id)).toEqual([printed]);
+    expect(await find(id.slice(1, 4))).toEqual([]);
+  });
+
   it("aborts hanging group directory response bodies after the lookup timeout", async () => {
     vi.useFakeTimers();
     const fetchSpy = vi

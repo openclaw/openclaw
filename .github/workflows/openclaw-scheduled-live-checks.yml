@@ -146,6 +146,10 @@ jobs:
       FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
       BYTEPLUS_API_KEY: ${{ secrets.BYTEPLUS_API_KEY }}
       CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+      CELERIS_API_KEY: ${{ secrets.CELERIS_API_KEY }}
+      FASTINO_API_KEY: ${{ secrets.FASTINO_API_KEY }}
+      NACE_API_KEY: ${{ secrets.NACE_API_KEY }}
+      PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
       DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
@@ -190,8 +194,32 @@ jobs:
       OPENCLAW_GEMINI_SETTINGS_JSON: ${{ secrets.OPENCLAW_GEMINI_SETTINGS_JSON }}
       FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
 
-  weekly_upgrade_survivors:
+  plan_weekly_upgrade_survivors:
     if: github.repository == 'openclaw/openclaw' && github.event_name == 'schedule' && github.event.schedule == '41 6 * * 1'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 5
+    outputs:
+      lanes: ${{ steps.coverage.outputs.lanes }}
+    steps:
+      - name: Select weekly upgrade cells
+        id: coverage
+        shell: bash
+        run: |
+          lanes=(
+            update-migration-2026.7.1
+            update-migration-2026.7.1-mobile-pairing-reconnect
+            update-migration-2026.8.1
+            update-migration-2026.8.1-mobile-pairing-reconnect
+            update-migration-2026.8.1-watchos-direct-node
+          )
+          printf 'lanes=%s\n' "${lanes[*]}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' '### Weekly upgrade survivor coverage' '' \
+            '- `2026.7.1` / `watchos-direct-node`: **NOT RUN** — this scenario requires baseline `2026.8.1` or newer.' \
+            >> "$GITHUB_STEP_SUMMARY"
+
+  weekly_upgrade_survivors:
+    needs: plan_weekly_upgrade_survivors
     permissions:
       actions: read
       contents: read
@@ -205,7 +233,7 @@ jobs:
       include_openwebui: false
       include_live_suites: false
       allow_unreleased_changelog: true
-      docker_lanes: update-migration
+      docker_lanes: ${{ needs.plan_weekly_upgrade_survivors.outputs.lanes }}
       published_upgrade_survivor_baselines: 2026.7.1 2026.8.1
       published_upgrade_survivor_scenarios: base mobile-pairing-reconnect watchos-direct-node
       shared_image_artifact_namespace: scheduled-upgrade-survivors

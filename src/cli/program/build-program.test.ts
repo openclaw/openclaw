@@ -1,6 +1,7 @@
 import process from "node:process";
 import { CommanderError } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toPluginCommandFailure } from "../failure-output.js";
 import { buildProgram } from "./build-program.js";
 import type { ProgramContext } from "./context.js";
 
@@ -53,6 +54,28 @@ describe("buildProgram", () => {
     expect(error.code).toBe(code);
     expect(process.exitCode).toBe(exitCode);
   });
+
+  it.each([
+    { args: ["probe", "--help"], exitCode: 0 },
+    { args: ["probe", "--wat"], exitCode: 1 },
+  ])(
+    "keeps $args a Commander exit when a bundler renames its class",
+    async ({ args, exitCode }) => {
+      const name = Object.getOwnPropertyDescriptor(CommanderError, "name")!;
+      Object.defineProperty(CommanderError, "name", { ...name, value: "CommanderError2" });
+      try {
+        const program = buildProgram();
+        program.command("probe").action(() => {});
+        const error = await expectCommanderExit(
+          program.parseAsync(args, { from: "user" }),
+          exitCode,
+        );
+        expect(toPluginCommandFailure(error)).toBe(error);
+      } finally {
+        Object.defineProperty(CommanderError, "name", name);
+      }
+    },
+  );
 
   it("preserves caller-configured Commander error output", async () => {
     let stderr = "";

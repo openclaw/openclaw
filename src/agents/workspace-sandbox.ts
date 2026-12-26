@@ -5,20 +5,26 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { resolveUserPath } from "../utils.js";
 import {
+  createInactiveAdmittedRunError,
   readAdmittedRunOperatorAuthority,
+  readPolicyPermissionCeiling,
   resolveAdmittedRunActiveAssertion,
 } from "./admitted-run-context.js";
 import { resolveSessionAgentIds } from "./agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "./agent-tool-source-execution-guard.js";
+import { resolveAttemptFsWorkspaceOnly } from "./embedded-agent-runner/run/attempt-prompt-helpers.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import type { resolveSandboxContext } from "./sandbox/context.js";
 import {
   type resolveSandboxRuntimeStatus,
+  resolvePreparedSandboxRuntimeStatus,
+  resolveSessionSandboxGrant,
+  type SandboxExecutionGrant,
   withSandboxRuntimeStatusInWorker,
 } from "./sandbox/runtime-status.js";
+import type { SandboxToolPolicy } from "./sandbox/types.js";
 import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
 import { prepareSessionPlacementSandbox } from "./session-placement-admission.js";
-import { resolveEffectiveToolFsWorkspaceOnly } from "./tool-fs-policy.js";
 import { recordRegistryWorktreeActivity } from "./worktrees/registry.js";
 import { resolveSessionWorktree } from "./worktrees/session-lifecycle.js";
 
@@ -39,11 +45,12 @@ export type WorkspaceSandboxParams = Pick<
   | "skillsSnapshot"
   | "requireWorkspaceOnly"
   | "workspaceDir"
-> & {
-  admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
-  /** Placement execution policy never supplies Gateway-side filesystem or media roots. */
-  placementSandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
-};
+  | "nativePlacementSandbox"
+> &
+  Partial<Pick<EmbeddedRunAttemptParams, "runId" | "sessionForkRequest">> & {
+    admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
+    placementSandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
+  };
 
 function assertSandboxCwd(requestedCwd: string | undefined, workspaceDir: string) {
   if (requestedCwd && requestedCwd !== workspaceDir) {
@@ -53,7 +60,6 @@ function assertSandboxCwd(requestedCwd: string | undefined, workspaceDir: string
   }
 }
 
-/** Preserve prepared local projection roots without overriding a remote placement owner. */
 export function resolveHarnessWorkspace(
   workspaceDir: string,
   params: Pick<WorkspaceSandboxParams, "cwd" | "sessionRoot">,
@@ -84,7 +90,6 @@ export function resolveHarnessWorkspace(
   };
 }
 
-/** Retains placement custody across local workspace preparation and harness dispatch. */
 export async function preparePluginHarnessWorkspace(
   params: WorkspaceSandboxParams & { agentId: string },
 ) {
@@ -115,7 +120,6 @@ export async function preparePluginHarnessWorkspace(
   }
 }
 
-/** Resolves the shared workspace and sandbox policy used by native and plugin harnesses. */
 export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxParams) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.workspace.policy");
   const pluginExecutionAuthority = readAdmittedRunOperatorAuthority(params.admittedRunContext);
@@ -124,7 +128,10 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
     ? resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)
     : undefined;
   if (params.admittedRunContext && !assertRunCurrent) {
-    throw new Error("Sandbox preparation requires an active admitted run");
+    throw createInactiveAdmittedRunError(
+      params.admittedRunContext,
+      "Sandbox preparation requires an active admitted run",
+    );
   }
   const assertCurrent = composeSessionSourceAssertion([assertRunCurrent], (assertSource) => {
     params.abortSignal?.throwIfAborted();
@@ -140,6 +147,12 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
   const sessionKey = params.sessionKey?.trim() || params.sessionId;
   const sandboxSessionKey = params.sandboxSessionKey?.trim() || sessionKey;
   let preparedWorktreePath: string | undefined;
+  let sessionWorktreePath: string | undefined;
+  let workspaceNotice: string | undefined;
+  let fullAccessConsentSessionId: string | undefined;
+  let grant: SandboxExecutionGrant | undefined;
+  let placementRequired = false;
+  let placementToolPolicy: SandboxToolPolicy | undefined;
   if (params.sessionKey?.trim()) {
     const entry = await readSessionEntryReadOnlyInWorker(
       {
@@ -151,13 +164,49 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
       },
       assertCurrent,
     );
+    fullAccessConsentSessionId = entry?.fullAccessConsentSessionId;
+    placementRequired =
+      params.nativePlacementSandbox !== undefined &&
+      resolveSessionSandboxGrant({
+        cfg: params.config,
+        agentId: sessionAgentId,
+        sessionKey,
+        entry,
+      }) !== undefined;
+    if (params.nativePlacementSandbox) {
+      // A placed session keeps the sandbox tool policy it would get locally
+      // (the same policy tools.effective previews); otherwise it gets the
+      // placement's Gateway-local surface.
+      const ordinary = resolvePreparedSandboxRuntimeStatus({
+        cfg: params.config,
+        agentId: sessionAgentId,
+        sessionKey,
+        preparedSessionEntry: entry ?? null,
+      });
+      placementToolPolicy = ordinary.sandboxed ? ordinary.toolPolicy : undefined;
+    }
+    if (sandboxSessionKey !== sessionKey) {
+      grant = resolveSessionSandboxGrant({
+        cfg: params.config,
+        agentId: sessionAgentId,
+        sessionKey,
+        entry,
+      });
+    }
     if (entry?.worktree) {
       const prepared = await resolveSessionWorktree({
         binding: entry.worktree,
+        label: entry.label ?? entry.displayName,
         sessionKey,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
         assertCurrent,
         turn: true,
+        ...(params.sessionForkRequest
+          ? {}
+          : { restore: { signal: params.abortSignal, runId: params.runId } }),
       });
+      workspaceNotice = prepared?.notice;
       if (prepared) {
         await recordRegistryWorktreeActivity(
           prepared.context.environment,
@@ -166,6 +215,9 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         );
       }
       preparedWorktreePath = prepared?.worktree.path;
+      sessionWorktreePath =
+        preparedWorktreePath ??
+        (entry.sessionRoot === entry.spawnedCwd ? entry.sessionRoot : undefined);
     }
   }
   const prepareWorkspace = async (
@@ -189,7 +241,15 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         : undefined;
       assertCurrent();
       const sandbox =
-        sandboxRuntime && sandboxRuntimeStatus
+        (params.nativePlacementSandbox &&
+          (placementRequired || placementToolPolicy
+            ? {
+                ...params.nativePlacementSandbox,
+                ...(placementRequired ? { required: true as const } : {}),
+                ...(placementToolPolicy ? { tools: placementToolPolicy } : {}),
+              }
+            : params.nativePlacementSandbox)) ??
+        (sandboxRuntime && sandboxRuntimeStatus
           ? await sandboxRuntime.resolveSandboxContext({
               config: params.config,
               agentId: sandboxRuntimeStatus.agentId,
@@ -202,7 +262,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
               admittedRunContext: params.admittedRunContext,
               preparedRuntimeStatus: sandboxRuntimeStatus,
             })
-          : null;
+          : null);
       try {
         phases.mark("attempt.setup.workspace.roots");
         assertCurrent();
@@ -213,8 +273,6 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
             ? (sandbox.workspaceCwd ?? sandbox.workspaceDir)
             : resolvedWorkspace;
         const requestedCwd = params.cwd ? resolveUserPath(params.cwd) : undefined;
-        // Recorded roots pin worktree/explicit-cwd boundaries; rootless sessions use
-        // the agent's canonical workspace as their permission boundary.
         const sessionPermissionRoot =
           participationCeiling?.source?.root ??
           (projectedWorkspace
@@ -223,6 +281,8 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         const sessionPermissionPolicy = await prepareRunSessionPermissionPolicy({
           root: sessionPermissionRoot,
           mode: params.permissionMode,
+          permissionCeiling: readPolicyPermissionCeiling(params.admittedRunContext),
+          fullAccessConsentSessionId,
           pluginExecutionAuthority,
           config: params.config,
           agentId: sessionAgentId,
@@ -242,15 +302,16 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
           effectiveCwd: sandbox?.enabled
             ? effectiveWorkspace
             : (requestedCwd ?? effectiveWorkspace),
-          effectiveFsWorkspaceOnly:
-            participationCeiling !== undefined ||
-            params.requireWorkspaceOnly === true ||
-            resolveEffectiveToolFsWorkspaceOnly({
-              cfg: params.config,
-              agentId: sessionAgentId,
-            }),
+          effectiveFsWorkspaceOnly: resolveAttemptFsWorkspaceOnly({
+            config: params.config,
+            sessionAgentId,
+            requireWorkspaceOnly: params.requireWorkspaceOnly,
+            admittedRunContext: params.admittedRunContext,
+          }),
           effectiveWorkspace,
           resolvedWorkspace,
+          ...(sessionWorktreePath ? { sessionWorktreePath } : {}),
+          ...(workspaceNotice ? { workspaceNotice } : {}),
           sessionPermissionRoot,
           sessionPermissionPolicy,
           sandbox,
@@ -267,16 +328,16 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         throw error;
       }
     });
-  return await (params.placementSandbox
+  return await (params.placementSandbox || params.nativePlacementSandbox
     ? prepareWorkspace()
     : withSandboxRuntimeStatusInWorker(
         {
           cfg: params.config,
-          // Independent policy sessions keep their own owner.
           agentId:
             params.sandboxAgentId ??
             (sandboxSessionKey === sessionKey ? sessionAgentId : undefined),
           sessionKey: sandboxSessionKey,
+          grant,
         },
         { env: process.env, cwd: process.cwd(), assertCurrent },
         prepareWorkspace,

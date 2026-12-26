@@ -18,10 +18,9 @@ export type SessionUsageQuery = {
   sortDirection?: "asc" | "desc";
 };
 
-/** Whole-history reads (one session's lifetime total) replace the calendar window. */
 type SessionUsageRequestQuery =
   | SessionUsageQuery
-  | (Omit<SessionUsageQuery, "startDate" | "endDate"> & { range: "all" });
+  | (Omit<SessionUsageQuery, "startDate" | "endDate"> & { range: "all" | "30d" });
 
 function formatUtcOffset(timezoneOffsetMinutes: number): string {
   const offsetFromUtcMinutes = -timezoneOffsetMinutes;

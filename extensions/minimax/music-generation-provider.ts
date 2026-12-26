@@ -67,7 +67,14 @@ export function buildMinimaxMusicGenerationProvider(
     id: providerId,
     label: "MiniMax",
     defaultModel: DEFAULT_MINIMAX_MUSIC_MODEL,
-    models: [DEFAULT_MINIMAX_MUSIC_MODEL, "music-2.6-free", "music-cover", "music-cover-free"],
+    models: [
+      DEFAULT_MINIMAX_MUSIC_MODEL,
+      "music-2.6-free",
+      "music-3.0",
+      "music-3.0-free",
+      "music-cover",
+      "music-cover-free",
+    ],
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: providerId, ...ctx }),
     capabilities: {
       generate: {
@@ -289,22 +296,15 @@ export function buildMinimaxMusicGenerationProvider(
               maxBytes: maxGeneratedMusicBytes,
               validateBinaryResponse: true,
               includeSourceUrl: false,
-              fetchResponse: async ({ timeoutMs }) => {
-                const result = await fetchMinimaxResponse({
+              fetchResponse: ({ timeoutMs }) =>
+                fetchMinimaxResponse({
                   stage: "download",
                   url: audioUrl,
                   init: { method: "GET" },
                   timeoutMs,
                   requestFailedMessage: "MiniMax generated music download failed",
                   policy: requestPolicy,
-                });
-                return {
-                  ...result,
-                  mimeType:
-                    normalizeOptionalString(result.response.headers.get("content-type")) ??
-                    "audio/mpeg",
-                };
-              },
+                }),
             })
           : inlineAudio
             ? {

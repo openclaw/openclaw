@@ -44,10 +44,7 @@ function resolveDefaultLegacyReefStateDir(homeDir = os.homedir()): string {
 
 export const collectLegacyReefStateBackupResources: NonNullable<
   PluginDoctorStateMigration["collectBackupResources"]
-> = (params) => [
-  // Archival writes beside the imported files, so the directory is the complete footprint.
-  { path: resolveLegacyReefStateDir(params), kind: "directory" },
-];
+> = (params) => [{ path: resolveLegacyReefStateDir(params), kind: "directory" }];
 
 export async function legacyReefFileExists(filePath: string): Promise<boolean> {
   return (await safeStat(filePath))?.isFile() === true;

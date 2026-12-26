@@ -13,16 +13,13 @@ import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection
 import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
 import { assertSqliteSchemaContains } from "./sqlite-schema-contract.js";
 import { extractSqliteTableSchema } from "./sqlite-schema-sql.js";
+import { inspectUpdateRepairDriverAdmission } from "./update-repair-driver-admission.js";
 import {
   admitUpdateResultInTransaction,
   claimUpdateResultInTransaction,
 } from "./update-result-claim.js";
 import type { UpdateResultPayload } from "./update-result-payload.js";
-import {
-  inspectUpdateRepairDriverAdmission,
-  isStaleIdentitylessUpdateRun,
-  recordedUpdateRunDrivers,
-} from "./update-run-activity.js";
+import { isStaleIdentitylessUpdateRun, recordedUpdateRunDrivers } from "./update-run-activity.js";
 import { runUpdateRunAdmission } from "./update-run-admission.js";
 import { encodeRun, type UpdateRunLedgerOptions as LedgerOptions } from "./update-run-codec.js";
 import {
@@ -33,7 +30,10 @@ import {
   toUpdateRunDriver,
   type UpdateRunDriver,
 } from "./update-run-driver.js";
-import type { UpdateRunPatch as RunPatch } from "./update-run-mutation.types.js";
+import type {
+  UpdateRunPatch as RunPatch,
+  UpdateRunStepInput,
+} from "./update-run-mutation.types.js";
 import {
   selectUpdateOwedSteps,
   UPDATE_OWED_STEP_HISTORY,
@@ -148,8 +148,6 @@ export function createUpdateRun(
           ? persistRun(db, recordRecovery(existing), options)
           : existing;
       }
-      // Only an explicit new CLI invocation may supersede the single legacy run.
-      // Selection, activity recheck, terminalization, and admission share this transaction.
       if (input.supersedeStaleIdentityless && !input.runId && input.trigger === "cli") {
         const active = executeSqliteQuerySync(
           db,
@@ -191,7 +189,6 @@ export function createUpdateRun(
   );
 }
 
-/** Adoption is explicit: reading or reserving an existing run does not make this process its driver. */
 export function adoptUpdateRun(
   runId: string,
   options: LedgerOptions & { managedHandoffParent?: UpdateRunDriver } = {},
@@ -206,7 +203,6 @@ export function adoptUpdateRun(
       }
       if (!driver) {
         if (!record.steps.some((step) => step.step === "driver:identity-unavailable")) {
-          // Retain known parents, but their death cannot prove this adopter exited.
           upsertStep(record, {
             step: "driver:identity-unavailable",
             status: "completed",
@@ -222,7 +218,6 @@ export function adoptUpdateRun(
           helper: toUpdateRunDriver(driver),
         };
       }
-      // Retained drivers keep the boot each one recorded.
       const previousDrivers: RecordedUpdateRunDriver[] = [];
       for (const previous of [
         ...(record.origin.driver ? [record.origin.driver] : []),
@@ -272,7 +267,6 @@ export function adoptUpdateRun(
   return adopted;
 }
 
-/** Retained orchestrators can renew their children; pruned identities cannot. */
 export function heartbeatUpdateRun(
   runId: string,
   driver: UpdateRunDriver | undefined,
@@ -295,7 +289,6 @@ export function heartbeatUpdateRun(
   );
 }
 
-/** Record successful repair without changing the failed outcome; report only new acknowledgment. */
 export function acknowledgeAbandonedUpdateRun(runId: string, options: LedgerOptions = {}): boolean {
   let acknowledged = false;
   mutateRun(
@@ -335,7 +328,7 @@ export function recordUpdateRunPhase(
 
 export function recordUpdateRunStep(
   runId: string,
-  step: UpdateRunStep & { reason?: string },
+  step: UpdateRunStepInput,
   options: LedgerOptions = {},
 ): UpdateRunRecord | undefined {
   const required = isRequiredUpdateRunStep(step);
@@ -365,7 +358,6 @@ export function readOwedUpdateSteps(options: LedgerOptions = {}): UpdateOwedStep
   return selectUpdateOwedSteps(listUpdateRuns({ limit: UPDATE_OWED_STEP_HISTORY }, options));
 }
 
-/** An owed step outlives its run: a finished update that kept its result still accepts one. */
 export function recordUpdateRunOwedStep(
   runId: string,
   id: UpdateOwedStepId,
@@ -386,7 +378,6 @@ export function recordUpdateRunOwedStep(
   return recorded;
 }
 
-/** Settles only a row that is still owed; a missing row is not completed work. */
 export function settleUpdateRunOwedStep(
   runId: string,
   id: string,
@@ -440,7 +431,6 @@ export function recordUpdateRunRepairContinuation(
   );
 }
 
-/** A terminal process diagnostic adds evidence without reopening the recorded outcome. */
 export function recordUpdateRunDiagnostic(
   runId: string,
   detail: string,
@@ -456,7 +446,6 @@ export function recordUpdateRunDiagnostic(
   );
 }
 
-/** Correct the shipped refusal classification only after its install target was satisfied. */
 export function reconcilePackageOwnerRefusal(
   expected: UpdateRunRecord,
   options: LedgerOptions = {},
@@ -529,7 +518,6 @@ function finishInterruptedRunInTransaction(
   );
 }
 
-/** Close only this local preview, excluding recovery in the same stable-schema transaction. */
 export function finishInterruptedUpdatePreview(
   expected: UpdateRunRecord,
   options: LedgerOptions,
@@ -544,7 +532,6 @@ export function finishInterruptedUpdatePreview(
   );
 }
 
-/** Caller holds fresh local admission and a live executor; retained recovery stays refused. */
 export function finishInterruptedUpdateBeforeActivation(
   expected: UpdateRunRecord,
   assertCurrent: () => void,
@@ -567,9 +554,6 @@ export function finishInterruptedUpdateBeforeActivation(
   runExistingOpenClawStateWriteTransaction(
     ({ db, path: pathname }) => {
       assertCurrent();
-      // Older targets can omit recovery storage and predate STRICT metadata.
-      // The existing writer validates metadata ownership/version; present recovery
-      // storage must still match its canonical shape before excluding recovery.
       if (!isPostgresSqlConnection(db)) {
         const recoveryObject = executeSqliteQueryTakeFirstSync(
           db,

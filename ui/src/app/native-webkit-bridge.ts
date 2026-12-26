@@ -5,7 +5,7 @@ export type WebKitHostMessages = {
   openclawWindowDrag: { type: "window-drag" };
   openclawGateways:
     | {
-        type: "select" | "open-window" | "set-primary" | "reconnect" | "reconnect-cancel";
+        type: "select" | "open-window" | "set-primary" | "reconnect";
         id: string;
       }
     | { type: "open-settings" };
@@ -28,7 +28,6 @@ type WebKitHostWindow = Window & {
     messageHandlers?: {
       [Name in keyof WebKitHostMessages]?: WebKitMessageHandler<WebKitHostMessages[Name]>;
     } & {
-      /** Presents the Gateway-issued login and returns its callback to this app document. */
       openclawIdSignIn?: {
         postMessage(message: { authorizationUrl: string }): Promise<{
           state: string;

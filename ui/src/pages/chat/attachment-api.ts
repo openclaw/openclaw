@@ -1,3 +1,4 @@
+import { isNativeAudioMime } from "@openclaw/media-core/constants";
 import { HEADERLESS_CSV_MIME_TYPE, isHeaderlessCsvMime } from "@openclaw/media-core/mime";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
@@ -11,8 +12,6 @@ function dataUrlToBase64(dataUrl: string): { content: string; mimeType: string }
   if (commaIndex < 0) {
     return null;
   }
-  // FileReader may include MIME parameters. Validate metadata separately from
-  // the payload, so neither repeated parameters nor image bytes need a capture regex.
   const metadata = dataUrl.slice(0, commaIndex);
   const mimeType = /^data:([^;]+)(?:;[^=;]+=[^;]*)*;base64$/.exec(metadata)?.[1];
   const content = dataUrl.slice(commaIndex + 1);
@@ -24,7 +23,6 @@ function dataUrlToBase64(dataUrl: string): { content: string; mimeType: string }
     : null;
 }
 
-/** Converts composer attachments into the base64 payload accepted by chat.send. */
 export function buildChatApiAttachments(attachments?: readonly ChatAttachment[]) {
   return attachments?.length
     ? attachments.map((attachment) => {
@@ -33,8 +31,16 @@ export function buildChatApiAttachments(attachments?: readonly ChatAttachment[])
         if (!parsed) {
           throw new Error(t("chat.sendErrors.outboxPayloadMissing"));
         }
+        const nativeAudio = attachment.recordedAudio && isNativeAudioMime(parsed.mimeType);
         return {
-          type: parsed.mimeType.startsWith("image/") ? "image" : "file",
+          type: nativeAudio
+            ? "native-audio"
+            : parsed.mimeType.startsWith("image/")
+              ? "image"
+              : "file",
+          ...(nativeAudio && attachment.recordingRevision !== undefined
+            ? { recordingRevision: attachment.recordingRevision }
+            : {}),
           mimeType: parsed.mimeType,
           fileName: attachment.fileName,
           ...(attachment.origin ? { origin: attachment.origin } : {}),

@@ -1,6 +1,6 @@
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import { buildDmGroupAccountAllowlistAdapter } from "openclaw/plugin-sdk/allowlist-config-edit";
-import { createActionGate } from "openclaw/plugin-sdk/channel-actions";
+import { createActionGate, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import type {
   ChannelAccountSnapshot,
   ChannelMessageActionName,
@@ -61,6 +61,11 @@ function resolveEnabledWhatsAppAgentReactions(cfg: OpenClawConfig, accountId?: s
   return resolved.agentReactionsEnabled ? resolved : undefined;
 }
 
+function resolveWhatsAppChatJidDeliveryTarget({ args }: { args: Record<string, unknown> }) {
+  const chatJid = readStringParam(args, "chatJid");
+  return chatJid ? normalizeWhatsAppMessagingTarget(chatJid) : undefined;
+}
+
 function projectWhatsAppRuntimeStatus(runtime?: ChannelAccountSnapshot) {
   return {
     connected: runtime?.connected ?? false,
@@ -68,6 +73,7 @@ function projectWhatsAppRuntimeStatus(runtime?: ChannelAccountSnapshot) {
     lastConnectedAt: runtime?.lastConnectedAt ?? null,
     lastDisconnect: runtime?.lastDisconnect ?? null,
     lastInboundAt: runtime?.lastInboundAt ?? runtime?.lastMessageAt ?? null,
+    lastDirectDispatchAt: runtime?.lastDirectDispatchAt ?? null,
     lastMessageAt: runtime?.lastMessageAt ?? null,
     lastEventAt: runtime?.lastEventAt ?? null,
     busy: runtime?.busy ?? false,
@@ -85,6 +91,7 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
     },
     outbound: whatsappChannelOutbound,
     threading: {
+      directReplyToPreservesRecipient: true,
       scopedAccountReplyToMode: {
         resolveAccount: (cfg, accountId) => resolveWhatsAppAccount({ cfg, accountId }),
         resolveReplyToMode: (account) => account.replyToMode,
@@ -135,6 +142,7 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
         },
       },
       messaging: {
+        defaultMarkdownTableMode: "bullets",
         targetPrefixes: ["whatsapp"],
         normalizeTarget: normalizeWhatsAppMessagingTarget,
         resolveOutboundSessionRoute: (params) => {
@@ -212,12 +220,12 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
           react: {
             aliases: ["chatJid", "messageId"],
             deliveryTargetAliases: ["chatJid"],
-            resolveDeliveryTarget: ({ args }) => {
-              const chatJid = args.chatJid;
-              return typeof chatJid === "string"
-                ? normalizeWhatsAppMessagingTarget(chatJid)
-                : undefined;
-            },
+            resolveDeliveryTarget: resolveWhatsAppChatJidDeliveryTarget,
+          },
+          "upload-file": {
+            aliases: ["chatJid"],
+            deliveryTargetAliases: ["chatJid"],
+            resolveDeliveryTarget: resolveWhatsAppChatJidDeliveryTarget,
           },
         },
         describeMessageTool: ({ cfg, accountId }) => {
@@ -245,7 +253,6 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
           actions.push("upload-file");
           return {
             actions,
-            // All-configured keeps the flag for WhatsApp sends from bound or scheduled turns.
             schema: {
               actions: ["send", "upload-file"],
               visibility: "all-configured",
@@ -380,6 +387,13 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
           const auth = await channelRuntime.readWebAuthSnapshot(account.authDir);
           ctx.abortSignal.throwIfAborted();
           const { e164, jid } = auth.selfId;
+          void channelRuntime
+            .recordQrLinkedOwner({ cfg: ctx.cfg, accountId: account.accountId, e164 })
+            .catch((err: unknown) =>
+              ctx.log?.warn(
+                `[${account.accountId}] could not add the linked number to allowFrom: ${String(err)}`,
+              ),
+            );
           const identity = e164 ? e164 : jid ? `jid ${jid}` : "unknown";
           ctx.log?.info(`[${account.accountId}] starting provider (${identity})`);
           return channelRuntime.monitorWebChannel(

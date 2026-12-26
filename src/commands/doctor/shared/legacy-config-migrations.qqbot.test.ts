@@ -141,6 +141,67 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(qqbot).toEqual({ appId: "default-app", dmPolicy: "allowlist", allowFrom: locked });
   });
 
+  const closed = { dmPolicy: "allowlist", allowFrom: locked };
+  const open = { dmPolicy: "open", allowFrom: locked };
+  it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+    ["a number", { allowFrom: 42 }, closed],
+    ["text", { allowFrom: "OWNER1" }, closed],
+    ["an object", { allowFrom: { id: "OWNER1" } }, closed],
+    ["only bad entries", { allowFrom: [{}, null, " "] }, closed],
+    ["text with approvers", { allowFrom: "OWNER1", execApprovals: { approvers: ["A"] } }, closed],
+    [
+      "text with pairing and approvers",
+      { dmPolicy: "pairing", allowFrom: "OWNER1", execApprovals: { approvers: ["A"] } },
+      { dmPolicy: "pairing", allowFrom: locked },
+    ],
+    ["text with allowlist", { dmPolicy: "allowlist", allowFrom: "OWNER1" }, closed],
+    ["text with open", { dmPolicy: "open", allowFrom: "OWNER1" }, open],
+    [
+      "text with disabled",
+      { dmPolicy: "disabled", allowFrom: "OWNER1" },
+      { dmPolicy: "disabled", allowFrom: locked },
+    ],
+    [
+      "text with pairing",
+      { dmPolicy: "pairing", allowFrom: "OWNER1" },
+      { dmPolicy: "pairing", allowFrom: locked },
+    ],
+    ["a wildcard", { allowFrom: ["*"] }, open],
+    ["an empty list", { allowFrom: [] }, open],
+    ["null", { allowFrom: null }, open],
+    ["a missing value", {}, open],
+    ["one usable entry", { allowFrom: ["OWNER1", {}] }, { allowFrom: ["OWNER1", {}] }],
+  ])("repairs direct-message access for %s", (_name, entry, expected) => {
+    const root = migrateChannel(entry);
+    expect(root.qqbot).toEqual(expected);
+    expect(migrateChannel(root.qqbot ?? {}).changes).toEqual([]);
+
+    const named = migrateChannel({ allowFrom: ["OWNER1"], accounts: { second: entry } });
+    expect(named.qqbot).toEqual({ allowFrom: ["OWNER1"], accounts: { second: expected } });
+  });
+
+  it.each([
+    [undefined, "allowlist", "Closed direct messages"],
+    ["allowlist", "allowlist", "Closed direct messages"],
+    ["disabled", "disabled", "Closed direct messages", ' and dmPolicy to "allowlist"'],
+    ["pairing", "pairing", "Limited direct messages to paired users"],
+  ])(
+    "does not admit command operators through an unusable allowFrom (dmPolicy: %s)",
+    (dmPolicy, expectedPolicy, summary, policyHint = "") => {
+      const { config, qqbot, changes } = migrate({
+        commands: { allowFrom: { qqbot: ["OPERATOR"] } },
+        channels: {
+          qqbot: { ...(dmPolicy ? { dmPolicy } : {}), allowFrom: "OWNER1" },
+        },
+      });
+      expect(qqbot).toEqual({ dmPolicy: expectedPolicy, allowFrom: locked });
+      expect(changes).toEqual([
+        `${summary} and locked native approvals for channels.qqbot because channels.qqbot.allowFrom is not a usable list. To allow someone, set it to a list of their QQ OpenIDs${policyHint}; anyone listed can also approve actions and run admin commands.`,
+      ]);
+      expect(migrate(config).changes).toEqual([]);
+    },
+  );
+
   it("selects the lowercase named default without closing wildcard DMs", () => {
     const { qqbot } = migrateChannel({
       defaultAccount: "Ops",

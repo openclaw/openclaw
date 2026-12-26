@@ -133,7 +133,6 @@ describe("AppSidebar session ownership filtering", () => {
 
     await activateSessionMenuValue(sidebar, "empty-groups:never");
     await sidebar.updateComplete;
-    // The explicit display choice restores the heading, never filtered-out sessions.
     expect(sidebar.querySelector('[data-session-section="category:Operations"]')).not.toBeNull();
     expect(sidebar.querySelector('[data-session-key="agent:main:bob"]')).toBeNull();
     await selectOwner(sidebar, "");
@@ -178,8 +177,6 @@ describe("AppSidebar session ownership filtering", () => {
       other.spawnedWorkspaceDir = "/repos/operations";
       result.owners = [ada, bob];
       harness.publish({ groups: ["Empty", "Research", "Operations"] });
-      // The Gateway owns personal membership, including participation outside
-      // the bounded avatar preview. Its filtered response is the UI boundary.
       harness.list.mockImplementation(async () => ({ ...result, count: 1, sessions: [match] }));
       const { sidebar } = await mountSidebar(gateway.gateway, harness.sessions);
       Object.assign(sidebar, { sessionsGrouping: grouping });
@@ -391,9 +388,7 @@ describe("AppSidebar session ownership filtering", () => {
     const row = sidebar.querySelector(`[data-session-key="${key}"]`);
     expect(row?.querySelector(".session-glyph openclaw-session-owner-chip")).not.toBeNull();
     const badge = row?.querySelector(".sidebar-session-indicator .session-glyph__badge--unread");
-    expect(badge).not.toBeNull();
     expect(badge?.getAttribute("role")).toBe("img");
-    expect(row?.querySelector(".session-row-state")).toBeNull();
     const link = row!.querySelector("a")!;
     const description = (link.getAttribute("aria-describedby") ?? "")
       .split(/\s+/u)

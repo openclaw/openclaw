@@ -29,7 +29,6 @@ class SearchExtensionDefinitionChangedError extends Error {
   override name = "SearchExtensionDefinitionChangedError";
 }
 
-/** Definition preflight only; binding still checks the store's search capability admission. */
 export function arePostgresSearchExtensionsAdmitted(
   db: PostgresSqlConnection,
   definitions: Readonly<Record<string, SearchSchema>>,
@@ -45,7 +44,6 @@ export function arePostgresSearchExtensionsAdmitted(
   );
 }
 
-/** Register only at the owner's admission boundary; SQLite retains its existing derived lifecycle. */
 export function admitStoreSearchExtension(
   db: EngineConnection,
   name: string,
@@ -93,8 +91,6 @@ export function admitStoreSearchExtension(
         searchExtensions: { ...base.searchExtensions, [name]: definition },
       };
       if (previous) {
-        // Owner-requested rebuilds change only tokenizer mode or vector dimensions.
-        // Keep text columns in place: dropping them would change sealed column positions.
         const structure = (schema: SearchSchema) =>
           JSON.stringify(schema, (key, value: unknown) =>
             key === "dimensions" || key === "mode" ? undefined : value,
@@ -152,7 +148,6 @@ DROP TABLE ${pgSearchName(index.table)};`);
       stageSqliteTransactionState(db, {
         commit: () => publishSqliteDatabaseSchemaChange(db),
       });
-      // Publish the new revision before its facts; admission owns rollback too.
       retainPostgresSchema(db, next);
       publishPostgresSearchExtensionFacts(db, facts, after.catalog, next);
       for (const item of [next.search, ...Object.values(next.searchExtensions)].filter(

@@ -8,6 +8,23 @@ import {
 import { normalizeTranscriptJsonValue } from "./transcript-json-normalize.js";
 import { cloneTranscriptEnvelope, isOwnedTranscriptPayload } from "./transcript-json.js";
 
+it("reuses admitted tool results without opening another normalization pass", () => {
+  const message = { role: "toolResult", content: [{ type: "text", text: "retained output" }] };
+  normalizeTranscriptJsonValue({ message }, "");
+
+  const map = vi.spyOn(globalThis, "Map");
+  let normalized: unknown;
+  let admissions: number;
+  try {
+    normalized = normalizeTranscriptJsonValue(message, "");
+    admissions = map.mock.calls.length;
+  } finally {
+    map.mockRestore();
+  }
+  expect(normalized).toBe(message);
+  expect(admissions).toBe(0);
+});
+
 it.each(["exec", "wait"])("shares admitted %s payloads across envelope copies", (toolName) => {
   const message = {
     role: "toolResult",
