@@ -154,9 +154,8 @@ it.each(["direct", "group"] as const)(
       context,
       purpose: "notice",
     });
-    using _capture = vi
-      .spyOn(cronJobTurnTarget, "captureCronJobTurnTarget")
-      .mockResolvedValueOnce(target);
+    using capture = vi.spyOn(cronJobTurnTarget, "captureCronJobTurnTarget");
+    capture.mockResolvedValueOnce(target);
     replaceSessionEntrySync(
       { agentId: "main", sessionKey },
       { sessionId: "first-chat", chatType, updatedAt: 1 },
