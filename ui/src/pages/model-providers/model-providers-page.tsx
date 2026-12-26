@@ -74,34 +74,44 @@ export function ModelProvidersContent(props: {
   );
   const [firstRunDiscovery, setFirstRunDiscovery] = createSignal(false);
   const discoveryAgent = createMemo(() => discoveryData().agentId);
-  const setupAvailable = createMemo<boolean>((previous) =>
-    current().props.connected
-      ? Boolean(discoveryAgent() && discoveryData().supported && discoveryData().canAdmin)
-      : previous === true,
-  );
+  const setupAccess = createMemo<"allowed" | "unsupported" | "denied" | undefined>((previous) => {
+    if (!discoveryAgent()) {
+      return undefined;
+    }
+    if (!current().props.connected) {
+      return previous;
+    }
+    if (!discoveryData().canAdmin) {
+      return "denied";
+    }
+    return discoveryData().supported ? "allowed" : "unsupported";
+  });
   const [advancedOpen, setAdvancedOpen] = createSignal(() => {
     discoveryAgent();
-    setupAvailable();
+    setupAccess();
     return false;
   });
   const [advancedReady, setAdvancedReady] = createSignal(false);
   const InlineCatalog = (catalog: ComponentProps<typeof ProviderCatalog>) => (
     <ProviderCatalog
       {...catalog}
-      discoverDisabled={catalog.discoverDisabled || !setupAvailable() || !advancedReady()}
+      discoverDisabled={
+        catalog.discoverDisabled ||
+        (setupAccess() !== "unsupported" && (setupAccess() !== "allowed" || !advancedReady()))
+      }
       onDiscover={() => setAdvancedOpen(true)}
       renderLocal={(search) => (
         <>
-          <Show when={!setupAvailable() && discoveryAgent() && current().props.connected}>
+          <Show when={setupAccess() === "unsupported" || setupAccess() === "denied"}>
             <p role="note">
               {t(
-                discoveryData().canAdmin
+                setupAccess() === "unsupported"
                   ? "modelSetup.access.gatewayTooOld"
                   : "modelSetup.access.adminRequired",
               )}
             </p>
           </Show>
-          <Show when={advancedReady() || setupAvailable()}>
+          <Show when={advancedReady() || advancedOpen() || setupAccess() === "allowed"}>
             <Errored
               fallback={() => <p role="alert">{t("modelProviders.catalog.localLoadError")}</p>}
             >
@@ -163,7 +173,7 @@ export function ModelProvidersContent(props: {
                         .toSorted((a, b) => a.label.localeCompare(b.label));
                     });
                     return (
-                      <Show when={setupAvailable()}>
+                      <Show when={setupAccess() === "allowed"}>
                         <LocalCatalog
                           query={search.query}
                           connected={catalog.connected}
