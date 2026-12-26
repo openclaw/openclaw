@@ -464,6 +464,10 @@ async function resolveHistoryPageBudget(opts?: {
   };
 }
 
+function narrowPageLimit(limit: number, share: number) {
+  return Math.max(1, Math.min(Math.floor(limit / 2), Math.floor(share)));
+}
+
 function historyWindow(messages: unknown[], after: number | undefined, recoverBoundary = false) {
   if (after === undefined) {
     return messages;
@@ -836,8 +840,7 @@ export function createSessionsHistoryTool(opts?: {
         run: async () => {
           const read = !messageId && opts?.historyAfter ? { sessionKey: displayKey } : undefined;
           const after = read ? opts?.historyAfter?.(displayKey, read) : undefined;
-          const pageBudget =
-            read && conversationOnly ? await resolveHistoryPageBudget(opts) : undefined;
+          const pageBudget = await resolveHistoryPageBudget(opts);
           let pageLimit = limit;
           let initialVisibleCount: number | undefined;
           let windowReset = false;
@@ -970,14 +973,16 @@ export function createSessionsHistoryTool(opts?: {
               return jsonResult(read ? Object.assign(read, payload) : payload);
             };
             const bytes = measureHistoryPayload(payload, view === "files");
-            const fitsPage =
-              bytes <= SESSIONS_HISTORY_MAX_BYTES && (!pageBudget || pageBudget.fits(payload));
+            const oversizedSingle =
+              read &&
+              conversationOnly &&
+              (pageLimit === 1 || visible.length <= 1) &&
+              (bytes > SESSIONS_HISTORY_MAX_BYTES || !pageBudget.fits(payload));
             const pendingBytes = pending ? jsonUtf8Bytes(pending.pendingInputs) : 0;
             if (
               canPageText &&
-              pageBudget &&
               pendingBytes <= SESSIONS_HISTORY_PENDING_MAX_BYTES &&
-              (partCursor !== undefined || !fitsPage) &&
+              (partCursor !== undefined || oversizedSingle) &&
               !contentTruncated &&
               !windowReset &&
               raw.length === 1 &&
@@ -1013,7 +1018,12 @@ export function createSessionsHistoryTool(opts?: {
                 error: "Conversation part unavailable or changed. Discard the incomplete window.",
               });
             }
-            if (fitsPage && pendingBytes <= SESSIONS_HISTORY_PENDING_MAX_BYTES) {
+            if (
+              !oversizedSingle &&
+              bytes <= SESSIONS_HISTORY_MAX_BYTES &&
+              pendingBytes <= SESSIONS_HISTORY_PENDING_MAX_BYTES &&
+              (pageLimit === 1 || visible.length <= 1 || pageBudget.fits(payload))
+            ) {
               return historyResult();
             }
             if (pageLimit !== 1 && (raw.length || pendingBytes)) {
@@ -1021,11 +1031,8 @@ export function createSessionsHistoryTool(opts?: {
                 pending && pendingBytes > SESSIONS_HISTORY_PENDING_MAX_BYTES
                   ? (pending.pendingInputs.items.length * SESSIONS_HISTORY_PENDING_MAX_BYTES) /
                     pendingBytes
-                  : (raw.length * (pageBudget?.maxBytes ?? SESSIONS_HISTORY_MAX_BYTES)) / bytes;
-              pageLimit = Math.max(
-                1,
-                Math.min(Math.floor((pageLimit ?? 200) / 2), Math.floor(estimate)),
-              );
+                  : (raw.length * pageBudget.maxBytes) / bytes;
+              pageLimit = narrowPageLimit(pageLimit ?? 200, estimate);
               continue;
             }
             if (pendingBytes > SESSIONS_HISTORY_PENDING_MAX_BYTES) {
@@ -1064,7 +1071,7 @@ export function createSessionsHistoryTool(opts?: {
             payload.contentTruncated = payload.truncated = payload.droppedMessages = true;
             const placeholderFits = () =>
               measureHistoryPayload(payload) <= SESSIONS_HISTORY_MAX_BYTES &&
-              (!pageBudget || pageBudget.fits(payload));
+              (!read || !conversationOnly || pageBudget.fits(payload));
             if (placeholderFits()) {
               return historyResult();
             }
