@@ -272,6 +272,12 @@ describe("Git backup command agent selection", () => {
       'Unknown agent id "nope-agent". Run openclaw agents list to see configured agents.',
       "Error",
     ],
+    [
+      "unrepresentable",
+      "客服",
+      "Invalid --agent ID. Run openclaw agents list to see agent IDs.",
+      "ExpectedCliError",
+    ],
     ["whitespace-only", "   ", "--agent must not be blank", "ExpectedCliError"],
   ])("rejects an %s Git create agent", async (_label, agent, message, name) => {
     await expect(create({ agents: [agent] })).rejects.toMatchObject({ name, message });
@@ -317,6 +323,15 @@ describe("Git backup command agent selection", () => {
     });
     expect(mocks.getRuntimeConfig).not.toHaveBeenCalled();
     expect(mocks.createGitBackup).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unrepresentable agent before reading or restoring an artifact", async () => {
+    await expect(verify({ agent: "客服" })).rejects.toThrow("Invalid --agent ID");
+    await expect(restore({ agent: "客服", target: "/tmp/restored.sqlite" })).rejects.toThrow(
+      "Invalid --agent ID",
+    );
+    expect(mocks.verifyGitBackupRef).not.toHaveBeenCalled();
+    expect(mocks.restoreGitBackupRef).not.toHaveBeenCalled();
   });
 
   it("keeps artifact verify and restore available for an unconfigured agent", async () => {
