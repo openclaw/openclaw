@@ -9,6 +9,7 @@ import {
   emitAssistantTextDelta,
   emitToolRun,
 } from "./embedded-agent-subscribe.e2e-harness.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { taskCompletionEvents } from "./subagent-test-fixtures.test-helpers.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { textAssistant, textToolResult } from "./test-helpers/sparse-transcript.test-support.js";
@@ -203,6 +204,52 @@ it.each(["suppress", "reject"] as const)(
     }
   },
 );
+it.each(["release", "unsubscribe"] as const)(
+  "keeps deferred media under the terminal decision after approval interruption (%s)",
+  async (action) => {
+    const notice = createEnteredGate();
+    const decision = createEnteredGate();
+    const flush = vi.fn();
+    const h = setup({
+      internalEvents,
+      onToolResult: notice.hold,
+      onBeforeTerminalDelivery: decision.hold,
+      onBlockReplyFlush: flush,
+    });
+    const reply = answer("Here is your track.");
+    h.message(reply, false);
+    await h.drain();
+    expectMediaState(h, null, 0);
+    h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+    await notice.entered;
+    h.end([reply]);
+    void h.subscription.interruptApprovalDelivery?.();
+    notice.release();
+    const drain = h.drain();
+    try {
+      await decision.waitForEntry(drain, "Skipped the terminal delivery decision");
+      expectNoReplies(h);
+      if (action === "unsubscribe") {
+        h.subscription.unsubscribe();
+      }
+    } finally {
+      decision.release();
+      await drain;
+    }
+    expect(h.subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
+    if (action === "release") {
+      expect(h.replies()).toEqual([
+        expect.objectContaining({ mediaUrls: generatedMedia.mediaUrls }),
+      ]);
+      expect(flush).toHaveBeenCalledWith({ reason: "terminal" });
+      expectMediaState(h, null, 1);
+    } else {
+      expectNoReplies(h);
+      expect(flush).not.toHaveBeenCalledWith({ reason: "terminal" });
+    }
+  },
+);
+
 it.each(["synchronous", "deferred"] as const)(
   "preserves media ownership after %s delivery failures",
   async (kind) => {

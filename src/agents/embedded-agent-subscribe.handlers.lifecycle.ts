@@ -478,6 +478,9 @@ export function handleAgentEnd(
   };
 
   const flushPendingMediaAndChannel = () => {
+    if (ctx.state.unsubscribed) {
+      return undefined;
+    }
     if (ctx.params.onBlockReply && !ctx.state.pendingToolMediaDeliveryFailed) {
       const pendingToolMediaReply = readPendingToolMediaReply(ctx.state);
       if (pendingToolMediaReply && hasAssistantVisibleReply(pendingToolMediaReply)) {
@@ -507,7 +510,7 @@ export function handleAgentEnd(
 
   let lifecycleTerminalEmitted = false;
   const emitLifecycleTerminalOnce = (): void | Promise<void> => {
-    if (lifecycleTerminalEmitted) {
+    if (lifecycleTerminalEmitted || ctx.state.unsubscribed) {
       return;
     }
     lifecycleTerminalEmitted = true;
@@ -521,12 +524,10 @@ export function handleAgentEnd(
     emitLifecycleTerminal();
   };
 
-  if (ctx.state.approvalDelivery === "unconfirmed") {
-    finalizeAgentEnd();
-    return emitLifecycleTerminalOnce();
-  }
-
   const applyBeforeTerminalDecision = (decision: BeforeTerminalDeliveryDecision) => {
+    if (ctx.state.unsubscribed) {
+      return undefined;
+    }
     if (decision?.suppressTerminalDelivery === true) {
       ctx.clearAssistantStream();
       ctx.clearDeferredBlockReplies();

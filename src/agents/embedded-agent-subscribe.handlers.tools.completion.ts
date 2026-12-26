@@ -433,12 +433,11 @@ export async function prepareToolExecutionEnd(
       : undefined;
   const endedAt = Date.now();
   const execDetails = readExecToolDetails(sanitizedResult);
+  const approvalNotice =
+    execDetails?.status === "approval-pending" || execDetails?.status === "approval-unavailable";
   const hideFromChannelProgress =
     explicitHideFromChannelProgress ||
-    (readAutomationDisplayState(runId) !== "ordinary" &&
-      !isToolError &&
-      execDetails?.status !== "approval-pending" &&
-      execDetails?.status !== "approval-unavailable");
+    (readAutomationDisplayState(runId) !== "ordinary" && !isToolError && !approvalNotice);
   const itemData = {
     ...projectAgentToolActivity({
       toolCallId,
@@ -533,10 +532,7 @@ export async function prepareToolExecutionEnd(
 
     if (isExecToolName(toolName)) {
       const commandItemId = buildCommandItemId(toolCallId);
-      if (
-        execDetails?.status === "approval-pending" ||
-        execDetails?.status === "approval-unavailable"
-      ) {
+      if (approvalNotice) {
         const approvalStatus =
           execDetails.status === "approval-pending" ? "pending" : "unavailable";
         emitToolActivityEvent(ctx, {
@@ -650,7 +646,7 @@ export async function prepareToolExecutionEnd(
         sanitizedResult,
       });
     }
-    if (ctx.state.unsubscribed || ctx.state.approvalDelivery === "unconfirmed") {
+    if (ctx.state.unsubscribed || (approvalNotice && ctx.state.approvalDeliveryClosed)) {
       return;
     }
     await Promise.resolve(ctx.params.onToolStreamBoundary?.()).catch((error: unknown) => {

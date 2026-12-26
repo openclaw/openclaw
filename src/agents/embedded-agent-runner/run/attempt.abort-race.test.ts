@@ -232,6 +232,7 @@ it.each(approvalCases)(
     const entered = createDeferred();
     const atStreamSettlement = vi.fn();
     const onBlockReply = vi.fn();
+    const onToolStreamBoundary = vi.fn();
     const lifecycle: Record<string, unknown>[] = [];
     onTestFinished(
       onAgentEventForRun(runId, ({ stream, data }) => {
@@ -261,6 +262,7 @@ it.each(approvalCases)(
           return undefined;
         },
         onBlockReply,
+        onToolStreamBoundary,
         blockReplyBreak: "message_end",
         onBlockReplyFlush: async (event) => {
           if (mode === "deadline" && event?.reason === "pre_compaction") {
@@ -293,6 +295,9 @@ it.each(approvalCases)(
       const result = await attempt;
       expect(result.terminal.kind).toBe(terminal);
       expect(onBlockReply).not.toHaveBeenCalled();
+      expect(onToolStreamBoundary).toHaveBeenCalledTimes(
+        mode === "abort before end" || grace ? 1 : 0,
+      );
       if (mode === "deadline") {
         expect(atStreamSettlement).toHaveBeenCalledExactlyOnceWith("approval_delivery_unconfirmed");
       }
