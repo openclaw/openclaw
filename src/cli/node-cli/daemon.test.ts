@@ -350,6 +350,72 @@ describe("runNodeDaemonInstall", () => {
     );
   });
 
+  const plaintextGateway = ["--host", "gateway.internal", "--port", "18789", "--no-tls"];
+  it.each([
+    ["keeps it for the same Gateway", undefined, "1", plaintextGateway, "1", undefined],
+    ["removes it for an empty value", "", "1", plaintextGateway, undefined, undefined],
+    [
+      "drops it for another host",
+      undefined,
+      "1",
+      ["--host", "other.internal", "--port", "18789", "--no-tls"],
+      undefined,
+      undefined,
+    ],
+    [
+      "drops it for another path",
+      undefined,
+      "1",
+      [...plaintextGateway, "--context-path", "/old"],
+      undefined,
+      undefined,
+    ],
+    [
+      "drops it for an endpoint it cannot read",
+      undefined,
+      "1",
+      [...plaintextGateway, "--context-path=/old"],
+      undefined,
+      undefined,
+    ],
+    ["keeps an inactive value inactive", undefined, " 1", plaintextGateway, undefined, undefined],
+    [
+      "adds nothing when it was not set",
+      undefined,
+      undefined,
+      plaintextGateway,
+      undefined,
+      undefined,
+    ],
+    ["keeps it in its environment file", undefined, "1", plaintextGateway, "1", "file"],
+  ] as const)(
+    "private plaintext Gateway opt-in: %s",
+    async (_case, shell, installed, endpoint, expected, source) => {
+      vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", shell);
+      mocks.loadNodeHostConfig.mockResolvedValue({
+        gateway: { host: "gateway.internal", port: 18789, tls: false },
+      });
+      mocks.service.isLoaded.mockResolvedValue(true);
+      mocks.service.readCommand.mockResolvedValue({
+        programArguments: [
+          NODE_RUNTIME_PATH,
+          "/opt/openclaw/dist/index.js",
+          "node",
+          "run",
+          ...endpoint,
+        ],
+        environment: installed ? { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: installed } : {},
+        ...(source
+          ? { environmentValueSources: { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: source } }
+          : {}),
+      });
+      await runNodeDaemonInstall({ force: true });
+      const plan = installedPlan();
+      expect(plan.environment?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS).toBe(expected);
+      expect(plan.environmentValueSources?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS).toBe(source);
+    },
+  );
+
   it.each([
     ["keeps a wrapper", "wrapper", {}],
     ["keeps a wrapper under an explicit runtime", "wrapper", { runtime: "node" as const }],
@@ -580,6 +646,35 @@ describe("runNodeDaemonInstall", () => {
 
     expect(installedPlan().environment?.NODE_EXTRA_CA_CERTS).toBe(expected);
     expect(installedPlan().environmentValueSources?.NODE_EXTRA_CA_CERTS).toBe(source);
+  });
+
+  it.each([
+    { name: "keeps the installed system CA setting", expected: "1" },
+    { name: "prefers a system CA setting from the shell", shell: "0", expected: "0" },
+    {
+      name: "keeps the installed system CA setting in its environment file",
+      source: "file" as const,
+      expected: "1",
+      expectedSource: "file" as const,
+    },
+    {
+      name: "leaves an empty system CA setting in its environment file alone",
+      installed: "",
+      source: "file" as const,
+      expected: "",
+    },
+  ])("on reinstall $name", async ({ shell, installed = "1", source, expected, expectedSource }) => {
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: { NODE_USE_SYSTEM_CA: installed },
+      ...(source ? { environmentValueSources: { NODE_USE_SYSTEM_CA: source } } : {}),
+    });
+
+    await withEnvAsync({ NODE_USE_SYSTEM_CA: shell }, () => runNodeDaemonInstall({ force: true }));
+
+    expect(installedPlan().environment?.NODE_USE_SYSTEM_CA).toBe(expected);
+    expect(installedPlan().environmentValueSources?.NODE_USE_SYSTEM_CA).toBe(expectedSource);
   });
 
   it.each<{

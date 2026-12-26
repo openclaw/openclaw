@@ -399,15 +399,15 @@
   height: 14px;
 }
 
-.chat-queue__action:hover:not(:disabled) {
+.chat-queue__action:hover:not([aria-disabled]) {
   background: var(--surface-hover);
 }
 
-.chat-queue__steer:hover:not(:disabled) {
+.chat-queue__steer:hover:not([aria-disabled]) {
   color: color-mix(in srgb, var(--accent) 84%, var(--text));
 }
 
-.chat-queue__action:disabled {
+.chat-queue__action[aria-disabled] {
   color: color-mix(in srgb, var(--muted) 48%, transparent);
   cursor: default;
 }
@@ -418,7 +418,7 @@
 }
 
 .chat-queue__clear:hover,
-.chat-queue__resume:hover {
+.chat-queue__resume:hover:not([aria-disabled]) {
   color: var(--text);
 }
 
@@ -431,9 +431,7 @@
 }
 
 .chat-queue__remove:disabled:not([aria-busy="true"]),
-.chat-queue__more:disabled,
-.chat-queue__edit-submit:disabled,
-.chat-queue__edit-cancel:disabled {
+.chat-queue__more:disabled {
   color: color-mix(in srgb, var(--muted) 34%, transparent);
   cursor: default;
 }
@@ -441,8 +439,8 @@
 .chat-queue__remove:hover:not(:disabled),
 .chat-queue__remove[aria-busy="true"]:hover,
 .chat-queue__more:hover:not(:disabled),
-.chat-queue__edit-submit:hover:not(:disabled),
-.chat-queue__edit-cancel:hover:not(:disabled) {
+.chat-queue__edit-submit:hover,
+.chat-queue__edit-cancel:hover {
   color: var(--text);
   background: var(--surface-hover);
 }

@@ -284,6 +284,20 @@ describe("registered id commands", () => {
 
   it("shows a rebind option refusal as an expected CLI error", async () => {
     await expect(run("rebind", false, ["--yes"])).rejects.toBeInstanceOf(ExpectedCliError);
+    await expect(run("rebind", false, ["--kit-stdin"])).rejects.toThrow("--kit-stdin needs --code");
+    const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    try {
+      Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false });
+      await expect(run("rebind", false, [])).rejects.toThrow(
+        "id rebind reads the recovery kit from a terminal prompt.",
+      );
+    } finally {
+      if (stdinTty) {
+        Object.defineProperty(process.stdin, "isTTY", stdinTty);
+      } else {
+        Reflect.deleteProperty(process.stdin, "isTTY");
+      }
+    }
   });
 
   it("treats a full command rerun as a new signed rotation, not a commit replay", async () => {

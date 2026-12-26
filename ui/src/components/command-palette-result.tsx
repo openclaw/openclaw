@@ -102,7 +102,7 @@ export function CommandPaletteResult(props: {
   registerPluginIcon?: (readId: () => string) => () => void;
 }) {
   const session = () => props.item.session;
-  const archived = () => props.item.category === "archived";
+  const archived = () => props.item.category === "archived" || session()?.archived;
   const owner = () => session()?.owner?.actor;
   const agentName = () =>
     props.agent ? normalizeAgentLabel(props.agent, props.identity) : undefined;
@@ -181,6 +181,7 @@ export function CommandPaletteResult(props: {
         <Show when={session()}>
           <span class="cmd-palette__item-meta">
             {agentName()}
+            <Show when={archived() && props.item.messageHit}> · {t("palette.archived")}</Show>
             <Show when={owner()?.id}>
               <span aria-hidden="true"> · </span>
               {t("sessionsView.ownedBy", { name: owner()!.label || owner()!.id! })}

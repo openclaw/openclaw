@@ -11,6 +11,7 @@ import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { hasSidebarListFilter } from "./session-data-events.ts";
 import { sidebarSessionBadgeFacts } from "./session-row-badge-presentation.ts";
 import { resolveSidebarSessionRowSubtitle } from "./session-row-subtitle.ts";
+import { isIncognitoInboxEntry, newInboxCount } from "./sidebar-attention-entries.ts";
 import { resolveSidebarOnline, sidebarOnlineOrder } from "./sidebar-online-state.ts";
 import {
   parseSidebarSnapshot,
@@ -125,6 +126,8 @@ export function captureSidebarSnapshotModel(
       : resolveSidebarSessionRowSubtitle(host, row),
     state: sidebarSessionBadgeFacts(host.sessionPullRequests, row),
   });
+  const attention = context.sidebarAttention;
+  const seen = attention.seen;
   return parseSidebarSnapshot({
     routingDefaults: {
       mainKey: agents.mainKey,
@@ -156,7 +159,13 @@ export function captureSidebarSnapshotModel(
         (!isIncognitoSessionKey(entry.key) && !context.sessions.deletionState(entry.key))
       );
     }),
-    issuesCount: snapshotIssuesCount(context.sidebarAttention.entries),
+    issuesCount: snapshotIssuesCount(attention.entries),
+    ...(seen && {
+      issuesNewCount: newInboxCount(
+        attention.entries.filter((entry) => !isIncognitoInboxEntry(entry)),
+        seen,
+      ),
+    }),
     ...snapshotSections(sections, host.collapsedSessionSections, presentation),
     cards: roster?.cards ?? [],
     collapsedAgentIds:
