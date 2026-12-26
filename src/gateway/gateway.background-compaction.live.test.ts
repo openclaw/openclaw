@@ -243,18 +243,32 @@ const withFact = (lines: number) => {
   fact += 2;
   return `${inventory(Math.ceil(lines / 3))}\nImportant, remember this: ${name} is ${value}.\n${inventory(Math.ceil(lines / 3))}\nImportant, remember this: ${extra[0]} is ${extra[1]}.\n${inventory(Math.ceil(lines / 3))}`;
 };
+const grow = async (key: string, target: number, message: () => string, record = false) => {
+  while (size(key) < target && compactions(key) === 0) {
+    const before = size(key);
+    const turn = await say(key, message());
+    if (record) {
+      report("grow", turn);
+    }
+    if (compactions(key) === 0 && size(key) <= before) {
+      throw new Error(`The chat stopped growing at ${size(key)} of ${target} tokens`);
+    }
+  }
+};
 const fill = async (key: string, target: number) => {
   fact = 0;
   await say(
     key,
     `The catalogue number of the blue map is ${OLD_FACT}. Keep it for later. More inventory follows; answer every inventory message only with OK.\n${withFact(CHUNK)}`,
   );
-  while (size(key) < target) {
-    const missing = target - size(key);
-    await say(
-      key,
-      `Inventory. Answer only with OK.\n${withFact(Math.min(CHUNK, Math.ceil(missing / 24) + 10))}`,
-    );
+  await grow(
+    key,
+    target,
+    () =>
+      `Inventory. Answer only with OK.\n${withFact(Math.min(CHUNK, Math.ceil((target - size(key)) / 24) + 10))}`,
+  );
+  if (size(key) < target) {
+    throw new Error(`Compacted ${compactions(key)} times at ${size(key)} of ${target} tokens`);
   }
 };
 const start = async (withBackground: boolean) => {
@@ -302,15 +316,12 @@ describeLive("background compaction with a real model", () => {
         "The red ladder stands behind the oak panels. Answer only with OK.",
       );
       report("held", held);
-      while (size(key) < TRIGGER + 500 && compactions(key) === 0) {
-        report(
-          "grow",
-          await say(
-            key,
-            `Inventory. Answer only with OK.\n${inventory(Math.ceil(WINDOW * 0.0015))}`,
-          ),
-        );
-      }
+      await grow(
+        key,
+        TRIGGER + 500,
+        () => `Inventory. Answer only with OK.\n${inventory(Math.ceil(WINDOW * 0.0015))}`,
+        true,
+      );
       const swap = await say(
         key,
         "What is the catalogue number of the blue map, who is the night guard, and where is the red ladder? Answer in one line.",
@@ -352,9 +363,12 @@ describeLive("background compaction with a real model", () => {
     promptCacheKeepWarmState.held.clear();
     await chat.restart();
     observe();
-    while (size(key) < TRIGGER + 500 && compactions(key) === 0) {
-      report("grow", await say(key, `Inventory. Answer only with OK.\n${inventory(200)}`));
-    }
+    await grow(
+      key,
+      TRIGGER + 500,
+      () => `Inventory. Answer only with OK.\n${inventory(200)}`,
+      true,
+    );
     const swap = await say(
       key,
       "What is the catalogue number of the blue map and who is the night guard?",
@@ -475,9 +489,7 @@ describeLive("background compaction with a real model", () => {
     await chat.client.request("chat.abort", { sessionKey: stopped });
     const crossed = await Promise.all(
       others.map(async (key) => {
-        while (size(key) < TRIGGER + 500 && compactions(key) === 0) {
-          await say(key, `Inventory. Answer only with OK.\n${inventory(250)}`);
-        }
+        await grow(key, TRIGGER + 500, () => `Inventory. Answer only with OK.\n${inventory(250)}`);
         const swap = await say(
           key,
           "What is the catalogue number of the blue map? Answer in one line.",

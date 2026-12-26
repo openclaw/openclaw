@@ -29,7 +29,7 @@ export type PromptCacheIdleCompaction = {
   endedAt: number;
   result: CompactionResult;
   applicationAttempted?: true;
-  /** Memory notes of the history it replaces are not saved yet; until then only this process holds it. */
+  /** A memory-notes attempt for the history it replaces is still open; until then only this process holds it. */
   notesDue?: true;
   pendingAppend?: { itemId: string; before: ReturnType<typeof captureSessionModelContextView> };
   /** The session row that stores it while held. */

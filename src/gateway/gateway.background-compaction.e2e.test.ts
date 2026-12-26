@@ -39,7 +39,7 @@ let measured = 1_000;
 let plugins: "memory" | undefined;
 let retention: "short" | "none" = "short";
 let summaries: "hold" | "write" | "fail" = "hold";
-let holdNotes = false;
+let notes: "write" | "hold" | "fail" = "write";
 
 const write = (response: ServerResponse, text: string, promptTokens: number) => {
   const send = (type: string, data: object = {}) =>
@@ -137,7 +137,15 @@ const chat = createChatFixture("background-compaction", {
     if (body.includes(NOTES_REQUEST)) {
       requests.push("notes");
       const finish = () => write(response, "NO_REPLY", 1_000);
-      if (holdNotes) {
+      if (notes === "fail") {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            type: "error",
+            error: { type: "invalid_request_error", message: "notes refused" },
+          }),
+        );
+      } else if (notes === "hold") {
         held.push(finish);
       } else {
         finish();
@@ -180,7 +188,7 @@ beforeEach(async () => {
   promptCacheKeepWarmState.providerBackoffUntil.clear();
   promptCacheKeepWarmState.held.clear();
   summaries = "hold";
-  holdNotes = false;
+  notes = "write";
   plugins = undefined;
   retention = "short";
   requests.length = 0;
@@ -217,8 +225,7 @@ it("answers during the summary and applies it when the chat reaches the trigger"
   expect(answers.at(-1)).toContain("First question");
 
   held.shift()?.();
-  await settled();
-  expect(stored(key)?.idleSummary).toBeDefined();
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
   await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
   expect(answers.at(-1)).not.toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(0);
@@ -257,8 +264,7 @@ it("keeps the provider available when messages arrive while the summary starts",
     expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
     await until(() => expect(held).toHaveLength(1));
     held.shift()?.();
-    await settled();
-    expect(stored(key)?.idleSummary).toBeDefined();
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
   }
 }, 300_000);
 
@@ -405,13 +411,13 @@ it("keeps a summary over a restart only after its notes are saved", async () => 
   await start("memory");
   const key = "agent:main:notes-before-restart";
   summaries = "write";
-  holdNotes = true;
+  notes = "hold";
   await fill(key, ABOVE_EARLY_MARK);
   await until(() => expect(held).toHaveLength(1));
   await settled();
   expect(requests).toEqual(["answer", "summary", "notes"]);
   expect(stored(key)?.idleSummary).toBeUndefined();
-  holdNotes = false;
+  notes = "write";
   held.shift()?.();
   await waitForSessionMaintenance(key);
   expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
@@ -422,11 +428,11 @@ it("saves notes that a restart stopped before it replaces the history", async ()
   await start("memory");
   const key = "agent:main:notes-stopped";
   summaries = "write";
-  holdNotes = true;
+  notes = "hold";
   await fill(key, ABOVE_EARLY_MARK);
   await until(() => expect(held).toHaveLength(1));
   await settled();
-  holdNotes = false;
+  notes = "write";
   await chat.restart();
   promptCacheKeepWarmState.held.clear();
   expect(stored(key)?.idleSummary).toBeUndefined();
@@ -435,6 +441,31 @@ it("saves notes that a restart stopped before it replaces the history", async ()
   await until(() => expect(stored(key)?.idleSummary).toBeDefined());
   expect(requests.toSorted()).toEqual(["answer", "notes", "summary"]);
   expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
+}, 180_000);
+
+it("stores the summary once failed notes are given up for this compaction", async () => {
+  await start("memory");
+  const key = "agent:main:notes-given-up";
+  summaries = "write";
+  notes = "fail";
+  await fill(key, ABOVE_EARLY_MARK);
+  for (const failureCount of [1, 2]) {
+    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount }));
+    await waitForSessionMaintenance(key);
+    expect(stored(key)?.idleSummary).toBeUndefined();
+    await send(key, "Next question", ABOVE_EARLY_MARK);
+  }
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  expect(stored(key)?.memoryFlush).toEqual({ kind: "succeeded", compactionCount: 0 });
+  await chat.restart();
+  promptCacheKeepWarmState.held.clear();
+  notes = "write";
+  await send(key, "Asked after the restart", ABOVE_TRIGGER);
+  requests.length = 0;
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["answer"]);
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(compactions(key)).toBe(1);
 }, 180_000);
 
 it("keeps the normal notes timing when no early summary can be written", async () => {
@@ -493,8 +524,7 @@ it("summarizes in front of the request when the early summary is still queued", 
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);
   held.shift()?.();
-  await settled();
-  expect(stored(slow)?.idleSummary).toBeDefined();
+  await until(() => expect(stored(slow)?.idleSummary).toBeDefined());
 }, 180_000);
 
 it("saves no early notes for a chat that started over during the summary", async () => {

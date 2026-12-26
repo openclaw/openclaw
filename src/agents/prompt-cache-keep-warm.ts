@@ -1608,7 +1608,7 @@ export async function startEarlySummary(
   return ready(done);
 }
 
-/** Stores the early summary once the notes of the history it replaces are saved. */
+/** Stores the early summary once no notes attempt remains for this compaction: saved, not needed or given up. */
 export async function settleEarlySummaryNotes(
   candidate: Omit<Candidate, "dueAtMs">,
   signal: AbortSignal,
