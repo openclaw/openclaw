@@ -63,7 +63,11 @@ import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-t
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
-import type { ChatImageContent } from "../chat-attachments.js";
+import {
+  stripAttachmentMarkers,
+  type ChatImageContent,
+  type OffloadedRef,
+} from "../chat-attachments.js";
 import { broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
 import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
 import { buildChatSendReplyInjectionText } from "./chat-send-reply-context.js";
@@ -116,6 +120,7 @@ export function createChatSendMessageInjectionStarter(params: {
     Awaited<ReturnType<typeof prepareChatSendUserTurn>>,
     "ctx" | "isInternalTextSlashCommandTurn" | "replyOptionImages" | "replyOptionMedia"
   >;
+  offloadedRefs?: readonly OffloadedRef[];
   imageOrder: ReplyBackendQueueMessageOptions["imageOrder"];
   documentContext?: ({ status: "rendered" } & InboundDocumentContext) | { status: "failed" };
   userTurnTranscriptRecorder: NonNullable<
@@ -133,6 +138,7 @@ export function createChatSendMessageInjectionStarter(params: {
     : "chat steering rejected; falling back to follow-up dispatch";
   const { agentId, cfg, entry, sessionKey, storePath, clientRunId } = params.session;
   const { ctx, isInternalTextSlashCommandTurn, replyOptionImages, replyOptionMedia } = params.turn;
+  let originalMediaUrls: Array<string | undefined> | undefined;
   const input = params.sourceRef.input;
   const chatInput =
     isControlUiClient(params.request.clientInfo) &&
@@ -342,6 +348,7 @@ export function createChatSendMessageInjectionStarter(params: {
         });
         return rejected("delivery_unavailable");
       }
+      originalMediaUrls ??= ctx.media?.map((fact) => fact.url);
       if (ctx.media?.some((fact) => fact.path) && !hasStagedMediaFacts(ctx.media)) {
         phase?.mark("detail.run_admission.steer_attachments");
         const { stageReplyMedia } = await import("../../auto-reply/reply/stage-reply-media.js");
@@ -365,13 +372,21 @@ export function createChatSendMessageInjectionStarter(params: {
       }
       const baseText = ctx.BodyForAgent ?? ctx.Body ?? rawMessage;
       const documentContext = rendered?.text.trim();
-      const text =
-        followup?.prompt ??
-        (ctx.media?.length || documentContext || params.documentContext?.status === "failed"
-          ? [buildInboundMediaNoteProjection(ctx).text, baseText.trim(), documentContext]
-              .filter(Boolean)
-              .join("\n\n")
-          : baseText);
+      let text = followup?.prompt ?? baseText;
+      if (
+        !followup &&
+        (ctx.media?.length || documentContext || params.documentContext?.status === "failed")
+      ) {
+        const mediaNote = buildInboundMediaNoteProjection(ctx);
+        const describedRefs = new Set(
+          mediaNote.mediaIndexes.map((index) => originalMediaUrls?.[index]),
+        );
+        const steerBody = stripAttachmentMarkers(
+          baseText,
+          params.offloadedRefs?.filter((ref) => describedRefs.has(ref.mediaRef)) ?? [],
+        );
+        text = [mediaNote.text, steerBody.trim(), documentContext].filter(Boolean).join("\n\n");
+      }
       let admissionRefused = false;
       phase?.mark("detail.run_admission.steer_admit");
       const steering: Parameters<typeof beginSessionControllerQueuedSteer>[0] = {
