@@ -210,7 +210,7 @@ export class EarlyGateway {
       }
       const historyMatches =
         JSON.stringify(options.initialHistory) === JSON.stringify(this.history);
-      if (this.owner && options.initialHistory && historyMatches) {
+      if (this.owner) {
         this.draining = this.deliverEvents();
       }
       const subscription = await pending;

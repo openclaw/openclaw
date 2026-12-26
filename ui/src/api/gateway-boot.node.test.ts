@@ -102,19 +102,21 @@ it("keeps live delivery when the pane needs a different initial history request"
   const connection = await handshake();
   const { socket } = connection;
   const subscribe = await acceptHello(connection);
+  socket.emitMessage({ type: "event", event: "boot-proof", payload: 1, seq: 1 });
+  const onEvent = vi.fn();
+  expect(boot.adopt({ ...options, onEvent })).toBe(boot.client);
+  const pending = takeEarlyGatewaySubscription(boot.client, key, {
+    initialHistory: { ...initialHistory, inputRunIds: ["pending-input"] },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect.soft(onEvent.mock.calls.map(([event]) => event.payload)).toEqual([1]);
   socket.emitMessage(
     gatewaySuccessFrame(subscribe.id, {
       key,
       initialHistory: { ok: true, payload: { messages: ["old snapshot"] } },
     }),
   );
-  socket.emitMessage({ type: "event", event: "boot-proof", payload: 1, seq: 1 });
-  await vi.advanceTimersByTimeAsync(0);
-  const onEvent = vi.fn();
-  expect(boot.adopt({ ...options, onEvent })).toBe(boot.client);
-  const subscription = await takeEarlyGatewaySubscription(boot.client, key, {
-    initialHistory: { ...initialHistory, inputRunIds: ["pending-input"] },
-  });
+  const subscription = await pending;
   expect(subscription).not.toHaveProperty("initialHistory");
   await vi.advanceTimersByTimeAsync(0);
   socket.emitMessage({ type: "event", event: "boot-proof", payload: 2, seq: 2 });
