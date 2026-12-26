@@ -124,6 +124,7 @@ export function startLinkReaderRouting(
     if (target.reader.linkReader.detailMethod === "github.detail") {
       doc = reserveExternalWindowForDeferredNavigation()?.document ?? null;
       gitHubFallbacks.set(request.detail, {
+        href: target.href,
         doc,
         timeout: window.setTimeout(() => doc?.defaultView?.close(), 15000),
       });

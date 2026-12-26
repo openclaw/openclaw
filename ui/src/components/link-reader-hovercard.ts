@@ -87,7 +87,6 @@ export class LinkReaderHovercardProvider
   ): void {
     const current = resolveHoverPreviewTarget(anchor, this);
     if (
-      !anchor.isConnected ||
       !current ||
       current.reader !== target.reader ||
       current.href !== target.href ||

@@ -77,7 +77,9 @@ async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigge
   }
   const provider = linkReaderHovercardBootstrap.providerFor(anchor);
   await provider?.updateComplete;
-  provider?.resumeHover(anchor, target, trigger, startedAt);
+  if (anchor.isConnected && provider?.isConnected) {
+    provider.resumeHover(anchor, target, trigger, startedAt);
+  }
 }
 
 linkReaderHovercardBootstrap.install(activateHovercard);

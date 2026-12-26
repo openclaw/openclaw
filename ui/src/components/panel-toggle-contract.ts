@@ -15,6 +15,7 @@ export const DEBUG_OVERLAY_REQUEST_EVENT = "openclaw:debug-overlay-request";
 export const KEYBOARD_SHORTCUTS_REQUEST_EVENT = "openclaw:keyboard-shortcuts-request";
 export const LINK_READER_PANEL_TOGGLE_EVENT = "openclaw:link-reader-panel-toggle";
 export type GitHubFallback = {
+  href: string;
   doc: Document | null;
   timeout?: number;
   restore?: () => void;

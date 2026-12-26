@@ -6,9 +6,9 @@ import type {
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { t } from "../i18n/index.ts";
 import { registerLinkReaderEnglish } from "../i18n/locales/en-link-reader.ts";
-import { showToast } from "../lib/toast.ts";
 import { createDockLayout } from "./dock-layout.ts";
 import { linkReaderErrorMessage } from "./link-reader-error.ts";
+import { openGitHubFallback } from "./link-reader-github-fallback.ts";
 import { LinkReaderImages } from "./link-reader-images.ts";
 import {
   createLinkReaderPanelLifecycle,
@@ -66,7 +66,9 @@ export function createLinkReaderPanel(
   let requestAbort: AbortController | null = null;
   let recoveryScope: string | undefined;
   let returnFocus: HTMLElement | null = null;
-  let fallback: (GitHubFallback & { previousId: string | null; temporary: boolean }) | undefined;
+  let fallback:
+    | (GitHubFallback & { previousId: string | null; temporary: boolean; draft?: string })
+    | undefined;
   let entryTrigger: HTMLElement | undefined;
   let scrollContent = false;
   let focusAddress = false;
@@ -445,6 +447,15 @@ export function createLinkReaderPanel(
       const replaced = pending && fallback;
       const previousId = replaced ? replaced.previousId : state.activeId;
       const temporary = replaced?.temporary ? activeTab() : undefined;
+      const draft = replaced
+        ? replaced.draft
+        : activeTab() && !currentTarget()
+          ? state.urlDraft
+          : undefined;
+      const restore =
+        replaced?.restore ??
+        pending?.restore ??
+        (!props.embedded && !dockLayout.open ? () => dockLayout.setOpen(false) : undefined);
       const existing = state.tabs.find((tab) => {
         const current = tabTarget(tab);
         return current && targetKey(current) === targetKey(target);
@@ -452,7 +463,11 @@ export function createLinkReaderPanel(
       if (existing) {
         selectHostedTab(existing.id);
         if (temporary && temporary !== existing) {
-          closeTab(temporary.id);
+          if (draft === undefined) {
+            closeTab(temporary.id);
+          } else {
+            temporary.target = null;
+          }
         }
         navigate(target);
       } else if (temporary || (activeTab() && !currentTarget())) {
@@ -481,10 +496,12 @@ export function createLinkReaderPanel(
           }
           fallback?.doc?.defaultView?.close();
           fallback = {
+            href: pending.href,
             doc,
             previousId,
             temporary: !existing || existing === temporary,
-            restore: replaced?.restore ?? pending.restore,
+            restore,
+            draft,
           };
           if (selected.view.status === "error") {
             setTabView(selected, { status: "idle" });
@@ -719,7 +736,8 @@ export function createLinkReaderPanel(
           error.retryable ||
           (isRecord(error.details) && error.details.retryable === true);
         if (fallback && !section) {
-          const { doc, previousId, restore } = fallback;
+          const failed = fallback;
+          const { previousId, restore, draft } = failed;
           fallback = undefined;
           if (previous && retryable) {
             previous.message = linkReaderErrorMessage(error);
@@ -728,44 +746,18 @@ export function createLinkReaderPanel(
               selectHostedTab(previousId);
             }
             publish();
+          } else if (draft !== undefined && tab.id === previousId) {
+            tab.target = null;
+            setTabView(tab, { status: "idle" });
           } else {
             closeTab(tab.id, restore ? "external" : undefined, previousId);
           }
+          if (draft !== undefined && state.activeId === previousId) {
+            state.urlDraft = draft;
+            publish();
+          }
           restore?.();
-          const link = doc?.links.item(0);
-          if (doc?.defaultView && !doc.defaultView.closed && link) {
-            link.click();
-          } else {
-            const action = document.createElement("a");
-            action.href = target.href;
-            action.target = "_blank";
-            action.rel = "noopener noreferrer";
-            action.dataset.linkReaderExternal = "";
-            action.textContent = t("linkReader.openExternal", { provider: target.reader.label });
-            const message = document.createElement("span");
-            message.append(t("linkReader.githubOpenBlocked"), " ", action);
-            showToast({ severity: "info", message, durationMs: null });
-          }
-          if (error instanceof GatewayRequestError) {
-            const message = error.message;
-            const guidance = /reconnect the (?:agent's )?GitHub identity/i.test(message)
-              ? t("linkReader.reconnectGitHub")
-              : message.includes("gateway.controlUi.github.token")
-                ? t("linkReader.checkGitHubToken")
-                : /^(GitHub API rate limit exceeded|GitHub access denied|GitHub identity verification is rate limited|GitHub identity changed)\b/.test(
-                      message,
-                    )
-                  ? linkReaderErrorMessage(error)
-                  : undefined;
-            if (guidance) {
-              showToast({
-                severity: "info",
-                message: guidance,
-                durationMs: null,
-                dedupeKey: "github-reader-recovery",
-              });
-            }
-          }
+          openGitHubFallback(failed, error);
           return;
         }
         if (previous && retryable) {

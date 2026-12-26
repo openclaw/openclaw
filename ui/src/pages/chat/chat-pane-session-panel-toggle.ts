@@ -203,7 +203,19 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
         const current = state.sidebarLayout;
         const remaining = hadReader ? current : closeSlot(current, "link-reader");
         const selected = previousId ? activatePanel(remaining, previousId) : remaining;
-        state.updateSidebarLayout({ ...selected, open: before.open }, { externalFallback: true });
+        const presentation = options.mobileHost?.(current);
+        state.updateSidebarLayout(
+          {
+            ...selected,
+            open: before.open,
+            expanded: current.expanded || before.expanded,
+            expandedSide: current.expanded ? current.expandedSide : before.expandedSide,
+          },
+          { externalFallback: true },
+        );
+        if (!presentation?.open || presentation.exiting) {
+          return;
+        }
         if (mobile?.open) {
           mobile.navigate(mobile.destination);
         } else {
@@ -275,6 +287,15 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
           const current = options.current();
           const pendingDetail = pendingEvent instanceof CustomEvent ? pendingEvent.detail : null;
           if (slot === "link-reader" && !canOpenLinkReader(current, pendingDetail?.url)) {
+            const reservation = gitHubFallbacks.get(pendingDetail);
+            if (reservation) {
+              gitHubFallbacks.delete(pendingDetail);
+              window.clearTimeout(reservation.timeout);
+              reservation.restore?.();
+              const { openGitHubFallback } =
+                await import("../../components/link-reader-github-fallback.ts");
+              openGitHubFallback(reservation);
+            }
             continue;
           }
           region?.deliverPanelEvent(slot, pendingEvent);
