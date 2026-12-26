@@ -32,7 +32,7 @@ const plan = (modelId: string) =>
 
 afterEach(() => {
   setLearnedFastModeUnsupported({
-    live: () => false,
+    live: () => true,
     ready: async () => true,
     settled: () => true,
     has: () => false,

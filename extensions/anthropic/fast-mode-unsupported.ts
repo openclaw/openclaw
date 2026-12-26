@@ -51,12 +51,7 @@ export function createFastModeUnsupportedModels(params: {
     }
   };
   let loaded: Promise<boolean> | undefined;
-  const settle = (learned: boolean) => {
-    if (learned || !params.answers.settled) {
-      params.answers.settled = true;
-      publish();
-    }
-  };
+  let readFailed = false;
   const load = () =>
     (loaded ??= Promise.resolve()
       .then(() => open().entries())
@@ -67,28 +62,30 @@ export function createFastModeUnsupportedModels(params: {
             known.add(row.key);
             unsaved.delete(row.key);
           }
-          settle(known.size > knownBefore);
+          readFailed = false;
+          if (known.size > knownBefore || !params.answers.settled) {
+            params.answers.settled = true;
+            publish();
+          }
           return true;
         },
         (error: unknown) => {
-          warn(error);
-          if (live()) {
-            settle(false);
+          if (!readFailed) {
+            warn(error);
           }
+          readFailed = true;
+          loaded = undefined;
           return false;
         },
       ));
   return {
     live,
     ready: async () => {
-      if (!live()) {
-        return false;
-      }
       const readable = await load();
       for (const modelId of unsaved) {
         save(modelId, () => {});
       }
-      return readable && live();
+      return readable;
     },
     settled: () => params.answers.settled,
     has: (modelId: string) => known.has(modelId),

@@ -3,7 +3,7 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { OpenClawPluginApi, ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-model-shared";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { makeModel } from "./model-contract-cases.test-support.js";
 import { registerAnthropicPlugin } from "./register.runtime.js";
 
@@ -24,6 +24,7 @@ function register(
   storedUnsupported: string[],
   options: {
     failWrites?: boolean;
+    failReads?: boolean;
     retireOnRead?: boolean;
     holdRead?: Promise<void>;
     registerPlugin?: typeof registerAnthropicPlugin;
@@ -34,13 +35,18 @@ function register(
   const warn = vi.fn();
   let provider: ProviderPlugin | undefined;
   const registerService = vi.fn<OpenClawPluginApi["registerService"]>();
+  const readStore = vi.fn();
   const openKeyedStoreV2 = vi.fn(() => {
     if (retired) {
       throw new Error('Plugin "anthropic" runtime is no longer active.');
     }
     return {
       entries: async () => {
+        readStore();
         await options.holdRead;
+        if (options.failReads) {
+          throw new Error("state read failed");
+        }
         retired ||= options.retireOnRead ?? false;
         if (retired) {
           throw new Error('Plugin "anthropic" runtime is no longer active.');
@@ -80,6 +86,7 @@ function register(
     startServices: (notify?: () => void) => runServices("start", notify),
     stopServices: (notify?: () => void) => runServices("stop", notify),
     openStore: openKeyedStoreV2,
+    readStore,
     warn,
     retire: () => {
       retired = true;
@@ -330,3 +337,63 @@ it("keeps the running service's store and clients when a replacement stops again
   expect(notifyLive).toHaveBeenCalledOnce();
   expect(notifyCandidate).not.toHaveBeenCalled();
 });
+
+it("serves a request through another live registration from the running service alone", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const live = register(["claude-opus-5-5"], { registerPlugin });
+  await live.startServices();
+  await send(live.provider, "claude-opus-5-5");
+  live.openStore.mockClear();
+  const prepared = register([], { registerPlugin, holdRead: new Promise(() => {}) });
+
+  expect(await send(prepared.provider, "claude-opus-5-5")).not.toHaveProperty("speed");
+  expect(prepared.openStore).not.toHaveBeenCalled();
+  expect(live.openStore).not.toHaveBeenCalled();
+});
+
+it("reads the store once for each request and stays quiet after retiring without a service", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const failing = register([], { registerPlugin, failReads: true });
+  await send(failing.provider, "claude-opus-5-5");
+  await send(failing.provider, "claude-opus-5-5");
+  expect(failing.readStore).toHaveBeenCalledTimes(2);
+  expect(failing.warn).toHaveBeenCalledOnce();
+
+  const retired = register([], { registerPlugin });
+  retired.retire();
+  await send(retired.provider, "claude-opus-5-5");
+  expect(retired.warn).not.toHaveBeenCalled();
+});
+
+it.each(["a request", "the service"])(
+  "keeps Fast support unknown after a failed read until %s reads the store again",
+  async (reader) => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+    const options = { registerPlugin, failReads: true };
+    const live = register(["claude-opus-5-5"], options);
+    const models = ["claude-opus-5-5", "claude-opus-5"];
+    const notify = vi.fn();
+    await live.startServices(notify);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(live.warn).toHaveBeenCalledOnce();
+    expect(notify).not.toHaveBeenCalled();
+    expect(modelList(live.provider, models)).toEqual([undefined, undefined]);
+
+    options.failReads = false;
+    if (reader === "a request") {
+      expect(await send(live.provider, "claude-opus-5-5")).not.toHaveProperty("speed");
+    } else {
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
+    expect(notify).toHaveBeenCalledOnce();
+    expect(modelList(live.provider, models)).toEqual([false, true]);
+
+    await live.stopServices(notify);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);

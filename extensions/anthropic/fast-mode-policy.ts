@@ -21,7 +21,7 @@ let learnedUnsupported: LearnedFastModeUnsupported | undefined;
 const startedUnsupported: LearnedFastModeUnsupported[] = [];
 
 export function setLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
-  if (!startedUnsupported.at(-1)?.live()) {
+  if (startedUnsupported.length === 0) {
     learnedUnsupported = models;
   }
 }
@@ -38,8 +38,12 @@ export function stopLearnedFastModeUnsupported(models: LearnedFastModeUnsupporte
   }
 }
 
+export const hasStartedFastModeAnswers = () => startedUnsupported.length > 0;
+
 export async function whenFastModeAnswersLoaded(): Promise<void> {
-  await learnedUnsupported?.ready();
+  if (hasStartedFastModeAnswers() || learnedUnsupported?.live()) {
+    await learnedUnsupported?.ready();
+  }
 }
 
 export function recordFastModeUnsupported(modelId: string): void {

@@ -48,6 +48,7 @@ import {
   normalizeAnthropicProviderConfigForProvider,
 } from "./config-defaults.js";
 import {
+  hasStartedFastModeAnswers,
   resolveFastModeSupport,
   setLearnedFastModeUnsupported,
   startLearnedFastModeUnsupported,
@@ -573,6 +574,7 @@ export function buildAnthropicProvider(): ProviderPlugin {
   };
 }
 
+const FAST_MODE_ANSWERS_RETRY_MS = 30_000;
 const fastModeUnsupportedAnswers = createFastModeUnsupportedAnswers();
 
 export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
@@ -591,17 +593,31 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
     warn: (message) => api.logger.warn?.(message),
   });
   setLearnedFastModeUnsupported(fastModeUnsupported);
-  const useLiveAnswers = async () => {
-    const live = await fastModeUnsupported.ready();
-    if (live) {
-      setLearnedFastModeUnsupported(fastModeUnsupported);
+  const waitForAnswers = async () => {
+    if (!hasStartedFastModeAnswers() && fastModeUnsupported.live()) {
+      const readable = await fastModeUnsupported.ready();
+      if (fastModeUnsupported.live()) {
+        if (readable) {
+          setLearnedFastModeUnsupported(fastModeUnsupported);
+        }
+        return;
+      }
     }
-    return live;
+    await whenFastModeAnswersLoaded();
+  };
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let currentRun: object | undefined;
+  const loadInBackground = async (run: object) => {
+    if (!(await fastModeUnsupported.ready()) && run === currentRun) {
+      retry = setTimeout(() => void loadInBackground(run), FAST_MODE_ANSWERS_RETRY_MS);
+      retry.unref?.();
+    }
   };
   api.registerService({
     apiVersion: 2,
     id: "anthropic-fast-mode-answers",
     start: (ctx) => {
+      currentRun = {};
       startLearnedFastModeUnsupported(fastModeUnsupported);
       if (ctx.notifyFastModeSupportChanged) {
         fastModeUnsupportedAnswers.changed.add(ctx.notifyFastModeSupportChanged);
@@ -609,9 +625,11 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
           ctx.notifyFastModeSupportChanged();
         }
       }
-      void fastModeUnsupported.ready();
+      void loadInBackground(currentRun);
     },
     stop: (ctx) => {
+      currentRun = undefined;
+      clearTimeout(retry);
       stopLearnedFastModeUnsupported(fastModeUnsupported);
       if (ctx.notifyFastModeSupportChanged) {
         fastModeUnsupportedAnswers.changed.delete(ctx.notifyFastModeSupportChanged);
@@ -630,9 +648,7 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
       return async (...args) => {
         const stream = await loadStream();
         if (args[0].provider === PROVIDER_ID) {
-          if (!(await useLiveAnswers())) {
-            await whenFastModeAnswersLoaded();
-          }
+          await waitForAnswers();
         }
         return stream(...args);
       };
