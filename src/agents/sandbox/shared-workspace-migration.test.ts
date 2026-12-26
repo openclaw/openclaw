@@ -2026,7 +2026,7 @@ it("does not require legacy engine adoption for recorded sibling-layout generati
 });
 
 it.each(["docker", "podman"] as const)(
-  "uses one %s inventory without inspecting cutover generations",
+  "reuses one current-layout %s inventory across sandboxed sessions",
   async (backend) => {
     legacyExists = false;
     config.agents!.defaults!.sandbox!.backend = backend;
@@ -2066,6 +2066,12 @@ it.each(["docker", "podman"] as const)(
       return await execute(engine, args, options);
     });
     expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+    await ensureSandboxWorkspaceForSession({
+      config,
+      sessionKey: "agent:second:main",
+      workspaceDir: agentWorkspace,
+    });
+    expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
     expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
       1,
     );
@@ -2098,13 +2104,22 @@ it("validates the selected Docker context before admitting a current-layout work
   expect(execContainer).toHaveBeenCalledTimes(1);
 });
 
+it("checks a legacy runtime registered after current-layout admission", async () => {
+  legacyExists = false;
+  await prepare();
+  legacyExists = true;
+  await registerLegacy();
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(retainSharedWorkspaceRuntime).toHaveBeenCalledOnce();
+});
+
 it.each(["docker", "podman"] as const)(
   "reuses immutable %s layouts while checking each fresh workspace admission",
   async (backend) => {
     legacyExists = false;
     config.agents!.defaults!.sandbox!.backend = backend;
     config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
-    await prepare();
+    await fs.mkdir(generatedDirectory(), { recursive: true });
     vi.mocked(execContainer).mockClear();
     vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
       { type: "bind", source: state.root, destination: state.root, writable: true },

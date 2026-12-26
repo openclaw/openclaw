@@ -237,6 +237,7 @@ export async function assertLegacySharedWorkspaceRetired(
     guard?: WorkspaceStateGuard;
     signal?: AbortSignal;
     pruneRuntime?: SharedWorkspaceRuntime;
+    reuseCurrentInventory?: boolean;
   },
   inventory = createSharedWorkspaceMigrationInventory(),
 ): Promise<string | undefined> {
@@ -259,6 +260,15 @@ export async function assertLegacySharedWorkspaceRetired(
         })
       : undefined;
   fileAdmission?.clear();
+  const currentInventory =
+    params.config &&
+    !params.pruneRuntime &&
+    (params.cfg.backend === "docker" || params.cfg.backend === "podman")
+      ? captureSandboxWorkspaceRuntimeAdmission({ config: params.config, cfg: params.cfg })
+      : undefined;
+  if (!params.reuseCurrentInventory) {
+    currentInventory?.clear();
+  }
   const ownerWorkspaceDir = params.ownerWorkspaceDir ?? params.workspaceDir;
   const ownerWorkspace =
     ownerWorkspaceDir === undefined
@@ -319,16 +329,23 @@ export async function assertLegacySharedWorkspaceRetired(
     registered.every(({ entry }) => entry.workspaceLayoutVersion === 1) &&
     (params.cfg.backend === "docker" || params.cfg.backend === "podman")
   ) {
+    if (currentInventory?.verified) {
+      params.assertCurrent();
+      fileAdmission?.record();
+      return undefined;
+    }
     const engine =
       params.cfg.backend === "docker"
         ? await inventory.currentDockerEngine(params.signal)
         : bindPodmanSandboxEngine(await currentTarget("podman"));
     if ((await inventory.list(engine, probeSignal())).every(({ cutover }) => cutover)) {
       params.assertCurrent();
+      currentInventory?.record();
       fileAdmission?.record();
       return undefined;
     }
   }
+  currentInventory?.clear();
   const overlaps = async (
     left: string,
     right: string,

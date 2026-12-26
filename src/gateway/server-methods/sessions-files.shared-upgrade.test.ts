@@ -17,11 +17,13 @@ import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createMcpAppWorkspaceUploadProvider } from "../mcp-app-form-resources.js";
 import { prepareMcpAppHostFile } from "../mcp-app-host-files.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { execOpenPath } from "./open-path.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
@@ -60,7 +62,8 @@ function mockSharedUpgradeEngine() {
 it.each(["list", "get", "reveal", "app", "upload"] as const)(
   "moves legacy shared files before the first workspace %s request",
   async (first) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const testState = { scenario: "minimal" as const, prepareProfileCatalog: first === "get" };
+    await withOpenClawTestState(testState, async (state) => {
       using owner = acquireSandboxGatewayOwner(state.stateDir);
       owner.assertCurrent();
       mockSharedUpgradeEngine();
@@ -77,19 +80,27 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
       await fs.writeFile(path.join(workspaceRoot, "notes.txt"), "existing shared work");
       const originalFile = await fs.stat(path.join(workspaceRoot, "notes.txt"));
       const cfg: OpenClawConfig = {
+        ...(first === "get" ? rolePolicyConfig() : {}),
         agents: {
           defaults: {
             sandbox: { mode: "all", scope: "shared", workspaceAccess: "none", workspaceRoot },
           },
         },
       };
+      if (first === "get") {
+        cfg.gateway!.roles!.definitions!.view!.scopes = ["operator.sessions.read"];
+        cfg.gateway!.roles!.definitions!.write!.scopes = ["operator.admin"];
+      }
       setRuntimeConfigSnapshot(cfg);
       const sessionKey = "agent:main:shared-files-upgrade";
       await upsertSessionEntryCore(
         { agentId: "main", sessionKey },
-        { sessionId: "shared-files-upgrade", updatedAt: 1 },
+        { sessionId: "shared-files-upgrade", updatedAt: 1, visibility: "shared" },
       );
-      const request = async (operation: "list" | "get" | "reveal") => {
+      const request = async (
+        operation: "list" | "get" | "reveal",
+        client: GatewayRequestHandlerOptions["client"] = null,
+      ) => {
         const method = `sessions.files.${operation}`;
         const respond = vi.fn();
         await handleGatewayRequest({
@@ -102,7 +113,7 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
               ...(operation === "get" ? { path: "notes.txt" } : {}),
             },
           },
-          client: null,
+          client,
           context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
           respond,
           isWebchatConnect: () => false,
@@ -162,6 +173,13 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
         vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps"),
       ).toHaveLength(1);
       if (first === "get") {
+        const reader = roleClient("view", "workspace-reader");
+        reader.connect.scopes = ["operator.sessions.read"];
+        reader.connId = "workspace-reader";
+        reader.connectionSignal = new AbortController().signal;
+        expect(await request("get", reader)).toMatchObject({
+          file: { content: "existing shared work" },
+        });
         const id = "b".repeat(64);
         await updateRegistry({
           containerName: "legacy-private",
@@ -194,7 +212,23 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
           }
           return previous(engine, args, options);
         });
-        await expect(request("get")).rejects.toThrow(/exposes managed workspace root/u);
+        const error: unknown = await request("get", reader).catch((cause: unknown) => cause);
+        expect(error).toBeInstanceOf(Error);
+        expect(formatErrorMessage(error)).toBe(
+          "Workspace preparation needs attention. A Gateway administrator can open Files for recovery details or run openclaw doctor.",
+        );
+        expect(error).not.toHaveProperty("cause");
+        const administrator = roleClient("write", "workspace-administrator");
+        administrator.connect.scopes = ["operator.admin"];
+        administrator.connId = "workspace-administrator";
+        administrator.connectionSignal = new AbortController().signal;
+        const diagnostic: unknown = await request("get", administrator).catch(
+          (cause: unknown) => cause,
+        );
+        expect(formatErrorMessage(diagnostic)).toContain(
+          `exposes managed workspace root ${workspaceRoot}`,
+        );
+        expect(formatErrorMessage(diagnostic)).toContain(id);
         expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "inspect")).toBe(
           true,
         );

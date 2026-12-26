@@ -27,6 +27,7 @@ export type SharedWorkspaceFilesMigration = {
   rootDir: string;
   workspaceDir: string;
   destinationWasEmpty?: boolean;
+  plannedLinks?: [string, string][];
   protectedPaths?: string[];
   skipped: string[];
 };

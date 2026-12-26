@@ -7,10 +7,13 @@ import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js"
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { GatewayClient } from "./server-methods/types.js";
 import {
   SessionFileWorkspaceChangedError,
+  SessionMutationAuthorizationChangedError,
   sessionMutationForbiddenError,
 } from "./session-mutation-authorization-error.js";
+import { isGatewayAdmin } from "./session-sharing-policy.js";
 import {
   isUnscopedSessionHostWorkspace,
   resolveSessionWorkspaceRoots,
@@ -179,13 +182,25 @@ export async function prepareSessionFileWorkspace(
     historical,
     prepareFiles:
       sandbox && layout?.scopeKey === "shared" && sandbox.cfg.workspaceAccess === "none"
-        ? async (assertCurrent: () => void) => {
+        ? async (assertCurrent: () => void, client?: GatewayClient | null) => {
+            const administrative = isGatewayAdmin(client ?? null);
             const { prepareSharedSandboxWorkspaceFileAccess } =
               await import("../agents/sandbox/workspace-layout.js");
             const migration = await prepareSharedSandboxWorkspaceFileAccess(
               { config: cfg, workspaceDir: selected.roots.diffCwd, assertCurrent },
               sandbox,
-            );
+            ).catch((error: unknown) => {
+              if (error instanceof SessionMutationAuthorizationChangedError) {
+                throw error;
+              }
+              assertCurrent();
+              if (administrative && isGatewayAdmin(client ?? null)) {
+                throw error;
+              }
+              throw new Error(
+                "Workspace preparation needs attention. A Gateway administrator can open Files for recovery details or run openclaw doctor.",
+              );
+            });
             if (historical && migratedSharedRoot) {
               if (!migration) {
                 throw sessionMutationForbiddenError(

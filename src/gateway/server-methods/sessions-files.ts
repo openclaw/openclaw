@@ -176,7 +176,11 @@ async function handleSessionFilesRead(
           retainedTransport ? () => read?.assertCurrent() : assertSourceCurrent,
           assertReaderCurrent,
           request.kind === "list" ? undefined : request.params.path,
-          { deviceActivity: request.kind === "list", observeSpan: timing?.observeSpan },
+          {
+            client: options.client,
+            deviceActivity: request.kind === "list",
+            observeSpan: timing?.observeSpan,
+          },
         );
         assertReadCurrent = loaded.readPath?.assertCurrent;
         timing?.mark("read");

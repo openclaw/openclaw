@@ -81,6 +81,22 @@ it("reads shared ancestors once while protecting private workspace exclusions", 
   await protectSharedWorkspaceFiles(params);
 });
 
+it.skipIf(process.platform !== "linux")(
+  "skips mount inventory when the standard root is absent",
+  async () => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const custom = path.join(state.root, "custom");
+    await fs.mkdir(custom);
+    using reads = vi.spyOn(fs, "readFile");
+    await protectSharedWorkspaceFiles({
+      config: { agents: { defaults: { sandbox: { workspaceRoot: custom } } } },
+      workspaces: [],
+      assertCurrent: owner.assertCurrent,
+    });
+    expect(reads.mock.calls.some(([name]) => name === "/proc/self/mountinfo")).toBe(false);
+  },
+);
+
 it.each([false, true])(
   "keeps existing files pending until an operator chooses the separate workspace, private root %s",
   async (privateRoot) => {
@@ -313,6 +329,103 @@ it.skipIf(process.platform !== "linux").each(["source", "destination"] as const)
   },
 );
 
+it.skipIf(process.platform !== "linux")(
+  "retains mounted entries during file preparation",
+  async () => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "sandboxes");
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    await fs.mkdir(workspaceDir, { recursive: true });
+    const original = path.join(rootDir, "mounted");
+    const empty = path.join(rootDir, "empty");
+    const file = path.join(rootDir, "mounted.txt");
+    const destination = path.join(workspaceDir, "destination");
+    await Promise.all(
+      [original, empty, destination, path.join(rootDir, "destination")].map((dir) => fs.mkdir(dir)),
+    );
+    await fs.writeFile(path.join(original, "private.txt"), "outside");
+    await fs.writeFile(file, "outside");
+    await fs.writeFile(path.join(rootDir, "destination", "notes.txt"), "keep");
+    await fs.writeFile(path.join(rootDir, "ordinary.txt"), "ordinary");
+    const mounts = await Promise.all(
+      [original, empty, file, destination].map((entry) => fs.realpath(entry)),
+    );
+    const readFile = fs.readFile.bind(fs);
+    using reads = vi
+      .spyOn(fs, "readFile")
+      .mockImplementation(async (name, options) =>
+        name === "/proc/self/mountinfo"
+          ? mounts.map((entry) => `1 0 0:1 / ${entry} rw - ext4 /dev/test rw`).join("\n")
+          : readFile(name, options),
+      );
+    const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
+    await migrateSharedWorkspaceFiles(params);
+    expect(await fs.readdir(workspaceDir)).toEqual(["destination", "ordinary.txt"]);
+    expect(await fs.readdir(destination)).toEqual([]);
+    expect(await fs.readFile(path.join(original, "private.txt"), "utf8")).toBe("outside");
+    expect(await fs.readFile(file, "utf8")).toBe("outside");
+    expect(await fs.readFile(path.join(rootDir, "destination", "notes.txt"), "utf8")).toBe("keep");
+    const recovery = await sharedWorkspaceFilesRecoveryWarning(params);
+    for (const retained of ["mounted", "empty", "mounted.txt", "destination"]) {
+      expect(recovery).toContain(retained);
+    }
+    expect(reads.mock.calls.filter(([name]) => name === "/proc/self/mountinfo")).toHaveLength(1);
+  },
+);
+
+it.runIf(Boolean(process.env.OPENCLAW_TEST_SANDBOX_BIND_ROOT))(
+  "retains the standard root when its configured path is a separate bind mount",
+  async () => {
+    const testRoot = process.env.OPENCLAW_TEST_SANDBOX_BIND_ROOT!;
+    const stateDir = path.join(testRoot, "state");
+    const rootDir = path.join(testRoot, "alias");
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    using owner = acquireSandboxGatewayOwner(stateDir);
+    const original = await fs.stat(path.join(stateDir, "sandboxes"), { bigint: true });
+    expect(await fs.stat(rootDir, { bigint: true })).toMatchObject({
+      dev: original.dev,
+      ino: original.ino,
+    });
+    await fs.writeFile(path.join(rootDir, "notes.txt"), "original");
+    const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
+    await migrateSharedWorkspaceFiles(params);
+    expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+    expect(await fs.readdir(workspaceDir)).toEqual([]);
+    expect(await fs.readFile(path.join(rootDir, "notes.txt"), "utf8")).toBe("original");
+  },
+);
+
+it.runIf(Boolean(process.env.OPENCLAW_TEST_SANDBOX_BIND_ROOT))(
+  "retains actual nested directory and file bind mounts during migration",
+  async () => {
+    const testRoot = process.env.OPENCLAW_TEST_SANDBOX_BIND_ROOT!;
+    const stateDir = path.join(testRoot, "nested-state");
+    const rootDir = path.join(stateDir, "sandboxes");
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    using owner = acquireSandboxGatewayOwner(stateDir);
+    const foreign = path.join(testRoot, "foreign");
+    await fs.writeFile(path.join(foreign, "content", "private.txt"), "private");
+    await fs.writeFile(path.join(foreign, "mounted.txt"), "private file");
+    await fs.writeFile(path.join(rootDir, "ordinary.txt"), "ordinary");
+    await fs.mkdir(path.join(rootDir, "destination"), { recursive: true });
+    await fs.writeFile(path.join(rootDir, "destination", "stay.txt"), "keep");
+    const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
+    await migrateSharedWorkspaceFiles(params);
+    expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+    expect((await fs.readdir(workspaceDir)).toSorted()).toEqual(["Destination", "ordinary.txt"]);
+    expect(await fs.readdir(path.join(foreign, "destination"))).toEqual([]);
+    expect(await fs.readFile(path.join(foreign, "content", "private.txt"), "utf8")).toBe("private");
+    expect(await fs.readFile(path.join(foreign, "mounted.txt"), "utf8")).toBe("private file");
+    expect(await fs.readFile(path.join(rootDir, "destination", "stay.txt"), "utf8")).toBe("keep");
+    const recovery = await sharedWorkspaceFilesRecoveryWarning(params);
+    for (const retained of ["content", "empty", "mounted.txt", "destination"]) {
+      expect(recovery).toContain(retained);
+    }
+  },
+);
+
 it("loads omitted runtime config before deciding whether a shared root is an agent checkout", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   const rootDir = path.join(state.root, "sandboxes");
@@ -484,47 +597,62 @@ it.skipIf(!posixDirectoryAccess)("moves files without exposing private workspace
   });
 });
 
-it.skipIf(!posixDirectoryAccess)("resumes interrupted moves without replacement", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  const rootDir = path.join(state.root, "sandboxes");
-  const workspaceDir = path.join(rootDir, "shared-a4d26868");
-  await fs.mkdir(workspaceDir, { recursive: true });
-  await fs.writeFile(path.join(rootDir, "a.txt"), "first");
-  await fs.writeFile(path.join(rootDir, "b.txt"), "second");
-  await fs.symlink("a.txt", path.join(rootDir, "shortcut"));
-  const stopped = new Error("Gateway stopped");
-  let interrupt = true;
-  const params = {
-    rootDir,
-    workspaceDir,
-    assertCurrent() {
-      owner.assertCurrent();
-      if (interrupt && existsSync(path.join(workspaceDir, "a.txt"))) {
-        throw stopped;
-      }
-    },
-  };
-  await expect(migrateSharedWorkspaceFiles(params)).rejects.toBe(stopped);
-  expect(await sharedWorkspaceFilesReady(params)).toBe(false);
-  await expect(fs.lstat(path.join(rootDir, "a.txt"))).rejects.toMatchObject({ code: "ENOENT" });
-  expect(await fs.readFile(path.join(rootDir, "b.txt"), "utf8")).toBe("second");
-  await fs.writeFile(path.join(workspaceDir, "a.txt"), "newer");
-  interrupt = false;
-  await migrateSharedWorkspaceFiles(params);
-  expect(await sharedWorkspaceFilesReady(params)).toBe(true);
-  expect(await fs.readFile(path.join(workspaceDir, "a.txt"), "utf8")).toBe("newer");
-  expect(await fs.readFile(path.join(workspaceDir, "b.txt"), "utf8")).toBe("second");
-  expect(await fs.readFile(path.join(workspaceDir, "shortcut"), "utf8")).toBe("newer");
-  await expect(fs.lstat(path.join(rootDir, "b.txt"))).rejects.toMatchObject({ code: "ENOENT" });
-});
-
-it.skipIf(!posixDirectoryAccess).each(["same", "different", "file"] as const)(
-  "settles an interrupted published link while preserving conflicts: %s",
-  async (destination) => {
+it.skipIf(!posixDirectoryAccess).each([false, true])(
+  "resumes interrupted moves without replacement with a populated destination %s",
+  async (populated) => {
     using owner = acquireSandboxGatewayOwner(state.root);
     const rootDir = path.join(state.root, "sandboxes");
     const workspaceDir = path.join(rootDir, "shared-a4d26868");
     await fs.mkdir(workspaceDir, { recursive: true });
+    if (populated) {
+      await fs.writeFile(path.join(workspaceDir, "unrelated.txt"), "existing");
+    }
+    await fs.writeFile(path.join(rootDir, "a.txt"), "first");
+    await fs.writeFile(path.join(rootDir, "b.txt"), "second");
+    await fs.symlink("a.txt", path.join(rootDir, "shortcut"));
+    const stopped = new Error("Gateway stopped");
+    let interrupt = true;
+    const params = {
+      rootDir,
+      workspaceDir,
+      assertCurrent() {
+        owner.assertCurrent();
+        if (interrupt && existsSync(path.join(workspaceDir, "a.txt"))) {
+          throw stopped;
+        }
+      },
+    };
+    await expect(migrateSharedWorkspaceFiles(params)).rejects.toBe(stopped);
+    expect(await sharedWorkspaceFilesReady(params)).toBe(false);
+    await expect(fs.lstat(path.join(rootDir, "a.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(path.join(rootDir, "b.txt"), "utf8")).toBe("second");
+    await fs.writeFile(path.join(workspaceDir, "a.txt"), "newer");
+    interrupt = false;
+    await migrateSharedWorkspaceFiles(params);
+    expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+    expect(await fs.readFile(path.join(workspaceDir, "a.txt"), "utf8")).toBe("newer");
+    expect(await fs.readFile(path.join(workspaceDir, "b.txt"), "utf8")).toBe("second");
+    expect(await fs.readFile(path.join(workspaceDir, "shortcut"), "utf8")).toBe("newer");
+    await expect(fs.lstat(path.join(rootDir, "b.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it
+  .skipIf(!posixDirectoryAccess)
+  .each(
+    [false, true].flatMap((populated) =>
+      (["same", "different", "file"] as const).map((destination) => ({ populated, destination })),
+    ),
+  )(
+  "settles an interrupted published link with a populated destination $populated and a $destination conflict",
+  async ({ populated, destination }) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "sandboxes");
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    await fs.mkdir(workspaceDir, { recursive: true });
+    if (populated) {
+      await fs.writeFile(path.join(workspaceDir, "unrelated.txt"), "existing");
+    }
     await fs.writeFile(path.join(rootDir, "notes.txt"), "shared work");
     const sourceLink = path.join(rootDir, "shortcut");
     const publishedLink = path.join(workspaceDir, "shortcut");
