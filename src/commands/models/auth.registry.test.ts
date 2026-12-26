@@ -576,3 +576,88 @@ it("allowlist diagnostic keeps an alias's method and matches Gateway preflight",
   expect(hint("gateway", "fixture-lower", "device")).toContain("to enable sign-in");
   expect(hint("gateway", "fixture-mixed", "device")).toBeUndefined();
 });
+
+it("offline allowlist diagnostic uses setup eligibility for workspace plugins", async () => {
+  const root = fs.realpathSync(tempDirs.makeTempDir());
+  const writePlugin = (dir: string, id: string, provider: string, declared: boolean) => {
+    fs.mkdirSync(dir, { recursive: true });
+    writeFixtureJsonSync(path.join(dir, "openclaw.plugin.json"), {
+      id,
+      providers: [provider],
+      ...(declared
+        ? {
+            providerAuthChoices: [
+              { provider, method: "api-key", choiceId: `${id}-key`, appGuidedSecret: true },
+            ],
+          }
+        : {}),
+      configSchema: { type: "object" },
+    });
+    fs.writeFileSync(
+      path.join(dir, "index.cjs"),
+      `module.exports = {
+        id: ${JSON.stringify(id)},
+        register(api) {
+          api.registerProvider({
+            id: ${JSON.stringify(provider)},
+            label: "Fixture",
+            auth: [{
+              id: "api-key", label: "API key", kind: "custom",
+              async run() { throw new Error("started " + ${JSON.stringify(id)}); }
+            }]
+          });
+        }
+      };`,
+    );
+  };
+  const workspacePlugin = (id: string) => path.join(root, ".openclaw", "extensions", id);
+  const installedDir = path.join(root, "installed");
+  writePlugin(workspacePlugin("fixture-ws"), "fixture-ws", "ws-provider", true);
+  writePlugin(workspacePlugin("fixture-bare"), "fixture-bare", "bare-provider", false);
+  writePlugin(workspacePlugin("fixture-claim"), "fixture-claim", "shared-provider", true);
+  writePlugin(installedDir, "fixture-installed", "shared-provider", true);
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+  setActivePluginRegistry(createEmptyPluginRegistry());
+  const configWith = (plugins: { allow?: string[]; deny?: string[]; enabled?: boolean }) => ({
+    agents: { defaults: { workspace: root } },
+    plugins: { allow: ["some-other-plugin"], load: { paths: [installedDir] }, ...plugins },
+  });
+  const login = (provider: string, plugins = {}) =>
+    runModelsAuthLoginFlowCore({
+      provider,
+      method: "api-key",
+      agent: "main",
+      config: configWith(plugins),
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      prompter: createWizardPrompter({}),
+    });
+
+  for (const [provider, id, advice] of [
+    ["ws-provider", "fixture-ws", '"fixture-ws" (workspace plugin) to `plugins.allow` to enable'],
+    ["bare-provider", "fixture-bare", '"fixture-bare" (workspace plugin) to `plugins.allow`, then'],
+    [
+      "shared-provider",
+      "fixture-installed",
+      'Add "fixture-installed" to `plugins.allow` to enable',
+    ],
+  ] as const) {
+    await expect(login(provider)).rejects.toThrow(advice);
+    await expect(login(provider, { allow: ["some-other-plugin", id] })).rejects.toThrow(
+      `started ${id}`,
+    );
+  }
+  for (const plugins of [{ deny: ["fixture-ws"] }, { enabled: false }]) {
+    await expect(login("ws-provider", plugins)).rejects.toThrow("No provider plugins found");
+  }
+  const hint = (mode: "gateway" | "offline", workspaceDir: string) =>
+    resolveAllowlistBlockedProviderHint({
+      provider: "ws-provider",
+      config: configWith({}),
+      workspaceDir,
+      mode,
+    });
+  expect(hint("gateway", root)).toBeUndefined();
+  expect(hint("offline", path.join(root, "another-workspace"))).toBeUndefined();
+});

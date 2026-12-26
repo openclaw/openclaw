@@ -14,7 +14,10 @@ import {
   isProviderCliLoginChoiceStartable,
   matchesProviderLoginMethod,
 } from "../../plugins/provider-login-options.js";
-import { resolveOwningPluginIdsForProvider } from "../../plugins/providers.js";
+import {
+  resolveDiscoverableProviderOwnerPluginIds,
+  resolveOwningPluginIdsForProvider,
+} from "../../plugins/providers.js";
 import { resolvePluginProvidersCore } from "../../plugins/providers.runtime.js";
 import {
   resolvePluginSetupProviderCore,
@@ -143,7 +146,15 @@ export function resolveAllowlistBlockedProviderHint(params: {
       }) ??
       [];
     const normalizedConfig = normalizePluginsConfig(params.config.plugins);
-    const blockedOwners = [...ownerIds].filter((id) => {
+    const allowing = (ids: readonly string[]): OpenClawConfig => ({
+      ...params.config,
+      plugins: {
+        ...params.config.plugins,
+        allow: [...new Set([...normalizedConfig.allow, ...ids.map(normalizePluginPolicyId)])],
+      },
+    });
+    const originOf = (id: string) => snapshot.byPluginId.get(id)?.origin;
+    let blockedOwners = [...ownerIds].filter((id) => {
       const plugin = snapshot.byPluginId.get(id);
       if (!plugin) {
         return false;
@@ -152,32 +163,37 @@ export function resolveAllowlistBlockedProviderHint(params: {
         resolveManifestOwnerBasePolicyBlock({ plugin, normalizedConfig }) === "not-in-allowlist"
       );
     });
+    if (params.mode === "offline" && blockedOwners.length > 0) {
+      blockedOwners = resolveDiscoverableProviderOwnerPluginIds({
+        config: allowing(blockedOwners),
+        workspaceDir: params.workspaceDir,
+        pluginIds: blockedOwners,
+        registry: snapshot.index,
+        manifestRegistry: snapshot.manifestRegistry,
+      });
+      const installedOwners = blockedOwners.filter((id) => originOf(id) !== "workspace");
+      blockedOwners = installedOwners.length > 0 ? installedOwners : blockedOwners;
+    }
     if (blockedOwners.length === 0) {
       return undefined;
     }
-    const policyIds = blockedOwners
-      .map((id) => normalizePluginPolicyId(id))
-      .filter(Boolean)
-      .toSorted((a, b) => a.localeCompare(b));
-    if (policyIds.length === 0) {
-      return undefined;
-    }
-    const allowedWithOwners = [...new Set([...normalizedConfig.allow, ...policyIds])];
     const method = params.method?.trim().toLowerCase();
-    const choiceLookup = {
-      config: {
-        ...params.config,
-        plugins: { ...params.config.plugins, allow: allowedWithOwners },
-      },
+    const allChoices = resolveManifestDeclaredProviderAuthChoices({
+      config: allowing(blockedOwners),
       workspaceDir: params.workspaceDir,
       includeUntrustedWorkspacePlugins: false,
-      includeWorkspacePlugins: false,
-    };
-    const allChoices = resolveManifestDeclaredProviderAuthChoices(choiceLookup);
+      includeWorkspacePlugins: params.mode === "offline",
+    });
     const choices = allChoices.filter(
       (choice) => normalizeProviderId(choice.providerId) === normalized,
     );
-    const entries = policyIds.map((id) => `"${id}"`).join(", ");
+    const entries = blockedOwners
+      .map((id) => {
+        const label = originOf(id) === "workspace" ? " (workspace plugin)" : "";
+        return `"${normalizePluginPolicyId(id)}"${label}`;
+      })
+      .toSorted((a, b) => a.localeCompare(b))
+      .join(", ");
     const blocked = `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\``;
     const hint = `${blocked} to enable sign-in.`;
     if (params.mode === "gateway") {
@@ -189,6 +205,13 @@ export function resolveAllowlistBlockedProviderHint(params: {
       )
         ? hint
         : undefined;
+    }
+    const signInUndeclared = blockedOwners.some((id) => {
+      const plugin = snapshot.byPluginId.get(id);
+      return plugin && plugin.origin !== "bundled" && !plugin.providerAuthChoices?.length;
+    });
+    if (choices.length === 0 && signInUndeclared) {
+      return `${blocked}, then retry to see whether it offers sign-in.${method ? " If that method is not accepted, leave it out." : ""}`;
     }
     const isCredentialOnlySetupProvider = blockedOwners.some((id) =>
       (snapshot.byPluginId.get(id)?.setup?.providers ?? []).some(
