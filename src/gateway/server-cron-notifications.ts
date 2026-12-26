@@ -711,7 +711,9 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       if (!entry) {
         throw new Error("Automation owner conversation is unavailable");
       }
-      const reason = params.evt.error ?? params.evt.summary ?? "The run was skipped.";
+      const guidance =
+        params.evt.failureGuidance ??
+        "The main task did not start. Check Automation history before using Run now. If an automatic retry is pending, wait for it.";
       const result = await commitCronConversationResult({
         config: cfg,
         agentId,
@@ -722,9 +724,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         payloads: [
           {
             text: redactSensitiveText(
-              params.evt.failureGuidance
-                ? `Automation "${job.name}" ${params.evt.status === "skipped" ? "was skipped" : "failed"}: ${reason} ${params.evt.failureGuidance}`
-                : `Automation "${job.name}" did not start: ${reason} Check Automation history before using Run now. If an automatic retry is pending, wait for it.`,
+              `Automation "${job.name}" ${params.evt.status === "skipped" ? "skipped" : "failed"}\n${guidance}`,
             ),
           },
         ],

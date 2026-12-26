@@ -245,7 +245,10 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
                 "The trigger ran, but the main task did not start. Running again can repeat work.",
             }
           : {}),
-        error: "error" in admission ? admission.error : "The payload did not run.",
+        error:
+          "error" in admission
+            ? admission.error
+            : "Provider at http://model.invalid:1234 unavailable.",
       };
       dispatchCompletion(job, {
         evt,
@@ -261,6 +264,9 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       expect(webhookRequestBody()).toMatchObject(evt);
       expect(mocks.commitCronConversationResult).toHaveBeenCalledTimes(notice ? 1 : 0);
       if (notice) {
+        expect(
+          mocks.commitCronConversationResult.mock.calls[0]?.[0].payloads[0]?.text,
+        ).not.toContain("model.invalid");
         expect(mocks.commitCronConversationResult).toHaveBeenCalledWith(
           expect.objectContaining({
             idempotencyKey: `cron-failure-alert:prestart:cron:${job.id}:${runAtMs}`,

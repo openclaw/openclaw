@@ -260,27 +260,8 @@ export function projectChatSystemNotice(
       : undefined;
   if (automationKey || (mirror && readPluginNoticeData(item.message, "cron", "system-notice"))) {
     const text = extractTextCached(item.message) ?? "";
-    const savedCompletion = automationKey?.startsWith("cron-current-completion:");
-    const savedFailure =
-      savedCompletion &&
-      (text.endsWith("Running again can repeat work.") ||
-        text.endsWith("If an automatic retry is pending, wait for it."));
-    const prestart = automationKey?.startsWith("cron-failure-alert:prestart:");
-    if (prestart || savedFailure) {
-      const parts = /^(Automation ".+?" (?:did not start|failed|was skipped)): ([\s\S]+)$/u.exec(
-        text,
-      );
-      if (prestart || parts) {
-        return notice(readMessage()?.timestamp ?? 0, {
-          text: parts?.[1] ?? text,
-          description: parts?.[2],
-          failure: true,
-          startsTurn: true,
-        });
-      }
-    }
     const missedRun =
-      savedCompletion &&
+      automationKey?.startsWith("cron-current-completion:") &&
       /^Automation ".+" did not start: /u.test(text) &&
       text.endsWith("Check automation history, resolve the cause, then run it again.");
     if (mirror || missedRun || automationKey?.startsWith("cron-failure-alert:")) {

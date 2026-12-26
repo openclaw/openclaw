@@ -289,22 +289,20 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
   expect(render([missed], [])).toMatchObject([
     { kind: "notice", failure: true, text: "“Inventory check” couldn’t start" },
   ]);
+  const report = {
+    ...completion,
+    content:
+      'Automation "Inventory check" failed: Yesterday’s import failed. Running again can repeat work.',
+  };
+  expect(render([report], [])).toMatchObject([{ kind: "group", role: "assistant" }]);
   const partial = {
     ...completion,
-    content: 'Automation "Inventory check" failed: The trigger ran. Running again can repeat work.',
+    idempotencyKey: "cron-failure-alert:prestart:cron:inventory:1",
+    content: 'Automation "Inventory check" failed\nThe trigger ran. Running again can repeat work.',
   };
-  for (const item of [
-    partial,
-    {
-      ...partial,
-      idempotencyKey: "cron-failure-alert:prestart:cron:inventory:1",
-      content: 'Automation "Inventory check" was skipped: The trigger ran.',
-    },
-  ]) {
-    expect(render([item], [])).toMatchObject([
-      { kind: "notice", failure: true, description: expect.stringContaining("The trigger ran.") },
-    ]);
-  }
+  expect(render([partial], [])).toMatchObject([
+    { kind: "notice", failure: true, description: expect.stringContaining("The trigger ran.") },
+  ]);
   const alert = { ...message, idempotencyKey: "cron-failure-alert:inventory:1" };
   expect(render([completion], [])).toMatchObject([{ kind: "group", role: "assistant" }]);
   expect(render([alert], [])).toMatchObject([
