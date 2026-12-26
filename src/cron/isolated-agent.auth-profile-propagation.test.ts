@@ -164,6 +164,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   const savedCases = [
     "user",
     "auto",
+    "current",
     "removed",
     "replaced",
     "other subscription",
@@ -301,9 +302,17 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
         }),
       );
     }
+    if (kind === "current") {
+      const sessionEntry = h.makeCronSessionEntry({
+        authProfileOverride: platformId,
+        authProfileOverrideSource: "user",
+      });
+      h.resolveCronSessionMock.mockReturnValue(h.makeCronSession({ sessionEntry }));
+    }
     const run = runWithConfig(
       cfg,
       makeAuthJob({
+        ...(kind === "current" ? { sessionTarget: "current", sessionKey: "agent:main:work" } : {}),
         inferenceBinding: {
           source,
           provider: "openai",

@@ -614,7 +614,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             agentRuntime: effectiveAgentRuntime,
             ...(configuredProfileId ? { configuredProfileId } : {}),
             agentDir,
-            cronSession,
+            cronSession: subscriptionPin ? undefined : cronSession,
             sessionKey: agentSessionKey,
             isNewSession: cronSession.isNewSession && input.job.sessionTarget !== "isolated",
             transferAuth: transferredCronAuthContext(

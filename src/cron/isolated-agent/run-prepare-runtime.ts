@@ -160,7 +160,7 @@ export async function resolveCronAuthSelection(params: {
   agentRuntime: string;
   configuredProfileId?: string;
   agentDir: string;
-  cronSession: MutableCronSession;
+  cronSession?: MutableCronSession;
   sessionKey: string;
   isNewSession: boolean;
   transferAuth?: ReturnType<typeof transferredCronAuthContext>;
@@ -177,10 +177,10 @@ export async function resolveCronAuthSelection(params: {
     ...(params.configuredProfileId ? { configuredProfileId: params.configuredProfileId } : {}),
     nativeAuthProfileIds,
     agentDir: params.agentDir,
-    sessionEntry: params.cronSession.sessionEntry,
-    sessionStore: params.cronSession.store,
+    sessionEntry: params.cronSession?.sessionEntry,
+    sessionStore: params.cronSession?.store,
     sessionKey: params.sessionKey,
-    storePath: params.cronSession.storePath,
+    storePath: params.cronSession?.storePath,
     isNewSession: params.isNewSession,
     ...params.transferAuth,
   });
