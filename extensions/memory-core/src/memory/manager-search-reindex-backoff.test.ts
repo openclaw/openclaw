@@ -233,40 +233,47 @@ describe("memory maintenance reindex backoff", () => {
     },
   );
 
-  it("rebuilds an older sessions-only index in the background", async () => {
-    const session = { sessionId: "sessions-only", sessionKey: "agent:main:chat:sessions-only" };
-    const manager = await fixture.getPersistentManager(
-      fixture.createConfig({
+  it.each([false, true])(
+    "rebuilds an older sessions-only index (reopened=%s)",
+    async (reopened) => {
+      const session = { sessionId: "sessions-only", sessionKey: "agent:main:chat:sessions-only" };
+      const cfg = fixture.createConfig({
         provider: "openai",
         sources: ["sessions"],
         sessionMemory: true,
         minScore: 0,
         cacheEnabled: false,
-      }),
-    );
-    await fixture.seedSessionTranscript({
-      ...session,
-      messages: [{ role: "user", timestamp: 1, content: "Amethyst upgrade marker." }],
-    });
-    await manager.sync({ reason: "baseline", force: true });
-    memoryIndexFixtureWriter(manager).exec(oldChunking);
-    const hit = [expect.objectContaining({ source: "sessions" })];
-    const release = createDeferred<void>();
-    fixture.provider.beforeEmbedBatch = () => release.promise;
-    try {
-      expect(await manager.search("amethyst")).toEqual(hit);
-      expect(manager.status().custom?.indexIdentity).toMatchObject({ status: "mismatched" });
-    } finally {
-      release.resolve();
-    }
-    await vi.waitFor(
-      async () => {
+      });
+      let manager = await fixture.getPersistentManager(cfg);
+      await fixture.seedSessionTranscript({
+        ...session,
+        messages: [{ role: "user", timestamp: 1, content: "Amethyst upgrade marker." }],
+      });
+      await manager.sync({ reason: "baseline", force: true });
+      memoryIndexFixtureWriter(manager).exec(oldChunking);
+      if (reopened) {
+        await manager.close();
+        await memory.closeAllMemorySearchManagers();
+        manager = await fixture.getFreshManager(cfg);
+      }
+      const hit = [expect.objectContaining({ source: "sessions" })];
+      const release = createDeferred<void>();
+      fixture.provider.beforeEmbedBatch = () => release.promise;
+      try {
         expect(await manager.search("amethyst")).toEqual(hit);
-        expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
-      },
-      { timeout: 30_000, interval: 50 },
-    );
-  });
+        expect(manager.status().custom?.indexIdentity).toMatchObject({ status: "mismatched" });
+      } finally {
+        release.resolve();
+      }
+      await vi.waitFor(
+        async () => {
+          expect(await manager.search("amethyst")).toEqual(hit);
+          expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+        },
+        { timeout: 30_000, interval: 50 },
+      );
+    },
+  );
 
   it.each([false, true])("publishes queued sessions during backoff (force=%s)", async (force) => {
     const sessionId = "queued-cooldown";
