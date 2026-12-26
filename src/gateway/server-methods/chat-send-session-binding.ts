@@ -2,6 +2,7 @@ import type {
   InternalGetReplyOptions,
   ReplySessionBinding,
 } from "../../auto-reply/reply/get-reply.types.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { createAbortError } from "../../infra/abort-signal.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
@@ -16,6 +17,7 @@ import {
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { bindSessionControllerEntryTarget } from "../../sessions/session-controller.state.js";
+import { readChatSendSessionAdoption } from "../chat-send-session-adoption.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 // Native initialization may create the SID after admission. Only the original
@@ -81,6 +83,9 @@ export function createChatSendSessionInitialization(params: {
   sessionKey: string;
   agentId: string;
   needsCreationBinding: boolean;
+  assertAdoptedSessionSettings: (
+    entry: Pick<SessionEntry, "permissionMode" | "toolOverrides">,
+  ) => void;
   authorization: GatewayRequestHandlerOptions["sessionMutationAuthorization"];
   getSessionInitializationOptions: () => Pick<
     InternalGetReplyOptions,
@@ -94,10 +99,14 @@ export function createChatSendSessionInitialization(params: {
 }): () => ReturnType<typeof params.getSessionInitializationOptions> &
   Pick<
     InternalGetReplyOptions,
-    "bindSessionCreation" | "onDatabaseRegistration" | "onSessionCreated"
+    | "adoptConcurrentSessionCreation"
+    | "bindSessionCreation"
+    | "onDatabaseRegistration"
+    | "onSessionCreated"
   > {
   const { authorization } = params;
   const target = { sessionKey: params.sessionKey, agentId: params.agentId };
+  const adoptConcurrentSessionCreation = readChatSendSessionAdoption(authorization);
   return () => ({
     ...params.getSessionInitializationOptions(),
     onDatabaseRegistration: authorization?.followRegistration
@@ -110,6 +119,15 @@ export function createChatSendSessionInitialization(params: {
             return authorization.assertCurrent;
           },
           onSessionCreated: authorization.recordCreatedSession,
+          ...(adoptConcurrentSessionCreation
+            ? {
+                adoptConcurrentSessionCreation: async () =>
+                  await adoptConcurrentSessionCreation({
+                    ...target,
+                    assertAdoptedEntry: params.assertAdoptedSessionSettings,
+                  }),
+              }
+            : {}),
         }
       : {}),
   });

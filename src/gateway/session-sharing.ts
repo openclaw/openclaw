@@ -11,6 +11,7 @@ import type { SessionPendingInputAuthorityFacts } from "../config/sessions/sessi
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
+import { chatAdoption } from "./chat-send-session-adoption.js";
 import {
   authorizeGatewaySessionCreation,
   operatorSessionCap,
@@ -99,6 +100,7 @@ export {
 
 export function resolveSessionMutationAuthorization(request: SessionMutationAuthorizationParams): {
   authorization?: SessionMutationAuthorization;
+  adoptCreatedChatTarget?: ReturnType<typeof chatAdoption>;
   error: ErrorShape | null;
 } {
   const requestPreparation = prepareSessionMutationAuthorizationRequest(request);
@@ -702,5 +704,6 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
     },
     () => consuming.sharing!,
   );
-  return { error: null, authorization };
+  const adopt = chatAdoption(params, chatTarget, withSelectedStorage, assertTargetCurrent);
+  return { error: null, authorization, ...(adopt && { adoptCreatedChatTarget: adopt }) };
 }

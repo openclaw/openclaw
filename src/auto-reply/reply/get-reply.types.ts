@@ -126,6 +126,7 @@ type InternalReplySessionOptions = {
   /** Follow the admitted turn's own first-store registration in its retained request facts. */
   onDatabaseRegistration?: AgentDatabaseRequestExecutionSource["onRegistryChange"];
   onSessionCreated?: (created: SessionEntryCreationCommit) => void;
+  adoptConcurrentSessionCreation?: () => Promise<void>;
 
   /** Receives the LLM's own final response text — pre-delivery-normalization, sentinels included. */
   onRawLlmResponse?: (response: string) => void;
