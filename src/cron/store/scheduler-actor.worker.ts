@@ -618,7 +618,7 @@ export function runCronSchedulerInWorker(
           maxConcurrentRuns: DEFAULT_CRON_MAX_CONCURRENT_RUNS,
           schedulingPaused: input.paused,
           preparingAgentIds: snapshot.config.preparingAgentIds,
-          busyConversationJobIds: snapshot.config.busyConversationJobIds,
+          deferredJobIds: snapshot.config.deferredJobIds,
           memoryAllowsExtraRun: snapshot.config.memoryAllowsExtraRun,
           providerBackoff: snapshot.config.providerBackoff,
           hostProcessId: snapshot.config.hostProcessId,
