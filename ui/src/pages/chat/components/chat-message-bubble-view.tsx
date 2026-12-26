@@ -231,7 +231,11 @@ export function GroupedMessage(props: {
                       {t("chat.queue.states.waitingToSend")}
                     </span>
                   </Show>
-                  <Show when={readMessageWorkContext(state().message)}>
+                  <Show
+                    when={
+                      !props.options.hideAttachedContext && readMessageWorkContext(state().message)
+                    }
+                  >
                     <MessageWorkContext message={state().message} />
                   </Show>
                 </>
