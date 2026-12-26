@@ -35,6 +35,22 @@ import {
 import { isCodexTurnContextHandoff } from "./test-support.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 
+const fullRead = vi.hoisted(() => ({ fails: false }));
+vi.mock("./attempt-context.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./attempt-context.js")>();
+  return {
+    ...actual,
+    readMirroredSessionHistoryMessages: async (
+      params: Parameters<typeof actual.readMirroredSessionHistoryMessages>[0],
+    ) => {
+      if (fullRead.fails && !params.startAtSecondNewest) {
+        throw new Error("FULL_READ_FAILED");
+      }
+      return await actual.readMirroredSessionHistoryMessages(params);
+    },
+  };
+});
+
 setupRunAttemptTestHooks();
 
 type RecordedRequest = { method: string; params: unknown };
@@ -558,6 +574,7 @@ it.each([
   { setup: "default", hostSeed: false, why: "for new tools" },
   { setup: "host-seeded", hostSeed: true, why: "for new tools" },
   { setup: "default", hostSeed: false, why: "when the next message fills it" },
+  { setup: "default", hostSeed: false, why: "after its first history read failed" },
 ])("skips compacted rows until a $setup thread is replaced $why", async ({ hostSeed, why }) => {
   const { params, previous } = hostSeedParams();
   params.contextTokenBudget = 200_000;
@@ -609,7 +626,7 @@ it.each([
   const muchLater = later + 120_000;
   await appendSqliteHistoryMessage(params, userMessage("LATER_QUESTION", muchLater));
   await appendSqliteHistoryMessage(params, previous("LATER_ANSWER", muchLater + 1));
-  if (why !== "for new tools") {
+  if (why === "when the next message fills it") {
     const rollout = path.join(
       params.agentDir!,
       "codex-home",
@@ -630,13 +647,26 @@ it.each([
     });
   }
   replacing = true;
+  if (why === "after its first history read failed") {
+    fullRead.fails = true;
+    await runCodexAppServerAttempt({ ...params, runId: "codex-read-fails" }).catch(() => undefined);
+    fullRead.fails = false;
+    expect((await readCodexAppServerBinding(params.sessionFile))?.threadId).toBe(
+      "thread-selected-1",
+    );
+  }
   params.prompt = `LATER_PROMPT ${"y".repeat(40_000)}`;
-  const replaced = await runTurn(params, harness, "codex-replaced", "thread-selected-2");
+  const replaced = await runTurn(
+    params,
+    harness,
+    "codex-replaced",
+    why === "after its first history read failed" ? "thread-selected-3" : "thread-selected-2",
+  );
   const threadStart = replaced.find(({ method }) => method === "thread/start");
   expect(threadStart).toBeDefined();
   expect(JSON.stringify(replaced)).toContain("ORIGINAL_GOAL");
   expect(JSON.stringify(replaced)).toContain("LATER_ANSWER");
-  if (why !== "for new tools") {
+  if (why === "when the next message fills it") {
     expect(JSON.stringify(threadStart)).toContain("HOOK_SAW_GOAL");
   }
 });
