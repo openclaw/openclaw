@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { inspectServiceRuntimeIntent } from "../cli/daemon-cli/status.runtime-intent.js";
+import * as containerEnvironment from "../infra/container-environment.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { createConfigMachineStateStep } from "../infra/state-migrations.config-machine-state-step.js";
@@ -90,10 +91,14 @@ describe("runtime pin migration before service resume", () => {
           expect(warning).toContain("OPENCLAW_PROFILE");
           expect(warning).toContain("HOME");
           expect(warning).toContain("Service database path shown above");
+          expect(warning).toContain("original container network");
+          expect(warning).toContain("database is reachable");
           expect(warning).not.toContain("--container gateway-test");
         } else {
           const disable = "openclaw --profile test-service gateway stop --disable";
           expect(warning).toContain(disable);
+          expect(warning).toContain("--force");
+          expect(warning).toContain("only after that command succeeds");
           expect(warning.indexOf(disable)).toBeLessThan(warning.indexOf("doctor --fix"));
         }
         expect(warning).toContain("no service is registered");
@@ -103,6 +108,28 @@ describe("runtime pin migration before service resume", () => {
       });
     },
   );
+
+  it("shows container recovery guidance when Doctor runs inside a container without a hint", async () => {
+    vi.spyOn(containerEnvironment, "isContainerEnvironment").mockReturnValue(true);
+    await withOpenClawTestState({ label: "runtime-pin-direct-container" }, async (state) => {
+      withDaemonRuntimePinStore(state.env, true, () => undefined);
+      const file = resolveDaemonRuntimePinStorePath(state.env);
+      await fs.truncate(file, 100);
+      const result = await createConfigMachineStateStep({
+        config: {},
+        configPath: state.configPath,
+        configIncludedPaths: [],
+        stateDir: state.stateDir,
+        env: { ...state.env, OPENCLAW_PROFILE: "test-service" },
+      }).run();
+      expect(result.warnings).toHaveLength(1);
+      const [warning] = result.warnings;
+      expect(warning).toContain("separate repair container");
+      expect(warning).toContain("same user and original environment");
+      expect(warning).toContain("original container network");
+      expect(warning).toContain(file);
+    });
+  });
 
   it.each(["pins", "shared"] as const)(
     "attributes locked migration damage to the %s store",
