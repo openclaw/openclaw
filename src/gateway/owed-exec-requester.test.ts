@@ -952,6 +952,7 @@ describe("a running command's result", () => {
         }),
       );
     }
+    const gatewayReady = vi.fn(() => true);
     const start = async (senderId?: string) => {
       const process = createProcessSessionFixture({ id: randomUUID(), backgrounded: true });
       Object.assign(process, {
@@ -967,6 +968,7 @@ describe("a running command's result", () => {
             sessionKey,
             sessionEventDelivery: options.publicReply ? undefined : false,
             sessionEventModel: runModel,
+            gatewayContextResolver: () => (gatewayReady() ? exec.context : undefined),
           },
           () =>
             handoff.captureSessionEventTargetForHost(agentId, sessionKey, {
@@ -990,7 +992,7 @@ describe("a running command's result", () => {
     }
     return {
       target: exec.target,
-      gateway: exec.context,
+      gatewayReady,
       requester,
       setRole: async (scopes: Role["scopes"], more: Partial<Role> = options.role ?? {}) => {
         const next = role(scopes, more);
@@ -998,9 +1000,9 @@ describe("a running command's result", () => {
         setRuntimeConfigSnapshot(next);
         await publishCanonicalUserChannelPolicy(next.gateway, undefined);
       },
-      finish: (resolve = exec.context.resolveGatewayContext) =>
+      finish: () =>
         wakesDuring(() =>
-          withPluginRuntimeGatewayContextResolver(resolve, () =>
+          withPluginRuntimeGatewayContextResolver(exec.context.resolveGatewayContext, () =>
             Promise.all(
               processes.map((process) => execNotify.maybeNotifyOnExit(process, "completed", false)),
             ),
@@ -1077,28 +1079,21 @@ describe("a running command's result", () => {
     it("stays saved until the Gateway can check their rights", () =>
       withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
         const exec = await runningExec(stateDir, { requester: true, linked: ["222"] });
-        const context = exec.gateway.resolveGatewayContext?.();
-        const states: unknown[] = [];
-        using admit = vi.spyOn(execNotify, "captureOwedRequesterTarget");
-        let asked = 0;
-        const wakes = await exec.finish(() => {
-          asked += 1;
-          if (asked === 1) {
-            states.push(rows(exec));
-            return undefined;
-          }
-          return context;
+        const before: ReturnType<typeof rows>[] = [];
+        exec.gatewayReady.mockImplementationOnce(() => {
+          before.push(rows(exec));
+          return false;
         });
-        process.stderr.write(
-          `PROBE unavailable asked=${asked} admit=${admit.mock.calls.length} rows=${JSON.stringify(await Promise.all(states))} wakes=${wakes.length} after=${JSON.stringify(await rows(exec))}\n`,
-        );
-        expect(wakes).toHaveLength(1);
+        const [wake, ...others] = await exec.finish();
+        expect(await Promise.all(before)).toEqual([[{ state: "queued", endCause: undefined }]]);
+        expect(others).toEqual([]);
+        expect(authorityOf(wake)?.scopes).toEqual(["operator.write"]);
       }));
 
     it.each([
       { senders: ["222", "222"], turns: 1 },
       { senders: ["222", "333"], turns: 2 },
-    ])("keeps each sender's own rights when $senders finish together", ({ senders }) =>
+    ])("keeps each sender's own rights when $senders finish together", ({ senders, turns }) =>
       withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
         const exec = await runningExec(stateDir, {
           requester: true,
@@ -1106,8 +1101,11 @@ describe("a running command's result", () => {
           role: { sessions: { others: "write" } },
         });
         const wakes = await exec.finish();
-        process.stderr.write(
-          `PROBE two ${senders} wakes=${JSON.stringify(wakes.map((w) => [w.text.split("\n").length, authorityOf(w)?.profileId === exec.requester.id]))} after=${JSON.stringify(await rows(exec))}\n`,
+        const people = wakes.map((wake) => authorityOf(wake)?.profileId);
+        expect(new Set(people).size).toBe(turns);
+        expect(people).toContain(exec.requester.id);
+        expect(wakes.map(({ text }) => text.split("\n").length)).toEqual(
+          Array.from({ length: turns }, () => senders.length / turns),
         );
       }),
     );
@@ -1125,9 +1123,10 @@ describe("a running command's result", () => {
           });
           await exec.setRole(["operator.write"], allow("test-provider/other"));
           const wakes = await exec.finish();
-          process.stderr.write(
-            `PROBE models linked=${linked} wakes=${wakes.length} old=${wakes[0] && authorityOf(wakes[0])?.modelPolicy?.allows(runModel)} other=${wakes[0] && authorityOf(wakes[0])?.modelPolicy?.allows({ provider: "test-provider", model: "other" })} rows=${JSON.stringify(await rows(exec))}\n`,
-          );
+          expect(wakes).toHaveLength(1);
+          const models = authorityOf(wakes[0])?.modelPolicy;
+          expect(models?.allows(runModel)).toBe(false);
+          expect(models?.allows({ provider: "test-provider", model: "other" })).toBe(true);
         }),
     );
 

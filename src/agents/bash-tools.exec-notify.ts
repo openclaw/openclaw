@@ -39,6 +39,7 @@ import {
 import { logInfo, logWarn } from "../logger.js";
 import {
   bindGatewayContextResolver,
+  getGatewayContextResolver,
   getInProcessGatewayRequestContext,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
@@ -598,8 +599,10 @@ async function notifyOnExit(
               return undefined;
             }
           };
+          const readGateway =
+            getGatewayContextResolver(target) ?? resolveGatewayContext()?.resolveGatewayContext;
           const admitRequester = (source: unknown, assertCurrent = () => {}) =>
-            captureOwedRequesterTarget(owed.to, source, resolveGatewayContext(), assertCurrent);
+            captureOwedRequesterTarget(owed.to, source, readGateway?.(), assertCurrent);
           const wake: OwedWake = {
             owed,
             sessionId: target.sessionId,
