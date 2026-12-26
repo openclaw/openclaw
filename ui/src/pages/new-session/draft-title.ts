@@ -16,12 +16,15 @@ type DraftTitleInput = {
   model?: string;
 };
 
+const TITLE_MESSAGE_LIMIT = 1_000;
+
 function sameDraft(left: DraftTitleInput | null, right: DraftTitleInput | null): boolean {
   return (
     left?.client === right?.client &&
     left?.agentId === right?.agentId &&
     left?.ownerKey === right?.ownerKey &&
-    left?.message === right?.message &&
+    (left && truncateUtf16Safe(left.message, TITLE_MESSAGE_LIMIT)) ===
+      (right && truncateUtf16Safe(right.message, TITLE_MESSAGE_LIMIT)) &&
     left?.model === right?.model
   );
 }
@@ -36,9 +39,11 @@ export function createNewSessionTitle(
   },
 ) {
   let current: DraftTitleInput | null = null;
+  let lastObserved: DraftTitleInput | null = null;
   let title: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active = false;
+  let editedWhileActive = false;
   let pending = false;
   let readyAt = 0;
   let disposed = false;
@@ -66,6 +71,8 @@ export function createNewSessionTitle(
   };
 
   function sync(input: DraftTitleInput | null) {
+    const messageChanged = lastObserved?.message !== input?.message;
+    lastObserved = input;
     const next =
       input &&
       input.message.length >= 12 &&
@@ -74,6 +81,16 @@ export function createNewSessionTitle(
         ? input
         : null;
     if (sameDraft(current, next)) {
+      if (next && messageChanged && (pending || active || !title?.trim())) {
+        clearTimeout(timer);
+        readyAt = Date.now() + 1_000;
+        if (active) {
+          editedWhileActive = true;
+        } else {
+          pending = true;
+        }
+        schedule();
+      }
       return;
     }
     clearTimeout(timer);
@@ -98,12 +115,13 @@ export function createNewSessionTitle(
     }
     pending = false;
     active = true;
+    editedWhileActive = false;
     try {
       const result = await preparing.client.request<{ title: string | null }>(
         "sessions.title.prepare",
         {
           agentId: preparing.agentId,
-          message: truncateUtf16Safe(preparing.message, 1_000),
+          message: truncateUtf16Safe(preparing.message, TITLE_MESSAGE_LIMIT),
           ...(preparing.model ? { model: preparing.model } : {}),
         },
         { timeoutMs: 20_000 },
@@ -113,6 +131,9 @@ export function createNewSessionTitle(
       }
     } catch {
     } finally {
+      if (current === preparing && !title?.trim() && editedWhileActive) {
+        pending = true;
+      }
       active = false;
       schedule();
     }
@@ -143,6 +164,6 @@ export function createNewSessionTitle(
       message: submission.message.trim(),
       model: place.modelControl.modelForSubmission(),
     };
-    return sameDraft(input, submitted) ? null : input;
+    return sameDraft(input, submitted) && input.message === submitted?.message ? null : input;
   }
 }
