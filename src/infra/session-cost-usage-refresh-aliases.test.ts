@@ -98,7 +98,7 @@ it("scans each SQLite history once across aliases and worker restarts", async ()
   });
 }, 30_000);
 
-it("reuses only the untouched statistics prefix when write-through advances or fails", async () => {
+it("skips statistics recounts when write-through advances, carries a rewrite, or fails", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const probe = await observeUsageWorkerReads(state.stateDir, []);
     await probe.run(async () => {
@@ -166,6 +166,19 @@ it("reuses only the untouched statistics prefix when write-through advances or f
         appendTranscriptEventsInTransaction(owner, scope, [reply("second", "first", 5)], options),
       );
       await refresh(0);
+      const edited = question(1);
+      write((owner) => {
+        const generation = rewriteSqliteTranscriptEventRowsInTransaction(owner, scope, [
+          {
+            seq: 2,
+            expectedEventJson: JSON.stringify(edited),
+            event: { ...edited, message: { ...edited.message, content: "QUESTION" } },
+          },
+        ]);
+        expect(generation).toBeDefined();
+        appendTranscriptEventsInTransaction(owner, scope, [reply("third", "second", 11)], options);
+      });
+      await refresh(0);
       const first = question(0);
       write((owner) => {
         const generation = rewriteSqliteTranscriptEventRowsInTransaction(owner, scope, [
@@ -184,7 +197,7 @@ it("reuses only the untouched statistics prefix when write-through advances or f
         BEGIN SELECT RAISE(ABORT, 'usage test failure'); END`);
       try {
         write((owner) =>
-          appendTranscriptEventsInTransaction(owner, scope, [reply("third", "second", 7)], options),
+          appendTranscriptEventsInTransaction(owner, scope, [reply("fourth", "third", 7)], options),
         );
       } finally {
         db.exec("DROP TRIGGER fail_usage");
@@ -196,7 +209,7 @@ it("reuses only the untouched statistics prefix when write-through advances or f
         sessions: [{ sessionFile: file }],
         requestRefresh: false,
       });
-      expect(cached.summaries).toMatchObject([{ totalTokens: 15 }]);
+      expect(cached.summaries).toMatchObject([{ totalTokens: 26 }]);
     });
   });
 }, 30_000);

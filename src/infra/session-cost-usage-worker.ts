@@ -221,16 +221,13 @@ export async function executeUsageCostWorker(
               !Number.isSafeInteger(source.appliedSeq) ||
               source.appliedSeq < checkpoint.maxSeq ||
               source.checkpointMtimeMs === null ||
-              !matchesUsageCostSqliteMutation(checkpoint, {
-                mtimeMs: source.checkpointMtimeMs,
-                generation: source.checkpointGeneration,
-              })))
+              source.checkpointMtimeMs !== checkpoint.mtimeMs ||
+              (source.appliedSeq === checkpoint.maxSeq &&
+                source.checkpointGeneration !== (checkpoint.generation ?? null))))
         ) {
           checkpoints.push(undefined);
           continue;
         }
-        // Write-through may advance the usage rows beyond the statistics checkpoint.
-        // Only the statistics reader can reuse that prefix. Rollup replay still needs equality.
         const { eventCount, maxSeq, size, mtimeMs, generation, rewriteUpdatedAtMs } = checkpoint;
         checkpoints.push({
           eventCount,
