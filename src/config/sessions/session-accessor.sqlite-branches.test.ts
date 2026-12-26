@@ -467,6 +467,78 @@ describe("SQLite session branches", () => {
     );
   });
 
+  it("finishes a branch scan after its viewer times out", async () => {
+    const { scope } = await createSession();
+    const read = transcriptWorker.runSessionBranchSummaryWorkerRequest;
+    const entered = createTestCheckpoint();
+    const release = createDeferredCore();
+    const reads = vi
+      .spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest")
+      .mockImplementationOnce(async (request) => {
+        entered.resolve();
+        await release.promise;
+        return read(request);
+      });
+    const controller = new AbortController();
+    const timedOut = listSessionBranches({ ...scope, signal: controller.signal });
+    await entered.waitBefore(timedOut, "Branch scan did not start");
+    controller.abort();
+    await expect(timedOut).resolves.toEqual({ status: "failed" });
+
+    const signal = new AbortController().signal;
+    const retry = listSessionBranches({ ...scope, signal });
+    release.resolve();
+    const branches = requireBranches(await retry);
+    expect(reads).toHaveBeenCalledOnce();
+
+    const active = branches.find((branch) => branch.active);
+    assert(active);
+    await appendTranscriptMessage(scope, {
+      eventId: "after-timeout",
+      parentId: active.leafEntryId,
+      message: { role: "user", content: "After the timeout" },
+    });
+    expectActiveBranch(
+      await listSessionBranches({ ...scope, signal }),
+      "after-timeout",
+      "After the timeout",
+    );
+    expect(reads.mock.lastCall?.[0].previous?.branches).toEqual(branches);
+  });
+
+  it("reads only the new tail when a write lands during a branch scan", async () => {
+    const { scope } = await createSession();
+    const read = transcriptWorker.runSessionBranchSummaryWorkerRequest;
+    const entered = createTestCheckpoint();
+    const release = createDeferredCore();
+    const reads = vi
+      .spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest")
+      .mockImplementationOnce(async (request) => {
+        const snapshot = await read(request);
+        entered.resolve();
+        await release.promise;
+        return snapshot;
+      });
+    const first = listSessionBranches({ ...scope, signal: new AbortController().signal });
+    await entered.waitBefore(first, "Branch scan did not start");
+    await appendTranscriptMessage(scope, {
+      eventId: "during-scan",
+      message: { role: "user", content: "During the scan" },
+    });
+    const controller = new AbortController();
+    const abandoned = listSessionBranches({ ...scope, signal: controller.signal });
+    const second = listSessionBranches({ ...scope, signal: new AbortController().signal });
+    controller.abort();
+    await expect(abandoned).resolves.toEqual({ status: "failed" });
+    expect(reads).toHaveBeenCalledOnce();
+
+    release.resolve();
+    const branches = requireBranches(await first);
+    expectActiveBranch(await second, "during-scan", "During the scan");
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(reads.mock.lastCall?.[0].previous?.branches).toEqual(branches);
+  });
+
   it("cancels queued cold branch reads and reuses summaries after restoration", async ({
     signal,
   }) => {

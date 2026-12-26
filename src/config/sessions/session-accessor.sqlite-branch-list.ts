@@ -1,10 +1,11 @@
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { readSqliteDatabaseWriteTokenForPath } from "../../infra/sqlite-database-admission.js";
-import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import {
   cacheSessionBranchSummaries,
   cloneSessionBranchSummaries,
   readCachedSessionBranchSummaries,
+  type SessionBranchSummaryReadRequest,
   type SessionBranchSummaryReadResult,
 } from "./session-accessor.sqlite-branches.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope-helpers.js";
@@ -14,7 +15,33 @@ import { captureSessionActorStorageOwner } from "./session-actor-storage-binding
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 
-const pendingBranchReads = new Map<string, Promise<SessionBranchSummaryReadResult>>();
+type PendingBranchRead = {
+  writeToken: string | undefined;
+  snapshot: Promise<SessionBranchSummaryReadResult>;
+};
+
+const pendingBranchReads = new Map<string, PendingBranchRead>();
+
+function startBranchRead(
+  key: string,
+  writeToken: string | undefined,
+  request: SessionBranchSummaryReadRequest,
+): PendingBranchRead {
+  const read = async () => {
+    const { runSessionBranchSummaryWorkerRequest } =
+      await import("./session-transcript-worker-runtime.js");
+    const snapshot = await runSessionBranchSummaryWorkerRequest(request);
+    if (snapshot.status === "ok") {
+      cacheSessionBranchSummaries(request.database.path, request.sessionKey, writeToken, snapshot);
+    }
+    return snapshot;
+  };
+  const pending = { writeToken, snapshot: read() };
+  pendingBranchReads.set(key, pending);
+  const evict = () => pendingBranchReads.delete(key);
+  void pending.snapshot.then(evict, evict);
+  return pending;
+}
 
 export async function listSessionBranches(
   params: SessionBranchListParams,
@@ -58,28 +85,37 @@ export async function listSessionBranches(
     );
     const options = toDatabaseOptions(resolved);
     const database = { agentId: options.agentId, path: resolveOpenClawAgentSqlitePath(options) };
-    const writeToken = readSqliteDatabaseWriteTokenForPath(database.path);
-    const cached = readCachedSessionBranchSummaries(database.path, sourceKey, writeToken);
-    if (writeToken !== undefined && cached?.writeToken === writeToken) {
-      return { status: "ok", branches: cached.branches };
-    }
-    const key = JSON.stringify([database.path, sourceKey, writeToken]);
-    const load = async () => {
-      const { runSessionBranchSummaryWorkerRequest } =
-        await import("./session-transcript-worker-runtime.js");
-      const read = () =>
-        runSessionBranchSummaryWorkerRequest(
-          {
-            database,
-            sessionKey: sourceKey,
-            previous: cached,
-          },
+    const key = JSON.stringify([database.path, sourceKey]);
+    let restored = false;
+    for (;;) {
+      const writeToken = readSqliteDatabaseWriteTokenForPath(database.path);
+      const cached = readCachedSessionBranchSummaries(database.path, sourceKey, writeToken);
+      if (writeToken !== undefined && cached?.writeToken === writeToken) {
+        return { status: "ok", branches: cached.branches };
+      }
+      let pending = pendingBranchReads.get(key);
+      if (pending && pending.writeToken !== writeToken) {
+        await racePromiseWithAbortSignal(
+          pending.snapshot.then(
+            () => {},
+            () => {},
+          ),
           params.signal,
         );
+        continue;
+      }
+      pending ??= startBranchRead(key, writeToken, {
+        database,
+        sessionKey: sourceKey,
+        previous: cached,
+      });
       try {
-        return await read();
+        const snapshot = await racePromiseWithAbortSignal(pending.snapshot, params.signal);
+        return snapshot.status === "ok"
+          ? { status: "ok", branches: cloneSessionBranchSummaries(snapshot.branches) }
+          : snapshot;
       } catch (error) {
-        if (!(error instanceof SessionTranscriptColdError)) {
+        if (restored || !(error instanceof SessionTranscriptColdError)) {
           throw error;
         }
         const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");
@@ -90,17 +126,9 @@ export async function listSessionBranches(
           undefined,
           params.signal,
         );
-        return read();
+        restored = true;
       }
-    };
-    const snapshot = await (params.signal
-      ? load()
-      : getOrCreatePromise(pendingBranchReads, key, load, { evictOnSettled: true }));
-    if (snapshot.status !== "ok") {
-      return snapshot;
     }
-    cacheSessionBranchSummaries(database.path, sourceKey, writeToken, snapshot);
-    return { status: "ok", branches: cloneSessionBranchSummaries(snapshot.branches) };
   } catch {
     return { status: "failed" };
   }
