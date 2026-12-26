@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { PluginHookBeforeDispatchContext } from "../../plugins/types.js";
+import type { MsgContext } from "../templating.js";
 import {
   createHookHarness,
   registerCurrentAdapter,
@@ -29,13 +30,13 @@ async function createRunSourceHarness(label: string) {
     messageId: string,
     preset?: string,
     provider = "examplechat",
-    messageIds?: string[],
+    batch: Pick<MsgContext, "MessageSids" | "MessageIsBatch"> = {},
   ) => {
     const ctx = await harness.buildContext();
     Object.assign(ctx, {
       MessageSid: messageId,
       MessageSidFull: messageId,
-      MessageSids: messageIds,
+      ...batch,
     });
     Object.assign(ctx, { Provider: provider, Surface: provider });
     if (preset) {
@@ -84,9 +85,12 @@ it("never shows before_dispatch a source turn id for the internal (Gateway) chan
 
 it("omits the envelope source id when the adapter combines messages before dispatch", async () => {
   const { dispatch } = await createRunSourceHarness("hook-run-source-batch");
-  const single = await dispatch("841", undefined, "slack", ["841"]);
+  const single = await dispatch("841", undefined, "slack", { MessageSids: ["841"] });
   expect(single.sourceTurnId).toMatch(CHANNEL_TURN);
-  const batch = await dispatch("843", undefined, "slack", ["842", "843"]);
+  const batch = await dispatch("843", undefined, "slack", { MessageSids: ["842", "843"] });
   expect(batch.messageId).toBe("843");
   expect(batch.sourceTurnId).toBeUndefined();
+  const combined = await dispatch("845", undefined, "telegram", { MessageIsBatch: true });
+  expect(combined.messageId).toBe("845");
+  expect(combined.sourceTurnId).toBeUndefined();
 });

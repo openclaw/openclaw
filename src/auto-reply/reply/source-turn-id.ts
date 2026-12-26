@@ -132,10 +132,10 @@ export function readPluginHookRunSource(context: object): PluginHookRunSource {
   };
 }
 
-type ReplyIngress = Pick<MsgContext, "InternalTurnSource" | "MessageSids">;
+type ReplyIngress = Pick<MsgContext, "InternalTurnSource" | "MessageSids" | "MessageIsBatch">;
 
 function isSingleChannelInput(ctx: ReplyIngress): boolean {
-  return !ctx.InternalTurnSource && (ctx.MessageSids?.length ?? 0) <= 1;
+  return !ctx.InternalTurnSource && !ctx.MessageIsBatch && (ctx.MessageSids?.length ?? 0) <= 1;
 }
 
 export function recordReplySourceTurn(

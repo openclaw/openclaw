@@ -129,6 +129,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   MessageSid?: string;
   MessageSidFull?: string;
   MessageSids?: string[];
+  MessageIsBatch?: boolean;
   MessageSidFirst?: string;
   MessageSidLast?: string;
   AmbientTranscriptWatermarkKey?: string;

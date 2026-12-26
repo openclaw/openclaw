@@ -41,7 +41,7 @@ export type TelegramMessageContextOptions = {
   preparedCommandSource?: ChannelCommandSource;
   forceWasMentioned?: boolean;
   messageIdOverride?: string;
-  albumMessageIds?: string[];
+  isAlbumBatch?: boolean;
   receivedAtMs?: number;
   ingressBuffer?: "inbound-debounce" | "text-batch";
   promptContextMinTimestampMs?: number;

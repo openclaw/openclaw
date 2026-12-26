@@ -243,6 +243,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       media,
       extra: {
         GroupSubject: entry.isGroup ? (entry.groupName ?? undefined) : undefined,
+        MessageIsBatch: entry.isBatched,
         ReplyThreading: replyThreading,
         CommandCancelledQueuedCount: entry.cancelledQueuedCount,
       },

@@ -7,10 +7,12 @@ import {
   persistSessionTranscriptTurn,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import {
   createSqliteTranscriptTarget,
   persistUserTurnTranscript,
+  readTranscriptMessages,
 } from "../../sessions/user-turn-transcript.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { runReplyAgent } from "./agent-runner-run.js";
@@ -68,6 +70,46 @@ it("keeps turns without a provider message ID on fresh-input custody", async () 
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "slack-batch-");
 
+it("reclaims an unconsumed Telegram batch staged before batch marking", async () => {
+  const scope = createSqliteTranscriptTarget({ dir: sessionDirs.make() });
+  const sessionEntry = { sessionId: scope.sessionId, updatedAt: 1 };
+  await replaceSessionEntry(scope, sessionEntry);
+  const attempt = async (runId: string, fields: { MessageIsBatch?: boolean }) => {
+    await runPreparedReply(
+      baseParams(
+        createPreparedReplyTurn("first\nsecond", {
+          ...telegramGroup,
+          MessageSid: "4242",
+          ...fields,
+        }),
+      ),
+    );
+    const { input, reclaimCancelledSourceTurn } = expectDefined(recorderParams(), "turn");
+    expect(input?.transport?.messageId).toBe("4242");
+    expect(input?.transport?.messageIds).toBeUndefined();
+    const recorder = createUserTurnTranscriptRecorder({
+      input,
+      reclaimCancelledSourceTurn,
+      target: () => ({ ...scope, sessionEntry }),
+    });
+    const staged = await recorder.stageApproved!({ runId, assertCurrent: () => {} });
+    if (runId !== "duplicate") {
+      expect(staged).toBe(true);
+    }
+    return recorder;
+  };
+
+  const original = await attempt("original", {});
+  await settleUserTurnPendingInput(original, undefined, new Error("interrupted"));
+  expect(await readTranscriptMessages(scope)).toHaveLength(0);
+  for (const runId of ["retry", "duplicate"]) {
+    const retry = await attempt(runId, { MessageIsBatch: true });
+    await retry.persistApproved();
+    await settleUserTurnPendingInput(retry);
+    expect(await readTranscriptMessages(scope)).toHaveLength(1);
+  }
+});
+
 it("omits an answered Slack DM batch only when the original messages still match", async () => {
   const scope = createSqliteTranscriptTarget({ dir: sessionDirs.make() });
   const sessionEntry = { sessionId: scope.sessionId, updatedAt: Date.now() };
@@ -98,6 +140,7 @@ it("omits an answered Slack DM batch only when the original messages still match
 
 it.each([
   { name: "single message", fields: { MessageSids: ["22"] }, single: true },
+  { name: "debounced batch", fields: { MessageIsBatch: true }, single: false },
   { name: "adapter batch", fields: { MessageSids: ["21", "22"] }, single: false },
   {
     name: "internal session event",
