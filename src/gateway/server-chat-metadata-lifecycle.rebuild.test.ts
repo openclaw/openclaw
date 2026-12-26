@@ -103,12 +103,10 @@ it("retains unchanged providers during discovery and immediately applies auth an
   const turnModel = { provider: model.provider, model: model.id };
   const sessionEntry = { agentRuntimeOverride: "openclaw" };
   const scope = { agentId: "main", sessionKey: "agent:main:rebuild", turnModel, sessionEntry };
-  const composer = async () =>
+  const preview = async () =>
     (await prepareChatComposerMetadata({ context, client: null }, scope, () => {}))(activeConfig);
-  expect((await composer()).currentModel).toMatchObject({
-    id: model.id,
-    agentRuntime: { id: "openclaw" },
-  });
+  const saved = (await preview()).currentModel;
+  expect(saved).toMatchObject({ id: model.id, agentRuntime: { id: "openclaw" } });
   expect(await read()).toContain("openai/gpt-5.4");
   const discovery = createDeferredCore<{ entries: (typeof model)[]; routeVariants: [] }>();
   mocks.buildPreparedModelCatalogSnapshot.mockImplementationOnce(() => discovery.promise);
@@ -124,10 +122,12 @@ it("retains unchanged providers during discovery and immediately applies auth an
     activeConfig = config;
     const rotated = { ...signedIn.profiles["openai:default"], key: "replacement" };
     mocks.preparedAuthStore = { version: 1, profiles: { "openai:default": rotated } };
-    const { currentModel, hasChoices, pending } = await composer();
-    expect([currentModel, hasChoices, pending]).toEqual([null, false, true]);
+    expect(await preview()).toMatchObject({ currentModel: null, hasChoices: false, pending: true });
     mocks.preparedAuthStore = { version: 1, profiles: {} };
-    expect((await composer()).pending).toBe(false);
+    vi.stubEnv("OPENAI_API_KEY", "fixture-fallback");
+    expect((await preview()).pending).toBe(true);
+    vi.stubEnv("OPENAI_API_KEY", "");
+    expect((await preview()).pending).toBe(false);
     expect(await read()).not.toContain("openai/gpt-5.4");
     mocks.preparedAuthStore = structuredClone(signedIn);
     expect(await read()).toContain("openai/gpt-5.4");
@@ -139,7 +139,7 @@ it("retains unchanged providers during discovery and immediately applies auth an
       },
     };
     expect(await read()).not.toContain("openai/gpt-5.4");
-    expect((await composer()).pending).toBe(false);
+    expect((await preview()).pending).toBe(false);
     activeConfig = { ...config, env: { vars: { OPENAI_API_KEY: "" } } };
     expect(await read()).not.toContain("openai/gpt-5.4");
   } finally {
@@ -147,5 +147,5 @@ it("retains unchanged providers during discovery and immediately applies auth an
     await rebuild;
   }
   activeConfig = config;
-  expect((await composer()).pending).toBe(false);
+  expect((await preview()).pending).toBe(false);
 });

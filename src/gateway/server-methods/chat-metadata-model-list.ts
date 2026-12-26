@@ -17,6 +17,7 @@ import { captureOpenClawStateReadContext } from "../../state/openclaw-state-work
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { listUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
 import { captureUserProfileModelAccountLinksAuthority } from "../../state/user-profile-events.js";
+import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
 import type { PreparedGenerationFacts } from "./chat-metadata-facts.js";
 import {
   preparedRecordingCatalog,
@@ -154,9 +155,9 @@ export function retainPublishedModelsList(
       const profiles = Object.values(authStore.profiles).map(({ provider }) => provider);
       const providers = new Set(keys.concat(profiles).map(normalizeProviderId));
       const env = collectConfigRuntimeEnvVars(config);
+      const present = (key: string) => normalizeOptionalSecretInput(process.env[key]) ?? env[key];
       const metadataSnapshot = recording?.projector.metadataSnapshot;
       const vars =
-        config.env &&
         metadataSnapshot &&
         resolveProviderEnvAuthLookupMaps({
           config,
@@ -164,7 +165,7 @@ export function retainPublishedModelsList(
           includeUntrustedWorkspacePlugins: false,
         }).envCandidateMap;
       const rotating = [...kept.keys()].filter(
-        (id) => !kept.get(id) && (providers.has(id) || vars?.[id]?.some((key) => env[key])),
+        (id) => !kept.get(id) && (providers.has(id) || vars?.[id]?.some(present)),
       );
       return rotating.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;
     },
