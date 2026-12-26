@@ -250,8 +250,6 @@ function startDraft(header: string, reserve: number, maxChars: number) {
     } else {
       spare += CAUTION.length + 1;
     }
-    // Finish short previews only after every selected row and attribution has its space.
-    // A long title must not push a later record or its speaker out of the index.
     for (const [index, longer] of expansions) {
       const cost = longer.length - lines[index]!.length;
       if (cost <= spare) {

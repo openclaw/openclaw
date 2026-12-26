@@ -20,7 +20,6 @@ import type { StorageTables } from "./storage-tables.js";
 import { activeNow } from "./temporal.js";
 
 const HISTORY_ROWS = 1_000;
-// A scan of a smaller store is quicker than this read.
 const MIN_STORE_ROWS = 10_000;
 const MAX_PAGES = 12;
 const MAX_CLAIMS = 12;
@@ -175,7 +174,6 @@ class RecentRecords {
     if (row.proven || record.lifecycle === "merged") {
       return record;
     }
-    // The last search left out a record that looks valid now. Only a scan can tell why.
     if (usable(record)) {
       throw new ScanRequired();
     }
@@ -247,8 +245,6 @@ const listable = (record: LoadedRecord) =>
   (record.kind === "claim" ||
     (record.kind === "page" && Boolean(record.type) && !EXCLUDED_PAGE_TYPES.has(record.type)));
 
-// Only a scan can judge how an outside edit or a new ontology affects other records.
-// The next search that updates its tables stores that verdict.
 function hasUnsearchedChanges(db: DatabaseSync, scope: string, indexedAt: string): boolean {
   let before = Number.MAX_SAFE_INTEGER;
   for (let checked = 0; checked < MAX_JOBS; checked++) {
@@ -257,7 +253,7 @@ function hasUnsearchedChanges(db: DatabaseSync, scope: string, indexedAt: string
       getNodeSqliteKysely<StorageTables>(db)
         .selectFrom("git_jobs")
         .select("sequence")
-        .select((eb) =>
+        .select((eb) => [
           eb
             .case()
             .when(eb.fn<number>("octet_length", ["batch"]), "<=", MAX_JOB_BYTES)
@@ -265,7 +261,8 @@ function hasUnsearchedChanges(db: DatabaseSync, scope: string, indexedAt: string
             .else(null)
             .end()
             .as("batch"),
-        )
+          eb.fn<string>("json_extract", ["batch", eb.val("$.at")]).as("at"),
+        ])
         .where("scope", "=", scope)
         .where("sequence", "<", before)
         .orderBy("sequence", "desc")
@@ -275,10 +272,10 @@ function hasUnsearchedChanges(db: DatabaseSync, scope: string, indexedAt: string
       return false;
     }
     before = row.sequence;
-    const job: GitBatch | null = JSON.parse(row.batch ?? "null");
-    if (job && job.at < indexedAt) {
+    if (row.at < indexedAt) {
       return false;
     }
+    const job: GitBatch | null = JSON.parse(row.batch ?? "null");
     if (
       !job ||
       job.actor === EXTERNAL_OBSERVATION ||
@@ -362,7 +359,6 @@ export function readRecentIndex(
     if (records.full || (claimsDone && pagesDone)) {
       break;
     }
-    // Skip what cannot be listed before it counts against the limits.
     const record = records.read(id)?.record;
     if (record?.kind === "claim") {
       if (claimsDone || !isRecent(record.metadata.recorded_at, asOf)) {
@@ -373,14 +369,12 @@ export function readRecentIndex(
     }
     add(id);
   }
-  // Another recent record may lie behind the limits.
   if (
     (claims.size < MAX_CLAIMS || pages.size < MAX_PAGES) &&
     (records.full || (newest.length === HISTORY_ROWS && isRecent(rows.at(-1)!.at, asOf)))
   ) {
     throw new ScanRequired();
   }
-  // Pages with recent claims take the places that saved pages left free.
   for (const entity of linked) {
     const page = pages.size < MAX_PAGES && records.resolve(entity);
     if (page) {

@@ -9,7 +9,6 @@ let scopeValidator: ReturnType<typeof compileScope> | undefined;
 function sameScope(authored: unknown, scope: Scope): boolean {
   return (
     (scopeValidator ??= compileScope()).Check(authored) &&
-    // Sample and private scopes share a key, but a sample record is never private memory.
     authored.visibility === scope.visibility &&
     scopeKey(authored) === scopeKey(scope)
   );

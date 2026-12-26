@@ -17,7 +17,6 @@ type Fixture = Awaited<ReturnType<typeof memoryFixture>>;
 const RECENT = "Recently saved in your Knowledge vault";
 const FULL = "Your Knowledge vault as of";
 
-// Only a large store takes the short read. Old saves of one deleted record make a store large.
 const addOldSaves = (f: Fixture) => {
   const db = new DatabaseSync(path.join(path.dirname(f.root), "state.sqlite"));
   db.exec(`INSERT OR IGNORE INTO history (sequence, scope, id, provenance, at, path, revision, hash, raw)
@@ -205,6 +204,21 @@ it("lists a claim again once its evidence is restored", async () => {
   expect(await newChat(f)).not.toContain("The harbour opens in May.");
   await writeFile(evidence, original);
   expect(await newChat(f)).toContain("The harbour opens in May.");
+});
+
+it("does not read a very large import again once a search covered it", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Harbour plan");
+  await search(f);
+  const db = stateDb(f);
+  const { changes } = db
+    .prepare(
+      `UPDATE git_jobs SET batch=json_set(batch, '$.padding', hex(zeroblob(9000000)))
+       WHERE sequence=(SELECT max(sequence) FROM git_jobs)`,
+    )
+    .run();
+  expect(changes).toBe(1);
+  expect(await newChat(f)).toContain(RECENT);
 });
 
 it("lists a page copied outside Knowledge only until the next scan, while lookup rejects it", async () => {
@@ -618,7 +632,6 @@ it("lists only claims recorded in the last 14 days, whatever number of old ones 
   expect(index).toContain("- fact: Recorded thirteen days ago");
   expect(index).not.toContain("Imported old claim");
 
-  // An open chat keeps the revision of its start, so the date of that revision counts.
   const corrected = randomUUID();
   await copy("corrected", "Recorded a year ago", 365, corrected);
   await search(f);
@@ -632,7 +645,6 @@ it("lists only claims recorded in the last 14 days, whatever number of old ones 
   expect(open).not.toContain("Recorded a year ago");
   expect(await newChat(f)).toContain("- fact: Recorded yesterday");
 
-  // Enough old claims to hide the recent ones from the short read: the scan decides.
   for (let n = 200; n < 1_200; n++) {
     await copy(`old-${n}`, `Imported old claim ${n}`, 365);
   }
