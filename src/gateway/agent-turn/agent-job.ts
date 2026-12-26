@@ -406,6 +406,9 @@ function ensureAgentRunListener() {
     if (phase !== "end" && phase !== "error") {
       return;
     }
+    if (resumedBy.has(evt.runId) || getAgentRunContext(evt.runId)?.resumesRunId) {
+      resumedBy.set(evt.runId, Date.now());
+    }
     const snapshot = createSnapshotFromLifecycleEvent({
       runId: evt.runId,
       phase,

@@ -79,6 +79,10 @@ function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWai
         if (resumed === "timeout") {
           return { session, result: { runId, status: "timeout" as const } };
         }
+        if (!resumed && session && !getAgentJobSession(runId)) {
+          finished = true;
+          return { session, result: { runId, status: "ok" as const, yielded: true } };
+        }
         const followedRunId = resumed?.runId ?? runId;
         const observation = await prepareAgentWaitForTurn(
           context,

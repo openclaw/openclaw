@@ -27,6 +27,9 @@ const runIds = [
   "unrelated",
   "slow-yield",
   "slow-wake",
+  "long-turn-yield",
+  "long-turn-wake",
+  "cancelled-yield",
 ];
 
 afterEach(() => {
@@ -233,6 +236,54 @@ it("does not hold a zero-timeout wait for a reply that is not recorded yet", asy
     });
   } finally {
     markExited(command, 0, null, "completed");
+    deleteSession(command.id);
+  }
+});
+
+it("returns the full reply of a resumed run that itself ran longer than ten minutes", async () => {
+  vi.useFakeTimers();
+  const command = awaitedCommand("resumed-wait-long-turn");
+  try {
+    const endYield = runTurn("long-turn-yield", { yielded: true });
+    await markProcessAwaitedByYield(command, "long-turn-yield");
+    endYield();
+    const endWake = runTurn("long-turn-wake", {}, "long-turn-yield");
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+
+    const waiting = waitResumed(5_000, "long-turn-wake");
+    endWake();
+    recordResumedAgentRunReply("long-turn-wake", [{ text: "RESULT=42 with the full report" }]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(waiting).resolves.toMatchObject({
+      result: { runId: "long-turn-wake", payloads: [{ text: "RESULT=42 with the full report" }] },
+    });
+  } finally {
+    markExited(command, 0, null, "completed");
+    deleteSession(command.id);
+  }
+});
+
+it("ends the wait when an evicted yield's command is cancelled without a wake", async () => {
+  vi.useFakeTimers();
+  const command = awaitedCommand("resumed-wait-cancelled");
+  try {
+    const endYield = runTurn("cancelled-yield", { yielded: true });
+    await markProcessAwaitedByYield(command, "cancelled-yield");
+    endYield();
+    const firstSlice = waitResumed(10 * 60_000 + 1, "cancelled-yield");
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1);
+    await firstSlice;
+    runTurn("unrelated", { terminalReply: { disposition: "visible", text: "Other work." } })();
+
+    const secondSlice = waitResumed(10 * 60_000, "cancelled-yield");
+    markExited(command, null, "SIGTERM", "killed");
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(secondSlice).resolves.toMatchObject({
+      result: { runId: "cancelled-yield", status: "ok", yielded: true },
+    });
+  } finally {
     deleteSession(command.id);
   }
 });
