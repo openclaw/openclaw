@@ -239,6 +239,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -940,7 +941,12 @@ internal fun ChatScreen(
     inputDrafts[composerOwner] = merged
   }
 
+  val keyboardController = LocalSoftwareKeyboardController.current
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
+    if (pendingSendAdmissionIds.isEmpty()) return@LaunchedEffect
+    // A rejected send puts its draft back, and text typed meanwhile is a new draft: keep the keyboard for both.
+    val composerEmpty = inputDrafts[composerOwner].isEmpty() && attachmentsByOwner[composerOwner].isNullOrEmpty()
+    if (composerEmpty) keyboardController?.hide()
     pendingSendAdmissionIds.forEach { admissionId ->
       viewModel.acknowledgeChatComposerSendAdmission(composerOwner, admissionId)
     }

@@ -1,0 +1,2 @@
+# Regression coverage for Android chat keyboard dismissal after an accepted send.
+50
