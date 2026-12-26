@@ -226,6 +226,46 @@ it.each([
   expect(h.finals("assistant")).toEqual([["assistant", saved, true]]);
 });
 
+it.each([true, false])(
+  "waits for visible command words after leading whitespace (requested acknowledgment=%s)",
+  async (requested) => {
+    const onDelegationConsultDelivery = vi.fn();
+    const h = createDelegationHarness({
+      handleDelegationInput: requested ? () => "consult" : undefined,
+      onDelegationConsultDelivery,
+    });
+    h.transcript("input", "Forecast?", 0, 100);
+    h.delegate("weather", 100);
+    await nextEventLoopTurn();
+    const command = parseSent(h.socket).find((event) => event.delegation_id === "weather");
+    expect(command?.event_id).toEqual(expect.any(String));
+    const answer = (delta: string, time: number) =>
+      h.frame({
+        ...publicTranscript("assistant", delta, time, time + 10),
+        client_event_id: command?.event_id,
+      });
+    answer(" ", 100);
+    h.transcript("output", "Let me", 110, 200);
+    h.transcript("output", " ", 200, 210);
+    h.transcript("output", "check.", 210, 300);
+    answer("\n", 300);
+    expect(onDelegationConsultDelivery).not.toHaveBeenCalled();
+    answer("Sunny", 310);
+    expect(onDelegationConsultDelivery).toHaveBeenCalledOnce();
+    answer(" ", 320);
+    answer("today.", 330);
+    h.transcript("input", "Tomorrow?", 400, 500);
+    h.delegate("tomorrow", 500);
+    expect(h.finals("assistant")).toEqual([
+      ["assistant", "Let me check.", true],
+      ["assistant", "Sunny today.", true],
+    ]);
+    expect(h.runAgentConsult.mock.calls[1]?.[0].prompt).toBe(
+      "<realtime_delegation>\n  <input>Tomorrow?</input>\n  <transcript_delta>assistant: Let me check.\nuser: Tomorrow?</transcript_delta>\n</realtime_delegation>",
+    );
+  },
+);
+
 it.each([false, true])(
   "keeps a delayed public acknowledgment standalone after a fast answer (confirmed=%s)",
   async (confirmed) => {
@@ -395,7 +435,9 @@ it("keeps a readback across blank microphone fragments and preserves spaces with
   h.transcript("input", "What are the hours?", 0, 100);
   h.delegate("hours", 100);
   await nextEventLoopTurn();
-  h.transcript("output", "Open", 100, 200);
+  h.transcript("output", "\t", 100, 110);
+  expect(onDelegationConsultDelivery).not.toHaveBeenCalled();
+  h.transcript("output", "Open", 110, 200);
   expect(onDelegationConsultDelivery).toHaveBeenCalledOnce();
   h.transcript("input", " ", 200, 210);
   h.transcript("output", " on Sundays.", 210, 300);
