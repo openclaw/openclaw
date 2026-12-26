@@ -395,6 +395,24 @@ it("keeps explicit disclosure through the live handoff without restoring ambiguo
   expect(projection.children.capture("collapsed")).toBeUndefined();
 });
 
+it("keeps rows visited in the cached list through the first connected pass only", () => {
+  const rows = Array.from({ length: 40 }, (_, index) => sessionRow(`row-${index}`));
+  const kept = rows.filter((_, index) => index < 15 || index === 30).map(({ key }) => key);
+  const shown = (overrides: Partial<ProjectionInput>) =>
+    project(rows, overrides).visibleRows.map(({ key }) => key);
+  // Other is open here: without a header it ignores a saved collapse.
+  const live = { connectionIdentity: {}, collapsedSections: new Set(["ungrouped"]) };
+  project([], { connectionIdentity: null });
+  projection.retainMembership(new Map([["ungrouped", new Set(kept)]]));
+  expect(shown(live)).toEqual(kept);
+  expect(shown(live)).toEqual(kept);
+  expect(shown({ ...live, connectionIdentity: {} })).toEqual(kept.slice(0, 15));
+
+  projection.retainMembership(new Map([["ungrouped", new Set(kept)]]));
+  projection.resetMembership("ungrouped");
+  expect(shown({ connectionIdentity: {} })).toEqual(kept.slice(0, 15));
+});
+
 it("forgets expansion when a session disappears before returning", () => {
   const parent = sessionRow("parent");
   project([parent]);

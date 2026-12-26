@@ -521,6 +521,7 @@ export class SidebarSessionProjection {
   readonly #observedOrder = new Map<string, number>();
   #nextCreatedOrder = 0;
   #stickySections = new Map<string, Set<string>>();
+  #retainedWindows = new Map<string, ReadonlySet<string>>();
   readonly children = new SidebarChildExpansion(() => {
     this.revision += 1;
   });
@@ -588,6 +589,8 @@ export class SidebarSessionProjection {
   project(input: SidebarProjectionInput): SidebarVisibleSections {
     this.revision += 1;
     const previous = this.#previousInput;
+    const retained = this.#retainedWindows;
+    this.#retainedWindows = new Map();
     const changed = (key: keyof SidebarProjectionInput) =>
       previous !== null && previous[key] !== input[key];
     const scopeChanged =
@@ -603,6 +606,10 @@ export class SidebarSessionProjection {
       if (!previous?.collapsedSections.has(sectionId)) {
         this.resetMembership(sectionId);
       }
+    }
+    // The first live pass also sees the connection change, which must not drop these.
+    for (const [id, keys] of retained) {
+      this.#stickySections.set(id, new Set(keys));
     }
     this.#previousInput = { ...input, subtitle: { ...input.subtitle } };
 
@@ -753,17 +760,17 @@ export class SidebarSessionProjection {
   /** Rows already on screen stay in their section's window when the next pass builds it. */
   retainMembership(windows: ReadonlyMap<string, ReadonlySet<string>>): void {
     this.revision += 1;
-    for (const [id, keys] of windows) {
-      this.#stickySections.set(id, new Set(keys));
-    }
+    this.#retainedWindows = new Map(windows);
   }
 
   resetMembership(sectionId?: string): void {
     this.revision += 1;
     if (sectionId === undefined) {
       this.#stickySections.clear();
+      this.#retainedWindows.clear();
     } else {
       this.#stickySections.get(sectionId)?.clear();
+      this.#retainedWindows.delete(sectionId);
     }
   }
 
