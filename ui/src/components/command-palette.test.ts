@@ -662,6 +662,38 @@ describe("CommandPalette search", () => {
     expect(rows.at(-1)?.getAttribute("href")).toContain("?message=message&transcript=Paris");
   });
 
+  it("searches messages when archived titles fail and counts only whole non-final words", async () => {
+    const far = createSessionResult("agent:main:far", "Catering");
+    const near = createSessionResult("agent:main:near", "Pets");
+    const { palette, context, queryAll } = await mountSearch({
+      request: (method, params) => {
+        if (method !== "sessions.search") {
+          return { models: [] };
+        }
+        if (!isRecord(params) || !isRecord(params.scope) || !params.scope.archived) {
+          throw new Error("Live messages unavailable");
+        }
+        return {
+          sessions: [...far.sessions, ...near.sessions],
+          results: [
+            ...transcriptResult(far, "Ferry catering was excellent but the cat stayed home.")
+              .results,
+            ...transcriptResult(near, "Ferry carried our cat.").results,
+          ],
+        };
+      },
+    });
+    context.sessions.list = async (options) => {
+      if (options?.archivedFilter === "archived") {
+        throw new Error("List unavailable");
+      }
+      return { ...near, sessions: [], count: 0 };
+    };
+    await searchPalette(palette, "cat ferry");
+    expect(palette.textContent).toContain("couldn’t search all messages");
+    expect(queryAll(".cmd-palette__item-title")[0]?.textContent).toBe("Pets");
+  });
+
   it.each(["success", "failure"] as const)(
     "keeps live results and the keyboard choice when archived search ends with %s",
     async (outcome) => {
@@ -822,12 +854,16 @@ describe("CommandPalette search", () => {
   it("finishes search_session timing at the first visible title result even when selected before transcript search settles", async () => {
     let activeTranscript = createDeferred<unknown>();
     const list = vi.fn(async () => createSessionResult("agent:main:observatory", "Observatory"));
+    const archive = createDeferred<unknown>();
     const recorded: Array<{ interaction?: string; outcome?: string; durationMs?: number }> = [];
     const { palette, gateway } = await mountSearch(
       {
         methods: ["sessions.search", CONTROL_UI_INTERACTIONS_METHOD],
         request: async (method: string, params?: unknown) => {
           if (method === "sessions.search") {
+            if (isRecord(params) && isRecord(params.scope) && params.scope.archived) {
+              return await archive.promise;
+            }
             return await activeTranscript.promise;
           }
           if (method === CONTROL_UI_INTERACTIONS_METHOD && params && typeof params === "object") {
@@ -942,7 +978,18 @@ describe("CommandPalette search", () => {
       expect(
         recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
       ).toHaveLength(2);
+
+      activeTranscript.resolve(
+        transcriptResult(createSessionResult("agent:main:notes", "Notes"), "Catching the ferry"),
+      );
+      await searchPalette(palette, "ferry");
+      findPaletteOption(palette, "Notes")!.click();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(3);
     } finally {
+      archive.resolve({ results: [], sessions: [] });
       activeTranscript.resolve({ results: [], sessions: [] });
       stopTiming();
     }

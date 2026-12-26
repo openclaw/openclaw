@@ -152,9 +152,9 @@ function rankMessages(
   if (!limit || !rows.length || !page?.results.length) {
     return [];
   }
-  const terms = [...new Set(search.split(" ").filter(Boolean))].toSorted(
-    (a, b) => b.length - a.length,
-  );
+  const words = search.split(" ");
+  const prefix = words.at(-1);
+  const terms = [...new Set(words.filter(Boolean))];
   const hits = Map.groupBy(page.results, (hit) => hit.sessionKey);
   const candidates = rows.map((row) => ({
     row,
@@ -178,7 +178,11 @@ function rankMessages(
     const exact = new Set<string>();
     let span = Infinity;
     for (const [i, word] of text.split(" ").entries()) {
-      const term = terms.find((key) => word.startsWith(key));
+      const term = terms.includes(word)
+        ? word
+        : prefix && word.startsWith(prefix)
+          ? prefix
+          : undefined;
       if (term) {
         last.set(term, i);
         if (term === word) {

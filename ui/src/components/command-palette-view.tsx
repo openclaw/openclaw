@@ -227,6 +227,7 @@ function PaletteSearch(props: {
     !pluginSearchFailed() &&
     !current().sessionSearchFailed &&
     !current().sessionSearchPartial &&
+    !current().sessionSearchTruncation &&
     !current().sessionSearchIndexing;
   return (
     <>

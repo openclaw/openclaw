@@ -618,6 +618,17 @@ export class CommandPaletteState {
     }
   }
 
+  private finishVisibleSearch() {
+    if (
+      this.activeSearchTiming &&
+      this.sessionItems.some((item) => matchesFilter(item, this.filter))
+    ) {
+      const { handle } = this.activeSearchTiming;
+      this.activeSearchTiming = null;
+      handle.finish("ok");
+    }
+  }
+
   private async searchSessions(
     search: string,
     searchTiming: ControlUiInteractionHandle | null = null,
@@ -697,41 +708,31 @@ export class CommandPaletteState {
         const earlyItems = titles.length === listed.length ? listed : titles;
         this.sessionItems = earlyItems;
         this.changed();
-        if (earlyItems.some((item) => matchesFilter(item, this.filter))) {
-          if (this.activeSearchTiming?.requestId === requestId) {
-            this.activeSearchTiming = null;
-          }
-          activeSearchTiming?.finish("ok");
-          activeSearchTiming = null;
-        }
+        this.finishVisibleSearch();
       }
-      let transcriptResult = await transcriptSearch;
+      let transcriptResult: Awaited<typeof transcriptSearch> | undefined;
+      let archivedMessages: typeof transcriptResult;
       let archivedRows: typeof visibleRows | undefined;
-      const buildItems = (archivedMessages?: typeof transcriptResult) =>
-        buildCommandPaletteSessionItems({
+      const publish = () => {
+        this.sessionItems = buildCommandPaletteSessionItems({
           ...live,
-          transcriptResult,
+          transcriptResult: transcriptResult ?? null,
           activeId: this.activeId,
           archivedRows,
           archivedMessages,
         });
-      const archivedSearch = reads.archived.then((archived) => {
-        if (!isCurrent() || !archived) {
-          return null;
-        }
-        if (archived.sessions.length) {
+        this.changed();
+        this.finishVisibleSearch();
+      };
+      void reads.archived.then((archived) => {
+        if (isCurrent() && archived?.sessions.length) {
           archivedRows = archived.sessions;
-          this.sessionItems = buildItems();
-          this.changed();
-          if (
-            this.sessionItems.filter((item) => item.category === "archived").length ===
-            ARCHIVED_SESSION_RESULT_LIMIT
-          ) {
-            return null;
+          if (transcriptResult !== undefined) {
+            publish();
           }
         }
-        return messages(search, true);
       });
+      transcriptResult = await transcriptSearch;
       if (
         isCurrent() &&
         !visibleRows.length &&
@@ -740,6 +741,9 @@ export class CommandPaletteState {
         !transcriptResult.indexing &&
         !transcriptResult.truncated
       ) {
+        if (archivedRows?.length) {
+          publish();
+        }
         const words = await searchPaletteWords(search, reads.titles, (query) => messages(query));
         if (words) {
           live.visibleRows = words.visibleRows;
@@ -750,20 +754,28 @@ export class CommandPaletteState {
       if (!isCurrent()) {
         return;
       }
-      this.sessionSearchPartial = transcriptResult === null;
-      this.sessionSearchIndexing = transcriptResult?.indexing === true;
-      this.sessionSearchTruncation =
-        transcriptResult?.truncated !== true
-          ? null
-          : transcriptResult.results.length > 0
-            ? "more"
-            : "none-recent";
-      this.sessionItems = buildItems();
-      this.changed();
-      const archivedMessages = await archivedSearch;
-      if (isCurrent() && archivedMessages?.results.length) {
-        this.sessionItems = buildItems(archivedMessages);
+      publish();
+      if (
+        this.sessionItems.filter((item) => item.category === "archived").length <
+        ARCHIVED_SESSION_RESULT_LIMIT
+      ) {
+        archivedMessages = await messages(search, true);
+        if (!isCurrent()) {
+          return;
+        }
+        if (archivedMessages?.results.length) {
+          publish();
+        }
       }
+      const pages = [transcriptResult, archivedMessages];
+      const hasHits = pages.some((page) => page?.results.length);
+      this.sessionSearchPartial = pages.includes(null);
+      this.sessionSearchIndexing = pages.some((page) => page?.indexing);
+      this.sessionSearchTruncation = pages.some((page) => page?.truncated)
+        ? hasHits
+          ? "more"
+          : "none-recent"
+        : null;
     } catch (error) {
       if (isCurrent()) {
         this.sessionSearchFailed = true;
@@ -874,14 +886,7 @@ export class CommandPaletteState {
       onFilterChange: (filter: PaletteFilter) => {
         this.filter = filter;
         this.activeId = null;
-        if (
-          this.activeSearchTiming &&
-          this.sessionItems.some((item) => matchesFilter(item, filter))
-        ) {
-          const { handle } = this.activeSearchTiming;
-          this.activeSearchTiming = null;
-          handle.finish("ok");
-        }
+        this.finishVisibleSearch();
         this.changed();
       },
       agents: agentsList?.agents ?? [],
