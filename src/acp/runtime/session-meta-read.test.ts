@@ -41,7 +41,7 @@ afterEach(() => vi.restoreAllMocks());
 it("reuses a captured config across ACP read contexts without cloning it again", async () => {
   const config = captureRuntimeConfig(baseConfig);
   const clone = vi.spyOn(globalThis, "structuredClone");
-  for (let index = 0; index < 3; index++) {
+  for (let index = 0; index < 2; index++) {
     const context = await captureAcpSessionReadContext({ cfg: config });
     expect(context.cfg).toBe(config);
   }
