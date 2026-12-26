@@ -41,8 +41,10 @@ openclaw mcp probe memory
 work, and `add` needs `--no-probe`. Stop the Gateway to test a server. The other
 commands work.
 
-`mcp reload` does not apply pending edits on disk. If the Gateway does not confirm
-the reload, the CLI reports only its local cleanup.
+`mcp reload` requires Gateway administrator access to refresh connections across
+sessions. Calls in progress can finish. New calls reconnect as needed. The command
+does not apply pending edits on disk. If the Gateway does not confirm the reload,
+the CLI reports only its local cleanup.
 
 `mcp unset <name> --json` prints one object on success and exits 0:
 

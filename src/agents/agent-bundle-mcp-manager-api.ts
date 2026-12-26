@@ -150,6 +150,11 @@ export async function reloadSessionMcpRuntimes(params: SessionMcpConfigReload): 
   }
 }
 
+export async function refreshSessionMcpRuntimes(): Promise<void> {
+  resetMcpStartupBackoff();
+  await peekSessionMcpRuntimeManager()?.refreshConnections();
+}
+
 export async function disposeAllSessionMcpRuntimes(): Promise<void> {
   const manager = peekSessionMcpRuntimeManager();
   if (manager) {

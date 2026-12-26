@@ -1,8 +1,10 @@
-import { formatErrorMessage } from "../infra/errors.js";
 import { createCombinedSessionMcpRuntime } from "./agent-bundle-mcp-combined.js";
 import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
 import { sessionMcpRuntimeOwners } from "./agent-bundle-mcp-runtime-owner.js";
-import type { CreateSessionMcpRuntime } from "./agent-bundle-mcp-runtime-shared.js";
+import {
+  MCP_CLEANUP_UNCONFIRMED,
+  type CreateSessionMcpRuntime,
+} from "./agent-bundle-mcp-runtime-shared.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import {
   hashMcpResolvedConnections,
@@ -235,13 +237,7 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
       }
       await disposeParts(retired);
       if (cleanupFailure) {
-        // Join the recorded cleanup outcome so a manager-level reload cannot
-        // report success while a retired transport's cleanup is unconfirmed
-        // (#164642). The hot-reload caller degrades this to a warning; RPC
-        // callers surface it.
-        throw new Error(
-          `session ${params.sessionId} MCP runtime cleanup unconfirmed after reload: ${formatErrorMessage(cleanupFailure.reason)}`,
-        );
+        throw new Error(MCP_CLEANUP_UNCONFIRMED);
       }
     },
   });

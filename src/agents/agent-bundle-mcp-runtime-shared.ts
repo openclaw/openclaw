@@ -19,6 +19,8 @@ import type { createNativeMcpClientBridge } from "./native-mcp-runtime-client.js
 export const SESSION_MCP_RUNTIME_MANAGER_KEY = Symbol.for("openclaw.sessionMcpRuntimeManager");
 export const SESSION_MCP_RUNTIME_SWEEP_INTERVAL_MS = 60 * 1000;
 export const SESSION_MCP_MAX_LIVE_RUNTIMES = 256;
+export const MCP_CLEANUP_UNCONFIRMED =
+  "MCP runtime cleanup unconfirmed; restart the Gateway before retrying.";
 
 export type McpServerBackoffState = {
   session: BundleMcpSession;
@@ -114,7 +116,6 @@ export type ServerMcpCatalogs = {
   remember(identity: string, catalog: McpToolCatalog): void;
   forget(identity: string): void;
   discover(identity: string, list: () => Promise<McpToolCatalog>): Promise<McpToolCatalog>;
-  clear(): void;
 };
 
 export type CreateSessionMcpRuntime = (params: {

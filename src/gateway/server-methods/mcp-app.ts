@@ -4,7 +4,7 @@ import {
   errorShape,
   GatewayErrorDetailCodes,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { reloadSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
+import { refreshSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
 import {
   getMcpAppModelContext,
   removeMcpAppModelContextItem,
@@ -198,15 +198,8 @@ function hostFileHandler(
 
 export const mcpAppHandlers: GatewayRequestHandlers = {
   "mcp.reloadRuntimes": mcpAppHandler(async (options) => {
-    const { context } = options;
-    // The Gateway's own config-reload path is lease-preserving: admitted calls
-    // keep their runtimes and only stale ones rebuild on the next turn. The
-    // shutdown-grade dispose used here previously aborted in-flight requests
-    // and closed healthy transports (#164642 Rev 3).
-    const authority = readGatewayRequestMutationAuthority(options);
-    const cfg = context.getRuntimeConfig();
-    authority.assertCurrent();
-    await reloadSessionMcpRuntimes({ cfg, reloadPlugins: false });
+    readGatewayRequestMutationAuthority(options).assertCurrent();
+    await refreshSessionMcpRuntimes();
     return { ok: true, reloaded: true };
   }),
   "mcp.app.formResource": mcpAppHandler(async (options) => {
