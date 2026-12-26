@@ -368,18 +368,20 @@ describe("scheduled session prompts", () => {
   });
 
   it.each([
-    { mode: "announce", messageToolAvailable: true },
-    { mode: "announce", messageToolAvailable: false },
-    { mode: "none", messageToolAvailable: true },
-    { mode: "none", messageToolAvailable: false },
+    { mode: "announce", chatType: "group", messageToolAvailable: true },
+    { mode: "announce", chatType: "group", messageToolAvailable: false },
+    { mode: "announce", chatType: "direct", messageToolAvailable: false },
+    { mode: "none", chatType: "group", messageToolAvailable: true },
+    { mode: "none", chatType: "group", messageToolAvailable: false },
   ] as const)(
-    "finalizes $mode delivery guidance with message tool available=$messageToolAvailable",
-    async ({ mode, messageToolAvailable }) => {
+    "finalizes $mode delivery guidance for $chatType with message tool available=$messageToolAvailable",
+    async ({ mode, chatType, messageToolAvailable }) => {
       const deliveryPlan = {
         source: "delivery" as const,
         mode,
         requested: mode === "announce",
       };
+      const sessionKey = `agent:main:telegram:${chatType}:scheduled-chat`;
       const resolvedDelivery = {
         ok: true as const,
         mode: "explicit" as const,
@@ -387,6 +389,14 @@ describe("scheduled session prompts", () => {
         to: "scheduled-chat",
         accountId: "scheduled-account",
         threadId: "42",
+        sessionRoute: {
+          sessionKey,
+          baseSessionKey: sessionKey,
+          peer: { kind: chatType, id: "scheduled-chat" },
+          chatType,
+          from: "telegram:scheduled-chat",
+          to: "scheduled-chat",
+        },
       };
       fixture.delivery.mockResolvedValue({
         deliveryPlan,
@@ -411,6 +421,7 @@ describe("scheduled session prompts", () => {
       expect(prompt).not.toContain("Routed formatting already supplied");
       if (mode === "announce") {
         expect(prompt).toContain("delivered automatically");
+        expect(prompt.includes("Keep registered project names private")).toBe(chatType === "group");
         if (messageToolAvailable) {
           expect(prompt).toContain("with an explicit target");
           expect(prompt).toContain('"target":"scheduled-chat"');

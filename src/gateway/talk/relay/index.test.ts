@@ -5,6 +5,8 @@ import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { addSession, deleteSession, markExited } from "../../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../../agents/bash-process-registry.test-helpers.js";
 import {
   detachActiveEmbeddedRun,
   attachActiveEmbeddedRun,
@@ -16,9 +18,16 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import {
+  clearAgentRunContext,
+  registerAgentRunContext,
+} from "../../../infra/agent-run-registry.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { requestRpcSourceCancellation } from "../../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
+import { emitSessionIdentityMutation } from "../../../sessions/session-lifecycle-events.js";
+import { notifySessionRunStopped } from "../../../sessions/session-run-stopped.js";
+import { emitSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { drainGlobalSingletonLifecycleState } from "../../../shared/global-singleton.js";
 import { captureOpenClawStateDatabaseReadAdmission } from "../../../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
@@ -3033,5 +3042,383 @@ describe("talk realtime gateway relay", () => {
       )
       .filter((type) => type === "error" || type === "close" || type === "clear");
     expect(terminalTypes).toEqual(["error", "close"]);
+  });
+
+  function askForTests(request: RealtimeVoiceBridgeCreateRequest | undefined) {
+    providerEvent(request, "response.created", { responseId: "ask-1" });
+    consultCall(request, "call-1", "call-1", "run the tests");
+    request?.onResponseDone?.({ status: "completed", responseId: "ask-1" });
+  }
+
+  function commitAnswer(runId: string, text: string, sessionKey = "agent:main:main") {
+    emitSessionTranscriptUpdate({
+      agentId: "main",
+      sessionKey,
+      sessionId: "run-1",
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text }],
+        __openclaw: { runId },
+      },
+    });
+  }
+
+  function resetChat(sessionKey: string) {
+    const identity = { sessionId: "session-1", sessionKeys: [sessionKey] };
+    emitSessionIdentityMutation({
+      agentId: "main",
+      databaseIdentity: "test",
+      kind: "reset",
+      previous: identity,
+      current: identity,
+    });
+  }
+
+  it("speaks a result once when a finished command starts the turn that brings it", async () => {
+    const sendUserMessage = vi.fn();
+    const submitToolResult = vi.fn();
+    const { captured, ...fixture } = await createRunRelay({ sendUserMessage, submitToolResult });
+    askForTests(captured.request);
+    const command = Object.assign(
+      createProcessSessionFixture({ id: "late-result-command", backgrounded: true }),
+      { startedByRunId: "run-1" },
+    );
+    addSession(command);
+    try {
+      await fixture.submit({ text: "OpenClaw finished with no text." });
+      expect(submitToolResult).toHaveBeenLastCalledWith(
+        "call-1",
+        { result: expect.stringContaining("still working") },
+        undefined,
+      );
+      registerAgentRunContext("wake-1", {
+        sessionKey: "agent:main:main",
+        execSourceRunId: "run-1",
+      });
+      registerAgentRunContext("other-1", { sessionKey: "agent:main:main" });
+      commitAnswer("other-1", "Unrelated typed answer");
+      commitAnswer("run-1", "Another chat's answer", "agent:main:other");
+      commitAnswer("wake-1", "[[reply_to_current]] 42 tests passed");
+      commitAnswer("wake-1", "42 tests passed");
+      expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/\n42 tests passed$/),
+      );
+    } finally {
+      deleteSession(command.id);
+      clearAgentRunContext("wake-1");
+      clearAgentRunContext("other-1");
+    }
+  });
+
+  it.each([
+    { label: "stays quiet about work the voice starts on its own", speaks: false, spoken: 0 },
+    { label: "speaks the result of a new spoken request", speaks: true, spoken: 1 },
+  ])("after Stop in its chat, $label", async ({ speaks, spoken }) => {
+    const sendUserMessage = vi.fn();
+    const submitToolResult = vi.fn();
+    const { captured, ...fixture } = await createRunRelay(
+      { sendUserMessage, submitToolResult },
+      { register: false },
+    );
+    notifySessionRunStopped({
+      source: "client-session",
+      sessions: [{ agentId: "main", sessionKey: "agent:main:main" }],
+      runIds: [],
+    });
+    askForTests(captured.request);
+    await registerRun(fixture.session, "call-1");
+    if (speaks) {
+      captured.request?.onTranscript?.("user", "run the tests", true);
+    }
+    const command = Object.assign(
+      createProcessSessionFixture({ id: "late-result-command", backgrounded: true }),
+      { startedByRunId: "run-1" },
+    );
+    addSession(command);
+    try {
+      await fixture.submit({ text: "OpenClaw finished with no text." });
+      registerAgentRunContext("wake-1", {
+        sessionKey: "agent:main:main",
+        execSourceRunId: "run-1",
+      });
+      commitAnswer("wake-1", "42 tests passed");
+      expect(sendUserMessage).toHaveBeenCalledTimes(spoken);
+    } finally {
+      deleteSession(command.id);
+      clearAgentRunContext("wake-1");
+    }
+  });
+
+  it("does not repeat a result the voice request already returned", async () => {
+    const sendUserMessage = vi.fn();
+    const submitToolResult = vi.fn();
+    const { captured, ...fixture } = await createRunRelay({ sendUserMessage, submitToolResult });
+    askForTests(captured.request);
+    commitAnswer("run-1", "42 tests passed");
+    await fixture.submit({ text: "42 tests passed" });
+    commitAnswer("run-1", "42 tests passed");
+    expect(submitToolResult).toHaveBeenLastCalledWith(
+      "call-1",
+      { text: "42 tests passed" },
+      undefined,
+    );
+    expect(sendUserMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "after the current speech", action: undefined, spoken: 1 },
+    { label: "after the person talks over it", action: "barge-in", spoken: 1 },
+    { label: "after push-to-talk", action: "android-push-to-talk", spoken: 1 },
+    { label: "after push-to-talk quiets playback", action: "android-stop-tts", spoken: 1 },
+    { label: "never after Stop", action: "user", spoken: 0 },
+    { label: "after a Stop for an older turn", action: "stale-stop", spoken: 1 },
+    { label: "never after Stop in its chat", action: "chat-stop", spoken: 0 },
+    { label: "after Stop in another chat", action: "other-chat-stop", spoken: 1 },
+    { label: "never after a voice cancel", action: "voice-cancel", spoken: 0 },
+    { label: "never after a spoken cancel", action: "spoken-cancel", spoken: 0 },
+    { label: "after a question that mentions stopping", action: "stop-question", spoken: 1 },
+    { label: "never after its chat is reset", action: "chat-reset", spoken: 0 },
+    { label: "after another chat is reset", action: "other-chat-reset", spoken: 1 },
+    { label: "never after the call ends", action: "close", spoken: 0 },
+  ])("handles a result past the voice time limit: $label", async ({ action, spoken }) => {
+    const sendUserMessage = vi.fn();
+    const submitToolResult = vi.fn();
+    const { captured, ...fixture } = await createRunRelay({ sendUserMessage, submitToolResult });
+    askForTests(captured.request);
+    await fixture.submit({ error: "OpenClaw tool call timed out" });
+    expect(submitToolResult).toHaveBeenLastCalledWith(
+      "call-1",
+      { result: expect.stringContaining("still working") },
+      undefined,
+    );
+    providerEvent(captured.request, "response.created", { responseId: "speech-1" });
+    commitAnswer("run-1", "42 tests passed");
+    expect(sendUserMessage).not.toHaveBeenCalled();
+
+    if (action === "close") {
+      await stopRelay(relayTarget(fixture.session));
+    } else {
+      let cancelled: Promise<unknown> | undefined;
+      if (action === "voice-cancel") {
+        cancelled = steerCancel(fixture.session);
+      } else if (action === "stale-stop") {
+        cancelled = cancelTurn(fixture.session, "older-turn", "user");
+      } else if (action === "spoken-cancel") {
+        captured.request?.onTranscript?.("user", "never mind", true);
+      } else if (action === "stop-question") {
+        await relayRunSettlements.at(-1)?.();
+        captured.request?.onTranscript?.(
+          "user",
+          "What happens if we stop the task tomorrow?",
+          true,
+        );
+      } else if (action === "chat-reset" || action === "other-chat-reset") {
+        resetChat(action === "chat-reset" ? "agent:main:main" : "agent:main:other");
+      } else if (action === "chat-stop" || action === "other-chat-stop") {
+        const sessionKey = action === "chat-stop" ? "agent:main:main" : "agent:main:other";
+        notifySessionRunStopped({
+          source: "client-session",
+          sessions: [{ agentId: "main", sessionKey }],
+          runIds: ["run-1"],
+        });
+      } else if (action) {
+        cancelled = fixture.cancel(action);
+      }
+      captured.request?.onResponseDone?.({
+        status: ["barge-in", "android-push-to-talk", "android-stop-tts", "user"].includes(
+          action ?? "",
+        )
+          ? "cancelled"
+          : "completed",
+        responseId: "speech-1",
+      });
+      await cancelled;
+    }
+    await nextEventLoopTurn();
+    const results = sendUserMessage.mock.calls.filter(([text]) => text.includes("42 tests passed"));
+    expect(results).toHaveLength(spoken);
+  });
+
+  it("says so when work past the voice time limit ends without an answer", async () => {
+    const sendUserMessage = vi.fn();
+    const { captured, ...fixture } = await createRunRelay({ sendUserMessage });
+    askForTests(captured.request);
+    await fixture.submit({ error: "OpenClaw tool call timed out" });
+    await relayRunSettlements.at(-1)?.();
+    await nextEventLoopTurn();
+    expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("without an answer"),
+    );
+  });
+
+  it.each([
+    { label: "after the provider accepts the request's answer", accepted: true, spoken: 1 },
+    { label: "never when the provider rejects it", accepted: false, spoken: 0 },
+    { label: "never when the chat is reset first", accepted: true, reset: true, spoken: 0 },
+  ])("speaks a result that is ready early $label", async ({ accepted, reset, spoken }) => {
+    const sendUserMessage = vi.fn();
+    const submission = createDeferred();
+    const { captured, ...fixture } = await createRunRelay({
+      sendUserMessage,
+      submitToolResult: () => submission.promise,
+    });
+    askForTests(captured.request);
+    const submitted = Promise.resolve(fixture.submit({ error: "OpenClaw tool call timed out" }));
+    commitAnswer("run-1", "42 tests passed");
+    await nextEventLoopTurn();
+    expect(sendUserMessage).not.toHaveBeenCalled();
+    if (reset) {
+      resetChat("agent:main:main");
+    }
+    if (accepted) {
+      submission.resolve();
+      await submitted;
+    } else {
+      submission.reject(new Error("rejected"));
+      await expect(submitted).rejects.toThrow("rejected");
+    }
+    await nextEventLoopTurn();
+    expect(sendUserMessage).toHaveBeenCalledTimes(spoken);
+  });
+
+  it.each([
+    {
+      label: "its finished command still has to report",
+      exited: true,
+      notifyOnExit: true,
+      text: "",
+      promised: true,
+    },
+    {
+      label: "an earlier request's command still has to report",
+      startedByRunId: "run-0",
+      exited: false,
+      notifyOnExit: true,
+      text: "",
+      promised: true,
+    },
+    {
+      label: "its running command will not report",
+      exited: false,
+      notifyOnExit: false,
+      text: "",
+      promised: false,
+    },
+    {
+      label: "it already has its answer",
+      exited: false,
+      notifyOnExit: true,
+      text: "42 tests passed",
+      promised: false,
+    },
+  ])("promises a later result only if one is coming: $label", async (row) => {
+    const submitToolResult = vi.fn();
+    const { captured, ...fixture } = await createRunRelay({
+      sendUserMessage: vi.fn(),
+      submitToolResult,
+    });
+    askForTests(captured.request);
+    const command = Object.assign(
+      createProcessSessionFixture({ id: "late-result-command", backgrounded: true }),
+      { startedByRunId: row.startedByRunId ?? "run-1", notifyOnExit: row.notifyOnExit },
+    );
+    relaySessions.get(fixture.session.relaySessionId)?.lateResults.follow("run-0");
+    addSession(command);
+    if (row.exited) {
+      markExited(command, 0, null, "completed");
+      command.notifyOnExitRemoval = () => true;
+    }
+    const result = { text: row.text };
+    try {
+      await fixture.submit(result);
+      expect(submitToolResult).toHaveBeenLastCalledWith(
+        "call-1",
+        row.promised ? { result: expect.stringContaining("still working") } : result,
+        undefined,
+      );
+    } finally {
+      deleteSession(command.id);
+    }
+  });
+
+  it.each([
+    { label: "an older turn", turn: "older-turn", status: "idle", spoken: 1 },
+    { label: "the last turn heard", status: "idle", spoken: 0 },
+    {
+      label: "the last turn heard once the microphone opened a new one",
+      status: "stale",
+      spoken: 0,
+    },
+  ])("handles a Stop for $label", async ({ turn, status, spoken }) => {
+    const sendUserMessage = vi.fn();
+    const { captured, ...fixture } = await createRunRelay({ sendUserMessage });
+    askForTests(captured.request);
+    await fixture.submit({ error: "OpenClaw tool call timed out" });
+    const lastTurn = ensureActiveRelayTurnId(fixture.session.relaySessionId);
+    providerEvent(captured.request, "response.created", { responseId: "speech-1" });
+    captured.request?.onAudio(Buffer.alloc(480));
+    captured.request?.onResponseDone?.({ status: "completed", responseId: "speech-1" });
+    if (status === "stale") {
+      relaySessions
+        .get(fixture.session.relaySessionId)
+        ?.harness.talk.startTurn({ turnId: "microphone-turn" });
+    }
+    await expect(cancelTurn(fixture.session, turn ?? lastTurn, "user")).resolves.toEqual({
+      status,
+    });
+    commitAnswer("run-1", "42 tests passed");
+    expect(sendUserMessage).toHaveBeenCalledTimes(spoken);
+  });
+
+  it.each([
+    { action: "nothing", spoken: ["12 tests passed", "42 tests passed"] },
+    { action: "a refusal", spoken: ["12 tests passed", "42 tests passed"] },
+    { action: "Stop", spoken: ["12 tests passed"] },
+  ])("hands over one late result at a time, then $action", async ({ action, spoken }) => {
+    const sendUserMessage = vi.fn();
+    const { captured, ...fixture } = await createRunRelay({ sendUserMessage });
+    askForTests(captured.request);
+    await fixture.submit({ error: "OpenClaw tool call timed out" });
+    commitAnswer("run-1", "12 tests passed");
+    commitAnswer("run-1", "42 tests passed");
+    expect(sendUserMessage).toHaveBeenCalledTimes(1);
+    if (action === "a refusal") {
+      captured.request?.onEvent?.({ direction: "client", type: "response.create" });
+      captured.request?.onResponseDone?.({ status: "failed", message: "refused" });
+    } else {
+      providerEvent(captured.request, "response.created", { responseId: "speech-1" });
+      const stopped = action === "Stop" ? fixture.cancel("user") : undefined;
+      captured.request?.onResponseDone?.({
+        status: stopped ? "cancelled" : "completed",
+        responseId: "speech-1",
+      });
+      await stopped;
+    }
+    await nextEventLoopTurn();
+    expect(sendUserMessage.mock.calls.map(([text]) => text.split("\n").at(-1))).toEqual(spoken);
+  });
+
+  it("stays silent about a result the client asked not to speak", async () => {
+    const sendUserMessage = vi.fn();
+    const submitToolResult = vi.fn();
+    const { captured, ...fixture } = await createRunRelay({ sendUserMessage, submitToolResult });
+    askForTests(captured.request);
+    const timedOut = { error: "OpenClaw tool call timed out" };
+    await fixture.submit(timedOut, { suppressResponse: true });
+    commitAnswer("run-1", "42 tests passed");
+    expect(submitToolResult).toHaveBeenLastCalledWith("call-1", timedOut, {
+      suppressResponse: true,
+    });
+    expect(sendUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("does not promise a later result when the provider cannot be asked to speak", async () => {
+    const submitToolResult = vi.fn();
+    const { captured, ...fixture } = await createRunRelay({ submitToolResult });
+    askForTests(captured.request);
+    const timedOut = { error: "OpenClaw tool call timed out" };
+    await fixture.submit(timedOut);
+    expect(submitToolResult).toHaveBeenLastCalledWith("call-1", timedOut, undefined);
   });
 });

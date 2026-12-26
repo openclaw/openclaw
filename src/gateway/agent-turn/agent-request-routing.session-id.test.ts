@@ -57,7 +57,7 @@ async function route(
   return routing;
 }
 
-it("checks access to a chat found by session ID before saying it waits for a resume", async () => {
+it("checks access to a chat found by session ID before waking recovery", async () => {
   await withOpenClawTestState({ label: "session-id-recovery" }, async (state) => {
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {} } },
@@ -67,26 +67,29 @@ it("checks access to a chat found by session ID before saying it waits for a res
     setRuntimeConfigSnapshot(cfg);
     try {
       const sessionKey = "agent:main:waiting";
-      await replaceSessionEntry(
-        { agentId: "main", storePath: cfg.session?.store, sessionKey },
-        { sessionId: "waiting-id", updatedAt: 1 },
-      );
+      const target = { agentId: "main", storePath: cfg.session?.store, sessionKey };
+      const ready = { sessionId: "waiting-id", updatedAt: 1 };
+      const pending = { ...ready, pendingProjectGitUrl: "https://example.com/project.git" };
+      await replaceSessionEntry(target, pending);
       const unavailable = new GatewayOperatorAccessUnavailableError();
       const recovery = createAgentDatabaseStartupObservation(
         new Map(),
         new AbortController().signal,
       );
+      const prioritize = vi.fn();
+      const settled = new Promise<void>(() => {});
+      const resume = Object.assign(
+        vi.fn(async () => {
+          await replaceSessionEntry(target, ready);
+        }),
+        { settled },
+      );
+      resume.mockRejectedValueOnce(unavailable);
       recovery.registerInputRecovery("main", {
         sessions: new Map([[sessionKey, Promise.resolve()]]),
         completion: new Promise(() => {}),
-        deferred: new Map([
-          [
-            sessionKey,
-            Object.assign(() => Promise.reject(unavailable), {
-              settled: new Promise<void>(() => {}),
-            }),
-          ],
-        ]),
+        prioritize,
+        deferred: new Map([[sessionKey, resume]]),
       });
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
       context.agentDatabaseStartup = recovery;
@@ -122,7 +125,11 @@ it("checks access to a chat found by session ID before saying it waits for a res
       const refusal = errorShape(ErrorCodes.FORBIDDEN, "No access to this chat.");
       expect(await routeAs(refusal)).toBeUndefined();
       expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, refusal);
+      expect.soft(prioritize).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
       await expect(routeAs(null)).rejects.toBe(unavailable);
+      expect(resume).toHaveBeenCalledOnce();
+      expect(await routeAs(null)).toMatchObject({ requestedSessionKey: sessionKey });
     } finally {
       clearRuntimeConfigSnapshot();
     }

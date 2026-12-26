@@ -58,6 +58,7 @@ import {
 } from "./subagent-run-generation.js";
 import {
   isRetainedUnendedSubagentRun,
+  isSubagentRunAwaitingStart,
   isSubagentRunLive,
   isSubagentRunQueued,
   isYieldedSubagentRun,
@@ -155,9 +156,8 @@ export async function resolveRootSubagentRequester(
 export function* listLiveSubagentSessions(): Generator<
   SubagentRootRequester & { sessionId?: string; operatorSource?: QueuedOperatorRecoverySource }
 > {
-  for (const runId of listLiveAgentRunIds()) {
-    const entry = subagentRuns.get(runId);
-    if (entry && isSubagentRunLive(entry)) {
+  for (const entry of subagentRuns.values()) {
+    if (isSubagentRunLive(entry) || isSubagentRunAwaitingStart(entry)) {
       yield {
         sessionKey: entry.childSessionKey,
         agentId: entry.childAgentId,
@@ -321,6 +321,7 @@ export function readLiveSessionSubagentYieldWait(
 export function hasLiveRequesterChildWait(
   { sessionKey, agentId, storePath, entry, goalTarget }: SessionWaitTarget,
   mode: "batch" | { now: number },
+  children?: Set<string>,
 ): boolean {
   if (!entry || entry.archivedAt !== undefined) {
     return false;
@@ -340,7 +341,7 @@ export function hasLiveRequesterChildWait(
             isYieldedSubagentRun(child) ||
             child.delivery?.status === "pending" ||
             child.delivery?.status === "in_progress");
-    return (
+    const matches =
       Boolean(pending) &&
       resolveRecordedRequester(child) === agentId &&
       (child.requesterStorePath
@@ -362,8 +363,11 @@ export function hasLiveRequesterChildWait(
             (sameTurn ? entry.lifecycleRevision : undefined),
         },
         entry,
-      )
-    );
+      );
+    if (matches) {
+      children?.add(JSON.stringify([resolveSubagentChildAgentId(child), child.childSessionKey]));
+    }
+    return matches && !children;
   });
 }
 

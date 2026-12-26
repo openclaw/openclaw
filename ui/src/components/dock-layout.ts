@@ -8,6 +8,7 @@ export const ASSISTANT_SHEET_MAX_WIDTH = 640;
 export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   layout: DockPanelLayoutStore<TDock>;
   reservationPrefix: string;
+  sheet?: boolean;
   rightSidebar?: () =>
     | { width: number; minWidth: number; maxWidth: number; persist: () => void }
     | undefined;
@@ -28,7 +29,9 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     }
   };
   const isFullscreen = () => deps.isFullscreen?.() === true;
-  const reservesViewport = () => !isFullscreen() && !deps.isEmbedded?.();
+  const isSheet = () =>
+    deps.sheet || (deps.rightSidebar?.() && window.innerWidth <= ASSISTANT_SHEET_MAX_WIDTH);
+  const reservesViewport = () => !isFullscreen() && !deps.isEmbedded?.() && !isSheet();
   const previewable = () => dock.open && deps.isAvailable() && reservesViewport();
   let preferredWidth = deps.layout.defaults.width;
   let ownsReservation = false;
@@ -46,22 +49,11 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
   };
   const publishReservation = () => {
-    ownsReservation = true;
-    const visible = deps.isAvailable() && dock.open;
-    const frame = dock.frame;
+    const frame = ownsReservation && dock.open && deps.isAvailable() ? dock.frame : undefined;
     const root = document.documentElement.style;
-    root.setProperty(
-      `--oc-${deps.reservationPrefix}-reserve-bottom`,
-      visible && frame.dock === "bottom" ? frame.size : "0px",
-    );
-    root.setProperty(
-      `--oc-${deps.reservationPrefix}-reserve-right`,
-      visible && frame.dock === "right"
-        ? frame.rightOnly
-          ? `var(--oc-${deps.reservationPrefix}-sidebar-reserve-right, ${frame.size})`
-          : frame.size
-        : "0px",
-    );
+    const prefix = `--oc-${deps.reservationPrefix}-reserve-`;
+    root.setProperty(prefix + "bottom", frame?.dock === "bottom" ? frame.size : "0px");
+    root.setProperty(prefix + "right", frame?.dock === "right" ? frame.size : "0px");
   };
   const releaseReservation = () => {
     if (!ownsReservation) {
@@ -69,9 +61,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     }
     ownsReservation = false;
     reserveRightDock(reservation, false);
-    const root = document.documentElement.style;
-    root.setProperty(`--oc-${deps.reservationPrefix}-reserve-bottom`, "0px");
-    root.setProperty(`--oc-${deps.reservationPrefix}-reserve-right`, "0px");
+    publishReservation();
   };
   const resizeBounds = () => {
     const sidebar = deps.rightSidebar?.();
@@ -99,6 +89,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     };
   };
   const dock = {
+    sheet: deps.sheet,
     open: false,
     dock: deps.layout.defaults.dock,
     height: deps.layout.defaults.height,
@@ -122,6 +113,9 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     connect() {
+      if (deps.sheet) {
+        return;
+      }
       if (isFullscreen()) {
         dock.open = deps.isAvailable();
         return;
@@ -203,6 +197,9 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     persist() {
+      if (deps.sheet) {
+        return;
+      }
       persistedOpen = dock.open;
       deps.layout.save({
         open: dock.open,
@@ -222,6 +219,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
         return;
       }
       const sidebar = deps.rightSidebar?.();
+      ownsReservation = true;
       reservation.minimum = sidebar?.minWidth ?? deps.layout.minWidth;
       reservation.preferred = sidebar?.width ?? preferredWidth;
       reserveRightDock(
@@ -229,8 +227,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
         dock.open &&
           deps.isAvailable() &&
           (Boolean(sidebar) || dock.dock === "right") &&
-          deps.reservationPrefix !== "desktop" &&
-          !(sidebar && window.innerWidth <= ASSISTANT_SHEET_MAX_WIDTH),
+          deps.reservationPrefix !== "desktop",
       );
       publishReservation();
     },
@@ -283,7 +280,12 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     get resizer() {
-      if (isFullscreen() || dock.dock === "main" || (!dock.open && !deps.isEmbedded?.())) {
+      if (
+        isSheet() ||
+        isFullscreen() ||
+        dock.dock === "main" ||
+        (!dock.open && !deps.isEmbedded?.())
+      ) {
         return null;
       }
       const { sidebar, horizontal, size, min, max, current } = resizeBounds();

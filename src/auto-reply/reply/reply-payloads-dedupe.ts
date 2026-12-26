@@ -28,6 +28,7 @@ import {
   getReplyPayloadMetadata,
   hasExplicitReplyTarget,
   hasReplyPayloadSpeechContent,
+  isRenderablePayload,
   isReplyPayloadTerminalContent,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
@@ -180,6 +181,9 @@ export function getMatchingMessagingToolReplyTargets(
     accountId: originAccount,
   });
   return sentTargets.filter((target) => {
+    if (target.partialDelivery) {
+      return false;
+    }
     const targetProvider = normalizeProviderForComparison(target.provider);
     if (targetProvider && targetProvider !== "message" && targetProvider !== provider) {
       return false;
@@ -265,6 +269,9 @@ export function resolveMessagingToolPayloadDedupe(
     matchingRoute,
     routeSentTexts,
     routeSentMediaUrls,
+    allMediaDelivered: matchingTargets.every(
+      (target) => !target.mediaUrls?.length || target.allMediaDelivered,
+    ),
     useGlobalSentTextEvidenceFallback:
       allTargetsMatchRoute && routeSentTexts.length === 0 && !matchingTargets.some(getProgressPost),
     useGlobalSentMediaUrlEvidenceFallback: allTargetsMatchRoute && routeSentMediaUrls.length === 0,
@@ -317,9 +324,7 @@ export function filterMessagingToolReplyPayload(
     replyToCurrent: params.payload.replyToCurrent,
     replyDelivery: metadata?.replyDelivery,
   };
-  const matchingTargets = getMatchingMessagingToolReplyTargets(route);
-  const completeTargets = matchingTargets.filter((target) => !target.partialDelivery);
-  const decision = resolveMessagingToolPayloadDedupe(route, matchingTargets);
+  const decision = resolveMessagingToolPayloadDedupe(route);
   if (!decision.shouldDedupePayloads) {
     const payloads = [params.payload];
     return params.normalizeSentMediaUrls ? Promise.resolve(payloads) : payloads;
@@ -336,7 +341,13 @@ export function filterMessagingToolReplyPayload(
     const payloads = filterMessagingToolMediaDuplicates({
       payloads: [params.payload],
       sentMediaUrls: normalizedSentMediaUrls,
-    });
+    }).filter(
+      (next) =>
+        next === params.payload ||
+        !decision.allMediaDelivered ||
+        isRenderablePayload(next) ||
+        next.isError,
+    );
     const remaining =
       sentTexts.length === 0
         ? payloads
@@ -354,13 +365,6 @@ export function filterMessagingToolReplyPayload(
       remaining.length === 0 &&
       !metadata?.precedingInputAnswer &&
       !hasReplyPayloadSpeechContent(params.payload) &&
-      (completeTargets.length === matchingTargets.length ||
-        (payloads[0] === params.payload &&
-          isMessagingToolReplyDuplicate(
-            params.payload,
-            completeTargets.flatMap((target) => currentMessagingToolText(target) ?? []),
-            true,
-          ))) &&
       isReplyPayloadTerminalContent(params.payload) &&
       normalizeReplyPayload(params.payload, { applyChannelTransforms: false }) !== null
     ) {

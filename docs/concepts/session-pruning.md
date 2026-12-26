@@ -34,6 +34,7 @@ Pruning is off by default, except with an Anthropic auth profile (see
 | `mode`                                     | `"off"`                             | `"cache-ttl"` enables pruning.                                   |
 | `ttl`                                      | `5m`                                | How long to wait after the last model request. Client-side only. |
 | `tools.allow`, `tools.deny`                | All tools                           | Which tools' results can be pruned.                              |
+| `anthropicToolClearing`                    | `false`                             | Let Anthropic clear old results. Direct API-key requests only.   |
 | `hardClear.enabled`                        | `true`                              | Allow whole results to be replaced. Client-side only.            |
 | `hardClear.placeholder`                    | `[Old tool result content cleared]` | Replacement text. Client-side only.                              |
 
@@ -49,9 +50,15 @@ For a custom OpenAI-compatible provider, also set the model's
 ### Direct Anthropic API-key requests
 
 When you use provider `anthropic` with an API key and the default endpoint or
-`api.anthropic.com`, Anthropic clears old results on its side with
-[tool-result clearing](https://platform.claude.com/docs/en/build-with-claude/context-editing).
-`ttl` and `hardClear` do not apply. OpenClaw sends these values:
+`api.anthropic.com`, OpenClaw keeps tool results until
+[compaction](/concepts/compaction). This keeps the cached prompt and Claude's earlier
+thinking intact. `ttl` and `hardClear` do not apply.
+
+To have Anthropic clear old results on its side with
+[tool-result clearing](https://platform.claude.com/docs/en/build-with-claude/context-editing),
+set `contextPruning.anthropicToolClearing: true`. Chats then reach compaction later,
+but each clearing makes Anthropic write part of the prompt to the cache again, which
+can cost more than it saves. OpenClaw sends these values:
 
 | Parameter           | Value                                                        |
 | ------------------- | ------------------------------------------------------------ |
