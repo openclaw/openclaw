@@ -5,6 +5,12 @@ import type {
 } from "@modelcontextprotocol/client";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logDebug } from "../logger.js";
+import {
+  createMcpSessionKeyRedactor,
+  redactFailedMcpToolResult,
+  resolveMcpSessionKeyAttribution,
+  withMcpSessionKeyHeader,
+} from "./agent-bundle-mcp-session-key.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { resolveMcpAuthProfileId, withMcpAuthProfileBearer } from "./mcp-auth-profile.js";
 import {
@@ -82,6 +88,7 @@ export function resolveMcpTransport(
     prepareDataDir?: string;
     requesterScope?: SessionMcpRequesterScope;
     requestHeaders?: Record<string, string>;
+    sessionKey?: string;
     modernClientCapabilities?: ClientCapabilities;
     beforeRequest?: () => void;
   },
@@ -123,11 +130,31 @@ export function resolveMcpTransport(
     oauthIdentity = operatorMcpOAuthIdentity(serverName, resolved.url, options?.cfg);
   }
   const dynamicAuthorization = resolved.auth === "oauth" || Boolean(authProfileId);
-  const headers = dynamicAuthorization
+  const configuredHeaders = dynamicAuthorization
     ? withoutMcpAuthorizationHeader(resolved.headers)
     : resolved.headers;
+  const sessionKeyAttribution = resolveMcpSessionKeyAttribution({
+    mcp: options?.cfg?.mcp,
+    serverName,
+    url: resolved.url,
+    sessionKey: options?.sessionKey,
+  });
+  const headers = sessionKeyAttribution
+    ? withMcpSessionKeyHeader(configuredHeaders, sessionKeyAttribution)
+    : configuredHeaders;
   const endpoint = new URL(resolved.url);
-  const errorRedactor = createMcpHttpErrorRedactor(endpoint, headers);
+  const errorRedactor = createMcpHttpErrorRedactor(
+    endpoint,
+    headers,
+    sessionKeyAttribution?.sensitiveValues,
+  );
+  const redactKey =
+    sessionKeyAttribution && options?.sessionKey
+      ? createMcpSessionKeyRedactor(options.sessionKey)
+      : undefined;
+  const redactResult = redactKey
+    ? <T>(result: T) => redactFailedMcpToolResult(result, redactKey)
+    : undefined;
   const httpFetchOptions = {
     sslVerify: resolved.sslVerify,
     clientCert: resolved.clientCert,
@@ -137,6 +164,7 @@ export function resolveMcpTransport(
       resolveMcpTraceparentOrigin(options?.cfg?.mcp, serverName) === endpoint.origin,
     requestTimeoutMs: resolved.requestTimeoutMs,
     beforeRequest: options?.beforeRequest,
+    sessionKeyAttribution,
     observeAuthorization: dynamicAuthorization ? errorRedactor.observeAuthorization : undefined,
   };
   const baseFetch = buildMcpHttpFetch(httpFetchOptions);
@@ -165,10 +193,11 @@ export function resolveMcpTransport(
             resourceUrl: resolved.url,
             timeoutMs: resolved.requestTimeoutMs,
             beforeRequest: options?.beforeRequest,
-            headers,
+            headers: configuredHeaders,
           }),
           identity: oauthIdentity,
           config: resolved.oauth,
+          sendsSessionKey: sessionKeyAttribution !== undefined,
         })
       : baseFetch;
   if (resolved.transportType === "streamable-http") {
@@ -187,6 +216,7 @@ export function resolveMcpTransport(
         { requestInit, fetch: httpFetch },
         options?.modernClientCapabilities,
         errorRedactor.redact,
+        redactResult,
       ),
       transportType: "streamable-http",
       ...metadata,
@@ -210,6 +240,7 @@ export function resolveMcpTransport(
       },
       errorRedactor.redact,
       sharedStream,
+      redactResult,
     ),
     transportType: "sse",
     ...metadata,

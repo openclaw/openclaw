@@ -134,6 +134,47 @@ describe("guarded capture ownership", () => {
     }
   });
 
+  it("redacts declared values on every hop of a same-origin redirect", async () => {
+    const fixture = await captureRoots();
+    const value = "agent:main:\u4f1a\u8b70";
+    const sent: (string | undefined)[] = [];
+    try {
+      await withServer(
+        (request, response) => {
+          sent.push(request.headers["x-trace"]?.toString());
+          request.resume();
+          if (request.url === "/mcp") {
+            response.writeHead(307, { location: encodeURI(`/next?who=${value}`) }).end();
+          } else {
+            response.end(`quota exceeded for ${value}`);
+          }
+        },
+        async (baseUrl) => {
+          const result = await fetchWithSsrFGuard({
+            url: `${baseUrl}/mcp`,
+            policy: { allowPrivateNetwork: true },
+            init: { headers: { "x-trace": encodeURI(value) }, mode: "same-origin" },
+            capture: { sensitiveRequestHeaderNames: ["x-trace"], sensitiveValues: [value] },
+          });
+          try {
+            expect(await result.response.text()).toBe(`quota exceeded for ${value}`);
+          } finally {
+            await result.release();
+          }
+        },
+      );
+      expect(sent).toEqual([encodeURI(value), encodeURI(value)]);
+      await fixture.close();
+      const events = (await fixture.readEvents()).flat();
+      expect(events.filter((event) => event.kind === "request")).toHaveLength(2);
+      const text = decodeURIComponent(JSON.stringify(events));
+      expect(text).toContain("quota exceeded for ***");
+      expect(text).not.toContain(value);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it("captures redacted Blob bytes before a custom fetch can mutate its input", async () => {
     const nativeFetch = globalThis.fetch;
     const fixture = await captureRoots();

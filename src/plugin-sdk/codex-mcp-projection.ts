@@ -18,6 +18,10 @@ export { resolveHarnessRecordingReader as resolveCodexRecordingReader } from "..
 export { pinExecToolTarget, retargetProcessFollowUp };
 export { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 export { resolveBootstrapFilesForPreparation } from "../agents/bootstrap-files.js";
+export {
+  createMcpSessionKeyRedactor,
+  redactFailedMcpToolResult,
+} from "../agents/agent-bundle-mcp-session-key.js";
 export { loadCodexBundleMcpApprovalConfig } from "../agents/codex-mcp-config.js";
 export {
   formatMcpCodexApprovalRemedy,
@@ -65,6 +69,11 @@ export async function materializeStaticMcpToolsForHarnessRun(
   const { materializeStaticMcpToolsForHarnessRunCore: materialize } =
     await import("../agents/agent-bundle-mcp-harness.js");
   return materialize(params);
+}
+
+export async function releaseHarnessMcpAppViews(runtimeConfigFingerprint: string): Promise<void> {
+  const { releaseMcpAppViewsForRuntime } = await import("../agents/mcp-ui-resource.js");
+  releaseMcpAppViewsForRuntime(runtimeConfigFingerprint);
 }
 
 export async function captureFinalCodexCronCreatorToolAllowlist(

@@ -150,6 +150,7 @@ export function activateCodexAttemptTurn(
   const prepareNativeMcpAppResultDetails = createCodexNativeMcpAppResultDetailsPreparer({
     client: resourceState.client,
     threadId: resourceState.thread.threadId,
+    mcpSessionKeyOrigins: resourceState.thread.mcpSessionKeyOrigins,
     attempt: dynamicToolParams,
   });
   const streamState = { eventEmitted: false, needsTerminalSnapshot: false };
@@ -599,6 +600,7 @@ export function activateCodexAttemptTurn(
           prepareCodexNativeMcpFormResourceContext({
             client: resourceState.client,
             threadId: resourceState.thread.threadId,
+            mcpSessionKeyOrigins: resourceState.thread.mcpSessionKeyOrigins,
             attempt: params,
             request,
             readOrigin: (serverName) => activeProjector.getActiveMcpToolCall(serverName),

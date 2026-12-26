@@ -10,6 +10,11 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { hasCodexAppServerLiveThread, protectCodexAppServerLiveThread } from "./client-runtime.js";
 import { listCodexMcpServerStatuses } from "./mcp-server-status.js";
+import {
+  canReuseThreadForMcpApp,
+  hasCurrentMcpSessionKeyConsent,
+  type McpSessionKeyThreadConsent,
+} from "./mcp-session-key-consent.js";
 import { projectCodexMcpServerMetadata, projectCodexMcpToolMetadata } from "./mcp-tool-metadata.js";
 import type { CodexMcpServerStatus } from "./protocol.js";
 import { sessionBindingIdentity, type CodexAppServerBindingStore } from "./session-binding.js";
@@ -120,7 +125,10 @@ export async function loadCodexEffectiveMcpCatalog(
       config: params.config,
     }),
   );
-  if (!binding?.clientId) {
+  if (
+    !binding?.clientId ||
+    !hasCurrentMcpSessionKeyConsent(binding.mcpSessionKeyOrigins, params.config)
+  ) {
     return undefined;
   }
   const retained = await retainSharedCodexAppServerClientByInstanceId(binding.clientId);
@@ -157,14 +165,15 @@ export async function acquireCodexMcpAppRuntime(
   const identity = sessionBindingIdentity(params);
   const binding = await options.bindingStore.readAsync(identity);
   params.assertCurrent();
-  let thread: { threadId: string; clientId?: string } | undefined = binding;
-  let retained = await retainSharedCodexAppServerClientByInstanceId(binding?.clientId);
+  let thread: ({ threadId: string; clientId?: string } & McpSessionKeyThreadConsent) | undefined =
+    canReuseThreadForMcpApp(binding, params.config) ? binding : undefined;
+  let retained = await retainSharedCodexAppServerClientByInstanceId(thread?.clientId);
   const appThreads = await loadMcpAppSessionPreparation();
   params.assertCurrent();
   if (retained) {
     appThreads.forgetCodexMcpAppThread(identity);
   } else {
-    thread = appThreads.peekCodexMcpAppThread(identity);
+    thread = appThreads.peekCodexMcpAppThread(identity, params.config);
     retained = await retainSharedCodexAppServerClientByInstanceId(thread?.clientId);
     if (thread && (!retained || !hasCodexAppServerLiveThread(retained.client, thread.threadId))) {
       await retained?.release();
@@ -215,6 +224,7 @@ export async function acquireCodexMcpAppRuntime(
     const runtime = createNativeMcpRuntime({
       client: acquired.client,
       threadId: admitted.threadId,
+      mcpSessionKeyOrigins: admitted.mcpSessionKeyOrigins,
       attempt: params,
       appRequester: params.appRequester,
       originCallId: "",

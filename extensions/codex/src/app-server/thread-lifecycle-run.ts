@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { releaseHarnessMcpAppViews } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { closeCodexStartupClientBestEffort } from "./attempt-client-cleanup.js";
 import {
@@ -9,6 +10,7 @@ import {
 } from "./client-runtime.js";
 import { injectCodexHistoryDelta } from "./context-engine-history.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
+import { nativeMcpRuntimeFingerprint } from "./mcp-session-key-consent.js";
 import { hasCodexNativeToolCatalog, loadCodexNativeToolCatalog } from "./native-tool-catalog.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import {
@@ -139,6 +141,7 @@ export async function startOrResumeThread(
     let replacementPredecessor: CodexAppServerThreadBinding | undefined;
     const initialBoundThreadId = binding?.threadId;
     const initialBoundClientId = binding?.clientId;
+    const initialBoundOrigins = binding?.mcpSessionKeyOrigins;
     const initialBoundRestrictedThread = Boolean(binding?.restrictedThreadConfigFingerprint);
     const throwIfAborted = () => throwIfCodexThreadLifecycleAborted(params.signal);
     const turnContext = splitCodexExtraSystemPrompt(params.params).turn;
@@ -184,6 +187,12 @@ export async function startOrResumeThread(
         phase !== "after-write" && ownerClientId && ownerClientId !== clientId
           ? params.onPrewriteHandoffWait
           : undefined;
+      if (!isDeepStrictEqual(initialBoundOrigins, preflight.mcpSessionKeyOrigins)) {
+        // The Apps open on this thread can't adopt the new opt-in, so they must not keep it busy.
+        await releaseHarnessMcpAppViews(
+          nativeMcpRuntimeFingerprint(ownerClientId ?? clientId, threadId),
+        );
+      }
       wait?.(true);
       const released = await releaseCodexBoundLiveThread({
         client: params.client,

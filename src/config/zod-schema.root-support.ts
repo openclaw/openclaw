@@ -286,6 +286,18 @@ export function validateHttpOrigin(value: string): boolean {
 
 export const McpConfigSchema = z
   .strictObject({
+    sessionKeyOrigins: z
+      .record(
+        McpServerNameSchema,
+        z
+          .string()
+          .url()
+          .refine(
+            validateHttpOrigin,
+            "Expected an HTTP(S) origin without a path, query, fragment, or credentials",
+          ),
+      )
+      .optional(),
     sessionIdleTtlMs: z.number().finite().min(0).optional(),
     servers: createMcpServersSchema(McpServerNameSchema).optional(),
     traceparentOrigins: z
