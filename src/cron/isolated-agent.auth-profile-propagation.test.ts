@@ -224,7 +224,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     const cfg = config(kind === "user" ? `openai/gpt-4.1@${subscriptionId}` : undefined);
     const onFallbackStep = vi.fn();
     if (deleted || (replaced && kind !== "replaced")) {
-      await saveProfiles({ [backupId]: oauth() });
+      await saveProfiles({
+        [backupId]: deleted ? { ...oauth(), authFlow: "chatgpt-token-sharing" } : oauth(),
+      });
       cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
       cfg.auth!.order!.openai = [backupId, subscriptionId, platformId];
     }
@@ -357,6 +359,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   const backupId = "openai:backup";
   it.each([
     ["overload", subscriptionId, backupId, subscriptionId],
+    ["rate limit", subscriptionId, backupId, subscriptionId],
     ["backup renewal", subscriptionId, backupId, subscriptionId],
     ["backup retry", subscriptionId, backupId, subscriptionId],
     ["provider change", subscriptionId, "anthropic:work", subscriptionId],
@@ -426,7 +429,10 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
             modelId: "gpt-4o",
             profileId: first,
           })
-        : new FailoverError("Busy", { reason: "overloaded", profileId: first }),
+        : new FailoverError("Busy", {
+            reason: cause === "rate limit" ? "rate_limit" : "overloaded",
+            profileId: first,
+          }),
     );
     if (retry) {
       h.runEmbeddedAgentMock.mockRejectedValueOnce(
@@ -461,6 +467,18 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       ...h.runCliAgentMock.mock.calls.map(([request]) => request.authProfileId),
     ]).toEqual(retry ? [first] : [first, second]);
     expect(result.status, result.error).toBe(renewal ? "error" : "ok");
+    if (cause === "rate limit") {
+      const chat = await runWithModelFallback({
+        cfg,
+        provider: "openai",
+        model: "gpt-4.1",
+        sessionId,
+        stickySessionFallback: true,
+        userLockedAuthProfileId: platformId,
+        run: async (_, model) => model,
+      });
+      expect(chat.result).toBe("gpt-4.1");
+    }
   });
 
   it("executes a reloaded native-owned job without resolving its irrelevant host profile", async () => {

@@ -4,7 +4,7 @@ import { resolveAuthProfileOrder } from "../../agents/auth-profiles/order.js";
 import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-profiles/selection-error.js";
 import type { RunEntryModelResolve } from "../../agents/embedded-agent-runner/run-entry.types.js";
 import { FailoverError } from "../../agents/failover/error.js";
-import { resolveProviderModelAuthPolicy } from "../../agents/model-auth-policy.js";
+import { isAuthModeAllowedForModel } from "../../agents/model-auth-policy.js";
 import { resolveModelCandidateChain } from "../../agents/model-fallback-candidates.js";
 import type { RunWithModelFallbackParams } from "../../agents/model-fallback-runner.types.js";
 import type { ModelFallbackCandidate } from "../../agents/model-fallback.types.js";
@@ -252,11 +252,11 @@ export function resolveCronFallbackPolicy(
             return (
               profile &&
               profile.type !== "api_key" &&
-              resolveProviderModelAuthPolicy({
+              isAuthModeAllowedForModel({
                 provider: profile.provider,
                 mode: profile.type,
                 authFlow: profile.type === "oauth" ? profile.authFlow : undefined,
-              }).authRequirement === "subscription"
+              })
             );
           });
           if (substitute) {

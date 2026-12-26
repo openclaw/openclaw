@@ -54,7 +54,9 @@ export function planModelFallback(
 ) {
   const chain = resolveModelCandidateChain(params);
   const allowed = operatorModelPolicy ? chain.filter(operatorModelPolicy.allows) : chain;
-  const stickyFallback = planStickySessionFallback(params, allowed);
+  const stickyFallback = params.resolveCandidatePin
+    ? undefined
+    : planStickySessionFallback(params, allowed);
   const candidates = stickyFallback?.candidates ?? allowed;
   const requestedCandidate = candidates.find((candidate) => candidate.routeOrigin === "requested");
   return {
@@ -119,9 +121,6 @@ export function planModelFallback(
       };
     },
     orderByRateLimit(authStore: AuthProfileStore | null) {
-      if (stickyFallback?.attempts.length && requestedCandidate && authStore) {
-        params.resolveCandidatePin?.(requestedCandidate, { store: authStore, cfg: params.cfg });
-      }
       return prepareModelFallbackRateLimit(candidates, { ...params, authStore });
     },
   };
