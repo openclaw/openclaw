@@ -77,29 +77,37 @@ it.each([
   await expect.element(body).not.toBeVisible();
 });
 
-it("offers notice text to transcript search highlighting", async () => {
-  const item: Extract<ChatItem, { kind: "notice" }> = {
-    kind: "notice",
-    key: "search-notice",
-    icon: "cpu",
-    label: "Guidance",
-    timestamp: new Date(2026, 9, 16, 14, 37).getTime(),
-    text: "Check the **rollback path** before continuing.",
-  };
-  const view = mountSolid(() => <ChatNotice item={item} />);
-  const search = new TranscriptSearchState();
-  const stop = watchChatSearchHighlight(view.container, search);
-  search.toggle();
-  search.setQuery(compileTranscriptSearch("the rollback"));
-  try {
-    await expect
-      .poll(() =>
-        Array.from(CSS.highlights.get("openclaw-chat-search") ?? [], (range) =>
-          range instanceof Range ? range.toString() : null,
-        ),
-      )
-      .toEqual(["the ", "rollback"]);
-  } finally {
-    stop();
-  }
-});
+it.each([
+  ["an open", undefined],
+  ["a collapsed", true],
+] as const)(
+  "offers %s notice's text to transcript search highlighting",
+  async (_name, collapsedBody) => {
+    const item: Extract<ChatItem, { kind: "notice" }> = {
+      kind: "notice",
+      key: "search-notice",
+      icon: "cpu",
+      label: "Guidance",
+      timestamp: new Date(2026, 9, 16, 14, 37).getTime(),
+      text: "Check the **rollback path** before continuing.",
+      ...(collapsedBody ? { collapsedBody } : {}),
+    };
+    const view = mountSolid(() => <ChatNotice item={item} />);
+    const search = new TranscriptSearchState();
+    const stop = watchChatSearchHighlight(view.container, search);
+    search.toggle();
+    search.setQuery(compileTranscriptSearch("the rollback"));
+    try {
+      await expect
+        .poll(() =>
+          Array.from(CSS.highlights.get("openclaw-chat-search") ?? [], (range) =>
+            range instanceof Range ? range.toString() : null,
+          ),
+        )
+        .toEqual(["the ", "rollback"]);
+      expect(view.container.querySelector("details")?.open ?? true).toBe(true);
+    } finally {
+      stop();
+    }
+  },
+);
