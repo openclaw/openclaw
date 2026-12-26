@@ -36,12 +36,35 @@ function failed(target: MemoryRebuildTarget, reason: string): MemoryRebuildResul
   };
 }
 
+function isCurrentStore(target: MemoryRebuildTarget, env: NodeJS.ProcessEnv): boolean {
+  return (
+    path.resolve(target.path) === resolveOpenClawAgentSqlitePath({ agentId: target.agentId, env })
+  );
+}
+
+async function readConfiguredAgentIds(env: NodeJS.ProcessEnv): Promise<Set<string>> {
+  try {
+    const config = await createConfigIO({
+      env,
+      configPath: env.OPENCLAW_CONFIG_PATH,
+      observe: false,
+      pluginValidation: "skip",
+    }).loadConfigAsync();
+    return new Set(listAgentIds(config));
+  } catch {
+    return new Set();
+  }
+}
+
 export async function rebuildPortedAgentMemory(params: {
   stateDir: string;
   stores: readonly string[];
 }): Promise<MemoryRebuildResult[]> {
   const ported = new Set(params.stores.map((file) => path.resolve(file)));
   let targets: MemoryRebuildTarget[] = [];
+  let ownerEnv: NodeJS.ProcessEnv = { ...process.env, OPENCLAW_STATE_DIR: params.stateDir };
+  let configured: Set<string> | undefined;
+  let reported: MemoryRebuildResult[] = [];
   try {
     targets = (await listDefaultAgentDatabasePaths(params.stateDir)).filter((target) =>
       ported.has(target.path),
@@ -53,6 +76,7 @@ export async function rebuildPortedAgentMemory(params: {
       databaseEngine: "configured",
       onForeignOwner: "refuse",
       runLocal: async ({ env, assertCurrent }) => {
+        ownerEnv = env;
         const config = await createConfigIO({
           env,
           configPath: env.OPENCLAW_CONFIG_PATH,
@@ -74,22 +98,20 @@ export async function rebuildPortedAgentMemory(params: {
           ]),
         );
         targets = [...known.values()].filter((target) => ported.has(path.resolve(target.path)));
-        const configured = new Set(listAgentIds(config));
+        const agentIds = new Set(listAgentIds(config));
+        configured = agentIds;
         const agents = listAgentEntriesWithSource(config);
         const targetIds = getMemoryEmbeddingCommandSecretTargetIds(config);
         const secretTargets = discoverConfigSecretTargetsByIds(config, targetIds);
         const rebuild = async (target: MemoryRebuildTarget): Promise<MemoryRebuildResult> => {
-          const isCurrentStore =
-            path.resolve(target.path) ===
-            resolveOpenClawAgentSqlitePath({ agentId: target.agentId, env });
-          if (!isCurrentStore) {
+          if (!isCurrentStore(target, env)) {
             return {
               ...target,
               status: "failed",
               warning: `Store ${target.path} belongs to agent ${target.agentId}, but openclaw memory index cannot reach it, so it was not indexed.`,
             };
           }
-          if (!configured.has(target.agentId)) {
+          if (!agentIds.has(target.agentId)) {
             return failed(
               target,
               "Retained store needs its original agent configuration before rebuilding.",
@@ -175,16 +197,29 @@ export async function rebuildPortedAgentMemory(params: {
           tasks: targets.map((target) => () => rebuild(target)),
           limit: resolveMemoryRebuildConcurrency(),
         });
-        return targets.map(
+        reported = targets.map(
           (target, index) =>
             results[index] ??
             failed(target, "Memory rebuild failed after the database port completed."),
         );
+        return reported;
       },
     });
   } catch {
-    return targets.map((target) =>
-      failed(target, "Memory rebuild could not acquire or finish offline ownership."),
-    );
+    const agentIds = configured ?? (await readConfiguredAgentIds(ownerEnv));
+    const reason = "Memory rebuild could not acquire or finish offline ownership.";
+    return targets.map((target, index) => {
+      const earlier = reported[index];
+      if (earlier?.status === "failed") {
+        return earlier;
+      }
+      return isCurrentStore(target, ownerEnv) && agentIds.has(target.agentId)
+        ? failed(target, reason)
+        : {
+            ...target,
+            status: "failed",
+            warning: `${reason} Store ${target.path} was not confirmed as a configured agent's current store, so it was not indexed.`,
+          };
+    });
   }
 }
