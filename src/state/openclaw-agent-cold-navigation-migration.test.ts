@@ -229,7 +229,7 @@ it("scopes a requested pending-input mutation check before crossing from v38 to 
     const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
     try {
       // Continuation (karmaterminal): the startup gate's crossing to the current schema also
-      // includes recipient authority (49), so this checks the crossing to upstream's own 45.
+      // includes recipient authority (50), so this checks the crossing to upstream's own 45.
       for (const check of sqliteIntegrityCheckSteps(
         database,
         database.location()!,

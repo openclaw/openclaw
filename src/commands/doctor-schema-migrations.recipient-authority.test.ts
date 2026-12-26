@@ -1,5 +1,5 @@
-// Continuation (karmaterminal): agent schema 49 is recipient authority on top of upstream's 48.
-// Agent schema 50 declares no backup scope (full-file recovery contract), so Doctor's prepare writes
+// Continuation (karmaterminal): agent schema 50 is recipient authority on top of upstream's 49.
+// Agent schema 51 declares no backup scope (full-file recovery contract), so Doctor's prepare writes
 // a full-file backup and leaves the version step to the deferred migration activation also runs.
 // Together they must take upstream's 37-45 stores to the current schema, re-run as a no-op, and
 // restore the exact predecessor from that backup.

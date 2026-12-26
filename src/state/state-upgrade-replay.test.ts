@@ -163,11 +163,11 @@ it("retains the WAL commit from a shipped interrupted plan before the startup gu
       .get(),
   ).toEqual({ value_json: '"committed-before-crash"' });
   expect(recovered.prepare("PRAGMA user_version").get()).toEqual({
-    user_version: 42,
+    user_version: 43,
   });
   expect(
     recovered.prepare("SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'").get(),
-  ).toEqual({ schema_version: 42 });
+  ).toEqual({ schema_version: 43 });
   expect(recovered.prepare("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
   expect(fs.readdirSync(stateDir).filter((name) => name.startsWith(".upgrade-"))).toEqual([]);
   expect(

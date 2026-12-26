@@ -9,13 +9,13 @@ export const AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION = 46;
 export const AGENT_SEARCH_CASE_SCHEMA_VERSION = 47;
 export const AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION = 48;
 export const AGENT_CACHE_PROJECTION_SCHEMA_VERSION = 49;
-export const AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION = 49;
-export const AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION = 50;
+export const AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION = 50;
+export const AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION = 51;
 
-// v50 (continuation) adds same-owner lineage columns, single-agent-DB adoption/staging/fencing,
+// v51 (continuation) adds same-owner lineage columns, single-agent-DB adoption/staging/fencing,
 // operation-level write-ahead effect ledger, and interrupted obligation tables.
-// v49 (continuation) records durable session-key recipient-authority generations for delayed
-// named returns after upstream's v48.
+// v50 (continuation) records durable session-key recipient-authority generations for delayed
+// named returns after upstream's v49.
 export const OPENCLAW_AGENT_SCHEMA_VERSION = AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION;
 
 export const AGENT_STRICT_READER_FLOOR = 43;
@@ -43,9 +43,10 @@ export function agentReaderFloor(
   );
 }
 
-// v43 (continuation) adds same-owner lineage heads/members/intents/edges, adoption receipt
-// projection, convergent payload transfers, and obligation_state/owner_lineage_id columns.
-export const OPENCLAW_STATE_SCHEMA_VERSION = 43;
+// v44 (continuation) adds same-owner lineage heads/members/intents/edges, adoption receipt
+// projection, convergent payload transfers, and obligation_state/owner_lineage_id columns, after
+// upstream's v43.
+export const OPENCLAW_STATE_SCHEMA_VERSION = 44;
 
 export type OpenClawSchemaVersions = {
   state: number;

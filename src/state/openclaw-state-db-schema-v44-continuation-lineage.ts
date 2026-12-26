@@ -26,7 +26,7 @@ export const STATE_CONTINUATION_LINEAGE_TABLES = [
 ] as const;
 
 export const stateContinuationLineageMigration = {
-  version: 43,
+  version: 44,
   tables: [
     "delivery_queue_entries",
     "subagent_runs",
@@ -40,7 +40,7 @@ export const stateContinuationLineageMigration = {
     "continuation_records.obligation_state",
   ],
   migrate(db: DatabaseSync, previousVersion: number): boolean {
-    if (previousVersion >= 43) {
+    if (previousVersion >= 44) {
       return false;
     }
     if (tableExists(db, "delivery_queue_entries")) {
@@ -71,7 +71,7 @@ export const stateContinuationLineageMigration = {
     db.exec(extractStateContinuationLineageSchemaSql());
     return true;
   },
-  applied: "Continuation same-owner lineage and atomic settlement state tables (v43)",
+  applied: "Continuation same-owner lineage and atomic settlement state tables (v44)",
 };
 
 const STATE_CONTINUATION_LINEAGE_INDEXES = [

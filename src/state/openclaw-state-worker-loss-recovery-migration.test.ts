@@ -93,8 +93,8 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
         scope,
         [
           ...SCHEMA_MIGRATION_BACKUP_TABLES.state[42]!,
-          ...SCHEMA_MIGRATION_BACKUP_TABLES.state[43]!,
           "meeting_transcript_sessions",
+          ...SCHEMA_MIGRATION_BACKUP_TABLES.state[44]!,
           "schema_meta",
           "config_machine_state",
         ],
@@ -140,7 +140,7 @@ it("restores meetings and their next sequence without resurrecting a released le
   const tables = resolveSchemaMigrationBackupTables({
     kind: "state",
     foundVersion: 41,
-    supportedVersion: 43,
+    supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
   });
   await createScopedMigrationSnapshot({
     sourcePath: pathname,

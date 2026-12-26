@@ -262,7 +262,8 @@ export async function generatePostgresSchemas(
       );
       const stateSchemaVersion: number = OPENCLAW_STATE_SCHEMA_VERSION;
       db.exec(
-        name === "state" && stateSchemaVersion <= 43
+        // Continuation (karmaterminal): the continuation v44 step does not adopt it either.
+        name === "state" && stateSchemaVersion <= 44
           ? withLegacySubagentMaintenanceProtected(rawSchemaSql)
           : rawSchemaSql,
       );
@@ -282,7 +283,7 @@ export async function generatePostgresSchemas(
     if (name === "agent") {
       // The cache-only v49 migration leaves unrelated SQLite additions deferred.
       // Continuation (karmaterminal): the fork's recipient-authority and lineage steps defer them too.
-      if (OPENCLAW_AGENT_SCHEMA_VERSION <= 50) {
+      if (OPENCLAW_AGENT_SCHEMA_VERSION <= 51) {
         for (const item of data.objects) {
           if (
             item.kind === "index" &&

@@ -17,8 +17,8 @@ function step(schema: typeof agentEngineSchema | typeof stateEngineSchema, versi
 
 describe("PostgreSQL history before continuation lineage", () => {
   it.each([
-    ["agent v50", agentEngineSchema, 50],
-    ["state v43", stateEngineSchema, 43],
+    ["agent v51", agentEngineSchema, 51],
+    ["state v44", stateEngineSchema, 44],
   ] as const)("%s starts from a schema without continuation names", (_name, schema, version) => {
     const { fromSchema } = step(schema, version);
     expect(fromSchema.postgres).not.toMatch(CONTINUATION_NAMES);
@@ -28,9 +28,11 @@ describe("PostgreSQL history before continuation lineage", () => {
   });
 
   it.each([
+    ["agent", 50, loadAgentPortDescriptor],
     ["agent", 49, loadAgentPortDescriptor],
     ["agent", 48, loadAgentPortDescriptor],
     ["agent", 28, loadAgentPortDescriptor],
+    ["state", 43, loadStatePortDescriptor],
     ["state", 42, loadStatePortDescriptor],
     ["state", 28, loadStatePortDescriptor],
   ] as const)("backs up %s v%i without continuation names", async (_id, version, load) => {
@@ -40,8 +42,8 @@ describe("PostgreSQL history before continuation lineage", () => {
     ).not.toMatch(CONTINUATION_NAMES);
   });
 
-  it("agent v50 adds every foreign key its generated schema declares", () => {
-    const { sql } = step(agentEngineSchema, 50);
+  it("agent v51 adds every foreign key its generated schema declares", () => {
+    const { sql } = step(agentEngineSchema, 51);
     const declared = agentEngineSchema.postgres
       .match(/ALTER TABLE "[^"]+" ADD FOREIGN KEY[^;]*;/gu)
       ?.filter((statement) => CONTINUATION_NAMES.test(statement));
@@ -51,14 +53,14 @@ describe("PostgreSQL history before continuation lineage", () => {
     }
   });
 
-  it("agent v50 leaves the transcript table alone", () => {
-    const { sql } = step(agentEngineSchema, 50);
+  it("agent v51 leaves the transcript table alone", () => {
+    const { sql } = step(agentEngineSchema, 51);
     expect(sql).toContain('CREATE TABLE "transcript_event_owner_lineage"');
     expect(sql).not.toMatch(/(?:ALTER|UPDATE)\s+(?:TABLE\s+)?"?transcript_events"?\s/u);
   });
 
-  it("state v43 skips custody records on a store that never created them", () => {
-    const { sql } = step(stateEngineSchema, 43);
+  it("state v44 skips custody records on a store that never created them", () => {
+    const { sql } = step(stateEngineSchema, 44);
     const guard = sql.indexOf("IF to_regclass('continuation_records') IS NOT NULL THEN");
     expect(guard).toBeGreaterThan(-1);
     expect(sql.indexOf("continuation_records", sql.indexOf("$continuation$;"))).toBe(-1);

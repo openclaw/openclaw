@@ -454,7 +454,7 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                                    FROM "${anchor.namespace}".openclaw_schema_meta AS meta`,
                                 ),
                               ).toEqual([
-                                // Continuation (karmaterminal): v50 is its own reader floor.
+                                // Continuation (karmaterminal): v51 is its own reader floor.
                                 { min_reader: null, version: OPENCLAW_AGENT_SCHEMA_VERSION },
                               ]);
                             }

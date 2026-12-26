@@ -4,7 +4,7 @@ import { AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION } from "./openclaw-schema-vers
 export { AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 
 // Continuation (karmaterminal): durable session-key recipient-authority generations sit on top of
-// upstream's agent schema 48. Each version check keeps upstream's own historical schema; the
+// upstream's agent schema 49. Each version check keeps upstream's own historical schema; the
 // authority step runs after upstream's steps in the same migration transaction.
 export const RECIPIENT_AUTHORITY_TABLE = "session_recipient_authority";
 

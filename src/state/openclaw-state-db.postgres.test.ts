@@ -63,7 +63,7 @@ import {
 } from "./openclaw-state-db-schema-additive.js";
 import { withLegacyPublicationDraft } from "./openclaw-state-db-schema-v28-publication.js";
 import { TEMPLATE_STATE_TABLE_RENAMES } from "./openclaw-state-db-schema-v36-template-names.js";
-import { STATE_CONTINUATION_LINEAGE_TABLES } from "./openclaw-state-db-schema-v43-continuation-lineage.js";
+import { STATE_CONTINUATION_LINEAGE_TABLES } from "./openclaw-state-db-schema-v44-continuation-lineage.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,

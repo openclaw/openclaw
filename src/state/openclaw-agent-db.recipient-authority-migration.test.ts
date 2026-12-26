@@ -1,4 +1,5 @@
-// Recipient authority is the strict step after upstream's schema 48 (trajectory archive). SQLite's
+// Recipient authority is the strict step after upstream's schema 49 (cache projection, which leaves
+// SQLite unchanged) and 48 (trajectory archive). SQLite's
 // v47 DDL is byte identical to the captured v45 DDL because v46 and v47 change PostgreSQL search only.
 import fs, { readFileSync } from "node:fs";
 import path from "node:path";
@@ -317,7 +318,7 @@ describe("openclaw agent database", () => {
     }
   });
 
-  // The current schema without the continuation steps (49, 50), upstream's v48 archive and its
+  // The current schema without the continuation steps (50, 51), upstream's v48 archive and its
   // two unversioned additions must be upstream's captured v47 layout, the v45 SQLite DDL.
   it("derives upstream's captured SQLite layout by removing the continuation steps", () => {
     expect(
@@ -335,7 +336,8 @@ describe("openclaw agent database", () => {
     ).toBe(schemaLayout(readCapturedAgentSchema("openclaw-agent-schema-v45.sql")));
   });
 
-  // An upstream v48 store takes only the continuation steps: 49 (authority) and 50 (lineage).
+  // An upstream v48 store takes upstream's SQLite-neutral 49, then only the continuation steps:
+  // 50 (authority) and 51 (lineage).
   it("migrates upstream's v48 trajectory-archive database through the continuation steps alone", async () => {
     const env = { OPENCLAW_STATE_DIR: createTempStateDir() };
     const databasePath = stageAgentDatabase(

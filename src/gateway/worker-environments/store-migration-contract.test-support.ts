@@ -8,7 +8,7 @@ import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-con
 import { stateEngineSchema } from "../../state/openclaw-state-db-engine.js";
 import { stateTemplateNamesMigration } from "../../state/openclaw-state-db-schema-v36-template-names.js";
 import { stateWorkerDiskMigrations } from "../../state/openclaw-state-db-schema-v38-repository-disk.js";
-import { stateContinuationLineageMigration } from "../../state/openclaw-state-db-schema-v43-continuation-lineage.js";
+import { stateContinuationLineageMigration } from "../../state/openclaw-state-db-schema-v44-continuation-lineage.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,

@@ -136,11 +136,12 @@ describe("generated SQLite schema catalogs", () => {
     expect(readSqliteStateCatalog(hash)).toBeDefined();
   });
 
-  // Continuation (karmaterminal): the fork's v48 and v49 builds shipped without both same-version
-  // additions; no fork build carried the index without the cleanup marks.
+  // Continuation (karmaterminal): the fork's v48 and recipient-authority builds (fork v49, numbered
+  // 50 since upstream took 49) shipped without both same-version additions; no fork build carried
+  // the index without the cleanup marks.
   it.each([
     [48, "c4271ef24258ea0af60ecb090554a6f2c58b3ac00ae648e0a7273f9ba080341e"],
-    [49, "a335fc03bc5916153a5740ab8efa3015c972982c7abfc797e7ec98e33cb430a9"],
+    [50, "a335fc03bc5916153a5740ab8efa3015c972982c7abfc797e7ec98e33cb430a9"],
   ])(
     "keeps the fork's pre-cleanup v%s agent catalog readable after a build swap",
     (version, hash) => {
@@ -155,7 +156,7 @@ describe("generated SQLite schema catalogs", () => {
   );
 
   it("keeps the pre-cleanup agent catalog readable after a build swap", () => {
-    // Continuation (karmaterminal): the fork's v50 layout before both additions; upstream's own
+    // Continuation (karmaterminal): the fork's current layout before both additions; upstream's own
     // pre-cleanup v48 layout hashes to c4271ef2….
     const hash = "c6f979bbc73b1aa00bf901114c9acbc1a373bd93f599462bfd59e55db4bc445a";
     const preIndex = readGeneratedSqliteFingerprint(AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX);

@@ -54,7 +54,7 @@ afterEach(() => {
 describe("Class A Tier 1: schema, migration, and adoption", () => {
   it("typoRejected", () => {
     const stateDir = makeTempDir("oc-tier1-typo-");
-    expect(OPENCLAW_STATE_SCHEMA_VERSION).toBe(43);
+    expect(OPENCLAW_STATE_SCHEMA_VERSION).toBe(44);
     expect(OPENCLAW_AGENT_SCHEMA_VERSION).toBe(AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION);
 
     const agentHandle = openOpenClawAgentDatabase({
@@ -173,7 +173,7 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
     fs.mkdirSync(path.dirname(stateDbPath), { recursive: true });
     fs.mkdirSync(path.dirname(agentDbPath), { recursive: true });
 
-    // Seed real predecessor state v42 and agent v49 schemas with custody rows
+    // Seed real predecessor state v42 and agent v50 schemas with custody rows
     const statePre = new DatabaseSync(stateDbPath);
     try {
       statePre.exec(getOpenClawStatePredecessorSchema(42));
@@ -208,18 +208,19 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
 
     const agentPre = new DatabaseSync(agentDbPath);
     try {
-      agentPre.exec(getOpenClawAgentMigrationSchema(49));
-      agentPre.exec("PRAGMA user_version = 49;");
+      agentPre.exec(getOpenClawAgentMigrationSchema(50));
+      agentPre.exec("PRAGMA user_version = 50;");
       agentPre
         .prepare(
-          "INSERT OR REPLACE INTO schema_meta(meta_key, role, schema_version, agent_id, app_version, created_at, updated_at) VALUES ('primary', 'agent', 49, 'main', '2026.12.10', ?, ?)",
+          "INSERT OR REPLACE INTO schema_meta(meta_key, role, schema_version, agent_id, app_version, created_at, updated_at) VALUES ('primary', 'agent', 50, 'main', '2026.12.10', ?, ?)",
         )
         .run(Date.now(), Date.now());
     } finally {
       agentPre.close();
     }
 
-    // Open through canonical owners -> upgrades state 42->43 and agent 49->50 via doctor maintenance lease
+    // Open through canonical owners -> upgrades state 42->44 (upstream 43, then continuation 44) and
+    // agent 50->51 via doctor maintenance lease
     const upgradeEnv = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
     const stateHandle = openOpenClawStateDatabase({ env: upgradeEnv });
     await withAgentDatabaseMaintenanceLease({ env: upgradeEnv }, async (maintenance) => {
@@ -240,8 +241,8 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
         .user_version;
       const aVer = (adb.prepare("PRAGMA user_version;").get() as { user_version: number })
         .user_version;
-      expect(sVer).toBe(43);
-      expect(aVer).toBe(50);
+      expect(sVer).toBe(44);
+      expect(aVer).toBe(51);
 
       // Verify backfill of obligation_state and clearing of terminal_notice_pending for held_reset_released
       const resetRow = sdb

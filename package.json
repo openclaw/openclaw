@@ -18,8 +18,8 @@
       "team-reports"
     ],
     "schemaVersions": {
-      "state": 43,
-      "agent": 50
+      "state": 44,
+      "agent": 51
     }
   },
   "description": "Multi-channel AI gateway with extensible messaging integrations",

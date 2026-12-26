@@ -76,7 +76,7 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   add("state", "state", OPENCLAW_STATE_SCHEMA_SQL);
   const withoutMaintenance = withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL);
   add("state-without-maintenance-protected", "state", withoutMaintenance);
-  for (const version of [43, 42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
+  for (const version of [44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
     add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
   }
   const beforeWebPushOpenClawIdGrants = withLegacyWebPushOpenClawIdGrants(
@@ -119,8 +119,9 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     "agent",
     AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
   );
-  // Continuation (karmaterminal): the fork's v48 and v49 builds predate both same-version
-  // additions, which arrive at those versions with the fork's current v50.
+  // Continuation (karmaterminal): the fork's v48 builds and its recipient-authority builds (fork v49,
+  // numbered 50 since upstream took 49) predate both same-version additions, which arrive at those
+  // layouts with the fork's current v51.
   for (const version of [
     AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
     AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
@@ -216,6 +217,7 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
       );
       for (const [era, schema] of [
         ["without-maintenance-protected", withoutMaintenance],
+        ["before-v44", getOpenClawStatePredecessorSchema(43)],
         ["before-v43", getOpenClawStatePredecessorSchema(42)],
         ["before-web-push-openclaw-id-grants", beforeWebPushOpenClawIdGrants],
         [

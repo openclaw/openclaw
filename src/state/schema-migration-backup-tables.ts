@@ -5,7 +5,7 @@ import {
   CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
   MEETING_TRANSCRIPT_START_TIME_SCHEMA_VERSION,
 } from "./openclaw-state-db-contract.js";
-import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-v43-continuation-lineage.js";
+import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-v44-continuation-lineage.js";
 
 export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
   "agent" | "state",

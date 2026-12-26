@@ -260,7 +260,7 @@ export async function loadAgentPortDescriptor(
     if (backup?.version === sourceVersion && backup.id === "agent") {
       return backup;
     }
-    // Schema 49 (continuation) adds recipient authority, absent in upstream v48 and earlier.
+    // Schema 50 (continuation) adds recipient authority, absent in upstream v49 and earlier.
     if (
       backup ||
       OPENCLAW_AGENT_SCHEMA_VERSION !== AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION ||

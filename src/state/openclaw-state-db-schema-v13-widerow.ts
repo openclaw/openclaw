@@ -12,7 +12,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { CLAW_LAZY_ADDITIVE_STATE_COLUMN_DEFINITIONS } from "./openclaw-state-db-additive-columns.js";
 import { repairLegacySubagentRetainedResults } from "./openclaw-state-db-legacy-backfills.js";
 import { tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
-import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-v43-continuation-lineage.js";
+import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-v44-continuation-lineage.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const FAILURE_DESTINATION_COLUMNS = [
@@ -110,7 +110,7 @@ function rebuildJsonCanonicalTable(db: DatabaseSync, tableName: string): void {
     .flatMap((column) =>
       column.hidden === 0 && typeof column.name === "string" ? [column.name] : [],
     );
-  // The rebuild targets the current DDL, so columns that v43 adds are not in a pre-v13 source yet.
+  // The rebuild targets the current DDL, so columns that v44 adds are not in a pre-v13 source yet.
   const laterColumns: readonly string[] = stateContinuationLineageMigration.columns;
   const projection = columns.map((columnName) => {
     const additive =

@@ -11,7 +11,7 @@ import {
 } from "../skills/runtime/skill-usage.kernel.js";
 import { stateV24Schema } from "./openclaw-historical-imports.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
-import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-v43-continuation-lineage.js";
+import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-v44-continuation-lineage.js";
 import {
   closeOpenClawStateDatabaseAsync as closeState,
   openOpenClawStateDatabase as openState,

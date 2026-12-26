@@ -53,13 +53,13 @@ import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-
 import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
 import {
-  stateContinuationLineagePostgresSql,
-  withLegacyContinuationLineage,
-} from "./openclaw-state-db-schema-v43-continuation-lineage.js";
-import {
   stateIndexRetirementMigration,
   withLegacyStateIndexesV42,
 } from "./openclaw-state-db-schema-v43-indexes.js";
+import {
+  stateContinuationLineagePostgresSql,
+  withLegacyContinuationLineage,
+} from "./openclaw-state-db-schema-v44-continuation-lineage.js";
 import {
   admitStateSchemaFacts,
   PostgresSchemaAdmissionUnavailableError,
@@ -462,7 +462,7 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
       sql: `${stateIndexRetirementMigration.postgres} ${statePostgresVersionSql(43)}`,
     },
     {
-      version: 43,
+      version: 44,
       fromSchema: statePostgresSchemaV43,
       schema: statePostgresSchema,
       sql: `ALTER TABLE delivery_queue_entries ADD COLUMN owner_lineage_id text COLLATE "C";
@@ -489,7 +489,7 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
         END;
         $continuation$;
         ${stateContinuationLineagePostgresSql(statePostgresSchema.postgres)}
-        ${statePostgresVersionSql(43)}`,
+        ${statePostgresVersionSql(44)}`,
     },
   ];
 }

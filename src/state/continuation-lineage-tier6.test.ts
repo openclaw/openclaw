@@ -54,11 +54,11 @@ afterEach(() => {
 });
 
 describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and ambiguous-store refusal", () => {
-  it("T6_v49_to_v50_keeps_the_transcript_table_and_adds_the_lineage_table", () => {
+  it("T6_v50_to_v51_keeps_the_transcript_table_and_adds_the_lineage_table", () => {
     const db = new DatabaseSync(":memory:");
     try {
       db.exec("PRAGMA foreign_keys = ON;");
-      db.exec(getOpenClawAgentMigrationSchema(49));
+      db.exec(getOpenClawAgentMigrationSchema(50));
       const tableSql = () =>
         db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'transcript_events'").get()?.sql;
       const events = () => db.prepare("SELECT * FROM transcript_events ORDER BY seq").all();
@@ -316,8 +316,8 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
     }
 
     // 2. Open BOTH through canonical openers:
-    // - state auto-upgrades v39 -> v43
-    // - agent v42 refuses fail-closed until upgraded through doctor maintenance lease -> v50
+    // - state auto-upgrades v39 -> v44
+    // - agent v42 refuses fail-closed until upgraded through doctor maintenance lease -> v51
     const stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
     expect(() => openOpenClawAgentDatabase({ env, agentId: "main" })).toThrow(/doctor --fix/i);
     await withAgentDatabaseMaintenanceLease({ env }, async (maintenance) => {
@@ -329,12 +329,12 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
     const agentDb = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
     expect(
       (stateDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
-    ).toBe(43);
+    ).toBe(44);
     expect(
       (agentDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
-    ).toBe(50);
+    ).toBe(51);
 
-    // 3. Verify v43 data backfill on real f9fcd3a5 rows
+    // 3. Verify v44 data backfill on real f9fcd3a5 rows
     const resetRec = stateDb
       .prepare(
         `SELECT obligation_state, terminal_notice_pending FROM continuation_records WHERE record_id = 'rec-f9-reset-released'`,

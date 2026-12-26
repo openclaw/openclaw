@@ -503,7 +503,7 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
     expect(readRow(db, "SELECT access FROM session_members WHERE identity_id='reader'")).toEqual({
       access: "suggest",
     });
-    // Continuation (karmaterminal): the recipient-authority step follows upstream's 48, so the
+    // Continuation (karmaterminal): the recipient-authority step follows upstream's 49, so the
     // only upgrade a v45 store still needs is to the current version.
     expect(() => assertCanonicalAgentPersistenceVersion(db, "archive-undo.sqlite")).toThrow(
       new RegExp(

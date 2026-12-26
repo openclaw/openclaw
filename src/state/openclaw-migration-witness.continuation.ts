@@ -12,7 +12,7 @@ import {
 /** Columns continuation's steps add to a retained table. */
 export const CONTINUATION_SESSION_NODE_COLUMNS = ["owner_lineage_id"] as const;
 
-/** Upstream's empty companion tables, then recipient authority (49) and continuation lineage (50). */
+/** Upstream's empty companion tables, then recipient authority (50) and continuation lineage (51). */
 export function withAdditiveTables(
   upstream: readonly (readonly [string, number])[],
 ): Map<string, number> {

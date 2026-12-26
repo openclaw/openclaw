@@ -77,8 +77,8 @@ import { stateWorkerRetentionMigration } from "./openclaw-state-db-schema-v39-wo
 import { stateWorkerProvisionSourceMigration } from "./openclaw-state-db-schema-v40-worker-provision-source.js";
 import { stateApprovalProfileMigration } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { stateWorkerLossRecoveryMigration } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
-import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-v43-continuation-lineage.js";
 import { stateIndexRetirementMigration } from "./openclaw-state-db-schema-v43-indexes.js";
+import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-v44-continuation-lineage.js";
 import {
   assertSupportedStateSchemaVersion,
   readStateSchemaContentVersion,
