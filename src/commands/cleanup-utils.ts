@@ -22,6 +22,7 @@ import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
 import { managedGatewayStartupEntries, resolveTaskScriptPath } from "../daemon/schtasks-layout.js";
+import { resolveWindowsGatewayTerminalCliInstallationPaths } from "../daemon/terminal-cli.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
@@ -740,6 +741,12 @@ function isDefaultWorkspaceName(name: string): boolean {
   );
 }
 
+function ignoreLauncherLoop(error: unknown): undefined {
+  if (!hasNodeErrorCode(error, "ELOOP")) {
+    throw error;
+  }
+}
+
 async function resolveStateCleanupWorkspaces(
   stateDir: string,
   cleanup: StateCleanupPaths,
@@ -802,21 +809,26 @@ async function resolveStateCleanupWorkspaces(
       ? await resolveMacosInstallationPaths(cleanup.env ?? process.env, opts.preserveInstallation)
       : undefined;
   const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
-  if (opts?.preserveInstallation) {
-    const launcher = path.join(stateDir, "bin", "openclaw");
-    const tools = path.join(stateDir, "tools");
-    const node = path.join(tools, "node");
-    const prefix = await realpathOrResolve(node);
-    if (
-      path.dirname(prefix) === tools &&
-      isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
-      (await lstatIfExists(launcher))?.isFile() &&
-      (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) ===
-        "openclaw"
-    ) {
-      paths.add(launcher);
-      paths.add(node);
+  if (process.platform === "win32" && opts?.preserveInstallation) {
+    for (const installation of await resolveWindowsGatewayTerminalCliInstallationPaths({
+      ...(cleanup.env ?? process.env),
+      OPENCLAW_STATE_DIR: stateDir,
+    })) {
+      paths.add(installation);
     }
+  }
+  const launcher = path.join(stateDir, "bin", "openclaw");
+  const tools = path.join(stateDir, "tools");
+  const node = path.join(tools, "node");
+  const prefix = await realpathOrResolve(node);
+  if (
+    path.dirname(prefix) === tools &&
+    isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
+    (await lstatIfExists(launcher).catch(ignoreLauncherLoop))?.isFile() &&
+    (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) === "openclaw"
+  ) {
+    paths.add(launcher);
+    paths.add(node);
   }
   const present = opts?.dryRun ? [...paths] : await existingPaths([...paths]);
   present.push(...(await existingPaths(kept?.preserveEntries ?? [])));

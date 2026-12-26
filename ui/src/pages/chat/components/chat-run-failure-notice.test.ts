@@ -181,7 +181,7 @@ it("offers a Claude reset only when known, without replaying the saved diagnosti
       openFailureModelPicker: vi.fn(),
     },
   );
-  const prepare = vi.fn(() => undefined);
+  const prepare = vi.fn(() => () => {});
   const controls = {
     ...recovery,
     failureActionsRunId: "run-a",

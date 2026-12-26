@@ -63,6 +63,7 @@ import { buildTelegramRoutingTarget } from "./bot/helpers.js";
 import { telegramMessageActions } from "./channel-actions.js";
 import {
   buildTelegramCommandsListChannelData,
+  buildTelegramSkillsListChannelData,
   buildTelegramModelBrowseChannelData,
   buildTelegramModelsAddProviderChannelData,
   buildTelegramModelsListChannelData,
@@ -278,6 +279,7 @@ export const telegramPlugin = createChatChannelPlugin({
       nativeCommandsAutoEnabled: true,
       nativeSkillsAutoEnabled: true,
       buildCommandsListChannelData: buildTelegramCommandsListChannelData,
+      buildSkillsListChannelData: buildTelegramSkillsListChannelData,
       buildModelsMenuChannelData: buildTelegramModelsProviderChannelData,
       buildModelsProviderChannelData: buildTelegramModelsProviderChannelData,
       buildModelsAddProviderChannelData: buildTelegramModelsAddProviderChannelData,

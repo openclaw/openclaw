@@ -243,7 +243,7 @@ See Anthropic's [adaptive thinking](https://platform.claude.com/docs/en/build-wi
 - **Forced tools:** Opus and Sonnet 5.5/5.6 and Fable 5.1 reject forced calls; OpenClaw sends `auto` instead. Say in the prompt when a particular tool must run.
 - **Progress updates:** Opus and Sonnet 5.5/5.6, Fable, and Mythos send [short notes between tool calls](https://platform.claude.com/docs/en/build-with-claude/thinking#progress-updates), shown as normal replies.
 - **Continuity:** Fable and Opus or Sonnet 5.5/5.6 bind thinking to the exact conversation. Changing model, `/think` level, provider, transport, or account, or compacting, drops earlier thinking. Switching back cannot restore it. See [Session prefix stability](/reference/prompt-caching#session-prefix-stability).
-- **Pruning:** with `contextPruning.mode: "cache-ttl"`, direct API-key requests use [server-side tool-result clearing](/concepts/session-pruning#direct-anthropic-api-key-requests), which keeps thinking.
+- **Pruning:** with `contextPruning.mode: "cache-ttl"`, direct API-key requests keep tool results until compaction. [Server-side tool-result clearing](/concepts/session-pruning#direct-anthropic-api-key-requests) is optional.
 
 ## Live model discovery
 
@@ -255,6 +255,21 @@ Anthropic is unreachable, it uses its built-in list.
 <a id="safety-refusal-fallback-claude-opus-5-and-fable-5" />
 
 <a id="safety-refusal-fallback-claude-opus-sonnet-5-5-and-fable" />
+
+## Streaming output for Claude 5 models
+
+For Anthropic Messages requests to Claude 5 models (every 5.x Opus, Sonnet,
+Haiku, Fable, and Mythos model), OpenClaw holds streamed text and thinking until
+Anthropic returns the final stop reason, then delivers them together. A
+mid-stream safety refusal therefore never exposes partial text.
+
+- This applies to every auth method, including token and OAuth logins. It is
+  separate from the [safety refusal fallback](#safety-refusal-fallback), which
+  only API-key requests use.
+- Chat clients see no progressive text for these models. The first text
+  arrives when the answer is complete, so a higher thinking effort means a
+  longer wait before anything appears.
+- There is no setting to turn it off. Earlier Claude models stream as usual.
 
 ## Safety refusal fallback
 

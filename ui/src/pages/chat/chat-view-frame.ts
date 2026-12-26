@@ -128,9 +128,6 @@ export type ChatProps = Omit<
     errorDetail?: unknown;
     diskSpace?: SessionPlacementDiskSpace;
     workerRuntimeInstall?: SessionPlacementWorkerRuntimeInstall;
-    participantApproval?:
-      | import("./session-approval-projection.ts").ParticipantApprovalNotice
-      | null;
     inlineApproval?: ExecApprovalRequest | null;
     approvalBusy?: boolean;
     approvalCanGrant: boolean;
@@ -141,7 +138,6 @@ export type ChatProps = Omit<
     onApprovalDecision?: (
       approvalId: string,
       decision: ExecApprovalDecision,
-      note?: string,
     ) => void | Promise<void>;
     workspaceConflict?: WorkspaceResultConflict;
     onDismissWorkspaceConflict?: () => void;

@@ -236,6 +236,7 @@ describe("secrets store CLI", () => {
   });
 
   it.each([
+    [["list", "--scope=", "--json"], 2, 'Invalid scope ""; only "team" is supported.'],
     [["get", "MISSING_VALUE", "--json"], 3, 'Secret store entry "MISSING_VALUE" was not found.'],
     [["list", "--json"], 1, "database unavailable"],
   ] as const)("writes one JSON failure for %j", async (args, exitCode, message) => {
@@ -254,6 +255,12 @@ describe("secrets store CLI", () => {
       error: { type: "cli_error", message },
     });
     expect(mocks.runtimeErrors).toHaveLength(0);
+  });
+
+  it("refuses an empty scope before removing team entries", async () => {
+    await expect(run("rm", "SERVICE_MODE", "--scope=", "--yes")).rejects.toThrow("__exit__:2");
+    expect(mocks.runtimeErrors.join("\n")).toContain('Invalid scope ""');
+    expect(mocks.remove).not.toHaveBeenCalled();
   });
 
   it("keeps rm idempotent when entries are already missing", async () => {

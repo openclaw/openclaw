@@ -13,7 +13,6 @@ import type { OperationalRunInstanceRef } from "./admitted-run-context.js";
 import type {
   ExecApprovalFollowupOutcome,
   ExecToolApprovalReview,
-  ExecToolDetails,
 } from "./bash-tools.exec-result.types.js";
 import type { ExecToolRoutingDefaults } from "./bash-tools.exec-routing.types.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
@@ -94,7 +93,10 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   cwd?: string;
 };
 
-export type RunnerExecToolDefaults = ExecToolDefaults & { runWaitsForJobs?: boolean };
+export type RunnerExecToolDefaults = ExecToolDefaults & {
+  runWaitsForJobs?: boolean;
+  skillEnv?: import("../skills/runtime/env-overrides.js").SkillEnv;
+};
 
 export type ExecHostCommandParams = {
   admitShellDispatch?: () => Promise<RecordDeferredShellOutcome | undefined>;
@@ -119,7 +121,6 @@ export type ExecHostCommandParams = {
   sessionKey?: string;
   runId?: string;
   toolCallId?: string;
-  approvalDetails?: Pick<ExecToolDetails, "approvalNote">;
   onApprovalReview?: (review: ExecToolApprovalReview) => void;
   sessionId?: string;
   sessionStore?: string;

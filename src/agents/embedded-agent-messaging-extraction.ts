@@ -17,6 +17,7 @@ import {
   normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
 } from "../interactive/payload.js";
+import { copySentMediaDigests } from "../media/sent-media-digests.js";
 import {
   deliveredMessageTextKey,
   getProgressPost,
@@ -343,6 +344,7 @@ export function extractMessagingToolSendResult(
   const confirmed = {
     ...pending,
     ...(delivery?.partialDelivery ? { partialDelivery: true as const } : {}),
+    ...copySentMediaDigests(delivery),
     ...(post ? { [progressPostKey]: post } : {}),
     ...(routedAccountId ? { accountId: routedAccountId } : {}),
     ...(text !== undefined ? { [deliveredMessageTextKey]: text } : {}),
