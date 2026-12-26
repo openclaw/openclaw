@@ -354,12 +354,14 @@ it.each(["raw", "prepared", "both"] as const)(
       deliveryIntentId: "native-question-1",
     };
     const { onBlockReply, onPreparedBlockReply, onPartialReply } = replySpies();
+    const onToolResult = vi.fn<NonNullable<GetReplyOptions["onToolResult"]>>(async () => true);
     state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
       if (mode !== "prepared") {
         expect(params.onBlockReply).toBe(onBlockReply);
       }
       await params.onBlockReply?.(nativePayload, nativeContext);
       await params.onPartialReply?.({ text: "Fallback question" });
+      await params.onToolResult?.({ text: "Queued question" });
       return { payloads: [{ text: "Answered." }], meta: {} };
     });
 
@@ -368,6 +370,7 @@ it.each(["raw", "prepared", "both"] as const)(
         ...(mode !== "prepared" ? { onBlockReply } : {}),
         ...(mode !== "raw" ? { onPreparedBlockReply } : {}),
         onPartialReply,
+        onToolResult,
       },
       false,
     );
@@ -387,6 +390,7 @@ it.each(["raw", "prepared", "both"] as const)(
       expect(onPreparedBlockReply).not.toHaveBeenCalled();
     }
     expect(onPartialReply).toHaveBeenCalledWith({ text: "Fallback question" });
+    expect(onToolResult).toHaveBeenCalledWith({ text: "Queued question" });
   },
 );
 

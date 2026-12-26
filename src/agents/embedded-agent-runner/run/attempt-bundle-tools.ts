@@ -243,6 +243,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               questionDelivery: {
                 onBlockReply: params.attempt.onBlockReply,
                 onPartialReply: params.attempt.onPartialReply,
+                onToolResult: params.attempt.onToolResult,
               },
             }
           : {}),

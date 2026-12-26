@@ -550,6 +550,11 @@ export async function runCliFallbackCandidate(
             toolAuthorityFingerprint,
             onBlockReply: onNativeBlockReply,
             onPartialReply: turn.opts?.onPartialReply,
+            onToolResult:
+              turn.opts?.onToolResult &&
+              (async (payload) => {
+                await turn.opts?.onToolResult?.(payload);
+              }),
             omitPreToolText:
               !turn.blockStreamingEnabled &&
               !turn.opts?.onPartialReply &&

@@ -431,17 +431,18 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
   ] as const)("routes MCP questions of a %s run to its chat: %s", async (channel, delivered) => {
     const input = createInput();
     input.attempt.messageChannel = channel;
-    input.attempt.onBlockReply = vi.fn();
-    input.attempt.onPartialReply = vi.fn();
+    const { onBlockReply, onPartialReply, onToolResult } = Object.assign(input.attempt, {
+      onBlockReply: vi.fn(),
+      onPartialReply: vi.fn(),
+      onToolResult: vi.fn(),
+    });
     mockMcp();
 
     await prepare(input);
 
     const [materialized] = mocks.materializeBundleMcpToolsForRun.mock.calls[0] ?? [];
     expect(materialized?.questionDelivery).toEqual(
-      delivered
-        ? { onBlockReply: input.attempt.onBlockReply, onPartialReply: input.attempt.onPartialReply }
-        : undefined,
+      delivered ? { onBlockReply, onPartialReply, onToolResult } : undefined,
     );
   });
 
