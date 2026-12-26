@@ -64,6 +64,7 @@ import {
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import type { PluginStateEntry } from "../plugin-state/plugin-state-store.types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { runWithGatewayDetachedWorkContinuation } from "../process/gateway-work-admission.js";
 import {
   isIncognitoSessionKey,
   normalizeAgentId,
@@ -1038,10 +1039,7 @@ export function createGatewayCronTargetResolver(
       if (
         jobId !== undefined &&
         expectedTarget &&
-        (expectedTarget.sessionId ||
-          (plainOnly &&
-            skipRepairAfterPost &&
-            sessionKey === resolveAgentMainSessionKey({ cfg: getRuntimeConfig(), agentId })))
+        (expectedTarget.sessionId || (plainOnly && eventOpts.createIfMissing))
       ) {
         const { storePath } = expectedTarget;
         if (
@@ -1125,9 +1123,11 @@ export function createGatewayCronTargetResolver(
         error: "The automation for this notice no longer exists.",
       });
     }
-    return captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "notice" }).then(
-      enqueue,
-    );
+    const post = () =>
+      captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "notice" }).then(
+        enqueue,
+      );
+    return plainOnly ? runWithGatewayDetachedWorkContinuation(post, "cron:failure-alert") : post();
   };
   return {
     resolveCronAgent,
