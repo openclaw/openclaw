@@ -558,6 +558,20 @@ it("runs the commit authority guard and rolls back when it refuses", () => {
   expect(db.isTransaction).toBe(false);
 });
 
+it.each([true, false])("settles an owned stream on both engines (success=%s)", (success) => {
+  const { db, statements } = transactionFixture();
+  beginOwnedReadSnapshot(db).close(success);
+  expect(statements).toEqual([
+    "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+    success ? "COMMIT" : "ROLLBACK",
+  ]);
+  const sqlite = harness.nativeDatabase();
+  using exec = vi.spyOn(sqlite, "exec");
+  beginOwnedReadSnapshot(sqlite).close(success);
+  expect(exec.mock.calls).toEqual([["BEGIN DEFERRED"], ["ROLLBACK"]]);
+  expect(sqlite.isTransaction).toBe(false);
+});
+
 it("rolls back a held snapshot that outlives its worker operation", async () => {
   const { db, statements } = transactionFixture();
   const admission = harness.admission((_request, grant) => grant());
