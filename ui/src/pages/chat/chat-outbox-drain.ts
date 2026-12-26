@@ -24,7 +24,10 @@ import {
   visibleStoredSessionMatches,
   visibleDeliverySessionMatches,
 } from "../../lib/sessions/navigation.ts";
-import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  isUiGlobalSessionKey,
+} from "../../lib/sessions/session-key.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
@@ -354,7 +357,7 @@ async function drainStoredChatOutbox(
       continue;
     }
     const routingSessionKey = item.routingSessionKey;
-    const { route, reviewedRetry, matches, keysMatch } = chatOutboxDeliveryTarget(outbox, item);
+    const { route, reviewedRetry, matches } = chatOutboxDeliveryTarget(outbox, item);
     const holdReason =
       routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason;
     const readReview =
@@ -619,7 +622,7 @@ async function drainStoredChatOutbox(
             : Promise.resolve("stop" as const)
       : undefined;
     const retryGuard: RetryGuard = {
-      matchesSession: (sessionKey) => keysMatch(sessionKey, route),
+      matchesSession: (sessionKey) => areUiSessionKeysEquivalent(sessionKey, route),
     };
     const result = await dependencies.sendQueuedChatMessage(
       host,
@@ -848,11 +851,6 @@ export async function resumeStoredChatOutboxes(
     observed.add(event);
   }
   const session = changed ? readSessionChangedEvent(event?.payload) : null;
-  if (session?.hasActiveRun === false) {
-    for (const outbox of outboxes) {
-      releaseIdleChatOutboxRetry(client, storedChatOutboxScopeKey(outbox), session.key);
-    }
-  }
   await Promise.allSettled(
     outboxes
       .filter(
@@ -861,9 +859,20 @@ export async function resumeStoredChatOutboxes(
           changed ||
           storedChatOutboxLanes.get(client)?.has(storedChatOutboxScopeKey(outbox)),
       )
-      .map((outbox) =>
-        scheduleStoredChatOutboxDrain(host, outbox, dependencies, undefined, undefined, changed),
-      ),
+      .map((outbox) => {
+        const owner =
+          session?.hasActiveRun === false
+            ? releaseIdleChatOutboxRetry(client, storedChatOutboxScopeKey(outbox), session.key)
+            : undefined;
+        return scheduleStoredChatOutboxDrain(
+          owner ?? host,
+          outbox,
+          dependencies,
+          undefined,
+          undefined,
+          changed,
+        );
+      }),
   );
 }
 

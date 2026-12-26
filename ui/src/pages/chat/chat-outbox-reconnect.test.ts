@@ -548,37 +548,75 @@ it("keeps a busy offline message waiting without an error and sends it once the 
   expect(send).toHaveBeenCalledTimes(2);
 });
 
-it("keeps a busy retry waiting when another conversation in its outbox becomes idle", async () => {
+it.each([false, true])(
+  "keeps a busy retry waiting when another conversation in its outbox becomes idle (legacy: %s)",
+  async (legacy) => {
+    useFakeClock();
+    const prior = makeChatHost({
+      sessionKey: first,
+      connected: false,
+      currentSessionId: "original",
+      chatDisplayedLeafEntryId: "anchor",
+      chatMessage: "A",
+      requestHandlers: {},
+    });
+    await handleSendChat(prior);
+    expect(prior.chatQueue[0]?.routingSessionKey).toBe(first);
+    if (legacy) {
+      updateQueuedMessage(prior, prior.chatQueue[0]!.id, (item) => ({
+        ...item,
+        routingSessionKey: undefined,
+        sendAttempts: 1,
+        offlineTarget: "guarded",
+      }));
+    }
+    const send = vi.fn(ack("ok")).mockRejectedValueOnce(busyRefusal());
+    const host = makeChatHost({
+      sessionKey: first,
+      currentSessionId: "original",
+      chatDisplayedLeafEntryId: "anchor",
+      requestHandlers: { "chat.history": idleChatHistory(first), "chat.send": send },
+    });
+    await subscribeAndResumeIdle(host);
+    expect(send).toHaveBeenCalledOnce();
+    const idle = (sessionKey: string) =>
+      resumeStoredChatOutboxes(host, {
+        type: "event",
+        event: "sessions.changed",
+        payload: { sessionKey, hasActiveRun: false },
+      });
+    const [target, other] = legacy ? [second, first] : [first, second];
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ sessionKey: target });
+    await idle(other);
+    expect(send).toHaveBeenCalledOnce();
+    await idle(target);
+    expect(send).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("keeps a busy retry with its chat when the idle update reaches another open chat", async () => {
   useFakeClock();
-  const prior = makeChatHost({
-    sessionKey: first,
-    connected: false,
-    currentSessionId: "original",
-    chatDisplayedLeafEntryId: "anchor",
-    chatMessage: "A",
-    requestHandlers: {},
-  });
-  await handleSendChat(prior);
-  expect(prior.chatQueue[0]?.routingSessionKey).toBe(first);
+  await saveOffline("anchor", "A");
   const send = vi.fn(ack("ok")).mockRejectedValueOnce(busyRefusal());
-  const host = makeChatHost({
-    sessionKey: first,
-    currentSessionId: "original",
-    chatDisplayedLeafEntryId: "anchor",
-    requestHandlers: { "chat.history": idleChatHistory(first), "chat.send": send },
-  });
+  const history = idleChatHistory();
+  history.sessionInfo.sessionId = "original";
+  const host = makeAnchoredHost({ "chat.history": history, "chat.send": send });
   await subscribeAndResumeIdle(host);
   expect(send).toHaveBeenCalledOnce();
-  const idle = (sessionKey: string) =>
+  const sessionKey = host.sessionKey;
+  const idle = () =>
     resumeStoredChatOutboxes(host, {
       type: "event",
       event: "sessions.changed",
       payload: { sessionKey, hasActiveRun: false },
     });
-  await idle(second);
+  host.sessionKey = "agent:main:other";
+  await idle();
   expect(send).toHaveBeenCalledOnce();
-  await idle(first);
+  host.sessionKey = sessionKey;
+  await idle();
   expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
 });
 
 it("sends a busy replay when the session becomes idle after a lost receipt", async () => {

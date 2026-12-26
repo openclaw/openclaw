@@ -124,13 +124,22 @@ export function releaseIdleChatOutboxRetry(
   client: GatewayBrowserClient,
   key: string,
   sessionKey: string,
-): void {
+): ChatHost | undefined {
   const state = retryState(client);
   const retry = state.timers.get(key);
-  if (retry?.guard?.awaitingIdle && retry.guard.matchesSession?.(sessionKey)) {
+  if (!retry?.guard?.awaitingIdle || !retry.guard.matchesSession?.(sessionKey)) {
+    return undefined;
+  }
+  const owner = retry.guard.resolveOwner
+    ? retry.guard.resolveOwner()
+    : retryOwnerStale(client, retry)
+      ? undefined
+      : retry.host;
+  if (owner) {
     clearTimeout(retry.timer);
     state.timers.delete(key);
   }
+  return owner;
 }
 
 export function settleChatOutboxRetry(client: GatewayBrowserClient, key: string): void {
