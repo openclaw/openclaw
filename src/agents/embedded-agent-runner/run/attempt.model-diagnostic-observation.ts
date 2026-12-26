@@ -35,6 +35,9 @@ type ModelCallObservationState = {
   lastProviderActivityAtMs?: number;
   terminalReason?: "stop" | "length" | "toolUse" | "error" | "aborted";
   timeToFirstByteMs?: number;
+  bufferedResponse?: boolean;
+  timeToFirstTokenMs?: number;
+  timeToFirstTokenUpperBoundMs?: number;
   providerProcessingMs?: number;
   responseModel?: string;
   reasoningSuppressed?: boolean;
@@ -260,10 +263,11 @@ function observeModelResponse(
   kind: "chunk" | "result",
   captureByteStats: boolean,
 ): void {
+  const now = Date.now();
   if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
-    state.lastProviderActivityAtMs = Date.now();
+    state.lastProviderActivityAtMs = now;
   }
-  state.timeToFirstByteMs ??= Math.max(0, Date.now() - startedAt);
+  state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {
     observeOutputMessageContent(state, value);
   } else {
@@ -350,12 +354,32 @@ export function createModelObserver(params: {
         state.requestPayloadBytes = bytes;
       }
     },
-    observeResponseChunk(startedAt: number, chunk: unknown) {
+    observeResponseChunk(startedAt: number, chunk: unknown, output: boolean) {
       observeModelResponse(state, startedAt, chunk, "chunk", params.captureByteStats);
+      if (
+        !output ||
+        state.terminalEventEmitted ||
+        state.timeToFirstTokenMs !== undefined ||
+        state.timeToFirstTokenUpperBoundMs !== undefined
+      ) {
+        return;
+      }
+      const elapsed = Math.max(0, (state.lastProviderActivityAtMs ?? startedAt) - startedAt);
+      if (state.bufferedResponse) {
+        state.timeToFirstTokenUpperBoundMs = elapsed;
+      } else {
+        state.timeToFirstTokenMs = elapsed;
+      }
     },
     observeFinalResult(eventBase: ModelCallEventBase, startedAt: number, result: unknown) {
       observeModelResponse(state, startedAt, result, "result", params.captureByteStats);
       if (!state.semanticProgressEmitted && isSemanticModelCallResult(result)) {
+        if (state.timeToFirstTokenMs === undefined) {
+          state.timeToFirstTokenUpperBoundMs ??= Math.max(
+            0,
+            (state.lastProviderActivityAtMs ?? startedAt) - startedAt,
+          );
+        }
         state.semanticProgressEmitted = true;
         emitCoreSemanticRunProgressDiagnosticEvent(
           {
@@ -389,8 +413,22 @@ export function createModelObserver(params: {
           }
         : undefined;
     },
-    terminalFields() {
+    terminalFields(startedAt: number) {
       return {
+        ...(state.timeToFirstTokenMs !== undefined
+          ? {
+              timeToFirstTokenMs: state.timeToFirstTokenMs,
+              generationDurationMs: Math.max(
+                0,
+                (state.lastProviderActivityAtMs ?? startedAt) -
+                  startedAt -
+                  state.timeToFirstTokenMs,
+              ),
+            }
+          : {}),
+        ...(state.timeToFirstTokenUpperBoundMs !== undefined
+          ? { timeToFirstTokenUpperBoundMs: state.timeToFirstTokenUpperBoundMs }
+          : {}),
         ...(state.usage ? { usage: state.usage } : {}),
         ...(state.responseModel ? { responseModel: state.responseModel } : {}),
       };

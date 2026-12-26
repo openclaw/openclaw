@@ -21,6 +21,44 @@ Do not compare the latency of the two. Filter by this attribute, or by the opera
 
 For Codex, each provider response inside the turn also appears as an `openclaw.model.response.observed` event on the turn's span, with the token counts Codex reported. These events can be incomplete. Use `openclaw.tokens` for accounting.
 
+## Request timing
+
+Request spans keep the requested and returned model names in `gen_ai.request.model` and
+`gen_ai.response.model`, and reported token counts in `gen_ai.usage.input_tokens` and
+`gen_ai.usage.output_tokens`. `server.address` is the configured endpoint's hostname,
+without credentials, port, path or query. It is a span attribute, not a metric label.
+
+For streaming requests, `openclaw.model_call.time_to_first_token_ms` measures from
+the start of the client call to its first nonempty text, reasoning or tool-argument
+delta. An empty delta or stream-start notification does not count. This is the
+arrival of the first output fragment, not an individual tokenizer token or a raw
+network chunk.
+
+`openclaw.model_call.generation_duration_ms` measures from that fragment to the
+last observed provider activity, excluding later result settlement. Both values
+are client-observed elapsed times. They include network and client overhead.
+TTFT includes any observed backoff, queueing and prefill; it cannot separate those
+without server timing.
+
+A non-streaming response does not expose its first-token time. Buffered JSON
+responses and result-only providers instead get
+`openclaw.model_call.time_to_first_token_upper_bound_ms`, with no generation-duration
+estimate. When the provider reports processing time, including compatible local
+servers, `openclaw.model_call.provider_processing_ms` and
+`openclaw.model_call.provider_wait_estimate_ms` expose that report and the remaining
+client-call time. The remainder is not a pure server-queue measurement.
+
+Request spans retain up to 16 retry/backoff events. `openclaw.model.backoff` records
+an observed rate-limit wait with `openclaw.backoff.delay_ms`.
+`openclaw.model.retry` records a subsequent HTTP response after a failed response
+within the same call, with the preceding `http.response.status_code`. Its timestamp
+is when that subsequent response was observed, not when it was sent. Retries hidden
+inside a provider SDK without callbacks are not observable here. A new model call
+has its own span.
+
+These timing attributes do not change the existing time-to-first-byte metric,
+which measures the first stream event, or whole-turn CLI observations.
+
 ## Claude Code CLI model-call fidelity
 
 Claude Code hides its Anthropic requests, so OpenClaw measures the CLI turn instead. These spans have `openclaw.api = claude-code`. `openclaw.transport` is `stdio` (one-shot process), `stdio-live` (persistent session) or `paired-node-cli` (run on a paired node).

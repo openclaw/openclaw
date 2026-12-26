@@ -145,7 +145,7 @@ export function wrapStreamFnWithDiagnosticModelCallEvents(
     );
     const lifecycle = createModelLifecycle({
       ctx,
-      modelReasoning: model.reasoning,
+      model,
       options,
       requestTimeoutMs,
       createObserver: (capturePromptStats, captureByteStats) =>

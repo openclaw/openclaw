@@ -130,6 +130,11 @@ it.each(["success", "returned-error", "throw"] as const)(
         event.type === "model.call.completed" ||
         event.type === "model.call.error",
     );
+    if (outcome === "success") {
+      expect(calls[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", expect.any(Number));
+      expect(calls[1]).not.toHaveProperty("generationDurationMs");
+      expect(calls[1]).not.toHaveProperty("timeToFirstTokenMs");
+    }
     expect(calls.map((event) => event.type)).toEqual([
       "model.call.started",
       outcome === "success" ? "model.call.completed" : "model.call.error",

@@ -406,6 +406,143 @@ describe("model diagnostic lifecycle", () => {
   );
 
   it.each([
+    { type: "text_delta" },
+    { type: "thinking_delta" },
+    { type: "toolcall_delta" },
+  ] as const)(
+    "times the first nonempty $type separately from metadata, backoff and settlement",
+    async (kind) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const partial = makeAssistantMessageFixture({ stopReason: "stop" });
+      const source: StreamFn = async (model, _context, options) => {
+        await options?.onResponse?.({ status: 429, headers: {} }, model);
+        const resume = getModelTransportContext()?.onRateLimitWait?.(now + 15);
+        now += 15;
+        resume?.();
+        await options?.onResponse?.(
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+          model,
+        );
+        return {
+          async *[Symbol.asyncIterator]() {
+            now += 5;
+            yield { type: "start", partial } as const;
+            yield { ...kind, contentIndex: 0, delta: "", partial };
+            now += 40;
+            yield { ...kind, contentIndex: 0, delta: "a", partial };
+            now += 30;
+            yield { ...kind, contentIndex: 0, delta: "b", partial };
+            now += 10;
+            yield { type: "done", reason: "stop", message: partial } as const;
+          },
+          async result() {
+            now += 50;
+            return partial;
+          },
+        };
+      };
+      const events = await collect(async () => {
+        const stream = await wrap(source)(responsesModel(), { messages: [] });
+        await drain(stream);
+        await stream.result();
+      });
+      expect(events[1]).toMatchObject({
+        type: "model.call.completed",
+        durationMs: 150,
+        timeToFirstByteMs: 20,
+        timeToFirstTokenMs: 60,
+        generationDurationMs: 40,
+        retryEvents: [
+          { kind: "backoff", timestamp: 1_800_000_000_000, delayMs: 15 },
+          { kind: "retry", timestamp: 1_800_000_000_015, status: 429 },
+        ],
+      });
+    },
+  );
+
+  it.each([
+    ["https://example.test:8443/private?token=synthetic", "example.test"],
+    ["not a URL", undefined],
+    ["file:///model", undefined],
+  ])("shares only the endpoint hostname privately: %s", async (baseUrl, expected) => {
+    const addresses: Array<string | undefined> = [];
+    const unsubscribe = onTrustedInternalDiagnosticEvent((event, _metadata, privateData) => {
+      if (event.type === "model.call.completed") {
+        addresses.push(privateData.modelServerAddress);
+      }
+    });
+    try {
+      const events = await collect(async () => {
+        const stream = await wrap(() => completedStream())(
+          { ...responsesModel(), baseUrl },
+          { messages: [] },
+        );
+        await stream.result();
+      });
+      expect(addresses).toEqual([expected]);
+      expect(events[1]).not.toHaveProperty("modelServerAddress");
+      expect(JSON.stringify(events)).not.toContain(baseUrl);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("bounds retry observations and retains them on failure without inventing output timing", async () => {
+    const events = await collect(async () => {
+      const stream = await wrap(async (model, _context, options) => {
+        for (let count = 0; count < 20; count++) {
+          await options?.onResponse?.({ status: 503, headers: {} }, model);
+        }
+        const source = createAssistantMessageEventStream();
+        const error = makeAssistantMessageFixture();
+        source.push({ type: "error", reason: "error", error });
+        source.end(error);
+        return source;
+      })(responsesModel(), { messages: [] });
+      await drain(stream);
+      await stream.result();
+    });
+    expect(events[1]).toMatchObject({
+      type: "model.call.error",
+      retryEvents: expect.arrayContaining([
+        { kind: "retry", status: 503, timestamp: expect.any(Number) },
+      ]),
+    });
+    expect(events.find((event) => event.type === "model.call.error")?.retryEvents).toHaveLength(16);
+    expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+    expect(events[1]).not.toHaveProperty("generationDurationMs");
+  });
+
+  it("does not treat a buffered JSON reply converted into deltas as a token stream", async () => {
+    let now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const events = await collect(async () => {
+      const observed = await wrap(async (model, _context, options) => {
+        await options?.onResponse?.(
+          { status: 200, headers: { "content-type": "application/json; charset=utf-8" } },
+          model,
+        );
+        const stream = createAssistantMessageEventStream();
+        now += 80;
+        stream.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
+        stream.end(
+          makeAssistantMessageFixture({
+            stopReason: "stop",
+            content: [{ type: "text", text: "answer" }],
+          }),
+        );
+        return stream;
+      })(responsesModel(), { messages: [] });
+      await drain(observed);
+      await observed.result();
+    });
+    expect(events[1]).toMatchObject({ timeToFirstTokenUpperBoundMs: 80 });
+    expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+    expect(events[1]).not.toHaveProperty("generationDurationMs");
+  });
+
+  it.each([
     [20, 20, 110],
     [0, 0, 130],
     [200, 200, 0],

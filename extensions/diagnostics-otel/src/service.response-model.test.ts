@@ -1,5 +1,6 @@
 import {
   emitTrustedDiagnosticEvent,
+  emitTrustedDiagnosticEventWithPrivateData,
   waitForDiagnosticEventsDrained,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { expect, test } from "vitest";
@@ -26,6 +27,51 @@ function finishCall(overrides: Partial<ModelEvent> = {}) {
     ...overrides,
   });
 }
+
+test("separates client timing and retries on request spans without adding metric labels", async () => {
+  const { reader } = installTestMeter();
+  await startOtelService({ traces: true, metrics: true });
+  const timestamp = Date.now() - 50;
+  emitTrustedDiagnosticEventWithPrivateData(
+    {
+      ...MODEL_CALL_FIXTURE,
+      type: "model.call.completed",
+      durationMs: 50,
+      timeToFirstTokenMs: 20,
+      generationDurationMs: 30,
+      retryEvents: [
+        { kind: "backoff", timestamp, delayMs: 5 },
+        { kind: "retry", timestamp: timestamp + 5, status: 429 },
+      ],
+    },
+    { modelServerAddress: "inference.example.test" },
+  );
+  finishCall({ callId: "instant", timeToFirstTokenMs: 0, generationDurationMs: 0 });
+  finishCall({ callId: "buffered", timeToFirstTokenUpperBoundMs: 50 });
+  await waitForDiagnosticEventsDrained();
+  const [streamed, instant, buffered] = sdk.exporter.getFinishedSpans();
+  expect(streamed?.attributes).toMatchObject({
+    "server.address": "inference.example.test",
+    "openclaw.model_call.time_to_first_token_ms": 20,
+    "openclaw.model_call.generation_duration_ms": 30,
+  });
+  expect(streamed?.events).toMatchObject([
+    { name: "openclaw.model.backoff", attributes: { "openclaw.backoff.delay_ms": 5 } },
+    { name: "openclaw.model.retry", attributes: { "http.response.status_code": 429 } },
+  ]);
+  expect(instant?.attributes).toMatchObject({
+    "openclaw.model_call.time_to_first_token_ms": 0,
+    "openclaw.model_call.generation_duration_ms": 0,
+  });
+  expect(buffered?.attributes["openclaw.model_call.time_to_first_token_upper_bound_ms"]).toBe(50);
+  expect(buffered?.attributes).not.toHaveProperty("gen_ai.response.time_to_first_chunk");
+  expect(buffered?.attributes).not.toHaveProperty("openclaw.model_call.generation_duration_ms");
+  for (const metric of await collectTestMetrics(reader)) {
+    for (const { attributes } of metric.dataPoints) {
+      expect(attributes).not.toHaveProperty("server.address");
+    }
+  }
+});
 
 test("exports the provider-reported response model on model.call spans only", async () => {
   const { reader } = installTestMeter();

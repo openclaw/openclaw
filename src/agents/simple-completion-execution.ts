@@ -158,7 +158,7 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
 
   const callId = randomUUID();
   const lifecycle = createModelLifecycle({
-    modelReasoning: completionModel.reasoning,
+    model: completionModel,
     ctx: {
       config: params.cfg,
       runId: callId,
