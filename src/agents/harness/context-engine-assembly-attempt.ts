@@ -59,6 +59,18 @@ export function readContextEngineAssemblyBudget(
   return snapshot.tokenBudget;
 }
 
+function resolveVerifiedModelContextWindow(
+  info: EmbeddedRunAttemptParams["contextWindowInfo"],
+): number | undefined {
+  if (!info || (info.source !== "model" && info.source !== "modelsConfig")) {
+    return undefined;
+  }
+  const tokens = info.referenceTokens ?? info.tokens;
+  return typeof tokens === "number" && Number.isFinite(tokens) && tokens > 0
+    ? Math.floor(tokens)
+    : undefined;
+}
+
 export function resolveContextEngineCompletionRuntimeContext(
   params: Pick<
     EmbeddedRunAttemptParams,
@@ -68,6 +80,7 @@ export function resolveContextEngineCompletionRuntimeContext(
     | "contextTokenBudget"
     | "modelContextWindow"
     | "authoredContextTokenCap"
+    | "contextWindowInfo"
   >,
   result: EmbeddedRunAttemptResult,
   nativeSession: boolean,
@@ -77,6 +90,8 @@ export function resolveContextEngineCompletionRuntimeContext(
     provider: params.provider,
     model: params.modelId,
   };
+  const sameModel =
+    acceptedModel.provider === params.provider && acceptedModel.model === params.modelId;
   const assemblyBudget = readContextEngineAssemblyBudget(
     {
       sessionId: result.sessionIdUsed,
@@ -91,29 +106,28 @@ export function resolveContextEngineCompletionRuntimeContext(
     result.contextTokensSource === "runtime" || result.contextTokensSource === "runtime-configured"
       ? result.contextTokens
       : undefined;
-  if (
-    result.runtimeModelSelection &&
-    (nativeSession ||
-      acceptedModel.provider !== params.provider ||
-      acceptedModel.model !== params.modelId)
-  ) {
+  const verifiedModelContextWindow = resolveVerifiedModelContextWindow(params.contextWindowInfo);
+  if (result.runtimeModelSelection && (nativeSession || !sameModel)) {
+    const modelContextWindow =
+      reportedContextTokens ?? (sameModel ? verifiedModelContextWindow : undefined);
     return {
       provider: acceptedModel.provider,
       modelId: acceptedModel.model,
-      ...(reportedContextTokens === undefined ? {} : { modelContextWindow: reportedContextTokens }),
+      ...(modelContextWindow === undefined ? {} : { modelContextWindow }),
       ...(assemblyBudget === undefined && reportedContextTokens === undefined
         ? {}
         : { tokenBudget: assemblyBudget ?? reportedContextTokens }),
       ...promptCache,
     };
   }
+  const fallbackModelContextWindow = verifiedModelContextWindow ?? params.modelContextWindow;
   return {
     provider: params.provider,
     modelId: params.modelId,
     modelContextWindow:
-      params.contextTokenBudget === undefined
-        ? (reportedContextTokens ?? params.modelContextWindow)
-        : params.modelContextWindow,
+      result.runtimeModelSelection || params.contextTokenBudget === undefined
+        ? (reportedContextTokens ?? fallbackModelContextWindow)
+        : fallbackModelContextWindow,
     tokenBudget:
       assemblyBudget ??
       params.contextTokenBudget ??

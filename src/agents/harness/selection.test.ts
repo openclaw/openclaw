@@ -1443,6 +1443,74 @@ describe("runAgentHarnessAttempt", () => {
     },
   );
 
+  it.each([
+    [
+      "verified modelsConfig 1M window without telemetry",
+      { tokens: 1_048_576, source: "modelsConfig" as const },
+      1_048_576,
+      undefined,
+      undefined,
+      1_048_576,
+      1_048_576,
+    ],
+    [
+      "verified modelsConfig 1M window with lower effective budget",
+      { tokens: 180_000, referenceTokens: 1_048_576, source: "modelsConfig" as const },
+      180_000,
+      undefined,
+      undefined,
+      1_048_576,
+      180_000,
+    ],
+    [
+      "verified modelsConfig 1M window with runtime telemetry override",
+      { tokens: 1_048_576, source: "modelsConfig" as const },
+      1_048_576,
+      900_000,
+      "runtime" as const,
+      900_000,
+      1_048_576,
+    ],
+  ])(
+    "forwards verified same-model window metadata on unpinned plugin-harness completion: %s",
+    async (
+      _label,
+      contextWindowInfo,
+      contextTokenBudget,
+      reported,
+      source,
+      expectedWindow,
+      expectedBudget,
+    ) => {
+      const { admission, params, record } = createRecordedContextAttempt("unpinned-1m-harness");
+      registerHarness({
+        runAttempt: async (attempt) => ({
+          ...createAttemptResult("session-1"),
+          runtimeModelSelection: { provider: attempt.provider, model: attempt.modelId },
+          ...(reported === undefined
+            ? {}
+            : { contextTokens: reported, contextTokensSource: source }),
+          contextEngineTerminalAnchor: createTerminalAnchor(),
+        }),
+      });
+      params.agentHarnessRuntimeOverride = "codex";
+      params.sessionTarget = createTurnTarget(admission.storePath, admission.sessionId);
+      params.modelContextWindow = 200_000;
+      params.contextTokenBudget = contextTokenBudget;
+      params.contextWindowInfo = contextWindowInfo;
+
+      await runAgentHarnessAttempt(params);
+
+      expect(record).toHaveBeenCalledOnce();
+      expect(record.mock.calls[0]?.[0]?.runtimeContext).toEqual({
+        provider: params.provider,
+        modelId: params.modelId,
+        modelContextWindow: expectedWindow,
+        tokenBudget: expectedBudget,
+      });
+    },
+  );
+
   it("drains pending context-engine turns before pinning a plugin harness", async () => {
     const order: string[] = [];
     const configuredEngine = createContextEngineRequiringAssembly();
