@@ -130,6 +130,34 @@ function parseSecretRefBuilder(params: {
   return { source, provider, id };
 }
 
+type ProviderOpt = Exclude<Extract<keyof ConfigSetOptions, `provider${string}`>, "providerSource">;
+const PROVIDER_OPTIONS: Record<ProviderOpt, readonly [string, readonly SecretRefSource[]]> = {
+  providerAllowlist: ["--provider-allowlist", ["env"]],
+  providerPath: ["--provider-path", ["file"]],
+  providerMode: ["--provider-mode", ["file"]],
+  providerTimeoutMs: ["--provider-timeout-ms", ["file", "exec"]],
+  providerMaxBytes: ["--provider-max-bytes", ["file"]],
+  providerCommand: ["--provider-command", ["exec"]],
+  providerArg: ["--provider-arg", ["exec"]],
+  providerNoOutputTimeoutMs: ["--provider-no-output-timeout-ms", ["exec"]],
+  providerMaxOutputBytes: ["--provider-max-output-bytes", ["exec"]],
+  providerJsonOnly: ["--provider-json-only", ["exec"]],
+  providerEnv: ["--provider-env", ["exec"]],
+  providerPassEnv: ["--provider-pass-env", ["exec"]],
+  providerTrustedDir: ["--provider-trusted-dir", ["exec"]],
+};
+function assertSupportedProviderOptions(source: SecretRefSource, opts: ConfigSetOptions): void {
+  const bad = Object.entries(PROVIDER_OPTIONS).flatMap(([key, [flag, sources]]) => {
+    const val = opts[key as ProviderOpt];
+    const set = Array.isArray(val) ? val.length > 0 : val !== undefined && val !== false;
+    return set && !sources.includes(source) ? [flag] : [];
+  });
+  if (bad.length > 0) {
+    const verb = bad.length === 1 ? "is" : "are";
+    throw new Error(`${bad.join(", ")} ${verb} not supported with --provider-source ${source}.`);
+  }
+}
+
 function parseProviderPositiveInteger(raw: string | undefined, flag: string): number | undefined {
   if (raw !== undefined && !raw.trim()) {
     throw new Error(`${flag} must not be empty.`);
@@ -280,6 +308,7 @@ export function buildConfigSetOperations(params: {
       throw new Error("--provider-source is required in provider builder mode.");
     }
     const source = parseSecretRefSource(sourceRaw, "--provider-source");
+    assertSupportedProviderOptions(source, opts);
     const timeoutMs = parseProviderPositiveInteger(opts.providerTimeoutMs, "--provider-timeout-ms");
     const maxBytes = parseProviderPositiveInteger(opts.providerMaxBytes, "--provider-max-bytes");
     const noOutputTimeoutMs = parseProviderPositiveInteger(
