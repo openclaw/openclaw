@@ -97,9 +97,13 @@ describe("exec shell snapshots", () => {
     expect(result.status).toBe(0);
     return result.stdout;
   }
+  function snapshotFiles() {
+    const dir = resolveShellSnapshotDirForTest();
+    return fs.existsSync(dir) ? fs.readdirSync(dir).filter((entry) => entry.endsWith(".sh")) : [];
+  }
   function readSnapshot() {
     const dir = resolveShellSnapshotDirForTest();
-    const files = fs.readdirSync(dir).filter((entry) => entry.endsWith(".sh"));
+    const files = snapshotFiles();
     expect(files).toHaveLength(1);
     return fs.readFileSync(path.join(dir, expectDefined(files[0], "snapshot file")), "utf8");
   }
@@ -531,11 +535,7 @@ describe("exec shell snapshots", () => {
     const { wrapped } = await wrap(command);
 
     expect(wrapped).toBe(command);
-    const snapshotDir = resolveShellSnapshotDirForTest();
-    const files = fs.existsSync(snapshotDir)
-      ? fs.readdirSync(snapshotDir).filter((entry) => entry.endsWith(".sh"))
-      : [];
-    expect(files).toHaveLength(0);
+    expect(snapshotFiles()).toHaveLength(0);
   });
 
   it("captures zsh aliases in sourceable form", async () => {
@@ -606,6 +606,9 @@ describe("exec shell snapshots", () => {
     writeRc(
       home,
       [
+        '_call_program() { if (( ${debug_fd:--1} > 2 )); then print "${${prefix}[1]}"; fi; }',
+        '_git() { print "$(cmd "x")"; }',
+        "_omz() { case $1 in ok) print $'it\\'s ok';; esac; }",
         'source "$HOME/completion.zsh"',
         "alias oc_snap_keep_alias='printf alias-ok'",
         "oc_snap_keep_fn() { printf fn-ok; }",
@@ -775,7 +778,21 @@ describe("exec shell snapshots", () => {
       return;
     }
 
+    const spec = '_arguments -C "--password=[d]:password:"';
+    const completion = getCompletionScript(
+      "zsh",
+      new Command("openclaw").option("--password <password>", "Gateway password"),
+    );
     const cases = [
+      `fn_secret() {\n  cat <<EOF\n\t${spec}\nEOF\n}`,
+      `fn_secret() {\n  cat <<'EOF'\n\t${spec}\nEOF\n}`,
+      `fn_secret() {\n  cat <<-EOF\n\t${spec}\n\tEOF\n}`,
+      `fn_secret() { print 'start\n\t${spec}\nend'; }`,
+      `fn_secret() { print "start\n\t_arguments -C '--password=[d]:password:'\nend"; }`,
+      `_before() {\n  cat <<EOF\nplain\nEOF\n}\n${completion}`,
+      `_before() { print "$(cmd "$(other)")"; }\n${completion}`,
+      `fn_secret() { print $items[\n\t${spec}\n]; }`,
+      'fn_secret() { _arguments -C > "--password=[d]:password:"; }',
       'fn_secret() { echo "--password=hunter2"; }',
       'fn_secret() { echo "--password=[abc"; }',
       'fn_secret() { echo "password: x"; }',
@@ -797,7 +814,8 @@ describe("exec shell snapshots", () => {
     for (const line of cases) {
       const { home, wrap } = setup(zsh);
       writeRc(home, ["alias short='echo alias-ok'", line, ""], ".zshrc");
-      expect((await wrap("true")).wrapped, line).toBe("true");
+      expect.soft((await wrap("true")).wrapped, line).toBe("true");
+      expect.soft(snapshotFiles(), line).toHaveLength(0);
     }
   });
 });

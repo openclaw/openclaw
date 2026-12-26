@@ -51,85 +51,125 @@ const ZSH_RAW_SINGLE_SPEC_RE =
 const ZSH_RAW_PAIRED_SPEC_RE =
   /^(["'])([!*+]?\([^)]*\))\1\{(--?[A-Za-z0-9_.-]+=?),(--?[A-Za-z0-9_.-]+=?)\}(["'])(\[(?:\\.|[^\]\\])*\]:{1,2})([A-Za-z0-9_-]+)(:(?:\((?:\\(?:\\\)|[^\n])|[^)\\\n])*\))?\5)$/;
 
-function findZshWordEnd(text: string, start: number): number | null {
-  let i = start;
-  while (i < text.length && !" \t\n;&|".includes(text[i]!)) {
+const ZSH_PARAMETER_GROUP_RE = /\$(?:[\w@*#]*\[|\{)/y;
+const SIMPLE_ZSH_SUBSTITUTION_RE = /\$\((?:[\w./:+@% -]|"[^"$`\\\n]*"|'[^'\n]*')*\)/y;
+
+function findZshGroupEnd(text: string, start: number): number | null {
+  const open = text[start];
+  const close = open === "{" ? "}" : open === "(" ? ")" : "]";
+  let depth = 1;
+  for (let i = start + 1; i < text.length; i++) {
     const c = text[i]!;
-    if (c === "'") {
-      const close = text.indexOf("'", i + 1);
-      if (close === -1) {
-        return null;
-      }
-      i = close + 1;
-    } else if (c === '"') {
+    if ("\n'\"`".includes(c) || text.startsWith("<<", i)) {
+      return null;
+    }
+    if (text.startsWith("\\\\", i)) {
       i++;
-      while (i < text.length && text[i] !== '"') {
-        i += text[i] === "\\" && i + 1 < text.length ? 2 : 1;
-      }
-      if (i >= text.length) {
-        return null;
-      }
-      i++;
-    } else {
-      i += c === "\\" && i + 1 < text.length ? 2 : 1;
+    } else if (c === "\\" || (c === "(" && "$<>".includes(text[i - 1]!))) {
+      return null;
+    } else if (c === open) {
+      depth++;
+    } else if (c === close && --depth === 0) {
+      return i;
     }
   }
-  return i;
+  return null;
+}
+
+function findZshWordEnd(text: string, start: number): number | null {
+  let quote = "";
+  for (let i = start; i < text.length; i++) {
+    const c = text[i]!;
+    const next = text[i + 1];
+    if (!quote && " \t\n;&|".includes(c)) {
+      return i;
+    }
+    if (c === "\\") {
+      i++;
+    } else if (quote === "$'") {
+      if (c === "'") {
+        quote = "";
+      }
+    } else if (c === '"') {
+      quote = quote ? "" : '"';
+    } else if (!quote && c === "'") {
+      i = text.indexOf("'", i + 1);
+      if (i === -1) {
+        return null;
+      }
+    } else if (!quote && c === "$" && next === "'") {
+      quote = "$'";
+      i++;
+    } else if (
+      c === "`" ||
+      (!quote && (text.startsWith("<<", i) || (next === "(" && "<>".includes(c))))
+    ) {
+      return null;
+    } else if (c === "$" && next === "(") {
+      SIMPLE_ZSH_SUBSTITUTION_RE.lastIndex = i;
+      if (!SIMPLE_ZSH_SUBSTITUTION_RE.test(text)) {
+        return null;
+      }
+      i = SIMPLE_ZSH_SUBSTITUTION_RE.lastIndex - 1;
+    } else {
+      ZSH_PARAMETER_GROUP_RE.lastIndex = i;
+      if (c === "$" && ZSH_PARAMETER_GROUP_RE.test(text)) {
+        i = ZSH_PARAMETER_GROUP_RE.lastIndex - 1;
+      } else if (!quote && text.startsWith("=(", i)) {
+        i++;
+      } else if (
+        quote ||
+        !(text.startsWith("((", i) || (c === "[" && i > start && text[i - 1] !== "["))
+      ) {
+        continue;
+      }
+      const end = findZshGroupEnd(text, i);
+      if (end === null) {
+        return null;
+      }
+      i = end;
+    }
+  }
+  return quote ? null : text.length;
 }
 
 function neutralizeZshArgumentsOptionLabels(shellState: string): string {
   const out: string[] = [];
+  let position: "command" | "arguments" | "other" = "command";
+  let unchanged = 0;
   let i = 0;
   while (i < shellState.length) {
-    const lineEnd = shellState.indexOf("\n", i);
-    const endOfLine = lineEnd === -1 ? shellState.length : lineEnd + 1;
-    let wsEnd = i;
-    while (wsEnd < endOfLine && (shellState[wsEnd] === " " || shellState[wsEnd] === "\t")) {
-      wsEnd++;
-    }
-    if (
-      !shellState.startsWith("_arguments", wsEnd) ||
-      (shellState[wsEnd + 10] !== " " && shellState[wsEnd + 10] !== "\t")
-    ) {
-      out.push(shellState.slice(i, endOfLine));
-      i = endOfLine;
+    const ch = shellState[i]!;
+    if (ch === " " || ch === "\t") {
+      i++;
       continue;
     }
-    out.push(shellState.slice(i, wsEnd + 10));
-    i = wsEnd + 10;
-    while (i < shellState.length) {
-      const gapStart = i;
-      while (
-        i < shellState.length &&
-        (shellState[i] === " " ||
-          shellState[i] === "\t" ||
-          (shellState[i] === "\\" && shellState[i + 1] === "\n"))
-      ) {
-        i += shellState[i] === "\\" ? 2 : 1;
-      }
-      out.push(shellState.slice(gapStart, i));
-      const ch = shellState[i];
-      if (i >= shellState.length || ch === "\n" || ch === ";" || ch === "&" || ch === "|") {
-        break;
-      }
-      const wordEnd = findZshWordEnd(shellState, i);
-      if (wordEnd === null) {
-        out.push(shellState.slice(i));
-        return out.join("");
-      }
-      const raw = shellState.slice(i, wordEnd);
-      const m1 = ZSH_RAW_SINGLE_SPEC_RE.exec(raw);
-      const m2 = m1 ? null : ZSH_RAW_PAIRED_SPEC_RE.exec(raw);
-      out.push(
-        m1
-          ? `${m1[1]}${m1[2]}opt${m1[4]}arg${m1[6]}`
-          : m2
-            ? `${m2[1]}${m2[2]}${m2[1]}{opt,opt2}${m2[5]}${m2[6]}arg${m2[8]}`
-            : raw,
-      );
-      i = wordEnd;
+    if ("\n;&|".includes(ch)) {
+      position = ch === "\n" ? "command" : "other";
+      i++;
+      continue;
     }
+    const end = findZshWordEnd(shellState, i);
+    if (end === null) {
+      break;
+    }
+    const raw = shellState.slice(i, end);
+    if (position === "command") {
+      position = raw === "_arguments" ? "arguments" : "other";
+    } else if (/^(?:\d*|\{\w+\})[<>]/.test(raw)) {
+      position = "other";
+    } else if (position === "arguments") {
+      const screened = raw
+        .replace(ZSH_RAW_SINGLE_SPEC_RE, "$1$2opt$4arg$6")
+        .replace(ZSH_RAW_PAIRED_SPEC_RE, "$1$2$1{opt,opt2}$5$6arg$8");
+      if (screened !== raw) {
+        out.push(shellState.slice(unchanged, i), screened);
+        unchanged = end;
+      }
+    }
+    i = end;
   }
+  out.push(shellState.slice(unchanged));
   return out.join("");
 }
 
