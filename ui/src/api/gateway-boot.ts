@@ -222,11 +222,13 @@ export class EarlyGateway {
     }
     const pending = this.subscription;
     this.subscription = undefined;
+    if (!pending) {
+      await this.drain();
+      return null;
+    }
+    const historyMatches = JSON.stringify(options.initialHistory) === JSON.stringify(this.history);
+    pending.retainFailedCleanup = options.retainFailedCleanup;
     try {
-      if (!pending) {
-        return null;
-      }
-      pending.retainFailedCleanup = options.retainFailedCleanup;
       if (this.owner) {
         this.draining = this.deliverEvents();
       }
@@ -256,9 +258,12 @@ export class EarlyGateway {
         ) {
           throw new Error("Early Gateway connection retired");
         }
+        if (adoptHistory && historyMatches && upgraded.key === subscription.key) {
+          upgraded.initialHistory = subscription.initialHistory;
+        }
         return upgraded;
       }
-      if (JSON.stringify(options.initialHistory) !== JSON.stringify(this.history)) {
+      if (!historyMatches) {
         delete subscription.initialHistory;
       }
       return subscription;

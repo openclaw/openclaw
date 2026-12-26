@@ -122,6 +122,10 @@ export function syncSelectedSessionMessageSubscription(
     requests.openingSubscription.admit();
     return requests.subscriptionReady!;
   }
+  const failed =
+    opts?.force && !opts.initialHistory && requests.subscriptionError
+      ? getChatHistoryLoadState(state)
+      : undefined;
   const client = state.client;
   const requestedKey = state.sessionKey.trim();
   const includeLiveToolOutput = requestsLiveToolOutput(state);
@@ -144,7 +148,7 @@ export function syncSelectedSessionMessageSubscription(
     state,
     retry.signal,
     scope,
-    opts,
+    failed?.phase === "failed" && failed.startup ? { force: true, initialHistory: true } : opts,
   ).finally(() => {
     if (requests.subscriptionRetry === retry) {
       delete requests.subscriptionRetry;

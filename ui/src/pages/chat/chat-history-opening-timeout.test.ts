@@ -1,12 +1,12 @@
 // @vitest-environment node
-import { PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
 import { expect, it, vi } from "vitest";
 import { useHandshakeHarness } from "../../api/gateway-handshake.test-support.ts";
 import { getLatestWebSocket, wsInstances } from "../../api/gateway-socket.test-support.ts";
 import { preloadSessionMessageSubscriptions } from "../../lib/sessions/session-scoped-operations.ts";
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { chatHistoryRequests, getChatHistoryLoadState } from "./chat-history-state.ts";
-import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
+import { syncSelectedSessionMessageSubscription as sync } from "./chat-history-subscription.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { setChatHistoryCursor } from "./session-message-cache.ts";
 
@@ -19,51 +19,36 @@ it.each(["late", "slow hello", "saved cursor", "lost", "both lost", "replaced", 
   "keeps opening history scoped after slow connect: %s",
   async (scenario) => {
     await preloadSessionMessageSubscriptions();
-    const start = Date.now();
-    vi.spyOn(performance, "now").mockImplementation(() => Date.now() - start);
+    vi.spyOn(performance, "now").mockImplementation(Date.now);
     const client = createClient({ clientName: "openclaw-control-ui" });
     client.start();
     const state = makeChatHost({ client, sessionKey: key, chatMessage: "draft", hello: null });
     state.connected = false;
     const pipelined = scenario === "saved cursor";
-    if (pipelined) {
-      setChatHistoryCursor(state, "saved");
-    }
-    const pending = syncSelectedSessionMessageSubscription(state, {
-      beforeHello: true,
-      initialHistory: true,
-    });
+    const cursor = pipelined ? "saved" : undefined;
+    setChatHistoryCursor(state, cursor);
+    const pending = sync(state, { beforeHello: true, initialHistory: true });
     const ws = getLatestWebSocket();
     const subscriptions = () =>
       ws.sent.map((data) => JSON.parse(data)).filter((frame) => frame.method === method);
     await vi.advanceTimersByTimeAsync(29_227);
     ws.emitOpen();
     await vi.advanceTimersByTimeAsync(20_975);
-    ws.emitConnectChallenge({
-      nonce: "opening",
-      ts: Date.now(),
-      capabilities: pipelined ? ["chat-cursor-subscribe-pipeline-v1"] : [],
-    });
+    const capabilities = pipelined ? ["chat-cursor-subscribe-pipeline-v1"] : [];
+    ws.emitConnectChallenge({ nonce: "opening", ts: Date.now(), capabilities });
     await client.connectSent;
     if (scenario === "slow hello" || pipelined) {
       await vi.advanceTimersByTimeAsync(50_000);
       expect(subscriptions()).toHaveLength(pipelined ? 1 : 0);
-      if (pipelined) {
-        expect(subscriptions()[0].params.initialHistory.cursor).toBe("saved");
-      }
+      expect(subscriptions()[0]?.params.initialHistory.cursor).toBe(cursor);
       expect(ws.lastClose).toBeNull();
     }
-    ws.emitMessage(
-      gatewaySuccessFrame(JSON.parse(ws.sent[0]!).id, {
-        type: "hello-ok",
-        protocol: PROTOCOL_VERSION,
-        features: { methods: [method], events: [] },
-        policy: { tickIntervalMs: 30_000 },
-      }),
-    );
+    const hello = gatewayHelloForMethods([method], []);
+    const policy = { tickIntervalMs: 30_000 };
+    ws.emitMessage(gatewaySuccessFrame(JSON.parse(ws.sent[0]!).id, { ...hello, policy }));
     state.connected = true;
     const admittedAt = Date.now();
-    expect(syncSelectedSessionMessageSubscription(state)).toBe(pending);
+    expect(sync(state)).toBe(pending);
     await vi.advanceTimersByTimeAsync(0);
     expect(subscriptions()).toHaveLength(1);
     const first = subscriptions()[0];
@@ -76,11 +61,9 @@ it.each(["late", "slow hello", "saved cursor", "lost", "both lost", "replaced", 
       expect(ws.lastClose?.code).toBe(4000);
       return;
     }
-    for (let i = 0; i < 6; i++) {
-      await vi.advanceTimersByTimeAsync(5_000);
-      ws.emitMessage({ type: "event", event: "tick" });
-    }
-    await vi.advanceTimersByTimeAsync(977);
+    const tick = () => ws.emitMessage({ type: "event", event: "tick" });
+    const heartbeat = setInterval(tick, 5_000);
+    await vi.advanceTimersByTimeAsync(30_977);
     expect(ws.lastClose).toBeNull();
     expect(getChatHistoryLoadState(state).phase).not.toBe("failed");
     expect(subscriptions()).toHaveLength(1);
@@ -95,10 +78,7 @@ it.each(["late", "slow hello", "saved cursor", "lost", "both lost", "replaced", 
       expect(chatHistoryRequests(state).initialHistory).toBeUndefined();
     } else {
       if (scenario === "lost" || scenario === "both lost") {
-        for (let i = 0; i < 3; i++) {
-          await vi.advanceTimersByTimeAsync(5_000);
-          ws.emitMessage({ type: "event", event: "tick" });
-        }
+        await vi.advanceTimersByTimeAsync(15_000);
         expect(subscriptions()).toHaveLength(2);
         expect(subscriptions()[1].id).not.toBe(first.id);
         expect(subscriptions()[1].params.initialHistory).toEqual(first.params.initialHistory);
@@ -113,12 +93,19 @@ it.each(["late", "slow hello", "saved cursor", "lost", "both lost", "replaced", 
         respond(subscriptions()[1].id);
         expect(chatHistoryRequests(state).initialHistory).toBeUndefined();
         expect(subscriptions()).toHaveLength(2);
+        const retry = sync(state, { force: true });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(subscriptions()).toHaveLength(3);
+        expect(subscriptions()[2].params).toEqual(subscriptions()[1].params);
+        respond(subscriptions()[2].id);
+        await expect(retry).resolves.toBe(true);
       } else {
         respond(subscriptions().at(-1).id);
         await expect(pending).resolves.toBe(true);
         expect(chatHistoryRequests(state).initialHistory?.result).toEqual(result);
       }
     }
+    clearInterval(heartbeat);
     expect(state.chatMessage).toBe("draft");
     expect(ws.lastClose).toBeNull();
     expect(wsInstances).toHaveLength(1);
