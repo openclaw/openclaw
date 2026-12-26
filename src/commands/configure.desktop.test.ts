@@ -162,6 +162,45 @@ it.each([
   },
 );
 
+it("requires a first computer action before proof and after provider discovery", async () => {
+  const config = (actions: string[]) => ({
+    ...vision,
+    tools: { gatewayPolicy: { allow: ["computer"], actions: { computer: actions } } },
+  });
+  const initial = config(["set_value"]);
+  await fixture(initial, async ({ attempt, read, check, restore }) => {
+    check.mockResolvedValue({
+      ...checked,
+      actions: [...checked.actions, "set_value", "list_windows"],
+    });
+    await attempt(["allow"]);
+    expect(check).not.toHaveBeenCalled();
+    expect(await read()).toEqual(initial);
+    expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
+
+    const dependent = config(["left_click", "zoom", "run_steps", "browser_click"]);
+    await restore(dependent);
+    await attempt(["allow"]);
+    expect(check).not.toHaveBeenCalled();
+    expect(await read()).toEqual(dependent);
+    expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
+
+    const unsupported = config(["set_value", "hold_key"]);
+    await restore(unsupported);
+    await attempt(["allow"]);
+    expect(check).toHaveBeenCalledOnce();
+    expect(await read()).toEqual(unsupported);
+    expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
+
+    const supported = config(["set_value", "list_windows"]);
+    await restore(supported);
+    await attempt(["allow"]);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(await read()).toMatchObject({ ...supported, ...active });
+    expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(true);
+  });
+});
+
 it.each([
   { actions: ["hold_key"], allowed: false },
   { actions: ["left_mouse_down"], allowed: false },

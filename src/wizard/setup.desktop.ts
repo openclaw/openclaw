@@ -51,8 +51,13 @@ async function gatewayAllowsComputer(
   const actions = checked
     ? availableComputerActions(checked.actions, true)
     : (await import("../plugins/computer-use-contract.js")).COMPUTER_USE_V2_ACTION_NAMES;
+  const { canStartComputerExecution } = await import("../agents/tools/computer-tool-request.js");
+  const starters = actions.filter(canStartComputerExecution);
+  if (!starters.length) {
+    return false;
+  }
   const parameters = createComputerToolSchema(
-    actions,
+    starters,
     "paired",
     config.desktop?.host?.enabled === true,
   );
