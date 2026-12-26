@@ -260,6 +260,26 @@ describe("flattenMarkdownToPlainText", () => {
       "Command Meaning Show | [docs](u) | literally OK help Show | ![pic](p) | [docs](u) Show | [docs](u) OK",
     ],
     [
+      "complete code with text after a link in a short table row",
+      [
+        "Command | Meaning | Notes | Status",
+        "--- | --- | --- | ---",
+        "| Show ` | [docs](u) | literally ` | OK |",
+        "| Show `` | ![pic](p) | [docs](u) `` | [help](v) |",
+      ].join("\n"),
+      "Command Meaning Notes Status Show | [docs](u) | literally OK Show | ![pic](p) | [docs](u) help",
+    ],
+    [
+      "multiline code with only an escaped pipe after a table",
+      "A | B\n--- | ---\nUse `one \\| two\n[docs](u)`. See [more](v).\nOutside | prose",
+      "A B Use one \\| two [docs](u). See more. Outside | prose",
+    ],
+    [
+      "a pipe inside code before a multiline example following a table",
+      "A | B\n--- | ---\nUse `a | b` and `one\n[docs](u) | two`.",
+      "A B Use a | b and one [docs](u) | two.",
+    ],
+    [
       "short rows with complete code and following table cells",
       [
         "Command | Meaning",

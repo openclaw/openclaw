@@ -36,8 +36,9 @@ const INLINE_CODE_OR_NUL = new RegExp("\\0|(?<!`)" + INLINE_CODE.source, "g");
 const CODE_SPAN_OR_RUN = new RegExp(INLINE_CODE.source + "|`+", "y");
 
 type TableRow = { raw: string[]; cells: string[] };
+type TableSection = "header" | "body";
 
-function splitTableRow(line: string, recoverDetached = false): TableRow | undefined {
+function splitTableRow(line: string, recoverDetached?: TableSection): TableRow | undefined {
   if (
     !line.includes("|") ||
     /^(?: {4}| {0,3}\t)/.test(line) ||
@@ -67,13 +68,13 @@ function splitTableRow(line: string, recoverDetached = false): TableRow | undefi
 function collectTableRows(lines: string[]): Map<number, TableRow> {
   const result = new Map<number, TableRow>();
   const rows = lines.map((line) => splitTableRow(line));
-  const rowAt = (index: number, columns: number) => {
+  const rowAt = (index: number, columns: number, section: TableSection = "body") => {
     const row = rows[index];
     const line = lines[index];
     if (!row || row.cells.length >= columns || !line?.includes("`")) {
       return row;
     }
-    const recovered = splitTableRow(line, true);
+    const recovered = splitTableRow(line, section);
     return recovered && recovered.cells.length <= columns ? recovered : row;
   };
   for (let index = 0; index < lines.length - 1; index += 1) {
@@ -82,14 +83,19 @@ function collectTableRows(lines: string[]): Map<number, TableRow> {
       continue;
     }
     const columns = delimiter.cells.length;
-    const header = rowAt(index, columns);
+    const header = rowAt(index, columns, "header");
     if (!header || header.raw.length === 1 || header.cells.length !== columns) {
       continue;
     }
     result.set(index, header);
     result.set(++index, { raw: delimiter.raw, cells: [] });
     for (let row = rowAt(index + 1, columns); row; row = rowAt(index + 1, columns)) {
-      result.set(++index, row);
+      index++;
+      if (row.raw.length > 1) {
+        result.set(index, row);
+      } else if (/[|`]/.test((row.raw[0] ?? "").replace(INLINE_CODE_OR_NUL, ""))) {
+        break;
+      }
     }
   }
   return result;
@@ -384,7 +390,7 @@ function endsTableCell(text: string, offset: number): boolean {
   return next === text.length || text[next] === "|";
 }
 
-function crossesTableCells(text: string, span: RegExpExecArray): boolean {
+function crossesTableCells(text: string, span: RegExpExecArray, section: TableSection): boolean {
   const [match, run, literal] = span;
   if (!run || !literal || !/^\s+\|/.test(literal)) {
     return false;
@@ -412,14 +418,18 @@ function crossesTableCells(text: string, span: RegExpExecArray): boolean {
   }
   const cell = literal.slice(literal.indexOf("|") + 1).trim();
   const [opening, closing] = scanInline(cell, {}).entries();
-  return opening?.[0] === 0 && closing !== undefined && endsTableCell(cell, closing[1]);
+  return (
+    opening?.[0] === 0 &&
+    closing !== undefined &&
+    (closing[1] === cell.length || (section === "header" && endsTableCell(cell, closing[1])))
+  );
 }
 
 function scanInline(
   text: string,
-  options: LinkOptions & { pipes?: number[]; recoverDetached?: boolean },
+  options: LinkOptions & { pipes?: number[]; recoverDetached?: TableSection },
 ): Map<number, number> {
-  const { pipes } = options;
+  const { pipes, recoverDetached } = options;
   const skips = new Map<number, number>();
   const parenClosers = matchParens(text);
   const brackets: number[] = [];
@@ -432,9 +442,8 @@ function scanInline(
       const span = CODE_SPAN_OR_RUN.exec(text);
       if (span) {
         const [match, run] = span;
-        index +=
-          (options.recoverDetached && run && crossesTableCells(text, span) ? run : match).length -
-          1;
+        const detached = recoverDetached && run && crossesTableCells(text, span, recoverDetached);
+        index += (detached ? run : match).length - 1;
       }
     } else if (char === "|") {
       pipes?.push(index);
