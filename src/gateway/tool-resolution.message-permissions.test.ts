@@ -15,6 +15,16 @@ import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js"
 import { resolveMcpLoopbackScopedTools } from "./mcp-http.runtime.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
+const { warn } = vi.hoisted(() => ({ warn: vi.fn<(message: string) => void>() }));
+vi.mock("../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../logger.js")>()),
+  logWarn: warn,
+}));
+vi.mock("../globals.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../globals.js")>()),
+  logVerbose: warn,
+}));
+
 const dirs = useSessionStoreTempDirs(afterAll, "message-permission-capture-");
 afterEach(() => {
   vi.restoreAllMocks();
@@ -131,5 +141,46 @@ it.each([
     expect(inputs.mock.results.at(-1)?.value).toMatchObject({
       context: { sandboxed: true, sandboxWorkspaceWritable: writable },
     });
+  },
+);
+
+it.each([
+  ["http", "telegram:direct:1", true],
+  ["http", "cron:job:run:1", false],
+  ["loopback", "telegram:direct:1", true],
+  ["loopback", "cron:job:run:1", false],
+  ["skill", "telegram:direct:1", true],
+  ["skill", "cron:job:run:1", false],
+] as const)(
+  "does not report show_widget implied by canvas on %s for %s",
+  async (surface, run, listed) => {
+    warn.mockClear();
+    const marker = `marker_${surface}_${listed}`;
+    const cfg: OpenClawConfig = {
+      session: { store: path.join(dirs.make(), "sessions.json") },
+      tools: { allow: ["canvas", marker] },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    setActivePluginRegistry(createTestRegistry());
+    const sessionKey = `agent:main:${run}`;
+    const tools =
+      surface === "skill"
+        ? await resolveSkillDispatchTools({
+            message: {},
+            cfg,
+            agentId: "main",
+            sessionKey,
+            workspaceDir: dirs.make(),
+            provider: "openai",
+            model: "synthetic",
+            senderIsOwner: true,
+          })
+        : (await resolveGatewayScopedTools({ cfg, sessionKey, surface, senderIsOwner: true }))
+            .tools;
+    expect(tools.some((tool) => tool.name === "show_widget")).toBe(listed);
+    const warnings = warn.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.includes(marker));
+    expect(warnings).toEqual([expect.stringContaining(`(canvas, ${marker})`)]);
   },
 );

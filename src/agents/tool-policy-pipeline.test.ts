@@ -201,7 +201,6 @@ describe("tool-policy-pipeline", () => {
       });
       return { warnings, names: filtered.map((tool) => tool.name).toSorted() };
     };
-    // The shared profile label is deduped across tests; agent labels are unique per test.
     const unavailableWidgetWarning = (label: string) =>
       `tools: agents.${label}.tools.allow allowlist contains unknown entries (show_widget). These entries are shipped core tools but unavailable in the current runtime/provider/model/config.`;
 
@@ -217,9 +216,7 @@ describe("tool-policy-pipeline", () => {
     });
 
     test.each([
-      // Literal entries warn even when the client lacks the capability.
       ["literal-widget", ["canvas", "show_widget"], ["show_widget"]],
-      // Host disabled: show_widget was never constructed, so it was not withheld for caps.
       ["host-disabled-widget", ["canvas"], undefined],
     ])("still warns for %s", (label, alsoAllow, withheld) => {
       expect(

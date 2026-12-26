@@ -7,6 +7,11 @@ import { createOpenClawTools } from "./openclaw-tools.js";
 import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import * as gateway from "./tools/in-process-gateway.js";
 
+const { logWarn } = vi.hoisted(() => ({ logWarn: vi.fn<(message: string) => void>() }));
+vi.mock("../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../logger.js")>()),
+  logWarn,
+}));
 vi.mock("./openclaw-plugin-tools.js", () => ({
   resolveOpenClawPluginToolsForOptions: () => [],
 }));
@@ -170,3 +175,44 @@ it.each([
   expect(tool).toBeUndefined();
   expect(clientCapsWithheldToolNames.has("show_widget")).toBe(recorded);
 });
+
+it.each([
+  { agentId: "session", run: "telegram:direct:1", allow: ["canvas"], listed: true, warns: false },
+  { agentId: "cron", run: "cron:job:run:1", allow: ["canvas"], listed: false, warns: false },
+  {
+    agentId: "cron-literal",
+    run: "cron:job:run:1",
+    allow: ["canvas", "show_widget"],
+    listed: false,
+    warns: true,
+  },
+  {
+    agentId: "cron-host-disabled",
+    run: "cron:job:run:1",
+    allow: ["canvas"],
+    plugins: { entries: { canvas: { config: { host: { enabled: false } } } } },
+    listed: false,
+    warns: true,
+  },
+])(
+  "reports a canvas grant without inline widgets on $agentId: listed $listed, warns $warns",
+  ({ agentId, run, allow, plugins, listed, warns }) => {
+    logWarn.mockClear();
+    const tools = createOpenClawCodingTools({
+      agentId,
+      sessionKey: `agent:${agentId}:${run}`,
+      config: {
+        plugins,
+        agents: { entries: { [agentId]: { tools: { allow: ["group:openclaw", ...allow] } } } },
+      },
+      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+    });
+    expect(widget(tools) !== undefined).toBe(listed);
+    const warnings = logWarn.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.includes(`agents.${agentId}.tools.allow`));
+    expect(warnings).toEqual([
+      expect.stringContaining(warns ? "entries (canvas, show_widget)" : "entries (canvas)"),
+    ]);
+  },
+);
