@@ -88,6 +88,53 @@ it.each([false, true])(
   },
 );
 
+const approvals = { includeApprovals: true };
+const liveApproval = { ...approvals, includeLiveToolOutput: true };
+const subscribe = "sessions.messages.subscribe";
+const unsubscribeMethod = "sessions.messages.unsubscribe";
+it.each([false, true])(
+  "isolates approval replay deadlines (inline first: %s)",
+  async (inlineFirst) => {
+    vi.useFakeTimers();
+    const { client, request } = createStalledRequestClient(subscribe, "main");
+    const coordinator = new Coordinator(client);
+    request.mockResolvedValueOnce({ key: "main" });
+    await coordinator.acquire("main");
+    const approval = createDeferred<unknown>();
+    if (!inlineFirst) {
+      request.mockImplementationOnce(() => approval.promise);
+    }
+    const inline = { ...liveApproval, opening: { deadline: performance.now() + 500 } };
+    const order = inlineFirst ? [inline, approvals] : [approvals, inline];
+    const requests = order.map((options) => coordinator.acquire("main", options));
+    const failure = { code: "CLIENT_TIMEOUT", requestSent: inlineFirst };
+    const timeout = expect(requests[inlineFirst ? 0 : 1]).rejects.toMatchObject(failure);
+    await vi.advanceTimersByTimeAsync(500);
+    approval.resolve({ key: "main" });
+    await timeout;
+    expect(await requests[inlineFirst ? 1 : 0]).toMatchObject(approvals);
+    expect(request.mock.lastCall?.[2]).toEqual({ timeoutMs: 30_000 });
+    const observer = { key: "main", subscriptionId: request.mock.calls[0]?.[1].subscriptionId };
+    expect(observer.subscriptionId).toEqual(expect.any(String));
+    const sequence = inlineFirst ? [{}, liveApproval, null, {}, approvals] : [{}, approvals];
+    expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual(
+      sequence.map((p) => [p ? subscribe : unsubscribeMethod, { ...observer, ...p }]),
+    );
+  },
+);
+
+it("times out public bundled history without a compensating request", async () => {
+  vi.useFakeTimers();
+  const { client, request } = createStalledRequestClient(subscribe, "main");
+  const timeoutMs = 30_000;
+  const opening = new Coordinator(client).acquire("main", { initialHistory: { limit: 10 } });
+  const failed = expect(opening).rejects.toMatchObject({ requestSent: true, timeoutMs });
+  expect(request.mock.calls[0]?.[2]).toEqual({ timeoutMs, initialHistoryResponseWindow: true });
+  await vi.advanceTimersByTimeAsync(timeoutMs);
+  await failed;
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
 it("unsubscribes when the only provisional owner leaves before admission", async () => {
   const { approval, coordinator, request } = pendingApprovalClient();
   const view = new AbortController();
@@ -176,6 +223,9 @@ it("restores the full stream after a canceled chat's downgrade applies without a
   reply.resolve();
   await expect(pending).rejects.toBe(timeout);
   expect(gatewayMode).toBe("narration");
+  request.mockRejectedValueOnce(timeout);
+  await expect(coordinator.acquire("main")).rejects.toBe(timeout);
+  expect(request).toHaveBeenCalledTimes(4);
   const reopened = await coordinator.acquire("main");
   expect(gatewayMode).toBe("full");
   expectWire(request, "subscribe", { includeApprovals: true });
@@ -593,6 +643,99 @@ it("lets concurrent plain observers recover when the first approval request is u
   ]);
   expect(request).toHaveBeenCalledTimes(2);
   expectWireCalls(request, "subscribe", [{ includeApprovals: true }, {}]);
+});
+it("lets a narration observer recover when a shared opening with approvals is rejected", async () => {
+  const { approval, coordinator, request } = pendingApprovalClient();
+  const opening = coordinator.acquire("main", {
+    includeApprovals: true,
+    initialHistory: { limit: 20 },
+    opening: { timeoutMs: 45_000 },
+  });
+  const denied = expect(opening).rejects.toThrow("operator.approvals scope required");
+  const joining = coordinator.acquire("main", { mode: "narration" });
+  approval.reject(new Error("operator.approvals scope required"));
+  await denied;
+  const sidebar = await joining;
+  expect(sidebar.mode).toBe("narration");
+  expectWireCalls(request, "subscribe", [
+    { includeApprovals: true, initialHistory: { limit: 20 } },
+    { mode: "narration" },
+  ]);
+  await coordinator.release(sidebar);
+  expectWire(request, "unsubscribe");
+});
+it("retains a later approval waiter after an earlier waiter expires", async () => {
+  vi.useFakeTimers();
+  const history = createDeferred<unknown>();
+  const { coordinator, request } = createClient(async (_method, params) =>
+    params.initialHistory ? history.promise : { key: params.key, approvalReplay: ["pending"] },
+  );
+  const opening = coordinator.acquire("main", {
+    initialHistory: { limit: 20 },
+    opening: { timeoutMs: 45_000 },
+  });
+  const first = coordinator.acquire("main", { includeApprovals: true });
+  const expired = expect(first).rejects.toMatchObject({ code: "CLIENT_TIMEOUT" });
+  await vi.advanceTimersByTimeAsync(5_000);
+  const second = coordinator.acquire("main", { includeApprovals: true });
+  await vi.advanceTimersByTimeAsync(27_000);
+  await expired;
+  history.resolve({ key: "main" });
+  const [viewer, approval] = await Promise.all([opening, second]);
+  expect(approval.approvalReplay).toEqual(["pending"]);
+  expectWireCalls(request, "subscribe", [
+    { initialHistory: { limit: 20 } },
+    { includeApprovals: true },
+  ]);
+  await coordinator.release(approval);
+  await coordinator.release(viewer);
+  expectWire(request, "unsubscribe");
+});
+it("retains a later approval waiter when an in-flight replay times out", async () => {
+  vi.useFakeTimers();
+  const history = createDeferred<unknown>();
+  const { client, request } = createStalledRequestClient(subscribe, "main");
+  request.mockImplementationOnce(() => history.promise);
+  const coordinator = new Coordinator(client);
+  const opening = coordinator.acquire("main", {
+    initialHistory: { limit: 20 },
+    opening: { timeoutMs: 45_000 },
+  });
+  const first = coordinator.acquire("main", { includeApprovals: true });
+  const expired = expect(first).rejects.toMatchObject({ code: "CLIENT_TIMEOUT" });
+  await vi.advanceTimersByTimeAsync(4_000);
+  history.resolve({ key: "main" });
+  const viewer = await opening;
+  await vi.advanceTimersByTimeAsync(1_000);
+  const second = coordinator.acquire("main", { includeApprovals: true });
+  await vi.advanceTimersByTimeAsync(25_000);
+  await expired;
+  const approval = await second;
+  expect(approval.includeApprovals).toBe(true);
+  expect(request).toHaveBeenCalledTimes(3);
+  await coordinator.release(approval);
+  await coordinator.release(viewer);
+});
+it("does not send an approval replay after a joining observer times out", async () => {
+  vi.useFakeTimers();
+  const history = createDeferred<unknown>();
+  const { coordinator, request } = createClient(async (_method, params) =>
+    params.initialHistory ? history.promise : { key: params.key },
+  );
+  const opening = coordinator.acquire("main", {
+    initialHistory: { limit: 20 },
+    opening: { timeoutMs: 45_000 },
+  });
+  const joining = coordinator.acquire("main", { includeApprovals: true });
+  const timedOut = expect(joining).rejects.toMatchObject({ code: "CLIENT_TIMEOUT" });
+  await vi.advanceTimersByTimeAsync(30_000);
+  await timedOut;
+  history.resolve({ key: "main" });
+  const viewer = await opening;
+  await vi.advanceTimersByTimeAsync(0);
+  expectWireCalls(request, "subscribe", [{ initialHistory: { limit: 20 } }]);
+  await coordinator.release(viewer);
+  expectWire(request, "unsubscribe");
 });
 it("releases the last plain owner after its provisional approval upgrade fails", async () => {
   const { approval, coordinator, request } = pendingApprovalClient();

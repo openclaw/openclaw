@@ -71,7 +71,8 @@
     "ws": "8.23.4"
   },
   "devDependencies": {
-    "@openclaw/normalization-core": "workspace:*"
+    "@openclaw/normalization-core": "workspace:*",
+    "@openclaw/retry": "workspace:*"
   },
   "engines": {
     "node": ">=22.19.0"
