@@ -76,11 +76,12 @@ export async function sendTranscriptEcho(params: {
   }
 
   const historySessionKey = normalizedChannel === "telegram" ? ctx.SessionKey : undefined;
-  const agentId = isAcpSessionKey(historySessionKey)
-    ? undefined
-    : parseAgentSessionKey(historySessionKey)?.agentId;
   const session: HistoryDestinationSessionContext | undefined =
-    historySessionKey && agentId ? { agentId, historySessionKey } : undefined;
+    historySessionKey &&
+    parseAgentSessionKey(historySessionKey) &&
+    !isAcpSessionKey(historySessionKey)
+      ? { historySessionKey }
+      : undefined;
 
   try {
     const { sendDurableMessageBatchCore } = await loadMessageRuntime();

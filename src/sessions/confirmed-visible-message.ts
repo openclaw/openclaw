@@ -26,7 +26,11 @@ import { logWarn } from "../logger.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveAgentRoute } from "../routing/resolve-route.js";
 import type { RoutePeer } from "../routing/resolve-route.js";
-import { normalizeAgentId, toAgentStoreSessionKey } from "../routing/session-key.js";
+import {
+  normalizeAgentId,
+  parseAgentSessionKey,
+  toAgentStoreSessionKey,
+} from "../routing/session-key.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { deliveryContextKey, hasDeliveryTargetFields } from "../utils/delivery-context.shared.js";
 import type { BackgroundPayloadsCommit } from "./background-result-payloads.js";
@@ -83,15 +87,18 @@ export async function commitConfirmedVisibleMessage(
   }
   const scope = pluginActionScope.getStore();
   const producer = scope?.producer ?? params.producer;
-  const agentId = producer?.agentId ?? resolveDefaultAgentId(params.config);
+  const historySessionKey = isHistoryDestinationSessionContext(producer)
+    ? producer.historySessionKey
+    : undefined;
+  const agentId =
+    producer?.agentId ??
+    parseAgentSessionKey(historySessionKey)?.agentId ??
+    resolveDefaultAgentId(params.config);
   const storePath = resolveSessionStorePathCore(params.config.session?.store, { agentId });
   const toStoreKey = (requestKey: string) =>
     toAgentStoreSessionKey({ agentId, requestKey, mainKey: params.config.session?.mainKey });
   const producerKey = producer?.key ? toStoreKey(producer.key) : undefined;
 
-  const historySessionKey = isHistoryDestinationSessionContext(producer)
-    ? producer.historySessionKey
-    : undefined;
   const resolved = await resolveConfirmedDestination({
     params,
     agentId,

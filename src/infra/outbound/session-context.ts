@@ -19,7 +19,6 @@ export type OutboundSessionContext = {
 };
 
 export type HistoryDestinationSessionContext = OutboundSessionContext & {
-  agentId: string;
   historySessionKey: string;
 };
 

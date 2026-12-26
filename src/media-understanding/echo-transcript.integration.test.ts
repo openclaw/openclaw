@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../audit/message-audit-events.test-support.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -148,10 +149,17 @@ describe("Telegram transcript echo durable ownership", () => {
     },
   ])("records a first echo once in the session chosen for $name", async ({ ctx, sessionKey }) => {
     const cfg = multiAgentConfig();
-    await echo({ ...ctx, SessionKey: sessionKey }, cfg);
-    await echo({ ...ctx, SessionKey: sessionKey }, cfg);
+    const actors = new Set<string>();
+    const unsubscribe = onTrustedMessageAuditEvent((event) => actors.add(event.actorId));
+    try {
+      await echo({ ...ctx, SessionKey: sessionKey }, cfg);
+      await echo({ ...ctx, SessionKey: sessionKey }, cfg);
+    } finally {
+      unsubscribe();
+    }
 
     expect(sendText).toHaveBeenCalledOnce();
+    expect([...actors]).toEqual(["gateway"]);
     expect(await recordedEchoes(cfg)).toEqual([sessionKey]);
   });
 
