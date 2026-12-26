@@ -40,7 +40,10 @@ function observeModelsEntry() {
     const sample = () => {
       const boxes = controls.map((selector) => {
         const el = document.querySelector<HTMLElement>(selector);
-        return el?.checkVisibility() && !el.matches(":disabled") && el.offsetWidth > 0
+        return el?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+          !el.matches(":disabled") &&
+          el.offsetWidth > 0 &&
+          el.offsetHeight > 0
           ? el.getBoundingClientRect()
           : null;
       });
