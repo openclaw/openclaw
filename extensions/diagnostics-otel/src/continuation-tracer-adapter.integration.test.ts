@@ -242,7 +242,7 @@ function installProductionDiagnostics(provider: TracerProvider) {
   const dispatchSpans = createRpcDispatchSpans();
   const recorders = {
     ...createUsageRecorders(recorderRuntime),
-    ...createOperationsRecorders(recorderRuntime, dispatchSpans),
+    ...createOperationsRecorders(recorderRuntime, dispatchSpans, false),
     ...createHarnessRecorders(recorderRuntime),
     ...createModelRecorders(recorderRuntime),
     ...createToolAndSystemRecorders(recorderRuntime, dispatchSpans),

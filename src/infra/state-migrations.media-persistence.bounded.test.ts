@@ -240,10 +240,7 @@ it("canonicalizes legacy entry state in a backed-up pass after a deferred full-f
   const backupPath = path.join(path.dirname(pathname), entryBackups[0]!);
   expect(readWholeDatabase(backupPath)).toEqual(original);
   // A full-file restore is the file itself: on its own, the backup opens as the exact predecessor.
-  const restoredPath = path.join(
-    makeTempDir(tempDirs, "media-bounded-restore-"),
-    "restored.sqlite",
-  );
+  const restoredPath = path.join(tempDirs.make("media-bounded-restore-"), "restored.sqlite");
   fs.copyFileSync(backupPath, restoredPath);
   expect(readWholeDatabase(restoredPath)).toEqual(original);
   using database = openNodeSqliteDatabase(pathname, { readOnly: true });
