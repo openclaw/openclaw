@@ -25,6 +25,7 @@ import {
 } from "../../infra/system-events.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { drainFormattedSystemEvents } from "../reply/session-system-events.js";
 import { captureContinuationQueueContext } from "./queue-context.js";
 import { resolveContinuationRecipientAgentIds } from "./recipient-authority-binding.js";
@@ -34,6 +35,19 @@ import {
 } from "./targeting.js";
 
 const validTraceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+
+async function withStateDir(
+  options: Parameters<typeof withTestDir>[0],
+  run: (stateDir: string) => Promise<void>,
+): Promise<void> {
+  await withTestDir(options, async (stateDir) => {
+    try {
+      await run(stateDir);
+    } finally {
+      await cleanupSessionStateForTest({ stateDir });
+    }
+  });
+}
 
 describe("continuation cross-session targeting", () => {
   type EnqueueSystemEvent = typeof import("../../infra/system-events.js").enqueueSystemEventRaw;
@@ -63,7 +77,7 @@ describe("continuation cross-session targeting", () => {
   });
 
   it("resolves an unscoped recipient from its sole durable session-store owner", async () => {
-    await withTestDir({ prefix: "openclaw-targeting-owner-resolution-" }, async (stateDir) => {
+    await withStateDir({ prefix: "openclaw-targeting-owner-resolution-" }, async (stateDir) => {
       const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
       const sessionKey = "legacy-helper-target";
       // The default store path comes from the published runtime config (#169714).
@@ -319,7 +333,7 @@ describe("continuation cross-session targeting", () => {
     const requestContinuationWake = vi.fn();
 
     // Returns settle on prompt adoption, so each drain acks a real durable row.
-    await withTestDir({ prefix: "openclaw-targeting-multi-drain-" }, async (stateDir) => {
+    await withStateDir({ prefix: "openclaw-targeting-multi-drain-" }, async (stateDir) => {
       await enqueueContinuationReturnDeliveries(
         {
           ownerAgentId: "main",
@@ -531,7 +545,7 @@ describe("continuation cross-session targeting", () => {
   // PERSISTS in the flat `<state-dir>/session-delivery-queue/<id>.json`
   // location until the recovery loop drains it post-restart.
   it("persists the durable queue file for non-attached recipients (no immediate ack)", async () => {
-    await withTestDir({ prefix: "openclaw-targeting-durable-" }, async (stateDir) => {
+    await withStateDir({ prefix: "openclaw-targeting-durable-" }, async (stateDir) => {
       const mockEnqueueSystemEvent = vi.fn<EnqueueSystemEvent>(() => true);
       const requestContinuationWake = vi.fn();
 
@@ -570,7 +584,7 @@ describe("continuation cross-session targeting", () => {
   });
 
   it("acks the durable queue file after the live in-memory return is consumed", async () => {
-    await withTestDir({ prefix: "openclaw-targeting-live-ack-" }, async (stateDir) => {
+    await withStateDir({ prefix: "openclaw-targeting-live-ack-" }, async (stateDir) => {
       const sessionKey = "agent:main:attached";
       await enqueueContinuationReturnDeliveries(
         {
@@ -606,7 +620,7 @@ describe("continuation cross-session targeting", () => {
   });
 
   it("persists one durable queue file per recipient on multi-target fanout", async () => {
-    await withTestDir({ prefix: "openclaw-targeting-fanout-durable-" }, async (stateDir) => {
+    await withStateDir({ prefix: "openclaw-targeting-fanout-durable-" }, async (stateDir) => {
       await enqueueContinuationReturnDeliveries(
         {
           ownerAgentId: "main",
