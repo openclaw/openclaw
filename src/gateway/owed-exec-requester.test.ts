@@ -1832,6 +1832,9 @@ describe("a running command's result", () => {
           held: { source: "saved" },
           role: from,
         });
+        if (to.sandbox === "required") {
+          await patchSessionEntryCore(exec.target, () => ({ sandbox: "required" }));
+        }
         await exec.setRole(["operator.write"], to);
         const [wake] = await exec.finish();
         const authority = authorityOf(wake);
@@ -1844,6 +1847,19 @@ describe("a running command's result", () => {
         });
       }),
     );
+
+    it("is held back once their role requires a sandbox the chat doesn't have", () =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          reset: false,
+          held: { source: "saved" },
+        });
+        await exec.setRole(["operator.write"], { sandbox: "required" });
+        expect(await exec.finish()).toEqual([]);
+        const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
+        expect(row).toMatchObject({ state: "cancelled", endCause: "revoked" });
+      }));
 
     it("never allows a model their role no longer has", () =>
       withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
