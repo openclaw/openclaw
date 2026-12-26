@@ -15,6 +15,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { personalSessionPinKeys } from "../../app-navigation.ts";
 import { hasMenuSurface } from "../../components/menu-surface.ts";
 import { hasModalSurface } from "../../components/overlay-registry.ts";
+import { SessionQuestions } from "../../components/session-questions.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { ContextNewSessionAction } from "../../components/solid/new-session-link.tsx";
@@ -487,7 +488,9 @@ function SessionsListArea(
       >
         <ListStatus />
       </Loading>
-      <SessionList {...props} />
+      <SessionQuestions>
+        <SessionList {...props} />
+      </SessionQuestions>
       <Show when={hasMore()}>
         <SessionsLoadMore
           page={
