@@ -261,10 +261,11 @@ export async function sandboxRecreateCommand(
         try {
           assertCurrent();
           if (legacyCommand(container)) {
-            if (selected.browser) {
-              throw new Error("The original browser engine is unverified");
-            }
-            removeLegacy ??= createDisjointLegacySandboxRecreation({ assertCurrent, signal });
+            removeLegacy ??= createDisjointLegacySandboxRecreation({
+              browser: selected.browser,
+              assertCurrent,
+              signal,
+            });
             await removeLegacy(containerName);
           } else {
             await remove(containerName);

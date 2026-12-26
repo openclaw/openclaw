@@ -236,7 +236,9 @@ export async function assertLegacySharedWorkspaceRetired(
     assertCurrent: () => void;
     guard?: WorkspaceStateGuard;
     signal?: AbortSignal;
-    pruneRuntime?: SharedWorkspaceRuntime;
+    pruneRuntime?: SharedWorkspaceRuntime & {
+      selectedBrowserTarget?: SandboxContainerEngineTarget;
+    };
     reuseCurrentInventory?: boolean;
   },
   inventory = createSharedWorkspaceMigrationInventory(),
@@ -561,7 +563,9 @@ export async function assertLegacySharedWorkspaceRetired(
     );
     const recordedTarget =
       receipt?.engineTarget ??
-      (runtime.kind === "container" ? runtime.entry.backendTarget : undefined);
+      (runtime.kind === "container"
+        ? runtime.entry.backendTarget
+        : selectedRuntime?.selectedBrowserTarget);
     try {
       if (!recordedTarget && (selectedRuntime || configuredBackend !== backend)) {
         if (selectedRuntime || (await relevant(runtime, receipt))) {

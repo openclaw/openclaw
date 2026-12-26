@@ -2,6 +2,7 @@ import { getRuntimeConfig } from "../../config/config.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { listAgentIds } from "../agent-scope-config.js";
+import { BROWSER_BRIDGES } from "./browser-bridges.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import type { SandboxContainerEngine, SandboxContainerEngineTarget } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
@@ -19,6 +20,7 @@ import {
   readRegistryEntry,
   readSharedWorkspaceMigrations,
   removeSandboxRegistryRuntime,
+  withSandboxRegistryEntryLock,
 } from "./registry.js";
 import { sameSandboxRegistryGeneration } from "./registry.kernel.js";
 import {
@@ -39,7 +41,22 @@ import {
 import { resolveSandboxAgentId } from "./shared.js";
 import { createSharedSandboxWorkspacePruneAdmission } from "./workspace-layout.js";
 
+async function readRecreationRuntime(
+  containerName: string,
+  browser?: boolean,
+): Promise<SharedWorkspaceRuntime | undefined> {
+  if (browser) {
+    const entry = (await readBrowserRegistry()).entries.find(
+      (candidate) => candidate.containerName === containerName,
+    );
+    return entry ? { kind: "browser", entry } : undefined;
+  }
+  const entry = await readRegistryEntry(containerName);
+  return entry ? { kind: "container", entry } : undefined;
+}
+
 export function createDisjointLegacySandboxRecreation(params: {
+  browser?: boolean;
   assertCurrent: () => void;
   signal?: AbortSignal;
 }) {
@@ -51,9 +68,15 @@ export function createDisjointLegacySandboxRecreation(params: {
   const guard = { assertHost: assertCurrent, beforeLegacyApply: assertCurrent };
   let admit: ReturnType<typeof createSharedSandboxWorkspacePruneAdmission> | undefined;
   return async (containerName: string) => {
-    const entry = await readRegistryEntry(containerName);
-    const target = entry?.backendTarget;
-    if (!entry || !target || entry.workspaceLayoutVersion === 1) {
+    const runtime = await readRecreationRuntime(containerName, params.browser);
+    if (!runtime || runtime.entry.workspaceLayoutVersion === 1) {
+      throw new Error("The original legacy container engine or registry generation is unverified");
+    }
+    const target =
+      runtime.kind === "browser"
+        ? await captureSharedWorkspaceDockerTarget(params.signal)
+        : runtime.entry.backendTarget;
+    if (!target) {
       throw new Error("The original legacy container engine or registry generation is unverified");
     }
     if (!admit) {
@@ -88,8 +111,13 @@ export function createDisjointLegacySandboxRecreation(params: {
         signal: params.signal,
       });
     }
-    const id = await admit({ kind: "container", entry });
-    await protectSharedWorkspaceFiles({ config, workspaces: [entry], guard, assertCurrent });
+    const id = await admit(runtime, runtime.kind === "browser" ? target : undefined);
+    await protectSharedWorkspaceFiles({
+      config,
+      workspaces: [runtime.entry],
+      guard,
+      assertCurrent,
+    });
     const context = captureOpenClawStateWorkerContext();
     const database = {
       path: context.admission.databasePath,
@@ -97,9 +125,32 @@ export function createDisjointLegacySandboxRecreation(params: {
       assertCurrent,
     };
     const engine =
-      entry.backendId === "podman"
+      runtime.kind === "container" && runtime.entry.backendId === "podman"
         ? bindPodmanSandboxEngine(target)
         : bindSharedWorkspaceDockerTarget(target);
+    const remove = async (selected: SharedWorkspaceRuntime, retainRegistry: boolean) => {
+      await removeSandboxRuntimeGeneration({
+        runtime: selected,
+        database,
+        engine,
+        ...(engine.id === "docker" ? { dockerTarget: target } : {}),
+        id,
+        bridges:
+          selected.kind === "browser"
+            ? [...BROWSER_BRIDGES].filter(([, bridge]) => bridge.containerName === containerName)
+            : [],
+        assertCurrent,
+        signal: params.signal,
+        assertGenerationCurrent: () =>
+          assertSandboxRegistryRetirementCurrent(selected.kind, selected.entry, database),
+        retainRegistry,
+      });
+    };
+    if (runtime.kind === "browser") {
+      await withSandboxRegistryEntryLock(runtime.entry, () => remove(runtime, false), context);
+      return;
+    }
+    const { entry } = runtime;
     await removeSandboxRegistryRuntime(
       entry,
       async (current) => {
@@ -111,19 +162,7 @@ export function createDisjointLegacySandboxRecreation(params: {
         ) {
           throw new Error("The sandbox registry generation changed during recreation");
         }
-        await removeSandboxRuntimeGeneration({
-          runtime: { kind: "container", entry: current },
-          database,
-          engine,
-          ...(engine.id === "docker" ? { dockerTarget: target } : {}),
-          id,
-          bridges: [],
-          assertCurrent,
-          signal: params.signal,
-          assertGenerationCurrent: () =>
-            assertSandboxRegistryRetirementCurrent("container", current, database),
-          retainRegistry: true,
-        });
+        await remove({ kind: "container", entry: current }, true);
       },
       { reserveRuntime: true, guard },
     );
@@ -136,22 +175,7 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
   assertCurrent: () => void;
   signal?: AbortSignal;
 }) {
-  let registeredRuntime: SharedWorkspaceRuntime | undefined;
-  if (params.browser) {
-    const entry = (await readBrowserRegistry()).entries.find(
-      (candidate) => candidate.containerName === params.containerName,
-    );
-    if (entry) {
-      registeredRuntime = { kind: "browser", entry };
-    }
-  } else {
-    const entry = (await readRegistry()).entries.find(
-      (candidate) => candidate.containerName === params.containerName,
-    );
-    if (entry) {
-      registeredRuntime = { kind: "container", entry };
-    }
-  }
+  const registeredRuntime = await readRecreationRuntime(params.containerName, params.browser);
   params.assertCurrent();
   if (!registeredRuntime || registeredRuntime.entry.workspaceLayoutVersion === 1) {
     return null;

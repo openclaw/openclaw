@@ -217,15 +217,21 @@ describe("sandboxRecreateCommand", () => {
     },
   );
 
-  it("requires exact legacy browser recovery before bulk recreation", async () => {
+  it("recreates verified legacy browsers and reports named recovery for unresolved ones", async () => {
     mocks.listSandboxBrowsers.mockResolvedValue([
+      createBrowser({ containerName: "unverified-browser", workspaceLayoutVersion: undefined }),
       createBrowser({ containerName: "legacy-browser", workspaceLayoutVersion: undefined }),
       createBrowser({ containerName: "current-browser" }),
     ]);
+    removeLegacy.mockRejectedValueOnce(new Error("Original browser engine is unverified"));
     await recreate({ all: true, browser: true, force: true });
-    expectOutput("error", "sandbox recreate --runtime legacy-browser --browser");
+    expectOutput("error", "sandbox recreate --runtime unverified-browser --browser");
+    expectOutput("log", "2 removed, 1 failed");
     expect(mocks.removeSandboxBrowserContainer.mock.calls).toEqual([["current-browser"]]);
-    expect(createDisjointLegacySandboxRecreation).not.toHaveBeenCalled();
+    expect(createDisjointLegacySandboxRecreation).toHaveBeenCalledWith(
+      expect.objectContaining({ browser: true }),
+    );
+    expect(removeLegacy.mock.calls).toEqual([["unverified-browser"], ["legacy-browser"]]);
   });
 
   it("continues recreation when a legacy runtime cannot be inspected", async () => {
