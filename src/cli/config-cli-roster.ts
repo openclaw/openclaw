@@ -6,11 +6,21 @@ import { getAtPath, type PathSegment } from "./config-cli-path.js";
 
 export class ConfigMutationAgentRoster {
   private legacyOrder: string[] | undefined;
+  private readonly entrySpellings = new Map<string, string | null>();
 
   constructor(
     private readonly root: Record<string, unknown>,
     sourceConfigBeforeMigrations: unknown,
+    patchOperations: readonly ConfigSetOperation[],
   ) {
+    for (const { setPath } of patchOperations) {
+      const [section, kind, key] = setPath;
+      if (section === "agents" && kind === "entries" && key) {
+        const id = key.toLowerCase();
+        const prior = this.entrySpellings.get(id);
+        this.entrySpellings.set(id, prior === undefined || prior === key ? key : null);
+      }
+    }
     const sourceRoster = readAgentRosterProperty(sourceConfigBeforeMigrations);
     this.legacyOrder =
       sourceRoster?.kind === "list" ? parseLegacyAgentRoster(sourceRoster.value)?.order : undefined;
@@ -48,6 +58,9 @@ export class ConfigMutationAgentRoster {
     if (kind === "entries") {
       if (roster?.kind === "list") {
         this.canonicalize(true);
+      }
+      if (path[2] && this.entrySpellings.get(path[2].toLowerCase()) !== null) {
+        operation.setPath = resolveStoredAgentsEntryKey(this.root, path);
       }
       return;
     }
@@ -114,4 +127,25 @@ export class ConfigMutationAgentRoster {
     agents.entries = parsed.entries;
     delete agents.list;
   }
+}
+
+export function resolveStoredAgentsEntryKey(
+  root: Record<string, unknown>,
+  path: PathSegment[],
+): PathSegment[] {
+  if (path[0] !== "agents" || path[1] !== "entries" || path.length < 3) {
+    return path;
+  }
+  const requested = path[2];
+  if (!requested) {
+    return path;
+  }
+  const agents = root.agents;
+  const entries = isRecord(agents) ? agents.entries : undefined;
+  if (!isRecord(entries) || Object.hasOwn(entries, requested)) {
+    return path;
+  }
+  const normalized = requested.toLowerCase();
+  const matches = Object.keys(entries).filter((key) => key.toLowerCase() === normalized);
+  return matches.length === 1 ? [path[0], path[1], matches[0]!, ...path.slice(3)] : path;
 }

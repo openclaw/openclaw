@@ -57,7 +57,7 @@ Auto-join example:
           },
         ],
         daveEncryption: true,
-        decryptionFailureTolerance: 24,
+        decryptionFailureTolerance: 36,
         connectTimeoutMs: 30000,
         reconnectGraceMs: 15000,
         realtime: {
@@ -99,7 +99,7 @@ Keys are under `channels.discord.voice`.
 | `connectTimeoutMs`           | `30000`                     | Wait for the initial voice connection.                                                                                                                                                                                                               |
 | `reconnectGraceMs`           | `15000`                     | Wait for a disconnected session to begin reconnecting. After that OpenClaw logs `discord voice: session ended` and rejoins if the channel is the guild's auto-join target, even after a moderator disconnect. `/vc leave` does not trigger a rejoin. |
 | `daveEncryption`             | `true`                      | Passed to `@discordjs/voice`.                                                                                                                                                                                                                        |
-| `decryptionFailureTolerance` | `24`                        | Passed to `@discordjs/voice`. OpenClaw also leaves and rejoins after repeated decrypt failures.                                                                                                                                                      |
+| `decryptionFailureTolerance` | `36`                        | Passed to `@discordjs/voice`. OpenClaw also leaves and rejoins after repeated decrypt failures.                                                                                                                                                      |
 
 In `stt-tts` mode, STT uses `tools.media.audio`.
 
@@ -123,10 +123,10 @@ Realtime settings, under `channels.discord.voice.realtime`:
 - The agent receives the participant roster on join and silent updates as people come and go.
 - If a call closes while an agent reply is running, the reply goes to that voice channel's built-in text chat, regardless of `agentSession.target`. If the bot cannot post there, OpenClaw logs a warning and drops the reply.
 - Authorized speakers can ask the agent to [change the call's voice](/channels/discord/voice-follow#change-the-voice-during-a-call).
-- Steering a running agent by voice requires a backend with [guarded input](/plugins/sdk-agent-harness/attempt-runtime#guarded-active-run-injection). Copilot lacks it; status, cancellation, and new requests still work.
+- You cannot steer a running agent by voice when it uses Copilot. Status, cancellation, and new requests still work.
 - If one speaker's realtime connection fails, others stay connected: check the `realtime speaker failed` log and speak again. If `/vc join` fails, check the `realtime session failed terminally` log and retry.
-- In `agent-proxy` mode, incomplete fragments and closings such as "bye" are not sent to the agent. Logs show `forced agent consult skipped reason=...`.
-- If logs repeatedly show `DecryptionFailed(UnencryptedWhenPassthroughDisabled)` after updating, collect a dependency report and logs. `The operation was aborted` receive events are expected.
+- In `agent-proxy` mode, incomplete fragments and closings such as "bye" are not sent to the agent.
+- If logs repeatedly show `DecryptionFailed(UnencryptedWhenPassthroughDisabled)` after an update, collect a dependency report and logs. `The operation was aborted` receive events are expected.
 - DAVE encryption starts one native thread per CPU. To limit it, set `RAYON_NUM_THREADS` in the Gateway service environment; child processes inherit the limit.
 
 ### GPT-Live in Discord

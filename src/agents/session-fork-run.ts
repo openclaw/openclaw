@@ -3,6 +3,7 @@ import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { expectDefined } from "@openclaw/normalization-core";
 import { CHARS_PER_TOKEN_ESTIMATE } from "@openclaw/normalization-core/cjk-chars";
 import { IMAGE_BLOCK_TOKENS } from "../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
+import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
@@ -422,11 +423,25 @@ export async function readSessionForkPin(
   model: { provider: string; model: string },
   signal: AbortSignal,
 ): Promise<SessionForkPin | undefined> {
-  const entries = manager[sessionManagerReadTranscriptBranch]();
+  return readSessionForkPinFromBranch(
+    manager[sessionManagerReadTranscriptBranch](),
+    manager.getTranscriptSnapshotVersion(),
+    scope,
+    model,
+    signal,
+  );
+}
+
+async function readSessionForkPinFromBranch(
+  entries: readonly BranchEntry[],
+  version: ReturnType<SessionManager["getTranscriptSnapshotVersion"]>,
+  scope: TranscriptEntryAnchor,
+  model: { provider: string; model: string },
+  signal: AbortSignal,
+): Promise<SessionForkPin | undefined> {
   const index = entries.findLastIndex(
     (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
   );
-  const version = manager.getTranscriptSnapshotVersion();
   if (index < 0 || !version || entries.slice(index + 1).some((e) => e.type === "model_change")) {
     return undefined;
   }
@@ -520,6 +535,10 @@ export function readTrailingToolBatch(
     if (message.role !== "assistant") {
       return undefined;
     }
+    // OpenClaw's own delivery rows sit between a model reply and its tool results.
+    if (isTranscriptArtifactProvider(message.provider)) {
+      continue;
+    }
     const answered = new Set(results.map((result) => result.toolCallId));
     return {
       index,
@@ -535,8 +554,10 @@ export function readTrailingToolBatch(
   return undefined;
 }
 
-async function markRunningToolCalls(manager: SessionManager): Promise<void> {
-  const batch = readTrailingToolBatch(manager[sessionManagerReadTranscriptBranch]());
+async function markRunningToolCalls(
+  manager: SessionManager,
+  batch: TrailingToolBatch | undefined,
+): Promise<void> {
   if (!batch || batch.withdrawnMail) {
     return;
   }
@@ -663,7 +684,9 @@ async function runSessionForkInner(
     }
     const open = (
       limits?: SessionModelContextLimits,
-      forkRead: "token-pressure" | SessionForkHistoryBudget | undefined = budget ?? measurePressure,
+      forkRead: "history" | "token-pressure" | SessionForkHistoryBudget = budget ??
+        measurePressure ??
+        "history",
     ) =>
       SessionManager.openModelContextAsync(scoped, {
         cwd: workspaceDir,
@@ -710,7 +733,17 @@ async function runSessionForkInner(
       });
       assertPreparationCurrent();
     }
-    const pin = full && (await readSessionForkPin(full, scoped, params.model, abortSignal));
+    const fullBranch = full?.[sessionManagerReadTranscriptBranch]();
+    const pin =
+      full &&
+      fullBranch &&
+      (await readSessionForkPinFromBranch(
+        fullBranch,
+        full.getTranscriptSnapshotVersion(),
+        scoped,
+        params.model,
+        abortSignal,
+      ));
     const history = !budget && measurePressure ? full?.takeModelContextTokenPressure() : undefined;
     if (contextTokens && history && history.tokens > compactionEstimateLimit(contextTokens)) {
       const bounded = await open({
@@ -775,6 +808,11 @@ async function runSessionForkInner(
       sessionManager,
       recentHistory,
       pin,
+      trailingToolBatch: readTrailingToolBatch(
+        sessionManager === full && fullBranch
+          ? fullBranch
+          : sessionManager[sessionManagerReadTranscriptBranch](),
+      ),
       assertPhysicalCurrent,
       fileBacked: fileIdentityKey !== undefined,
     };
@@ -787,6 +825,7 @@ async function runSessionForkInner(
     sessionManager,
     recentHistory,
     pin,
+    trailingToolBatch,
     assertPhysicalCurrent,
     fileBacked,
   } = await withSessionTranscriptReadSource(
@@ -929,7 +968,7 @@ async function runSessionForkInner(
     if (cacheRead && (live || !pin || params.tools.length > 0)) {
       throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
     }
-    await markRunningToolCalls(sessionManager);
+    await markRunningToolCalls(sessionManager, trailingToolBatch);
     registerAgentRunContext(runId, {
       agentId,
       sessionId: forkSession.sessionId,
@@ -1144,7 +1183,10 @@ export async function forkSessionLatestTurn<T>(
   if (!source) {
     throw new Error(`Session "${session.key}" has no active entry "${entryId}".`);
   }
-  const turn = await readSessionForkTurn(source, input.abortSignal);
+  const turn =
+    input.currentModel && input.requester
+      ? undefined
+      : await readSessionForkTurn(source, input.abortSignal);
   assertCurrent();
   if (!turn && input.tools.length > 0) {
     throw new Error(`Session "${session.key}" no longer holds the input of entry "${entryId}".`);

@@ -16,6 +16,7 @@ import {
   type SessionEntryProjection,
 } from "./session-entry-snapshot-values.js";
 import {
+  selectFullSessionEntrySnapshots,
   sessionEntrySnapshotColumnsForKeys,
   type SessionEntrySnapshotRow,
 } from "./session-entry-snapshots.js";
@@ -31,13 +32,16 @@ export function selectSessionEntryRows(
     .selectFrom("session_nodes")
     .select("session_key")
     .select(entryJson?.as("entry_json") ?? "entry_json")
-    .$if(projection !== "list" || fullEntryKeys.length > 0, (query) =>
-      query.select(
+    .$if(projection !== "list" || fullEntryKeys.length > 0, (query) => {
+      if (projection === "full") {
+        return selectFullSessionEntrySnapshots(database.db, query);
+      }
+      return query.select(
         projection === "list"
           ? sessionEntrySnapshotColumnsForKeys(fullEntryKeys)
           : sessionEntrySnapshotColumnsForKeys(undefined, projection),
-      ),
-    )
+      );
+    })
     .$if(hasSqliteSessionOwnerColumns(database.db), (query) =>
       query.select([
         "owner_actor_type",

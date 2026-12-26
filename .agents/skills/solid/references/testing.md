@@ -1,6 +1,6 @@
 # Testing Solid code
 
-Follow [writing tests](../../../../contributing/help/testing/writing-tests.md), [test-audit](../../test-audit/SKILL.md), and [OpenClaw testing](../../openclaw-testing/SKILL.md). Keep assertions when you replace a harness; delete a test only when its behavior is gone.
+Keep assertions when you replace a harness; delete a test only when its behavior is gone.
 
 ## Helpers (`ui/src/test-helpers/`)
 
@@ -34,8 +34,6 @@ The chat gates (see [state and ownership](state-and-ownership.md#chat-render-lif
 
 ## Where proof runs
 
-Follow the canonical [proof policy](../../openclaw-testing/SKILL.md#proof-policy)
-for local, PR CI, and exceptional remote proof; use the owning UI/Gateway lane
-for the changed contract.
+Use the [proof policy](../../openclaw-testing/SKILL.md#proof-policy) and the UI or Gateway lane that owns the change.
 
 Keep local proof narrow: `pnpm tsgo:ui` and directly changed test files with `--maxWorkers=1`, subject to the assigned compute budget. Build locally only for boot/startup changes or the bounded screenshot capture above. Broad UI suites run in PR CI. Attribute inherited failures by the exact failing test names against scheduled `main`, never by shard name alone.

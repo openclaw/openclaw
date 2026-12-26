@@ -8,15 +8,12 @@ read_when:
 title: "Hetzner"
 ---
 
-Run a persistent OpenClaw Gateway on a Debian or Ubuntu Hetzner VPS. This page
-covers Hetzner provisioning, host security, and access; the shared
-[Docker VM runtime](/install/docker-vm-runtime) page owns container setup,
-persistence, custom binaries, verification, and updates.
+Run an OpenClaw Gateway on a Debian or Ubuntu Hetzner VPS. This page covers the server,
+firewall, and access. [Docker VM runtime](/install/docker-vm-runtime) covers the container
+setup and updates.
 
-Treat the VPS as stateful infrastructure. Keep personal browser, Apple, Google,
-and password-manager profiles off a company-shared runtime. If users do not
-share one trust boundary, split them across Gateways, hosts, or OS users. See
-[Gateway security](/gateway/security) and [VPS hosting](/vps).
+If users do not trust each other, give them separate Gateways. Do not sign in to personal
+accounts on a shared server. See [Gateway security](/gateway/security).
 
 ## What you need
 
@@ -79,18 +76,10 @@ share one trust boundary, split them across Gateways, hosts, or OS users. See
 ## Configure the Docker runtime
 
 On the VPS, follow [Docker VM runtime](/install/docker-vm-runtime) from
-**Before you begin** through **Verify and administer the Gateway**. The
-maintained setup script uses these root-owned host paths by default:
-
-```bash
-export OPENCLAW_CONFIG_DIR="$HOME/.openclaw"
-export OPENCLAW_WORKSPACE_DIR="$HOME/.openclaw/workspace"
-export OPENCLAW_AUTH_PROFILE_SECRET_DIR="$HOME/.openclaw-auth-profile-secrets"
-```
+**Before you begin** through **Verify and administer the Gateway**.
 
 If a source build ends with `Killed` or exit code 137, resize the server before
-retrying. See the shared guide for binary baking, the complete persistence map,
-and the update command.
+retrying.
 
 ## Access the Control UI
 
@@ -126,22 +115,14 @@ docker compose run --rm openclaw-cli devices approve <requestId>
 ```
 
 If the tunnel fails with `administratively prohibited`, recheck
-`AllowTcpForwarding` and the SSH service configuration. A cloud firewall only
-needs to admit SSH; it does not need to admit port 18789.
+`AllowTcpForwarding` and restart SSH.
 
 ## Infrastructure as code
 
-For teams that prefer Terraform, community-maintained projects provide remote
-state, cloud-init provisioning, deployment and backup scripts, firewall
-hardening, and SSH tunnel setup:
+Community projects set this up with Terraform. OpenClaw does not maintain them:
 
 - [openclaw-terraform-hetzner](https://github.com/andreesg/openclaw-terraform-hetzner)
 - [openclaw-docker-config](https://github.com/andreesg/openclaw-docker-config)
-
-<Note>
-These repositories are community-maintained. Report issues and contribute in
-their respective repositories.
-</Note>
 
 ## Next steps
 

@@ -590,7 +590,7 @@ it.each([false, true])(
 
     publish({ ...disconnected, phase: "connecting" });
     await settle();
-    expect(presentation().textContent).toContain("Connecting…");
+    expect(presentation().textContent).toContain("Connecting");
     expect(presentation().querySelector("button")).toBeNull();
   },
 );

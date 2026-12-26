@@ -814,6 +814,20 @@ describe("skills-clawhub", () => {
     expectUnused(mocks.github, mocks.extract, mocks.install);
   });
 
+  it("updates from the recorded registry when only the ClawHub lockfile is restored", async () => {
+    const skillDir = await hub.writeTrackedSkill(workspaceDir, "agentreceipt");
+    await fs.rm(skillDir, { recursive: true });
+    hub.mockInstalledSkillFile("# AgentReceipt\n");
+
+    const results = await hub.updateSkillsFromClawHub({
+      workspaceDir,
+      baseUrl: "https://clawhub.ai",
+    });
+
+    expect(mocks.resolve).toHaveBeenCalledWith({ slug: "agentreceipt", baseUrl: privateRegistry });
+    expect(results).toMatchObject([{ ok: true }]);
+  });
+
   it("updates skills.sh installs with the stored reference", async () => {
     const commit = "b".repeat(40);
     await hub.writeTrackedSkill(workspaceDir, "weather", {

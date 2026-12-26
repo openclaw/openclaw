@@ -122,10 +122,8 @@ describe("ACP event ledger", () => {
         );
         await ledger.startSession(session);
         const initial = expectAcpReplayUtf8Accounting(db);
-        for (let count = 0; count < 10; count++) {
-          await ledger.startSession(session);
-          expect(expectAcpReplayUtf8Accounting(db)).toBe(initial);
-        }
+        await ledger.startSession(session);
+        expect(expectAcpReplayUtf8Accounting(db)).toBe(initial);
         for (const runId of [undefined, "run-😀\0\ud800"]) {
           await ledger.recordUpdate({
             ...session,

@@ -20,9 +20,14 @@ import {
   resolveReplySourceTurnId,
   setChannelSourceTurnId,
 } from "../../auto-reply/reply/source-turn-id.js";
+import {
+  getSessionActorStorageBinding,
+  runWithSessionActorStorage,
+} from "../../config/sessions/session-actor-storage-binding.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
+import { runWithMainThreadTaskStep } from "../../infra/main-thread-stall.js";
 import { PluginRuntimeCloseCompletedError } from "../../plugins/runtime-close-error.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { retainGatewayRootWorkAdmissionContinuation } from "../../process/gateway-work-admission.js";
@@ -81,8 +86,10 @@ export async function startAgentRunExecution(params: StartAgentRunExecutionParam
   }
   const run = () =>
     runWithAgentWorkspaceReadiness(undefined, () => executeAgentRun(params, cleanup.resolve));
-  await runWithSessionControllerCleanup(() =>
-    input ? withSessionControllerSource(input, run) : run(),
+  await runWithMainThreadTaskStep("agent.run", () =>
+    runWithSessionControllerCleanup(() =>
+      input ? withSessionControllerSource(input, run) : run(),
+    ),
   );
   cleanup.resolve();
 }
@@ -183,6 +190,9 @@ async function executeAgentRun(
         throw new Error("agent dispatch no longer owns this Gateway run");
       }
     };
+    // The pending input temporarily supplies its own actor during dispatch. Settlement
+    // releases that actor before we announce it, while the turn still owns a live binding.
+    const turnStorage = diagnostics.incognito ? getSessionActorStorageBinding({}) : undefined;
     let mediaCleanup: Promise<void> | undefined;
     let executionFailure: unknown;
     const cleanupAdmittedRun = async (failure = executionFailure) => {
@@ -203,16 +213,23 @@ async function executeAgentRun(
       leaseActive = false;
       snapshotBorrow?.close();
       mediaCleanup ??= discardPreparedInboundMedia(refsToDiscard, params.context.logGateway);
-      if (prepared.userTurn.recorder && params.resolvedSessionKey) {
-        emitSessionsChanged(
-          params.context,
-          {
-            sessionKey: params.resolvedSessionKey,
-            agentId: params.activeSessionAgentId,
-            reason: "agent.input.settled",
-          },
-          { accessChanged: false, rowScope: "runtime" },
-        );
+      const settledKey = params.resolvedSessionKey;
+      if (prepared.userTurn.recorder && settledKey) {
+        const publish = () =>
+          emitSessionsChanged(
+            params.context,
+            {
+              sessionKey: settledKey,
+              agentId: params.activeSessionAgentId,
+              reason: "agent.input.settled",
+            },
+            { accessChanged: false, rowScope: "runtime" },
+          );
+        if (turnStorage) {
+          runWithSessionActorStorage(turnStorage, publish);
+        } else {
+          publish();
+        }
       }
     };
     const dispatchAdmittedAgentRun = (

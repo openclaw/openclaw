@@ -27,7 +27,7 @@ export type WorkerSessionPlacementGate = {
   fenceWorkerTurnForRecovery: (claim: WorkerSessionTurnClaim) => void;
   prepareWorkerRuntimeRefresh(binding: WorkerPlacementBinding): Promise<{
     generation: number;
-    reclaimResult?: WorkerWorkspacePendingResult;
+    recoveryResult?: WorkerWorkspacePendingResult;
     assertCurrent: () => void;
     release: () => void;
   }>;
@@ -96,19 +96,18 @@ export function createWorkerSessionPlacementGate(
       const readRefreshOwner = () => {
         const { placement, pendingResult } = prepared;
         const diskMove = isRepositoryDiskGatewayMoveResult(placement, pendingResult, prepared.move);
-        const reclaimResult =
+        const recoveryResult =
           placement?.state === "draining" &&
           pendingResult &&
-          pendingResult.claimId === pendingResult.runId &&
-          pendingResult.claimId.startsWith("reclaim-") &&
-          (diskMove ||
-            pendingResult.gatewayInstanceId !== store.workspaceResultInstanceId() ||
-            pendingResult.recoveryRequestedAtMs !== null) &&
+          (pendingResult.gatewayInstanceId !== store.workspaceResultInstanceId() ||
+            (pendingResult.claimId === pendingResult.runId &&
+              pendingResult.claimId.startsWith("reclaim-") &&
+              (diskMove || pendingResult.recoveryRequestedAtMs !== null))) &&
           isCurrentWorkerWorkspacePendingResultOwner(placement, pendingResult)
             ? pendingResult
             : undefined;
         if (
-          (placement?.state !== "active" && !reclaimResult) ||
+          (placement?.state !== "active" && !recoveryResult) ||
           !placement ||
           placement.environmentId !== binding.environmentId ||
           placement.activeOwnerEpoch !== binding.ownerEpoch ||
@@ -118,19 +117,19 @@ export function createWorkerSessionPlacementGate(
         }
         const claim = projectWorkerSessionTurnClaim(placement);
         if (
-          !reclaimResult &&
+          !recoveryResult &&
           placement.turnClaim &&
           (!claim || !recoveryOnlyClaims.has(serializeWorkerSessionTurnClaim(claim)))
         ) {
           throw new Error("Worker runtime refresh is waiting for the current turn to finish");
         }
         assertCurrent();
-        return { placement, pendingResult, reclaimResult, claim };
+        return { placement, pendingResult, recoveryResult, claim };
       };
       try {
         let owner = readRefreshOwner();
         if (
-          !owner.reclaimResult &&
+          !owner.recoveryResult &&
           owner.claim &&
           owner.pendingResult?.gatewayInstanceId === store.workspaceResultInstanceId() &&
           owner.pendingResult.recoveryRequestedAtMs === null &&
@@ -145,12 +144,12 @@ export function createWorkerSessionPlacementGate(
           prepared = await store.prepareRuntimeRefresh(binding.sessionId);
           owner = readRefreshOwner();
         }
-        if (owner.reclaimResult && owner.claim) {
+        if (owner.recoveryResult && owner.claim) {
           fenceWorkerTurnForRecovery(owner.claim);
         }
         return {
           generation: owner.placement.generation,
-          ...(owner.reclaimResult ? { reclaimResult: owner.reclaimResult } : {}),
+          ...(owner.recoveryResult ? { recoveryResult: owner.recoveryResult } : {}),
           assertCurrent,
           release,
         };

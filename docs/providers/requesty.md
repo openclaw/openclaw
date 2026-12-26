@@ -83,50 +83,28 @@ paid model for image input or a stronger model:
 openclaw models set requesty/claude-sonnet-5-5
 ```
 
-Once a key is configured, OpenClaw queries
-`GET https://router.requesty.ai/v1/models/managed` with that key and publishes
-the managed policies your key can route to, with Requesty's live prices,
-context window, output limit, vision, and reasoning flags. Managed policies are
-addressed by bare name (`requesty-free`, `claude-sonnet-5-5`, `gpt-6-luna`,
-`gemini-3.8-flash`), and Requesty picks the hosting provider under your
-organization's routing and compliance settings. When discovery is unavailable,
-the static catalog keeps those four defaults addressable. Run
+OpenClaw lists the managed policies your key can route to, with Requesty's live
+prices and limits. Requesty picks the hosting provider under your organization's
+routing and compliance settings. When discovery is unavailable, you can still use
+`requesty-free`, `claude-sonnet-5-5`, `gpt-6-luna`, and `gemini-3.8-flash`. Run
 `/models requesty` to see the list for your key.
-
-Onboarding preserves your model entries and leaves generated catalog rows to
-discovery. With `models.mode: "replace"`, it also writes the built-in catalog
-because that mode skips discovery.
 
 To pin a specific host (`vertex/claude-sonnet-4-6`,
 `bedrock/claude-sonnet-4-6`), add that id under
-`models.providers.requesty.models`; OpenClaw publishes authored rows alongside
-the discovered policies.
+`models.providers.requesty.models`.
 
 ## Behavior notes
 
-- **Transport and reasoning:** requests use a Bearer token built from your API
-  key. Streaming, tool calls, and vision input work for models whose catalog
-  flags advertise them. `/think` levels are sent as `reasoning_effort` for
-  models that report `supports_reasoning`.
-- **Gemini routes:** Gemini-backed refs stay on the proxy-Gemini replay path.
-  OpenClaw sanitizes Gemini thought signatures there but does not enable native
-  Gemini replay validation.
-- **Prompt caching:** OpenClaw does not send Anthropic `cache_control` markers
-  or enable Requesty's `auto_cache`. Caching is controlled by Requesty and the
-  upstream provider. Discovered cache read and write rates are for usage
-  accounting only.
-- **App attribution:** requests to `router.requesty.ai` carry
-  `HTTP-Referer: https://openclaw.ai` and `X-Title: OpenClaw`. Custom headers
-  you set elsewhere are preserved; these two are provider-owned.
+- `/think` levels apply to models that Requesty reports as supporting reasoning.
+- OpenClaw does not send Anthropic `cache_control` markers or enable Requesty's
+  `auto_cache`. Requesty and the upstream provider control caching.
+- Requests to `router.requesty.ai` carry `HTTP-Referer: https://openclaw.ai` and
+  `X-Title: OpenClaw`. OpenClaw sets both headers itself.
 
 ## Troubleshooting
 
-- Discovery runs only once a Requesty key is configured, by browser sign-in or
-  `REQUESTY_API_KEY`; the list reflects what that key is approved to use.
+- The model list appears only after you configure a Requesty key.
 - If browser sign-in reports that your account is not in a group yet, wait a
   moment and sign in again, or use an API key.
-- If discovery fails, OpenClaw reports an unavailable catalog refresh and keeps
-  the static rows; a rejected key is reported as an authentication failure
-  rather than an empty catalog.
 - If a policy you expect is missing, check the key's approved models and
   routing policies in the Requesty dashboard.

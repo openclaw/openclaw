@@ -254,7 +254,7 @@ export type TranscriptMessageAppendResult<TMessage> = {
 };
 
 export type TranscriptUpdatePayload = Partial<SessionTranscriptUpdate> &
-  Pick<InternalSessionTranscriptUpdate, "lifecycleRevision" | "assistantItemIds">;
+  Pick<InternalSessionTranscriptUpdate, "lifecycleRevision" | "assistantItemIds" | "anchor">;
 
 export type LatestTranscriptAssistantText = {
   id?: string;

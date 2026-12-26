@@ -1,4 +1,7 @@
+import { APIError } from "openai/core/error";
 import { describe, expect, it } from "vitest";
+import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/provider-refusal-notice.test-support.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
   MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
@@ -40,6 +43,37 @@ function refusalAttempt(provider: string, replaySafe: boolean) {
 }
 
 describe("incomplete-turn terminal metadata", () => {
+  it.each([
+    ["reasoning.summary", "reasoning summary setting"],
+    ["reasoning.effort", "/think minimal"],
+    ["service_tier", "LLM request rejected: Reasoning is required"],
+  ] as const)("uses the rejected field from a thrown prompt error for %s", (param, hint) => {
+    const detail = { type: "invalid_request_error", message: "Reasoning is required.", param };
+    const message = "400 " + detail.message;
+    const body = { error: detail, trace: "PRIVATE_DIAGNOSTIC" };
+    const clipped = projectProviderError({
+      status: 400,
+      message,
+      body: { trace: "PRIVATE_DIAGNOSTIC".repeat(60), error: detail },
+    });
+    expect(clipped.errorBody).toContain("[truncated]");
+    for (const error of [
+      Object.assign(new Error(message), { errorBody: JSON.stringify(body) }),
+      Object.assign(new Error(message), { param, status: 400 }),
+      Object.assign(new Error(message), { body }),
+      Object.assign(new Error(message), { response: { status: 400, body: JSON.stringify(body) } }),
+      Object.assign(new Error(message), { response: { status: 400, data: body } }),
+      Object.assign(new Error(clipped.errorMessage), clipped),
+      new APIError(400, detail, undefined, new Headers()),
+    ]) {
+      const text = payloadText(
+        makeEmbeddedRunnerAttempt({ terminal: { kind: "failed", source: "prompt", error } }),
+      );
+      expect(text).toContain(hint);
+      expect(text).not.toContain("PRIVATE");
+    }
+  });
+
   it.each(["length", "visible", "tool"] as const)(
     "does not replace the existing %s outcome with a hidden-reasoning notice",
     (kind) => {
@@ -116,7 +150,7 @@ describe("incomplete-turn terminal metadata", () => {
     const attempt = refusalAttempt("anthropic", false);
 
     expect(payloadText(attempt)).toBe(
-      "The provider refused this request (category: cyber). Revise the request and try again. Note: some tool actions may have already been executed — please verify before retrying.",
+      `${PROVIDER_REFUSAL_NOTICE} Note: some tool actions may have already been executed — please verify before retrying.`,
     );
   });
 
@@ -146,7 +180,7 @@ describe("incomplete-turn terminal metadata", () => {
     const attempt = refusalAttempt("openai", true);
     const incompleteTurnText = payloadText(attempt);
 
-    expect(incompleteTurnText).toContain("provider refused this request");
+    expect(incompleteTurnText).toBe(PROVIDER_REFUSAL_NOTICE);
     expect(resolveReplayInvalidFlag({ attempt, incompleteTurnText })).toBe(false);
   });
 

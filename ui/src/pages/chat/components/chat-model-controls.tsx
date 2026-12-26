@@ -227,6 +227,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         label: resolveChatModelPickerLabel(catalogEntry, option.label),
         contextTokens: catalogEntry?.contextTokens,
         contextWindow: catalogEntry?.contextWindow,
+        supportsAudio: catalogEntry?.input?.includes("audio"),
         supportsTools: catalogEntry?.supportsTools,
         recommended: catalogEntry?.recommended,
         disabled: option.disabled,
@@ -270,6 +271,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           agentRuntimeId: choice.agentRuntime.id,
           contextTokens: choice.contextTokens,
           contextWindow: choice.contextWindow,
+          supportsAudio: choice.input?.includes("audio"),
           supportsTools: choice.supportsTools,
           disabled: choice.available === false,
           unavailableReason: choice.unavailableReason,
@@ -308,6 +310,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         commitValue: currentOverride,
         contextTokens: currentCatalogEntry?.contextTokens,
         contextWindow: currentCatalogEntry?.contextWindow,
+        supportsAudio: currentCatalogEntry?.input?.includes("audio"),
         supportsTools: currentCatalogEntry?.supportsTools,
         disabled: currentCatalogEntry?.available === false,
         unavailableReason:
@@ -332,6 +335,14 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const activeModelOption = modelOptions.find((option) =>
       isModelPickerOptionSelected(option, pickerValue, selectedAgentRuntime),
     );
+    if (
+      activeModelOption?.isDefault &&
+      policy?.restricted &&
+      rawCurrentOverride &&
+      !currentOverride
+    ) {
+      activeModelOption.resetsHiddenModel = true;
+    }
     const activeSessionModel = catalog.entry(sessionModelValue);
     const activeOptionModel = activeModelOption
       ? catalog.entry(activeModelOption.value)

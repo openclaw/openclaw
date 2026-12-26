@@ -6,9 +6,8 @@ read_when:
 title: "Synthetic"
 ---
 
-[Synthetic](https://synthetic.new) exposes Anthropic-compatible endpoints.
-OpenClaw provides it through the official `@openclaw/synthetic-provider`
-plugin and uses the Anthropic Messages API.
+[Synthetic](https://synthetic.new) serves models through an Anthropic-compatible
+API. OpenClaw supports it with the official `@openclaw/synthetic-provider` plugin.
 
 | Property | Value                                 |
 | -------- | ------------------------------------- |
@@ -50,9 +49,8 @@ plugin and uses the Anthropic Messages API.
 </Steps>
 
 <Warning>
-OpenClaw's Anthropic client appends `/v1` to the base URL automatically, so use
-`https://api.synthetic.new/anthropic` (not `/anthropic/v1`). If Synthetic
-changes its base URL, override `models.providers.synthetic.baseUrl`.
+OpenClaw appends `/v1` to the base URL automatically. Use
+`https://api.synthetic.new/anthropic`, not `/anthropic/v1`.
 </Warning>
 
 ## Config example
@@ -92,20 +90,15 @@ changes its base URL, override `models.providers.synthetic.baseUrl`.
 
 ## Model discovery
 
-With a Synthetic credential, OpenClaw discovers current text models from
-Synthetic's [`/openai/v1/models` API](https://dev.synthetic.new/docs/openai/models).
-Inference still uses the Anthropic Messages API. Newly advertised models, including
-small models and `syn:` aliases, do not need an OpenClaw catalog update.
+With a Synthetic credential, OpenClaw lists Synthetic's current text models,
+including `syn:` aliases, with their limits and prices. Prices are estimates,
+not a subscription bill. See Synthetic's
+[current model list](https://dev.synthetic.new/docs/api/models) for availability
+and recommended aliases.
 
-The live catalog supplies context and output limits, image input, reasoning,
-tool support, and usage-based token prices. Those prices are estimates, not a
-subscription bill. See Synthetic's [current model list](https://dev.synthetic.new/docs/api/models)
-for availability and its recommended aliases.
-
-Offline catalog generation and unavailable or unusable discovery responses use
-the bundled seed models. Your selected model is not changed automatically.
-When you override the inference base URL, OpenClaw skips Synthetic's fixed
-discovery URL so a proxy credential is not sent to Synthetic.
+When discovery is unavailable, OpenClaw uses a built-in list. It never changes
+your selected model automatically. If you override the inference base URL,
+OpenClaw skips discovery so your proxy credential is not sent to Synthetic.
 
 <Tip>
 Model refs use the form `synthetic/<modelId>`. Use
@@ -133,8 +126,6 @@ Model refs use the form `synthetic/<modelId>`. Use
       },
     }
     ```
-
-    OpenClaw still appends `/v1` automatically.
 
   </Accordion>
 </AccordionGroup>

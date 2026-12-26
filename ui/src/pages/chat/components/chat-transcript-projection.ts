@@ -134,6 +134,7 @@ export function projectChatTranscript(
     projectAutomations,
     guardianNotices: props.guardianNotices,
     liveContextHandoff: props.contextHandoff,
+    fallbackRunError: props.fallbackRunError,
     streamSegments: props.streamSegments,
     get stream() {
       return props.stream ?? null;
@@ -681,8 +682,8 @@ export function projectChatTranscript(
         modelCatalog: props.modelCatalog,
         presented,
         onPermissionRetry: actions.onPermissionRetry,
+        onOpenHelper: item.helperSessionKey ? subagentActions.onOpenSession : undefined,
         recovery: props,
-        allowTextRecovery: presented && !searchFiltering,
       };
     }
     return undefined;

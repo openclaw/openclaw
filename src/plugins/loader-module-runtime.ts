@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { formatErrorMessage } from "../infra/errors.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 import { VERSION } from "../version.js";
@@ -222,6 +223,7 @@ export function createPluginModuleLoader(options: {
     });
   };
   type Owner = {
+    preparationClosed?: boolean;
     record: PluginRecord;
     rootDir: string;
     registry: PluginRegistry;
@@ -282,7 +284,12 @@ export function createPluginModuleLoader(options: {
           pluginSdkResolution: captured.pluginSdkResolution,
           registry: owner.registry,
         });
-      if (!isMainThread || getPluginInstance(owner.record) || retained()) {
+      if (
+        !isMainThread ||
+        owner.preparationClosed ||
+        getPluginInstance(owner.record) ||
+        retained()
+      ) {
         return;
       }
       await withPluginCache(cache, async () => {
@@ -322,23 +329,26 @@ export function createPluginModuleLoader(options: {
           if (cache.retirement || isPluginRegistryRetired(owner.registry)) {
             throw new PluginInventoryRetiredError();
           }
-          if (getPluginInstance(owner.record) || retained()) {
-            await preparedArtifact?.artifact.disposeAsync();
+          if (!owner.preparationClosed && !getPluginInstance(owner.record) && !retained()) {
+            const instance = new PluginInstance(owner.record.id, owner);
+            instance.run(() =>
+              bindPluginInstanceModuleLoader({
+                ...binding(modulePath, owner, instance),
+                preparedArtifact,
+                preparedBundledIdentity,
+                stateOperations:
+                  sharedBundled && !capture && !isEmbeddedStandaloneModule(modulePath)
+                    ? false
+                    : undefined,
+              }),
+            );
             return;
           }
-          const instance = new PluginInstance(owner.record.id, owner);
-          instance.run(() =>
-            bindPluginInstanceModuleLoader({
-              ...binding(modulePath, owner, instance),
-              preparedArtifact,
-              preparedBundledIdentity,
-              stateOperations: sharedBundled && !capture ? false : undefined,
-            }),
-          );
         } catch (error) {
           await preparedArtifact?.artifact.disposeAsync();
           throw error;
         }
+        await preparedArtifact?.artifact.disposeAsync();
       });
     },
   });

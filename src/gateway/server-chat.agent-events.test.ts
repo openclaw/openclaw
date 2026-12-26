@@ -2058,6 +2058,29 @@ describe("agent event handler", () => {
     }
   });
 
+  it.each([
+    { stopReason: "aborted", delegated: false },
+    { stopReason: "timeout", delegated: true },
+  ])(
+    "keeps one chat terminal owner for an unlinked $stopReason event",
+    async ({ stopReason, delegated }) => {
+      const runId = "unlinked-terminal";
+      const sessionKey = "agent:main:unlinked-terminal";
+      const delegateChatError = vi.fn(() => true);
+      const h = createHarness({ delegateChatError, resolveSessionKeyForRun: () => sessionKey });
+      onTestFinished(() => h.handler.dispose());
+      registerAgentRunContext(runId, { sessionKey });
+      await h.emit(runId, "lifecycle", {
+        phase: "error",
+        aborted: true,
+        stopReason,
+        executionSettled: true,
+      });
+      expect(h.chat().map(([, payload]) => payload.state)).toEqual(delegated ? [] : ["aborted"]);
+      expect(delegateChatError).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    },
+  );
+
   it("publishes the settled rewrite without the original error preview", async () => {
     const runId = "plugin-rewrite";
     const sessionKey = "agent:main:rewrite";
@@ -2958,6 +2981,35 @@ describe("agent event handler", () => {
       observe(fallback);
       expect(changes()).toHaveLength(2);
       expect(changes()[1]).toMatchObject({ session: { activeModel: "fallback" } });
+    });
+
+    it("retries an unchanged incognito model when the first snapshot had no row", () => {
+      const { changes, observe, sessionEventSubscribers } = createModelHarness();
+      const sessionKey = "agent:main:dashboard:incognito-model";
+      sessionEventSubscribers.subscribe("conn-model");
+      loadGatewaySessionLifecycleSnapshotMock.mockReturnValueOnce({ row: null });
+      observe(PRIMARY_MODEL, sessionKey);
+      expect(changes()).toHaveLength(0);
+      observe(PRIMARY_MODEL, sessionKey);
+      observe(PRIMARY_MODEL, sessionKey);
+      expect(changes()).toHaveLength(1);
+      expect(changes()[0]).toMatchObject({ session: { key: sessionKey, activeModel: "primary" } });
+    });
+
+    it("withholds a rowless model change for an alias of a private session", () => {
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        session: { mainKey: "dashboard:incognito-model" },
+      });
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      const { changes, observe, sessionEventSubscribers } = createModelHarness();
+      sessionEventSubscribers.subscribe("conn-model");
+      loadGatewaySessionLifecycleSnapshotMock.mockReturnValueOnce({ row: null });
+      observe(PRIMARY_MODEL, "agent:main:main");
+      expect(changes()).toHaveLength(0);
+      expect(logErrorMock).not.toHaveBeenCalled();
+      observe(PRIMARY_MODEL, "agent:main:main");
+      expect(changes()).toHaveLength(1);
     });
 
     it("retries an unchanged model snapshot after publication fails", async () => {

@@ -24,6 +24,7 @@ import {
   resolveUiConfiguredMainKey,
 } from "../lib/sessions/session-key.ts";
 import { renderHoverMarquee } from "../lib/solid/hover-marquee.tsx";
+import { trackSidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import type {
   CatalogBackingSessionDisplay,
   CatalogRowControls,
@@ -180,6 +181,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
     return t(sessionValue.archived ? "sessionsView.restoreSession" : "sessionsView.archiveSession");
   });
   const menuOpen = createMemo(() => host().sidebarMenus.sessionMenu?.session.key === session().key);
+  const highlighted = createMemo(() => host().routeFlags[session().key]?.highlighted === true);
   const color = createMemo(() => normalizeSessionColorValue(session().color ?? ""));
   const archived = createMemo(() => session().archived === true);
   const pinnable = createMemo(() => session().pinnable);
@@ -217,6 +219,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   );
   const [rename, setRename] = createSignal<SidebarRecentSession | null>(null);
   const href = createMemo(() => host().sidebarSessionHref(session()));
+  const opening = createMemo(() => host().pendingSessionHref === href());
   const Link = dynamic(() => (rename() ? "div" : "a"));
   const cancelRename = () => setRename(null);
   let rowElement: HTMLDivElement;
@@ -243,8 +246,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           "sidebar-recent-session--single-line":
             team() || (!subtitle() && !session().channelPresentation),
           "sidebar-session--archived": session().archived,
-          "sidebar-recent-session--active":
-            session().visuallyActive || host().pendingSessionHref === href(),
+          "sidebar-recent-session--active": highlighted() || opening(),
           "sidebar-recent-session--selected": host().selectedSessionKeys.has(session().key),
           "session-row-host--pinned": personallyPinned(),
           "session-row-host--running": running(),
@@ -294,7 +296,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         href={rename() ? undefined : href()}
         class="sidebar-recent-session__link"
         draggable="false"
-        aria-current={session().visuallyActive ? "page" : undefined}
+        aria-current={highlighted() ? "page" : undefined}
         aria-describedby={[stateId(), metaId()].filter(Boolean).join(" ") || undefined}
         aria-busy={session().titlePending ? "true" : undefined}
         onClick={(event: MouseEvent) => {
@@ -500,6 +502,8 @@ export function renderSessionTree(params: {
   pinReorder?: boolean;
   listItem?: boolean;
   icon?: JSX.Element;
+  /** Membership reads recorded on the branch root, for nested rows that own one. */
+  branchInvolvementKeys?: readonly string[];
   listPosition?: { index: number; count: number };
   window?: Pick<ReturnType<typeof createSidebarSessionWindow>, "rowRef" | "spaceBefore" | "focus">;
 }): JSX.Element {
@@ -516,12 +520,12 @@ export function renderSessionTree(params: {
       visibleSessionChildren({
         session: session(),
         fullyShown: host().isSessionChildrenFullyShown(session().key),
+        route: () => trackSidebarRouteSelection(host()),
       }),
       previous,
       renameScope?.editing,
     ),
   );
-  const hiddenChildCount = createMemo(() => session().children.length - visibleChildren().length);
   // Involvement failures surface on the nearest rendered row; a visible child owns its own.
   const branchLoadKeys = createMemo(() => {
     const rendered = new Set<string>();
@@ -540,6 +544,15 @@ export function renderSessionTree(params: {
       ]),
     ];
   });
+  const involvementKeys = createMemo(
+    () => session().involvementParentKeys ?? params.branchInvolvementKeys ?? [],
+  );
+  // Without a disclosure, only a failed membership read can be hiding a visible child.
+  const collapsedLoadKeys = createMemo(() =>
+    session().involvementParentKeys
+      ? involvementKeys()
+      : involvementKeys().filter((key) => key === session().key),
+  );
   return (
     <div
       ref={params.window?.rowRef(() => session().key)}
@@ -569,19 +582,23 @@ export function renderSessionTree(params: {
               aria-label={listItem() ? t("sessionsView.childSessions") : undefined}
             >
               <For each={visibleChildren()} keyed={(child) => child.key}>
-                {(child) => <SessionTree host={host()} session={child()} listItem={listItem()} />}
+                {(child) => (
+                  <SessionTree
+                    host={host()}
+                    session={child()}
+                    listItem={listItem()}
+                    branchInvolvementKeys={involvementKeys()}
+                  />
+                )}
               </For>
             </div>
           ) : undefined}
-          {hiddenChildCount() > 0 ? (
+          {visibleChildren().length < session().children.length ? (
             <button
               class="sidebar-session-tree__show-more"
               type="button"
               data-show-more-children={session().key}
               aria-label={t("chat.selectors.loadMoreSessions")}
-              aria-description={t("sessionsView.showMoreChildren", {
-                count: String(hiddenChildCount()),
-              })}
               onClick={() => host().showMoreChildren(session().key)}
             >
               {t("chat.selectors.loadMoreSessions")}
@@ -592,17 +609,8 @@ export function renderSessionTree(params: {
           </For>
         </div>
       ) : undefined}
-      {/* Without a disclosure, failed reads anywhere in the observed branch surface here. */}
       <Show when={!expanded() && session().childSessionKeys.length === 0}>
-        <For
-          each={[
-            ...new Set([
-              session().key,
-              ...(session().childLoadParentKeys ?? []),
-              ...(session().involvementParentKeys ?? []),
-            ]),
-          ]}
-        >
+        <For each={collapsedLoadKeys()}>
           {(key) => renderChildSessionLoadError(host, key, session().label)}
         </For>
       </Show>

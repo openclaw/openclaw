@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { createNonExitingRuntimeEnv } from "../test-utils/plugin-runtime-env.js";
 import { gatewayAuthTokenCommand } from "./gateway-auth-token.js";
 
@@ -48,6 +49,8 @@ async function expectRefusal(message: string, env: NodeJS.ProcessEnv = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", undefined);
   vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", undefined);
   setConfig(tokenConfig);
@@ -95,6 +98,35 @@ it("refuses non-interactive output before reading config or secrets", async () =
   expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
   expect(mocks.resolveCommandSecretRefsViaGateway).not.toHaveBeenCalled();
   expect(runtime.writeStdout).not.toHaveBeenCalled();
+});
+
+it("keeps the profile in the interactive terminal hint", async () => {
+  mocks.isTerminalInteractive.mockReturnValueOnce(false);
+  await withEnvAsync({ OPENCLAW_PROFILE: "work" }, () =>
+    expectRefusal("openclaw --profile work gateway auth-token --show"),
+  );
+});
+
+it("keeps the profile in the invalid config hint", async () => {
+  mocks.readConfigFileSnapshot.mockResolvedValueOnce({ valid: false, issues: [] });
+  await withEnvAsync({ OPENCLAW_PROFILE: "work" }, () =>
+    expectRefusal("openclaw --profile work doctor --fix"),
+  );
+});
+
+it.each([
+  ["--profile work", { OPENCLAW_PROFILE: "work" }],
+  ["--profile default", { OPENCLAW_PROFILE: "default" }],
+  ["--profile dev", { OPENCLAW_PROFILE: "dev" }],
+  ["--container demo", { OPENCLAW_CONTAINER_HINT: "demo" }],
+])("keeps %s in the token generation hint", async (flags, env) => {
+  setConfig({});
+  setResolvedConfig({});
+  await withEnvAsync(env, async () => {
+    await expect(gatewayAuthTokenCommand(runtime)).rejects.toThrow(
+      `openclaw ${flags} doctor --generate-gateway-token`,
+    );
+  });
 });
 
 it("fails actionably when no configured token is available", async () => {

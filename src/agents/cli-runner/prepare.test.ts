@@ -1250,6 +1250,7 @@ describe("prepareCliRunContext", () => {
     expect(context.preparedBackend.backend.sessionMode).toBe("none");
     expect(context.preparedBackend.backend.liveSession).toBeUndefined();
     expect(context.systemPromptReport.injectedWorkspaceFiles).toEqual([]);
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
     expect(context.systemPromptReport.tools.entries).toEqual([]);
   });
 
@@ -2072,6 +2073,7 @@ describe("prepareCliRunContext", () => {
       },
       config: createCliBackendConfig({ systemPromptWhen: "never" }),
     });
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
 
     expect(context.reusableCliSession).toEqual({
       mode: "invalidate",
@@ -2214,6 +2216,7 @@ describe("prepareCliRunContext", () => {
     const second = await prepareTurn();
 
     expect(second.systemPrompt).toBe(first.systemPrompt);
+    expect(second.systemPromptReport.modelProfile).toBeUndefined();
     expect(second.systemPrompt).toBe(
       `${wrappedPluginSystemContext("hook prepend system")}\n\nhook system${SYSTEM_PROMPT_CACHE_BOUNDARY}\nCurrent model identity: test-cli/test-model. If asked what model you are, answer with this value for the current run.`,
     );
@@ -2917,7 +2920,7 @@ describe("prepareCliRunContext", () => {
       config: createArgBackendConfig("gemini", ["--prompt", "{prompt}"], "jsonl"),
     });
 
-    await fixture.prepare({
+    const context = await fixture.prepare({
       provider: "google-gemini-cli",
       executionMode: "side-question",
       isolatedCompletion: true,
@@ -2925,6 +2928,7 @@ describe("prepareCliRunContext", () => {
       cliToolAvailability: { native: [], openClaw: [] },
     });
 
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({
         isolatedCompletionCwd: dir,
@@ -3405,19 +3409,23 @@ describe("prepareCliRunContext", () => {
       cliSessionBinding,
       cliSessionId: testCase.sessionId,
       controlOperation: testCase.controlOperation,
+      config: { skills: { entries: { fixture: { env: { SKILL_FIXTURE_URL: "own" } } } } },
+      skillsSnapshot: { prompt: "", skills: [{ name: "fixture" }] },
     });
+    expect(context.preparedBackend.skillEnv).toEqual(
+      testCase.controlOperation ? undefined : { SKILL_FIXTURE_URL: "own" },
+    );
 
     const transcriptArgs = { sessionId: testCase.sessionId, workspaceDir: dir };
     if (testCase.checksTranscript) {
-      expect(transcriptCheck).toHaveBeenCalledWith(transcriptArgs);
+      expect(transcriptCheck).toHaveBeenCalledWith(expect.objectContaining(transcriptArgs));
     } else {
       expect(transcriptCheck).not.toHaveBeenCalled();
     }
     if (testCase.checksOrphan) {
-      expect(orphanCheck).toHaveBeenCalledWith({
-        ...transcriptArgs,
-        throughCheckpointId: undefined,
-      });
+      expect(orphanCheck).toHaveBeenCalledWith(
+        expect.objectContaining({ ...transcriptArgs, throughCheckpointId: undefined }),
+      );
     } else {
       expect(orphanCheck).not.toHaveBeenCalled();
     }
@@ -3504,6 +3512,163 @@ describe("prepareCliRunContext", () => {
 
     expect(context.reusableCliSession).toEqual(expected);
   });
+
+  it("keeps overlapping runs on their own skill settings", async () => {
+    vi.stubEnv("SHARED_FIXTURE_API_KEY", undefined);
+    vi.stubEnv("FIRST_FIXTURE_URL", undefined);
+    const childEnvs: Record<string, string | undefined>[] = [];
+    let duringFirst: (() => Promise<unknown>) | undefined;
+    setCliBackendForPrepareTest({
+      command: process.execPath,
+      prepareExecution: async () => ({
+        async *executeV2({ env }) {
+          childEnvs.push({ key: env.SHARED_FIXTURE_API_KEY, url: env.FIRST_FIXTURE_URL });
+          const nested = duringFirst;
+          duringFirst = undefined;
+          await nested?.();
+          yield { type: "result", subtype: "success", result: "done", session_id: randomUUID() };
+        },
+      }),
+    });
+    const { runPreparedCliAgent } = await import("../cli-runner.js");
+    const run = async (session: string, skill: string, apiKey: string) =>
+      await runPreparedCliAgent(
+        await fixture.prepare({
+          provider: "claude-cli",
+          model: "opus",
+          runId: session,
+          sessionId: session,
+          sessionKey: `agent:main:${session}`,
+          timeoutMs: 30_000,
+          config: {
+            skills: {
+              entries: {
+                first: { apiKey, env: { FIRST_FIXTURE_URL: "first-only" } },
+                second: { apiKey },
+              },
+            },
+          },
+          skillsSnapshot: {
+            prompt: "",
+            skills: [{ name: skill, primaryEnv: "SHARED_FIXTURE_API_KEY" }],
+          },
+        }),
+      );
+    duringFirst = async () => {
+      await run("other-agent", "second", "second-account");
+      await run("key-replaced", "first", "replaced-key");
+    };
+    await run("long-running", "first", "original-key");
+
+    expect(childEnvs).toEqual([
+      { key: "original-key", url: "first-only" },
+      { key: "second-account", url: undefined },
+      { key: "replaced-key", url: "first-only" },
+    ]);
+  });
+
+  it.each(["skill", "gateway", "default", "missing", "orphaned"] as const)(
+    "validates cold Claude resume in the effective child root: %s",
+    async (source) => {
+      const { dir } = fixture.session;
+      const home = path.join(dir, "home");
+      const configDir = path.join(dir, "child-claude");
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("CLAUDE_CONFIG_DIR", source === "gateway" ? configDir : undefined);
+      const skillOnly = ["skill", "missing", "orphaned"].includes(source);
+      const config: OpenClawConfig = skillOnly
+        ? { skills: { entries: { "claude-root": { env: { CLAUDE_CONFIG_DIR: configDir } } } } }
+        : {};
+      const sessionId = "stored-claude-session";
+      // Independent fixture path: do not use the resolver under test to create the transcript.
+      const root = source === "default" ? path.join(home, ".claude") : configDir;
+      const project = path.join(
+        root,
+        "projects",
+        fs.realpathSync(dir).replace(/[^a-zA-Z0-9]/g, "-"),
+      );
+      if (source !== "missing") {
+        fs.mkdirSync(project, { recursive: true });
+        fs.writeFileSync(
+          path.join(project, sessionId + ".jsonl"),
+          JSON.stringify({
+            type: "assistant",
+            message: {
+              role: "assistant",
+              content:
+                source === "orphaned"
+                  ? [{ type: "tool_use", id: "unanswered", name: "Read", input: {} }]
+                  : [{ type: "text", text: "prior answer" }],
+            },
+          }) + "\n",
+        );
+      }
+      const calls: CliBackendExecuteContextV2[] = [];
+      const onMissingCliSessionTranscript = vi.fn(async () => {});
+      setCliBackendForPrepareTest({
+        command: process.execPath,
+        prepareExecution: async () => ({
+          async *executeV2(call) {
+            calls.push(call);
+            const nativeId = call.args.includes("--resume") ? sessionId : "fresh-claude-session";
+            fs.mkdirSync(project, { recursive: true });
+            fs.appendFileSync(
+              path.join(project, nativeId + ".jsonl"),
+              JSON.stringify({
+                type: "assistant",
+                message: { role: "assistant", content: "continued" },
+              }) + "\n",
+            );
+            yield {
+              type: "result",
+              subtype: "success",
+              result: "continued",
+              session_id: nativeId,
+            };
+          },
+        }),
+      });
+      const context = await fixture.prepare({
+        provider: "claude-cli",
+        model: "opus",
+        config,
+        skillsSnapshot: { prompt: "", skills: skillOnly ? [{ name: "claude-root" }] : [] },
+        onMissingCliSessionTranscript,
+        cliSessionBinding: { sessionId, cwdHash: hashCliSessionText(dir) },
+        cliSessionId: sessionId,
+      });
+      const invalidatedReason =
+        source === "missing"
+          ? "missing-transcript"
+          : source === "orphaned"
+            ? "orphaned-tool-use"
+            : undefined;
+      expect(context.reusableCliSession).toEqual(
+        invalidatedReason
+          ? { mode: "invalidate", invalidatedReason }
+          : { mode: "reuse", sessionId },
+      );
+      expect(process.env.CLAUDE_CONFIG_DIR).toBe(source === "gateway" ? configDir : undefined);
+      const { runPreparedCliAgent } = await import("../cli-runner.js");
+      const result = await runPreparedCliAgent(context);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.env.CLAUDE_CONFIG_DIR).toBe(source === "default" ? undefined : configDir);
+      if (invalidatedReason) {
+        expect(calls[0]?.args).not.toContain("--resume");
+      } else {
+        expect(calls[0]?.args).toEqual(expect.arrayContaining(["--resume", sessionId]));
+      }
+      expect(result.meta.agentMeta?.cliSessionBinding?.sessionId).toBe(
+        invalidatedReason ? "fresh-claude-session" : sessionId,
+      );
+      if (source === "missing") {
+        expect(onMissingCliSessionTranscript).toHaveBeenCalledExactlyOnceWith(sessionId);
+      } else {
+        expect(onMissingCliSessionTranscript).not.toHaveBeenCalled();
+      }
+      expect(process.env.CLAUDE_CONFIG_DIR).toBe(source === "gateway" ? configDir : undefined);
+    },
+  );
 
   it("keeps old-account history private after replacement and native-session clear", async () => {
     const account = "test:b";
@@ -3603,7 +3768,12 @@ describe("prepareCliRunContext", () => {
     expect(inputs.at(-1)).not.toContain("account A private history");
   });
 
-  it("recovers a stopped first turn's screenshot in a fresh Claude fork", async () => {
+  it.each([
+    ["direct", "a partial reply"],
+    ["spawned", "a partial reply"],
+    ["direct", "no reply"],
+    ["spawned", "no reply"],
+  ])("keeps a stopped first turn's PNG in a %s fork after %s", async (kind, reply) => {
     const { dir, sessionTarget } = fixture.session;
     const parent = SessionManager.open(sessionTarget, dir);
     const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
@@ -3617,18 +3787,28 @@ describe("prepareCliRunContext", () => {
       },
     };
     await parent.appendMessageAsync(screenshot);
-    const partial = await appendInjectedAssistantMessageToTranscript({
-      ...sessionTarget,
-      message: "The card shows",
-      abortMeta: { aborted: true, origin: "rpc", runId: "first" },
-    });
-    expect(partial.ok).toBe(true);
+    if (reply === "a partial reply") {
+      const partial = await appendInjectedAssistantMessageToTranscript({
+        ...sessionTarget,
+        message: "The card shows",
+        abortMeta: { aborted: true, origin: "rpc", runId: "first" },
+      });
+      expect(partial.ok).toBe(true);
+    }
     const prompt = "What code did I give you earlier?";
     const ordinary = await fixture.prepare({ sessionKey: sessionTarget.sessionKey, prompt });
     expect(ordinary.openClawHistoryPrompt).toBeUndefined();
 
     const sessionKey = "agent:main:subagent:fork-history";
+    const forkRequesterUserEntryId =
+      kind === "spawned"
+        ? await SessionManager.appendMessageToTranscriptAsync(
+            sessionTarget,
+            makeUserMessage("Spawn a fork to read the code.", 2),
+          )
+        : undefined;
     const fork = await forkSessionEntryFromParent({
+      entryPatch: { forked: { forkRequesterUserEntryId } },
       agentId: sessionTarget.agentId,
       fallbackEntry: { sessionId: "", updatedAt: 2 },
       storePath: sessionTarget.storePath,
@@ -3906,10 +4086,12 @@ describe("prepareCliRunContext", () => {
         sessionId: "session-test",
         sessionKey: "agent:main:main",
       });
-      expect(transcriptCheck).toHaveBeenCalledWith({
-        sessionId: "warm-claude-sid",
-        workspaceDir: dir,
-      });
+      expect(transcriptCheck).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "warm-claude-sid",
+          workspaceDir: dir,
+        }),
+      );
       expect(orphanCheck).not.toHaveBeenCalled();
       expect(context.reusableCliSession).toEqual({
         mode: "reuse",

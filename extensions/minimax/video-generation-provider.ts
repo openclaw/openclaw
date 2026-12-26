@@ -581,6 +581,7 @@ export function buildMinimaxVideoGenerationProvider(
       const downloadVideoFromUrl = (url: string) =>
         downloadGeneratedVideoAsset({
           url,
+          overflowUrl: url,
           timeoutMs: downloadTimeoutMs ?? DEFAULT_TIMEOUT_MS,
           defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
           fetchFn: fetch,

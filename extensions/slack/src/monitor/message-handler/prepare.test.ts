@@ -1534,6 +1534,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       );
       assert(prepared);
       const payload = prepared.ctxPayload;
+      expect(replies).toHaveBeenCalledTimes(2);
       expect(payload.ThreadStarterBody).toBe(mpim ? "starter from mpim" : undefined);
       const history = payload.ThreadHistoryBody;
       const reused = payload.ThreadHistoryBodyForReusedSession;
@@ -1564,6 +1565,17 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           expect(reused.body).toContain(rootText);
           expect(reused.body).toContain("unseen discussion");
           expect(reused.body).not.toContain(followUpText);
+          if (historyKind === "unseen") {
+            const { invalidateSlackThreadStarter } = await import("../thread.js");
+            await invalidateSlackThreadStarter({
+              channelId: "D123",
+              threadTs: rootTs,
+              workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
+            });
+            replies.mockResolvedValue({ messages: [{ ...root, text: "corrected opener" }] });
+            const latest = await prepared.readQueuedThreadStarter?.(new AbortController().signal);
+            expect(latest?.body).toBe(reused.body.replace(rootText, "corrected opener"));
+          }
         } else if (
           historyKind === "no-usable-history" ||
           historyKind === "unchanged-window" ||
@@ -1572,7 +1584,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           expect(payload).not.toHaveProperty("ThreadHistoryBodyForReusedSession");
         }
       }
-      expect(replies).toHaveBeenCalledTimes(2);
     },
   );
 
@@ -1702,6 +1713,77 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       }
     },
   );
+
+  it("refreshes an answered DM opener that is edited while its reply waits", async () => {
+    const { storePath } = storeFixture.makeTmpStorePath();
+    const now = Date.now();
+    const target = {
+      agentId: "main",
+      sessionId: "answered-opener-session",
+      sessionKey: "agent:main:main",
+      storePath,
+    };
+    await seedSessionEntries(storePath, {
+      [target.sessionKey]: { sessionId: target.sessionId, updatedAt: now, lastInteractionAt: now },
+    });
+    const root = { text: "the service uses port 3000", user: "U1", ts: "700.000" };
+    await appendSessionTranscriptMessageByIdentity({
+      ...target,
+      message: {
+        role: "user",
+        content: root.text,
+        timestamp: now,
+        __openclaw: { transport: { channel: "slack", messageId: root.ts } },
+      },
+    });
+    await appendSessionTranscriptMessageByIdentity({
+      ...target,
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Noted" }],
+        stopReason: "stop",
+      },
+    });
+    const replies = vi
+      .fn()
+      .mockResolvedValueOnce(slackReply([root]))
+      .mockResolvedValueOnce(
+        slackReply([
+          root,
+          { text: "Noted", bot_id: "B1", ts: "700.500" },
+          { text: "which port?", user: "U1", ts: "701.000" },
+        ]),
+      );
+    const ctx = createInboundSlackCtx({
+      cfg: slackConfig({}, { session: { store: storePath } }),
+      appClient: { conversations: { replies } } as unknown as App["client"],
+    });
+    setRuntimeConfigSnapshot(ctx.cfg);
+    const prepared = await prepareInbound(ctx, {
+      text: "which port?",
+      ts: "701.000",
+      thread_ts: root.ts,
+    });
+    assert(prepared);
+    expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
+    expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
+      sessionKey: target.sessionKey,
+      body: "",
+    });
+    const read = prepared.readQueuedThreadStarter;
+    assert(read, "queued opener refresh");
+    const { invalidateSlackThreadStarter } = await import("../thread.js");
+    await invalidateSlackThreadStarter({
+      channelId: "D123",
+      threadTs: root.ts,
+      workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
+    });
+    replies.mockResolvedValue(slackReply([{ ...root, text: "the service uses port 4000" }]));
+    const latest = await read(new AbortController().signal);
+    expect(latest?.body).toBe(
+      prepared.ctxPayload.ThreadHistoryBody?.replace("port 3000", "port 4000"),
+    );
+  });
 
   it("keeps unavailable thread-root files visible beside hydrated media", async () => {
     mediaFetchMock.mockImplementation(async (input: RequestInfo | URL) =>
@@ -1861,17 +1943,21 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           .soft(replies, "unchanged opener should reuse the cached read")
           .toHaveBeenCalledTimes(1);
         const { invalidateSlackThreadStarter } = await import("../thread.js");
-        invalidateSlackThreadStarter({
+        const key = {
           channelId: "C123",
           threadTs,
           workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
-        });
+        };
+        await invalidateSlackThreadStarter(key);
         replies.mockClear().mockResolvedValue({ messages: [{ ...starter, text: "corrected" }] });
         const [first, second] = await Promise.all([read(signal), read(signal)]);
         expect(first?.body).toBe("corrected");
         expect(second?.label).toContain("corrected");
         expect((await read(signal))?.body).toBe("corrected");
         expect(replies, "one lookup per edited thread").toHaveBeenCalledTimes(1);
+        await invalidateSlackThreadStarter(key);
+        replies.mockResolvedValue({ messages: [{ ts: threadTs, subtype: "tombstone" }] });
+        expect((await read(signal))?.body).toBeNull();
       }
     },
   );

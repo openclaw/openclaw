@@ -103,6 +103,10 @@ suite.define(() => {
         }
         await show.waitFor();
         expect(await message.isVisible()).toBe(false);
+        const bubble = page.locator(".chat-group.user .chat-bubble").filter({ hasText: question });
+        const showBottom = await show.evaluate((el) => el.getBoundingClientRect().bottom);
+        const bubbleTop = await bubble.first().evaluate((el) => el.getBoundingClientRect().top);
+        expect(bubbleTop - showBottom).toBeGreaterThanOrEqual(12);
         await show.click();
         await message.waitFor();
         await page.getByRole("button", { name: "Hide context", exact: true }).click();

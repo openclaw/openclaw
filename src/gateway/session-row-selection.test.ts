@@ -31,6 +31,7 @@ import { create as createSessionRow, selectionRow } from "./session-row-projecti
 import { createSessionRowProjection } from "./session-row-projection.js";
 import { holdSubagentExecution } from "./session-row-projection.read-fixture.test-support.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
+import { selectMatchingSessionRows } from "./session-row-scope.js";
 import { createSessionRowSelection } from "./session-row-selection.js";
 import {
   filterAndSortSessionEntries,
@@ -64,6 +65,34 @@ beforeEach(() => {
 
 afterEach(() => {
   resetPluginRuntimeStateForTest();
+});
+
+it("returns broad selections in insertion order without looking up each row again", () => {
+  const first = { agentId: "main", storeTarget: { agentId: "main", storePath: "primary" } };
+  const second = { agentId: "other", storeTarget: { agentId: "other", storePath: "secondary" } };
+  const rows = new Map([
+    ["z", first],
+    ["a", second],
+  ]);
+  const params = {
+    rows,
+    indexes: {
+      byKey: new Map([["key:one", new Set(["z"])]]),
+      byStore: new Map([["secondary", new Set(["a"])]]),
+      byAgent: new Map([["main", new Set(["z"])]]),
+    },
+    scope: undefined,
+  };
+  using get = vi.spyOn(rows, "get");
+  const all = selectMatchingSessionRows(params, {});
+  expect(all).toEqual([first, second]);
+  expect(get).not.toHaveBeenCalled();
+  all.reverse();
+  expect(selectMatchingSessionRows(params, {})).toEqual([first, second]);
+  expect(selectMatchingSessionRows(params, { key: "one" })).toEqual([first]);
+  expect(selectMatchingSessionRows(params, { storePath: "secondary" })).toEqual([second]);
+  expect(selectMatchingSessionRows(params, { agentId: "main" })).toEqual([first]);
+  expect(selectMatchingSessionRows(params, { key: "missing" })).toEqual([]);
 });
 
 it("keeps configured session selection consistent with legacy agent ID normalization", () => {
