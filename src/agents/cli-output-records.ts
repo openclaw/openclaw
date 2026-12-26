@@ -746,7 +746,7 @@ export function parseClaudeCliJsonlResult(params: {
   const childReceipt = isClaudeStreamJsonDialect(params)
     ? params.parsed.openclaw_child_runs
     : undefined;
-  const fastModeDeclinedReason = isClaudeStreamJsonDialect(params)
+  const fastModeDeclinedReason = isClaudeCliProvider(params.providerId)
     ? readClaudeFastModeDeclinedReason(params.parsed)
     : undefined;
   return {
