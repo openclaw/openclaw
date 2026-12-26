@@ -20,6 +20,7 @@ import type {
   BridgeWorkerData,
   PostgresErrorData,
 } from "./protocol.js";
+import { traceStatementTargets } from "./statement-targets.js";
 
 const { host: serviceHost, peers }: PostgresPoolWorkerData = workerData;
 function watchPeer({ port, signal }: PostgresPoolEndpoint) {
@@ -338,11 +339,12 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     const namespace =
       registeredStore && /^[a-z_][a-z0-9_-]{0,62}$/u.test(schema) ? schema : undefined;
     const first = batch.statements.length;
+    const targets = traceStatementTargets(sql, trace.remaining - first);
     const attachCollections = (count: number) => {
-      if (trace.targets?.count !== count) {
+      if (targets?.count !== count) {
         return;
       }
-      trace.targets.entries.forEach((target, index) => {
+      targets.entries.forEach((target, index) => {
         const timing = batch.statements[first + index];
         if (target && timing?.operation === target.operation) {
           const collection = statementCollection(target.table);
@@ -385,7 +387,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       attachCollections(Array.isArray(results) ? results.length : 1);
       return results;
     } catch (error) {
-      const single = trace.targets?.count === 1 ? trace.targets.entries[0] : undefined;
+      const single = targets?.count === 1 ? targets.entries[0] : undefined;
       record(
         commandCompleted
           ? undefined

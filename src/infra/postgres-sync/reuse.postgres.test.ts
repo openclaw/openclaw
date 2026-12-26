@@ -342,6 +342,32 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     return { result, batch };
   }
 
+  it("keeps bindings and read snapshots unchanged with statement tracing", () => {
+    const db = open(connection!, schema, { store: "agent" });
+    exec(db, "CREATE TEMP TABLE session_Key_contract (id integer)");
+    const reads = () =>
+      transaction(
+        db,
+        () => [
+          db.prepare("SELECT ARRAY[ARRAY[1], ?::integer[]]::text AS v").get("{2}")?.v,
+          db.prepare('SELECT ARRAY[update]::text AS v FROM (VALUES (1)) AS fixture("update")').get()
+            ?.v,
+          db.prepare('SELECT ınsert AS v FROM (VALUES (7)) AS fixture("ınsert")').get()?.v,
+          db.prepare("SELECT * FROM session_Key_contract").all(),
+        ],
+        true,
+      );
+    const expected = ["{{1},{2}}", "{1}", 7, []];
+    expect(reads()).toEqual(expected);
+    const { result, batch } = traced(reads);
+    expect(result).toEqual(expected);
+    expect(
+      batch.statements
+        .filter(({ operation }) => operation === "SELECT")
+        .map(({ collection }) => collection),
+    ).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
   it("reports only known statement targets in a legacy store namespace", () => {
     const db = open(connection!, schema, { store: "agent" });
     exec(

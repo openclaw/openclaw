@@ -41,7 +41,6 @@ import {
   type BridgeReply,
   type BridgeCommand,
   type PostgresResult,
-  type PostgresStatementTargets,
   type PostgresBridge,
 } from "./protocol.js";
 import { isCommittingPostgresReadSnapshot, runPostgresTransactionSync } from "./transaction.js";
@@ -200,12 +199,10 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private request(
     request: Exclude<BridgeCommand, { operation: "recovery-generation" | "release" }>,
     outcomeUnknown?: boolean,
-    targets?: PostgresStatementTargets,
   ): PostgresResult;
   private request(
     request: BridgeCommand,
     outcomeUnknown = true,
-    targets?: PostgresStatementTargets,
   ): PostgresResult | string | boolean {
     if (this.mainThread && request.operation !== "close" && request.operation !== "release") {
       assertEngineStoreExecutionAllowed();
@@ -234,15 +231,10 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     bridge.inTransaction = undefined;
     this.idleCheckout = undefined;
     if (postgres && request.operation === "query") {
-      const remaining = MAX_TRACED_STATEMENTS_PER_REQUEST - postgres.batch.statements.length;
       request.trace = {
         ...postgres.trace,
-        targets:
-          targets && targets.entries.length > remaining
-            ? { count: targets.count, entries: targets.entries.slice(0, remaining) }
-            : targets,
         store: this.store,
-        remaining,
+        remaining: MAX_TRACED_STATEMENTS_PER_REQUEST - postgres.batch.statements.length,
       };
     }
     bridge.port.postMessage(
@@ -313,7 +305,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   }
 
   private execute(
-    { sql, mutation: hintedMutation, targets }: ReturnType<typeof preparePostgresQuery>,
+    { sql, mutation: hintedMutation }: ReturnType<typeof preparePostgresQuery>,
     parameters: readonly SQLInputValue[],
     readBigInts: boolean,
   ) {
@@ -325,7 +317,6 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     const result = this.request(
       { operation: "query", schema: this.schema, sql, parameters },
       !wasTransaction || /^\s*COMMIT\b/i.test(sql),
-      targets,
     );
     const wasReadOnlyTransaction = this.readOnlyTransaction;
     this.isTransaction = result.inTransaction;
