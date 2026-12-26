@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import {
   assertAdoptedChatSendSessionSettings,
-  SESSION_SETTINGS_CHANGED_MESSAGE,
+  ADOPTED_SESSION_SETTINGS_MESSAGE,
 } from "./chat-send-session-settings.js";
 
 const cases: Array<{
@@ -39,7 +39,7 @@ it.each(cases)(
     if (adopted) {
       expect(check).not.toThrow();
     } else {
-      expect(check).toThrow(SESSION_SETTINGS_CHANGED_MESSAGE);
+      expect(check).toThrow(ADOPTED_SESSION_SETTINGS_MESSAGE);
     }
   },
 );

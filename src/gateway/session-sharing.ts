@@ -510,13 +510,11 @@ export function resolveSessionMutationAuthorization(
               params.client?.preparedSessionProfile?.aliases ?? new Set(),
             )(current.entry.createdActor)
           : isSessionOwnRequester({ cfg: currentCfg, client: params.client }, current) &&
-            (creatorId === undefined || creatorId === GATEWAY_OWNER_PROFILE_ID)) ||
-        (current.entry.sessionId?.trim() || null) !== adoptCreatedTarget.sessionId ||
-        current.entry.lifecycleRevision !== adoptCreatedTarget.lifecycleRevision
+            (creatorId === undefined || creatorId === GATEWAY_OWNER_PROFILE_ID))
       ) {
         throw targetChanged(targetRef.sessionKey);
       }
-      adoptCreatedTarget.assertAdoptedEntry(current.entry);
+      adoptCreatedTarget(current.entry);
       const adopted: AuthorizedSessionMutationTarget = {
         ...expected,
         resolved: {
@@ -847,7 +845,7 @@ export function resolveSessionMutationAuthorization(
     () => consuming.sharing!,
   );
   const adoptCreatedChatTarget: CreatedChatTargetAdoption | undefined = chatTarget
-    ? (adoptedIdentity) => {
+    ? (assertAdoptedEntry) => {
         const currentCfg = params.context.getRuntimeConfig();
         withSelectedStorage(() =>
           assertTargetCurrent(
@@ -858,7 +856,7 @@ export function resolveSessionMutationAuthorization(
             undefined,
             undefined,
             true,
-            adoptedIdentity,
+            assertAdoptedEntry,
           ),
         );
       }

@@ -10,7 +10,6 @@ import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { initSessionState } from "../auto-reply/reply/session.js";
 import { prepareQualifiedSessionEntryTarget } from "../config/sessions/session-accessor.entry.js";
-import { loadExactSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import {
   listSessionPendingInputs,
   stageSessionPendingInput,
@@ -45,7 +44,7 @@ import { registerChatAbortController } from "./chat-abort.js";
 import { readChatSendSessionAdoption } from "./chat-send-session-adoption.js";
 import {
   assertAdoptedChatSendSessionSettings,
-  SESSION_SETTINGS_CHANGED_MESSAGE,
+  ADOPTED_SESSION_SETTINGS_MESSAGE,
 } from "./server-methods/chat-send-session-settings.js";
 import {
   assertChatSendWorkAdmissionCurrent,
@@ -697,24 +696,21 @@ it.each(["role", "agent", "sandbox", "unprepared-role"] as const)(
 );
 
 it.each([
-  { creator: "sender", incarnation: "created", restricted: false, refusal: undefined },
+  { creator: "sender", restricted: false, refusal: undefined },
   {
     creator: "another profile",
-    incarnation: "created",
     restricted: false,
     refusal: "session changed",
   },
-  { creator: "sharing", incarnation: "created", restricted: false, refusal: "session changed" },
-  { creator: "sender", incarnation: "replaced", restricted: false, refusal: "session changed" },
+  { creator: "sharing", restricted: false, refusal: "session changed" },
   {
     creator: "sender",
-    incarnation: "created",
     restricted: true,
-    refusal: SESSION_SETTINGS_CHANGED_MESSAGE,
+    refusal: ADOPTED_SESSION_SETTINGS_MESSAGE,
   },
 ] as const)(
-  "chat.send admitted for an absent session with write access to others adopts a $creator creation ($incarnation, restricted=$restricted)",
-  ({ creator, incarnation, restricted, refusal }) =>
+  "chat.send admitted for an absent session with write access to others adopts a $creator creation (restricted=$restricted)",
+  ({ creator, restricted, refusal }) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = rolePolicyConfig();
       const client = roleClient("write", "concurrent-sender");
@@ -733,12 +729,9 @@ it.each([
       if (creator === "sharing") {
         await addSessionMember(session, { identityId: otherId, addedBy: senderId });
       }
-      const created = loadExactSessionEntryReadOnly(session)!.entry;
       expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
       const adoption = readChatSendSessionAdoption(authorization)!({
         ...session,
-        sessionId: incarnation === "replaced" ? "earlier-session" : created.sessionId,
-        lifecycleRevision: created.lifecycleRevision,
         assertAdoptedEntry: (entry) =>
           assertAdoptedChatSendSessionSettings({
             admitted: Object.freeze({ permissionMode: undefined, toolOverrides: undefined }),
@@ -795,15 +788,9 @@ it.each([false, true])(
         fs.unlinkSync(selected);
         fs.symlinkSync(replacement, selected, "junction");
       }
-      const databasePath = writeStore(replaced ? replacement : original, session.sessionKey, "new");
-      const created = loadExactSessionEntryReadOnly({
-        ...session,
-        storePath: databasePath,
-      })!.entry;
+      writeStore(replaced ? replacement : original, session.sessionKey, "new");
       const adoption = readChatSendSessionAdoption(authorization)!({
         ...session,
-        sessionId: created.sessionId,
-        lifecycleRevision: created.lifecycleRevision,
         assertAdoptedEntry: () => {},
       });
       if (replaced) {
@@ -831,11 +818,8 @@ it.each([
         updatedAt: 1,
         createdActor: createdActor(GATEWAY_OWNER_PROFILE_ID),
       });
-      const created = loadExactSessionEntryReadOnly(session)!.entry;
       const adoption = readChatSendSessionAdoption(authorization)!({
         ...session,
-        sessionId: created.sessionId,
-        lifecycleRevision: created.lifecycleRevision,
         assertAdoptedEntry: () => {},
       });
       if (!adopted) {

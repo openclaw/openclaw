@@ -4,17 +4,11 @@ export type AdoptedSessionEntryAssertion = (
   entry: Pick<SessionEntry, "permissionMode" | "toolOverrides">,
 ) => void;
 
-export type CreatedChatTargetAdoption = (expected: {
-  sessionId: string;
-  lifecycleRevision?: string;
-  assertAdoptedEntry: AdoptedSessionEntryAssertion;
-}) => void;
+export type CreatedChatTargetAdoption = (assertAdoptedEntry: AdoptedSessionEntryAssertion) => void;
 
 export type ChatSendSessionAdoption = (target: {
   sessionKey: string;
   agentId: string;
-  sessionId: string;
-  lifecycleRevision?: string;
   assertAdoptedEntry: AdoptedSessionEntryAssertion;
 }) => Promise<void>;
 

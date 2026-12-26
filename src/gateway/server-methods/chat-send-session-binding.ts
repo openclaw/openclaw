@@ -120,11 +120,9 @@ export function createChatSendSessionInitialization(params: {
           },
           ...(adoptConcurrentSessionCreation
             ? {
-                adoptConcurrentSessionCreation: async (entry: SessionEntry) =>
+                adoptConcurrentSessionCreation: async () =>
                   await adoptConcurrentSessionCreation({
                     ...target,
-                    sessionId: entry.sessionId,
-                    lifecycleRevision: entry.lifecycleRevision,
                     assertAdoptedEntry: params.assertAdoptedSessionSettings,
                   }),
               }
