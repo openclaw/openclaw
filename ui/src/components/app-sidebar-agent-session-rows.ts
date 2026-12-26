@@ -105,6 +105,7 @@ const SIDEBAR_STRUCTURAL_FIELDS = [
   "forkSource",
   "forkedFromParent",
   "childSessions",
+  "categorizedChildSessions",
   "sidebarMoves",
   // isSystemCreatedSessionRow
   "createdVia",

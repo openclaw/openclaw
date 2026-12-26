@@ -165,6 +165,10 @@ function createSessionTreeBuilder(
       pass.repeated.add(row.key);
     }
     pass.parents.set(row.key, parentKey);
+    const categorized =
+      grouping === "category" && row.categorizedChildSessions
+        ? new Set(row.categorizedChildSessions)
+        : undefined;
     const childSessionKeys =
       row.archived === true
         ? []
@@ -174,6 +178,7 @@ function createSessionTreeBuilder(
             ) ?? []
           ).filter(
             (key) =>
+              (!categorized?.has(key) || rowsByKey.has(key)) &&
               !isIndependentSessionRoot(rowsByKey.get(key), grouping, params.previewRoot) &&
               (params.isChildSessionVisible?.(row.key, key, rowsByKey.get(key)) ?? true),
           );

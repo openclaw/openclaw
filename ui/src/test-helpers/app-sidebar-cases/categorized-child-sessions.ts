@@ -39,6 +39,23 @@ it("shows a categorized Discord-spawned dashboard session on a cold sidebar with
   expect(sidebar.querySelector(`[data-session-key="${parentKey}"]`)).toBeNull();
 });
 
+it("omits the toggle when the only child is a categorized child of another agent", async () => {
+  const parentKey = "agent:main:parent";
+  const childKey = "agent:other:dashboard:child";
+  const harness = createSessionsHarness("main", [parentKey]);
+  const parent = harness.sessions.state.result!.sessions[0]!;
+  parent.childSessions = [childKey];
+  parent.categorizedChildSessions = [childKey];
+  harness.publish({ groups: ["Research"] });
+  const { sidebar } = await mountSidebar(
+    createGateway({} as GatewayBrowserClient),
+    harness.sessions,
+  );
+  expect(sidebar.querySelector(`[data-session-key="${parentKey}"]`)).not.toBeNull();
+  expect(sidebar.querySelector("[data-child-session-toggle]")).toBeNull();
+  expect(harness.list).not.toHaveBeenCalled();
+});
+
 it.each(["none", "project", "person", "category"] as const)(
   "places a categorized child loaded on expansion in %s mode",
   async (grouping) => {
@@ -49,6 +66,7 @@ it.each(["none", "project", "person", "category"] as const)(
     const harness = createSessionsHarness("main", [parentKey]);
     const parent = harness.sessions.state.result!.sessions[0]!;
     parent.childSessions = [categorizedKey, ordinaryKey, archivedKey];
+    parent.categorizedChildSessions = [categorizedKey, archivedKey];
     const child = (
       key: string,
       label: string,
@@ -83,7 +101,11 @@ it.each(["none", "project", "person", "category"] as const)(
     const find = sidebar.querySelector.bind(sidebar);
     const tree = `[data-session-tree="${parentKey}"]`;
     const ordinaryChild = () => find(`${tree} [data-session-key="${ordinaryKey}"]`);
-    find<HTMLButtonElement>("[data-child-session-toggle]")?.click();
+    const toggle = find<HTMLButtonElement>("[data-child-session-toggle]");
+    expect(toggle?.querySelector(".sidebar-child-session-toggle__count")?.textContent).toBe(
+      grouping === "category" ? "1" : "3",
+    );
+    toggle?.click();
     await waitForFast(() => expect(harness.list).toHaveBeenCalledOnce());
 
     const researchSelector = '[data-session-section="category:Research"]';
