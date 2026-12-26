@@ -4055,10 +4055,16 @@ describe("prepareCliRunContext", () => {
 
   it.each([
     { name: "a single-use session", singleUse: true, sessionId: "deleted-gemini-sid" },
-    { name: "a long message", singleUse: true, sessionId: undefined, padding: 37_000 },
+    { name: "a long message", singleUse: true, sessionId: undefined, padding: "文".repeat(37_000) },
+    {
+      name: "a long message full of quotes",
+      singleUse: true,
+      sessionId: undefined,
+      padding: '"'.repeat(50_000),
+    },
     { name: "the turn after a single-use session", singleUse: false, sessionId: undefined },
     { name: "recovery of a session it resumes", singleUse: false, sessionId: "live-gemini-sid" },
-  ])("prepares history for $name", async ({ singleUse, sessionId, padding = 0 }) => {
+  ])("prepares history for $name", async ({ singleUse, sessionId, padding = "" }) => {
     await withAuthenticatedHistory("google-gemini-cli", async (prepare) => {
       const { dir, sessionTarget } = fixture.session;
       await SessionManager.open(sessionTarget, dir).appendMessageAsync(
@@ -4089,7 +4095,7 @@ describe("prepareCliRunContext", () => {
       const context = await prepare({
         toolAuthorityFingerprint: "turn-authority",
         sessionKey: "agent:main:main",
-        prompt: `limited follow-up on @current.txt${"文".repeat(padding)}`,
+        prompt: `limited follow-up on @current.txt${padding}`,
         provider: "google-gemini-cli",
         model: "gemini-3.1-pro-preview",
         cliSessionId: sessionId,
@@ -4115,9 +4121,8 @@ describe("prepareCliRunContext", () => {
           : "earlier limited context in \\@notes.txt and \\@\u202fsecret.txt",
       );
       expect(context.openClawHistoryPrompt).toContain("limited follow-up on @current.txt");
-      expect(Buffer.byteLength(context.openClawHistoryPrompt ?? "")).toBeLessThan(
-        padding ? 116_000 : 39_000,
-      );
+      const quoted = JSON.stringify(context.openClawHistoryPrompt);
+      expect(Buffer.byteLength(quoted)).toBeLessThan(padding ? 116_000 : 39_000);
     });
   });
 

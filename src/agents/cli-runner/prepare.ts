@@ -1726,7 +1726,8 @@ async function prepareCliRunContextWithinReadFence(
         promptForHooks = current.renderPrompt(promptForHooks, preferResumableText);
       }
     }
-    const room = Math.floor((114_000 - Buffer.byteLength(historyPromptCurrentTurn)) / 3);
+    const quotedTurn = historyPromptCurrentTurn.replace(/["\\$`!]/gu, "$&$&");
+    const room = Math.floor((114_000 - Buffer.byteLength(quotedTurn)) / 3);
     const historyInput = shouldPrepareOpenClawHistoryPrompt
       ? await prepareCliSessionHistoryInput({
           messages: sessionPromptContext?.reseedMessages ?? [],

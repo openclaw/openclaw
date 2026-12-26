@@ -626,13 +626,11 @@ export async function prepareGeminiCliExecution(
 ): Promise<GeminiCliPreparedExecution | null> {
   const authCredential = readGeminiAuthProfileCredential(credential);
   const prepared = await prepareGeminiCliCredentialHome(ctx, authCredential);
-  const singleUse =
-    ctx.toolAvailability && ctx.isolatedCompletionSystemPrompt === undefined
-      ? { singleUseSession: true as const }
-      : {};
+  const singleUseSession =
+    Boolean(ctx.toolAvailability) && ctx.isolatedCompletionSystemPrompt === undefined;
   if (prepared) {
     return ctx.toolAvailability
-      ? { ...prepared, ...singleUse, toolAvailabilityEnforced: true }
+      ? { ...prepared, singleUseSession, toolAvailabilityEnforced: true }
       : prepared;
   }
   if (normalizeOptionalString(ctx.authProfileId)) {
@@ -641,7 +639,7 @@ export async function prepareGeminiCliExecution(
   return ctx.toolAvailability
     ? {
         ...(await prepareGeminiCliRestrictedSystemSettings(ctx, ctx.toolAvailability)),
-        ...singleUse,
+        singleUseSession,
       }
     : null;
 }
