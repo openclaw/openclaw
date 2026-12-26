@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { sql } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
@@ -701,6 +702,34 @@ it.each([
     }),
   );
   expect(result?.activeRows.every((row) => row.facts !== undefined)).toBe(true);
+});
+
+it("streams the retained runs between branch changes without reading discarded payloads", () => {
+  const db = projectionFixture(false);
+  const insert = createTranscriptEventInserter(db, "target");
+  const sequences = Array.from({ length: 67 }, (_, seq) => seq);
+  runSqliteImmediateTransactionSync(db, () => {
+    for (const seq of sequences) {
+      const parent = seq === 33 || seq === 66 ? seq - 2 : seq - 1;
+      const event = messageEvent(`m-${seq}`, seq === 0 ? null : `m-${parent}`, {
+        role: "user",
+        content: `body ${seq}`,
+      });
+      insert({ seq, eventJson: JSON.stringify(event), createdAt: seq });
+    }
+  });
+
+  const reads = trackSqliteStatementExecutions(db, ["events"], (query) =>
+    /\bfrom\s+"?transcript_events\b/i.test(query) ? "events" : null,
+  );
+  using _ = { [Symbol.dispose]: () => reads.restore() };
+  const plan = prepareStreamingProjection(db, "target");
+  const kept = sequences.filter((seq) => seq !== 32 && seq !== 65);
+  expect(plan?.activeRows.map((row) => row.eventSeq)).toEqual(kept);
+  expect(plan?.activeMessageCount).toBe(kept.length);
+  expect(reads.rowCounts.events).toBe(sequences.length + kept.length);
+  expect(reads.counts.events).toBe(4);
+  expect(Array.from(plan!.ftsRows, (row) => row.messageId)).toEqual(kept.map((seq) => `m-${seq}`));
 });
 
 it("reads prepared FTS payloads only as the consumer advances", () => {
