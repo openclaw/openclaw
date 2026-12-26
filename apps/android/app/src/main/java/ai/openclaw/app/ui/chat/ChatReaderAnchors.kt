@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.CHAT_HISTORY_TRUNCATION_SUFFIX
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatMessage
@@ -96,8 +97,7 @@ internal class ChatReaderAnchors(
       return stream
     }
     val refresh = refreshingReplies.firstOrNull { it.run == last.owner || (it.run.owner == owner && it.readerKey == last.readerKey) }
-    val replacement = stream != null && stream.readerKey != last.readerKey
-    val run = refresh?.run ?: stream?.owner?.takeUnless { replacement } ?: checkNotNull(last.owner)
+    val run = refresh?.run ?: stream?.takeIf { it.readerKey == last.readerKey }?.owner ?: checkNotNull(last.owner)
     val saved =
       history.rows.asReversed().firstNotNullOfOrNull { item ->
         val message = (item as? ChatTimelineItem.Message)?.message ?: return@firstNotNullOfOrNull null
@@ -115,10 +115,6 @@ internal class ChatReaderAnchors(
       return stream
     }
     if (refresh == null) {
-      if (replacement) {
-        SideEffect { held = live }
-        return stream
-      }
       LaunchedEffect(last.readerKey) {
         delay(REPLY_HANDOFF_TIMEOUT_MS)
         held = null
@@ -130,9 +126,19 @@ internal class ChatReaderAnchors(
     return acknowledged
   }
 
-  private val ChatReaderAnchor.renderedText: String get() = textLayout?.let { it.layoutInput.text.text }.orEmpty()
-
-  private fun Row.matchingText(prefix: String) = points.asSequence().filter { it.renderedText.startsWith(prefix) }
+  private fun Row.matchingText(
+    paragraph: String,
+    previewCharacter: Int? = null,
+  ): Sequence<ChatReaderAnchor> {
+    val cutoff = if (previewCharacter != null) points.lastOrNull { it.textLayout != null } else null
+    return points.asSequence().filter { point ->
+      val layout = point.textLayout ?: return@filter false
+      val rendered = layout.layoutInput.text.text
+      if (point !== cutoff || previewCharacter == null) return@filter rendered.startsWith(paragraph)
+      val preview = rendered.removeSuffix(CHAT_HISTORY_TRUNCATION_SUFFIX)
+      preview.startsWith(paragraph) || (preview.length > previewCharacter && paragraph.startsWith(preview))
+    }
+  }
 
   private fun Reading.bookmark(saved: ChatTimelineItem.Message): ReplyPosition? {
     val paragraph = text ?: return null
@@ -141,14 +147,7 @@ internal class ChatReaderAnchors(
     return ReplyPosition(chatTimelineItemKey(saved), paragraph, occurrence, offset, targetY, saved.message.truncated)
   }
 
-  private fun ReplyPosition.findPoint(row: Row): ChatReaderAnchor? {
-    val exact = row.matchingText(text).elementAtOrNull(occurrence)
-    if (exact != null || !truncated) return exact
-    return row
-      .matchingText(text.take(character + 1))
-      .filterNot { it.renderedText.startsWith(text) }
-      .maxByOrNull { it.renderedText.commonPrefixWith(text).length }
-  }
+  private fun ReplyPosition.findPoint(row: Row): ChatReaderAnchor? = row.matchingText(text, character.takeIf { truncated }).elementAtOrNull(occurrence)
 
   private fun ReplyPosition.restore(
     point: ChatReaderAnchor,

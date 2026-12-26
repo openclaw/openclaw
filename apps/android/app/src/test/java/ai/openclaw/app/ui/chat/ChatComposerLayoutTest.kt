@@ -1023,7 +1023,7 @@ class ChatComposerLayoutTest {
   fun savedPreviewKeepsYourPlaceWhenItCutsOffTheSameParagraph() = checkFinishedReply(truncated = true, singleParagraph = true)
 
   @Test
-  fun savedPreviewKeepsTheSecondCopyOfAPartiallySavedParagraph() = checkFinishedReply(truncated = true, repeated = true)
+  fun savedPreviewKeepsTheSecondCopyEvenAfterASimilarParagraph() = checkFinishedReply(truncated = true, repeated = true)
 
   @Test
   fun finishedReplyKeepsYourPlaceWhileAnotherRunContinues() = checkFinishedReply(otherRun = "other-device")
@@ -1032,10 +1032,19 @@ class ChatComposerLayoutTest {
   fun finishedReplyKeepsYourPlaceWhileAnotherLocalReplyAlsoFinishes() = checkFinishedReply(send = LocalSend.FinishOther)
 
   @Test
-  fun finishedReplyKeepsYourPlaceWhileAnotherLocalReplyStreams() = checkFinishedReply(send = LocalSend.StreamOther)
+  fun finishedReplyKeepsYourPlaceWhileAnotherLocalReplyStreams() = checkFinishedReply(send = LocalSend.StreamAfterFinish)
 
   @Test
-  fun jumpToLatestShowsTheOtherReplyWhileHistoryIsPending() = checkFinishedReply(send = LocalSend.JumpToOther)
+  fun blankReplyKeepsYourPlaceWhenAnotherLocalReplyStreamsBeforeCompletion() = checkFinishedReply(send = LocalSend.StreamBeforeFinish)
+
+  @Test
+  fun jumpToLatestShowsTheOtherReplyWhileHistoryIsPending() = checkFinishedReply(send = LocalSend.JumpAfterFinish)
+
+  @Test
+  fun jumpToLatestShowsTheOtherReplyBeforeCompletion() = checkFinishedReply(send = LocalSend.JumpBeforeFinish)
+
+  @Test
+  fun anotherStreamDoesNotRestartTheBlankReplyTimeout() = checkFinishedReply(send = LocalSend.NoFinish)
 
   @Test
   fun blankReplyKeepsYourPlaceWhenTheSendAcknowledgementChangesItsRunId() = checkFinishedReply(send = LocalSend.Acknowledge)
@@ -1046,7 +1055,7 @@ class ChatComposerLayoutTest {
   @Test
   fun finishedReplyKeepsYourPlaceWhenANewerMessageFillsTheScreen() = checkFinishedReply(newerParagraphs = 40)
 
-  private enum class LocalSend { Acknowledge, FinishOther, StreamOther, JumpToOther }
+  private enum class LocalSend { Acknowledge, FinishOther, StreamBeforeFinish, StreamAfterFinish, JumpBeforeFinish, JumpAfterFinish, NoFinish }
 
   private fun checkFinishedReply(
     truncated: Boolean = false,
@@ -1059,14 +1068,14 @@ class ChatComposerLayoutTest {
     selectReaderGateway()
     val rekey = send == LocalSend.Acknowledge
     val overlap = send != null && !rekey
-    val streaming = send == LocalSend.StreamOther || send == LocalSend.JumpToOther
+    val streaming = overlap && send != LocalSend.FinishOther
     val run = "reader-run"
     val liveId = if (rekey) "local-reader" else run
     val secondRun = "second-local"
     val acknowledgement = CompletableDeferred<String>()
     val count =
       when {
-        repeated -> 196
+        repeated -> 134
         singleParagraph -> 80
         else -> 40
       }
@@ -1074,7 +1083,13 @@ class ChatComposerLayoutTest {
     val continuous = singleParagraph || repeated
     val separator = if (continuous) " " else "\n\n"
     val paragraph = sentences.joinToString(separator)
-    val reply = if (repeated) "$paragraph\n\n$paragraph" else paragraph
+    val reply =
+      if (repeated) {
+        val similar = paragraph.replace(". ${sentences.last()}", "? ${sentences.last()}")
+        "$similar\n\n$paragraph\n\n$paragraph"
+      } else {
+        paragraph
+      }
     val tail = if (truncated && !repeated) separator + "More detail about the backup. ".repeat(285) else ""
     val live = reply + tail
     val introduction = if (truncated && !continuous) "Read this overview first.\n\n" else ""
@@ -1136,7 +1151,7 @@ class ChatComposerLayoutTest {
         }
       }
       composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, liveId, 1, reply, reply)) }
-      val copy = if (repeated) 1 else 0
+      val copy = if (repeated) 2 else 0
       composeRule.onAllNodesWithText(sentences.last(), substring = continuous, useUnmergedTree = true)[copy].assertIsDisplayed()
       readerTranscript().performTouchInput { swipeDown(startY = height * 0.25f, endY = height * 0.75f, durationMillis = 1_000) }
       composeRule.waitForIdle()
@@ -1145,6 +1160,18 @@ class ChatComposerLayoutTest {
       fun passage() = readerMarkerBounds(marker, substring = continuous, occurrence = copy)
 
       val reading = passage()
+
+      fun streamOtherReply() {
+        composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, secondRun, 1, null, "Another reply.")) }
+        composeRule.waitForIdle()
+        assertEquals("The newer stream must not displace the reader", reading, passage())
+      }
+
+      fun jumpToOtherReply() {
+        readerHeaderControl("Jump to latest").performClick()
+        composeRule.onNodeWithText("Another reply.", useUnmergedTree = true).assertIsDisplayed()
+      }
+
       val viewport = readerTranscript().getUnclippedBoundsInRoot()
       assertTrue("The selected sentence must be visible", reading.top >= viewport.top && reading.bottom <= viewport.bottom)
       assertReaderHeaderControl("Jump to latest")
@@ -1174,6 +1201,17 @@ class ChatComposerLayoutTest {
           composeRule.waitForIdle()
           assertEquals("The acknowledged run still owns the same reply", reading, passage())
         }
+        if (send == LocalSend.NoFinish) {
+          composeRule.mainClock.advanceTimeBy(1_200)
+          streamOtherReply()
+          composeRule.mainClock.advanceTimeBy(900)
+          composeRule.waitForIdle()
+          composeRule.onNodeWithText(marker, useUnmergedTree = true).assertDoesNotExist()
+          jumpToOtherReply()
+          return@withReaderHistory
+        }
+        if (send == LocalSend.StreamBeforeFinish || send == LocalSend.JumpBeforeFinish) streamOtherReply()
+        if (send == LocalSend.JumpBeforeFinish) return@withReaderHistory jumpToOtherReply()
         composeRule.runOnIdle {
           finished.set(true)
           controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, blankSequence + 1, assistantText = answer))
@@ -1181,16 +1219,8 @@ class ChatComposerLayoutTest {
         }
         composeRule.waitUntil { composeRule.runOnIdle { model.pendingRunCount.value == if (streaming) 1 else 0 } }
         assertEquals(if (streaming) secondRun else otherRun, model.chatSelectedActiveRunPresentation.value.runId)
-        if (streaming) {
-          composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, secondRun, 1, null, "Another reply.")) }
-          composeRule.waitForIdle()
-          assertEquals("The newer stream must not displace the reader", reading, passage())
-          if (send == LocalSend.JumpToOther) {
-            readerHeaderControl("Jump to latest").performClick()
-            composeRule.onNodeWithText("Another reply.", useUnmergedTree = true).assertIsDisplayed()
-            return@withReaderHistory
-          }
-        }
+        if (send == LocalSend.StreamAfterFinish || send == LocalSend.JumpAfterFinish) streamOtherReply()
+        if (send == LocalSend.JumpAfterFinish) return@withReaderHistory jumpToOtherReply()
         composeRule.mainClock.advanceTimeBy(3_000)
         assertEquals("Keep the selected passage while waiting for history", reading, passage())
       } finally {
