@@ -20,6 +20,7 @@ import {
 import * as engineTest from "../../../context-engine/registry.test-support.js";
 import type { CallGatewayOptions } from "../../../gateway/call.js";
 import * as sessionsDelete from "../../../gateway/server-methods/sessions-delete.js";
+import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import {
   claimAgentRunDelegatedAuthority,
   clearAgentRunContext,
@@ -2150,8 +2151,8 @@ describe("subagent registry lifecycle hardening", () => {
       childSessionIdentity: { ...childSessionIdentity },
     });
     const runs = new Map([[entry.runId, entry]]);
-    const gateway = { localEmbedded: false, trackExecution: <T>(run: () => T) => run() };
-    bindGatewayContextResolver(runs, () => gateway as never);
+    const gateway = createGatewayContext();
+    bindGatewayContextResolver(runs, () => gateway);
     const deleteGatewaySession = vi
       .spyOn(sessionsDelete, "deleteGatewaySession")
       .mockResolvedValue({

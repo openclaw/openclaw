@@ -48,16 +48,15 @@ const stopped = {
     endedAt: Date.now() - 2 * 60 * 60_000,
     outcome: { status: "error", error: "killed" },
   },
-  archiveAtMs: Date.now() - 60 * 60_000,
 } as const;
 
 it.each([
   ["whose delivery Stop already closed", { status: "not_required" }],
   [
-    "whose failed clean-up left a prepared reply waiting",
+    "whose failed clean-up left its withheld reply pending",
     { status: "pending", createdAt: Date.now() - 2 * 60 * 60_000, payload: { task: "lead" } },
   ],
-])("removes a stopped subagent %s once its retention ends", async (_name, delivery) => {
+])("sweeps a stopped subagent %s", async (_name, delivery) => {
   await withSweeperState(async () => {
     const entry = createArchivedSubagentSweeperRun({
       ...stopped,
