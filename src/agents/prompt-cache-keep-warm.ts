@@ -78,6 +78,7 @@ import { projectGenericReplayHistory } from "./embedded-agent-runner/replay-hist
 import { isSameModelSnapshot } from "./embedded-agent-runner/replay-model-snapshot.js";
 import { readModelSnapshotState } from "./embedded-agent-runner/replay-session-state.js";
 import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
+import { isLikelyContextOverflowError } from "./failover/context-overflow.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { nextRequestView, resolveHandoffMaxBytes } from "./harness/context-handoff.js";
 import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
@@ -316,6 +317,7 @@ async function readPlan(
       last &&
       model?.provider === held.route.provider &&
       model.model === held.route.model &&
+      held.result.tokensBefore >= IDLE_COMPACTION_MIN_PROMPT_TOKENS &&
       readStoredPromptCacheKeepWarm(entry, last.id, held.route).pings >= IDLE_COMPACTION_PINGS &&
       matchesIdleCompactionHistory(held, heldScope, manager, branch)
     ) {
@@ -1506,8 +1508,11 @@ async function writeEarlySummary(
   });
   if (!outcome.ok) {
     if (!outcome.cancelled) {
-      if (outcome.sent) {
-        state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);
+      const retryAt = Date.now() + PROVIDER_BACKOFF_MS;
+      if (outcome.sent && isLikelyContextOverflowError(formatErrorMessage(outcome.error))) {
+        state.earlyPausedUntil.set(earlyPauseKey(session), retryAt);
+      } else if (outcome.sent) {
+        state.providerBackoffUntil.set(series.route.provider, retryAt);
       }
       log.warn(
         `Early compaction summary failed for ${redactIdentifier(candidate.sessionKey)}: ${formatErrorMessage(outcome.error)}`,

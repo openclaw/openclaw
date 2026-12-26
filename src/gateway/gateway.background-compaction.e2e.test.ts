@@ -38,7 +38,7 @@ const held: Array<() => void> = [];
 let measured = 1_000;
 let plugins: "memory" | undefined;
 let retention: "short" | "none" = "short";
-let summaries: "hold" | "write" | "fail" | "unusable" = "hold";
+let summaries: "hold" | "write" | "fail" | "too long" | "unusable" = "hold";
 let outputTokens = 20;
 let notes: "write" | "hold" | "fail" = "write";
 
@@ -119,12 +119,18 @@ const chat = createChatFixture("background-compaction", {
   respond: async (body, _sessionId, response) => {
     if (body.includes(SUMMARY_REQUEST)) {
       requests.push("summary");
-      if (summaries === "fail") {
+      if (summaries === "fail" || summaries === "too long") {
         response.writeHead(400, { "content-type": "application/json" });
         response.end(
           JSON.stringify({
             type: "error",
-            error: { type: "invalid_request_error", message: "summary refused" },
+            error: {
+              type: "invalid_request_error",
+              message:
+                summaries === "fail"
+                  ? "summary refused"
+                  : "prompt is too long: 201000 tokens > 200000",
+            },
           }),
         );
         return undefined;
@@ -350,6 +356,25 @@ it("summarizes in front of the request when the early summary failed", async () 
   requests.length = 0;
   await send(key, "Asked at the trigger", 5_000);
   expect(requests).toEqual(["summary", "answer"]);
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("keeps other chats going when the provider refuses one early summary as too long", async () => {
+  await start();
+  const key = "agent:main:too-long";
+  summaries = "too long";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(promptCacheKeepWarmState.earlyPausedUntil.size).toBe(1));
+  await settled();
+  expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+  summaries = "write";
+  const other = "agent:main:other";
+  await fill(other, ABOVE_EARLY_MARK);
+  await until(() => expect(stored(other)?.idleSummary).toBeDefined());
+  requests.length = 0;
+  await send(key, "Next question", ABOVE_TRIGGER);
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["answer", "summary", "answer"]);
   expect(compactions(key)).toBe(1);
 }, 180_000);
 

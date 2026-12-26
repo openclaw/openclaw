@@ -1566,6 +1566,13 @@ describe("keep-warm eligibility", () => {
       heldBefore: true,
       slot: "ping",
     },
+    {
+      name: "a session below the idle summary size that holds its early summary",
+      promptTokens: 140_000,
+      heldBefore: true,
+      keepsHeld: true,
+      slot: "ping",
+    },
     // Its history fits whole, so no switch view reads the other model's summary: it retires and
     // this route takes its own summary slot.
     {
@@ -2179,7 +2186,7 @@ describe("keep-warm eligibility", () => {
             });
           }
         } else if (!("pending" in row && row.pending === "alias") && !("heldOther" in row)) {
-          expect(held).toBeUndefined();
+          expect(held?.result.summary).toBe("keepsHeld" in row ? "held" : undefined);
           if (row.slot !== "summary") {
             expect(scheduled).not.toHaveBeenCalled();
           }

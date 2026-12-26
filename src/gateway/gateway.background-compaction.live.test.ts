@@ -475,7 +475,7 @@ describeLive("background compaction with a real model", () => {
     expect(await reply(key)).toContain(OLD_FACT);
   }, 1_500_000);
 
-  it("writes four summaries side by side and survives a stop", async () => {
+  it("writes the summaries of four chats that finish together and survives a stop", async () => {
     await start(true);
     const keys = [1, 2, 3, 4].map((index) => `agent:main:side-${index}`);
     await Promise.all(keys.map((key) => fill(key, NEAR_TRIGGER)));
