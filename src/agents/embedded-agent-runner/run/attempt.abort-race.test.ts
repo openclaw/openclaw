@@ -286,6 +286,7 @@ it.each(approvalCases)(
     const atStreamSettlement = vi.fn();
     const onAttemptTimeout = vi.fn();
     const onBlockReply = vi.fn();
+    const streamPresentation = vi.fn();
     const onToolStreamBoundary = vi.fn();
     const onApproval = vi.fn(() => {
       entered.resolve();
@@ -330,8 +331,11 @@ it.each(approvalCases)(
         },
         onBlockReply,
         onToolStreamBoundary,
+        onAssistantMessageStart: streamPresentation,
+        onPartialReply: streamPresentation,
         blockReplyBreak: "message_end",
         onBlockReplyFlush: async (event) => {
+          streamPresentation(event?.reason);
           if (mode === "deadline" && event?.reason === "pre_compaction") {
             atStreamSettlement(subscription.getLastToolError()?.errorCode);
             delivery.resolve();
@@ -369,6 +373,9 @@ it.each(approvalCases)(
           expect(subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
         }
       } else {
+        if (mode === "abort") {
+          expect(streamPresentation).toHaveBeenCalledExactlyOnceWith("tool_start");
+        }
         controller.abort(restart ? createAgentRunRestartAbortError() : undefined);
         expect(subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
       }
@@ -376,11 +383,13 @@ it.each(approvalCases)(
       const result = await attempt;
       expect(onAttemptTimeout).toHaveBeenCalledTimes(budgetExpires ? 1 : 0);
       expect(result.terminal.kind).toBe(terminal);
-      const recovered =
-        mode === "budget deadline" || mode === "abort" || mode === "deadline after answer";
+      const recovered = mode === "budget deadline" || mode === "deadline after answer";
       const answer =
         mode === "deadline after answer" ? "Already answered." : "queued answer".padEnd(128, ".");
-      expect(result.assistantTexts).toEqual(recovered ? [answer] : []);
+      expect(result.assistantTexts).toEqual(recovered || mode === "abort" ? [answer] : []);
+      if (mode === "abort") {
+        expect.soft(streamPresentation).toHaveBeenCalledExactlyOnceWith("tool_start");
+      }
       if (recovered) {
         expect(onBlockReply).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ text: answer }),
@@ -412,14 +421,16 @@ it.each(approvalCases)(
           assistant: result.lastAssistant,
           abortSignal: controller.signal,
         });
-        const payloads = buildEmbeddedRunPayloads({
+        const payloadInput = {
           sessionKey: "agent:main:triage:cleanup",
+          runAborted: terminal === "aborted",
           runStopReason: outcome.stopReason,
           assistantTexts: result.assistantTexts,
           lastAssistant: result.lastAssistant,
           sourceReplyDeliveryState: result.sourceReplyDeliveryState,
           lastToolError: result.lastToolError,
-        });
+        };
+        const payloads = buildEmbeddedRunPayloads(payloadInput);
         const warning = expect.objectContaining({
           text: expect.stringContaining("delivery is unconfirmed"),
         });
@@ -430,6 +441,11 @@ it.each(approvalCases)(
           expect(getReplyPayloadMetadata(status)?.hostNotice).toBe(true);
           expect(status.text).toContain("Gateway restarting…");
           expect(status).toEqual(warning);
+          if (mode === "restart before end") {
+            expect(
+              buildEmbeddedRunPayloads({ ...payloadInput, sourceReplyDeliveryState: "pending" }),
+            ).toEqual(payloads);
+          }
         } else {
           expect(payloads).toEqual(
             recovered ? [expect.objectContaining({ text: answer }), warning] : [warning],
@@ -454,6 +470,9 @@ it.each(approvalCases)(
       }
       await subscription.waitForPendingEvents();
       expect(onBlockReply).toHaveBeenCalledTimes(recovered ? 1 : 0);
+      if (mode === "abort") {
+        expect(streamPresentation).toHaveBeenCalledExactlyOnceWith("tool_start");
+      }
       expect(lifecycle).toHaveLength(emitsEnd ? 1 : 0);
       expect(subscription.didSendDeterministicApprovalPrompt()).toBe(grace);
       expect(subscription.getLastToolError()).toEqual(result.lastToolError);

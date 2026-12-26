@@ -128,6 +128,9 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
       }
       case "message_update":
         void scheduleEvent(evt, () => {
+          if (ctx.state.approvalDeliveryClosed === "abort") {
+            return undefined;
+          }
           emitWidgetInputPreview(ctx, widgetPreview);
           return handleMessageUpdate(ctx, evt);
         });

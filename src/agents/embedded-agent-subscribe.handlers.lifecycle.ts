@@ -548,6 +548,10 @@ export function handleAgentEnd(
     if (ctx.state.unsubscribed) {
       return undefined;
     }
+    if (ctx.state.approvalDeliveryClosed === "abort") {
+      finalizeAgentEnd();
+      return emitLifecycleTerminalOnce();
+    }
     if (decision?.suppressTerminalDelivery === true) {
       ctx.clearAssistantStream();
       ctx.clearDeferredBlockReplies();

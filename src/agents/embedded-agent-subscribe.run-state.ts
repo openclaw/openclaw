@@ -206,7 +206,7 @@ export class EmbeddedAgentSubscribeState {
   };
   waitingForTerminal = false;
   declare terminalApprovalWait?: Promise<void> | "expired";
-  approvalDeliveryClosed = false;
+  declare approvalDeliveryClosed?: "attempt" | "abort";
   pendingApprovalAtCutoff = false;
   declare unconfirmedApproval?: "current" | "earlier";
   approvalLifecycleWarningPending = false;
@@ -237,9 +237,11 @@ export class EmbeddedAgentSubscribeState {
   deterministicApprovalPromptSent = false;
   declare lastAssistant?: AssistantHistoryMessage;
 
-  interruptApprovalDelivery(scope: "delivery" | "attempt" = "attempt") {
-    this.approvalDeliveryClosed ||= scope === "attempt";
+  interruptApprovalDelivery(scope: "delivery" | "attempt" | "abort" = "attempt") {
     const delivery = this.approvalDelivery;
+    if (scope !== "delivery") {
+      this.approvalDeliveryClosed ??= delivery ? scope : "attempt";
+    }
     this.pendingApprovalAtCutoff ||=
       this.deterministicApprovalPromptPending || (delivery?.prompts ?? 0) > 0;
     if (delivery) {

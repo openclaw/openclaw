@@ -390,6 +390,15 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     return error ? { ...error } : undefined;
   };
 
+  const interruptApprovalDelivery = (reason?: "abort") => {
+    const pending = state.interruptApprovalDelivery(reason);
+    if (state.approvalDeliveryClosed === "abort") {
+      clearAssistantStream();
+      clearDeferredBlockReplies();
+    }
+    return pending;
+  };
+
   const unsubscribe = () => {
     if (state.unsubscribed) {
       return;
@@ -460,9 +469,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     getLastCompactionTokensAfter: () => state.lastCompactionTokensAfter,
     getAssistantTurnCount: () => state.assistantTurnCount,
     waitForPendingEvents: replyDelivery.waitForPendingEvents,
-    ...(params.onToolResult && {
-      interruptApprovalDelivery: () => state.interruptApprovalDelivery(),
-    }),
+    ...(params.onToolResult && { interruptApprovalDelivery }),
     flushPartialAssistantText,
     getItemLifecycle: () => ({
       startedCount: state.itemStartedCount,

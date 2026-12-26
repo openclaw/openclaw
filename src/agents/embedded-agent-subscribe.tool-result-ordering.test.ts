@@ -1102,6 +1102,14 @@ describe("tool result ordering", () => {
       expect(silent.map((payload) => payload.text)).toEqual([
         "⚠️ Approval message delivery is unconfirmed. The message may still arrive.",
       ]);
+      const pending = buildEmbeddedRunPayloads({
+        assistantTexts: ["Do not take over this reply."],
+        lastAssistant: undefined,
+        sessionKey: "agent:main:ordering",
+        lastToolError,
+        sourceReplyDeliveryState: "pending",
+      });
+      expect(pending).toEqual(silent);
     } finally {
       notice.resolve();
       await h.subscription.waitForPendingEvents();

@@ -173,12 +173,12 @@ async function runSettledPhase(
   };
   const runSignal = input.runAbortController.signal;
   let releasedEvents: Promise<void> | undefined;
-  const stopWaitingForApproval = () => {
-    releasedEvents ??= interruptApprovalDelivery?.();
+  const stopWaitingForApproval = (reason?: "abort") => {
+    releasedEvents ??= interruptApprovalDelivery?.(reason);
   };
   const onAbort = () => {
     if (!isFailureFreeRunBudgetTimeout()) {
-      stopWaitingForApproval();
+      stopWaitingForApproval("abort");
     }
   };
   if (interruptApprovalDelivery) {
@@ -192,7 +192,7 @@ async function runSettledPhase(
 
     const runBudgetTimeoutTerminal = isFailureFreeRunBudgetTimeout();
     if (runSignal.aborted && !runBudgetTimeoutTerminal) {
-      stopWaitingForApproval();
+      stopWaitingForApproval("abort");
     }
     const drainPendingEventsBounded = (afterRunBudgetTimeout: boolean) =>
       joinWithRunLivenessDeadline({

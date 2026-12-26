@@ -79,7 +79,9 @@ export function handleMessageStart(
   ctx.resetAssistantMessageState(ctx.state.assistantTexts.length);
   ctx.state.assistantMessageStartIndex = ctx.state.assistantMessageIndex;
   ctx.state.assistantReplyToId = sourceMessageId;
-  emitAssistantMessageStart(ctx);
+  if (ctx.state.approvalDeliveryClosed !== "abort") {
+    emitAssistantMessageStart(ctx);
+  }
 }
 
 export function handleMessageEnd(
@@ -122,6 +124,7 @@ export function handleMessageEnd(
   ctx.state.assistantTurnCount += 1;
   const assistantMessage = msg;
   const assistantPhase = resolveAssistantMessagePhase(assistantMessage);
+  const aborted = ctx.state.approvalDeliveryClosed === "abort";
   const suppressVisibleAssistantOutput = assistantPhase === "commentary";
   const suppressDeterministicApprovalOutput = shouldSuppressDeterministicApprovalOutput(ctx.state);
   const suppressSourceReplyOutput = shouldSuppressSourceReplyOutput(ctx, assistantMessage);
@@ -142,12 +145,15 @@ export function handleMessageEnd(
       }),
       ctx.params.sessionKey,
     );
-  if (!suppressSourceReplyOutput) {
+  if (!aborted && !suppressSourceReplyOutput) {
     emitReasoningEnd(ctx);
   }
   ctx.noteLastAssistant(assistantMessage);
   ctx.state.keptAnswer = undefined;
   if (suppressVisibleAssistantOutput) {
+    if (aborted) {
+      return;
+    }
     appendRawMessage(() => extractEmbeddedAssistantText(assistantMessage));
     emitAssistantCommentaryStreamData(ctx, assistantMessage, true);
     const suppressedTrimmedReasoning = ctx.state.includeReasoning
@@ -238,8 +244,17 @@ export function handleMessageEnd(
       : "";
   ctx.resetPartialReplyDirectives();
   const parsedText = parseReplyDirectives(text);
-  recordPendingAssistantReplyDirectives(ctx.state, parsedText);
   const cleanedText = parsedText.text;
+  const finalAssistantText = ctx.params.silentExpected ? "" : cleanedText;
+  if (aborted) {
+    ctx.finalizeAssistantTexts({
+      text: finalAssistantText,
+      addedDuringMessage: ctx.state.assistantTexts.length > ctx.state.assistantTextBaseline,
+      chunkerHasBuffered: false,
+    });
+    return;
+  }
+  recordPendingAssistantReplyDirectives(ctx.state, parsedText);
   const { mediaUrls } = resolveSendableOutboundReplyParts(parsedText, { text: "" });
   const managedMediaUrls = resolveManagedStreamMediaUrls(ctx.state, mediaUrls);
 
@@ -320,7 +335,6 @@ export function handleMessageEnd(
     );
   }
 
-  const finalAssistantText = ctx.params.silentExpected ? "" : cleanedText;
   const lastVisibleItemRecorded =
     lastSourceIndex !== undefined &&
     ctx.state.lastAssistantTextMessageIndex >= ctx.state.assistantMessageStartIndex &&
