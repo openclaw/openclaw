@@ -197,7 +197,7 @@ See [Set up Discord notifications](/channels/discord/sessions-and-events#receive
 
 ### Tests arrive but approval requests do not
 
-Reload the Control UI once. Your device and your role need `operator.approvals` and `operator.read`, and you must be allowed to see that request.
+Reload the Control UI once. Your device needs `operator.approvals` and `operator.read`, and so does your role unless this browser signed in as the Gateway owner with the current Gateway token or password. You must also be allowed to see that request.
 
 If one app switches between Gateways, check the [shared key and public address](#use-more-than-one-gateway-on-one-phone).
 

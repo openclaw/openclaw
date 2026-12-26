@@ -525,6 +525,7 @@ export async function prepareGatewayKernelState(params: {
       bootId,
       cfg: cfgAtStart,
       getRuntimeConfig,
+      readSharedGatewaySessionGeneration: sharedGatewaySessionGenerationState.reader,
     }),
   );
   const transportBridge = createGatewayTransportBridge();

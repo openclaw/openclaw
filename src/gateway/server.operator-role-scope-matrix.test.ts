@@ -503,7 +503,20 @@ it.for(COLUMNS)("owner HTTP and Web Push base contract / %s", async (column) => 
           .soft(profile, `${column}/${method}`)
           .toBe(column === "default" && method === "none" ? null : "gateway-owner");
       }
-      const push = listCurrentWebPushTargets({
+      const operator = { token: "fixture", role: "operator", scopes: RW, createdAtMs: 1 };
+      const pairedDevice = {
+        deviceId: "scope-device",
+        publicKey: "fixture",
+        roles: ["operator"],
+        approvedScopes: RW,
+        scopes: RW,
+        createdAtMs: 1,
+        approvedAtMs: 1,
+        tokens: { operator },
+      };
+      const generation = "scope-matrix-generation";
+      const facts: Parameters<typeof listCurrentWebPushTargets>[0] = {
+        sharedGatewaySessionGeneration: generation,
         cfg,
         profile: catalog,
         sessions: new Map(),
@@ -522,24 +535,25 @@ it.for(COLUMNS)("owner HTTP and Web Push base contract / %s", async (column) => 
             updatedAtMs: 1,
           },
         ],
+        pairedDevices: [pairedDevice],
+        requiredScopes: ["operator.read"],
+      };
+      const legacy = listCurrentWebPushTargets(facts);
+      console.log("SCOPE_PUSH", JSON.stringify({ column, eligible: legacy.length }));
+      expect(legacy, "unissued legacy device").toHaveLength(column === "default" ? 0 : 1);
+
+      const current = listCurrentWebPushTargets({
+        ...facts,
         pairedDevices: [
           {
-            deviceId: "scope-device",
-            publicKey: "fixture",
-            roles: ["operator"],
-            approvedScopes: RW,
-            scopes: RW,
-            createdAtMs: 1,
-            approvedAtMs: 1,
+            ...pairedDevice,
             tokens: {
-              operator: { token: "fixture", role: "operator", scopes: RW, createdAtMs: 1 },
+              operator: { ...operator, issuer: { kind: "shared-gateway-auth", generation } },
             },
           },
         ],
-        requiredScopes: ["operator.read"],
       });
-      console.log("SCOPE_PUSH", JSON.stringify({ column, eligible: push.length }));
-      expect(push).toHaveLength(column === "default" ? 0 : 1);
+      expect(current, "device with current shared-gateway-auth issuer").toHaveLength(1);
     } finally {
       catalog.release();
     }

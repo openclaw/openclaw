@@ -2,7 +2,9 @@ import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isDeviceTokenIssuerCurrent } from "../infra/device-pairing-token-policy.js";
 import { withCurrentDevicePairingSnapshot } from "../infra/device-pairing-worker.js";
 import { hasEffectivePairedDeviceRole, type PairedDevice } from "../infra/device-pairing.js";
 import {
@@ -45,10 +47,12 @@ export type CurrentWebPushTarget = {
   userProfileId: string | null;
   profile: GatewayClient["preparedSessionProfile"];
   principal: OpenClawIdTunnelPrincipal | undefined;
+  localOwner?: true;
   preferences: ReturnType<typeof resolveEffectiveWebPushPreferences>;
 };
 
 export type WebPushAuthority = NotificationAuthoritySnapshot & {
+  sharedGatewaySessionGeneration?: string;
   subscriptions: readonly BoundWebPushSubscription[];
   pairedDevices: readonly PairedDevice[];
   profile: Awaited<ReturnType<typeof prepareUserProfileCatalog>> | undefined;
@@ -58,7 +62,10 @@ export type WebPushAuthority = NotificationAuthoritySnapshot & {
 };
 
 export function currentPushDevice(
-  params: Pick<WebPushAuthority, "cfg" | "profile" | "devicePeer" | "principal"> & {
+  params: Pick<
+    WebPushAuthority,
+    "cfg" | "profile" | "devicePeer" | "principal" | "sharedGatewaySessionGeneration"
+  > & {
     requiredScopes: readonly string[];
     visibilityScopes?: readonly string[];
   },
@@ -73,8 +80,10 @@ export function currentPushDevice(
   const profile = binding.userProfileId
     ? params.profile?.readCurrentIdentity(binding.userProfileId)
     : undefined;
+  const roleEnforced = isOperatorRoleEnforcedFor(cfg, operatorRoleSubject(profile));
   let principal: OpenClawIdTunnelPrincipal | undefined;
   let tokenScopes: readonly string[] | undefined;
+  let isLocalOwner = false;
   if (binding.openclawIdPrincipal) {
     principal = admitRecordedOpenClawIdPrincipal(binding.openclawIdPrincipal) ?? undefined;
     if (!principal) {
@@ -104,6 +113,13 @@ export function currentPushDevice(
       return undefined;
     }
     tokenScopes = operatorToken.scopes;
+    isLocalOwner =
+      roleEnforced &&
+      !peerKey &&
+      profile?.profileId === GATEWAY_OWNER_PROFILE_ID &&
+      operatorToken.issuer?.kind === "shared-gateway-auth" &&
+      isDeviceTokenIssuerCurrent(operatorToken, params.sharedGatewaySessionGeneration) &&
+      !operatorToken.person;
   }
 
   const storedProfileId = binding.userProfileId;
@@ -117,11 +133,7 @@ export function currentPushDevice(
   const rolePolicy = openclawIdSubjectRolePolicy(principal, () =>
     userProfileId && profile ? notificationRecipientRolePolicy(cfg, profile) : undefined,
   );
-  if (
-    isOperatorRoleEnforcedFor(cfg, operatorRoleSubject(profile)) &&
-    !rolePolicy &&
-    principal?.kind !== "owner"
-  ) {
+  if (roleEnforced && !rolePolicy && principal?.kind !== "owner" && !isLocalOwner) {
     return undefined;
   }
   const scopesAllowed = (requestedScopes: readonly string[]) =>
@@ -149,6 +161,7 @@ export function currentPushDevice(
     userProfileId,
     profile,
     principal,
+    ...(isLocalOwner ? { localOwner: true as const } : {}),
   };
 }
 
@@ -182,14 +195,18 @@ export function listCurrentWebPushTargets(
 export async function sendWebPushTest(
   getRuntimeConfig: () => OpenClawConfig,
   payload: { title: string; body: string },
+  readSharedGatewaySessionGeneration?: () => string | undefined,
 ) {
   const send = await prepareWebPushNotificationSender();
-  const results = await withCurrentWebPushAuthority({ getRuntimeConfig }, (authority) => {
-    const subscriptions = listCurrentWebPushTargets({ ...authority, requiredScopes: [] }).map(
-      (target) => target.subscription,
-    );
-    return { start: () => send({ subscriptions, payload }) };
-  });
+  const results = await withCurrentWebPushAuthority(
+    { getRuntimeConfig, readSharedGatewaySessionGeneration },
+    (authority) => {
+      const subscriptions = listCurrentWebPushTargets({ ...authority, requiredScopes: [] }).map(
+        (target) => target.subscription,
+      );
+      return { start: () => send({ subscriptions, payload }) };
+    },
+  );
   return results ?? [];
 }
 
@@ -197,6 +214,7 @@ export async function withCurrentWebPushAuthority<T>(
   params: {
     stateDir?: string;
     getRuntimeConfig: () => OpenClawConfig;
+    readSharedGatewaySessionGeneration?: () => string | undefined;
     sessionKeys?: readonly string[];
     agentId?: string;
     preparePublication?: () => Promise<void>;
@@ -258,6 +276,7 @@ export async function withCurrentWebPushAuthority<T>(
               const cfg = params.getRuntimeConfig();
               const action = prepare({
                 cfg,
+                sharedGatewaySessionGeneration: params.readSharedGatewaySessionGeneration?.(),
                 devicePeer,
                 principal,
                 subscriptions: currentSubscriptions,
@@ -368,14 +387,22 @@ export function webPushTargetClient(target: CurrentWebPushTarget): GatewayClient
 }
 
 export function pushDeviceClient(
-  target: Pick<CurrentWebPushTarget, "profile" | "principal" | "userProfileId" | "scopes">,
+  target: Pick<
+    CurrentWebPushTarget,
+    "profile" | "principal" | "localOwner" | "userProfileId" | "scopes"
+  >,
   deviceId: string,
   platform: "ios" | "web",
 ): GatewayClient {
   const version = `${platform}-push`;
+  const internal = target.principal
+    ? { openclawIdPrincipal: target.principal }
+    : target.localOwner
+      ? { operatorRoleActor: { kind: "system" as const } }
+      : undefined;
   return {
     preparedSessionProfile: target.profile,
-    ...(target.principal ? { internal: { openclawIdPrincipal: target.principal } } : {}),
+    ...(internal ? { internal } : {}),
     connect: {
       minProtocol: 1,
       maxProtocol: 1,
