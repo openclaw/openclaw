@@ -322,6 +322,12 @@ export function projectChatTranscript(
   const isWorkExpanded = (key: string) =>
     getExplicitToolExpansion(expandedToolCards, key) ??
     Boolean(readerExpandedWork?.has(key) || expandedToolCards.get(key));
+  const transcriptIndex = projectTranscriptIndex(
+    transcriptChain,
+    expandedToolCards,
+    props,
+    readerExpandedWork,
+  );
   const {
     messageRowKeysById,
     transcriptMessageKeys,
@@ -330,7 +336,7 @@ export function projectChatTranscript(
     positionIndex,
     rows,
     liveItem,
-  } = projectTranscriptIndex(transcriptChain, expandedToolCards, props, readerExpandedWork);
+  } = transcriptIndex;
   const questionPrompts = indexQuestionPrompts(props.questionPrompts);
   const toolExpanded = (id: string, card?: ToolCard) =>
     props.inlineCommands?.readInlineToolExpansion(expandedToolCards, id, card) ??
@@ -604,9 +610,33 @@ export function projectChatTranscript(
     props.replyMessageAccess?.navigationId ?? "",
   ]);
   transcript.entryAnimations.project(chatItems, realtimeConversation.replacedCaptionIds());
+  // Find hides turns that may cross a saved history cut. Resolve the full
+  // transcript only when a preview or reply navigation needs it.
+  let fullTranscript = searchFiltering
+    ? undefined
+    : { chain: transcriptChain, index: transcriptIndex };
+  const getFullTranscript = () => {
+    if (!fullTranscript) {
+      const chain = projectTranscriptChain(
+        buildCachedChatItems({ ...chatItemsInput, searchOpen: false, searchQuery: undefined }),
+        { ...transcriptChainOptions, searchActive: false, session: activeSession },
+      );
+      fullTranscript = {
+        chain,
+        index: projectTranscriptIndex(chain, expandedToolCards, props, readerExpandedWork),
+      };
+    }
+    return fullTranscript;
+  };
   state.talkHistory = !talkHistory.displayedTails?.size
     ? undefined
-    : { saved: props.messages, displayed: talkHistory.messages, visible: messageRowKeysById };
+    : {
+        saved: props.messages,
+        displayed: talkHistory.messages,
+        get visible() {
+          return getFullTranscript().index.messageRowKeysById;
+        },
+      };
   transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
     messages: props.messages,
     search: search.open ? { query: search.query.trim(), empty: noSearchHistoryRows } : null,
@@ -768,22 +798,8 @@ export function projectChatTranscript(
   state.transcriptRenderContext.threadMediaMessages = snapshot.threadMediaMessages;
   state.transcriptRenderContext.onSetReply = props.onSetReply;
   state.transcriptRenderContext.onOpenReply = (replyToId) => {
-    const targetChain = searchFiltering
-      ? projectTranscriptChain(
-          buildCachedChatItems({ ...chatItemsInput, searchOpen: false, searchQuery: undefined }),
-          {
-            ...transcriptChainOptions,
-            searchActive: false,
-            session: activeSession,
-          },
-        )
-      : transcriptChain;
-    const targetSources =
-      targetChain === transcriptChain
-        ? loadedReplySources
-        : projectTranscriptIndex(targetChain, expandedToolCards, props, readerExpandedWork)
-            .loadedReplySources;
-    const loaded = targetSources.has(replyToId);
+    const { chain: targetChain, index } = getFullTranscript();
+    const loaded = index.loadedReplySources.has(replyToId);
     if (loaded) {
       expandReplyTargetWork(targetChain.transcriptItems, expandedToolCards, replyToId);
     }
