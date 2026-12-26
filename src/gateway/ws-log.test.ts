@@ -307,53 +307,61 @@ test.each([
   ["regular", "assistant", { media: 2, textChars: 25 }, "textChars"],
   ["regular", "tool", { tool: "start:fetch", call: "12345678…9abc" }, "metaChars"],
   ["regular", "lifecycle", { phase: "abort", aborted: true, err: true }, null],
+  ["regular", "lifecycle", { phase: "end", aborted: true }, null, "aborted"],
+  ["regular", "lifecycle", { phase: "end", aborted: true, err: true }, null, "timeout"],
+  ["regular", "lifecycle", { phase: "error", aborted: true, err: true }, null],
   ["regular", "compaction", { phase: "start", aborted: true, err: true, outcome: "failed" }, null],
-] as const)("keeps %s %s events private", (scope, stream, expected, countField) => {
-  const incognito = scope === "incognito";
-  const marker = "synthetic-private-content";
-  const privateData = { text: marker, meta: marker, error: marker, reason: marker };
-  setLogStyle("full");
-  setLoggerOverride({ level: "silent", consoleLevel: "info" });
-  const output = captureConsole();
-  const summary = summarizeAgentEventForWsLog({
-    runId: incognito ? "private-run" : "12345678-1234-1234-1234-123456789abc",
-    sessionKey: incognito ? "agent:main:dashboard:incognito-synthetic" : "agent:main:thread-1",
-    stream,
-    seq: 2,
-    data: incognito
-      ? privateData
-      : {
-          ...privateData,
-          outcome: "failed",
-          aborted: true,
-          phase: stream === "lifecycle" ? "abort" : "start",
-          name: "fetch",
-          toolCallId: "12345678-1234-1234-1234-123456789abc",
-          mediaUrls: ["a", "b"],
-        },
-  });
-  logWs("out", "event", { event: "agent", ...summary });
-  expect(output).toHaveBeenCalled();
-  expect(JSON.stringify(output.mock.calls)).not.toContain(marker);
-  const expectedSummary = {
-    run: incognito ? "private-run" : "12345678…9abc",
-    agent: "main",
-    session: incognito ? "dashboard:incognito-synthetic" : "thread-1",
-    stream,
-    aseq: 2,
-    ...expected,
-  };
-  if (incognito) {
-    expect(summary).toEqual(expectedSummary);
-  } else {
-    expect(summary).toMatchObject(expectedSummary);
-  }
-  expect(summary).not.toHaveProperty("text");
-  expect(summary).not.toHaveProperty("error");
-  if (countField) {
-    expect(output).toHaveBeenLastCalledWith(expect.stringContaining(`${countField}=25`));
-  }
-});
+] as const)(
+  "keeps %s %s events private",
+  (scope, stream, expected, countField, stopReason?: string) => {
+    const incognito = scope === "incognito";
+    const marker = "synthetic-private-content";
+    const privateData = { text: marker, meta: marker, error: marker, reason: marker };
+    setLogStyle("full");
+    setLoggerOverride({ level: "silent", consoleLevel: "info" });
+    const output = captureConsole();
+    const summary = summarizeAgentEventForWsLog({
+      runId: incognito ? "private-run" : "12345678-1234-1234-1234-123456789abc",
+      sessionKey: incognito ? "agent:main:dashboard:incognito-synthetic" : "agent:main:thread-1",
+      stream,
+      seq: 2,
+      data: incognito
+        ? privateData
+        : {
+            ...privateData,
+            outcome: "failed",
+            aborted: true,
+            phase: "phase" in expected ? expected.phase : "start",
+            ...(stopReason ? { stopReason } : {}),
+            name: "fetch",
+            toolCallId: "12345678-1234-1234-1234-123456789abc",
+            mediaUrls: ["a", "b"],
+          },
+    });
+    logWs("out", "event", { event: "agent", ...summary });
+    expect(output).toHaveBeenCalled();
+    expect(JSON.stringify(output.mock.calls)).not.toContain(marker);
+    const expectedSummary = {
+      run: incognito ? "private-run" : "12345678…9abc",
+      agent: "main",
+      session: incognito ? "dashboard:incognito-synthetic" : "thread-1",
+      stream,
+      aseq: 2,
+      ...expected,
+    };
+    if (incognito) {
+      expect(summary).toEqual(expectedSummary);
+    } else {
+      expect(summary).toMatchObject(expectedSummary);
+    }
+    expect("err" in summary).toBe("err" in expected);
+    expect(summary).not.toHaveProperty("text");
+    expect(summary).not.toHaveProperty("error");
+    if (countField) {
+      expect(output).toHaveBeenLastCalledWith(expect.stringContaining(`${countField}=25`));
+    }
+  },
+);
 
 test("preserves invalid session keys and unknown-stream reasons", () => {
   const summary = summarizeAgentEventForWsLog({

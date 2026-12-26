@@ -101,12 +101,30 @@ it("keeps syntax and raster-limit failures permanent and renders the next reques
   const source = "flowchart TB\nA[One] --> B[Two] --> C[Three] --> D[Four] --> E[Five] --> F[Six]";
   await render("oversized", source, 8_192);
   expect(replies).toEqual([
-    { id: "oversized", success: false, error: "Diagram image is too large.", retryable: false },
+    {
+      id: "oversized",
+      success: false,
+      error: "Diagram image is too large.",
+      retryable: false,
+      tooLarge: true,
+    },
   ]);
   expectFailure(0, "oversized", false);
   await render("invalid", "flowchart LR\nA -->");
   expectFailure(1, "invalid", false);
+  expect(replies[1]).not.toHaveProperty("tooLarge");
   await expectRecovery(source, 2);
+});
+
+it.each([
+  ["edge", `flowchart TD${"\nR-->N".repeat(201)}`],
+  ["output", `sequenceDiagram${"\nA->>B:x".repeat(2_400)}`],
+  ["source", `flowchart TD\nA[${"x".repeat(20_000)}]`],
+])("reports a diagram over the %s limit as too large", async (id, source) => {
+  await render(id, source);
+  expectFailure(0, id, false);
+  expect(replies[0]).toHaveProperty("tooLarge", true);
+  await expectRecovery("flowchart LR\nA --> B", 1);
 });
 
 it.each(["engine load", "engine render", "image decode"])(

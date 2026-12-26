@@ -1,6 +1,6 @@
 import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { PostgresSyncConnection } from "../postgres-sync/connection.js";
@@ -10,6 +10,7 @@ import {
   createPostgresEngineTestFixture,
   openPostgresEngineTestStore,
 } from "./engine-store.test-support.js";
+import { runOwnedReadSnapshotSync } from "./owned-read-snapshot.js";
 import { getPostgresPhysicalFacts } from "./physical-facts.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
@@ -131,9 +132,16 @@ describe.skipIf(!connection)("read-only PostgreSQL admission", () => {
         expect(() => reader.exec("ALTER TABLE items ADD COLUMN forbidden TEXT")).toThrow(
           /read.only/i,
         );
+        using queries = vi.spyOn(reader, "query");
         reader.runTransaction(() => {
           expect(() => reader.exec("SET TRANSACTION READ WRITE")).toThrow(/transaction/i);
         });
+        expect(queries.mock.calls.at(-1)).toEqual(["ROLLBACK"]);
+        runOwnedReadSnapshotSync(reader, () => {
+          reader.exec("SET LOCAL statement_timeout = '3000ms'");
+          reader.exec("SELECT 1");
+        });
+        expect(queries.mock.calls.at(-1)).toEqual(["COMMIT"]);
         reader.exec("SET default_transaction_read_only = off");
         expect(() => reader.exec("INSERT INTO items VALUES (3, 'override-denied')")).toThrow(
           /read.only/i,
@@ -185,6 +193,17 @@ describe.skipIf(!connection)("read-only PostgreSQL admission", () => {
         const reader = open(true);
         const readerPid = reader.prepare("SELECT pg_backend_pid() AS pid").get();
         expect(readerPid).not.toEqual(writerPid);
+        const setting = "SHOW default_transaction_read_only";
+        expect(reader.prepare(setting).get()?.default_transaction_read_only).toBe("on");
+        reader.exec("SET default_transaction_read_only = off");
+        expect(reader.prepare(setting).get()?.default_transaction_read_only).toBe("on");
+        if (!(reader instanceof PostgresSyncConnection)) {
+          throw new Error("Expected PostgreSQL reader");
+        }
+        reader.runTransaction(() => {
+          reader.exec("SET default_transaction_read_only = off");
+          expect(reader.prepare(setting).get()?.default_transaction_read_only).toBe("off");
+        });
         expect(() => reader.exec("UPDATE items SET value = 'denied'")).toThrow(/read.only/i);
         reader.close();
         const nextWriter = open(false);
@@ -193,6 +212,7 @@ describe.skipIf(!connection)("read-only PostgreSQL admission", () => {
         nextWriter.close();
         const nextReader = open(true);
         expect(nextReader.prepare("SELECT pg_backend_pid() AS pid").get()).toEqual(readerPid);
+        expect(nextReader.prepare(setting).get()?.default_transaction_read_only).toBe("on");
         expect(nextReader.prepare("SELECT * FROM items").all()).toEqual([
           { id: 1, value: "after" },
         ]);

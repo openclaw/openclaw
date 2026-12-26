@@ -265,7 +265,10 @@ public enum ShareGatewayRelaySettings {
             deliveryChannel: config.deliveryChannel,
             deliveryTo: config.deliveryTo,
             requiresForegroundSignIn: config.requiresForegroundSignIn)
-        guard let data = try? JSONEncoder().encode(metadata) else { return }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(metadata),
+              data != self.defaults.data(forKey: self.relayConfigKey) else { return }
         self.defaults.set(data, forKey: self.relayConfigKey)
     }
 

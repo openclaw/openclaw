@@ -25,6 +25,7 @@ import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { findSessionControllerEntries } from "../../../sessions/session-controller.state.js";
+import { SESSION_STALL_ERROR } from "../../../sessions/session-controller.watchdog-error.js";
 import { createKeyedPendingPromiseTracker } from "../../../shared/pending-promises.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
@@ -101,7 +102,7 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number) {
   const status = pauseNotice
     ? "waiting for instructions"
     : killed
-      ? "killed"
+      ? `killed${outcome?.error === SESSION_STALL_ERROR ? `: ${outcome.error}` : ""}`
       : ended === "interrupted"
         ? (outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown")
         : ended === "ok"
