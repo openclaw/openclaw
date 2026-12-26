@@ -174,7 +174,7 @@ it.each([
   expect(recovered.browser?.manualAction?.reason).toBe(expectedReason);
   if (expectedReason === "meet-product-page-redirect") {
     expect(recovered.browser?.manualAction?.message).toMatch(
-      /same Chrome tab, finish joining there, then check OpenClaw status/,
+      /same Chrome tab with hl=en, preserving any other query parameters, finish joining there, then check OpenClaw status/,
     );
   }
 });
