@@ -122,8 +122,8 @@ struct ChatActivityPullRequestPage: View {
     }
 
     private static func staleMessage(_ status: String, failure: ChatPRReader.Failure?) -> String {
-        if case let .refused(message) = failure {
-            return "\(message) \(String(localized: "These are the last details received."))"
+        if let failure, failure != .unreachable {
+            return "\(failure.message(otherwise: "")) \(String(localized: "These are the last details received."))"
         }
         return switch status {
         case "rate-limited": String(localized: "GitHub limited updates for now. These are the last details received.")

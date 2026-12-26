@@ -78,7 +78,7 @@ struct ChatPRReaderOverview: Decodable {
 final class ChatPRReader {
     enum Failure: Equatable {
         case unreachable
-        case rateLimited
+        case rateLimited(minutes: Int)
         /// Trying again won't help. The Gateway's message names the step that does.
         case refused(String)
 
@@ -87,8 +87,11 @@ final class ChatPRReader {
                 self = .unreachable
                 return
             }
-            self = response.details["retryAfterMs"] != nil ? .rateLimited :
-                response.retryable == false ? .refused(response.message) : .unreachable
+            if let wait = response.details["retryAfterMs"]?.doubleValue {
+                self = .rateLimited(minutes: max(1, Int((wait / 60000).rounded(.up))))
+            } else {
+                self = response.retryable == false ? .refused(response.message) : .unreachable
+            }
         }
 
         var canRetry: Bool {
@@ -101,7 +104,9 @@ final class ChatPRReader {
 
         func message(otherwise fallback: String) -> String {
             switch self {
-            case .rateLimited: String(localized: "GitHub limited requests for now. Wait a moment, then try again.")
+            case let .rateLimited(minutes):
+                String(
+                    format: String(localized: "GitHub limited requests for now. Try again in about %lld min."), minutes)
             case let .refused(message): message
             case .unreachable: fallback
             }

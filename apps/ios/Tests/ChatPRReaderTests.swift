@@ -188,7 +188,7 @@ struct ChatPRReaderTests {
 
     @Test(arguments: [
         (nil, nil, ChatPRReader.Failure.unreachable),
-        (true, 60000, .rateLimited),
+        (true, 630_000, .rateLimited(minutes: 11)),
         (false, nil, .refused("Reconnect the GitHub identity in Settings.")),
     ]) func `a failed read keeps the last details and says why`(
         retryable: Bool?,
