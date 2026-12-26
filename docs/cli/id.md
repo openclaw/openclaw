@@ -32,7 +32,8 @@ openclaw id status
 ```
 
 Shows whether remote access is on, the claw's address, its protocol version, and its
-key fingerprints.
+key fingerprints. The statuses below are for v1. If a v2 claw reports a key problem, see
+[v2 keys](#v2-keys).
 
 | Status               | What to do                                                                                                                                                    |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -124,6 +125,8 @@ cancelled. `--json` requires `--yes` and prints one JSON line for each update.
 
 ## Move to new keys
 
+This section is for v1 claws only. For a v2 claw, see [v2 keys](#v2-keys).
+
 Use this when a key file is lost or may have leaked, or after a move to a new
 computer without the key files. You need the claw's recovery kit (`OCK1-…`). Without
 it, the claw cannot be moved.
@@ -166,6 +169,21 @@ If you did not restore a backup but status lists newer keys, someone may have yo
 recovery kit. Run `openclaw id rebind` now. If that fails because your account is
 also compromised, link this computer again as a new claw. After any leak, also check
 **Your devices** and **People**.
+
+### v2 keys
+
+You can't move a v2 claw to new keys, and its recovery kit can't replace them.
+
+- **Keys missing, wrong, or damaged:** restore only the affected files under
+  `<state dir>/openclaw-id/`, then restart the Gateway. Keep key files that still work.
+  `gateway-v2.key` is directly in that folder. So is `endpoint.key` if the claw was set
+  up on v2; if it was upgraded from v1, use `v2/openclaw-id/endpoint.key` instead.
+  A reset replaces `gateway-v2.key`, so restore that file from a backup made after your
+  last reset. If that backup also has `gateway-v2.next.key`, restore both files under
+  their own names. Other keys stay the same. Without a matching backup, remote access can't
+  be turned back on for this installation. To end everyone's remote access,
+  [unlink the claw](#unlink) from your account. Local access keeps working.
+- **Recovery kit leaked:** [reset all remote access](#reset-all-remote-access).
 
 ## Unlink
 

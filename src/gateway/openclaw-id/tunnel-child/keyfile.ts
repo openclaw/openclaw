@@ -76,6 +76,7 @@ export function ed25519PublicKeyHex(seed: Buffer): string {
 export function loadBoundKey(
   file: string,
   expectedHex: string,
+  promote = true,
 ): Promise<{ key: Buffer; promoted: boolean } | { refused: BoundKeyRefusal }> {
   return keyFiles.enqueue(path.resolve(path.dirname(file)), async () => {
     const staged = stagedKeyPath(file);
@@ -86,8 +87,10 @@ export function loadBoundKey(
     current?.fill(0);
     const next = await loadKeyFile(staged);
     if (next && ed25519PublicKeyHex(next) === expectedHex) {
-      await fs.rename(staged, file);
-      return { key: next, promoted: true };
+      if (promote) {
+        await fs.rename(staged, file);
+      }
+      return { key: next, promoted: promote };
     }
     next?.fill(0);
     return { refused: current ? "key_mismatch" : "keys_missing" };

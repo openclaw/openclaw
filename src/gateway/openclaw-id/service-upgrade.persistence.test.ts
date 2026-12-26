@@ -38,6 +38,7 @@ import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { notificationPersonClient } from "../web-push-authority.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import type { DeliveryHead } from "./client-trust.js";
+import { gatewayKeyPath } from "./gateway-key.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
 import { resolveOpenClawIdOwnerAccount, resolveOpenClawIdOwnerProfile } from "./owner-account.js";
 import type { OwnerAttention } from "./owner-attention.js";
@@ -323,6 +324,7 @@ async function start(
     alerts,
     rpc,
     setup,
+    stateDir,
     log: gateway.logGateway,
   };
 }
@@ -1588,6 +1590,99 @@ it("offers first setup over a prepared v1 record without losing pending unlinks"
     await fresh.stop();
   }
 });
+
+it.for([
+  { key: "missing", contents: undefined, reason: "Restore the original Gateway key" },
+  { key: "wrong", contents: "k".repeat(32), reason: "Restore the original Gateway key" },
+  { key: "damaged", contents: "damaged", reason: "key is damaged. Restore it from a backup" },
+])(
+  "doesn't offer an upgrade while the Gateway key is $key",
+  async (scenario, { state: _state }) => {
+    const { owner, rpc, stateDir, begin, restart } = await start();
+    try {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+      const file = gatewayKeyPath(stateDir);
+      const original = await fs.readFile(file);
+      await owner.reconcileRuntimePolicy();
+      expect((await rpc({}, "openclawId.status"))[1].upgrade.state).toBe("available");
+      await fs.rm(file);
+      if (scenario.contents) {
+        await fs.writeFile(file, scenario.contents, { mode: 0o600 });
+      }
+      expect((await rpc(begin))[2]).toMatchObject({
+        details: { code: "upgrade_gateway_key_unavailable" },
+        message: expect.stringContaining(scenario.reason),
+      });
+      expect((await readStoredClaw())?.upgrade).toBeUndefined();
+      const staged = keyfile.stagedKeyPath(file);
+      await fs.writeFile(staged, original, { mode: 0o600 });
+      expect((await rpc({}, "openclawId.status", "reader"))[1].upgrade).toMatchObject({
+        state: "unavailable",
+        reason: expect.stringContaining(scenario.reason),
+      });
+      expect(await fs.readFile(staged)).toEqual(original);
+      await fs.writeFile(file, original, { mode: 0o600 });
+      const { reason } = (await rpc({}, "openclawId.status"))[1].upgrade;
+      expect(reason).toContain("restart the Gateway");
+      await owner.stop();
+      const restarted = restart();
+      try {
+        await restarted.reconcileRuntimePolicy();
+        expect((await restarted.protocolStatus(true, true)).upgrade?.state).toBe("available");
+      } finally {
+        await restarted.stop();
+      }
+    } finally {
+      await owner.stop();
+    }
+  },
+);
+
+it.for([undefined, "w".repeat(32)])(
+  "never installs a staged key this claw isn't bound to when an upgrade starts (active key: %s)",
+  async (active, { state: _state }) => {
+    const { owner, rpc, stateDir, begin } = await start();
+    try {
+      const file = gatewayKeyPath(stateDir);
+      const staged = keyfile.stagedKeyPath(file);
+      await fs.rm(file);
+      if (active) {
+        await fs.writeFile(file, active, { mode: 0o600 });
+      }
+      await fs.writeFile(staged, "u".repeat(32), { mode: 0o600 });
+      expect((await rpc(begin))[2]).toMatchObject({
+        details: { code: "upgrade_gateway_key_unavailable" },
+      });
+      expect(await fs.readFile(staged, "utf8")).toBe("u".repeat(32));
+      expect(await fs.readFile(file, "utf8").catch(() => undefined)).toBe(active);
+      expect((await readStoredClaw())?.upgrade).toBeUndefined();
+    } finally {
+      await owner.stop();
+    }
+  },
+);
+
+it.for([undefined, "w".repeat(32)])(
+  "starts an upgrade with the bound key staged, without moving it (active key: %s)",
+  async (active, { state: _state }) => {
+    const { owner, rpc, stateDir, begin } = await start();
+    try {
+      const file = gatewayKeyPath(stateDir);
+      const staged = keyfile.stagedKeyPath(file);
+      const bound = await fs.readFile(file);
+      await fs.rename(file, staged);
+      if (active) {
+        await fs.writeFile(file, active, { mode: 0o600 });
+      }
+      expect((await rpc(begin))[0]).toBe(true);
+      expect((await readStoredClaw())?.upgrade?.state).toBe("preparing");
+      expect(await fs.readFile(staged)).toEqual(bound);
+      expect(await fs.readFile(file, "utf8").catch(() => undefined)).toBe(active);
+    } finally {
+      await owner.stop();
+    }
+  },
+);
 
 it("refuses HTTP Discovery before creating an upgrade kit or closing v1 sessions", async ({
   state: _state,

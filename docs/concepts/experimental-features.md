@@ -256,7 +256,7 @@ On v1, unlinking is permanent: every member and device is removed, the address s
 
 - **End someone's access:** remove them on **Access**. **Settings → Devices** and `openclaw devices list` mark OpenClaw ID browsers, but cannot remove them or revoke their tokens.
 - **Member names** come from the OpenClaw ID account, or from the part of the email before the `@`. On their first visit, members can set a name and photo, or do it later in **Settings → Profile**.
-- **Move to new keys:** run `openclaw id rebind` with your recovery kit on the computer that runs the claw. Use it for lost or leaked key files, a new computer, or rotation. Devices, people, nodes, and invites stay. It works with remote access off. See [CLI](/cli/id).
+- **Move to new keys (v1 only):** run `openclaw id rebind` with your recovery kit on the computer that runs the claw. Use it for lost or leaked key files, a new computer, or rotation. Devices, people, nodes, and invites stay. It works with remote access off. For v2, see [v2 keys](/cli/id#v2-keys).
 - **Recovery kit:** v1 has no owner reset, so store the kit safely. v2 has a [full reset](/cli/id#reset-all-remote-access).
 
 If you upgrade from 2026.12.1, `openclaw update` or `openclaw doctor --fix` removes the old Access plugin from your config. See [Retired Access plugin](/gateway/doctor/config-migrations#retired-access-plugin).
@@ -289,12 +289,9 @@ Only devices on the claw's membership list can connect. You cannot link a claw o
 
 If the tunnel cannot load on this platform, the Gateway reports remote access as unavailable and keeps running.
 
-Back up these key files. OpenClaw never recreates them for a linked claw:
+Back up the whole `<state dir>/openclaw-id/` folder. OpenClaw never recreates its key files for a linked claw.
 
-- `<state dir>/openclaw-id/endpoint.key`
-- `<state dir>/openclaw-id/gateway.key`
-
-If status reports `keys_missing` or `key_mismatch`, for example after a restore that skipped them, remote access is off but local use still works. Restore the original files and restart the Gateway, or run `openclaw id rebind` with your recovery kit ([CLI](/cli/id)).
+If status reports `keys_missing` or `key_mismatch`, for example after a restore that skipped them, remote access is off but local use still works. Restore the original files and restart the Gateway. If you can't, see [v1](/cli/id#move-to-new-keys) or [v2](/cli/id#v2-keys).
 
 ### Owner alerts
 

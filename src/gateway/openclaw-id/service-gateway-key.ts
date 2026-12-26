@@ -1,3 +1,4 @@
+import { OpenClawIdStartError, UPGRADE_REQUIRES_GATEWAY_KEY } from "./authority-result.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import type { GatewayKeyRefusedError } from "./gateway-key.js";
 import type { BoundKeyRefusal } from "./tunnel-child/keyfile.js";
@@ -8,12 +9,27 @@ export function createServiceGatewayKey(params: {
   getStateDir: () => string;
   getAuthority: () => Promise<OpenClawIdAuthority>;
 }) {
-  const load = async (): Promise<GatewayKey> => {
-    const [{ loadGatewaySigner }, owner] = await Promise.all([
+  let failure: unknown;
+  const load = async (promote = true): Promise<GatewayKey> => {
+    const [{ GatewayKeyRefusedError, loadGatewaySigner }, owner] = await Promise.all([
       import("./gateway-key.js"),
       params.getAuthority(),
     ]);
-    return await loadGatewaySigner(params.getStateDir(), owner.current()?.binding?.body.k_gw);
+    try {
+      const key = await loadGatewaySigner(
+        params.getStateDir(),
+        owner.current()?.binding?.body.k_gw,
+        promote,
+      );
+      failure = undefined;
+      return key;
+    } catch (error) {
+      failure =
+        error instanceof GatewayKeyRefusedError
+          ? new OpenClawIdStartError(UPGRADE_REQUIRES_GATEWAY_KEY)
+          : error;
+      throw error;
+    }
   };
 
   const tryLoad = async (): Promise<
@@ -31,8 +47,16 @@ export function createServiceGatewayKey(params: {
   };
 
   return {
-    load,
+    load: () => load(),
     tryLoad,
+    /** Checks that a linked claw's bound key can be used, active or staged. Changes no files. */
+    async verify(): Promise<void> {
+      if ((await params.getAuthority()).current()?.binding) {
+        await load(false);
+      }
+    },
+    /** Why the last load or check failed, if it did. Reads no files. */
+    failure: () => failure,
     async refusal(): Promise<BoundKeyRefusal | undefined> {
       if (!(await params.getAuthority()).current()?.binding) {
         return undefined;

@@ -35,10 +35,10 @@ async function startWithoutBoundKey(prepare?: (stateDir: string) => void) {
   const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("no network in tests"));
   const claw = await linkedClaw();
   await claw.authority.recordDiscovery({ owner_account_id: "acct-owner" });
-  const { service } = serviceFor(claw.authority, config, stateDir);
+  const { service, log } = serviceFor(claw.authority, config, stateDir);
   cleanups.push(() => service.stop());
   await service.reconcileRuntimePolicy();
-  return { claw, service, stateDir, fetch };
+  return { claw, service, log, stateDir, fetch };
 }
 
 describe("OpenClaw ID with the bound Gateway key unavailable", () => {
@@ -76,5 +76,27 @@ describe("OpenClaw ID with the bound Gateway key unavailable", () => {
     });
     expect(new Uint8Array(fs.readFileSync(gatewayKeyPath(stateDir)))).toEqual(other);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { contents: "damaged", mode: 0o600, reason: "is damaged" },
+    ...(process.platform === "win32"
+      ? []
+      : [{ contents: "k".repeat(32), mode: 0o640, reason: "Other users on the Gateway computer" }]),
+    ...(process.platform === "win32" || process.getuid?.() === 0
+      ? []
+      : [{ contents: "k".repeat(32), mode: 0o200, reason: "The Gateway's user can't access" }]),
+  ])("keeps the key's path in the log when the key $reason", async (key) => {
+    const { service, log, stateDir } = await startWithoutBoundKey((dir) => {
+      fs.mkdirSync(path.dirname(gatewayKeyPath(dir)), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(gatewayKeyPath(dir), key.contents);
+      fs.chmodSync(gatewayKeyPath(dir), key.mode);
+    });
+    expect(service.status()).toEqual({
+      state: "failed",
+      reason: expect.stringContaining(key.reason),
+    });
+    expect(JSON.stringify(service.status())).not.toContain(stateDir);
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining(gatewayKeyPath(stateDir)));
   });
 });
