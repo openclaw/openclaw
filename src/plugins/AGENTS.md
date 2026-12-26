@@ -6,6 +6,7 @@ See `docs/plugins/` for architecture, manifests and SDK contracts. `src/plugins/
 
 ## Boundary Rules
 
+- Follow the [source-comment rule](../../AGENTS.md#design) in loader and registry code. Use clear names for resolution order and test which entry point wins.
 - Plan activation, discovery, inventory, validation, setup, onboarding and Doctor from manifests and light typed exports. Load narrow runtimes only for execution. Avoid broad registries, eager barrels and bundled-only privileges.
 - Admit [plugin values](../../docs/plugins/sdk-runtime.md#plugin-value-boundary) once through manifest, provenance and load policy. Pass by reference without further plugin mutation. Scope managed calls. Bind scope, abort and lease once per stream. Prefer immutable request handles to compatibility globals.
 - Use generic hooks, metadata and explicit auto-enable rules, not scattered `plugins.entries.<id>.config` reads. Tool/provider fallbacks honor disablement and SecretRef. Compose [provider and transport policies](../../extensions/AGENTS.md#boundary-rules) without copying them.
