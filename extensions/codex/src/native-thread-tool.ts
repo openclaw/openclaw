@@ -30,7 +30,13 @@ import {
 import type { CodexAppServerBindingStore } from "./app-server/session-binding.js";
 import { assertCodexArchiveDescendantsUnowned } from "./app-server/thread-archive-guard.js";
 import { readCodexThreadForTool } from "./app-server/thread-history.js";
+import {
+  MAX_TOOL_CURSOR_LENGTH,
+  readCodexThreadPage,
+  threadPageOptions,
+} from "./app-server/thread-tool-page.js";
 import type { codexControlRequest, CodexControlRequestOptions } from "./command-rpc.js";
+import { MAX_TRANSCRIPT_PAGE_LIMIT } from "./session-catalog-parsing.js";
 
 const loadSessionBindingRuntime = createLazyRuntimeModule(
   () => import("openclaw/plugin-sdk/session-binding-runtime"),
@@ -71,6 +77,19 @@ const CodexThreadsParamsSchema = Type.Union([
   threadActionSchema("read", {
     thread_id: Type.String(),
     include_turns: Type.Optional(Type.Boolean()),
+    limit: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        maximum: MAX_TRANSCRIPT_PAGE_LIMIT,
+        description: "Max native items to scan in one newest-first page.",
+      }),
+    ),
+    cursor: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_TOOL_CURSOR_LENGTH })),
+    messages_only: Type.Optional(
+      Type.Boolean({
+        description: "Page only user and assistant messages. Other items still count toward limit.",
+      }),
+    ),
   }),
   threadActionSchema("fork", {
     thread_id: Type.String(),
@@ -172,7 +191,7 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
     name: "codex_threads",
     label: "Codex Threads",
     description:
-      "Manage native Codex threads: list, read, fork, rename, archive (confirm:true), unarchive. When supervision is enabled, raw transcript reads and every mutation require their matching supervision policy option.",
+      "Manage native Codex threads: list, read, fork, rename, archive (confirm:true), unarchive. Under supervision, raw reads and mutations require their matching policy. For large or unknown histories read with include_turns:true, limit:8. For conversation use messages_only:true and limit:50. Decode the returned JSON directly: const page = typeof result === 'string' ? JSON.parse(result) : result. Top-level page.items holds newest-first {turnId,item} rows. page.scanned counts native items and page.returnedItems counts complete rows after filtering. Pass page.nextCursor as cursor even after empty pages. Join page.fragment.json chunks in offset order. Only page.hasMore === false indicates the end.",
     parameters: CodexThreadsParamsSchema,
     async execute(_toolCallId, rawParams) {
       assertOwnerCurrent();
@@ -361,13 +380,14 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
               "Codex raw transcript reads are disabled for this codex plugin supervision config.",
             );
           }
+          const page = threadPageOptions(params, includeTurns);
           if (!includeTurns) {
             return threadResult(
               await scopedRequest(CODEX_CONTROL_METHODS.readThread, { threadId, includeTurns }),
             );
           }
           const pinned = await requestOptions();
-          const read = (scope?: CodexAppServerScopedRequest) => {
+          const read = (scope?: CodexAppServerScopedRequest): Promise<unknown> => {
             const send = <M extends CodexControlMethod & CodexAppServerRequestMethod>(
               method: M,
               requestParams: CodexAppServerRequestParams<M>,
@@ -375,12 +395,15 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
               scope
                 ? scope<CodexAppServerRequestResult<M>>({ method, requestParams })
                 : request(admissionPlugin, method, requestParams, pinned);
-            return readCodexThreadForTool(threadId, true, {
+            const source: Parameters<typeof readCodexThreadForTool>[2] = {
               readThread: (withTurns) =>
                 send(CODEX_CONTROL_METHODS.readThread, { threadId, includeTurns: withTurns }),
               listTurnPage: (input) => send(CODEX_CONTROL_METHODS.listThreadTurns, input),
               listItemPage: (input) => send(CODEX_CONTROL_METHODS.listThreadItems, input),
-            });
+            };
+            return page
+              ? readCodexThreadPage(threadId, page, source)
+              : readCodexThreadForTool(threadId, true, source);
           };
           const response = options.request
             ? await read()
