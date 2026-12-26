@@ -64,16 +64,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         allowFinalSymlinkForUnlink: false,
       });
     } catch (err) {
-      if (isOptionalReadAbsentError(err)) {
-        throw new Error(
-          `Sandbox boundary checks failed; cannot read files: ${target.containerPath}`,
-          { cause: new FsSafeError("not-found", "file not found", { cause: err }) },
-        );
-      }
-      throw new Error(
-        `Sandbox boundary checks failed; cannot read files: ${target.containerPath}`,
-        { cause: err },
-      );
+      throw toSandboxReadError(err, target.containerPath);
     }
     try {
       await this.assertNotMirrorExcluded(target, "read files");
@@ -81,10 +72,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       if (isMirrorHostOnlyError(err)) {
         throw err;
       }
-      throw new Error(
-        `Sandbox boundary checks failed; cannot read files: ${target.containerPath}`,
-        { cause: err },
-      );
+      throw toSandboxReadError(err, target.containerPath);
     }
     try {
       const root = await fsRoot(target.mountHostRoot);
@@ -95,10 +83,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         })
       ).buffer;
     } catch (err) {
-      throw new Error(
-        `Sandbox boundary checks failed; cannot read files: ${target.containerPath}`,
-        { cause: err },
-      );
+      throw toSandboxReadError(err, target.containerPath);
     }
   }
 
@@ -554,6 +539,15 @@ function isNotFoundError(err: unknown): boolean {
 
 function isMirrorHostOnlyError(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith(MIRROR_HOST_ONLY_PREFIX);
+}
+
+function toSandboxReadError(error: unknown, containerPath: string): Error {
+  const cause = isOptionalReadAbsentError(error)
+    ? new FsSafeError("not-found", "file not found", { cause: error })
+    : error;
+  return new Error(`Sandbox boundary checks failed; cannot read files: ${containerPath}`, {
+    cause,
+  });
 }
 
 function isOptionalReadAbsentError(error: unknown): boolean {
