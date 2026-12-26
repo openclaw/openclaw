@@ -20,7 +20,7 @@ const posixIt = it.skipIf(process.platform === "win32");
 it("exposes credentials only to the trust-gated live step", () => {
   const live = step("Run live Gateway concurrency");
   expect(live.if).toBe(
-    "${{ inputs.mode == 'gateway-concurrency' && inputs.live_openai_candidate == true && needs.resolve_target.outputs.secret_eligible == 'true' }}",
+    "${{ inputs.lane == 'gateway-concurrency' && inputs.live_openai_candidate == true && needs.resolve_target.outputs.secret_eligible == 'true' }}",
   );
   for (const scope of [job.env, ...job.steps.filter((candidate) => candidate !== live)]) {
     expect(JSON.stringify(scope)).not.toContain("secrets.");
@@ -37,7 +37,7 @@ posixIt.each([
     CONCURRENCY_OUTPUT: tempDirs.make("gateway-concurrency-admission-"),
     LIVE_REQUESTED: fixture.requested,
     SECRET_ELIGIBLE: fixture.eligible,
-    PERFORMANCE_MODE: "gateway-concurrency",
+    PERFORMANCE_LANE: "gateway-concurrency",
   });
   expect(result.status, result.stderr).toBe(fixture.status);
   if (fixture.status !== 0) {
@@ -59,7 +59,7 @@ posixIt("resolves the immutable workload without inspecting candidate fixture sc
       TARGET_REF_INPUT: sha,
       GITHUB_REF_NAME: "main",
       GITHUB_OUTPUT: output,
-      PERFORMANCE_MODE: "gateway-concurrency",
+      PERFORMANCE_LANE: "gateway-concurrency",
     },
   );
   expect(result.status, result.stderr).toBe(0);
@@ -98,7 +98,7 @@ posixIt.each([
     return;
   }
   const args = readFileSync(argsPath, "utf8").trim().split("\n");
-  expect(args[2]).toBe(join(root, "trusted helpers", "scripts/bench-gateway-concurrency.ts"));
+  expect(args[2]).toBe(join(root, "trusted helpers", "scripts/qa-performance.mts"));
   expect(args[args.indexOf("--provider") + 1]).toBe(fixture.provider);
   expect(args[args.indexOf("--output") + 1]).toBe(join(output, `${fixture.provider}.json`));
   expect(result.stdout).not.toContain("fixture-key");

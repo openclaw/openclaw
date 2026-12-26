@@ -267,16 +267,16 @@ prepare_harness() {
   npm --prefix "$HOME/.local" install --no-audit --no-fund "pnpm@${PNPM_VERSION}"
   export PATH="$HOME/.local/node_modules/.bin:$PATH"
   pnpm install --frozen-lockfile
-  test -f extensions/qa-lab/src/performance-cli.mts
+  test -f scripts/qa-performance.mts
   test -f scripts/tsx.mjs
 }
 
 run_qa() {
   local lane="$1" target="$2" harness="$3" output="$4" profile="$5" repeat="$6" gate="$7" model="$8"
-  local entry="$harness/extensions/qa-lab/src/performance-cli.mts"
+  local entry="$harness/scripts/qa-performance.mts"
   local args=(--target-root "$target" --output-dir "$output" --repeat "$repeat" --model "$model")
   if [[ "$lane" == source ]]; then
-    entry="$harness/extensions/qa-lab/src/performance-source-cli.mts"
+    args+=(--lane "$lane")
   else
     args+=(--profile "$profile" --lane "$lane")
     [[ "$gate" != true ]] || args+=(--gate)
@@ -402,7 +402,8 @@ write_payload() {
       crabbox:{commit:$crabboxCommit,version:$crabboxVersion},
       command:{
         name:$lane,
-        argv:["profile="+$profile,"repeat="+$repeat,"failOnRegression="+$failOnRegression],
+        argv:(if $lane == "source" then ["repeat="+$repeat]
+          else ["profile="+$profile,"repeat="+$repeat,"failOnRegression="+$failOnRegression] end),
         exitCode:$exitCode,startedAt:$startedAt,finishedAt:$finishedAt
       },
       isolation:{

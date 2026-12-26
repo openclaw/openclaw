@@ -13,7 +13,7 @@ that subtree so Gateway migration is permitted. The benchmark owns a unique chil
 cgroup and verifies cleanup. Use an isolated runner, never a live service cgroup.
 
 ```bash
-taskset --cpu-list 4-31 node scripts/bench-gateway-concurrency.ts \
+taskset --cpu-list 4-31 node scripts/qa-performance.mts --lane gateway-concurrency -- \
   --control-ui-clients 50 --active-clients 25 --drivers 4 \
   --duration-ms 60000 --timeout-ms 180000 --runs 1 --warmup 0 \
   --gateway-runtime /path/to/node --gateway-cpus 0,1,2,3 \
@@ -28,7 +28,7 @@ identities, host topology, kernel, and observed affinity with each campaign.
 
 ## Memory capacity
 
-Run **OpenClaw Performance** with mode `gateway-memory-caps` to exercise both
+Run **OpenClaw Performance** with `lane=gateway-memory-caps` to exercise both
 limits against the same build and Linux runner. The hosted lane uses four
 connected clients, two active clients, and a mock provider. The workflow
 artifact contains a JSON result and log for each cap, including failed runs.

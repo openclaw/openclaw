@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,12 +6,12 @@ import {
   loadBenchmarkManifest,
   validateNodeCacheManifest,
   withTerminalManifest,
-} from "./lib/vitest-pair-benchmark-contract.mts";
+} from "./vitest-pair-benchmark-contract.mts";
 import {
   runNodeCacheBenchmark,
   runQualifiedNodeCacheBenchmark,
   runVitestPairBenchmark,
-} from "./lib/vitest-pair-benchmark.mts";
+} from "./vitest-pair-benchmark.mts";
 
 function parseArgs(argv: string[]) {
   const knownOptions = new Set([
@@ -25,7 +24,7 @@ function parseArgs(argv: string[]) {
     "pnpm-bin",
     "run-attempt",
     "scratch",
-    "mode",
+    "lane",
     "workload",
     "seed",
     "definition",
@@ -57,12 +56,12 @@ function parseArgs(argv: string[]) {
     return value;
   };
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-  const mode = values.get("mode");
-  if (mode === "node-cache-qualified-measurement") {
+  const lane = values.get("lane");
+  if (lane === "node-cache-qualified-measurement") {
     for (const name of values.keys()) {
       if (
         ![
-          "mode",
+          "lane",
           "definition",
           "workload",
           "qualification",
@@ -74,11 +73,11 @@ function parseArgs(argv: string[]) {
           "run-attempt",
         ].includes(name)
       ) {
-        throw new Error(`--${name} is not supported in ${mode} mode`);
+        throw new Error(`--${name} is not supported in ${lane} lane`);
       }
     }
     return {
-      mode,
+      lane,
       definitionPath: required("definition"),
       workloadDir: required("workload"),
       qualificationDir: required("qualification"),
@@ -90,11 +89,11 @@ function parseArgs(argv: string[]) {
       runAttempt: required("run-attempt"),
     } as const;
   }
-  if (mode === "node-cache-qualification-admission") {
+  if (lane === "node-cache-qualification-admission") {
     for (const name of values.keys()) {
       if (
         ![
-          "mode",
+          "lane",
           "definition",
           "workload",
           "qualification",
@@ -105,11 +104,11 @@ function parseArgs(argv: string[]) {
           "run-attempt",
         ].includes(name)
       ) {
-        throw new Error(`--${name} is not supported in ${mode} mode`);
+        throw new Error(`--${name} is not supported in ${lane} lane`);
       }
     }
     return {
-      mode,
+      lane,
       definitionPath: required("definition"),
       workloadDir: required("workload"),
       qualificationDir: required("qualification"),
@@ -122,14 +121,14 @@ function parseArgs(argv: string[]) {
   }
   if (values.has("qualification")) {
     throw new Error(
-      "--qualification requires node-cache-qualification-admission or node-cache-qualified-measurement mode",
+      "--qualification requires node-cache-qualification-admission or node-cache-qualified-measurement lane",
     );
   }
-  if (mode === "node-cache-disabled-control" || mode === "node-cache-workload-qualification") {
+  if (lane === "node-cache-disabled-control" || lane === "node-cache-workload-qualification") {
     for (const name of values.keys()) {
       if (
         ![
-          "mode",
+          "lane",
           "definition",
           "workload",
           "output",
@@ -140,11 +139,11 @@ function parseArgs(argv: string[]) {
           "run-attempt",
         ].includes(name)
       ) {
-        throw new Error(`--${name} is not supported in ${mode} mode`);
+        throw new Error(`--${name} is not supported in ${lane} lane`);
       }
     }
     return {
-      mode,
+      lane,
       definitionPath: required("definition"),
       workloadDir: required("workload"),
       outputDir: required("output"),
@@ -157,28 +156,28 @@ function parseArgs(argv: string[]) {
   }
   for (const name of ["definition", "harness-sha", "timeout-ms"]) {
     if (values.has(name)) {
-      throw new Error(`--${name} requires a node-cache control mode`);
+      throw new Error(`--${name} requires a node-cache control lane`);
     }
   }
-  if (mode === "node-cache-diagnostics") {
+  if (lane === "node-cache-diagnostics") {
     for (const name of values.keys()) {
-      if (!["mode", "output", "run-attempt"].includes(name)) {
-        throw new Error(`--${name} is not supported in node-cache-diagnostics mode`);
+      if (!["lane", "output", "run-attempt"].includes(name)) {
+        throw new Error(`--${name} is not supported in node-cache-diagnostics lane`);
       }
     }
-    return { mode, outputDir: required("output"), runAttempt: required("run-attempt") } as const;
+    return { lane, outputDir: required("output"), runAttempt: required("run-attempt") } as const;
   }
-  if (mode !== undefined && mode !== "node-compile-cache") {
-    throw new Error(`unknown benchmark mode: ${mode}`);
+  if (lane !== undefined && lane !== "vitest-pair" && lane !== "node-compile-cache") {
+    throw new Error(`unknown benchmark lane: ${lane}`);
   }
-  if (mode === "node-compile-cache") {
+  if (lane === "node-compile-cache") {
     for (const name of ["baseline", "baseline-sha", "candidate", "candidate-sha"]) {
       if (values.has(name)) {
-        throw new Error(`--${name} is not supported in node-compile-cache mode`);
+        throw new Error(`--${name} is not supported in node-compile-cache lane`);
       }
     }
     return {
-      mode,
+      lane,
       workloadDir: required("workload"),
       seedDir: required("seed"),
       manifestPath: required("manifest"),
@@ -189,16 +188,16 @@ function parseArgs(argv: string[]) {
     } as const;
   }
   if (values.has("workload") || values.has("seed")) {
-    throw new Error("--workload and --seed require node-compile-cache mode");
+    throw new Error("--workload and --seed require node-compile-cache lane");
   }
   return {
-    mode: "source-pair" as const,
+    lane: "vitest-pair" as const,
     baselineDir: required("baseline"),
     baselineSha: required("baseline-sha"),
     candidateDir: required("candidate"),
     candidateSha: required("candidate-sha"),
     manifestPath:
-      values.get("manifest") ?? path.join(scriptDir, "vitest-pair-benchmark-lanes.json"),
+      values.get("manifest") ?? path.join(scriptDir, "../vitest-pair-benchmark-lanes.json"),
     outputDir: required("output"),
     pnpmBin: required("pnpm-bin"),
     runAttempt: required("run-attempt"),
@@ -206,52 +205,54 @@ function parseArgs(argv: string[]) {
   };
 }
 
-const options = parseArgs(process.argv.slice(2));
-if (options.mode === "node-cache-qualified-measurement") {
-  assertSingleWorkflowAttempt(options.runAttempt);
-  const { readNodeCacheQualification } = await import("./lib/node-cache-qualification.mts");
-  await runQualifiedNodeCacheBenchmark({
-    ...options,
-    admit: (deadline) => readNodeCacheQualification({ ...options, deadline }),
-  });
-} else if (options.mode === "node-cache-qualification-admission") {
-  assertSingleWorkflowAttempt(options.runAttempt);
-  const { admitNodeCacheQualification } = await import("./lib/node-cache-qualification.mts");
-  await admitNodeCacheQualification(options);
-} else if (
-  options.mode === "node-cache-disabled-control" ||
-  options.mode === "node-cache-workload-qualification"
-) {
-  assertSingleWorkflowAttempt(options.runAttempt);
-  const { qualifyNodeCacheDisabledControl, qualifyNodeCacheWorkload } =
-    await import("./lib/node-cache-disabled-control.mts");
-  await (options.mode === "node-cache-disabled-control"
-    ? qualifyNodeCacheDisabledControl(options)
-    : qualifyNodeCacheWorkload(options));
-} else if (options.mode === "node-cache-diagnostics") {
-  assertSingleWorkflowAttempt(options.runAttempt);
-  const { qualifyNodeCacheDiagnostics } = await import("./lib/node-compile-cache-diagnostics.mts");
-  await qualifyNodeCacheDiagnostics(options.outputDir);
-} else if (options.mode === "node-compile-cache") {
-  assertSingleWorkflowAttempt(options.runAttempt);
-  await runNodeCacheBenchmark({
-    ...options,
-    manifest: validateNodeCacheManifest(JSON.parse(readFileSync(options.manifestPath, "utf8"))),
-  });
-} else if (options.mode === "source-pair") {
-  await withTerminalManifest(options.outputDir, async () => {
+export async function runQaToolingBenchmark(argv: string[]): Promise<void> {
+  const options = parseArgs(argv);
+  if (options.lane === "node-cache-qualified-measurement") {
     assertSingleWorkflowAttempt(options.runAttempt);
-    await runVitestPairBenchmark({
-      baselineDir: options.baselineDir,
-      baselineSha: options.baselineSha,
-      candidateDir: options.candidateDir,
-      candidateSha: options.candidateSha,
-      manifest: loadBenchmarkManifest(options.manifestPath),
-      outputDir: options.outputDir,
-      pnpmBin: options.pnpmBin,
-      scratchDir: options.scratchDir,
+    const { readNodeCacheQualification } = await import("./node-cache-qualification.mts");
+    await runQualifiedNodeCacheBenchmark({
+      ...options,
+      admit: (deadline) => readNodeCacheQualification({ ...options, deadline }),
     });
-  });
-} else {
-  throw new Error("Unhandled benchmark mode");
+  } else if (options.lane === "node-cache-qualification-admission") {
+    assertSingleWorkflowAttempt(options.runAttempt);
+    const { admitNodeCacheQualification } = await import("./node-cache-qualification.mts");
+    await admitNodeCacheQualification(options);
+  } else if (
+    options.lane === "node-cache-disabled-control" ||
+    options.lane === "node-cache-workload-qualification"
+  ) {
+    assertSingleWorkflowAttempt(options.runAttempt);
+    const { qualifyNodeCacheDisabledControl, qualifyNodeCacheWorkload } =
+      await import("./node-cache-disabled-control.mts");
+    await (options.lane === "node-cache-disabled-control"
+      ? qualifyNodeCacheDisabledControl(options)
+      : qualifyNodeCacheWorkload(options));
+  } else if (options.lane === "node-cache-diagnostics") {
+    assertSingleWorkflowAttempt(options.runAttempt);
+    const { qualifyNodeCacheDiagnostics } = await import("./node-compile-cache-diagnostics.mts");
+    await qualifyNodeCacheDiagnostics(options.outputDir);
+  } else if (options.lane === "node-compile-cache") {
+    assertSingleWorkflowAttempt(options.runAttempt);
+    await runNodeCacheBenchmark({
+      ...options,
+      manifest: validateNodeCacheManifest(JSON.parse(readFileSync(options.manifestPath, "utf8"))),
+    });
+  } else if (options.lane === "vitest-pair") {
+    await withTerminalManifest(options.outputDir, async () => {
+      assertSingleWorkflowAttempt(options.runAttempt);
+      await runVitestPairBenchmark({
+        baselineDir: options.baselineDir,
+        baselineSha: options.baselineSha,
+        candidateDir: options.candidateDir,
+        candidateSha: options.candidateSha,
+        manifest: loadBenchmarkManifest(options.manifestPath),
+        outputDir: options.outputDir,
+        pnpmBin: options.pnpmBin,
+        scratchDir: options.scratchDir,
+      });
+    });
+  } else {
+    throw new Error("Unhandled benchmark lane");
+  }
 }

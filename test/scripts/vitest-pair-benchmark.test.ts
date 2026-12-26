@@ -256,9 +256,14 @@ function runBenchmarkCli(extraArgs: string[], includeManifest = true) {
   if (includeManifest) {
     args.push("--manifest", path.join(root, "unused-manifest.json"));
   }
+  const laneIndex = extraArgs.indexOf("--lane");
+  const lane = laneIndex < 0 ? "vitest-pair" : extraArgs[laneIndex + 1]!;
+  const nativeArgs = extraArgs.filter(
+    (_, index) => laneIndex < 0 || (index !== laneIndex && index !== laneIndex + 1),
+  );
   const result = spawnSync(
     process.execPath,
-    [path.resolve("scripts/vitest-pair-benchmark.mts"), ...args, ...extraArgs],
+    [path.resolve("scripts/qa-performance.mts"), "--lane", lane, "--", ...args, ...nativeArgs],
     {
       cwd: root,
       env: {
@@ -589,12 +594,12 @@ describe("Node compile-cache benchmark contract", () => {
   );
 
   it.each([
-    [["--mode", "node-compile-cache"], "--baseline is not supported"],
+    [["--lane", "node-compile-cache"], "--baseline is not supported"],
     [["--workload", "prepared"], "--workload and --seed require"],
     [["--seed", "sealed"], "--workload and --seed require"],
     [["--qualification", "proof"], "--qualification requires"],
-    [["--mode", "node-cache-qualified-measurement"], "--baseline is not supported"],
-  ])("rejects mixed CLI mode arguments before output", (args, error) => {
+    [["--lane", "node-cache-qualified-measurement"], "--baseline is not supported"],
+  ])("rejects mixed CLI lane arguments before output", (args, error) => {
     const { outputDir, stderr } = runBenchmarkCli(args);
     expect(stderr).toContain(error);
     expect(existsSync(outputDir)).toBe(false);
@@ -718,9 +723,10 @@ it.runIf(process.platform === "linux" && process.version === "v24.22.1" && !proc
     const result = await runOwnedCommand({
       bin: process.execPath,
       args: [
-        path.resolve("scripts/vitest-pair-benchmark.mts"),
-        "--mode",
+        path.resolve("scripts/qa-performance.mts"),
+        "--lane",
         "node-cache-diagnostics",
+        "--",
         "--output",
         output,
         "--run-attempt",
@@ -995,7 +1001,7 @@ it.runIf(process.platform === "linux" && process.version === "v24.22.1" && !proc
 
 describe("Vitest pair benchmark", () => {
   it.each([
-    ["--mode", "seeded", "unknown benchmark mode: seeded"],
+    ["--lane", "seeded", "unknown performance lane"],
     ["--baseline", "baseline", "duplicate option --baseline"],
     ["--manifest", "duplicate", "duplicate option --manifest"],
   ])("rejects CLI option %s before creating output", (option, value, error) => {
@@ -1004,7 +1010,7 @@ describe("Vitest pair benchmark", () => {
     expect(existsSync(outputDir)).toBe(false);
   });
 
-  it.each([true, false])("accepts legacy CLI options with manifest=%s", (includeManifest) => {
+  it.each([true, false])("accepts QA tooling options with manifest=%s", (includeManifest) => {
     const { outputDir, stderr } = runBenchmarkCli([], includeManifest);
     const error = "vitest-pair benchmark refuses workflow reruns; dispatch a fresh run";
     expect(stderr).toContain(error);
@@ -1292,4 +1298,26 @@ describe("Vitest pair benchmark", () => {
     expect(result.exitCode).toBe(7);
     expect(readFileSync(attempts, "utf8")).toBe("attempt\n");
   });
+});
+
+it("selects tooling through the QA Lab performance CLI before measuring", () => {
+  const root = tempDirs.make("qa-performance-tooling-cli-");
+  const output = path.join(root, "output");
+  const result = spawnSync(
+    process.execPath,
+    [
+      path.resolve("scripts/qa-performance.mts"),
+      "--lane",
+      "node-cache-diagnostics",
+      "--",
+      "--output",
+      output,
+      "--run-attempt",
+      "2",
+    ],
+    { encoding: "utf8", timeout: 10_000 },
+  );
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("refuses workflow reruns; dispatch a fresh run");
+  expect(existsSync(output)).toBe(false);
 });

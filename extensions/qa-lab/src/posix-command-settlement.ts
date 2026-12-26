@@ -4,7 +4,7 @@ import { isQaPosixProcessGroupAlive, signalQaPosixProcessGroup } from "./posix-p
 type QaPosixCommandPrimary =
   | { type: "exit"; exitCode: number | null; signal: NodeJS.Signals | null }
   | { type: "manual" | "timeout" }
-  | { type: "parent-signal"; signal: "SIGINT" | "SIGTERM" }
+  | { type: "parent-signal"; signal: "SIGINT" | "SIGTERM" | "SIGHUP" }
   | { type: "spawn-error"; error: Error }
   | { type: "stream-error"; error: Error; stream: "stderr" | "stdout" };
 
@@ -35,7 +35,7 @@ export function createQaPosixCommandSettlement(params: QaPosixCommandSettlementP
   let drainIdle: NodeJS.Timeout | undefined;
   let drainTimedOut = false;
   let executionTimer: NodeJS.Timeout | undefined;
-  let parentSignal: "SIGINT" | "SIGTERM" | undefined;
+  let parentSignal: "SIGINT" | "SIGTERM" | "SIGHUP" | undefined;
   let primary: QaPosixCommandPrimary | undefined;
   let stdioDrained = false;
   const windows = params.windowsCleanup;
@@ -77,6 +77,7 @@ export function createQaPosixCommandSettlement(params: QaPosixCommandSettlementP
     process.removeListener("exit", onParentExit);
     process.removeListener("SIGINT", onParentSigint);
     process.removeListener("SIGTERM", onParentSigterm);
+    process.removeListener("SIGHUP", onParentSighup);
   };
   const settle = () => {
     if (disposed || !primary || !cleanupDone || !stdioDrained) {
@@ -215,22 +216,27 @@ export function createQaPosixCommandSettlement(params: QaPosixCommandSettlementP
   function onParentExit() {
     signal("SIGKILL");
   }
-  const onParentSignal = (nextSignal: "SIGINT" | "SIGTERM") => {
+  const onParentSignal = (nextSignal: "SIGINT" | "SIGTERM" | "SIGHUP") => {
+    const cleanupSignal = nextSignal === "SIGHUP" ? "SIGTERM" : nextSignal;
     if (windows) {
       primary ??= { type: "parent-signal", signal: nextSignal };
-      signal(nextSignal);
+      signal(cleanupSignal);
       dispose();
       process.kill(process.pid, nextSignal);
       return;
     }
     parentSignal ??= nextSignal;
-    freeze({ type: "parent-signal", signal: nextSignal }, nextSignal);
+    freeze({ type: "parent-signal", signal: nextSignal }, cleanupSignal);
   };
   function onParentSigint() {
     onParentSignal("SIGINT");
   }
   function onParentSigterm() {
     onParentSignal("SIGTERM");
+  }
+
+  function onParentSighup() {
+    onParentSignal("SIGHUP");
   }
 
   params.child.stdout?.on("data", onStdoutData);
@@ -244,6 +250,9 @@ export function createQaPosixCommandSettlement(params: QaPosixCommandSettlementP
     process.on("exit", onParentExit);
     process.on("SIGINT", onParentSigint);
     process.on("SIGTERM", onParentSigterm);
+    if (!windows) {
+      process.on("SIGHUP", onParentSighup);
+    }
   }
   if (params.executionTimeoutMs !== undefined) {
     executionTimer = schedule(() => freeze({ type: "timeout" }), params.executionTimeoutMs);

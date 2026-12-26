@@ -3,6 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import { summarizeLiveTransportRttSamples } from "./live-transports/shared/live-transport-rtt.js";
 import { qaPerformanceFixtureIdentity } from "./performance-fixtures.js";
+import { QA_PERFORMANCE_LANES } from "./performance-lanes.mts";
 import {
   QA_PERFORMANCE_PROFILE_LIMITS,
   QA_PERFORMANCE_SCENARIO_LIMITS,
@@ -16,12 +17,7 @@ import {
 export const QA_PERFORMANCE_SCHEMA = "qa-performance.v1" as const;
 export const QA_PERFORMANCE_METHOD = "qa-owned-process-tree-v1" as const;
 export const QA_PERFORMANCE_PROFILES = ["smoke", "diagnostic", "soak", "release"] as const;
-export const QA_PERFORMANCE_LANES = [
-  "mock-provider",
-  "mock-deep-profile",
-  "live-openai-candidate",
-  "gateway-cold-turn-calibration",
-] as const;
+export { QA_PERFORMANCE_LANES } from "./performance-lanes.mts";
 export type QaPerformanceProfile = (typeof QA_PERFORMANCE_PROFILES)[number];
 export type QaPerformanceLane = (typeof QA_PERFORMANCE_LANES)[number];
 export type QaPerformanceCell = {

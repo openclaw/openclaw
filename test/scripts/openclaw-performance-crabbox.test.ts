@@ -500,9 +500,33 @@ collect_diagnostics "$SOURCE" "$DESTINATION" "$SUBTREE"
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Crabbox timing did not bind the expected lease");
   });
-  it.each([false, true])(
-    "runs the trusted native CLI with candidate-only transport (gate=%s)",
-    (gate) => {
+  it.skipIf(process.platform !== "linux").each(["source", "mock-provider"])(
+    "records effective %s options in the exported receipt",
+    (lane) => {
+      const root = realpathSync(tempDirs.make("qa-payload-options-"));
+      const artifact = join(root, ".artifacts/qa-performance", lane);
+      const output = join(root, ".artifacts/performance-crabbox", lane);
+      mkdirSync(artifact, { recursive: true });
+      mkdirSync(output, { recursive: true });
+      writeFileSync(join(artifact, "qa-performance.json"), "{}\n");
+      const result = shell(
+        `as_runner() { "$@"; }
+write_payload "$LANE" "$ROOT" "$ROOT" ref sha harness workflow 1 1 crabbox version start finish release 3 true 0`,
+        { ...process.env, ROOT: root, LANE: lane },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(readJson(join(output, "remote-evidence.json")).command.argv).toEqual(
+        lane === "source" ? ["repeat=3"] : ["profile=release", "repeat=3", "failOnRegression=true"],
+      );
+    },
+  );
+  it.each([
+    { lane: "mock-provider", gate: false },
+    { lane: "mock-provider", gate: true },
+    { lane: "source", gate: true },
+  ])(
+    "runs the trusted native CLI with candidate-only transport ($lane/$gate)",
+    ({ lane, gate }) => {
       const root = tempDirs.make("qa-performance-runner-");
       const bin = join(root, "bin"),
         output = join(root, "output");
@@ -519,13 +543,14 @@ fs.writeFileSync(process.env.CAPTURE,JSON.stringify({args:process.argv.slice(2),
       const result = shell(
         `
 candidate_transport() { printf '{"binary":"candidate-node","prefix":["sudo","-u","openclaw-sut"]}'; }
-run_qa mock-provider "$ROOT/target" "$ROOT/harness" "$ROOT/output" release 3 "$GATE" fixture-model
+run_qa "$LANE" "$ROOT/target" "$ROOT/harness" "$ROOT/output" release 3 "$GATE" fixture-model
 `,
         {
           ...process.env,
           PATH: `${bin}:${process.env.PATH}`,
           ROOT: root,
           GATE: String(gate),
+          LANE: lane,
           CAPTURE: join(root, "capture.json"),
         },
       );
@@ -534,7 +559,7 @@ run_qa mock-provider "$ROOT/target" "$ROOT/harness" "$ROOT/output" release 3 "$G
         args: [
           "--import",
           join(root, "harness/scripts/tsx.mjs"),
-          join(root, "harness/extensions/qa-lab/src/performance-cli.mts"),
+          join(root, "harness/scripts/qa-performance.mts"),
           "--target-root",
           join(root, "target"),
           "--output-dir",
@@ -543,11 +568,9 @@ run_qa mock-provider "$ROOT/target" "$ROOT/harness" "$ROOT/output" release 3 "$G
           "3",
           "--model",
           "fixture-model",
-          "--profile",
-          "release",
-          "--lane",
-          "mock-provider",
-          ...(gate ? ["--gate"] : []),
+          ...(lane === "source"
+            ? ["--lane", "source"]
+            : ["--profile", "release", "--lane", "mock-provider", ...(gate ? ["--gate"] : [])]),
         ],
         transport: { binary: "candidate-node", prefix: ["sudo", "-u", "openclaw-sut"] },
         cwd: join(root, "harness"),

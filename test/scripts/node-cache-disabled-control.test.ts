@@ -256,9 +256,11 @@ async function runFixture(mode: FixtureMode, full = false, timeoutMs = 30_000) {
   const result = await runOwnedCommand({
     bin: process.execPath,
     args: [
-      path.join(f.harness, "scripts/vitest-pair-benchmark.mts"),
+      path.join(f.harness, "scripts/qa-performance.mts"),
+      "--lane",
+      full ? "node-cache-workload-qualification" : "node-cache-disabled-control",
+      "--",
       ...Object.entries({
-        mode: full ? "node-cache-workload-qualification" : "node-cache-disabled-control",
         workload: f.workload,
         definition: f.definitionPath,
         output,

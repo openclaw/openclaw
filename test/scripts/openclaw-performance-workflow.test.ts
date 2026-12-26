@@ -38,6 +38,7 @@ type WorkflowStep = {
 };
 
 type WorkflowJob = {
+  name?: string;
   concurrency?: { group: string; "cancel-in-progress": boolean; queue: string };
   env?: Record<string, string>;
   if?: string;
@@ -126,19 +127,19 @@ describe("OpenClaw performance workflow", () => {
   it("routes memory-cap dispatches to the delegated mock Gateway benchmark", () => {
     const job = "gateway_concurrency";
     const workflow = readWorkflow();
-    expect(workflow.jobs?.[job]?.if).toContain("inputs.mode == 'gateway-memory-caps'");
-    expect(workflow.jobs?.qa_lab?.if).toContain("inputs.mode == 'qa-lab'");
+    expect(workflow.jobs?.[job]?.if).toContain("inputs.lane == 'gateway-memory-caps'");
+    expect(workflow.jobs?.qa_lab?.if).toContain("inputs.lane == 'runtime'");
     expect(findStep("Set up Gateway concurrency environment", job).with?.["semantic-checks"]).toBe(
-      "${{ inputs.mode == 'gateway-memory-caps' }}",
+      "${{ inputs.lane == 'gateway-memory-caps' }}",
     );
     const caps = findStep("Run Gateway under 2 and 4 GiB caps", job);
-    expect(caps.if).toBe("${{ inputs.mode == 'gateway-memory-caps' }}");
+    expect(caps.if).toBe("${{ inputs.lane == 'gateway-memory-caps' }}");
     expect(caps.run).toContain("for cap in 2 4");
     expect(caps.run).toContain("--property='Delegate=cpu memory'");
     expect(caps.run).toContain('--gateway-memory-gib "$cap"');
     expect(caps.run).not.toContain("--provider");
     expect(findStep("Run live Gateway concurrency", job).if).toContain(
-      "inputs.mode == 'gateway-concurrency'",
+      "inputs.lane == 'gateway-concurrency'",
     );
   });
 
@@ -160,7 +161,7 @@ describe("OpenClaw performance workflow", () => {
           ...process.env,
           GITHUB_OUTPUT: output,
           LANE_ID: lane,
-          PERFORMANCE_MODE: mode,
+          PERFORMANCE_LANE: mode,
         },
       });
       expect(result.status, result.stderr).toBe(0);
@@ -169,7 +170,11 @@ describe("OpenClaw performance workflow", () => {
 
     const context = {
       eventName: "workflow_dispatch",
-      inputs: { mode, dispatch_id: "full-release-validation-calibration", publish_reports: true },
+      inputs: {
+        lane: mode,
+        dispatch_id: "full-release-validation-calibration",
+        publish_reports: true,
+      },
       releaseRunnerGroup: "release-only",
     } as const;
     for (const name of ["resolve_target", "qa_lab"]) {
@@ -196,12 +201,16 @@ describe("OpenClaw performance workflow", () => {
     const finalize = findStep("Finalize Vitest pair artifact", "vitest_pair");
     const upload = findStep("Upload Vitest pair artifact", "vitest_pair");
 
-    expect(inputs?.mode).toMatchObject({
-      default: "qa-lab",
+    expect(inputs?.lane).toMatchObject({
+      default: "runtime",
       required: false,
       type: "choice",
       options: [
-        "qa-lab",
+        "runtime",
+        "mock-provider",
+        "mock-deep-profile",
+        "live-openai-candidate",
+        "source",
         "vitest-pair",
         "ui-worker-pilot",
         "node-cache-diagnostics",
@@ -218,7 +227,7 @@ describe("OpenClaw performance workflow", () => {
       type: "string",
     });
     expect(benchmark?.if).toBe(
-      "${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'vitest-pair' }}",
+      "${{ github.event_name == 'workflow_dispatch' && inputs.lane == 'vitest-pair' }}",
     );
     expect(evaluateWorkflowRunner(benchmark?.["runs-on"])).toBe("ubuntu-24.04");
     expect(benchmark?.["timeout-minutes"]).toBe(180);
@@ -236,7 +245,7 @@ describe("OpenClaw performance workflow", () => {
     expect(helper.with?.ref).toBe("${{ github.workflow_sha }}");
     expect(candidate.with?.ref).toBe("${{ github.workflow_sha }}");
     expect(baseline.with?.ref).toBe("${{ inputs.baseline_ref }}");
-    expect(run.run).toContain("scripts/vitest-pair-benchmark.mts");
+    expect(run.run).toContain("scripts/qa-performance.mts");
     expect(run.run).toContain("--baseline-sha");
     expect(run.run).toContain("--candidate-sha");
     expect(run.run).toContain('--scratch "$VITEST_PAIR_ROOT/scratch"');
@@ -253,7 +262,7 @@ describe("OpenClaw performance workflow", () => {
     const context = {
       eventName: "workflow_dispatch",
       inputs: {
-        mode: "node-cache-diagnostics",
+        lane: "node-cache-diagnostics",
         dispatch_id: "full-release-validation-cache-diagnostics",
         publish_reports: true,
         live_openai_candidate: true,
@@ -291,7 +300,7 @@ describe("OpenClaw performance workflow", () => {
     });
     expect(run.run).toContain('"$TARGET_REF" != "$WORKFLOW_SHA"');
     expect(run.run).toContain('"$(git rev-parse HEAD)" != "$WORKFLOW_SHA"');
-    expect(run.run).toContain("--mode node-cache-diagnostics");
+    expect(run.run).toContain("--lane node-cache-diagnostics");
     const finalize = findStep("Finalize diagnostic artifact", "node_cache_diagnostics");
     const upload = findStep("Upload diagnostic artifact", "node_cache_diagnostics");
     expect(finalize.env?.NODE_CACHE_DIAGNOSTIC_OUTPUT).toBe(
@@ -314,7 +323,7 @@ describe("OpenClaw performance workflow", () => {
       const context = {
         eventName: "workflow_dispatch",
         inputs: {
-          mode,
+          lane: mode,
           profile: "release",
           dispatch_id: "full-release-validation-workload-controls",
           publish_reports: true,
@@ -364,7 +373,7 @@ describe("OpenClaw performance workflow", () => {
         findStep("Set up fixed workload pnpm", "node_cache_workload").with?.["cache-mode"],
       ).toBe("off");
       const run = findStep("Qualify prepared workload Node cache controls", "node_cache_workload");
-      expect(run.run).toContain("--mode node-cache-workload-qualification");
+      expect(run.run).toContain("--lane node-cache-workload-qualification");
       expect(run.run).toContain('--harness-sha "$NODE_CACHE_HARNESS_SHA"');
       expect(run.run).toContain('--timeout-ms "$timeout_ms" --run-attempt "$GITHUB_RUN_ATTEMPT"');
       const upload = findStep("Upload workload control artifact", "node_cache_workload");
@@ -376,12 +385,12 @@ describe("OpenClaw performance workflow", () => {
   it("measures only successful controls before either artifact is finalized", () => {
     const steps = readWorkflow().jobs?.node_cache_workload?.steps ?? [];
     const measure = findStep("Measure qualified workload Node cache pairs", "node_cache_workload");
-    const context = { inputs: { mode: "node-cache-qualified-measurement" } };
+    const context = { inputs: { lane: "node-cache-qualified-measurement" } };
     expect(evaluateWorkflow(measure.if, context)).toBe(true);
     expect(evaluateWorkflow(measure.if, { ...context, failed: true })).toBe(false);
     expect(evaluateWorkflow(measure.if, { ...context, cancelled: true })).toBe(false);
     expect(
-      evaluateWorkflow(measure.if, { inputs: { mode: "node-cache-workload-qualification" } }),
+      evaluateWorkflow(measure.if, { inputs: { lane: "node-cache-workload-qualification" } }),
     ).toBe(false);
     const index = (name: string) => steps.findIndex((step) => step.name === name);
     expect(index("Qualify prepared workload Node cache controls")).toBeLessThan(
@@ -405,7 +414,7 @@ describe("OpenClaw performance workflow", () => {
       "include-hidden-files": true,
     });
     expect(
-      evaluateWorkflow(upload.if, { inputs: { mode: "node-cache-workload-qualification" } }),
+      evaluateWorkflow(upload.if, { inputs: { lane: "node-cache-workload-qualification" } }),
     ).toBe(false);
   });
 
@@ -423,7 +432,7 @@ describe("OpenClaw performance workflow", () => {
             ...process.env,
             GITHUB_RUN_ATTEMPT: "1",
             NODE_CACHE_HARNESS_SHA: "a".repeat(40),
-            NODE_CACHE_MODE: "node-cache-qualified-measurement",
+            NODE_CACHE_LANE: "node-cache-qualified-measurement",
             TARGET_REF: "",
             GITHUB_ENV: githubEnv,
             RUNNER_TEMP: root,
@@ -495,7 +504,7 @@ describe("OpenClaw performance workflow", () => {
         {
           env: {
             ...process.env,
-            NODE_CACHE_MODE: mode,
+            NODE_CACHE_LANE: mode,
             NODE_CACHE_WORK_DEADLINE: String(deadline),
             NODE_CACHE_HARNESS: join(root, "harness"),
             NODE_CACHE_WORKLOAD: join(root, "workload"),
@@ -512,10 +521,19 @@ describe("OpenClaw performance workflow", () => {
       );
       expect(result.status, result.stderr).toBe(0);
       const argv = readFileSync(capture, "utf8").trim().split("\n");
-      expect(argv[0]).toBe(join(root, "harness/scripts/vitest-pair-benchmark.mts"));
-      const args = Object.fromEntries(
-        Array.from({ length: (argv.length - 1) / 2 }, (_, i) => [argv[1 + i * 2], argv[2 + i * 2]]),
-      );
+      expect(argv[0]).toBe(join(root, "harness/scripts/qa-performance.mts"));
+      expect(argv[1]).toBe("--lane");
+      expect(argv[3]).toBe("--");
+      const nativeArgs = argv.slice(4);
+      const args = {
+        "--lane": argv[2],
+        ...Object.fromEntries(
+          Array.from({ length: nativeArgs.length / 2 }, (_, i) => [
+            nativeArgs[i * 2],
+            nativeArgs[1 + i * 2],
+          ]),
+        ),
+      };
       expect(args).toMatchObject({
         "--definition": join(root, "harness/scripts/node-cache-workload-definition.json"),
         "--workload": join(root, "workload"),
@@ -526,7 +544,7 @@ describe("OpenClaw performance workflow", () => {
       });
       if (name.startsWith("Measure")) {
         expect(args).toMatchObject({
-          "--mode": "node-cache-qualified-measurement",
+          "--lane": "node-cache-qualified-measurement",
           "--qualification": join(root, "controls"),
           "--output": join(root, "measurements"),
           "--scratch": join(root, "measurement-scratch"),
@@ -535,7 +553,7 @@ describe("OpenClaw performance workflow", () => {
         expect(args).not.toHaveProperty("--manifest");
       } else {
         expect(args).toMatchObject({
-          "--mode": "node-cache-workload-qualification",
+          "--lane": "node-cache-workload-qualification",
           "--output": join(root, "controls"),
           "--scratch": join(root, "control-scratch"),
         });
@@ -558,7 +576,7 @@ describe("OpenClaw performance workflow", () => {
       {
         env: {
           ...process.env,
-          NODE_CACHE_MODE: "node-cache-qualified-measurement",
+          NODE_CACHE_LANE: "node-cache-qualified-measurement",
           NODE_CACHE_WORK_DEADLINE: "1000",
           NODE_CACHE_PREPARATION_DEADLINE: "1000",
         },
@@ -616,7 +634,7 @@ describe("OpenClaw performance workflow", () => {
           ...process.env,
           PATH: `${bin}:${process.env.PATH}`,
           COREPACK_HOME: corepack,
-          NODE_CACHE_MODE: "node-cache-qualified-measurement",
+          NODE_CACHE_LANE: "node-cache-qualified-measurement",
           NODE_CACHE_PREPARATION_DEADLINE: "1600",
           NODE_CACHE_WORK_DEADLINE: "14800",
           NODE_CACHE_HARNESS: join(root, "harness"),
@@ -821,14 +839,14 @@ describe("OpenClaw performance workflow", () => {
     const guard = jobs?.vitest_pair_guard;
     const verify = findStep("Verify isolated Vitest pair result", "vitest_pair_guard");
 
-    expect(jobs?.resolve_target?.if).toContain("inputs.mode != 'vitest-pair'");
+    expect(jobs?.resolve_target?.if).toContain("inputs.lane != 'vitest-pair'");
     for (const name of [
       "qa_lab",
       "source_performance",
       "publish",
       "artifact_only_guard",
     ] as const) {
-      expect(jobs?.[name]?.if).toContain("inputs.mode == 'qa-lab'");
+      expect(jobs?.[name]?.if).toContain("inputs.lane == 'runtime'");
     }
     expect(guard?.needs).toEqual([
       "resolve_target",
@@ -1005,7 +1023,7 @@ describe("OpenClaw performance workflow", () => {
 
     expect(publisher?.needs).toEqual(["resolve_target", "qa_lab", "source_performance"]);
     expect(publisher?.if).toBe(
-      "${{ always() && (github.event_name == 'schedule' || inputs.mode == 'qa-lab') && needs.resolve_target.outputs.secret_eligible == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_reports == true)) && needs.resolve_target.result == 'success' && needs.qa_lab.result != 'cancelled' && needs.source_performance.result != 'cancelled' }}",
+      "${{ always() && (github.event_name == 'schedule' || inputs.lane == 'runtime') && needs.resolve_target.outputs.secret_eligible == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_reports == true)) && needs.resolve_target.result == 'success' && needs.qa_lab.result != 'cancelled' && needs.source_performance.result != 'cancelled' }}",
     );
     expect(evaluateWorkflowRunner(publisher?.["runs-on"])).toBe("ubuntu-24.04");
     expect(publisher?.permissions?.actions).toBe("read");
@@ -1046,12 +1064,12 @@ describe("OpenClaw performance workflow", () => {
 
     expect(guard?.needs).toEqual(["resolve_target", "qa_lab", "publish"]);
     expect(guard?.if).toBe(
-      "${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'qa-lab' && inputs.publish_reports != true }}",
+      "${{ always() && github.event_name == 'workflow_dispatch' && inputs.lane == 'runtime' && inputs.publish_reports != true }}",
     );
     expect(guard?.permissions?.contents).toBe("read");
     expect(verify.env?.PUBLISH_RESULT).toBe("${{ needs.publish.result }}");
     expect(verify.run).toContain('[[ "$PUBLISH_RESULT" != "skipped" ]]');
-    expect(verify.run).toContain("Artifact-only performance mode requires");
+    expect(verify.run).toContain("Artifact-only performance lane requires");
   });
 
   it("queues all report publishers targeting the same branch across lanes and runs", () => {
@@ -1189,11 +1207,87 @@ printf '%s\\n' \
     }
   });
 
+  posixIt.each([
+    { selected: "mock-provider", eligible: "false" },
+    { selected: "mock-deep-profile", eligible: "false" },
+    { selected: "live-openai-candidate", eligible: "false" },
+    { selected: "live-openai-candidate", eligible: "true" },
+  ])("runs only the explicit $selected subset (trusted=$eligible)", ({ selected, eligible }) => {
+    const root = tempDirs.make("qa-performance-subset-");
+    const workflow = readWorkflow();
+    const context = { eventName: "workflow_dispatch", inputs: { lane: selected } } as const;
+    expect(evaluateWorkflow(workflow.jobs?.qa_lab?.if, context)).toBe(true);
+    expect(evaluateWorkflow(workflow.jobs?.source_performance?.if, context)).toBe(false);
+    const decide = findStep("Decide lane")
+      .run!.replaceAll("${{ github.event_name }}", "workflow_dispatch")
+      .replaceAll("${{ inputs.deep_profile || 'false' }}", "false")
+      .replaceAll("${{ inputs.live_openai_candidate || 'false' }}", "false");
+    for (const lane of ["mock-provider", "mock-deep-profile", "live-openai-candidate"]) {
+      const output = join(root, lane);
+      const result = runWorkflowCommand("bash", ["-c", decide], {
+        env: {
+          ...process.env,
+          PERFORMANCE_LANE: selected,
+          LANE_ID: lane,
+          SECRET_ELIGIBLE: eligible,
+          GITHUB_OUTPUT: output,
+          GITHUB_STEP_SUMMARY: join(root, "summary"),
+        },
+      });
+      if (lane === selected && lane === "live-openai-candidate" && eligible !== "true") {
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain("Explicit live QA performance requires");
+        continue;
+      }
+      expect(result.status, result.stderr).toBe(0);
+      const expected =
+        lane === selected && (lane !== "live-openai-candidate" || eligible === "true");
+      expect(readFileSync(output, "utf8").trim()).toBe(`run=${expected}`);
+    }
+  });
+
+  posixIt.each(["runtime", "mock-provider", "source"])(
+    "does not silently drop a publication request for %s",
+    (lane) => {
+      const run = findStep("Admit selected QA subset", "resolve_target").run!;
+      for (const publish of ["true", "false"]) {
+        const result = runWorkflowCommand("bash", ["-c", run], {
+          env: { ...process.env, SELECTED_LANE: lane, PUBLISH_REPORTS: publish },
+        });
+        expect(result.status).toBe(lane !== "runtime" && publish === "true" ? 1 : 0);
+        if (result.status) {
+          expect(result.stdout).toContain("set publish_reports=false");
+        }
+      }
+    },
+  );
+
+  posixIt.each([
+    { lane: "mock-provider", live: "true", deep: "false" },
+    { lane: "mock-provider", live: "false", deep: "true" },
+    { lane: "source", live: "true", deep: "false" },
+    { lane: "live-openai-candidate", live: "false", deep: "true" },
+  ])("rejects incompatible subset toggles ($lane/$live/$deep)", ({ lane, live, deep }) => {
+    const run = findStep("Admit selected QA subset", "resolve_target").run!;
+    const result = runWorkflowCommand("bash", ["-c", run], {
+      env: {
+        ...process.env,
+        SELECTED_LANE: lane,
+        PUBLISH_REPORTS: "false",
+        LIVE_REQUESTED: live,
+        DEEP_PROFILE: deep,
+      },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("select lane=runtime");
+  });
+
   it("selects co-versioned QA lanes without evaluator overrides", () => {
     const workflow = readWorkflow();
     const inputs = workflow.on?.workflow_dispatch?.inputs ?? {};
+    expect(workflow.jobs?.artifact_only_guard?.name).toBe("Verify artifact-only report mode");
     expect(Object.keys(inputs)).toEqual([
-      "mode",
+      "lane",
       "target_ref",
       "baseline_ref",
       "profile",
@@ -1220,17 +1314,17 @@ printf '%s\\n' \
   });
 
   posixIt.each([
-    { lane: "mock-provider", mode: "qa-lab", live: false, gate: false, repeat: "3" },
-    { lane: "mock-deep-profile", mode: "qa-lab", live: false, gate: true, repeat: "1" },
-    { lane: "live-openai-candidate", mode: "qa-lab", live: true, gate: true, repeat: "1" },
+    { lane: "mock-provider", workflowLane: "runtime", live: false, gate: false, repeat: "3" },
+    { lane: "mock-deep-profile", workflowLane: "runtime", live: false, gate: true, repeat: "1" },
+    { lane: "live-openai-candidate", workflowLane: "runtime", live: true, gate: true, repeat: "1" },
     {
       lane: "mock-provider",
-      mode: "gateway-cold-turn-calibration",
+      workflowLane: "gateway-cold-turn-calibration",
       live: false,
       gate: false,
       repeat: "3",
     },
-  ])("executes native QA CLI with exact lane arguments ($lane/$mode)", (entry) => {
+  ])("executes native QA CLI with exact lane arguments ($lane/$workflowLane)", (entry) => {
     const root = tempDirs.make("qa-performance-invocation-");
     const bin = join(root, "bin");
     const output = join(root, "output");
@@ -1279,7 +1373,7 @@ require("node:fs").writeFileSync(process.env.CAPTURE,JSON.stringify(process.argv
         SOURCE_PERF_BASELINE_DIR: "",
         HOME: root,
         RUNNER_TEMP: join(root, "temp"),
-        PERFORMANCE_MODE: entry.mode,
+        PERFORMANCE_LANE: entry.workflowLane,
         REPORT_DIR: output,
         PROFILE: "release",
         PERFORMANCE_MODEL_ID: "fixture-model",
@@ -1302,7 +1396,7 @@ require("node:fs").writeFileSync(process.env.CAPTURE,JSON.stringify(process.argv
         args[6],
       ]);
       expect(args.slice(9)).toEqual([
-        entry.mode === "gateway-cold-turn-calibration" ? entry.mode : entry.lane,
+        entry.workflowLane === "gateway-cold-turn-calibration" ? entry.workflowLane : entry.lane,
         "a".repeat(40),
         "a".repeat(40),
         "release",
@@ -1320,7 +1414,7 @@ require("node:fs").writeFileSync(process.env.CAPTURE,JSON.stringify(process.argv
     expect(JSON.parse(readFileSync(capture, "utf8"))).toEqual([
       "--import",
       join(root, "harness/scripts/tsx.mjs"),
-      join(root, "harness/extensions/qa-lab/src/performance-cli.mts"),
+      join(root, "harness/scripts/qa-performance.mts"),
       "--target-root",
       join(root, "target"),
       "--output-dir",
@@ -1330,7 +1424,7 @@ require("node:fs").writeFileSync(process.env.CAPTURE,JSON.stringify(process.argv
       "--repeat",
       entry.repeat,
       "--lane",
-      entry.mode === "gateway-cold-turn-calibration" ? entry.mode : entry.lane,
+      entry.workflowLane === "gateway-cold-turn-calibration" ? entry.workflowLane : entry.lane,
       "--model",
       entry.live ? "openai/fixture-model" : "fixture-model",
       ...(entry.gate ? ["--gate"] : []),

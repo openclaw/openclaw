@@ -182,7 +182,12 @@ export async function runQaSourcePerformance(options: QaSourcePerformanceOptions
     const exists = async (relative: string) =>
       fs.access(path.join(targetRoot, relative)).then(
         () => true,
-        () => false,
+        (error: unknown) => {
+          if (isRecord(error) && error.code === "ENOENT") {
+            return false;
+          }
+          throw error;
+        },
       );
     if (
       !hasSourceScripts ||

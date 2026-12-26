@@ -379,8 +379,11 @@ async function runGatewayCpuScenarios(
       },
       {
         name: "concurrency bench",
-        script: "scripts/bench-gateway-concurrency.ts",
+        script: "scripts/qa-performance.mts",
         args: [
+          "--lane",
+          "gateway-concurrency",
+          "--",
           "--concurrency",
           String(DEFAULT_GATEWAY_CONCURRENCY),
           "--workspace-fanout",

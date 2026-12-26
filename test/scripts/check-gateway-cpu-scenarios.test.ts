@@ -33,7 +33,7 @@ async function runScenario(
         calls.push({ args, env: options.env });
         for (const [key, entry, file] of [
           ["startup", "scripts/bench-gateway-startup.ts", "gateway-startup-bench.json"],
-          ["concurrency", "scripts/bench-gateway-concurrency.ts", "gateway-concurrency-bench.json"],
+          ["concurrency", "scripts/qa-performance.mts", "gateway-concurrency-bench.json"],
           ["qa", "openclaw qa", "qa-suite/qa-suite-summary.json"],
         ] as const) {
           if (key in reports && entry.split(" ").every((arg) => args.includes(arg))) {
@@ -126,7 +126,7 @@ it("prepares CLI startup artifacts before running the startup bench", async () =
   expect(result.calls.map(({ args }) => args[2])).toEqual([
     "scripts/ensure-cli-startup-build.mts",
     "scripts/bench-gateway-startup.ts",
-    "scripts/bench-gateway-concurrency.ts",
+    "scripts/qa-performance.mts",
   ]);
   expect(result.calls.every(({ env }) => env?.PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN === "false")).toBe(
     true,
