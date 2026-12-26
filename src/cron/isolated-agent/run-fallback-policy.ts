@@ -147,6 +147,7 @@ export async function resolveCronPreflight(
       firstUnavailableReason ??= candidatePreflight.reason;
       continue;
     }
+    const savedSubscription = resolveCronSubscriptionPin(params.job, undefined);
     const modelFallbacksOverride =
       candidate.provider !== params.provider || candidate.model !== params.model
         ? preflightCandidates
@@ -154,7 +155,10 @@ export async function resolveCronPreflight(
             .map(({ provider, model, configuredFallbackProfileId }) =>
               appendAuthProfileSuffix(
                 `${provider}/${model}`,
-                configuredFallbackProfileId ?? resolveCronSubscriptionPin(params.job, provider),
+                savedSubscription
+                  ? (configuredFallbackProfileId ??
+                      resolveCronSubscriptionPin(params.job, provider))
+                  : undefined,
               ),
             )
         : undefined;
@@ -167,7 +171,9 @@ export async function resolveCronPreflight(
       ok: true as const,
       provider: candidate.provider,
       model: candidate.model,
-      configuredFallbackProfileId: candidate.configuredFallbackProfileId,
+      configuredFallbackProfileId: savedSubscription
+        ? candidate.configuredFallbackProfileId
+        : undefined,
       modelFallbacksOverride,
       runtimePluginCandidates: preflightCandidates.slice(index),
     };
