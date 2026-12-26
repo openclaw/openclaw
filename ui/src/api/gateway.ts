@@ -797,7 +797,7 @@ export class GatewayBrowserClient {
   request<T = unknown>(
     method: string,
     params?: unknown,
-    options?: GatewayProtocolRequestOptions & { detachedCommand?: true },
+    options?: GatewayProtocolRequestOptions & { detachedCommand?: true; background?: true },
   ): Promise<T> {
     const longOperation = isLongOperationRequest(method, params);
     const requestOptions: GatewayProtocolRequestOptions = {
@@ -810,7 +810,10 @@ export class GatewayBrowserClient {
       onSent: (requestId) => {
         const now = watchTime();
         this.#silentSendAt ??= now;
-        if ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts) {
+        if (
+          !options?.background &&
+          ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts)
+        ) {
           this.#awaitingReply.set(requestId, now);
           if (this.#awaitingReply.size === 1) {
             this.#armFirstReplyTimer();
