@@ -582,7 +582,9 @@ Supply `audience: "public"` only after explicit operator opt-in and provider-nat
 
 Only fresh, isolated, visible, immediate children of that run can be public. The setting does not apply to later turns and does not grant creator or admin rights.
 
-`onVisibleWorkSessions(sessions, creation)` is awaited before those children start, so you can save origin context. `creation.createdSessionKey` is set even when no public URL exists; `sessions` is then empty. The callback may report the same child again, so make writes idempotent by session key. Use `publicRead: true` as proof of public access; a URL alone is not proof.
+OpenClaw awaits `onVisibleWorkSessions(sessions, creation)` before the child starts so you can save its origin. At creation, use `creation.createdSessionKey` even if the child has no URL and `sessions` is empty.
+
+When the turn finishes, OpenClaw can call `onVisibleWorkSessions(sessions)` again for children with URLs. This call omits `creation`. Use each entry's `sessionKey` to update the existing record instead of adding a duplicate. Only `publicRead: true` confirms public access. A URL alone does not.
 
 ## Reply delivery
 
