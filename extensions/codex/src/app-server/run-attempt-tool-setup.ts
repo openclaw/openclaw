@@ -57,6 +57,7 @@ import { resolveCodexDynamicToolDirectNames } from "./run-attempt-tools.js";
 import {
   buildScheduledCodexAppServerConnectionIdentity,
   captureScheduledCodexAppAuthority,
+  createFreshAppSummaryReader,
   requestedCodexAppTools,
   resolveScheduledCodexAppCreatorCaptureDecision,
 } from "./scheduled-app-authority.js";
@@ -681,22 +682,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         if (codexAppAuthorityUnavailableReason) {
           throw new Error(codexAppAuthorityUnavailableReason);
         }
-        const appSource = scheduledAppAuthoritySourceRef.current;
-        const runtimeAuthority =
-          canResolveScheduledCodexAppAuthority && scheduledCodexAppAuth
-            ? appSource
-              ? await captureScheduledCodexAppAuthority({
-                  ...appSource,
-                  auth: scheduledCodexAppAuth,
-                  signal: options?.signal,
-                  requestedTools: options?.requestedTools,
-                })
-              : (() => {
-                  throw new Error(
-                    "Codex app authority is unavailable before the exact creator thread is active. Retry this automation mutation from the current owner turn.",
-                  );
-                })()
-            : undefined;
         let materialized:
           | Awaited<ReturnType<typeof materializeStaticMcpToolsForHarnessRun>>
           | undefined;
@@ -744,8 +729,33 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           if (!captureRef.value) {
             throw new Error("cron creator authority snapshot did not produce provenance");
           }
+          const resolved = new Set(
+            authorityTools.map((entry) => (typeof entry === "string" ? entry : entry.name)),
+          );
+          const requestedTools = options?.requestedTools?.filter((name) => !resolved.has(name));
+          const appSource = scheduledAppAuthoritySourceRef.current;
+          const runtimeAuthority =
+            canResolveScheduledCodexAppAuthority && scheduledCodexAppAuth
+              ? appSource
+                ? await captureScheduledCodexAppAuthority({
+                    ...appSource,
+                    auth: scheduledCodexAppAuth,
+                    signal: options?.signal,
+                    requestedTools,
+                    readFreshAppSummaries: createFreshAppSummaryReader({
+                      ...clientOptions,
+                      agentId: sessionAgentId,
+                      assertCurrent: connection.assertLegacyCurrent,
+                    }),
+                  })
+                : (() => {
+                    throw new Error(
+                      "Codex app authority is unavailable before the exact creator thread is active. Retry this automation mutation from the current owner turn.",
+                    );
+                  })()
+              : undefined;
           if (runtimeAuthority) {
-            authorityTools.push(...requestedCodexAppTools(options?.requestedTools));
+            authorityTools.push(...requestedCodexAppTools(requestedTools));
           }
           options?.signal?.throwIfAborted();
           return Object.freeze({

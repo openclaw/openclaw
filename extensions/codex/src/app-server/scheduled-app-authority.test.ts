@@ -56,6 +56,12 @@ function capture(
   return captureScheduledCodexAppAuthority({
     client: { request } as never,
     threadId: "thread-final",
+    readFreshAppSummaries: async (appIds) =>
+      (
+        (await request("app/read", { appIds, includeTools: true })) as {
+          apps: ReturnType<typeof appMetadata>[];
+        }
+      ).apps,
     policyContext: policyContext(),
     auth: preparedAuth,
     ...options,
@@ -319,6 +325,57 @@ describe("scheduled Codex app authority", () => {
     };
   }
 
+  it("does not reinterpret a v1 configured MCP tool as an exact native selector", () => {
+    const config = threadConfig(true);
+    const current = { config: {}, toolsByApp: toolsByApp("calendar-list") };
+    expect(() =>
+      intersectCodexPluginThreadConfigWithScheduledAuthority(config, authority(), current, [
+        "mcp__codex_apps__list_sources",
+      ]),
+    ).not.toThrow();
+  });
+
+  it("rejects a cached enabled summary if the authoritative read is disabled or unavailable", async () => {
+    const inventory = [withReads("calendar", "list")];
+    const request = policyClient({ inventory, tools: { "calendar-list": read } });
+    const disabled = withReads("calendar", "list");
+    disabled.toolSummaries[0]!.isEnabled = false;
+    const readFreshAppSummaries = vi.fn(async () => [disabled]);
+    await expect(capture(request, { requestedTools, readFreshAppSummaries })).rejects.toThrow(
+      /cannot verify/i,
+    );
+    expect(readFreshAppSummaries).toHaveBeenCalledOnce();
+    await expect(
+      capture(request, { requestedTools, readFreshAppSummaries: undefined }),
+    ).rejects.toThrow(/fresh/i);
+  });
+
+  it("refuses a retained scheduled thread after a fresh refusal with unchanged cached inputs", async () => {
+    const inventory = [withReads("calendar", "list")];
+    const request = policyClient({ inventory, tools: { "calendar-list": read } });
+    const captured = await capture(request, { requestedTools });
+    const live = structuredClone(inventory);
+    const readFreshAppSummaries = vi.fn(async () => live);
+    const provider = preparePluginThreadConfigForTest(
+      codexPluginConfig({ allow_all_plugins: true }),
+      "cached-enabled",
+      captured,
+    )({
+      requestTimeoutMs: 5000,
+      signal: new AbortController().signal,
+      client: { request } as never,
+      scheduledRuntimeAuthority: captured,
+      requestedTools,
+      readFreshAppSummaries,
+    });
+    const thread = { threadId: "retained" };
+    expectCalendarTools(await provider.build(thread), { "calendar-list": { enabled: true } });
+    live[0]!.toolSummaries[0]!.isEnabled = false;
+    await expect(provider.build(thread)).rejects.toThrow(/no longer available/);
+    expect(readFreshAppSummaries).toHaveBeenCalledTimes(2);
+    expect(inventory[0]!.toolSummaries[0]!.isEnabled).toBe(true);
+  });
+
   it("binds the callable Calendar selector to the raw MCP action on the creator thread", async () => {
     const request = policyClient({
       inventory: [withReads("calendar", "list")],
@@ -380,6 +437,7 @@ describe("scheduled Codex app authority", () => {
       signal: new AbortController().signal,
       client: { request: (...args: Parameters<typeof current>) => request(...args) } as never,
       scheduledRuntimeAuthority: captured,
+      readFreshAppSummaries: async () => [withReads("calendar", "list")],
       requestedTools,
     });
     const thread = { threadId: "retained" };
@@ -580,6 +638,7 @@ describe("scheduled Codex app authority", () => {
       signal: new AbortController().signal,
       client: { request } as never,
       scheduledRuntimeAuthority: stored,
+      readFreshAppSummaries: async () => inventory,
       requestedTools,
     }).build({ threadId: "scheduled-thread" });
     expectCalendarTools(replay, {

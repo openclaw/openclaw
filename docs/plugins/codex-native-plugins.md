@@ -136,27 +136,21 @@ disable a plugin.
 ## Scheduled automations
 
 Create the job in an authenticated Codex owner turn. The Automations page
-alone doesn't grant app access. Both saved and current limits apply.
-Unattended actions that need approval are declined.
+alone doesn't grant app access.
 
-- **Exact native reads:** use a Codex agent turn, not a script. On create
-  or edit, set `toolsAllowMode: "exact"` on the Automations request and
-  list the creator's `mcp__codex_apps__…` names and any local tools in
-  `job.payload.toolsAllow`. Exact mode skips `cron.defaultTools`. A wildcard
-  and a native read in the same list block saving. Replace the list before
-  switching to a script. Ambiguous, unavailable, destructive or open-world tools block
-  saving. Choose a read tied to a fixed connection, not one that takes an
-  account argument. Check the connection and retry without broadening the list.
-  For example, selecting `mcp__codex_apps__calendar_list` and `read` saves
-  that Calendar read alongside the local tool. Other Calendar reads stay
-  unavailable, even if the app adds them later. Each run checks the selected
-  apps' current read summaries, even when reusing a thread. A verified read
-  can run under `writes`, but `prompt` at save time or run time still blocks it.
-- **Changes:** if the account, runtime, tool mapping or access changes, app
-  actions can stop. The original owner can replace `toolsAllow` in a fresh
-  authenticated turn on the same session and account. Manager edits to
-  another owner's list require reauthorization. Reauthorize or recreate jobs
-  missing app access.
+- **Exact native reads:** use a local Codex stdio agent turn with an
+  agent-scoped ChatGPT profile. Set `toolsAllowMode: "exact"` on the Automations
+  request to skip `cron.defaultTools`. List tools in `job.payload.toolsAllow`.
+  For example, `mcp__codex_apps__calendar_list` and `read` grant one fixed
+  Calendar read and one local tool, not future reads. Don't mix native reads
+  with wildcards. Replace the list before switching to a script.
+- **Verification:** saving and running require fresh account metadata from
+  a short-lived Codex process. Missing verification, ambiguous connections,
+  destructive or open-world actions block access. A verified read can run
+  under `writes`; `prompt` at save or run time blocks unattended use.
+- **Changes:** after account, runtime, tool or access changes, the original
+  owner can replace `toolsAllow` from the same session and account. Reauthorize
+  after a manager edits another owner's list or if the job lacks app access.
 - **Rollback:** older releases reject exact-read grants. Pause these jobs
   before rolling back. Restore a compatible release, verify the selected reads
   and reauthorize if needed before resuming. Don't substitute whole-app access.

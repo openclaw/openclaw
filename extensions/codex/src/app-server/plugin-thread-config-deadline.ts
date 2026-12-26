@@ -33,6 +33,7 @@ import {
   buildScheduledCodexAppAuthorityInputFingerprint,
   intersectCodexPluginThreadConfigWithScheduledAuthority,
   readCurrentCodexScheduledAppPolicy,
+  type FreshAppSummaryReader,
 } from "./scheduled-app-authority.js";
 import { withAbortableTimeout } from "./timeout.js";
 
@@ -58,6 +59,7 @@ type BuildCodexPluginThreadConfigWithinDeadlineParams = Omit<
   transform?: (
     config: CodexPluginThreadConfig,
     request: CodexPluginRuntimeRequest,
+    deadlineMs: number,
   ) => Promise<CodexPluginThreadConfig>;
 };
 
@@ -131,7 +133,7 @@ async function buildCodexPluginThreadConfigWithinDeadline(
           searchDeadlineMs,
           request: boundedRequest,
         });
-        const result = transform ? await transform(config, boundedRequest) : config;
+        const result = transform ? await transform(config, boundedRequest, deadlineMs) : config;
         if (requestTimedOut || performance.now() >= deadlineMs) {
           throw new CodexPluginThreadConfigDeadlineError();
         }
@@ -182,6 +184,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
     signal: AbortSignal;
     client: Pick<CodexAppServerClient, "request">;
     requestedTools?: readonly string[];
+    readFreshAppSummaries?: FreshAppSummaryReader;
     configCwd?: string;
     appCache?: CodexAppInventoryCache;
     metadataCache?: CodexPluginMetadataCache;
@@ -212,12 +215,15 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
           metadataCache,
           failClosedOnTimeout: Boolean(params.scheduledRuntimeAuthority),
           transform: params.scheduledRuntimeAuthority
-            ? async (builtConfig, request) =>
+            ? async (builtConfig, request, deadlineMs) =>
                 intersectCodexPluginThreadConfigWithScheduledAuthority(
                   builtConfig,
                   params.scheduledRuntimeAuthority,
                   await readCurrentCodexScheduledAppPolicy({
                     request,
+                    deadlineMs,
+                    signal: params.signal,
+                    readFreshAppSummaries: params.readFreshAppSummaries,
                     scheduledRuntimeAuthority: params.scheduledRuntimeAuthority,
                     configCwd: params.configCwd,
                     threadId: buildOptions?.threadId,

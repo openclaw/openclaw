@@ -22,13 +22,33 @@ function makeMainJob(delivery?: CronJob["delivery"]) {
   });
 }
 
+it("lets an existing script keep a configured MCP name that resembles a native read", () => {
+  const toolsAllow = ["mcp__codex_apps__list_sources"];
+  const job = makeJob({
+    sessionTarget: "isolated",
+    delivery: { mode: "none" },
+    payload: { kind: "script", script: "return {};", toolsAllow },
+  });
+  applyJobPatch(job, {
+    payload: { kind: "script", script: "await MCP.mcpCodexApps.listSources({}); return {};" },
+  });
+  expect(job.payload.toolsAllow).toEqual(toolsAllow);
+});
+
 it("rejects native app tools inherited or explicitly set on a script", () => {
   const native = "mcp__codex_apps__calendar_list";
-  const agent = () =>
-    makeJob({
+  const agent = () => ({
+    ...makeJob({
       sessionTarget: "isolated",
       payload: { kind: "agentTurn", message: "Check calendar.", toolsAllow: [native] },
-    });
+    }),
+    runtimeAuthority: {
+      version: 1 as const,
+      runtimeId: "codex",
+      namespace: "codex.apps",
+      payload: { version: 2 },
+    },
+  });
   const script = { kind: "script" as const, script: "return {};" };
   expect(() => applyJobPatch(agent(), { payload: script })).toThrow(/script.*agent turn/i);
   expect(() => applyJobPatch(agent(), { payload: { ...script, toolsAllow: [native] } })).toThrow(

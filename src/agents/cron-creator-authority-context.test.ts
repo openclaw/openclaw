@@ -182,7 +182,18 @@ it.each(["add", "update", "conversion"] as const)(
             };
           }
           if (method === "cron.update") {
-            applyJobPatch(structuredClone(job), (params as { patch: CronJobPatch }).patch);
+            applyJobPatch(
+              {
+                ...structuredClone(job),
+                runtimeAuthority: {
+                  version: 1,
+                  runtimeId: "codex",
+                  namespace: "codex.apps",
+                  payload: { version: 2 },
+                },
+              },
+              (params as { patch: CronJobPatch }).patch,
+            );
           }
           save();
           return { ok: true };

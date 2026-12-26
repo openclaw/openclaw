@@ -56,6 +56,7 @@ import {
   releaseCodexSandboxExecServerEnvironment,
   type CodexSandboxExecEnvironment,
 } from "./sandbox-exec-server.js";
+import { createFreshAppSummaryReader } from "./scheduled-app-authority.js";
 import type { CodexBindingAuthority, CodexAppServerBindingStore } from "./session-binding.js";
 import {
   createIsolatedCodexAppServerClient,
@@ -493,6 +494,14 @@ export async function startCodexAttemptThread(params: {
                 pluginThreadConfig: createPluginThreadConfig?.({
                   requestTimeoutMs: params.appServer.requestTimeoutMs,
                   requestedTools: attemptParams.exactToolGrant?.allow ?? attemptParams.toolsAllow,
+                  readFreshAppSummaries: createFreshAppSummaryReader({
+                    ...params.clientOptions,
+                    agentId: params.sessionAgentId,
+                    assertCurrent: () => {
+                      params.assertCurrent?.();
+                      params.authority?.assertLegacyCurrent();
+                    },
+                  }),
                   signal,
                   client: activeStartupClient,
                   configCwd: startupExecutionCwd,

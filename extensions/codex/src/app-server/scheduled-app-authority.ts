@@ -43,6 +43,7 @@ import type {
   CodexAppPolicyContextEntry,
   PluginAppPolicyContext,
 } from "./session-binding-record-codec.js";
+import type { CodexAppServerClientOptions } from "./shared-client.js";
 import { readCodexManagedRequirementsFingerprint } from "./thread-requests.js";
 import { withAbortableTimeout } from "./timeout.js";
 
@@ -273,7 +274,97 @@ async function readSelectedAppSummaries(
   return inventory;
 }
 
+export type FreshAppSummaryReader = (
+  ids: string[],
+  deadlineMs: number,
+  signal?: AbortSignal,
+) => Promise<CodexAppInventorySnapshot["apps"]>;
+
+export function createFreshAppSummaryReader(
+  options: CodexAppServerClientOptions,
+): FreshAppSummaryReader {
+  return async (ids, deadlineMs, signal) => {
+    if (
+      options.startOptions?.transport !== "stdio" ||
+      options.startOptions.homeScope === "user" ||
+      options.preparedAuth?.kind !== "profile" ||
+      options.preparedAuth.snapshot?.loginParams.type !== "chatgptAuthTokens" ||
+      !options.preparedAuth.snapshot.chatgptAccountId
+    ) {
+      throw new AgentHarnessPreflightError(
+        "Fresh app verification requires an isolated local Codex process with the owner's prepared ChatGPT profile. Reauthorize from that profile.",
+      );
+    }
+    const remaining = () => Math.max(1, Math.floor(deadlineMs - performance.now()));
+    const deadline = AbortSignal.timeout(remaining());
+    const signals = [deadline];
+    if (signal) {
+      signals.push(signal);
+    }
+    if (options.abandonSignal) {
+      signals.push(options.abandonSignal);
+    }
+    const abandonSignal = AbortSignal.any(signals);
+    const { createIsolatedCodexAppServerClient } = await import("./shared-client.js");
+    abandonSignal.throwIfAborted();
+    const client = await createIsolatedCodexAppServerClient({
+      ...options,
+      timeoutMs: remaining(),
+      abandonSignal,
+    });
+    try {
+      return await readSelectedAppSummaries(
+        {
+          request: (method, params) =>
+            client.request(method as never, params as never, {
+              signal: abandonSignal,
+              timeoutMs: remaining(),
+              assertCurrent: options.assertCurrent,
+            }),
+        },
+        ids,
+      );
+    } finally {
+      await client.closeAndWait();
+    }
+  };
+}
+
+async function verifiedAppSummaries(
+  params: {
+    request: CodexPluginRuntimeRequest;
+    threadId?: string;
+    readFreshAppSummaries?: FreshAppSummaryReader;
+    deadlineMs?: number;
+    signal?: AbortSignal;
+  },
+  ids: string[],
+) {
+  if (!params.readFreshAppSummaries || !params.deadlineMs) {
+    throw new AgentHarnessPreflightError(
+      "A fresh check of the selected Codex reads is unavailable. Reauthorize from a prepared owner profile.",
+    );
+  }
+  const [scoped, fresh] = await Promise.all([
+    readSelectedAppSummaries(params, ids),
+    params.readFreshAppSummaries(ids, params.deadlineMs, params.signal),
+  ]);
+  return scoped.map((app) => {
+    const matches = fresh.filter((item) => item.id === app.id);
+    const tools = matches.length === 1 ? matches[0]?.toolSummaries : undefined;
+    const toolSummaries =
+      app.toolSummaries?.filter((summary) => {
+        const current = tools?.filter((item) => item.name === summary.name);
+        return current?.length === 1 && current[0]?.isEnabled === true && current[0]?.isReadOnly;
+      }) ?? null;
+    return Object.assign({}, app, { toolSummaries });
+  });
+}
+
 export async function readCurrentCodexScheduledAppPolicy(params: {
+  readFreshAppSummaries?: FreshAppSummaryReader;
+  deadlineMs?: number;
+  signal?: AbortSignal;
   request: CodexPluginRuntimeRequest;
   scheduledRuntimeAuthority?: EmbeddedRunAttemptParams["scheduledRuntimeAuthority"];
   configCwd?: string;
@@ -288,7 +379,7 @@ export async function readCurrentCodexScheduledAppPolicy(params: {
     }),
     readCodexAppRuntimeTools(params),
     scheduled?.version === 2
-      ? readSelectedAppSummaries(
+      ? verifiedAppSummaries(
           params,
           scheduled.apps.map(({ id }) => id),
         )
@@ -414,6 +505,7 @@ function scheduledReadOnlyTools(
 }
 
 export async function captureScheduledCodexAppAuthority(params: {
+  readFreshAppSummaries?: FreshAppSummaryReader;
   requestedTools?: readonly string[];
   client: Pick<CodexAppServerClient, "request">;
   threadId: string;
@@ -461,7 +553,15 @@ export async function captureScheduledCodexAppAuthority(params: {
     const selection = selectScheduledAppReads(params.requestedTools, params.policyContext, policy);
     if (selection) {
       const ids = [...selection.byApp.keys()];
-      policy.appInventory = await readSelectedAppSummaries(scope, ids);
+      policy.appInventory = await verifiedAppSummaries(
+        {
+          ...scope,
+          deadlineMs,
+          signal: params.signal,
+          readFreshAppSummaries: params.readFreshAppSummaries,
+        },
+        ids,
+      );
       const reads = new Map(
         ids.map((id) => [id, scheduledReadOnlyTools(policy, id, params.policyContext.apps[id]!)]),
       );
@@ -636,7 +736,10 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
     );
   }
   const capturedById = new Map(scheduled.apps.map((app) => [app.id, app] as const));
-  const selection = selectScheduledAppReads(requestedTools, config.policyContext, currentPolicy);
+  const selection =
+    scheduled.version === 2
+      ? selectScheduledAppReads(requestedTools, config.policyContext, currentPolicy)
+      : undefined;
   const selected = selection?.byApp;
   if (scheduled.version === 2 && !selected) {
     throw new AgentHarnessPreflightError(
