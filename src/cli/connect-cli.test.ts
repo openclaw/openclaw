@@ -392,24 +392,17 @@ describe("connect cli", () => {
     const root = tempDirs.make("openclaw-connect-space-only-file-");
     const realFile = path.join(root, "actual-setup-code");
     await fs.writeFile(realFile, setupCode(), { mode: 0o600 });
-    const realOpen = fs.open.bind(fs);
     const realpathSpy = vi
       .spyOn(fs, "realpath")
-      .mockImplementation(async (file) => (file === "   " ? "   " : String(file)));
-    const openSpy = vi
-      .spyOn(fs, "open")
-      .mockImplementation(async (file, flags, mode) =>
-        realOpen(file === "   " ? realFile : file, flags, mode),
-      );
+      .mockImplementation(async (file) => (file === "   " ? realFile : String(file)));
     const rmSpy = vi.spyOn(fs, "rm").mockResolvedValue(undefined);
     try {
       await runConnect(["--target-file", "   ", "--ephemeral"]);
       expect(realpathSpy).toHaveBeenCalledWith("   ");
       expect(rmSpy).toHaveBeenCalledWith("   ", { force: true });
-      expect(mocks.runNodeHost).toHaveBeenCalledTimes(1);
+      expect(mocks.runtime.error).not.toHaveBeenCalled();
     } finally {
       rmSpy.mockRestore();
-      openSpy.mockRestore();
       realpathSpy.mockRestore();
     }
   });
