@@ -268,7 +268,7 @@ export function createYieldFollower(params: {
       };
       if (resumes) {
         void (async () => {
-          let run = probe;
+          let run: Record<string, unknown> | undefined = probe;
           let resumedOnce = false;
           while (run && !outcome) {
             const runId = String(run.runId);

@@ -21,7 +21,7 @@ afterEach(() => {
 
 function runTurn(runId: string, end: Record<string, unknown>, resumesRunId?: string) {
   registerAgentRunContext(runId, { ...chat, ...(resumesRunId ? { resumesRunId } : {}) });
-  emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "start" } });
+  emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "start", startedAt: Date.now() } });
   return () => emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end", ...end } });
 }
 
