@@ -21,8 +21,13 @@ import {
   ToolPreview,
 } from "./chat-message-deferred.tsx";
 import { ChatToolIcon, LoadingToolRow } from "./chat-tool-card-chrome.tsx";
+import { ToolCardRowPlaceholder } from "./chat-tool-card-placeholder.tsx";
 import type { ToolCardOptions } from "./chat-tool-card-types.ts";
-import { ActivityOperation, ChatToolCard } from "./chat-tool-cards.solid.tsx";
+import {
+  ActivityOperation,
+  ChatToolCard,
+  runningLifecycleOperation,
+} from "./chat-tool-cards.solid.tsx";
 import { ToolApprovalReviews } from "./chat-tool-outcome-summary.solid.tsx";
 import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
 
@@ -38,15 +43,15 @@ export function LifecycleOperations(
   props: ComponentProps<typeof LifecycleRows> & { position: number; errorContent: JSX.Element },
 ) {
   const label = () => resolveToolDisplayIdentity(props.operations[0]?.group.card.name).label;
+  const current = createMemo(
+    () => runningLifecycleOperation(props.operations) ?? props.operations.at(-1)!,
+    { lazy: true },
+  );
   return (
     <ChatLazyBoundary
       recoveryTarget={`${label()} (${props.position})`}
       errorContent={props.errorContent}
-      fallback={
-        <LoadingToolRow icon={null} running={false}>
-          {label()}
-        </LoadingToolRow>
-      }
+      fallback={<ToolCardRowPlaceholder card={current().group.card} options={current().options} />}
     >
       <LifecycleRows operations={props.operations} kind={props.kind} />
     </ChatLazyBoundary>

@@ -11,7 +11,11 @@ import {
 } from "../chat-spawned-subagent.ts";
 import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import { SubagentName } from "./chat-subagent-badge.tsx";
-import { ActivityOperation, operationRunInterrupted } from "./chat-tool-cards.solid.tsx";
+import {
+  ActivityOperation,
+  operationRunInterrupted,
+  runningLifecycleOperation,
+} from "./chat-tool-cards.solid.tsx";
 import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import {
@@ -59,11 +63,7 @@ export function LifecycleOperations(props: {
       : null,
   );
   const limitMessage = () => formatSessionLaunchLimit(firstLaunch());
-  const running = () =>
-    props.operations.some(
-      (operation) =>
-        resolveToolCardOutcome(operation.group.card, operation.options.runActive) === "running",
-    );
+  const running = () => runningLifecycleOperation(props.operations);
   const verb = () => {
     const card = first().group.card;
     if (running()) {

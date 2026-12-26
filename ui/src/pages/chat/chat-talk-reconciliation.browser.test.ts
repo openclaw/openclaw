@@ -1997,19 +1997,21 @@ it("keeps a spoken turn ahead of a reply to an earlier typed prompt", async () =
 });
 
 const historyCuts = [
-  ["Rewind to here", "links"],
-  ["Fork from here", "links"],
-  ["Rewind to here", "earlier"],
-  ["Fork from here", "earlier"],
+  ["Rewind to here", "links", "Chat"],
+  ["Fork from here", "links", "Chat"],
+  ["Rewind to here", "earlier", "Chat"],
+  ["Fork from here", "earlier", "Chat"],
+  ["Rewind to here", "links", "Find"],
+  ["Fork from here", "links", "Find"],
 ];
 it.each(historyCuts)(
-  "checks the saved history cut for %s at %s after a late save",
-  async (action, entryId) => {
+  "checks the saved history cut for %s at %s in %s after a late save",
+  async (action, entryId, view) => {
     await page.viewport(390, 820);
     fixture = createComposerContainer();
     fixture.style.cssText = "display:block;height:820px;width:100%";
     document.body.append(fixture);
-    const paneId = "talk-cut-" + action;
+    const paneId = `talk-cut-${action}-${entryId}-${view}`;
     const requests: string[] = [];
     const props = createChatProps({
       paneId,
@@ -2050,6 +2052,13 @@ it.each(historyCuts)(
     await expect
       .poll(() => texts().map((e) => e.textContent?.trim()))
       .toEqual(["Earlier question.", "Earlier news.", "Focus on Europe.", "Add links."]);
+    if (view === "Find") {
+      const search = getTranscriptState(paneId).search;
+      search.toggle();
+      search.setQuery(compileTranscriptSearch("Add links."));
+      renderChatPropsInto(fixture, props);
+      await expect.poll(() => texts().map((e) => e.textContent?.trim())).toEqual(["Add links."]);
+    }
     const target = texts()
       .at(entryId === "earlier" ? 0 : -1)!
       .closest<HTMLElement>(".chat-bubble")!;
