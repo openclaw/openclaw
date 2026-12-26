@@ -375,7 +375,11 @@ describe("sessions tools", () => {
         };
       }
       return request.method === "chat.history"
-        ? { messages: [{ role: "toolResult", content: [] }, textAssistant("hi")] }
+        ? {
+            sessionId: sessions.find((entry) => entry.key === request.params?.sessionKey)
+              ?.sessionId,
+            messages: [{ role: "toolResult", content: [] }, textAssistant("hi")],
+          }
         : {};
     });
     const result = await getSessionTool("sessions_list", {
