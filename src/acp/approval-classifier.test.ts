@@ -34,6 +34,17 @@ it.each([
 it("does not auto-approve reads from locations-only metadata", () => {
   check({ title: "read", locations: [{ path: "src/index.ts" }] }, "read", "other");
 });
+it("does not auto-approve reads when a declared location escapes cwd", () => {
+  check(
+    {
+      title: "read: src/index.ts",
+      rawInput: { path: "src/index.ts" },
+      locations: [{ path: "/etc/passwd" }],
+    },
+    "read",
+    "other",
+  );
+});
 it("auto-approves readonly search tools", () => {
   check(
     { title: "memory_search: vectors", rawInput: { name: "memory_search", query: "vectors" } },
