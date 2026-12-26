@@ -24,6 +24,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import kotlin.concurrent.thread
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -980,6 +981,29 @@ class ChatControllerCommandControlsTest {
       advanceUntilIdle()
       val row = controller.sessions.value.first { it.key == "main" }
       assertEquals(true, row.unread)
+    }
+
+  @Test
+  fun openingAnUnreadChatDoesNotWaitForTheConnectionLock() =
+    runTest {
+      val connectionLock = Any()
+      val controller =
+        createChatController(
+          cacheScope = { ChatCacheScope("gateway-a", 1) },
+          captureRequestLease = { synchronized(connectionLock) { null } },
+        )
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"sessionKey":"agent:main:other","session":{"key":"agent:main:other","agentId":"main","unread":true}}""",
+      )
+      assertTrue(controller.sessions.value.any { it.key == "agent:main:other" })
+      val opening = thread(start = false, isDaemon = true) { controller.switchSession("agent:main:other", "main") }
+      synchronized(connectionLock) {
+        opening.start()
+        opening.join(5_000)
+        assertFalse(opening.isAlive)
+      }
+      assertEquals("agent:main:other", controller.sessionKey.value)
     }
 
   @Test

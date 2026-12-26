@@ -9262,7 +9262,6 @@ class ChatController internal constructor(
    * stamps lastReadAt server-side, which makes the exchange convergent).
    */
   private fun acknowledgeUnreadIfNeeded(entry: ChatSessionEntry) {
-    val connected = captureRequestLease(currentCacheScope()) != null
     synchronized(gatewayScopeApplyLock) {
       if (entry.key != _sessionKey.value) return
       if (!unreadActivationObserved) {
@@ -9276,7 +9275,7 @@ class ChatController internal constructor(
       }
       val markedUnreadAt = entry.markedUnreadAt
       if (markedUnreadAt != null && markedUnreadAt != unreadActivationMarkedUnreadAt) return
-      if (entry.unread != true || !connected || unreadPatchRequested || !chatVisible || chatOpening != null) return
+      if (entry.unread != true || unreadPatchRequested || !chatVisible || chatOpening != null) return
       unreadPatchRequested = true
     }
     // Native app and Gateway releases can skew. Only current Gateways accept
@@ -9289,17 +9288,17 @@ class ChatController internal constructor(
       }
     scope.launch {
       // A failed read patch must unlatch the episode so later snapshots retry.
-      if (
-        !patchSession(
-          ChatSessionPatch(
-            key = entry.key,
-            ownerAgentId = entry.ownerAgentId,
-            unread = false,
-            unreadExpectation = unreadExpectation,
-          ),
-        ) &&
-        entry.key == _sessionKey.value
-      ) {
+      val patched =
+        captureRequestLease(currentCacheScope()) != null &&
+          patchSession(
+            ChatSessionPatch(
+              key = entry.key,
+              ownerAgentId = entry.ownerAgentId,
+              unread = false,
+              unreadExpectation = unreadExpectation,
+            ),
+          )
+      if (!patched && entry.key == _sessionKey.value) {
         unreadPatchRequested = false
       }
     }
