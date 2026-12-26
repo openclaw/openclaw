@@ -301,6 +301,8 @@ it.each([
     "provider_unavailable",
   ],
   ["The side question produced no answer.", "empty_answer"],
+  ["Codex /btw completed without an answer.", "empty_answer"],
+  ["LLM request failed: 529 overloaded", "provider_unavailable"],
   ["This session needs an active Codex thread before it can answer.", "no_context"],
   ["The backend does not declare support for forking.", "runtime_unsupported"],
   ["The transcript changed while the review was reading it.", "session_changed"],
@@ -324,6 +326,52 @@ it("classifies a wrapped deadline as a timeout and reads a CLI error code", () =
   expect(classifyReviewFailure(new Error("side question unavailable"), false)).toBe("fork_failed");
 });
 
+it("prefers a transcript read-fence failure over the inactive run wrapper", () => {
+  const cause = Object.assign(new Error("Session fork source is unavailable"), {
+    name: "SessionTranscriptReadFenceError",
+  });
+  const message = "This agent run is no longer active. Start a new turn to retry.";
+  expect(classifyReviewFailure(new Error(message, { cause }), false)).toBe("session_changed");
+  expect(classifyReviewFailure(new Error(message), false)).toBe("no_context");
+});
+
+it.each([
+  [
+    new Error("fetch failed", {
+      cause: Object.assign(new Error("synthetic-route.invalid"), { code: "ECONNREFUSED" }),
+    }),
+    "Check that the model provider endpoint is reachable, then retry.",
+  ],
+  [
+    new Error("LLM request failed: 402 billing error: synthetic-account"),
+    "Check the provider account's credit balance and usage limits before retrying.",
+  ],
+  [
+    Object.assign(new Error("Synthetic diagnostic not identifying the cause"), {
+      name: "FailoverError",
+      reason: "billing",
+    }),
+    "Check the provider account's credit balance and usage limits before retrying.",
+  ],
+  [
+    new Error("LLM request failed: 529 overloaded: synthetic-message"),
+    "The model provider is busy. Retry shortly.",
+  ],
+  [
+    new Error("Couldn't sign in to the AI service: synthetic-key"),
+    "Check the session model's auth profile, then retry.",
+  ],
+  [new Error("Model temporarily unavailable: synthetic-route"), "Retry shortly."],
+])("logs only fixed, cause-specific provider guidance for %s", async (error, guidance) => {
+  const run = await startAdvisor();
+  run.forkSession.mockRejectedValueOnce(error);
+  await run.tool();
+  await run.flush();
+  expect(run.warn).toHaveBeenCalledExactlyOnceWith(
+    `advisor: review failed for session agent:main:main: provider_unavailable; ${guidance}`,
+  );
+});
+
 it("warns for every provider outage without copying account identifiers into the log", async () => {
   const run = await startAdvisor();
   const outage =
@@ -332,7 +380,7 @@ it("warns for every provider outage without copying account identifiers into the
   await run.tool();
   await run.flush();
   expect(run.warn).toHaveBeenCalledExactlyOnceWith(
-    "advisor: review failed for session agent:main:main: provider_unavailable; the provider rejected the review request (cooldown, quota or an expired sign-in). Check the session model's auth profile, then retry.",
+    "advisor: review failed for session agent:main:main: provider_unavailable; The model provider is limiting requests. Retry in a few minutes.",
   );
   expect(run.info).not.toHaveBeenCalled();
   const logged = [...run.warn.mock.calls, ...run.info.mock.calls]
