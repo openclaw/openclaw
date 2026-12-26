@@ -37,7 +37,7 @@ export const execSchema = Type.Object({
   background: Type.Optional(
     Type.Boolean({
       description:
-        "Start an independent service now. It keeps running after this call, the turn, request Stop and a one-shot CLI exit. Without pty, on a Gateway host with a systemd user manager or a macOS login session, it also survives a Gateway restart but takes no process input. Session reset, new, delete or archive stops it, and a subagent's services stop when the subagent ends; stop it earlier with process kill. Use yieldMs for ordinary work. No built-in timeout; timeoutSeconds or a configured default applies.",
+        "Start an independent service now. It keeps running after this call, the turn, request Stop and a one-shot CLI exit. On a Gateway host with a systemd user manager or a macOS login session, it can survive a Gateway restart only with pty off and the secret egress proxy inactive. Such services take no process input. Session reset, new, delete or archive stops it, and a subagent's services stop when the subagent ends; stop it earlier with process kill. Use yieldMs for ordinary work. No built-in timeout; timeoutSeconds or a configured default applies.",
     }),
   ),
   timeoutSeconds: Type.Optional(

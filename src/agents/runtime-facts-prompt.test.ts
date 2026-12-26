@@ -229,7 +229,7 @@ it("omits snapshots the request already carries unchanged, in either stored carr
   ]);
 });
 
-it("adds the pending-update background hint only when an unheld campaign and durable exec apply", async () => {
+it("warns about active secret egress and recommends durable exec only for pending updates", async () => {
   const now = Date.parse("2026-12-17T22:00:00Z");
   vi.spyOn(Date, "now").mockReturnValue(now);
   const schedule = vi.spyOn(updateStatusState, "getUpdateSchedule");
@@ -256,6 +256,18 @@ it("adds the pending-update background hint only when an unheld campaign and dur
     (await pendingUpdateExecHint({ ...input, ...override }))?.includes(needle) === true;
 
   schedule.mockReturnValue(null);
+  const restartWarnings = async () =>
+    (await buildRuntimeFactsContext(input)).filter(
+      (f) =>
+        f.kind === "runtime-instruction" && f.text.includes("will not survive a Gateway restart"),
+    );
+  egress.mockReturnValue(true);
+  expect(await restartWarnings()).toHaveLength(1);
+  expect(
+    await pendingUpdateExecHint({ ...input, capabilityToolNames: new Set(["exec"]) }),
+  ).toBeUndefined();
+  egress.mockReturnValue(false);
+  expect(await restartWarnings()).toHaveLength(0);
   expect(await hasHint()).toBe(false);
   withCampaign({ holdUntilMs: now + 60_000 });
   expect(await hasHint()).toBe(false);
