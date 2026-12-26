@@ -12,6 +12,7 @@ import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
+import type { ChatAbortRequestResult } from "../chat-abort-request.ts";
 import { RealtimeTalkInputOwner } from "./capture.ts";
 import type { TalkChimes, TalkChimePreferences } from "./chimes.ts";
 import type {
@@ -429,14 +430,21 @@ export class RealtimeTalkSession {
     }
   }
 
-  stopAnswer(sessionKey: string, runId?: string): void {
-    if (
-      !this.closed &&
-      sessionKey === this.sessionKey &&
-      (runId === undefined || this.consultRunIds.has(runId))
-    ) {
-      this.transport?.stopAnswer?.();
+  beginStop(
+    sessionKey: string,
+  ): ((stoppedRunId: string | null, result: ChatAbortRequestResult) => void) | undefined {
+    if (sessionKey !== this.sessionKey) {
+      return undefined;
     }
+    return (stoppedRunId, result) => {
+      if (
+        result.ok &&
+        !this.closed &&
+        (stoppedRunId === null || (!result.refreshHistory && this.consultRunIds.has(stoppedRunId)))
+      ) {
+        this.transport?.stopAnswer?.();
+      }
+    };
   }
 
   getVoiceSessionId(): string | undefined {
