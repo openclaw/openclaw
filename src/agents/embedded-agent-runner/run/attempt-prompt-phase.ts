@@ -1,4 +1,5 @@
-import { resolveMaxTokensParam } from "@openclaw/ai/transports";
+import { resolveCompletionTokenReservation, resolveMaxTokensParam } from "@openclaw/ai/transports";
+import { resolveAgentReasoningOption } from "../../../../packages/agent-core/src/reasoning.js";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import {
@@ -15,7 +16,11 @@ import {
 } from "../../harness/before-agent-run.js";
 import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
-import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
+import {
+  createCompactionRequestBudget,
+  readCompactionOutputLimit,
+  requiredReplyTokens,
+} from "../../sessions/compaction/request-budget.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { buildAssistantMessage } from "../../stream-message-shared.js";
@@ -409,7 +414,7 @@ export async function runEmbeddedAttemptPromptPhase(
           tools: activeSession.agent.state.tools,
         });
     let compactionRequestBudget: CompactionRequestBudget | undefined;
-    let forkHistoryBounded = false;
+    let copiedHistoryBounded = false;
     if (!state.skipPromptSubmission) {
       const userTurnRecorder = attempt.userTurnTranscriptRecorder;
       const pendingUserIdempotencyKey =
@@ -452,19 +457,56 @@ export async function runEmbeddedAttemptPromptPhase(
       );
       if (
         preparedStreamRuntime.history.explicitChatFork ||
-        attempt.sessionForkRequest?.recentHistory
+        attempt.sessionForkRequest?.recentHistory ||
+        (attempt.trigger === "memory" && attempt.sessionPersistence === "detached")
       ) {
-        const history = boundForkWorkingContext(
-          activeSession.messages,
-          compactionRequestBudget,
-          Math.min(
-            attempt.model.maxTokens,
-            resolveMaxTokensParam(effectiveExtraParams) ?? attempt.model.maxTokens,
-          ),
-          promptContext.projectHistoryForCurrentPrompt(activeSession.messages),
+        const explicitMaxTokens = resolveMaxTokensParam(effectiveExtraParams);
+        const reasoning = resolveAgentReasoningOption(
+          attempt.model,
+          activeSession.agent.state.thinkingLevel,
         );
+        const transportOutput = readCompactionOutputLimit(
+          await sessionRuntime.transport.resolveOutputTokens?.(attempt.model, {
+            maxTokens: explicitMaxTokens,
+            reasoning,
+            thinkingBudgets: activeSession.agent.thinkingBudgets,
+            hasTools: activeSession.agent.state.tools.length > 0,
+          }),
+        );
+        const transportWindow = Math.min(
+          compactionRequestBudget.contextWindow,
+          transportOutput.contextWindow ?? Number.POSITIVE_INFINITY,
+        );
+        const outputTokens =
+          requiredReplyTokens(transportWindow, transportOutput) ??
+          resolveCompletionTokenReservation(
+            attempt.model,
+            Math.min(attempt.model.maxTokens, explicitMaxTokens ?? attempt.model.maxTokens),
+            reasoning,
+          );
+        const detachedMemoryFlush =
+          attempt.trigger === "memory" && attempt.sessionPersistence === "detached";
+        const copiedHistoryBudget = {
+          ...compactionRequestBudget,
+          contextWindow: transportWindow,
+          fixedTokens: compactionRequestBudget.fixedTokens + transportOutput.additionalInputTokens,
+          ...(detachedMemoryFlush ? { reserveTokens: 0 } : {}),
+        };
+        let history = activeSession.messages;
+        for (;;) {
+          const bounded = boundForkWorkingContext(
+            history,
+            copiedHistoryBudget,
+            outputTokens,
+            promptContext.previewHistoryForCurrentPrompt(history),
+          );
+          if (bounded === history || bounded.length >= history.length) {
+            break;
+          }
+          history = bounded;
+        }
         if (history !== activeSession.messages) {
-          forkHistoryBounded = true;
+          copiedHistoryBounded = true;
           activeSession.agent.state.messages = history;
           sessionRuntimeState.prePromptMessageCount = history.length;
           promptContext.hookMessagesForCurrentPrompt = promptContext.projectHistoryForCurrentPrompt(
@@ -475,7 +517,9 @@ export async function runEmbeddedAttemptPromptPhase(
     }
 
     state = await prepareEmbeddedAttemptPromptPreflight({
-      contextEnginePromptAuthority: forkHistoryBounded ? "assembled" : contextEnginePromptAuthority,
+      contextEnginePromptAuthority: copiedHistoryBounded
+        ? "assembled"
+        : contextEnginePromptAuthority,
       includeBoundaryTimestamp,
       ...(boundaryTimezone ? { timezone: boundaryTimezone } : {}),
       ...(unwindowedContextEngineMessagesForPrecheck

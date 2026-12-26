@@ -616,6 +616,17 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
       ...boundaryInput,
       messages,
     });
+  const previewHistoryForCurrentPrompt = (messages: AgentMessage[]) =>
+    projectHistoryForCurrentPrompt(
+      truncateOversizedToolResultsInMessages(
+        messages,
+        contextTokenBudget,
+        promptToolResultMaxChars,
+        promptToolResultAggregateMaxChars,
+        createToolResultPromptProjectionState(input.toolResultPromptProjectionState),
+        true,
+      ).messages,
+    );
   const hookMessagesForCurrentPrompt = projectHistoryForCurrentPrompt(messagesForCurrentPrompt);
   if (input.systemPromptReport) {
     input.systemPromptReport.currentTurn = {
@@ -641,6 +652,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     isDispatchedCanonicalFallback,
     llmBoundaryPromptForPrecheck,
     prePromptMessageCount,
+    previewHistoryForCurrentPrompt,
     promptForModel,
     promptForSession,
     projectHistoryForCurrentPrompt,
