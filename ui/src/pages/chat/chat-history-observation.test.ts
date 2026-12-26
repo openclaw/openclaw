@@ -730,6 +730,11 @@ it.each([
     await follower.loadOlderMessages();
     expect(follower.state.chatMessages).toHaveLength(6);
     expect(follower.state.chatHistoryPagination.hasMore).toBe(false);
+    const retry = { retryable: true, retryAfterMs: 30_000 };
+    readHistory.mockRejectedValueOnce(gatewayRequestError("RATE_LIMITED", "Busy", retry));
+    await loadChatHistory(follower.state);
+    expect(getChatHistoryLoadState(follower.state).phase).toBe("failed");
+    void loadChatHistory(follower.state, { automatic: true });
     writer.state.chatMessagesBySession = writerCache;
     const emitChange = async () => {
       await mounted.sessions.refresh({ agentId: "main", force: true });
@@ -740,6 +745,7 @@ it.each([
         reason,
         session: replacement,
       });
+      await vi.waitFor(() => expect(follower.state.currentSessionId).toBe("new-session"));
       const load = getChatHistoryLoadState(follower.state);
       if (load.phase === "in-flight") {
         await (load.refresh?.promise ?? load.promise);

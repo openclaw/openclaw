@@ -458,7 +458,7 @@ describe("session navigation intent prefetch", () => {
     expect(request).toHaveBeenCalledWith(
       "chat.history",
       expect.objectContaining({ cursor: "cursor-1", sessionKey }),
-      { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+      { signal: expect.any(AbortSignal), timeoutMs: 40_000 },
     );
     const expected = {
       deltaCursor: "cursor-2",

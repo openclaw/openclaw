@@ -83,7 +83,7 @@ export function cancelPendingQueuedChatInput(state: ChatHistoryHost, id: string)
         state.chatError = formatUiError(result.error);
         return;
       }
-      await loadChatHistory(state, { supersedeInFlight: true });
+      await loadChatHistory(state, { supersedeInFlight: true, fresh: true });
     })
     .finally(() => {
       cancelling.delete(input.id);

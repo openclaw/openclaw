@@ -28,6 +28,7 @@ type LoadChatHistoryOptions = {
   deferBranches?: boolean;
   supersedeInFlight?: boolean | "append";
   fresh?: boolean;
+  automatic?: boolean;
   startup?: boolean;
   reconcileBeforeSend?: boolean;
   recovered?: RecoveredChatHistory;
@@ -42,6 +43,8 @@ function historyTarget(state: ChatHistoryHost) {
     : undefined;
   return { client, sessions, connectionEpoch, sessionKey, requestAgentId };
 }
+
+export const retryRefresh = { fresh: true, supersedeInFlight: true, automatic: true };
 
 export async function refreshChatHistoryAfterRetry(
   state: ChatHistoryHost,
@@ -76,7 +79,7 @@ export async function refreshChatHistoryAfterRetry(
     state.currentSessionId === sessionId &&
     ownsRetry()
   ) {
-    await loadChatHistory(state, { fresh: true });
+    await loadChatHistory(state, retryRefresh);
   }
 }
 
@@ -122,11 +125,9 @@ export async function loadChatHistory(
   if (
     opts.reconcileBeforeSend ||
     startup ||
-    opts.fresh ||
     creationPending ||
-    inputRunIds.length ||
     requests.windowReset?.isCurrent() ||
-    previous.phase === "failed" ||
+    (previous.phase === "failed" && !previous.retryable) ||
     previous.phase === "pending-connection" ||
     previous.phase === "pending-presentation"
   ) {
@@ -134,10 +135,14 @@ export async function loadChatHistory(
   }
   if (previous.phase === "in-flight") {
     const inFlight = previous;
+    if (opts.fresh && !opts.automatic && opts.supersedeInFlight) {
+      requests.historyRead?.abort();
+    }
     if (inFlight.refresh) {
       inFlight.refresh.startup ||= startup;
       inFlight.refresh.deferBranches &&= opts.deferBranches === true;
       inFlight.refresh.fresh ||= opts.fresh === true;
+      inFlight.refresh.automatic &&= !opts.fresh || opts.automatic;
       if (opts.completedRun || opts.supersedeInFlight) {
         inFlight.refresh.completedRun = opts.completedRun;
       }
@@ -146,7 +151,7 @@ export async function loadChatHistory(
       }
       return inFlight.refresh.promise;
     }
-    if (!opts.supersedeInFlight && !opts.fresh && inFlight.key === requestKey) {
+    if (!opts.supersedeInFlight && inFlight.key === requestKey) {
       return inFlight.promise;
     }
     if (opts.supersedeInFlight !== "append" || requests.acceptedHistory) {
@@ -155,6 +160,7 @@ export async function loadChatHistory(
     const refresh = {
       completedRun: opts.completedRun,
       startup: startup || inFlight.startup,
+      automatic: opts.automatic,
       reconcileBeforeSend: !requests.sendTarget,
       deferBranches: opts.deferBranches === true,
       fresh: opts.fresh === true,
@@ -199,6 +205,7 @@ export async function loadChatHistory(
     (recovered) => void loadChatHistory(state, { deferBranches: true, recovered }),
     opts.recovered,
     opts.completedRun?.(),
+    opts.automatic,
   ).then((result) => {
     const current = requests.historyLoad;
     if (current.phase === "in-flight" && current.request === promise) {

@@ -4,6 +4,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { retireChatHistoryRead } from "./chat-history-state.ts";
+import { activeHistory, emit, message } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   findChatSendPayload,
@@ -17,7 +18,7 @@ import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.tes
 import { resumeStoredChatOutboxes as drain } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { queued } from "./chat-thread-fixtures.test-support.ts";
+import { pendingText, queued } from "./chat-thread-fixtures.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 useChatSendBrowserFixture();
 function pendingHistory(active: boolean, overrides: Parameters<typeof makeChatHost>[0] = {}) {
@@ -49,23 +50,38 @@ function pendingHistory(active: boolean, overrides: Parameters<typeof makeChatHo
   return { history, result, host, loading: loadChatHistory(host, { deferBranches: true }) };
 }
 
-it.each(["in progress", "superseding", "starting at admission"] as const)(
+it.each(["in progress", "superseding", "starting at admission", "finished", "steer"] as const)(
   "sends once on the displayed branch before an established chat finishes refreshing (%s)",
   async (timing) => {
     const initial = idleChatHistory();
     initial.sessionInfo.sessionId = "conversation";
     initial.sessionInfo.activeLeafEntryId = "displayed";
+    const steer = timing === "steer";
+    const active = timing === "finished" || steer ? activeHistory("run") : undefined;
+    const sessionInfo = { ...initial.sessionInfo, ...active?.sessionInfo };
     const refresh = createDeferred<ChatHistoryResult>();
-    const history = vi.fn().mockResolvedValueOnce(initial).mockReturnValue(refresh.promise);
+    const history = vi.fn().mockReturnValue(refresh.promise);
+    const items = [{ ...pendingText("Waiting", 1), queued: true }];
+    const pendingInputs = steer ? { items, total: 1, queuedCount: 1 } : undefined;
+    history.mockResolvedValueOnce({ ...initial, ...active, sessionInfo, pendingInputs });
     const host = makeChatHost({
+      sessionKey: sessionInfo.key,
       requestHandlers: { "chat.history": history, "chat.send": { status: "started" } },
     });
     await loadChatHistory(host, { deferBranches: true });
+    expect(host.chatRunId).toBe(active ? "run" : null);
+    if (steer) {
+      expect(host.chatPendingInputs?.queuedInputs).toHaveLength(1);
+    } else if (active) {
+      emit(host, "run", { state: "final", message: message("assistant", "Done") });
+      expect(host.chatRunId).toBeNull();
+    }
     const reload = () => loadChatHistory(host, { deferBranches: true, supersedeInFlight: true });
     let loading = timing === "starting at admission" ? undefined : reload();
     const trailing = timing === "superseding" ? reload() : undefined;
     host.chatMessage = "Continue here";
     const sending = handleSendChat(host, undefined, {
+      followUpMode: steer ? "steer" : undefined,
       onOutboxAdmitted: () => {
         loading ??= reload();
       },
@@ -76,7 +92,7 @@ it.each(["in progress", "superseding", "starting at admission"] as const)(
       expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
       expect(findChatSendPayload(host)).toMatchObject({
         sessionId: "conversation",
-        expectedLeafEntryId: "displayed",
+        ...(steer ? { queueMode: "steer" } : { expectedLeafEntryId: "displayed" }),
         message: "Continue here",
       });
     } finally {
@@ -90,36 +106,50 @@ it.each(["in progress", "superseding", "starting at admission"] as const)(
   },
 );
 
-it("observes a completed turn after a routine refresh sampled the old history", async () => {
+it("sends two turns while an old refresh is pending and reconciles both replies", async () => {
   const initial = idleChatHistory();
   initial.sessionInfo.sessionId = "conversation";
   initial.sessionInfo.activeLeafEntryId = "before";
+  const messages = ["Finish now", "Done", "Next question", "Next answer"].map((content, index) => ({
+    role: index % 2 ? "assistant" : "user",
+    content,
+  }));
   const held = createDeferred<ChatHistoryResult>();
   const history = vi
     .fn()
     .mockResolvedValueOnce(initial)
     .mockReturnValueOnce(held.promise)
     .mockResolvedValue({
-      messages: [{ role: "assistant", content: "Done" }],
+      messages,
       sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "after" },
     });
   const host = makeChatHost({
     requestHandlers: { "chat.history": history, "chat.send": { status: "ok", messageSeq: 2 } },
   });
   await loadChatHistory(host, { deferBranches: true });
+  vi.useFakeTimers();
   const loading = loadChatHistory(host, { deferBranches: true });
   const sending = handleSendChat(host, "Finish now");
   try {
     await vi.dynamicImportSettled();
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
     await sending;
+    await vi.advanceTimersByTimeAsync(31_000);
+    await handleSendChat(host, "Next question");
+    expect(host.chatLoading).toBe(true);
+    const sends = requestCalls(host.request, "chat.send").map(([, params]) => params);
+    expect(sends).toMatchObject([{ message: "Finish now" }, { message: "Next question" }]);
+    expect(history).toHaveBeenCalledTimes(2);
   } finally {
+    vi.useRealTimers();
     held.resolve(initial);
     await Promise.all([loading, sending]);
     host.sessions.dispose();
   }
   expect(host.chatDisplayedLeafEntryId).toBe("after");
-  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  expect(history).toHaveBeenCalledTimes(3);
+  expect(host.chatMessages).toMatchObject(messages);
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(2);
 });
 
 it.each(["empty", "explicitly empty", "nonempty", "nonempty with null leaf"] as const)(

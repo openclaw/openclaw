@@ -58,7 +58,7 @@ it("retains replacement recipients during history loading", async () => {
   const sending = handleSendChat(host);
   await vi.waitFor(() =>
     expect(host.request).toHaveBeenCalledWith("chat.history", expect.anything(), {
-      timeoutMs: 30_000,
+      timeoutMs: 40_000,
       signal: expect.any(AbortSignal),
     }),
   );

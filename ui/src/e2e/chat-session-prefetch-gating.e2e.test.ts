@@ -82,6 +82,8 @@ suite.define(() => {
 
     await pauseVirtualClock(page);
     await page.clock.runFor(35_000);
+    expect(await historyRequestCount(MAIN_SESSION_KEY)).toBe(1);
+    await page.clock.runFor(6_000);
     expect(await historyRequestCount(MAIN_SESSION_KEY)).toBe(2);
     await resolveForeground("Retired foreground response");
     await page.clock.runFor(1);

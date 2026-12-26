@@ -67,6 +67,7 @@ type ChatHistoryLoadState =
         startup: boolean;
         deferBranches: boolean;
         fresh: boolean;
+        automatic?: boolean;
         version: number;
       };
     } & ChatHistoryLoadRequest)
@@ -119,6 +120,7 @@ type ChatHistoryPaneRequests = {
   compactOpeningSessionKey?: string;
   compactOpeningMs?: number;
   historyRead?: AbortController;
+  historyBackoff?: ChatHistoryConnection & { key: string; until: number; failures: number };
   ownInputLookup?: {
     current: () => boolean;
     resume: (isCurrent: () => boolean, commit: CommitOwnInputs) => Promise<void>;
@@ -279,6 +281,7 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
   } else if (load.phase === "committed") {
     delete requests.recallInvalidated;
     requests.acceptedHistory = load;
+    state.activeRunHistory = load.sessionInfo?.hasActiveRun ? load : undefined;
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {
       requests.sendTarget = load;
@@ -576,7 +579,9 @@ export function resetChatHistoryProjection(
   delete requests.compactOpeningMs;
   delete requests.windowReset;
   delete requests.sendTarget;
+  delete requests.historyBackoff;
   requests.acceptedHistory = undefined;
+  delete state.activeRunHistory;
   requests.retireOlderPages?.();
   state.chatHistoryPagination = { hasMore: false };
   setChatHistoryLoad(state, { phase: "idle" });

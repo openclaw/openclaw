@@ -409,7 +409,7 @@ describe("stored chat snapshot hydration", () => {
           expect(request).toHaveBeenCalledWith(
             "chat.history",
             expect.objectContaining({ sessionKey: targetSessionKey }),
-            { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+            { signal: expect.any(AbortSignal), timeoutMs: 40_000 },
           );
           response.resolve({ messages: networkMessages, sessionId: "network-session" });
         }

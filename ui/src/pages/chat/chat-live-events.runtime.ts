@@ -281,7 +281,8 @@ function applyPageGatewayEvent(
             const { currentSessionId, chatRunLifecycleGeneration } = state;
             void loadChatHistory(state, {
               deferBranches,
-              reconcileBeforeSend: true,
+              automatic: true,
+              reconcileBeforeSend: !terminalPayload,
               supersedeInFlight: Boolean(recoverMissing || completedRunId),
               completedRun: completedRunId
                 ? () =>

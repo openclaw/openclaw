@@ -5399,7 +5399,7 @@ describe("handleSendChat", () => {
               findRequestPayload(host.request, "chat.send", "rejected send").idempotencyKey,
             ],
           },
-          { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
+          { timeoutMs: 40_000, signal: expect.any(AbortSignal) },
         );
         if (observed) {
           expect(host.request).toHaveBeenCalledWith("sessions.branches.list", {
@@ -5487,7 +5487,7 @@ describe("handleSendChat", () => {
         expect(host.request).toHaveBeenCalledWith(
           "chat.history",
           { ...target, ...historyBudget(8), knownState: {} },
-          { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
+          { timeoutMs: 40_000, signal: expect.any(AbortSignal) },
         );
         expect(host.chatMessagesBySession?.has(resolveChatSnapshotKey(host, target))).toBe(false);
         expect(
@@ -5539,7 +5539,7 @@ describe("handleSendChat", () => {
           ...historyBudget(8),
           knownState: {},
         },
-        { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
+        { timeoutMs: 40_000, signal: expect.any(AbortSignal) },
       ),
     );
     const afterCommit = vi.spyOn(host.renderLifecycle, "afterCommit");

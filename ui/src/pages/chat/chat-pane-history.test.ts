@@ -20,6 +20,7 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { resetChatHistoryProjection } from "./chat-history-state.ts";
 import { message, renderedText } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { makeRequestMock } from "./chat-host.test-support.ts";
 import {
   appendChatThread,
   createNativeShowEarlierPane,
@@ -199,6 +200,22 @@ it.each(["pending", "resolved"] as const)(
     }
   },
 );
+
+it("checks run status with a new read even while earlier history is pending", async () => {
+  const stale = createDeferred<ReturnType<typeof historyPage>>();
+  const history = vi.fn(() => Promise.resolve(historyPage([2])));
+  const request = makeRequestMock({ "chat.history": history.mockReturnValueOnce(stale.promise) });
+  const { pane, state } = createRefreshChatPane(createGatewayBrowserClientFixture({ request }));
+  state.chatRunError = { kind: "state_contention", summary: "Busy" };
+  pane.render();
+  const earlier = Promise.all([loadChatHistory(state), loadChatHistory(state)]);
+  await vi.waitFor(() => expect(history).toHaveBeenCalledTimes(1));
+  const checked = pane.chatProps!.onRefresh();
+  await vi.waitFor(() => expect(history).toHaveBeenCalledTimes(2));
+  stale.resolve(historyPage([1]));
+  await Promise.all([checked, earlier]);
+  expect(state.chatMessages).toEqual(historyPage([2]).messages);
+});
 
 it("keeps the accepted steer and live tail visible while pane refresh is pending", async () => {
   const history = createDeferred<ChatHistoryResult>();
@@ -1405,7 +1422,7 @@ it.each([
         2,
         "chat.history",
         expect.objectContaining({ sessionKey: state.sessionKey, limit: 80, maxBytes: 256 * 1024 }),
-        { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+        { signal: expect.any(AbortSignal), timeoutMs: 40_000 },
       );
       expect(state.currentSessionId).toBe("session-current");
     } else if (reset) {
@@ -1415,7 +1432,7 @@ it.each([
       expect(request).toHaveBeenLastCalledWith(
         "chat.history",
         expect.objectContaining({ cursor: "cursor-current" }),
-        { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+        { signal: expect.any(AbortSignal), timeoutMs: 40_000 },
       );
     }
   },

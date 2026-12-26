@@ -3,7 +3,7 @@ import {
   readSessionMessageIdentity,
 } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { racePromiseWithAbortSignal } from "@openclaw/retry";
+import { racePromiseWithAbortSignal, sleepWithAbort } from "@openclaw/retry";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
   claimControlUiAppOpen,
@@ -15,6 +15,7 @@ import {
   isVisibleChatHistoryMessage,
   visibleChatHistoryMessages,
 } from "../../lib/chat/message-visibility.ts";
+import { resolveGatewayReadRetryDelayMs } from "../../lib/gateway-availability.ts";
 import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
@@ -293,6 +294,7 @@ export async function hydrateChatHistory(
   recover: (history: RecoveredChatHistory) => void,
   recovered?: RecoveredChatHistory,
   completedRunId?: string,
+  automatic = false,
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
   const startup = method === "chat.startup";
@@ -419,6 +421,8 @@ export async function hydrateChatHistory(
         )
     );
   };
+  const retryable = (err: unknown) =>
+    isRetryableChatReadError(err, method) || (err instanceof GatewayRequestError && err.retryable);
   const request = async (cursor?: string, compactOpening = false) => {
     const requestedCursor = matchesOpeningReceipt(compactOpening) ? undefined : cursor;
     const initialHistory = requests.initialHistory;
@@ -428,6 +432,16 @@ export async function hydrateChatHistory(
     const load = requests.historyLoad;
     if (load.phase === "in-flight") {
       load.key = key;
+    }
+    const last = requests.historyBackoff;
+    const backoff =
+      last?.key === key && last.client === client && last.sessions === sessions ? last : undefined;
+    const delay = automatic && backoff ? backoff.until - performance.now() : 0;
+    if (delay > 0) {
+      await sleepWithAbort(delay, read.signal);
+      if (!isCurrent()) {
+        read.abort();
+      }
     }
     const response = await requestSharedHistory(
       sessions,
@@ -459,7 +473,17 @@ export async function hydrateChatHistory(
       initialHistory,
       compactOpening,
       fresh,
-    );
+    ).catch((error: unknown) => {
+      if (!startup && !read.signal.aborted && retryable(error)) {
+        const failures = backoff?.failures ?? 0;
+        const until = performance.now() + resolveGatewayReadRetryDelayMs(error, failures);
+        requests.historyBackoff = { ...ownership, key, until, failures: failures + 1 };
+      }
+      throw error;
+    });
+    if (requests.historyRead === read) {
+      delete requests.historyBackoff;
+    }
     retainedHistory = undefined;
     return response;
   };
@@ -996,9 +1020,7 @@ export async function hydrateChatHistory(
       message: missingReadScope
         ? formatMissingOperatorReadScopeMessage("session history")
         : formatChatHistoryLoadError(err),
-      retryable:
-        isRetryableChatReadError(err, method) ||
-        (err instanceof GatewayRequestError && err.retryable),
+      retryable: retryable(err),
       outcome,
     } as const;
     waiting = suppressed ? { phase: "idle" } : failure;

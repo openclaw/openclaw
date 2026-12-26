@@ -5,6 +5,7 @@ import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/
 import type { RequestFrame } from "../../../../packages/gateway-protocol/src/schema/frames.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import * as assistantIdentity from "../../app/assistant-identity.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
@@ -841,7 +842,7 @@ describe("canonical session message recovery", () => {
         expect(request).toHaveBeenCalledWith(
           "chat.history",
           { sessionKey: state.sessionKey, knownState: {}, ...historyBudget(80) },
-          { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+          { signal: expect.any(AbortSignal), timeoutMs: 40_000 },
         ),
       );
       expect(state.chatRunId).toBe("active-run");
@@ -1081,7 +1082,8 @@ describe("chat state render lifecycle", () => {
     expect(activity).not.toHaveBeenCalled();
   });
 
-  it("reloads post-Stop history instead of accepting an older in-flight result", async () => {
+  const stopHistoryStates = ["pending", "queued", "failed", "sleeping"];
+  it.each(stopHistoryStates)("reloads post-Stop history (%s)", async (prior) => {
     const staleHistory = createDeferred<ChatHistoryResult>();
     const refreshStarted = createDeferred();
     const sessionKey = "agent:main:stop-finished";
@@ -1140,7 +1142,17 @@ describe("chat state render lifecycle", () => {
     controller.attach(state);
     await loadChatHistory(state);
     expect(state.chatRunId).toBe("finished-run");
-    const olderRead = loadChatHistory(state);
+    let olderRead = loadChatHistory(state);
+    if (prior === "queued") {
+      olderRead = loadChatHistory(state, { automatic: true, supersedeInFlight: "append" });
+    } else if (prior !== "pending") {
+      const error = { code: "RATE_LIMITED", message: "Busy", retryable: true };
+      staleHistory.reject(new GatewayRequestError(error));
+      await olderRead;
+      if (prior === "sleeping") {
+        olderRead = loadChatHistory(state, { automatic: true });
+      }
+    }
     const refresh = state.refreshCurrentChat!;
     state.refreshCurrentChat = () => {
       const pending = refresh();
@@ -1150,6 +1162,8 @@ describe("chat state render lifecycle", () => {
     state.chatMessage = "Keep this draft";
     const stopped = handleAbortChat(state, { preserveDraft: true, scope: "session" });
     await refreshStarted.promise;
+    await vi.dynamicImportSettled();
+    expect(historyReads).toBe(3);
     staleHistory.resolve(active);
     await Promise.all([olderRead, stopped]);
 
