@@ -240,7 +240,7 @@ export function prepareChatSendUserTurn(params: {
     | "systemInputProvenance"
     | "systemProvenanceReceipt"
     | "toolBindings"
-  >;
+  > & { p: Pick<NormalizedChatSendRequest["p"], "useTalkSettings"> };
   session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey"> &
     Partial<Pick<PreparedChatSendSession, "cfg">>;
   admission: Pick<AdmittedChatSend, "originatingRoute"> & Partial<AdmittedChatSend>;
@@ -327,6 +327,14 @@ export function prepareChatSendUserTurn(params: {
   const creation = resolveOperatorSessionCreation(client);
   admission.assertWorkAdmissionCurrent?.();
   const sandbox = session.cfg ? resolveCreatorSandbox(session.cfg, creation) : undefined;
+  const typedInChatWindow =
+    (isWebchatClient(request.clientInfo) ||
+      isOperatorUiClient(request.clientInfo) ||
+      isNativeAppUiClient(request.clientInfo)) &&
+    request.p.useTalkSettings !== true &&
+    (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user") &&
+    attachments.parsedImages.length === 0 &&
+    attachments.offloadedRefs.length === 0;
   const ctx: MsgContext = {
     ...buildTextContext(commandBody),
     SenderTimeZone: userTurn.baseInput.transport?.senderTimeZone,
@@ -334,6 +342,7 @@ export function prepareChatSendUserTurn(params: {
       ? { Timestamp: userTurn.baseInput.timestamp }
       : {}),
     InputProvenance: request.systemInputProvenance,
+    ...(typedInChatWindow ? { SourceModality: "text" as const } : {}),
     ...(isProgressCardRefreshInputProvenance(request.systemInputProvenance)
       ? { InternalTurnSource: "progress-card-refresh" as const }
       : {}),
