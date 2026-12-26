@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { assert, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -35,7 +36,12 @@ import {
 } from "../config/sessions/session-sharing-store.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
-import { readExecRequestOwners } from "../infra/exec-request-context.js";
+import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import {
+  createExecRequestOwner,
+  readExecRequestOwners,
+  withExecRequestOwners,
+} from "../infra/exec-request-context.js";
 import * as bootLifecycle from "../infra/gateway-boot-lifecycle.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
@@ -53,7 +59,7 @@ import {
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
-import { owe, withhold } from "../sessions/owed.js";
+import * as owedResults from "../sessions/owed.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import * as wakeOwner from "../sessions/wake.js";
@@ -79,6 +85,10 @@ import {
   type QueuedOperatorRecoverySource,
 } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import {
+  restoreGatewayQueuedOperatorRecovery,
+  restoreScheduledAutomationOperator,
+} from "./operator-run-recovery.js";
 import {
   pairedOperator,
   recoveryFixture,
@@ -263,7 +273,7 @@ describe("restored process exit after a restart", () => {
         cleanup: "keep",
         pauseReason: "sessions_yield",
       });
-      await owe({
+      await owedResults.owe({
         id: "exec:child-exit",
         to: chatRef(child),
         kind: "exec",
@@ -441,7 +451,7 @@ describe("configured channel owner's saved work after a restart", () => {
     const source = captureQueuedOperatorRecoverySource(authority);
     expect(source).toEqual({ kind: "channel-owner", sender: owner });
     const oweExec = (id: string, operatorSource?: QueuedOperatorRecoverySource) =>
-      owe({
+      owedResults.owe({
         id,
         to: chatRef(exec.target),
         kind: "exec",
@@ -503,7 +513,7 @@ describe("configured channel owner's saved work after a restart", () => {
         .mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError());
       const wakes = await wakesDuring(async () => {
         await scan(exec);
-        await withhold(
+        await owedResults.withhold(
           { id: "exec:withdrawn", to: chatRef(exec.target), kind: "exec", text: "" },
           "user-stop",
         );
@@ -707,7 +717,7 @@ describe("configured channel owner's saved work after a restart", () => {
           updatedAt: Date.now(),
           lifecycleRevision: `waiting-lifecycle-${index}`,
         });
-        await owe({
+        await owedResults.owe({
           id: `exec:${index}`,
           to: chatRef(target),
           kind: "exec",
@@ -787,7 +797,7 @@ describe("configured channel owner's saved work after a restart", () => {
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const { exec, source } = await ownerFixture(stateDir);
       for (const sourceRunId of ["stopped-run", "kept-run"]) {
-        await owe({
+        await owedResults.owe({
           id: `exec:${sourceRunId}`,
           to: chatRef(exec.target),
           kind: "exec",
@@ -917,6 +927,29 @@ describe("a running command's result", () => {
   const group = { channel: "discord", to: "channel:group" };
   const runModel = { provider: "test-provider", model: "run-override" };
 
+  /** Runs with one access policy plugin that decides who gets in. */
+  async function withAccessPolicy(
+    authorize: PluginGatewayAccessPolicy["authorize"],
+    run: (role: Partial<Role>) => Promise<void>,
+  ) {
+    const pluginId = "linked-access";
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(createPluginRecord({ id: pluginId }));
+    registry.gatewayAccessPolicies.push({ pluginId, source: "fixture", policy: { authorize } });
+    const previous = captureActivePluginRegistrySnapshot();
+    stageActivePluginRegistry(registry, null, "default");
+    try {
+      await run({ accessPolicyPlugin: pluginId });
+    } finally {
+      restoreActivePluginRegistrySnapshot(previous);
+    }
+  }
+  const granted = (grantId?: string) => ({
+    grantId,
+    signal: new AbortController().signal,
+    assertCurrent() {},
+  });
+
   async function runningExec(
     stateDir: string,
     options: {
@@ -928,19 +961,76 @@ describe("a running command's result", () => {
       role?: Partial<Role>;
       /** The command finishes outside a Gateway request, like a background MCP job. */
       detached?: true;
+      /** A scheduled run started the command, in its own chat or in the main chat. */
+      job?: "own chat" | "main chat";
+      /** Their sign-in can't be saved. Their message waited in a busy chat, or the sign-in ended. */
+      unsavedSignIn?: "waited" | "ended";
+      scopes?: Role["scopes"];
     },
   ) {
-    const config = role(["operator.write"], options.role);
+    const allowed = options.scopes ?? ["operator.write"];
+    const config = role(allowed, options.role);
     setRuntimeConfigSnapshot(config);
     const requester = ensureProfileForEmail("running-exec@example.test");
     setUserProfileRole(requester.id, "member");
     const exec = await recoveryFixture(stateDir, requester.id, {
       config,
       device: pairedOperator(),
-      scopes: ["operator.write"],
+      scopes: allowed,
+      ...(options.job === "own chat"
+        ? { sessionKey: "agent:main:cron:nightly:run:nightly-run" }
+        : {}),
     });
-    const { agentId, sessionKey } = exec.target;
+    const { agentId, sessionKey, sessionId } = exec.target;
+    const runId = "nightly-run";
+    const claim = options.job
+      ? claimAgentRunContext(
+          runId,
+          {
+            agentId,
+            sessionKey,
+            sessionId,
+            cronRunsByJobId: new Map([["nightly", { nextCheckEnabled: false }]]),
+          },
+          { trackOwner: true },
+        )
+      : undefined;
     const authorities = new Map([[undefined as string | undefined, exec.sourceAuthority]]);
+    if (options.job) {
+      const { authority } = await restoreScheduledAutomationOperator({
+        source: captureQueuedOperatorRecoverySource(exec.sourceAuthority),
+        agentId,
+        context: exec.context,
+        assertCurrent() {},
+      });
+      authorities.set(undefined, authority);
+    }
+    let endSignIn = () => {};
+    if (options.unsavedSignIn) {
+      assert.isDefined(exec.client.internal);
+      exec.client.internal.operatorDeviceTokenIdentity = undefined;
+      const sent = await prepareGatewayOperatorRunAuthority({
+        client: exec.client,
+        context: exec.context,
+        sourceAuthority: null,
+      });
+      assert.isDefined(sent);
+      const source = captureQueuedOperatorRecoverySource(sent.authority);
+      expect(source).toEqual({ kind: "unavailable", reason: "device-no-token" });
+      if (options.unsavedSignIn === "waited") {
+        const { authority } = await restoreGatewayQueuedOperatorRecovery({
+          source,
+          liveAuthority: sent.authority,
+          agentId,
+          context: exec.context,
+          assertCurrent() {},
+        });
+        authorities.set(undefined, authority);
+      } else {
+        authorities.set(undefined, sent.authority);
+        endSignIn = sent.release;
+      }
+    }
     for (const [index, senderId] of [...new Set(options.linked)].entries()) {
       const sender = { channelId: "discord", accountId: "default", senderId };
       const person = index ? ensureProfileForEmail(`${senderId}@example.test`) : requester;
@@ -959,7 +1049,10 @@ describe("a running command's result", () => {
       );
     }
     const start = async (senderId?: string) => {
-      const process = createProcessSessionFixture({ id: randomUUID(), backgrounded: true });
+      const process = withExecRequestOwners(
+        createProcessSessionFixture({ id: randomUUID(), backgrounded: true }),
+        options.job ? [createExecRequestOwner({ agentId, sessionKey, runId })] : undefined,
+      );
       Object.assign(process, {
         agentId,
         sessionKey,
@@ -993,30 +1086,39 @@ describe("a running command's result", () => {
     for (const senderId of options.linked ?? [undefined]) {
       processes.push(await start(senderId));
     }
+    endSignIn();
     if (options.reset !== false) {
       await patchSessionEntryCore(exec.target, () => ({ lifecycleRevision: "automatic-reset" }), {
         skipMaintenance: true,
       });
     }
+    const notify = () => {
+      const finished = () =>
+        Promise.all(
+          processes.map((process) => execNotify.maybeNotifyOnExit(process, "completed", false)),
+        );
+      return options.detached
+        ? finished()
+        : withPluginRuntimeGatewayContextResolver(exec.context.resolveGatewayContext, finished);
+    };
     return {
+      context: exec.context,
       target: exec.target,
       requester,
+      notify,
+      stop: () => captureExecRequestCancellation({ agentId, sessionKey, runId }).cancel(),
+      endRun: () => {
+        if (claim) {
+          releaseAgentRunContext(runId, claim);
+        }
+      },
       setRole: async (scopes: Role["scopes"], more: Partial<Role> = options.role ?? {}) => {
         const next = role(scopes, more);
         exec.setConfig(next);
         setRuntimeConfigSnapshot(next);
         await publishCanonicalUserChannelPolicy(next.gateway, undefined);
       },
-      finish: () =>
-        wakesDuring(() => {
-          const notify = () =>
-            Promise.all(
-              processes.map((process) => execNotify.maybeNotifyOnExit(process, "completed", false)),
-            );
-          return options.detached
-            ? notify()
-            : withPluginRuntimeGatewayContextResolver(exec.context.resolveGatewayContext, notify);
-        }),
+      finish: () => wakesDuring(notify),
     };
   }
 
@@ -1045,6 +1147,208 @@ describe("a running command's result", () => {
       );
       expect(readSessionEventTargetProducingRunModel(target)).toEqual(runModel);
     }),
+  );
+
+  describe("started by a scheduled run", () => {
+    const manageOnly: Role["scopes"] = ["operator.read", "operator.cron"];
+    const unavailable = () => {
+      throw new GatewayOperatorAccessUnavailableError();
+    };
+    const firstRow = async (target: RecoveryFixture["target"]) =>
+      (await pendingInputs.listSessionPendingInputs(target)).items[0];
+
+    /** The command finished, in the run's own chat by default. Its turns are counted, not run. */
+    async function withFinishedCommand(
+      options: { saved?: boolean; scopes?: Role["scopes"]; job?: "own chat" | "main chat" },
+      run: (command: {
+        exec: Awaited<ReturnType<typeof runningExec>>;
+        authorize: ReturnType<typeof vi.fn<PluginGatewayAccessPolicy["authorize"]>>;
+        turns: () => number;
+      }) => Promise<void>,
+    ) {
+      await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const authorize = vi.fn<PluginGatewayAccessPolicy["authorize"]>(() =>
+          granted(randomUUID()),
+        );
+        await withAccessPolicy(authorize, async (accessRole) => {
+          const { saved = true, scopes, job = "own chat" } = options;
+          const exec = await runningExec(stateDir, {
+            requester: true,
+            reset: false,
+            job,
+            role: accessRole,
+            scopes,
+          });
+          using store = vi.spyOn(owedResults, "owe");
+          if (!saved) {
+            store.mockRejectedValue(new Error("database is locked"));
+          }
+          using turns = vi.spyOn(handoff, "enqueueSessionEventForHost").mockImplementation(() => ({
+            id: "finished-turn",
+            cancel: () => false,
+            accepted: Promise.resolve({ ok: true }),
+            settled: Promise.resolve({
+              status: "completed",
+              executionStarted: true,
+              delivered: true,
+            }),
+          }));
+          authorize.mockClear();
+          try {
+            await run({ exec, authorize, turns: () => turns.mock.calls.length });
+          } finally {
+            exec.endRun();
+          }
+        });
+      });
+    }
+    /** Longer than the wait between two attempts. */
+    const nextAttempt = () => sleep(1_300);
+
+    it.each([
+      { job: "own chat", scopes: manageOnly },
+      { job: "own chat", scopes: ["operator.write"] },
+      { job: "main chat", scopes: manageOnly },
+      { job: "main chat", scopes: ["operator.write"] },
+      { job: "main chat", scopes: manageOnly, ended: true },
+    ] as const)(
+      "arrives with only that run's rights ($job, $scopes, ended: $ended)",
+      ({ job, scopes, ...options }) =>
+        withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+          const exec = await runningExec(stateDir, {
+            requester: true,
+            reset: false,
+            job,
+            scopes: [...scopes],
+          });
+          await exec.setRole(["operator.admin"]);
+          if ("ended" in options) {
+            exec.endRun();
+          }
+          const [wake, ...others] = await exec.finish();
+          exec.endRun();
+          expect(others).toEqual([]);
+          const target = wake?.target;
+          assert.isDefined(target);
+          expect(readSessionEventTargetOperatorAuthority(target)?.scopes).toEqual(scopes);
+          expect(target.toolsAllow).toEqual(exactToolGrant(["read"]));
+          expect(readSessionEventTargetProducingRunModel(target)).toEqual(runModel);
+        }),
+    );
+
+    it.each([{ job: "own chat" }, { job: "main chat" }] as const)(
+      "is held back once its owner can no longer manage automations ($job)",
+      ({ job }) =>
+        withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+          const exec = await runningExec(stateDir, {
+            requester: true,
+            reset: false,
+            job,
+            scopes: manageOnly,
+          });
+          await exec.setRole(["operator.read"]);
+          expect(await exec.finish()).toEqual([]);
+          exec.endRun();
+          expect(await firstRow(exec.target)).toMatchObject({
+            state: "cancelled",
+            endCause: "revoked",
+          });
+        }),
+    );
+
+    it.each([{ saved: true }, { saved: false }])(
+      "arrives once when permission can't be checked at first (saved: $saved)",
+      (options) =>
+        withFinishedCommand(options, async ({ exec, authorize, turns }) => {
+          authorize.mockImplementationOnce(unavailable);
+          await exec.notify();
+          expect(turns()).toBe(0);
+          await vi.waitFor(() => expect(turns()).toBe(1), { timeout: 10_000 });
+          await nextAttempt();
+          expect(turns()).toBe(1);
+          expect(authorize).toHaveBeenCalledTimes(2);
+        }),
+    );
+
+    it.each([{ job: "own chat" }, { job: "main chat" }] as const)(
+      "arrives once when no Gateway was ready as the command ended ($job)",
+      (options) =>
+        withFinishedCommand(options, async ({ exec, turns }) => {
+          let ready = false;
+          exec.context.resolveGatewayContext = () => (ready ? exec.context : undefined);
+          await exec.notify();
+          expect(turns()).toBe(0);
+          ready = true;
+          await vi.waitFor(() => expect(turns()).toBe(1), { timeout: 10_000 });
+          await nextAttempt();
+          expect(turns()).toBe(1);
+        }),
+    );
+
+    it.each([
+      { name: "Stop", endCause: "user-stop", end: "stop" },
+      { name: "the end of the run", endCause: "failed", end: "endRun" },
+      { name: "a lost right to manage automations", endCause: "revoked", end: "demote" },
+    ] as const)("$name ends the wait for a check", ({ end, endCause }) =>
+      withFinishedCommand({ scopes: manageOnly }, async ({ exec, authorize, turns }) => {
+        authorize.mockImplementation(unavailable);
+        await exec.notify();
+        expect(await firstRow(exec.target)).toMatchObject({ state: "queued" });
+        if (end === "demote") {
+          await exec.setRole(["operator.read"]);
+          authorize.mockImplementation(() => granted(randomUUID()));
+        } else {
+          exec[end]();
+        }
+        await vi.waitFor(
+          async () =>
+            expect(await firstRow(exec.target)).toMatchObject({ state: "cancelled", endCause }),
+          { timeout: 10_000 },
+        );
+        const checks = authorize.mock.calls.length;
+        await nextAttempt();
+        expect(authorize).toHaveBeenCalledTimes(checks);
+        expect(turns()).toBe(0);
+      }),
+    );
+
+    it("does not arrive when Stop comes while it is being checked again", () =>
+      withFinishedCommand({}, async ({ exec, authorize, turns }) => {
+        authorize.mockImplementationOnce(unavailable).mockImplementationOnce(() => {
+          exec.stop();
+          return granted(randomUUID());
+        });
+        await exec.notify();
+        await vi.waitFor(
+          async () =>
+            expect(await firstRow(exec.target)).toMatchObject({
+              state: "cancelled",
+              endCause: "user-stop",
+            }),
+          { timeout: 10_000 },
+        );
+        expect(turns()).toBe(0);
+      }));
+  });
+
+  it.each([
+    { signIn: "waited", now: ["operator.write"], turns: 1 },
+    { signIn: "waited", now: ["operator.read"], turns: 0 },
+    { signIn: "ended", now: ["operator.write"], turns: 0 },
+  ] as const)(
+    "of a person whose sign-in can't be saved ($signIn, role now: $now, turns: $turns)",
+    ({ signIn, now, turns }) =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          reset: false,
+          unsavedSignIn: signIn,
+        });
+        await exec.setRole([...now]);
+        expect(await exec.finish()).toHaveLength(turns);
+        const { items } = await pendingInputs.listSessionPendingInputs(exec.target);
+        expect(items[0]).toMatchObject(turns ? {} : { state: "cancelled", endCause: "revoked" });
+      }),
   );
 
   describe("started by a linked chat sender", () => {
@@ -1096,28 +1400,6 @@ describe("a running command's result", () => {
     );
 
     /** Runs with one access policy plugin that admits everyone. */
-    async function withAccessPolicy(
-      authorize: PluginGatewayAccessPolicy["authorize"],
-      run: (role: Partial<Role>) => Promise<void>,
-    ) {
-      const pluginId = "linked-access";
-      const registry = createEmptyPluginRegistry();
-      registry.plugins.push(createPluginRecord({ id: pluginId }));
-      registry.gatewayAccessPolicies.push({ pluginId, source: "fixture", policy: { authorize } });
-      const previous = captureActivePluginRegistrySnapshot();
-      stageActivePluginRegistry(registry, null, "default");
-      try {
-        await run({ accessPolicyPlugin: pluginId });
-      } finally {
-        restoreActivePluginRegistrySnapshot(previous);
-      }
-    }
-    const granted = (grantId?: string) => ({
-      grantId,
-      signal: new AbortController().signal,
-      assertCurrent() {},
-    });
-
     it("stays saved while their rights cannot be checked", () =>
       withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
         const grantId = randomUUID();
