@@ -15,6 +15,14 @@ import type {
 } from "./agent-runner-execution.test-support.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 
+vi.mock("./agent-runner-memory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./agent-runner-memory.js")>()),
+  runMemoryFlushIfNeeded: vi.fn(async (params: { onFlushStart?: () => Promise<void> }) => {
+    await params.onFlushStart?.();
+    return { outcome: "completed" };
+  }),
+}));
+
 const state = await setupAgentRunnerExecutionTestState();
 
 async function executeTestTurn(
@@ -320,4 +328,50 @@ describe("executeAgentTurn: compaction events", () => {
       true,
     );
   });
+
+  it.each([
+    { path: "threshold", notifyUser: true },
+    { path: "threshold", notifyUser: false },
+    { path: "overflow", notifyUser: true },
+  ] as const)(
+    "announces the memory save before a $path compaction only when it precedes the start notice (notifyUser=$notifyUser)",
+    async ({ path, notifyUser }) => {
+      const onBlockReply = vi.fn();
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        const start = () =>
+          params.onAgentEvent?.({ stream: "compaction", data: { phase: "start" } });
+        if (path === "overflow") {
+          await start();
+        }
+        await params.beforeRecoveryCompaction?.({
+          sessionId: "session",
+          provider: "anthropic",
+          model: "claude",
+          authProfileIdSource: "auto",
+          contextTokenBudget: 48_000,
+          ...(path === "threshold" && { precedesCompactionStart: true as const }),
+        });
+        if (path === "threshold") {
+          await start();
+        }
+        return { payloads: [{ text: "final" }], meta: {} };
+      });
+
+      await executeTestTurn(
+        {
+          followupRun: notifyUser ? createNotifyUserRun() : createFollowupRun(),
+          opts: { onBlockReply },
+        },
+        { getActiveSessionEntry: () => ({ sessionId: "session", updatedAt: 0 }) },
+      );
+
+      const expected = !notifyUser
+        ? []
+        : path === "threshold"
+          ? ["🧹 Saving memory before compaction...", "🧹 Compacting context..."]
+          : ["🧹 Compacting context..."];
+      expectNotices(onBlockReply, expected);
+      expect(onBlockReply).toHaveBeenCalledTimes(expected.length);
+    },
+  );
 });

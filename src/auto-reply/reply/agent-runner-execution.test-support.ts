@@ -371,6 +371,7 @@ export type EmbeddedAgentParams = Pick<
   | "onReasoningStream"
   | "onReasoningEnd"
   | "onAgentEvent"
+  | "beforeRecoveryCompaction"
 > & {
   runId: string;
   sessionId?: string;

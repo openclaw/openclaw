@@ -49,6 +49,7 @@ describe("buildAttemptMemoryCheckpoint", () => {
       authProfileId: "profile-1",
       authProfileIdSource: "user",
       contextTokenBudget: 18_000,
+      precedesCompactionStart: true,
       signal: runBudget.signal,
     });
   });
@@ -89,6 +90,7 @@ describe("buildAttemptMemoryCheckpoint", () => {
       model: "gpt-5.6-luna",
       authProfileIdSource: "auto",
       contextTokenBudget: 5,
+      precedesCompactionStart: true,
     });
   });
 });

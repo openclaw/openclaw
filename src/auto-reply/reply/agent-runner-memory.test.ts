@@ -430,18 +430,23 @@ describe("runMemoryFlushIfNeeded", () => {
   );
 
   it.each([false, true])(
-    "flushes below the threshold only for a pending idle compaction (pending=%s)",
+    "flushes and announces below the threshold only for a pending idle compaction (pending=%s)",
     async (pending) => {
       const storePath = path.join(rootDir, "sessions.json");
       const sessionEntry = createFlushSessionEntry({ totalTokens: 20_000 });
       await writeTestSessionStore(storePath, "main", sessionEntry);
+      const modelCallsAtNotice: number[] = [];
       const result = await runDefaultMemoryFlush(sessionEntry, {
         storePath,
         replyOperation: undefined,
         ...(pending ? { compactionPending: true as const } : {}),
+        onFlushStart: async () => {
+          modelCallsAtNotice.push(runEmbeddedAgentMock.mock.calls.length);
+        },
       });
       expect(result.outcome).toBe(pending ? "completed" : "skipped");
       expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(pending ? 1 : 0);
+      expect(modelCallsAtNotice).toEqual(pending ? [0] : []);
       expect(loadMainSessionEntry(storePath).memoryFlush).toBeUndefined();
     },
   );
