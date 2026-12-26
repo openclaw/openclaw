@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { GIT_RELEASE_LAUNCHER } from "./git-release-paths.js";
@@ -16,8 +16,9 @@ async function resolveWithForwardingFrontends(
     pnpmLayout?: "isolated" | "direct";
     pnpmForwards?: boolean;
     otherNpmPrefix?: boolean;
-    unreadableBunSibling?: boolean;
+    unreadableNpmMarker?: boolean;
     npmCommand?: boolean;
+    npmCommandMode?: number;
     npmSbin?: boolean;
   } = {},
 ) {
@@ -67,19 +68,15 @@ async function resolveWithForwardingFrontends(
     await fs.writeFile(path.join(roots[manager], ".openclaw-launcher"), `${target}\n`);
   }
   const otherNpmPrefix = path.join(base, "other-npm");
-  const searched = [otherNpmPrefix, options.unreadableBunSibling ? bunInstall : npmPrefix].map(
-    resolveNpmGlobalPrefixLayoutFromPrefix,
-  );
+  const searched = [otherNpmPrefix, npmPrefix].map(resolveNpmGlobalPrefixLayoutFromPrefix);
   await fs.mkdir(path.join(searched[0]!.globalRoot, "openclaw"), { recursive: true });
-  if (options.unreadableBunSibling) {
-    const { globalRoot } = searched[1]!;
-    await fs.mkdir(path.dirname(globalRoot), { recursive: true });
-    await fs.writeFile(globalRoot, "");
+  if (options.unreadableNpmMarker) {
+    await fs.mkdir(path.join(roots.npm, ".openclaw-launcher"));
   }
   if (options.npmCommand) {
     const { binDir } = searched[1]!;
     const entry = path.join(roots.npm, "openclaw.mjs");
-    await fs.writeFile(entry, "");
+    await fs.writeFile(entry, "", { mode: options.npmCommandMode ?? 0o755 });
     await fs.mkdir(binDir, { recursive: true });
     if (process.platform === "win32") {
       const script = `"%~dp0\\node_modules\\openclaw\\openclaw.mjs" %*\r\n`;
@@ -143,10 +140,26 @@ describe("resolveServingPackageFrontend", () => {
     expect(result).toEqual({ manager: "bun", frontend: roots.bun });
   });
 
-  it("finds the Bun package when an npm folder on PATH cannot be read", async () => {
+  it.skipIf(process.platform === "win32")(
+    "ignores an npm package on PATH whose command is not executable",
+    async () => {
+      const { result, roots } = await resolveWithForwardingFrontends(["npm", "bun"], {
+        otherNpmPrefix: true,
+        npmCommand: true,
+        npmCommandMode: 0o644,
+      });
+      expect(result).toEqual({ manager: "bun", frontend: roots.bun });
+    },
+  );
+
+  it("finds the Bun package when an npm package marker on PATH cannot be read", async () => {
+    using read = vi.spyOn(fs, "readFile");
     const { result, roots } = await resolveWithForwardingFrontends(["bun"], {
-      unreadableBunSibling: true,
+      otherNpmPrefix: true,
+      npmCommand: true,
+      unreadableNpmMarker: true,
     });
+    expect(read).toHaveBeenCalledWith(path.join(roots.npm, ".openclaw-launcher"), "utf8");
     expect(result).toEqual({ manager: "bun", frontend: roots.bun });
   });
 

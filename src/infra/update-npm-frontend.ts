@@ -8,7 +8,7 @@ import {
   servingGitReleaseSlot,
 } from "./git-release-paths.js";
 import { readPackageReleaseSlotSync } from "./package-release-slot-path.js";
-import { realpathOrResolve } from "./path-existence.js";
+import { executableFileExists, realpathOrResolve } from "./path-existence.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
 import type { GlobalInstallManager } from "./update-global-env.js";
 import { listActivePnpmIsolatedGlobalPackages, resolveGlobalRoot } from "./update-global.js";
@@ -48,10 +48,11 @@ export async function resolveServingPackageFrontend(
       process.platform === "win32" ? binDir : path.dirname(binDir),
     );
     const frontend = path.join(layout.globalRoot, "openclaw");
-    const { launcherTarget } = await inspectNpmLauncher(layout);
+    const { launcher: command, launcherTarget } = await inspectNpmLauncher(layout);
     if (
       layout.binDir === path.resolve(binDir) &&
       launcherTarget &&
+      (await executableFileExists(command)) &&
       path.dirname(launcherTarget) === (await realpathOrResolve(frontend)) &&
       (await readPackageForwardingLauncher(frontend).catch(() => undefined)) === launcher
     ) {
