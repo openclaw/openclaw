@@ -24,7 +24,6 @@ import {
   resetGlobalHookRunner,
 } from "../../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
-import * as memoryState from "../../../plugins/memory-state.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -2583,15 +2582,12 @@ describe("idle summary held by keep-warm", () => {
     return { ...attempt, retry, compactHook };
   }
 
-  it("saves a memory provider's notes before it applies the summary after the cache expired", async () => {
+  it("saves notes before it applies the summary after the cache expired", async () => {
     let compactionsAtCheckpoint: number | undefined;
     const checkpoint = vi.fn(async () => {
       compactionsAtCheckpoint = compactionEntries(f.manager).length;
       return "flushed";
     });
-    using _provider = vi
-      .spyOn(memoryState, "getMemoryProviderRuntime")
-      .mockReturnValue({} as ReturnType<typeof memoryState.getMemoryProviderRuntime>);
     const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
     await f.submit("back again");
     expect(checkpoint).toHaveBeenCalledOnce();
@@ -2624,6 +2620,30 @@ describe("idle summary held by keep-warm", () => {
       }
     },
   );
+
+  it("compacts at once when background summaries are turned off during one", async () => {
+    const f = await idleSession({
+      endedAt: Date.now(),
+      config: { agents: { defaults: { compaction: { idle: false } } } },
+    });
+    const cancel = vi.fn();
+    promptCacheKeepWarmState.early.set(idleKey, {
+      sessionId: f.manager.getSessionId(),
+      route: { provider: model.provider, model: model.id },
+      sent: true,
+      cancel,
+      done: new Promise<boolean>(() => {}),
+    });
+    try {
+      replies = ["summary"];
+      await expect(f.prepareRequest(7_000)).rejects.toThrow();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(requests.map(isSummaryRequest)).toEqual([true]);
+      expect(compactionEntries(f.manager)).toHaveLength(1);
+    } finally {
+      promptCacheKeepWarmState.early.delete(idleKey);
+    }
+  });
 
   it("records an ordinary compaction for the running turn", async () => {
     const recordCompaction = vi.fn();
@@ -2927,17 +2947,6 @@ describe("idle summary held by keep-warm", () => {
     expect(retried.slice(1).join("\n")).not.toContain("remember copper");
     expect(retried.filter((text) => text.includes("what is the codeword?"))).toHaveLength(1);
     expect(heldFor(f.manager)).toBeUndefined();
-  });
-
-  it("applies a held summary without the threshold memory checkpoint", async () => {
-    const checkpoint = vi.fn(async () => "flushed");
-    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
-    await f.submit("what is the codeword?");
-    expect(completedCompactions(f.events)).toHaveLength(1);
-    expect(f.manager.getEntries().findLast((entry) => entry.type === "compaction")).toMatchObject({
-      summary: heldSummary,
-    });
-    expect(checkpoint).not.toHaveBeenCalled();
   });
 
   it("keeps the summary and refuses another write when failure reconciliation cannot read history", async () => {

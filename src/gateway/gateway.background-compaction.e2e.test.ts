@@ -149,7 +149,12 @@ const stored = (sessionKey: string) =>
 const compactions = (sessionKey: string) => stored(sessionKey)?.compactionCount ?? 0;
 const send = (sessionKey: string, text: string, size: number) => {
   measured = size;
-  return sendChatAndWait(chat.client, sessionKey, `${text} ${"detail ".repeat(1_200)}`);
+  return sendChatAndWait(
+    chat.client,
+    sessionKey,
+    `${text} ${"detail ".repeat(1_200)}`,
+    AbortSignal.timeout(120_000),
+  );
 };
 const fill = async (sessionKey: string, size: number) => {
   await send(sessionKey, "First question", 1_000);

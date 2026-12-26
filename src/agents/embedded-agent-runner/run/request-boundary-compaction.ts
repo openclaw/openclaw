@@ -9,7 +9,6 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
-import { getMemoryProviderRuntime } from "../../../plugins/memory-state.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
@@ -363,7 +362,7 @@ export function createRequestBoundaryCompaction(params: {
         early.route.provider === model.provider &&
         early.route.model === model.id
       ) {
-        if (early.sent) {
+        if (early.sent && !isIdleSummaryDisabled(params.postCompaction?.config)) {
           const waitedFrom = Date.now();
           await racePromiseWithAbortSignal(early.done, requestOptions.signal);
           assertActive();
@@ -487,9 +486,7 @@ export function createRequestBoundaryCompaction(params: {
         } else if (
           promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle
         ) {
-          if (active || getMemoryProviderRuntime()) {
-            await runBoundaryMemoryCheckpoint();
-          }
+          await runBoundaryMemoryCheckpoint();
           idle.applicationAttempted = true;
           heldSummaryTried = true;
           await compact(undefined, {
