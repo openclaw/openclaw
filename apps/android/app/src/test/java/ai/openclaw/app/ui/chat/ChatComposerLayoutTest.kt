@@ -1023,13 +1023,22 @@ class ChatComposerLayoutTest {
   fun savedPreviewKeepsYourPlaceWhenItCutsOffTheSameParagraph() = checkFinishedReply(truncated = true, singleParagraph = true)
 
   @Test
+  fun savedPreviewKeepsTheSecondCopyOfAPartiallySavedParagraph() = checkFinishedReply(truncated = true, repeated = true)
+
+  @Test
   fun finishedReplyKeepsYourPlaceWhileAnotherRunContinues() = checkFinishedReply(otherRun = "other-device")
 
   @Test
-  fun finishedReplyKeepsYourPlaceWhileAnotherLocalReplyAlsoFinishes() = checkFinishedReply(overlap = true)
+  fun finishedReplyKeepsYourPlaceWhileAnotherLocalReplyAlsoFinishes() = checkFinishedReply(send = LocalSend.FinishOther)
 
   @Test
-  fun blankReplyKeepsYourPlaceWhenTheSendAcknowledgementChangesItsRunId() = checkFinishedReply(rekey = true)
+  fun finishedReplyKeepsYourPlaceWhileAnotherLocalReplyStreams() = checkFinishedReply(send = LocalSend.StreamOther)
+
+  @Test
+  fun jumpToLatestShowsTheOtherReplyWhileHistoryIsPending() = checkFinishedReply(send = LocalSend.JumpToOther)
+
+  @Test
+  fun blankReplyKeepsYourPlaceWhenTheSendAcknowledgementChangesItsRunId() = checkFinishedReply(send = LocalSend.Acknowledge)
 
   @Test
   fun finishedReplyKeepsYourPlaceWhenANewerMessageArrivesWithIt() = checkFinishedReply(newerParagraphs = 10)
@@ -1037,25 +1046,38 @@ class ChatComposerLayoutTest {
   @Test
   fun finishedReplyKeepsYourPlaceWhenANewerMessageFillsTheScreen() = checkFinishedReply(newerParagraphs = 40)
 
+  private enum class LocalSend { Acknowledge, FinishOther, StreamOther, JumpToOther }
+
   private fun checkFinishedReply(
     truncated: Boolean = false,
     singleParagraph: Boolean = false,
+    repeated: Boolean = false,
     otherRun: String? = null,
     newerParagraphs: Int = 0,
-    overlap: Boolean = false,
-    rekey: Boolean = false,
+    send: LocalSend? = null,
   ) {
     selectReaderGateway()
+    val rekey = send == LocalSend.Acknowledge
+    val overlap = send != null && !rekey
+    val streaming = send == LocalSend.StreamOther || send == LocalSend.JumpToOther
     val run = "reader-run"
     val liveId = if (rekey) "local-reader" else run
     val secondRun = "second-local"
     val acknowledgement = CompletableDeferred<String>()
-    val sentences = List(if (singleParagraph) 80 else 40) { "Reader sentence ${it + 1}." }
-    val separator = if (singleParagraph) " " else "\n\n"
-    val reply = sentences.joinToString(separator)
-    val tail = if (truncated) separator + "More detail about the backup. ".repeat(285) else ""
+    val count =
+      when {
+        repeated -> 196
+        singleParagraph -> 80
+        else -> 40
+      }
+    val sentences = List(count) { "Reader sentence ${it + 1}." }
+    val continuous = singleParagraph || repeated
+    val separator = if (continuous) " " else "\n\n"
+    val paragraph = sentences.joinToString(separator)
+    val reply = if (repeated) "$paragraph\n\n$paragraph" else paragraph
+    val tail = if (truncated && !repeated) separator + "More detail about the backup. ".repeat(285) else ""
     val live = reply + tail
-    val introduction = if (truncated && !singleParagraph) "Read this overview first.\n\n" else ""
+    val introduction = if (truncated && !continuous) "Read this overview first.\n\n" else ""
     val answer = "$introduction$live\n\nThe final paragraph."
     val preview = if (truncated) answer.take(8_000) + "\n...(truncated)..." else answer
     val newerReply = List(newerParagraphs) { "Follow-up paragraph ${it + 1}." }
@@ -1114,12 +1136,13 @@ class ChatComposerLayoutTest {
         }
       }
       composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, liveId, 1, reply, reply)) }
-      composeRule.onNodeWithText(sentences.last(), substring = singleParagraph, useUnmergedTree = true).assertIsDisplayed()
+      val copy = if (repeated) 1 else 0
+      composeRule.onAllNodesWithText(sentences.last(), substring = continuous, useUnmergedTree = true)[copy].assertIsDisplayed()
       readerTranscript().performTouchInput { swipeDown(startY = height * 0.25f, endY = height * 0.75f, durationMillis = 1_000) }
       composeRule.waitForIdle()
-      val marker = sentences[if (singleParagraph) 55 else 27]
+      val marker = sentences[count - if (continuous) 25 else 13]
 
-      fun passage() = readerMarkerBounds(marker, substring = singleParagraph)
+      fun passage() = readerMarkerBounds(marker, substring = continuous, occurrence = copy)
 
       val reading = passage()
       val viewport = readerTranscript().getUnclippedBoundsInRoot()
@@ -1134,8 +1157,8 @@ class ChatComposerLayoutTest {
             )
           }
         }
-        val blankSequence = if (truncated) 3 else 2
-        if (truncated) {
+        val blankSequence = if (tail.isEmpty()) 2 else 3
+        if (tail.isNotEmpty()) {
           composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, 2, tail, live)) }
           assertEquals("Keep the passage as the live reply grows", reading, passage())
         }
@@ -1154,10 +1177,20 @@ class ChatComposerLayoutTest {
         composeRule.runOnIdle {
           finished.set(true)
           controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, blankSequence + 1, assistantText = answer))
-          if (overlap) controller.handleGatewayEvent("chat", chatTerminalPayload(session, secondRun, 1, assistantText = "Another reply."))
+          if (send == LocalSend.FinishOther) controller.handleGatewayEvent("chat", chatTerminalPayload(session, secondRun, 1, assistantText = "Another reply."))
         }
-        composeRule.waitUntil { composeRule.runOnIdle { model.pendingRunCount.value == 0 } }
-        assertEquals(otherRun, model.chatSelectedActiveRunPresentation.value.runId)
+        composeRule.waitUntil { composeRule.runOnIdle { model.pendingRunCount.value == if (streaming) 1 else 0 } }
+        assertEquals(if (streaming) secondRun else otherRun, model.chatSelectedActiveRunPresentation.value.runId)
+        if (streaming) {
+          composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, secondRun, 1, null, "Another reply.")) }
+          composeRule.waitForIdle()
+          assertEquals("The newer stream must not displace the reader", reading, passage())
+          if (send == LocalSend.JumpToOther) {
+            readerHeaderControl("Jump to latest").performClick()
+            composeRule.onNodeWithText("Another reply.", useUnmergedTree = true).assertIsDisplayed()
+            return@withReaderHistory
+          }
+        }
         composeRule.mainClock.advanceTimeBy(3_000)
         assertEquals("Keep the selected passage while waiting for history", reading, passage())
       } finally {
@@ -1167,7 +1200,12 @@ class ChatComposerLayoutTest {
       composeRule.waitForIdle()
       assertEquals("Keep the same passage in the saved answer", reading.top.value, passage().top.value, 1f / composeRule.density.density)
       readerHeaderControl("Jump to latest").performClick()
-      val end = newerReply.lastOrNull() ?: if (truncated) "...(truncated)..." else "The final paragraph."
+      val end =
+        when {
+          streaming -> "Another reply."
+          truncated -> "...(truncated)..."
+          else -> newerReply.lastOrNull() ?: "The final paragraph."
+        }
       composeRule.onNodeWithText(end, substring = truncated, useUnmergedTree = true).assertIsDisplayed()
       readerHeaderControl("Jump to latest").assertDoesNotExist()
     }
@@ -6736,12 +6774,11 @@ class ChatComposerLayoutTest {
     marker: String,
     speaker: String = "OpenClaw",
     substring: Boolean = false,
+    occurrence: Int? = null,
   ): DpRect {
+    val match = hasText(marker, substring = substring) and hasAnyAncestor(hasContentDescription(nativeString(speaker)))
     val target =
-      composeRule.onNode(
-        hasText(marker, substring = substring) and hasAnyAncestor(hasContentDescription(nativeString(speaker))),
-        useUnmergedTree = true,
-      )
+      if (occurrence == null) composeRule.onNode(match, useUnmergedTree = true) else composeRule.onAllNodes(match, useUnmergedTree = true)[occurrence]
     val layouts = mutableListOf<TextLayoutResult>()
     target.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> assertTrue(action(layouts)) }
     val layout = layouts.single()

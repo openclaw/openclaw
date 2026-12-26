@@ -71,7 +71,7 @@ internal class ChatReaderAnchors(
   private var pendingReply: ReplyPosition? = null
   private val rows = mutableMapOf<Any, Row>()
   private var viewport: LayoutCoordinates? = null
-  private var reading: Reading? = null
+  private var reading by mutableStateOf<Reading?>(null)
   var revision by mutableIntStateOf(0)
     private set
   val layoutInfo: LazyListLayoutInfo? get() = listState?.layoutInfo
@@ -84,18 +84,20 @@ internal class ChatReaderAnchors(
     refreshingReplies: List<ChatController.ReplyRefresh>,
   ): ChatController.StreamingAssistant? {
     var held by remember(this) { mutableStateOf<ChatController.StreamingAssistant?>(null) }
-    if (stream != null && stream.text.isNotBlank()) {
-      SideEffect { held = stream.takeIf { it.owner?.owner == owner } }
+    val live = stream?.takeIf { it.owner?.owner == owner && it.text.isNotBlank() }
+    val last = held
+    if (last == null || (live != null && live.readerKey == last.readerKey)) {
+      SideEffect { held = live }
       return stream
     }
-    val last = held ?: return stream
     val paused = reading?.takeIf { it.point.row.key == chatTimelineItemKey(ChatTimelineItem.StreamingAssistant(last.text)) }
-    if (paused == null || (stream != null && (stream.owner?.owner != owner || stream.readerKey != last.readerKey))) {
-      SideEffect { held = null }
+    if (paused == null || (stream != null && stream.owner?.owner != owner)) {
+      SideEffect { held = live }
       return stream
     }
     val refresh = refreshingReplies.firstOrNull { it.run == last.owner || (it.run.owner == owner && it.readerKey == last.readerKey) }
-    val run = refresh?.run ?: stream?.owner ?: checkNotNull(last.owner)
+    val replacement = stream != null && stream.readerKey != last.readerKey
+    val run = refresh?.run ?: stream?.owner?.takeUnless { replacement } ?: checkNotNull(last.owner)
     val saved =
       history.rows.asReversed().firstNotNullOfOrNull { item ->
         val message = (item as? ChatTimelineItem.Message)?.message ?: return@firstNotNullOfOrNull null
@@ -103,7 +105,7 @@ internal class ChatReaderAnchors(
       }
     if (saved != null) {
       SideEffect {
-        held = null
+        held = live
         if (reading === paused) {
           val position = paused.bookmark(saved)
           clearReading()
@@ -113,6 +115,10 @@ internal class ChatReaderAnchors(
       return stream
     }
     if (refresh == null) {
+      if (replacement) {
+        SideEffect { held = live }
+        return stream
+      }
       LaunchedEffect(last.readerKey) {
         delay(REPLY_HANDOFF_TIMEOUT_MS)
         held = null
@@ -124,11 +130,9 @@ internal class ChatReaderAnchors(
     return acknowledged
   }
 
-  private fun Row.matchingText(prefix: String) =
-    points.asSequence().filter { point ->
-      val text = point.textLayout?.layoutInput?.text ?: return@filter false
-      text.text.startsWith(prefix)
-    }
+  private val ChatReaderAnchor.renderedText: String get() = textLayout?.let { it.layoutInput.text.text }.orEmpty()
+
+  private fun Row.matchingText(prefix: String) = points.asSequence().filter { it.renderedText.startsWith(prefix) }
 
   private fun Reading.bookmark(saved: ChatTimelineItem.Message): ReplyPosition? {
     val paragraph = text ?: return null
@@ -140,10 +144,10 @@ internal class ChatReaderAnchors(
   private fun ReplyPosition.findPoint(row: Row): ChatReaderAnchor? {
     val exact = row.matchingText(text).elementAtOrNull(occurrence)
     if (exact != null || !truncated) return exact
-    return row.matchingText(text.take(character + 1)).maxByOrNull { point ->
-      val rendered = checkNotNull(point.textLayout).layoutInput.text.text
-      rendered.commonPrefixWith(text).length
-    }
+    return row
+      .matchingText(text.take(character + 1))
+      .filterNot { it.renderedText.startsWith(text) }
+      .maxByOrNull { it.renderedText.commonPrefixWith(text).length }
   }
 
   private fun ReplyPosition.restore(
