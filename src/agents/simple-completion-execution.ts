@@ -72,33 +72,54 @@ type PreparedCompletionParams = {
   cfg?: OpenClawConfig;
   agentId?: string;
   options?: SimpleCompletionModelOptions;
-  transportContext?: {
-    sessionKey?: string;
-    runId?: string;
-    requestId?: string;
-    priority?: "interactive" | "background";
-  };
+};
+
+type HostSimpleCompletionTransportContext = {
+  sessionKey?: string;
+  runId?: string;
+  requestId?: string;
+  priority?: "interactive" | "background";
 };
 
 export async function completeWithPreparedSimpleCompletionModel(
   params: PreparedCompletionParams,
 ): Promise<AssistantMessage> {
+  return await completePreparedModel(params);
+}
+
+export async function completeWithHostAttributedSimpleCompletionModel(
+  params: PreparedCompletionParams,
+  transportContext: HostSimpleCompletionTransportContext,
+): Promise<AssistantMessage> {
+  return await completePreparedModel(params, transportContext);
+}
+
+async function completePreparedModel(
+  params: PreparedCompletionParams,
+  transportContext?: HostSimpleCompletionTransportContext,
+): Promise<AssistantMessage> {
   const owner = getModelCompletionOwner(params.model);
   if (!owner) {
-    return await completePreparedModel(params);
+    return await executePreparedModel(params, transportContext);
   }
   return await owner.run(() =>
-    completePreparedModel({
-      ...params,
-      assertCurrent: () => {
-        owner.assertCurrent();
-        params.assertCurrent?.();
+    executePreparedModel(
+      {
+        ...params,
+        assertCurrent: () => {
+          owner.assertCurrent();
+          params.assertCurrent?.();
+        },
       },
-    }),
+      transportContext,
+    ),
   );
 }
 
-async function completePreparedModel(params: PreparedCompletionParams): Promise<AssistantMessage> {
+async function executePreparedModel(
+  params: PreparedCompletionParams,
+  transportContext?: HostSimpleCompletionTransportContext,
+): Promise<AssistantMessage> {
   const { configureAiTransportRuntimeHost } = await import("./ai-transport-runtime-host.js");
   configureAiTransportRuntimeHost();
   params.assertCurrent?.();
@@ -154,7 +175,6 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
   const observe =
     isDiagnosticsTimelineEnabled({ config: params.cfg }) ||
     (areDiagnosticsEnabledForProcess() && hasInternalDiagnosticEventListeners());
-  const { transportContext } = params;
   if (!observe && !transportContext) {
     return await complete(completionModel, params.context, completionOptions);
   }
@@ -162,7 +182,10 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
   const runId = transportContext?.runId ?? callId;
   const requestId = transportContext?.requestId ?? callId;
   const sessionKey = transportContext?.sessionKey;
-  const priority = transportContext?.priority ?? getModelTransportContext()?.priority;
+  const outerTransport = getModelTransportContext();
+  const priority = transportContext?.priority ?? outerTransport?.priority;
+  const maxRetryDelayMs = outerTransport?.maxRetryDelayMs;
+  const timeoutMs = outerTransport?.timeoutMs;
   if (!observe) {
     return await withModelTransportContext(
       {
@@ -170,6 +193,8 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
         runId,
         requestId,
         ...(priority ? { priority } : {}),
+        ...(maxRetryDelayMs !== undefined ? { maxRetryDelayMs } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       },
       () => complete(completionModel, params.context, completionOptions),
     );
@@ -195,6 +220,8 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
       suppressPluginHooks: true,
       suppressRunStatusEvents: true,
       priority,
+      ...(maxRetryDelayMs !== undefined ? { maxRetryDelayMs } : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     },
     options: completionOptions,
     createObserver: (capturePromptStats, captureByteStats) =>

@@ -85,6 +85,8 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   suppressRunStatusEvents?: boolean;
   requestTimeoutMs?: number;
   priority?: "interactive" | "background";
+  maxRetryDelayMs?: number;
+  timeoutMs?: number;
 };
 
 type ModelCallErrorFields = Pick<
@@ -213,8 +215,8 @@ export function createModelLifecycle(params: {
     runId: params.ctx.runId,
     requestId: callId,
     priority: params.ctx.priority,
-    maxRetryDelayMs: params.options?.maxRetryDelayMs,
-    timeoutMs: clampPositiveTimerTimeoutMs(params.options?.timeoutMs),
+    maxRetryDelayMs: params.options?.maxRetryDelayMs ?? params.ctx.maxRetryDelayMs,
+    timeoutMs: clampPositiveTimerTimeoutMs(params.options?.timeoutMs ?? params.ctx.timeoutMs),
   };
   if (!suppressRunStatusEvents) {
     transportContext.onRateLimitWait = (retryAt) => {

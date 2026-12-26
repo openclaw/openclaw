@@ -40,12 +40,14 @@ const completionMocks = vi.hoisted(() => ({
   acquireSimpleCompletionModelForAgent:
     vi.fn<typeof import("../simple-completion-runtime.js").acquireSimpleCompletionModelForAgent>(),
   completeWithPreparedSimpleCompletionModel: vi.fn(),
+  completeWithHostAttributedSimpleCompletionModel: vi.fn(),
   resolveSimpleCompletionSelectionForAgent: vi.fn(),
 }));
 const compactRuntimeMocks = vi.hoisted(() => ({
   compactEmbeddedAgentSessionOnDemand: vi.fn(),
 }));
 
+// mock-isolation: Keep real model acquisition and provider initialization outside compaction recovery tests.
 vi.mock("../simple-completion-runtime.js", () => completionMocks);
 vi.mock("./compact.runtime.js", () => compactRuntimeMocks);
 

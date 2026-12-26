@@ -222,7 +222,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
       );
       const {
         acquireSimpleCompletionModelForAgent,
-        completeWithPreparedSimpleCompletionModel,
+        completeWithHostAttributedSimpleCompletionModel,
         resolveSimpleCompletionSelectionForAgent,
       } = simpleCompletionRuntime;
       const pluginPolicyId = resolvePluginPolicyId(authority, caller);
@@ -452,18 +452,13 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
                     }),
                   };
 
-                  const completion = await completeWithPreparedSimpleCompletionModel({
+                  const requestParams = {
                     assertCurrent: assertPreparedCurrent,
                     model: current.model,
                     auth: current.auth,
                     cfg,
                     agentId,
                     context,
-                    transportContext: {
-                      ...(audit.sessionKey ? { sessionKey: audit.sessionKey } : {}),
-                      runId: completionRunId,
-                      requestId: `${completionRunId}:${++attempt}`,
-                    },
                     options: {
                       maxTokens: asFiniteNumber(params.maxTokens),
                       temperature: asFiniteNumber(params.temperature),
@@ -473,7 +468,15 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
                       ...(params.reasoning !== undefined ? { reasoning: params.reasoning } : {}),
                       signal: modelSignal,
                     },
-                  });
+                  };
+                  const completion = await completeWithHostAttributedSimpleCompletionModel(
+                    requestParams,
+                    {
+                      ...(audit.sessionKey ? { sessionKey: audit.sessionKey } : {}),
+                      runId: completionRunId,
+                      requestId: `${completionRunId}:${++attempt}`,
+                    },
+                  );
                   assertPreparedCurrent();
 
                   return completion;

@@ -31,7 +31,7 @@ const hoisted = vi.hoisted(() => ({
     vi.fn<
       typeof import("../../agents/simple-completion-runtime.js").acquireSimpleCompletionModelForAgent
     >(),
-  completeWithPreparedSimpleCompletionModel: vi.fn(),
+  completeWithHostAttributedSimpleCompletionModel: vi.fn(),
   resolveSimpleCompletionSelectionForAgent: vi.fn(),
   logger: {
     debug: vi.fn(),
@@ -41,9 +41,11 @@ const hoisted = vi.hoisted(() => ({
   },
 }));
 
+// mock-isolation: Keep real model acquisition and provider runtime initialization outside this fixture.
 vi.mock("../../agents/simple-completion-runtime.js", () => ({
   acquireSimpleCompletionModelForAgent: hoisted.acquireSimpleCompletionModelForAgent,
-  completeWithPreparedSimpleCompletionModel: hoisted.completeWithPreparedSimpleCompletionModel,
+  completeWithHostAttributedSimpleCompletionModel:
+    hoisted.completeWithHostAttributedSimpleCompletionModel,
   resolveSimpleCompletionSelectionForAgent: hoisted.resolveSimpleCompletionSelectionForAgent,
 }));
 
@@ -154,7 +156,7 @@ function primeCompletionMocks(usage = createRuntimeLlmUsageFixture()) {
       };
     },
   );
-  hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValue({
+  hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValue({
     content: [{ type: "text", text: "done" }],
     responseModel: "gpt-5.5-2026-08-01",
     stopReason: "stop",
@@ -165,7 +167,7 @@ function primeCompletionMocks(usage = createRuntimeLlmUsageFixture()) {
 describe("runtime.llm.complete", () => {
   beforeEach(() => {
     hoisted.acquireSimpleCompletionModelForAgent.mockReset();
-    hoisted.completeWithPreparedSimpleCompletionModel.mockReset();
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockReset();
     hoisted.resolveSimpleCompletionSelectionForAgent.mockReset();
     Object.values(hoisted.logger).forEach((method) => method.mockClear());
     primeCompletionMocks();
@@ -197,8 +199,9 @@ describe("runtime.llm.complete", () => {
         }),
       );
 
-      expect(hoisted.completeWithPreparedSimpleCompletionModel).toHaveBeenCalledWith(
+      expect(hoisted.completeWithHostAttributedSimpleCompletionModel).toHaveBeenCalledWith(
         expect.objectContaining({ model: expect.objectContaining({ id: model }) }),
+        { runId: expect.any(String), requestId: expect.stringMatching(/:1$/u) },
       );
     },
   );
@@ -256,7 +259,7 @@ describe("runtime.llm.complete", () => {
         await expect(result).rejects.toMatchObject({ code: "LLM_COMPLETION_NOT_AUTHORIZED" });
         expect(lease).not.toHaveBeenCalled();
       }
-      expect(hoisted.completeWithPreparedSimpleCompletionModel).not.toHaveBeenCalled();
+      expect(hoisted.completeWithHostAttributedSimpleCompletionModel).not.toHaveBeenCalled();
       expect(snapshot).toHaveBeenCalled();
     },
   );
@@ -614,7 +617,7 @@ describe("runtime.llm.complete", () => {
         agentId: "main",
       });
       const completionArg = expectSingleCallFirstArg(
-        hoisted.completeWithPreparedSimpleCompletionModel,
+        hoisted.completeWithHostAttributedSimpleCompletionModel,
         {
           cfg,
         },
@@ -685,13 +688,17 @@ describe("runtime.llm.complete", () => {
       runId: expect.any(String),
       stopReason: "stop",
     });
-    expectSingleCallFirstArg(hoisted.completeWithPreparedSimpleCompletionModel, {
-      transportContext: {
+    expect(hoisted.completeWithHostAttributedSimpleCompletionModel).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      {
         sessionKey: "agent:main:trusted-session",
         runId,
         requestId: `${String(runId)}:1`,
       },
-    });
+    );
+    expect(
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mock.calls[0]?.[0],
+    ).not.toHaveProperty("transportContext");
   });
 
   it("uses one run ID and distinct request IDs across auth profile failover", async () => {
@@ -708,7 +715,7 @@ describe("runtime.llm.complete", () => {
         prepare,
       },
     });
-    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce(
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce(
       makeAssistantMessageFixture({
         content: [],
         errorMessage: "connection reset",
@@ -737,10 +744,9 @@ describe("runtime.llm.complete", () => {
       stopReason: "stop",
     });
     expect(
-      hoisted.completeWithPreparedSimpleCompletionModel.mock.calls.map(([params]) => [
-        params.auth.profileId,
-        params.transportContext,
-      ]),
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mock.calls.map(
+        ([params, transportContext]) => [params.auth.profileId, transportContext],
+      ),
     ).toEqual(
       ["openai:primary", "openai:backup"].map((profileId, index) => [
         profileId,
@@ -758,7 +764,7 @@ describe("runtime.llm.complete", () => {
     const echoedPrompt = "ECHOED_USER_PROMPT_MARKER";
     const echoedRaw = "ECHOED_METADATA_RAW_MARKER";
     const errorMessage = `provider error: Bearer ${credential} ${echoedPrompt} ${echoedRaw}`;
-    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce(
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce(
       makeAssistantMessageFixture({
         content: [{ type: "text", text: "partial response" }],
         errorCode: "ETIMEDOUT",
@@ -792,7 +798,7 @@ describe("runtime.llm.complete", () => {
       audit: { caller: { kind: "unknown" } },
       usage: expect.objectContaining({ inputTokens: 11, outputTokens: 7 }),
     });
-    expect(hoisted.completeWithPreparedSimpleCompletionModel).toHaveBeenCalledOnce();
+    expect(hoisted.completeWithHostAttributedSimpleCompletionModel).toHaveBeenCalledOnce();
     const payload = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
       runId: expect.any(String),
       stopReason: "error",
@@ -825,7 +831,7 @@ describe("runtime.llm.complete", () => {
   ])(
     "omits provider error code %j and type %j from completion logs",
     async (errorCode, errorType) => {
-      hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce(
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce(
         makeAssistantMessageFixture({
           content: [],
           errorCode,
@@ -855,7 +861,7 @@ describe("runtime.llm.complete", () => {
 
   it("omits an unrecognized provider stop reason from completion logs", async () => {
     const stopReason = "tenant-private-stop-reason";
-    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce({
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce({
       ...makeAssistantMessageFixture({ content: [] }),
       stopReason,
     });

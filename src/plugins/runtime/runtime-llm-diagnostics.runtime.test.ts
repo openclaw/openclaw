@@ -35,13 +35,15 @@ const hoisted = vi.hoisted(() => ({
     vi.fn<
       typeof import("../../agents/simple-completion-runtime.js").acquireSimpleCompletionModelForAgent
     >(),
-  completeWithPreparedSimpleCompletionModel: vi.fn(),
+  completeWithHostAttributedSimpleCompletionModel: vi.fn(),
   resolveSimpleCompletionSelectionForAgent: vi.fn(),
 }));
 
+// mock-isolation: Control model acquisition and provider completion without initializing the real runtime.
 vi.mock("../../agents/simple-completion-runtime.js", () => ({
   acquireSimpleCompletionModelForAgent: hoisted.acquireSimpleCompletionModelForAgent,
-  completeWithPreparedSimpleCompletionModel: hoisted.completeWithPreparedSimpleCompletionModel,
+  completeWithHostAttributedSimpleCompletionModel:
+    hoisted.completeWithHostAttributedSimpleCompletionModel,
   resolveSimpleCompletionSelectionForAgent: hoisted.resolveSimpleCompletionSelectionForAgent,
 }));
 
@@ -106,11 +108,11 @@ describe("runtime.llm.complete diagnostics", () => {
   beforeEach(() => {
     resetDiagnosticEventsForTest();
     hoisted.acquireSimpleCompletionModelForAgent.mockReset();
-    hoisted.completeWithPreparedSimpleCompletionModel.mockReset();
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockReset();
     hoisted.resolveSimpleCompletionSelectionForAgent.mockReset();
     hoisted.acquireSimpleCompletionModelForAgent.mockResolvedValue(preparedModel);
     hoisted.resolveSimpleCompletionSelectionForAgent.mockReturnValue(preparedModel.selection);
-    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValue({
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValue({
       content: [{ type: "text", text: "done" }],
       usage: createRuntimeLlmUsageFixture(),
       stopReason: "stop",
@@ -195,7 +197,7 @@ describe("runtime.llm.complete diagnostics", () => {
       publish(7);
       return preparedModel;
     });
-    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValue({
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValue({
       content: [{ type: "text", text: "done" }],
       usage: { input: 1_000, output: 0 },
       stopReason: "stop",
@@ -233,7 +235,7 @@ describe("runtime.llm.complete diagnostics", () => {
       };
       hoisted.acquireSimpleCompletionModelForAgent.mockResolvedValue(prepared);
       hoisted.resolveSimpleCompletionSelectionForAgent.mockReturnValue(prepared.selection);
-      hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValue({
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValue({
         content: [{ type: "text", text: "done" }],
         stopReason: "stop",
         usage: { input: 1_000, output: 500, cost },
@@ -319,7 +321,7 @@ describe("runtime.llm.complete diagnostics", () => {
       if (needsNoPricing) {
         pricing.mockRejectedValue(new Error("Unavailable usage must not prepare pricing"));
       }
-      hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce({
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce({
         content: [{ type: "text", text: "done" }],
         usage: rawUsage,
         stopReason: "stop",
@@ -358,7 +360,7 @@ describe("runtime.llm.complete diagnostics", () => {
     ["resolved provider error", "error", [{ type: "text", text: "partial" }], "partial"],
     ["thinking-only completion", "stop", [{ type: "thinking", thinking: "hidden" }], ""],
   ] as const)("keeps %s usage silent", async (_name, stopReason, content, expectedText) => {
-    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce({
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce({
       content,
       stopReason,
       usage: { input: 11, output: 7, totalTokens: 18 },
@@ -380,10 +382,10 @@ describe("runtime.llm.complete diagnostics", () => {
   it.each([false, true])(
     "correlates the real transport warning with completion logs with timeline enabled=%s",
     async (timeline) => {
-      const { completeWithPreparedSimpleCompletionModel } =
+      const { completeWithHostAttributedSimpleCompletionModel } =
         await import("../../agents/simple-completion-execution.js");
-      hoisted.completeWithPreparedSimpleCompletionModel.mockImplementationOnce(
-        completeWithPreparedSimpleCompletionModel,
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mockImplementationOnce(
+        completeWithHostAttributedSimpleCompletionModel,
       );
       const model = preparedModel.model;
       hoisted.acquireSimpleCompletionModelForAgent.mockResolvedValueOnce({
@@ -464,10 +466,10 @@ describe("runtime.llm.complete diagnostics", () => {
   it.each([false, true])(
     "inherits transport priority while isolating completion identity with timeline enabled=%s",
     async (timeline) => {
-      const { completeWithPreparedSimpleCompletionModel } =
+      const { completeWithHostAttributedSimpleCompletionModel } =
         await import("../../agents/simple-completion-execution.js");
-      hoisted.completeWithPreparedSimpleCompletionModel.mockImplementation(
-        completeWithPreparedSimpleCompletionModel,
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mockImplementation(
+        completeWithHostAttributedSimpleCompletionModel,
       );
       const contexts: ReturnType<typeof getModelTransportContext>[] = [];
       const model = preparedModel.model;
@@ -496,6 +498,8 @@ describe("runtime.llm.complete diagnostics", () => {
         runId: "foreground-run",
         requestId: "foreground-call",
         priority: "interactive" as const,
+        maxRetryDelayMs: 1_000,
+        timeoutMs: 2_500,
         onRateLimitWait: vi.fn(),
       };
       const sessionKey = "agent:main:transport-session";
@@ -538,13 +542,16 @@ describe("runtime.llm.complete diagnostics", () => {
       }
       expect(contexts[0]?.priority).toBe("interactive");
       expect(contexts[1]?.priority).toBeUndefined();
+      expect(contexts[0]).toMatchObject({ maxRetryDelayMs: 1_000, timeoutMs: 2_500 });
+      expect(contexts[1]?.maxRetryDelayMs).toBeUndefined();
+      expect(contexts[1]?.timeoutMs).toBeUndefined();
       expect(outerContext.onRateLimitWait).not.toHaveBeenCalled();
     },
   );
 
   it("emits no usage when the provider fails", async () => {
     const usageEvents = captureUsageEvents();
-    hoisted.completeWithPreparedSimpleCompletionModel.mockRejectedValueOnce(
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockRejectedValueOnce(
       new Error("provider failed"),
     );
     const llm = createRuntimeLlm({

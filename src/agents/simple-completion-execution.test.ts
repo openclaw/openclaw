@@ -36,7 +36,10 @@ vi.mock("@openclaw/ai/transports", async (importOriginal) => ({
   prepareModelForSimpleCompletion: mocks.prepareModel,
 }));
 
-import { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
+import {
+  completeWithHostAttributedSimpleCompletionModel,
+  completeWithPreparedSimpleCompletionModel,
+} from "./simple-completion-execution.js";
 
 type CompletionParams = Parameters<typeof completeWithPreparedSimpleCompletionModel>[0];
 type Options = NonNullable<CompletionParams["options"]>;
@@ -207,6 +210,101 @@ it("preserves the caller's transport context when diagnostics are disabled", asy
 });
 
 it.each([false, true])(
+  "keeps SDK completion attribution host-owned with timeline enabled=%s",
+  async (timeline) => {
+    const sdk = await import("../plugin-sdk/simple-completion-runtime.js");
+    expect(Object.keys(sdk).toSorted()).toEqual([
+      "completeWithPreparedSimpleCompletionModel",
+      "extractAssistantText",
+      "prepareSimpleCompletionModelForAgent",
+      "runHostPreparedIsolatedCompletion",
+    ]);
+    const file = path.join(tempDirs.make("simple-completion-sdk-context-"), "timeline.jsonl");
+    const outer = {
+      requestId: "outer-call",
+      priority: "interactive" as const,
+      maxRetryDelayMs: 1_000,
+      timeoutMs: 2_500,
+    };
+    const transportContext = {
+      sessionKey: "sdk-session",
+      runId: "sdk-run",
+      requestId: "sdk-call",
+      priority: "background" as const,
+    };
+    const params = { model: baseModel, context, auth, transportContext };
+    const started = vi.fn();
+    const stop = timeline
+      ? onInternalDiagnosticEvent(started, { include: ["model.call.started"] })
+      : undefined;
+    let observed: ReturnType<typeof getModelTransportContext>;
+    mocks.complete.mockImplementationOnce(async () => {
+      observed = getModelTransportContext();
+      if (timeline) {
+        expect(observed).toMatchObject({
+          runId: expect.any(String),
+          requestId: observed?.runId,
+          priority: outer.priority,
+          maxRetryDelayMs: 1_000,
+          timeoutMs: 2_500,
+        });
+        expect(observed?.sessionKey).toBeUndefined();
+        expect(observed?.runId).not.toBe(transportContext.runId);
+        expect(observed?.requestId).not.toBe(transportContext.requestId);
+      } else {
+        expect(observed).toBe(outer);
+      }
+      return makeAssistantMessageFixture();
+    });
+    try {
+      await withEnvAsync(
+        {
+          OPENCLAW_DIAGNOSTICS: timeline ? "timeline" : undefined,
+          OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: timeline ? file : undefined,
+        },
+        () =>
+          withModelTransportContext(outer, async () => {
+            await sdk.completeWithPreparedSimpleCompletionModel(params);
+            expect(getModelTransportContext()).toBe(outer);
+          }),
+      );
+      await waitForDiagnosticEventsDrained();
+    } finally {
+      stop?.();
+      flushDiagnosticsTimeline();
+    }
+    if (timeline) {
+      expect(started).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          type: "model.call.started",
+          runId: observed?.runId,
+          callId: observed?.requestId,
+        }),
+        expect.anything(),
+      );
+      expect(started.mock.calls[0]?.[0]?.sessionKey).toBeUndefined();
+      const contents = readFileSync(file, "utf8");
+      const events = contents
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(events.filter((event) => event.type === "provider.request")).toEqual([
+        expect.objectContaining({ runId: observed?.runId, spanId: observed?.requestId }),
+      ]);
+      for (const identity of [
+        transportContext.sessionKey,
+        transportContext.runId,
+        transportContext.requestId,
+      ]) {
+        expect(contents).not.toContain(identity);
+      }
+    } else {
+      expect(existsSync(file)).toBe(false);
+    }
+  },
+);
+
+it.each([false, true])(
   "isolates concurrent explicit transport identities with timeline enabled=%s",
   async (timeline) => {
     const file = path.join(tempDirs.make("simple-completion-explicit-context-"), "timeline.jsonl");
@@ -216,6 +314,8 @@ it.each([false, true])(
       runId: "foreground-run",
       requestId: "foreground-call",
       priority: "interactive" as const,
+      maxRetryDelayMs: 1_000,
+      timeoutMs: 2_500,
       onRateLimitWait: outerWait,
     };
     const identities = [
@@ -237,6 +337,7 @@ it.each([false, true])(
         async (_model, _context, options?: SimpleStreamOptions) => {
           const transport = getModelTransportContext();
           expect(transport).toMatchObject(identity);
+          expect(transport).toMatchObject({ maxRetryDelayMs: 1_000, timeoutMs: 2_500 });
           await Promise.resolve();
           expect(getModelTransportContext()).toBe(transport);
           transport?.onRateLimitWait?.(Date.now())?.();
@@ -258,7 +359,10 @@ it.each([false, true])(
           withModelTransportContext(outer, async () => {
             await Promise.all(
               identities.map((transportContext) =>
-                complete({ model: baseModel, transportContext }),
+                completeWithHostAttributedSimpleCompletionModel(
+                  { model: baseModel, context, auth },
+                  transportContext,
+                ),
               ),
             );
             expect(getModelTransportContext()).toBe(outer);

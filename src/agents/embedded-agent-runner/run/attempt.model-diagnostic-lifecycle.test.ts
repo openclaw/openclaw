@@ -253,6 +253,30 @@ describe("model diagnostic lifecycle", () => {
     vi.restoreAllMocks();
   });
 
+  it("inherits transport limits from the diagnostic context unless options override them", async () => {
+    const contexts: ReturnType<typeof getModelTransportContext>[] = [];
+    const wrapped = wrap(
+      () => {
+        contexts.push(getModelTransportContext());
+        return completedStream();
+      },
+      { maxRetryDelayMs: 1_000, timeoutMs: 2_500 },
+    );
+    const inherited = await wrapped(responsesModel(), { messages: [] });
+    await inherited.result();
+    const overridden = await wrapped(
+      responsesModel(),
+      { messages: [] },
+      { maxRetryDelayMs: 500, timeoutMs: 1_500 },
+    );
+    await overridden.result();
+
+    expect(contexts).toMatchObject([
+      { maxRetryDelayMs: 1_000, timeoutMs: 2_500 },
+      { maxRetryDelayMs: 500, timeoutMs: 1_500 },
+    ]);
+  });
+
   it.each(["stop", "error"] as const)(
     "suppresses run status for a session request ending in %s while preserving diagnostics",
     async (stopReason) => {
