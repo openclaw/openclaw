@@ -6,27 +6,39 @@ import {
   type ChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { normalizeLineMessage } from "./actions.js";
-import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
+import { getLineAttachmentUrl, intactLineAttachmentText } from "./attachment-link.js";
+import { buildLineQuickReplyFallbackMessages } from "./quick-reply-fallback.js";
 import { withoutLineQuoteTokens } from "./quote-tokens.js";
 import { isDefinitiveLineBadRequest } from "./send-retry.js";
+import { boundLineTextMessages } from "./text-limit.js";
 import type { LineSendResult } from "./types.js";
 
 type Message = messagingApi.Message;
 
-export function getLineRecoveryText(candidates: readonly Message[]): messagingApi.TextMessage[] {
-  const texts = candidates.filter((message) => message.type === "text");
+export function getLineRecoveryText(
+  candidates: readonly Message[],
+  textLimit: number,
+): messagingApi.TextMessage[] {
+  const texts: messagingApi.TextMessage[] = [];
+  for (const message of candidates) {
+    if (message.type === "text") {
+      texts.push(message);
+    } else {
+      const url = getLineAttachmentUrl(message);
+      if (url !== undefined) {
+        texts.push(intactLineAttachmentText(url));
+      }
+    }
+  }
   const carrier = candidates.find((message) => message.quickReply);
   const quickReply = carrier && normalizeLineMessage(carrier).quickReply;
   if (quickReply) {
+    if (texts.length === 0) {
+      texts.push(...buildLineQuickReplyFallbackMessages(quickReply, textLimit));
+    }
     const last = texts.at(-1);
     if (last) {
       texts[texts.length - 1] = { ...last, quickReply };
-    } else {
-      texts.push({
-        type: "text",
-        text: buildLineQuickReplyFallbackText(quickReply),
-        quickReply,
-      });
     }
   }
   return texts;
@@ -34,6 +46,7 @@ export function getLineRecoveryText(candidates: readonly Message[]): messagingAp
 
 export async function deliverLinePushBatches(params: {
   messages: readonly Message[];
+  textLimit: number;
   preparationError?: Error;
   push: (batch: Message[]) => Promise<LineSendResult>;
   onAccepted?: (result: LineSendResult) => void | Promise<void>;
@@ -67,16 +80,16 @@ export async function deliverLinePushBatches(params: {
     return undefined;
   };
 
-  const failed = await pushBatches(params.messages);
+  const failed = await pushBatches(boundLineTextMessages(params.messages, params.textLimit));
   if (failed) {
     const { failedBatch, unattemptedTail } = failed;
     const recovery =
       isDefinitiveLineBadRequest(failed.error) &&
       failedBatch.some((message) => message.type !== "text")
-        ? getLineRecoveryText([
-            ...(withoutLineQuoteTokens(failedBatch) ?? failedBatch),
-            ...unattemptedTail,
-          ])
+        ? getLineRecoveryText(
+            [...(withoutLineQuoteTokens(failedBatch) ?? failedBatch), ...unattemptedTail],
+            params.textLimit,
+          )
         : [];
     const { error } = (await pushBatches(recovery)) ?? failed;
     if (accepted.length) {

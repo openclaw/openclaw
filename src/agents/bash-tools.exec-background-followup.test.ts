@@ -32,6 +32,7 @@ import * as sessionReads from "../config/sessions/session-entry-read-runtime.js"
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
+import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
@@ -44,6 +45,7 @@ import {
 } from "../infra/system-events.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
@@ -53,6 +55,7 @@ import * as wakeOwner from "../sessions/wake.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   createOpenClawTestState,
@@ -1541,8 +1544,12 @@ test.for(["completed", "retry", "revoked", "missing"] as const)(
     await seedOrigin(sessionKey);
     const revoked = new AbortController();
     let references = 1;
+    const guest = ensureProfileForEmail("original-guest@example.test");
+    const gateway = createContext();
+    gateway.getRuntimeConfig = () => config;
+    gateway.resolveGatewayContext = () => gateway;
     const authority = createTestOperatorAuthority({
-      profileId: "original-guest",
+      profileId: guest.id,
       scopes: ["operator.write"],
       signal: revoked.signal,
       retain() {
@@ -1619,12 +1626,16 @@ test.for(["completed", "retry", "revoked", "missing"] as const)(
       return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
     });
     try {
-      const started = await withGatewayToolCallerIdentity(
-        { agentId: "main", sessionKey, operatorAuthority: original },
+      const started = await withPluginRuntimeGatewayContextResolver(
+        () => gateway,
         () =>
-          backgroundExec(sessionKey, { agentId: "main" })(
-            "guest-command",
-            'process.stdout.write("GUEST_COMMAND_DONE")',
+          withGatewayToolCallerIdentity(
+            { agentId: "main", sessionKey, operatorAuthority: original },
+            () =>
+              backgroundExec(sessionKey, { agentId: "main" })(
+                "guest-command",
+                'process.stdout.write("GUEST_COMMAND_DONE")',
+              ),
           ),
       );
       runningSession(started.details);

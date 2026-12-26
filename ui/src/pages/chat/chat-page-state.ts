@@ -42,6 +42,7 @@ import { observeChatCache, type ChatMessageCache } from "./session-message-cache
 import { createSessionPrefetch } from "./session-prefetch.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
 import type { SplitDropZone } from "./split-drop-zone.ts";
+import { CHAT_SPLIT_NARROW_QUERY } from "./split-layout-persistence.ts";
 import type { ChatSplitLayout, ChatSplitPane, SplitPaneSource } from "./split-layout-types.ts";
 import {
   applyUiCommandToSplitLayout,
@@ -78,7 +79,7 @@ export function createChatPageState(
   });
   const nativeConversation = nativeEmbedHost()?.surface === "conversation";
   const ipad = document.documentElement.hasAttribute("data-ipad-browser");
-  const mediaQuery = window.matchMedia(ipad ? "all" : "(max-width: 1099px)");
+  const mediaQuery = window.matchMedia(ipad ? "all" : CHAT_SPLIT_NARROW_QUERY);
   const mobileNavMediaQuery = ipad ? mediaQuery : window.matchMedia(mobileNavLayoutMediaQuery());
   const state: {
     splitLayout: ChatSplitLayout | undefined;

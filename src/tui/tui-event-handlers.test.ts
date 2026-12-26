@@ -272,29 +272,52 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     expect(h.loadHistory).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("keeps local finishing ownership with final pending=%s", (pending) => {
-    const h = createHarness({
-      localMode: true,
-      activeChatRunId: null,
-      pendingSubmit: pending ? acceptedSubmit("run-final") : null,
-    });
-    if (!pending) {
-      h.text("run-final", "done", "final");
-    }
-    clearMocks(h.status, h.render);
-    h.agent("run-final", { phase: "finishing" });
-    expect(h.status).toHaveBeenCalledWith("finishing context");
-    expect(h.render).toHaveBeenCalled();
-    clearMocks(h.status, h.render);
-    h.agent("run-final", { phase: "end" });
-    expect(h.render).toHaveBeenCalledWith(true);
-    if (pending) {
-      expect(h.status).not.toHaveBeenCalledWith("idle");
-      h.text("run-final", "done", "final");
-    }
-    expect(h.status).toHaveBeenCalledWith("idle", "completed");
-    expect(h.programStates).toEqual(pending ? ["working", "done"] : ["done", "working", "done"]);
-  });
+  it.each(["final first", "stream then final", "finishing before final"] as const)(
+    "announces local completion once: %s",
+    (order) => {
+      const pending = order === "finishing before final";
+      const run = "run-final";
+      const h = createHarness({
+        localMode: true,
+        activeChatRunId: null,
+        pendingSubmit: pending ? acceptedSubmit(run) : null,
+      });
+      if (order === "stream then final") {
+        h.text(run, "streaming");
+      }
+      if (!pending) {
+        h.text(run, "done", "final");
+      }
+      clearMocks(h.status, h.render);
+      h.agent(run, { phase: "finishing" });
+      expect(h.status.mock.calls.map(([status]) => status)).toEqual(["finishing context"]);
+      expect(h.render).toHaveBeenCalled();
+      clearMocks(h.status, h.render);
+      h.agent(run, { phase: "end" });
+      expect(h.render).toHaveBeenCalledWith(true);
+      if (pending) {
+        expect(h.bell).not.toHaveBeenCalled();
+        h.text(run, "done", "final");
+      }
+      expect(h.status).toHaveBeenCalledWith("idle", "completed");
+      expect(h.programStates).toEqual([
+        ...(order === "stream then final" ? ["working"] : []),
+        ...(pending ? [] : ["done"]),
+        "working",
+        "done",
+      ]);
+      expect(h.announcements).toEqual(
+        order === "final first" ? ["Done"] : ["Working", expect.stringMatching(/^Done in /)],
+      );
+      h.text(run, "done", "final");
+      h.agent(run, { phase: "end" });
+      expect(h.bell).toHaveBeenCalledOnce();
+      h.agent("next", { phase: "start" }, { sessionKey: h.state.currentSessionKey });
+      h.text("next", "new reply");
+      h.text("next", "new reply", "final");
+      expect(h.bell).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it.each(["sending", "accepted"] as const)(
     "does not report completion while another submission is %s",
@@ -502,7 +525,7 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     expect(h.btw.showResult).toHaveBeenCalledExactlyOnceWith({
       question: "what changed?",
       text: "answer for the replacement session",
-      isError: undefined,
+      runId: "replacement-btw-run",
     });
   });
 
@@ -524,7 +547,7 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     expect(h.btw.showResult).toHaveBeenCalledWith({
       question: "what changed?",
       text: "nothing important",
-      isError: undefined,
+      runId: "run-btw",
     });
   });
 
@@ -1035,16 +1058,25 @@ describe("tui-event-handlers: handleAgentEvent", () => {
   });
 
   it.each([
-    ["aborted", "cancelled by user"],
-    ["error", "provider failed"],
-  ] as const)("renders recovered text after a message-less %s", (expectedStatus, errorMessage) => {
-    const runId = `run-recovered-${expectedStatus}`;
-    const h = createHarness({ activeChatRunId: runId });
-    h.chat(runId, { seq: 1, state: expectedStatus, errorMessage });
-    h.chat(runId, { seq: 2, state: "final", message: textMessage("Recovered reply.") });
-    expect(h.log.finalizeAssistant).toHaveBeenCalledWith("Recovered reply.", runId, []);
-    expect(h.state.sessionProjection?.runs[runId]?.status).toBe(expectedStatus);
-  });
+    ["aborted", "cancelled by user", false],
+    ["error", "provider failed", false],
+    ["aborted", "cancelled by user", true],
+    ["error", "provider failed", true],
+  ] as const)(
+    "renders recovered text without announcing success after %s (%s, local=%s)",
+    (expectedStatus, errorMessage, localMode) => {
+      const runId = `run-recovered-${expectedStatus}`;
+      const h = createHarness({ activeChatRunId: runId, localMode });
+      h.chat(runId, { seq: 1, state: expectedStatus, errorMessage });
+      h.chat(runId, { seq: 2, state: "final", message: textMessage("Recovered reply.") });
+      expect(h.log.finalizeAssistant).toHaveBeenCalledWith("Recovered reply.", runId, []);
+      expect(h.state.sessionProjection?.runs[runId]?.status).toBe(expectedStatus);
+      expect(h.announcements).not.toContainEqual(expect.stringMatching(/^Done/));
+      if (expectedStatus === "aborted") {
+        expect(h.bell).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("ignores duplicate empty final envelopes after a run already finalized empty", () => {
     const h = createHarness({ activeChatRunId: "run-empty-replay", activityStatus: "streaming" });
