@@ -231,7 +231,7 @@ const fill = async (key: string, target: number) => {
   fact = 0;
   await say(
     key,
-    `The archive door code is ${OLD_FACT}. Keep it for later. More inventory follows; answer every inventory message only with OK.\n${withFact(500)}`,
+    `The catalogue number of the blue map is ${OLD_FACT}. Keep it for later. More inventory follows; answer every inventory message only with OK.\n${withFact(500)}`,
   );
   while (size(key) < target) {
     const missing = target - size(key);
@@ -277,14 +277,17 @@ describeLive("background compaction with a real model", () => {
         usage: summary?.usage,
       });
       report("during", during);
-      const held = await say(key, "The spare key hangs behind the blue map. Answer only with OK.");
+      const held = await say(
+        key,
+        "The red ladder stands behind the oak panels. Answer only with OK.",
+      );
       report("held", held);
       while (size(key) < TRIGGER + 500 && compactions(key) === 0) {
         report("grow", await say(key, `Inventory. Answer only with OK.\n${inventory(150)}`));
       }
       const swap = await say(
         key,
-        "What is the archive door code, who is the night guard, and where is the spare key? Answer in one line.",
+        "What is the catalogue number of the blue map, who is the night guard, and where is the red ladder? Answer in one line.",
       );
       report("swap", { ...swap, reply: await reply(key) });
       const facts = await say(key, FACTS_QUESTION);
@@ -295,7 +298,7 @@ describeLive("background compaction with a real model", () => {
         of: BURIED.length,
         reply: factsAnswer,
       });
-      const after = await say(key, "Repeat the door code only.");
+      const after = await say(key, "Repeat the catalogue number only.");
       report("after", { ...after, reply: await reply(key) });
       expect(compactions(key)).toBe(1);
       const answer = await reply(key);
@@ -327,7 +330,10 @@ describeLive("background compaction with a real model", () => {
     while (size(key) < TRIGGER + 500 && compactions(key) === 0) {
       report("grow", await say(key, `Inventory. Answer only with OK.\n${inventory(200)}`));
     }
-    const swap = await say(key, "What is the archive door code and who is the night guard?");
+    const swap = await say(
+      key,
+      "What is the catalogue number of the blue map and who is the night guard?",
+    );
     const answer = await reply(key);
     report("swap", { ...swap, reply: answer });
     expect(swap.requests.map(({ kind }) => kind)).toEqual(["answer"]);
@@ -349,12 +355,12 @@ describeLive("background compaction with a real model", () => {
       for (const [index, word] of words.entries()) {
         await fs.writeFile(
           path.join(workspace, `part-${index + 1}.txt`),
-          `${inventory(220)}\nCode word ${index + 1}: ${word}\n`,
+          `${inventory(110)}\nCode word ${index + 1}: ${word}\n${inventory(110)}\n`,
         );
       }
       const work = await say(
         key,
-        "Read part-1.txt, part-2.txt, part-3.txt and part-4.txt with the read tool, strictly one file per step. Then list the four code words and the archive door code.",
+        "Read part-1.txt, part-2.txt, part-3.txt and part-4.txt with the read tool, strictly one file per step and always the whole file in one call, because a code word can be on any line. Then list the four code words and the catalogue number of the blue map.",
       );
       const answer = await reply(key);
       report("tools", { ...work, reply: answer });
@@ -372,12 +378,15 @@ describeLive("background compaction with a real model", () => {
     await fill(key, 71_000);
     await ready(key);
     await chat.client.request("sessions.patch", { key, model: `openai/${OTHER_MODEL}` });
-    const switched = await say(key, "What is the archive door code? Answer in one line.");
+    const switched = await say(
+      key,
+      "What is the catalogue number of the blue map? Answer in one line.",
+    );
     const answer = await reply(key);
     report("switched", { ...switched, reply: answer });
     expect(answer).toContain(OLD_FACT);
     await chat.client.request("sessions.patch", { key, model: `openai/${MODEL}` });
-    const back = await say(key, "Repeat the door code only.");
+    const back = await say(key, "Repeat the catalogue number only.");
     report("back", { ...back, reply: await reply(key) });
     expect(await reply(key)).toContain(OLD_FACT);
   }, 1_500_000);
@@ -402,7 +411,10 @@ describeLive("background compaction with a real model", () => {
         while (size(key) < TRIGGER + 500 && compactions(key) === 0) {
           await say(key, `Inventory. Answer only with OK.\n${inventory(250)}`);
         }
-        const swap = await say(key, "What is the archive door code? Answer in one line.");
+        const swap = await say(
+          key,
+          "What is the catalogue number of the blue map? Answer in one line.",
+        );
         return { ...swap, reply: await reply(key) };
       }),
     );
@@ -410,7 +422,10 @@ describeLive("background compaction with a real model", () => {
       report("side", swap);
       expect(swap.reply).toContain(OLD_FACT);
     }
-    const afterStop = await say(stopped, "What is the archive door code? Answer in one line.");
+    const afterStop = await say(
+      stopped,
+      "What is the catalogue number of the blue map? Answer in one line.",
+    );
     report("after stop", { ...afterStop, reply: await reply(stopped) });
     expect(await reply(stopped)).toContain(OLD_FACT);
   }, 1_500_000);
@@ -441,7 +456,10 @@ describeLive("background compaction with a real model", () => {
         summaries: sent.filter(({ kind }) => kind === "summary").length,
         held: Boolean(stored(key)?.idleSummary),
       });
-      const cold = await say(key, "What is the archive door code? Answer in one line.");
+      const cold = await say(
+        key,
+        "What is the catalogue number of the blue map? Answer in one line.",
+      );
       report("cold return", { ...cold, reply: await reply(key) });
       expect(await reply(key)).toContain(OLD_FACT);
     },
