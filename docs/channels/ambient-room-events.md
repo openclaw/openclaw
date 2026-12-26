@@ -192,7 +192,7 @@ Room events always require `message(action=send)` to post, whatever this setting
 
 ## History
 
-`messages.groupChat.historyLimit` sets the global group history default (50 when unset; a non-negative integer). Set it or a channel's `historyLimit` to `0` to disable group history context for that scope. Channels can override the global value with `channels.<channel>.historyLimit`, and some channels also support per-account history limits.
+`messages.groupChat.historyLimit` sets the global group history default (50 when unset; a non-negative integer). Set it or a channel's `historyLimit` to `0` to disable group history context for that scope. Channels can override the global value with `channels.<channel>.historyLimit`, and some channels also support per-account history limits. Set the global value to `0` to turn group history context off for every channel that does not override it; a channel or account that sets its own positive `historyLimit` still keeps that context.
 
 Telegram ordinary requests include only messages after the bot's last reply; room events include the full recent window. Run `openclaw doctor --fix` to remove the retired Telegram `includeGroupHistoryContext` key.
 
