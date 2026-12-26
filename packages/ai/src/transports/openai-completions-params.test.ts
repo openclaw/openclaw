@@ -1204,6 +1204,32 @@ describe("OpenAI completions compatibility and tools", () => {
       });
     });
 
+    it("shows a required union field admitted by the root pattern", () => {
+      const parameters = project({
+        type: "object",
+        additionalProperties: false,
+        patternProperties: { "^ci": city },
+        anyOf: ["Paris", "Oslo"].map((value) => place({ city: { const: value } })),
+      });
+      expect(parameters).toMatchObject({
+        properties: { city: { enum: ["Paris", "Oslo"] } },
+        required: ["city"],
+        patternProperties: { "^ci": city },
+        additionalProperties: false,
+      });
+    });
+
+    it("keeps the sibling size limit outside separate evaluation scopes", () => {
+      const location = objectSchema(
+        { city },
+        { allOf: [{ properties: { country: { type: "string" } } }], unevaluatedProperties: false },
+      );
+      const weather = { $ref: "#/$defs/location", minProperties: 2, unevaluatedProperties: false };
+      const parameters = project(place({ weather }, { $defs: { location } }));
+      expect(parameters).toHaveProperty("properties.weather.properties.country.type", "string");
+      expect(parameters).toHaveProperty("properties.weather.minProperties", 2);
+    });
+
     it("keeps required alternatives visible under schema-valued additionalProperties", () => {
       const parameters = project({
         type: "object",

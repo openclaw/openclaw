@@ -258,6 +258,23 @@ it.each(["anyOf", "oneOf"])(
   },
 );
 
+it("keeps the closed set of names when a pattern admits a union field", () => {
+  const root = {
+    ...closed({ id: { type: "string" } }),
+    patternProperties: { "^ci": { type: "string" } },
+  };
+  for (const key of ["city", "other"]) {
+    const parameters = normalize(
+      { ...root, anyOf: ["Paris", "Oslo"].map((value) => required({ [key]: { const: value } })) },
+      { modelCompat: { unsupportedToolSchemaKeywords: ["allOf"] } },
+    );
+    const validator = Compile(parameters);
+    expect(validator.Check({ id: "1", [key]: "Oslo" })).toBe(key === "city");
+    expect(validator.Check({ id: "1" })).toBe(false);
+    expect(validator.Check({ [key]: "Paris" })).toBe(false);
+  }
+});
+
 it("does not expand a referenced enum with the alternatives of a root union", () => {
   const parameters = normalize({
     ...reference("place"),
@@ -300,6 +317,27 @@ it("keeps the original constraints when a provider strips allOf", () => {
   expect(() => validate(parameters, { place, code: "en-US" })).toThrow(/code/);
   expect(() => validate(parameters, { place, code: "zh" })).toThrow(/code/);
   expect(() => validate(parameters, { place, code: "fr" })).toThrow(/code/);
+});
+
+it("projects referenced allOf fields before applying the OpenAI compatibility filter", () => {
+  const location = {
+    ...object({ city: { type: "string" } }),
+    allOf: [{ properties: { country: { type: "string" } } }],
+    unevaluatedProperties: false,
+  };
+  const parameters = normalize(
+    {
+      ...required({
+        weather: { ...reference("place"), minProperties: 2, unevaluatedProperties: false },
+      }),
+      $defs: { place: location },
+    },
+    { ...openai, modelCompat: { unsupportedToolSchemaKeywords: ["allOf"] } },
+  );
+  const weather = { city: "Oslo", country: "Norway" };
+  expect(validate(parameters, { weather })).toEqual({ weather });
+  expect(() => validate(parameters, { weather: { city: "Oslo" } })).toThrow();
+  expect(() => validate(parameters, { weather: { ...weather, other: true } })).toThrow();
 });
 
 it("keeps unevaluatedProperties scoped to the definition that declared it", () => {
@@ -602,6 +640,25 @@ describe("schema depth", () => {
     expectLeaf(normalized.properties.long, MAX_TOOL_SCHEMA_DEPTH, {}, true);
   });
 
+  it("keeps the last record of a large shallow tool on a route that requires inlining", () => {
+    const schema = {
+      ...object(Object.fromEntries(Array.from({ length: 100 }, (_, i) => [i, reference("pair")]))),
+      $defs: { pair: object({ left: reference("data"), right: reference("data") }), data: detail },
+    };
+    const parameters = normalize(schema, {
+      toolName: "inline",
+      modelCompat: { unsupportedToolSchemaKeywords: ["$ref"] },
+    });
+    expect(parameters).toHaveProperty(
+      "properties.99.properties.left.properties.field_49.type",
+      "string",
+    );
+    expect(parameters).toHaveProperty("properties.99.properties.right", detail);
+    expect(JSON.stringify(parameters)).not.toContain('"$ref"');
+    expect(schemaDepth.wasToolSchemaTruncated(parameters)).toBe(false);
+    expect(logWarn).not.toHaveBeenCalled();
+  });
+
   it("keeps a compact, callable schema when the expansion budget runs out", () => {
     const group = { ...reference("pair"), properties: { right: reference("data") } };
     const schema = {
@@ -624,9 +681,9 @@ describe("schema depth", () => {
     expect(logWarn).not.toHaveBeenCalled();
   });
 
-  it("shares the expansion limit across references in targets and siblings", () => {
+  it("limits extra sibling expansion without truncating inline targets", () => {
     const group = { ...reference("pair"), properties: { right: reference("data") } };
-    const groups = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [i, group]));
+    const groups = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [i, group]));
     let expansions = 0;
     const data = {
       ...detail,
@@ -645,6 +702,7 @@ describe("schema depth", () => {
     };
     const parameters = normalize(schema, options);
     expect(parameters).toHaveProperty("properties.0.properties.left", detail);
+    expect(parameters).toHaveProperty("properties.199.properties.left", detail);
     expect(parameters).toHaveProperty("properties.0.properties.right", detail);
     expect(parameters).toHaveProperty("properties.label.type", "string");
     expect(expansions).toBeLessThan(2 * Object.keys(groups).length);

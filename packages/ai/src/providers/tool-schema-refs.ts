@@ -161,6 +161,14 @@ function tryResolveLocalRef(
   return resolveJsonPointerPath(rootDocument, tokens);
 }
 
+function ignoresRefSiblings(schema: unknown): boolean {
+  return (
+    isSchemaRecord(schema) &&
+    typeof schema.$schema === "string" &&
+    /^https?:\/\/json-schema\.org\/(?:draft-0[467]\/)?schema#?$/u.test(schema.$schema)
+  );
+}
+
 function hasUnevaluatedKeyword(schema: Record<string, unknown>): boolean {
   return "unevaluatedProperties" in schema || "unevaluatedItems" in schema;
 }
@@ -256,6 +264,33 @@ function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<st
   return merged;
 }
 
+// A closed definition can evaluate names through a plain allOf. Move only
+// compatible field declarations into the same object before provider filtering.
+function exposeEvaluatedFields(schema: Record<string, unknown>): Record<string, unknown> {
+  if (!("unevaluatedProperties" in schema) || !Array.isArray(schema.allOf)) {
+    return schema;
+  }
+  const { allOf, unevaluatedProperties, ...base } = schema;
+  let visible = base;
+  for (const part of allOf) {
+    if (
+      !isSchemaRecord(part) ||
+      !isSchemaRecord(part.properties) ||
+      !Object.keys(part).every(
+        (key) => key === "properties" || key === "required" || key === "type",
+      )
+    ) {
+      return schema;
+    }
+    const next = flattenRefSiblings(visible, part);
+    if (!next) {
+      return schema;
+    }
+    visible = next;
+  }
+  return { ...visible, unevaluatedProperties };
+}
+
 function isolateReferencedProperties(
   schema: Record<string, unknown>,
   siblings: Record<string, unknown>,
@@ -279,6 +314,15 @@ function isolateReferencedProperties(
   return schema;
 }
 
+function isScopeKeyword(key: string): boolean {
+  return (
+    SCHEMA_MAP_KEYS.has(key) ||
+    SCHEMA_NESTED_KEYS.has(key) ||
+    key === "minContains" ||
+    key === "maxContains"
+  );
+}
+
 export function intersectToolSchemas(
   reference: Record<string, unknown>,
   constraints: Record<string, unknown>,
@@ -289,7 +333,7 @@ export function intersectToolSchemas(
       ? applyOpenApiNullable(reference)
       : reference;
   const siblings = constraints.nullable === true ? applyOpenApiNullable(constraints) : constraints;
-  const target = isolateReferencedProperties(normalized, siblings);
+  const target = isolateReferencedProperties(exposeEvaluatedFields(normalized), siblings);
   const flat = flattenRefSiblings(target, siblings);
   if (flat) {
     return flat;
@@ -304,25 +348,34 @@ export function intersectToolSchemas(
     for (const [key, value] of Object.entries(target)) {
       if (key === "properties" && isSchemaRecord(value)) {
         scope.properties = Object.fromEntries(Object.keys(value).map((name) => [name, true]));
-      } else if (
-        SCHEMA_MAP_KEYS.has(key) ||
-        SCHEMA_NESTED_KEYS.has(key) ||
-        key === "minContains" ||
-        key === "maxContains"
-      ) {
+      } else if (isScopeKeyword(key)) {
         scope[key] = value;
         delete result[key];
       }
     }
     result.allOf = [scope];
   }
-  for (const key of ["unevaluatedProperties", "unevaluatedItems"]) {
-    if (Object.hasOwn(inner, key)) {
-      result[key] = inner[key];
-      delete inner[key];
+  // Counts and scalar assertions do not depend on which branch evaluates a
+  // property. Keep compatible constraints from either side outside allOf.
+  for (const [key, value] of Object.entries(inner)) {
+    if (key === "unevaluatedProperties" || key === "unevaluatedItems") {
+      result[key] = value;
+    } else {
+      if (isScopeKeyword(key)) {
+        continue;
+      }
+      const single = Object.hasOwn(result, key) ? { [key]: result[key] } : {};
+      const merged = flattenRefSiblings(single, { [key]: value });
+      if (!merged) {
+        continue;
+      }
+      setOwnSchemaProperty(result, key, merged[key]);
     }
+    delete inner[key];
   }
-  result.allOf = [...(Array.isArray(result.allOf) ? result.allOf : []), inner];
+  if (Object.keys(inner).length > 0) {
+    result.allOf = [...(Array.isArray(result.allOf) ? result.allOf : []), inner];
+  }
   copySchemaMeta(target, result);
   copySchemaMeta(siblings, result);
   return result;
@@ -332,20 +385,34 @@ function inlineLocalSchemaRefsWithDefs(
   schema: unknown,
   defs: SchemaDefs | undefined,
   refStack: Set<string> | undefined,
-  state: { unresolvedLocalRefs: boolean; depthExceeded: boolean; remainingRefNodes: number },
+  state: {
+    unresolvedLocalRefs: boolean;
+    depthExceeded: boolean;
+    remainingRefNodes: number;
+    legacyRefs: boolean;
+  },
   rootDocument: unknown,
-  depth = 0,
+  depth: number,
+  budgeted: boolean,
 ): unknown {
   if (depth > MAX_TOOL_SCHEMA_DEPTH) {
     state.depthExceeded = true;
     return {};
   }
-  if (refStack && state.remainingRefNodes-- <= 0) {
+  if (budgeted && refStack && state.remainingRefNodes-- <= 0) {
     return {};
   }
   if (Array.isArray(schema)) {
     return schema.map((entry) =>
-      inlineLocalSchemaRefsWithDefs(entry, defs, refStack, state, rootDocument, depth + 1),
+      inlineLocalSchemaRefsWithDefs(
+        entry,
+        defs,
+        refStack,
+        state,
+        rootDocument,
+        depth + 1,
+        budgeted,
+      ),
     );
   }
 
@@ -374,8 +441,9 @@ function inlineLocalSchemaRefsWithDefs(
       state,
       rootDocument,
       depth + 1,
+      budgeted,
     );
-    if (Object.keys(obj).length === 1) {
+    if (state.legacyRefs || Object.keys(obj).length === 1) {
       return inlined;
     }
     if (isSchemaRecord(inlined)) {
@@ -385,6 +453,18 @@ function inlineLocalSchemaRefsWithDefs(
     }
   }
 
+  // On inline-only routes, charge the extra walk beside a reference. Its
+  // target must remain available even when the sibling budget is spent.
+  const visit = (child: unknown) =>
+    inlineLocalSchemaRefsWithDefs(
+      child,
+      nextDefs,
+      refStack,
+      state,
+      rootDocument,
+      depth + 1,
+      budgeted || refValue !== undefined,
+    );
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj)) {
     if (
@@ -402,29 +482,13 @@ function inlineLocalSchemaRefsWithDefs(
         if (key === "dependencies" && Array.isArray(entry[1])) {
           continue;
         }
-        entry[1] = inlineLocalSchemaRefsWithDefs(
-          entry[1],
-          nextDefs,
-          refStack,
-          state,
-          rootDocument,
-          depth + 1,
-        );
+        entry[1] = visit(entry[1]);
       }
       next = Object.fromEntries(entries);
     } else if (SCHEMA_OBJECT_KEYS.has(key) && isSchemaRecord(value)) {
-      next = inlineLocalSchemaRefsWithDefs(
-        value,
-        nextDefs,
-        refStack,
-        state,
-        rootDocument,
-        depth + 1,
-      );
+      next = visit(value);
     } else if (SCHEMA_ARRAY_KEYS.has(key) && Array.isArray(value)) {
-      next = value.map((entry) =>
-        inlineLocalSchemaRefsWithDefs(entry, nextDefs, refStack, state, rootDocument, depth + 1),
-      );
+      next = value.map(visit);
     }
     setOwnSchemaProperty(result, key, next);
   }
@@ -438,13 +502,19 @@ function inlineLocalSchemaRefsWithDefs(
   return target ? intersectToolSchemas(target, result) : result;
 }
 
+export type CompactSchemaRefs = { preferred: boolean; filterAllOf: boolean };
+
 export function inlineLocalToolSchemaRefs(
   schema: unknown,
   toolName?: string,
-  acceptsRefs = false,
+  compact?: CompactSchemaRefs,
 ): unknown {
+  if (compact?.preferred && canPreserveRootSchemaRefs(schema, compact.filterAllOf)) {
+    return schema;
+  }
   const state = {
     unresolvedLocalRefs: false,
+    legacyRefs: ignoresRefSiblings(schema),
     depthExceeded: false,
     remainingRefNodes: MAX_TOOL_SCHEMA_REF_NODES,
   };
@@ -456,12 +526,16 @@ export function inlineLocalToolSchemaRefs(
     undefined,
     state,
     schema,
+    0,
+    compact !== undefined,
   );
   const overBudget = state.remainingRefNodes < 0;
   // Prefer the complete, compact input to dropping later arguments on routes
   // that accept self-contained root definitions. Never bypass the depth limit.
-  if (overBudget && !state.depthExceeded && acceptsRefs && canPreserveRootSchemaRefs(schema)) {
-    return schema;
+  if (overBudget && compact) {
+    return !state.depthExceeded && canPreserveRootSchemaRefs(schema, compact.filterAllOf)
+      ? schema
+      : inlineLocalToolSchemaRefs(schema, toolName);
   }
   const truncated = state.depthExceeded || overBudget;
   const bounded = truncateToolSchemaDepth(normalized);
@@ -471,7 +545,7 @@ export function inlineLocalToolSchemaRefs(
   return inheritToolSchemaTruncation(schema, bounded, truncated);
 }
 
-export function canPreserveRootSchemaRefs(schema: unknown): boolean {
+export function canPreserveRootSchemaRefs(schema: unknown, filterAllOf = false): boolean {
   if (
     !isSchemaRecord(schema) ||
     schema.type !== "object" ||
@@ -482,12 +556,15 @@ export function canPreserveRootSchemaRefs(schema: unknown): boolean {
   ) {
     return false;
   }
+  const legacyRefs = ignoresRefSiblings(schema);
   let hasRefs = false;
   function visit(node: unknown, inDefinitions = false): boolean {
     if (!isSchemaRecord(node)) {
       return true;
     }
+    // Resolve fields evaluated by allOf before a compatibility filter removes it.
     if (
+      (filterAllOf && Array.isArray(node.allOf)) ||
       "$id" in node ||
       "id" in node ||
       "components" in node ||
@@ -500,6 +577,7 @@ export function canPreserveRootSchemaRefs(schema: unknown): boolean {
         typeof node.$ref !== "string" ||
         !/^#\/(\$defs|definitions)\/[^/]+$/.test(node.$ref) ||
         node.nullable === true ||
+        (legacyRefs && Object.keys(node).length > 1) ||
         tryResolveLocalRef(node.$ref, undefined, schema) === undefined
       ) {
         return false;

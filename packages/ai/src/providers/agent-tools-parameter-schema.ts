@@ -28,7 +28,7 @@ import {
   setOwnSchemaProperty,
   inlineLocalToolSchemaRefs,
   intersectToolSchemas,
-  canPreserveRootSchemaRefs,
+  type CompactSchemaRefs,
   SCHEMA_MAP_KEYS,
   SCHEMA_OBJECT_KEYS,
   SCHEMA_ARRAY_KEYS,
@@ -269,8 +269,12 @@ export function prepareToolParameterSchemaNormalizer(options?: ToolParameterSche
     geminiToolSchema,
     cleanForGemini,
     cleanForLlamacpp: normalizedToolSchemaProfile === "llamacpp",
-    preserveRefs: normalizedProvider === "openai" && acceptsRefs,
-    acceptsRefs,
+    compactRefs: acceptsRefs
+      ? {
+          preferred: normalizedProvider === "openai",
+          filterAllOf: unsupportedToolSchemaKeywords.has("allOf"),
+        }
+      : undefined,
     unsupportedToolSchemaKeywords,
     omitEmptyArrayItems,
   };
@@ -298,8 +302,7 @@ function normalizeToolParameterSchemaForPolicy(
     geminiToolSchema?: GeminiToolSchemaPolicy;
     cleanForGemini: boolean;
     cleanForLlamacpp: boolean;
-    preserveRefs: boolean;
-    acceptsRefs: boolean;
+    compactRefs?: CompactSchemaRefs;
     unsupportedToolSchemaKeywords: ReadonlySet<string>;
     omitEmptyArrayItems: boolean;
   },
@@ -322,9 +325,7 @@ function normalizeToolParameterSchemaForPolicy(
     reportToolSchemaTruncation(schema, toolName);
   }
   const inlinedSchema = normalizeToolSchema(
-    policy.preserveRefs && canPreserveRootSchemaRefs(boundedSchema)
-      ? boundedSchema
-      : inlineLocalToolSchemaRefs(boundedSchema, toolName, policy.acceptsRefs),
+    inlineLocalToolSchemaRefs(boundedSchema, toolName, policy.compactRefs),
     "openapi",
   );
   const rememberResult = (normalized: TSchema): TSchema => {
@@ -397,7 +398,12 @@ function normalizeToolParameterSchemaForPolicy(
   }
   const { [flattenableVariantKey]: _, ...base } = schemaRecord;
   const rootProperties = isSchemaRecord(base.properties) ? { ...base.properties } : {};
-  const root = { additionalProperties: true, ...base, type: "object", properties: rootProperties };
+  const root: Record<string, unknown> = {
+    additionalProperties: true,
+    ...base,
+    type: "object",
+    properties: rootProperties,
+  };
   const mergedProperties: Record<string, unknown> = {};
   const propertyAlternatives = new Map<string, unknown[]>();
   const requiredCounts = new Map<string, number>();
@@ -426,6 +432,31 @@ function normalizeToolParameterSchemaForPolicy(
     }
   }
 
+  // Declaring a branch field on a closed object must not admit names that
+  // no original pattern matches. Leave pattern matching to the validator.
+  if (base.additionalProperties === false && isSchemaRecord(base.patternProperties)) {
+    const added = [...propertyAlternatives.keys()].filter(
+      (key) => !Object.hasOwn(rootProperties, key),
+    );
+    const patterns = Object.keys(base.patternProperties);
+    if (added.length && patterns.length) {
+      const names = Object.keys(rootProperties);
+      const allowed = {
+        anyOf: [
+          ...(names.length ? [{ enum: names }] : []),
+          ...patterns.map((pattern) => ({ pattern })),
+        ],
+      };
+      root.propertyNames = isSchemaRecord(base.propertyNames)
+        ? intersectToolSchemas(base.propertyNames, allowed)
+        : base.propertyNames === false
+          ? false
+          : allowed;
+      for (const key of added) {
+        setOwnSchemaProperty(rootProperties, key, true);
+      }
+    }
+  }
   for (const [key, alternatives] of propertyAlternatives) {
     // Naming a new field exempts it from additionalProperties. Carry its original
     // rule onto the field unless a pattern may already evaluate the name.

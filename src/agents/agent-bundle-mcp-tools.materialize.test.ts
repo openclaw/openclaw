@@ -516,27 +516,47 @@ describe("createBundleMcpToolRuntime", () => {
     ]);
   });
 
-  it("checks both the referenced enum and the length limit on an MCP argument", () => {
-    const inputSchema = {
-      type: "object",
-      $defs: { Locale: { type: "string", enum: ["en", "zh", "en-US"] } },
-      properties: { language: { $ref: "#/$defs/Locale", maxLength: 2 } },
-      required: ["language"],
-    };
-    const catalog = fixtureCatalog("docs", [{ toolName: "lookup", inputSchema }]);
-    const tool = firstTool({ tools: buildBundleMcpToolsFromCatalog({ catalog }) });
-    const validate = (language: string) =>
-      validateToolArguments(tool, {
-        type: "toolCall",
-        id: "lookup",
-        name: tool.name,
-        arguments: { language },
-      });
+  it.each([
+    { dialect: undefined, table: "$defs", enforceLimit: true },
+    {
+      dialect: "http://json-schema.org/draft-07/schema#",
+      table: "definitions",
+      enforceLimit: false,
+    },
+    {
+      dialect: "https://json-schema.org/draft/2020-12/schema",
+      table: "definitions",
+      enforceLimit: true,
+    },
+  ])(
+    "checks the referenced enum and dialect-specific length limit for $dialect",
+    ({ dialect, table, enforceLimit }) => {
+      const inputSchema = {
+        type: "object",
+        ...(dialect ? { $schema: dialect } : {}),
+        [table]: { Locale: { type: "string", enum: ["en", "zh", "en-US"] } },
+        properties: { language: { $ref: `#/${table}/Locale`, maxLength: 2 } },
+        required: ["language"],
+      };
+      const catalog = fixtureCatalog("docs", [{ toolName: "lookup", inputSchema }]);
+      const tool = firstTool({ tools: buildBundleMcpToolsFromCatalog({ catalog }) });
+      const validate = (language: string) =>
+        validateToolArguments(tool, {
+          type: "toolCall",
+          id: "lookup",
+          name: tool.name,
+          arguments: { language },
+        });
 
-    expect(validate("en")).toEqual({ language: "en" });
-    expect(() => validate("xx")).toThrow(/language/);
-    expect(() => validate("en-US")).toThrow(/language/);
-  });
+      expect(validate("en")).toEqual({ language: "en" });
+      expect(() => validate("xx")).toThrow(/language/);
+      if (enforceLimit) {
+        expect(() => validate("en-US")).toThrow(/language/);
+      } else {
+        expect(validate("en-US")).toEqual({ language: "en-US" });
+      }
+    },
+  );
 
   it("keeps root fields callable when an MCP input schema uses a root union (#128743)", async () => {
     const inputSchema = {
