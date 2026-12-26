@@ -31,7 +31,14 @@ export function getAssistantEventTimes(event: object) {
   return assistantEventTimes.get(event);
 }
 
-export function copyAssistantEventTimes(source: object, target: object): void {
+export function copyAssistantEventTimes(
+  source: object,
+  target: Record<string, unknown>,
+  replayed = false,
+): void {
+  if (replayed && typeof target.delta === "string") {
+    target.buffered = true;
+  }
   const times = assistantEventTimes.get(source);
   if (times) {
     assistantEventTimes.set(target, times);

@@ -1080,7 +1080,8 @@ describe("Bedrock stream client lifecycle", () => {
       acceptanceObserver,
     );
 
-    const resultPromise = streamDefaultBedrock(options, fableModel()).result();
+    const stream = streamDefaultBedrock(options, fableModel());
+    const resultPromise = stream.result();
     await streamBlocked.promise;
     expect(destroy).not.toHaveBeenCalled();
 
@@ -1088,6 +1089,8 @@ describe("Bedrock stream client lifecycle", () => {
     const result = await resultPromise.finally(unsubscribe);
 
     expect(result.stopReason).toBe("stop");
+    const events = await Array.fromAsync(stream);
+    expect(events.find((event) => event.type === "text_delta")).toMatchObject({ buffered: true });
     expect(activityCount).toBe(5);
     const response = { status: 200, headers: { "x-amzn-requestid": "bedrock-request-1" } };
     expect(acceptanceObserver).toHaveBeenCalledWith({ kind: "http_response", ...response });

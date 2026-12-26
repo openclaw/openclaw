@@ -136,7 +136,7 @@ export async function runAnthropicStreamLifecycle(params: {
   const { model, stream, options, profile } = params;
   const output = createAssistantOutput(model, "anthropic-messages");
   const refusalBuffer = usesClaudeStreamingRefusalContract(model)
-    ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
+    ? createDeferredEventBuffer<AssistantMessageEvent>(stream, { markBufferedDeltas: true })
     : undefined;
   let sentMessages = 0;
   try {

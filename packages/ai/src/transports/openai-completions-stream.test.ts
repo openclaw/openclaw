@@ -507,7 +507,7 @@ describe("openai completions stream", () => {
   });
 
   it("counts an object continuation after null as received arguments", async () => {
-    const { output, run } = streamFixture();
+    const { output, run, events } = streamFixture();
 
     await run([
       makeCompletionsChunk({
@@ -521,6 +521,9 @@ describe("openai completions stream", () => {
       makeCompletionsChunk({}, "tool_calls" as const),
     ]);
 
+    expect(events.find((event) => event.type === "toolcall_delta")).toMatchObject({
+      buffered: true,
+    });
     expect(output.stopReason).toBe("toolUse");
     expect(output.content).toEqual([expectedToolCall("call_1", "ls", { path: "." })]);
   });

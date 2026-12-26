@@ -181,6 +181,23 @@ function makeMistralToolResultContext(
 }
 
 describe("Mistral provider", () => {
+  it("marks serialized argument objects but not wire fragments as buffered", async () => {
+    const call = (args: unknown, id: string) =>
+      parseMistralToolCall({ id, type: "function", function: { name: "lookup", arguments: args } });
+    mistralMockState.streamResult = mistralToolStream("arguments", [
+      call({ key: "one" }, "one"),
+      call('{"key":"two"}', "two"),
+    ]);
+    const events = await Array.fromAsync(
+      streamMistral(makeMistralModel(), context, { apiKey: crypto.randomUUID() }),
+    );
+    const deltas = events.filter((event) => event.type === "toolcall_delta");
+    expect(deltas).toMatchObject([
+      { delta: '{"key":"one"}', buffered: true },
+      { delta: '{"key":"two"}' },
+    ]);
+    expect(deltas[1]).not.toHaveProperty("buffered");
+  });
   it("exposes cumulative tool input before the provider completes the call", async ({
     onTestFinished,
   }) => {

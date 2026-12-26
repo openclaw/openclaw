@@ -352,6 +352,7 @@ export async function consumeGoogleGenerateContentStream(params: {
             type: "toolcall_delta",
             contentIndex: blockIndex(),
             delta: streamingCall.partialJson,
+            buffered: true,
             partial: {
               ...params.output,
               content: [...params.output.content.slice(0, -1), streamingCall],

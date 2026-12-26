@@ -22,7 +22,7 @@ function oversizedToolCallArgumentsError(): Error {
 
 type NormalizedOpenAICompletionsDelta = {
   delta: ChatCompletionChunk.Choice.Delta;
-  toolCalls: ChatCompletionToolCallDelta[];
+  toolCalls: (ChatCompletionToolCallDelta & { buffered?: true })[];
   buffered?: true;
 };
 
@@ -172,6 +172,7 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompleti
             ? rawToolCall
             : {
                 ...rawToolCall,
+                buffered: true as const,
                 function: {
                   ...rawToolCall.function,
                   arguments: JSON.stringify(parseTerminalToolCallArguments(rawArguments)),

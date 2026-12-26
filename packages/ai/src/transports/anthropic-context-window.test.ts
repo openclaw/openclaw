@@ -13,7 +13,6 @@ import {
   anthropicContentBlockDelta,
   anthropicMessageDelta,
 } from "./anthropic-transport-stream.test-support.js";
-import { collectEventTypes } from "./openai-stream-cases.test-support.js";
 
 const originalHost = getAiTransportHost();
 
@@ -58,7 +57,9 @@ describe("Anthropic context-window completion", () => {
     configureAiTransportHost({ buildModelFetch: () => fetchMock });
 
     const stream = await run(model, context, { apiKey: "test-key" });
-    const eventTypes = await collectEventTypes(stream);
+    const events = await Array.fromAsync(stream);
+    const eventTypes = events.map((event) => event.type);
+    expect(events.find((event) => event.type === "text_delta")).toMatchObject({ buffered: true });
     const result = await stream.result();
 
     expect(fetchMock).toHaveBeenCalledOnce();

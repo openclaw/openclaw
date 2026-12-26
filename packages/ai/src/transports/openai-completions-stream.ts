@@ -680,6 +680,7 @@ export async function processCompletionsStream(
               type: "toolcall_delta",
               contentIndex: blockIndices.get(block) ?? -1,
               delta: toolArgumentsDelta ?? "",
+              ...(toolCall.buffered === true ? { buffered: true } : {}),
               partial: output,
             });
           }

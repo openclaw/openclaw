@@ -40,6 +40,7 @@ import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { log } from "../logger.js";
+import { wrapStreamFnPromoteStandaloneTextToolCalls } from "./attempt-tool-call-text-promotion.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "./attempt.model-diagnostic-events.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -576,6 +577,59 @@ describe("model diagnostic lifecycle", () => {
       expect(events[1]).not.toHaveProperty("generationDurationMs");
     },
   );
+
+  it.each(["text_end", "text_delta"] as const)(
+    "bounds false tool prefixes replayed on %s",
+    async (type) => {
+      const source = createAssistantMessageEventStream();
+      const events = await collect(async () => {
+        const stream = await wrap(
+          wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"])),
+        )(responsesModel(), { messages: [] });
+        const partial = makeAssistantMessageFixture({
+          stopReason: "stop",
+          content: [{ type: "text", text: "analysis is ordinary prose" }],
+        });
+        source.push({ type: "text_delta", contentIndex: 0, delta: "analysis", partial });
+        if (type === "text_end") {
+          source.push({ type, contentIndex: 0, content: "analysis is ordinary prose", partial });
+        } else {
+          source.push({ type, contentIndex: 0, delta: " is ordinary prose", partial });
+        }
+        source.push({ type: "done", reason: "stop", message: partial });
+        const output = await Array.fromAsync(stream);
+        expect(output.find((event) => event.type === "text_delta")).toMatchObject({
+          buffered: true,
+        });
+        await stream.result();
+      });
+      expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", expect.any(Number));
+      expect(events[1]).not.toHaveProperty("generationDurationMs");
+    },
+  );
+
+  it("preserves live prefix timing through plaintext tool repair", async () => {
+    let now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const producer = createAssistantMessageEventStream();
+    const events = await collect(async () => {
+      const stream = await wrap(
+        wrapStreamFnPromoteStandaloneTextToolCalls(() => producer, new Set(["read"])),
+      )(responsesModel(), { messages: [] });
+      const message = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [{ type: "text", text: "Answer\n[tool:re nope" }],
+      });
+      now += 15;
+      producer.push({ type: "text_delta", contentIndex: 0, delta: "Answer\n[tool:re" });
+      now += 25;
+      producer.push({ type: "done", reason: "stop", message });
+      now += 1000;
+      await drain(stream);
+      await stream.result();
+    });
+    expect(events[1]).toMatchObject({ timeToFirstTokenMs: 15, generationDurationMs: 25 });
+  });
 
   it("does not time reasoning separators as output", async () => {
     const events = await collect(async () => {
