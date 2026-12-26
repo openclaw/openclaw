@@ -589,7 +589,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     agentHarnessRuntimeOverride: runtime.agentHarness.id,
     modelSelectionLocked: params.modelSelectionLocked,
     modelFallbacksOverride: params.modelFallbacksOverride,
-    ...(input.runInput.fallbackConfigured && input.preparedRuntime.genericCompactionRecoveryAllowed
+    ...(input.runInput.fallbackConfigured &&
+    !fallbackActive &&
+    input.preparedRuntime.genericCompactionRecoveryAllowed
       ? { summaryFallback: input.summaryHandOff ? { handOff: input.summaryHandOff } : {} }
       : {}),
     ...(captureRuntimeArtifact ? { captureRuntimeArtifact: true } : {}),

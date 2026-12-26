@@ -553,25 +553,25 @@ export async function recoverEmbeddedRunAttempt(input: {
           profileRotated,
         }),
       logFailoverDecision,
-      profileFailure: profileFailureReason
-        ? {
-            profileId: failedProfileId,
-            reason: profileFailureReason,
-            modelId: preparedRuntime.modelId,
-            ...readErrorRetrySignal(failure.message, failure, failure.rawError ?? failure.message),
-          }
-        : undefined,
-      onMarkFailure: (error) => {
-        log.warn(`summary profile failure mark failed: ${String(error)}`);
-      },
     }).catch((error: unknown) => {
       if (error instanceof FailoverError) {
         return { decision: { action: "fallback_model" as const }, rotated: false };
       }
       throw error;
     });
-    await outcome.markFailedProfile;
     if (outcome.rotated) {
+      if (profileFailureReason) {
+        await failoverRetryController
+          .maybeMarkAuthProfileFailure({
+            profileId: failedProfileId,
+            reason: profileFailureReason,
+            modelId: preparedRuntime.modelId,
+            ...readErrorRetrySignal(failure.message, failure, failure.rawError ?? failure.message),
+          })
+          .catch((error: unknown) => {
+            log.warn(`summary profile failure mark failed: ${String(error)}`);
+          });
+      }
       logFailoverDecision("rotate_profile", { profileRotationCount: 1 });
       recoveryState.summaryHandOff = { retrying: true };
       return false;

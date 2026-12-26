@@ -49,37 +49,24 @@ type PromptFailureOutcome =
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
 
 export async function rotateAuthProfileOrDecide<Decision extends { action: string }>(params: {
-  failover: Pick<
-    EmbeddedRunFailoverRetryController,
-    "advanceAuthProfile" | "maybeMarkAuthProfileFailure"
-  >;
+  failover: Pick<EmbeddedRunFailoverRetryController, "advanceAuthProfile">;
   preparedRuntime: Pick<PreparedRuntime, "provider" | "modelId">;
   failoverReason: FailoverReason | null;
   resolveDecision: (profileRotated: boolean) => Decision;
   logFailoverDecision: Parameters<
     EmbeddedRunFailoverRetryController["advanceAuthProfile"]
   >[1]["logFallbackDecision"];
-  profileFailure:
-    | Parameters<EmbeddedRunFailoverRetryController["maybeMarkAuthProfileFailure"]>[0]
-    | undefined;
-  onMarkFailure: (error: unknown) => void;
-}): Promise<{ decision: Decision; rotated: boolean; markFailedProfile?: Promise<void> }> {
-  let decision = params.resolveDecision(false);
-  let rotated = false;
-  if (decision.action === "rotate_profile") {
-    rotated = await params.failover.advanceAuthProfile(params.failoverReason, {
-      failoverProvider: params.preparedRuntime.provider,
-      failoverModel: params.preparedRuntime.modelId,
-      logFallbackDecision: params.logFailoverDecision,
-    });
-    if (!rotated) {
-      decision = params.resolveDecision(true);
-    }
+}): Promise<{ decision: Decision; rotated: boolean }> {
+  const decision = params.resolveDecision(false);
+  if (decision.action !== "rotate_profile") {
+    return { decision, rotated: false };
   }
-  const markFailedProfile = params.profileFailure
-    ? params.failover.maybeMarkAuthProfileFailure(params.profileFailure).catch(params.onMarkFailure)
-    : undefined;
-  return { decision, rotated, ...(markFailedProfile ? { markFailedProfile } : {}) };
+  const rotated = await params.failover.advanceAuthProfile(params.failoverReason, {
+    failoverProvider: params.preparedRuntime.provider,
+    failoverModel: params.preparedRuntime.modelId,
+    logFallbackDecision: params.logFailoverDecision,
+  });
+  return { decision: rotated ? decision : params.resolveDecision(true), rotated };
 }
 
 export async function handleEmbeddedPromptFailure(input: {
@@ -268,18 +255,16 @@ export async function handleEmbeddedPromptFailure(input: {
       timedOutByRunBudget: terminal.timedOutByRunBudget,
       profileRotated,
     });
-  const {
-    decision: failoverDecision,
-    rotated,
-    markFailedProfile: markFailedProfilePromise,
-  } = await rotateAuthProfileOrDecide({
+  const { decision: failoverDecision, rotated } = await rotateAuthProfileOrDecide({
     failover: input.failover,
     preparedRuntime,
     failoverReason: promptFailoverReason,
     resolveDecision,
     logFailoverDecision,
-    profileFailure: promptProfileFailureReason
-      ? {
+  });
+  const markFailedProfilePromise = promptProfileFailureReason
+    ? input.failover
+        .maybeMarkAuthProfileFailure({
           profileId: failedProfileId,
           reason: promptProfileFailureReason,
           modelId: preparedRuntime.modelId,
@@ -288,12 +273,11 @@ export async function handleEmbeddedPromptFailure(input: {
             terminal.promptError,
             promptErrorDetails.rawError ?? errorText,
           ),
-        }
-      : undefined,
-    onMarkFailure: (error) => {
-      log.warn(`prompt profile failure mark failed: ${String(error)}`);
-    },
-  });
+        })
+        .catch((error: unknown) => {
+          log.warn(`prompt profile failure mark failed: ${String(error)}`);
+        })
+    : undefined;
   if (rotated) {
     recordFailoverDecision("rotate_profile");
     const lastRetryFailoverReason = mergeRetryFailoverReason({

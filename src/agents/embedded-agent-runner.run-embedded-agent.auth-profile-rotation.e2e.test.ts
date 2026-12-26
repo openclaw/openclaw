@@ -563,6 +563,35 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     },
   );
 
+  it.each([
+    { stage: "initial", handsOff: true },
+    { stage: "fallback", handsOff: false },
+  ] as const)(
+    "hands a failed summary on only from the first model ($stage)",
+    async ({ stage, handsOff }) => {
+      await writeAuthStore(agentDir);
+      runEmbeddedAttemptMock.mockResolvedValueOnce(makeSuccessfulAttempt());
+
+      await runTurn({
+        runId: `run:summary-${stage}`,
+        config: makeConfig({ fallbacks: ["openai/mock-2"] }),
+        modelRoutingProvenance: {
+          requestedProvider: "openai",
+          requestedModel: "mock-1",
+          stage,
+          ...(stage === "fallback" ? { fallbackReason: "rate_limit" } : {}),
+        },
+      });
+
+      const summaryFallback = { summaryFallback: expect.anything() };
+      expect(runEmbeddedAttemptMock.mock.calls[0]?.[0]).toEqual(
+        handsOff
+          ? expect.objectContaining(summaryFallback)
+          : expect.not.objectContaining(summaryFallback),
+      );
+    },
+  );
+
   it("rotates from a rate-limited user pin to the next same-provider profile", async () => {
     await writeAuthStore(agentDir);
 
