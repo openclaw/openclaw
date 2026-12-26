@@ -99,7 +99,11 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private stopDelegationEvents?: () => void;
   private pendingDelegationDeliveryId?: string;
   private interruptedTurn?: { id?: string; prefix?: string };
-  private assistantTurn?: SpeechBuffer & { id?: string; delegationId?: string };
+  private assistantTurn?: SpeechBuffer & {
+    id?: string;
+    delegationId?: string;
+    awaitingAck?: boolean;
+  };
   // These words straddle two turns and must survive either turn ending first.
   private deferredSpeech?: SpeechBuffer & {
     ackId?: string;
@@ -400,8 +404,15 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         return;
       case "input_transcript.added":
       case "output_transcript.added": {
-        const active = this.assistantTurn;
         const text = event.item?.text;
+        // A new utterance cannot extend a turn whose final already arrived.
+        if (this.assistantTurn?.awaitingAck && typeof text === "string" && text.trim()) {
+          this.interruptAssistantTurn();
+          if (this.closed) {
+            return;
+          }
+        }
+        const active = this.assistantTurn;
         if (event.type === "output_transcript.added" && typeof text === "string") {
           // A delegation can arrive during the acknowledgement. These
           // unkeyed words could finish it or start the readback.
@@ -506,6 +517,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             }
             if (!this.closed) {
               this.applyReadbackSnapshot(this.deferredSpeech?.readback);
+              if (active?.awaitingAck && this.assistantTurn === active && !this.deferredSpeech) {
+                this.finishAssistantTurn(active.streamed);
+              }
             }
             return;
           }
@@ -539,6 +553,21 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             return;
           }
           if (role === "assistant") {
+            // An empty readback final ends playback but cannot pick between
+            // repeated openings. Keep this pair until the named acknowledgement
+            // settles it, or drain it separately on new speech or hang-up.
+            if (
+              active?.delegationId &&
+              turnId &&
+              !raw?.trim() &&
+              this.deferredSpeech?.readback &&
+              this.deferredSpeech.ackId &&
+              !this.deferredSpeech.ackConfirmed
+            ) {
+              active.awaitingAck = true;
+              this.ctx.callbacks.onStatus?.("listening");
+              return;
+            }
             this.interruptedTurn = undefined;
             if (active?.delegationId || pending) {
               this.takeDeferredSpeech(raw);
@@ -824,7 +853,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     const words = this.deferredSpeech;
     const held = words?.streamed;
     const confirmed = snapshot?.trim();
-    if (words && side === "ack" && snapshot !== undefined && !confirmed) {
+    // A named acknowledgement may own none of the held words.
+    if (words && side === "ack" && snapshot !== undefined) {
       words.ackConfirmed = true;
     }
     if (!words || !held?.trim() || !confirmed) {
@@ -935,7 +965,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private interruptAssistantTurn(): void {
     const active = this.assistantTurn;
     const prefix = (active?.prefix ?? active?.streamed)?.trim();
-    if (prefix || active?.delegationId) {
+    if (active?.awaitingAck) {
+      this.interruptedTurn = undefined;
+    } else if (prefix || active?.delegationId) {
       this.interruptedTurn = { id: active?.id, prefix };
     }
     this.finishAssistantTurn(active?.streamed);
@@ -1020,7 +1052,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     this.pendingDelegationDeliveryId = nextId;
     // User speech interrupts any readback. A new delegation alone can
     // arrive mid-speech, so let a named turn finish in that case.
-    if (this.assistantTurn?.delegationId && (!nextId || !this.assistantTurn.id)) {
+    if (
+      this.assistantTurn?.delegationId &&
+      (!nextId || !this.assistantTurn.id || this.assistantTurn.awaitingAck)
+    ) {
       this.interruptAssistantTurn();
     }
   }

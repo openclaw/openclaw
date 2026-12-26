@@ -1105,6 +1105,80 @@ describe("browser Talk provider item ordering", () => {
     },
   );
 
+  it.each(["I'll check.", ""])(
+    "separates repeated words after the forecast closes before %j",
+    async (opening) => {
+      const { call, ack, forecast, writes } = await startSpeechOverlap(opening, " Right.");
+      for (const text of [" Right.", " Sunny tomorrow."]) {
+        emit(call.peer, { type: "output_transcript.added", item: { text } });
+      }
+      emit(call.peer, { type: "turn.created", turn: { ...forecast, transcript: "Right." } });
+      emit(call.peer, { type: "turn.done", turn: forecast });
+      emit(call.peer, { type: "turn.done", turn: forecast });
+      emit(call.peer, { type: "turn.done", turn: { ...ack, transcript: opening + " Right." } });
+      emit(call.peer, { type: "turn.done", turn: { ...ack, transcript: opening + " Right." } });
+      await call.session.stop();
+      expect(writes()).toEqual([
+        ...(opening ? [[opening, undefined]] : []),
+        ["Right.", undefined],
+        ["Right. Sunny tomorrow.", "weather"],
+      ]);
+    },
+  );
+
+  it.each(["stop", "next turn", "user"])(
+    "saves unresolved words separately at %s",
+    async (phase) => {
+      const { call, forecast, writes } = await startSpeechOverlap("Checking.", " Right.");
+      emit(call.peer, { type: "output_transcript.added", item: { text: " Right." } });
+      emit(call.peer, { type: "turn.created", turn: { ...forecast, transcript: "Right." } });
+      emit(call.peer, { type: "turn.done", turn: forecast });
+      if (phase !== "stop") {
+        if (phase === "user") {
+          emit(call.peer, { type: "turn.created", turn: { role: "user", id: "next-user" } });
+        }
+        emit(call.peer, { type: "output_transcript.added", item: { text: "Next" } });
+        emit(call.peer, {
+          type: "turn.done",
+          turn: { role: "assistant", transcript: "Next question?" },
+        });
+        expect(call.texts().map((t) => t.trim())).toEqual([
+          "Checking.",
+          "Right. Right.",
+          "Next question?",
+        ]);
+      }
+      await call.session.stop();
+      expect(writes()).toEqual([
+        ["Checking.", undefined],
+        ["Right. Right.", undefined],
+        ...(phase !== "stop" ? [["Next question?", undefined]] : []),
+      ]);
+    },
+  );
+
+  it.each(["ack", "forecast"])(
+    "gives the forecast all held words when the acknowledgement matches none (%s first)",
+    async (first) => {
+      const { call, ack, forecast, writes } = await startSpeechOverlap("", "Right.");
+      for (const text of [" Right.", " Sunny tomorrow."]) {
+        emit(call.peer, { type: "output_transcript.added", item: { text } });
+      }
+      emit(call.peer, { type: "turn.created", turn: { ...forecast, transcript: "Right." } });
+      const acknowledgement = { ...ack, transcript: "Sure." };
+      for (const turn of first === "ack"
+        ? [acknowledgement, forecast]
+        : [forecast, acknowledgement]) {
+        emit(call.peer, { type: "turn.done", turn });
+      }
+      await call.session.stop();
+      expect(writes()).toEqual([
+        ["Sure.", undefined],
+        ["Right. Right. Sunny tomorrow.", "weather"],
+      ]);
+    },
+  );
+
   it.each(["Let me", "Let me check."])(
     "keeps repeated words in one readback after confirming %j",
     async (started) => {
