@@ -3461,7 +3461,7 @@ private func pendingHandoffDiagnostic(
         // connection owner still has a queued handoff behind the reset barrier.
         appModel.isGatewayPickerRequestInFlight = false
         #expect(result == .accepted)
-        #expect(controller.hasPendingConnectionHandoff)
+        #expect(controller.hasPendingHandoff(awayFrom: currentID))
         #expect(appModel.chatViewModelOwnerID == previousOwnerID)
 
         let expectedID: String

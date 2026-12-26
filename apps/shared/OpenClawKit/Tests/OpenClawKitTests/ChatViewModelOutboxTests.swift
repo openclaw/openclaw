@@ -21,6 +21,7 @@ func outboxTestCommand(
     text: String,
     createdAt: Double,
     sessionKey: String = "main",
+    queueMode: OpenClawChatQueueMode? = nil,
     expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = OpenClawChatSessionSettingsExpectation(
         permissionMode: nil,
         toolOverrides: nil)) -> OpenClawChatOutboxCommand
@@ -33,6 +34,7 @@ func outboxTestCommand(
         agentID: "main",
         text: text,
         thinking: "off",
+        queueMode: queueMode,
         expectedSessionSettings: expectedSessionSettings,
         createdAt: createdAt,
         status: .queued,
@@ -93,6 +95,7 @@ private struct OutboxSendError: Error, LocalizedError {
 
 actor OutboxTransportState {
     enum BranchListingBehavior: Sendable {
+        case branches([OpenClawChatSessionBranch])
         case unsupportedTransport
         case legacyAdminScopeRejection
         case unknownMethodRejection
@@ -109,6 +112,8 @@ actor OutboxTransportState {
     var sendFails: Bool
     var sendFailsAfterRecording = false
     var supportsInputCustody = false
+    var activePathEntryIDs: Set<String>?
+    var isRouteLost = false
     var socketLossesRemaining = 0
     var socketLossKeys: [String] = []
     var sendRejects = false
@@ -359,6 +364,8 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
     {
         await self.state.branchListGate?.wait()
         switch await self.state.recordBranchListing() {
+        case let .branches(branches):
+            return OpenClawChatSessionBranchesResponse(branches: branches)
         case .unsupportedTransport:
             throw NSError(
                 domain: "OpenClawChatTransport",
@@ -542,8 +549,13 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         await self.state.collaborationLease
     }
 
+    func gatewayChecksExpectedLeaf() async -> Bool? {
+        await self.state.isRouteLost ? nil : self.state.supportsInputCustody
+    }
+
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
         await self.state.routeLeaseGate?.wait()
+        if await self.state.isRouteLost { return .unavailable(reason: nil) }
         if let routeUnavailableReason {
             return .unavailable(reason: routeUnavailableReason)
         }
@@ -570,6 +582,16 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
             sendTargetedMessage: {
                 sessionKey, target, message, thinking, idempotencyKey, attachments in
                 await transport.state.update { $0.sentAttachmentFileNames.append(attachments.map(\.fileName)) }
+                if let entryID = target.expectedLeafEntryID,
+                   await transport.state.activePathEntryIDs?.contains(entryID) == false
+                {
+                    await transport.state.sendGate?.wait()
+                    throw GatewayResponseError(
+                        method: "chat.send",
+                        code: "INVALID_REQUEST",
+                        message: "active branch changed",
+                        details: ["reason": AnyCodable("active-leaf-changed")])
+                }
                 return try await transport.sendMessage(
                     sessionKey: sessionKey,
                     agentID: target.agentID,
@@ -1528,6 +1550,178 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.sentMessages == [queued.text])
         #expect(await transport.state.branchListCalls == 1)
         #expect(model.outboxRetryTask == nil)
+    }
+
+    @Test(arguments: [(true, true, false), (true, false, false), (false, true, false), (true, true, true)]) @MainActor
+    func `a background chat that moved is sent only when the Gateway accepts its last read entry`(
+        gatewayChecksLeaf: Bool,
+        isStillOnPath: Bool,
+        hasSteering: Bool) async throws
+    {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let scope = OpenClawChatOutboxScope(sessionKey: "other", agentID: "main")
+        try #require(await store.updateLastActiveLeafEntryID("last-read", expectedEpoch: 0, for: scope))
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "background", text: "Written offline", createdAt: Date().timeIntervalSince1970, sessionKey: "other")))
+        if hasSteering {
+            try #require(await store.enqueueCommand(outboxTestCommand(
+                id: "steer", text: "Go left", createdAt: Date().timeIntervalSince1970, sessionKey: "other",
+                queueMode: .steer)))
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.supportsInputCustody = gatewayChecksLeaf
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = .branches([OpenClawChatSessionBranch(
+                leafEntryId: "new-tip", headline: "", messageCount: 2, updatedAt: nil, active: true)])
+            $0.activePathEntryIDs = isStillOnPath ? ["last-read", "new-tip"] : ["new-tip"]
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [60000])
+        defer { model.detachTransport() }
+        model.applyTransportHealth(true)
+        while await store.loadCommands().contains(where: { $0.status == .queued || $0.status == .sending }) {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        await model.outboxFlushTask?.value
+        let isSent = gatewayChecksLeaf && isStillOnPath
+        #expect(await transport.state.sentMessages == (isSent ? ["Written offline"] : []))
+        let held = await store.loadCommands()
+        #expect(held.map(\.id) == (isSent ? [] : ["background"]) + (hasSteering ? ["steer"] : []))
+        #expect(held.allSatisfy { $0.status == .failed })
+        if !isSent { #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "new-tip") }
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `a steering message is decided by the live chat instead of an older copy`(historyFails: Bool) async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        try #require(await store.updateLastActiveLeafEntryID("last-read", expectedEpoch: 0, for: scope))
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "steer", text: "Go left", createdAt: Date().timeIntervalSince1970, queueMode: .steer)))
+        let transport = OutboxTestTransport(healthy: true)
+        @Sendable func rows(entryID: String) -> [AnyCodable] {
+            [AnyCodable([
+                "role": "assistant",
+                "content": [["type": "text", "text": entryID]],
+                "timestamp": 500.0,
+                "__openclaw": ["id": entryID],
+            ] as [String: Any])]
+        }
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = .legacyAdminScopeRejection
+            $0.staleHistoryRows = rows(entryID: "last-read")
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        try #require(model.messages.contains { $0.transcriptMessageID == "last-read" })
+        model.applyTransportHealth(false)
+        await transport.state.update {
+            $0.historyFails = historyFails
+            $0.staleHistoryRows = rows(entryID: "new-tip")
+        }
+        let reconciled = await model.reconcileOutboxBranchScope(
+            scope,
+            branches: [OpenClawChatSessionBranch(
+                leafEntryId: "new-tip", headline: "", messageCount: 2, updatedAt: nil, active: true)],
+            previousState: store.branchState(for: scope))
+        #expect(reconciled == !historyFails)
+        #expect(await store.loadCommands().map(\.status) == [historyFails ? .queued : .failed])
+        if historyFails { #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "last-read") }
+    }
+
+    @Test @MainActor func `a lost route keeps a moved background chat queued`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let scope = OpenClawChatOutboxScope(sessionKey: "other", agentID: "main")
+        try #require(await store.updateLastActiveLeafEntryID("last-read", expectedEpoch: 0, for: scope))
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "background", text: "Written offline", createdAt: Date().timeIntervalSince1970, sessionKey: "other")))
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update { $0.isRouteLost = true }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        let state = await store.branchState(for: scope)
+        let reconciled = await model.reconcileOutboxBranchScope(
+            scope,
+            branches: [OpenClawChatSessionBranch(
+                leafEntryId: "new-tip", headline: "", messageCount: 2, updatedAt: nil, active: true)],
+            previousState: state)
+        #expect(!reconciled)
+        #expect(await store.loadCommands().map(\.status) == [.queued])
+    }
+
+    @Test @MainActor func `Try Again after a refusal waits until the chat can be read`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        try #require(await store.updateLastActiveLeafEntryID("last-read", expectedEpoch: 0, for: scope))
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "held", text: "Written offline", createdAt: Date().timeIntervalSince1970)))
+        let replaced = OutboxTransportState.BranchListingBehavior.branches([OpenClawChatSessionBranch(
+            leafEntryId: "new-tip", headline: "", messageCount: 2, updatedAt: nil, active: true)])
+        let gate = OutboxTestGate()
+        let transport = OutboxTestTransport(healthy: true, sessions: [
+            outboxSessionEntry(key: "main", thinkingLevels: ["off"], permissionMode: .guarded),
+            outboxSessionEntry(key: "other", thinkingLevels: ["off"], permissionMode: .full),
+        ])
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = replaced
+            $0.activePathEntryIDs = ["new-tip"]
+            $0.sendGate = gate
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [60000])
+        defer { model.detachTransport() }
+        model.load()
+        await gate.waitUntilStarted()
+        await transport.state.update { $0.branchListingBehavior = .legacyAdminScopeRejection }
+        await gate.release()
+        try await waitForOutboxState { model.outboxStatesByMessageID.values.first?.isFailed == true }
+        await model.outboxFlushTask?.value
+        model.detachTransport()
+
+        let relaunched = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [60000])
+        defer { relaunched.detachTransport() }
+        relaunched.load()
+        try await waitForOutboxState { relaunched.outboxStatesByMessageID.values.first?.isFailed == true }
+        let messageID = try #require(relaunched.outboxStatesByMessageID.keys.first)
+        relaunched.retryOutboxMessage(messageID)
+        try await waitForOutboxState { relaunched.errorText != nil }
+        #expect(await store.loadCommands().map(\.status) == [.failed])
+        #expect(await transport.state.sentMessages.isEmpty)
+
+        let lookup = OutboxTestGate()
+        await transport.state.update {
+            $0.branchListingBehavior = replaced
+            $0.branchListGate = lookup
+        }
+        try await waitForOutboxState { relaunched.sessions.count == 2 }
+        relaunched.retryOutboxMessage(messageID)
+        await lookup.waitUntilStarted()
+        relaunched.switchSession(to: "other")
+        await lookup.release()
+        await transport.state.waitForState { $0.sentMessages == ["Written offline"] }
+        #expect(await transport.state.sentSessionSettings.last??.permissionMode == .guarded)
     }
 
     @Test @MainActor func `reconnect backs off a failed branch lookup without consuming a send attempt`() async throws {

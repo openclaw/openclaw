@@ -303,7 +303,7 @@ struct RootSidebarGatewayControl: View {
                 problemText: status.displayState == .error ? status.statusText : nil),
             fallbackName: self.fallbackName,
             isSwitching: self.appModel.isGatewayPickerRequestInFlight ||
-                self.gatewayController.hasPendingConnectionHandoff,
+                self.gatewayController.hasPendingHandoff(awayFrom: self.appModel.chatTranscriptCacheGatewayID),
             selectGateway: self.switchGateway,
             openSettings: self.openSettings)
             .onAppear { self.refreshRegistry() }
@@ -336,7 +336,7 @@ struct RootSidebarGatewayControl: View {
 
     private func switchGateway(_ stableID: String) {
         guard !self.appModel.isGatewayPickerRequestInFlight,
-              !self.gatewayController.hasPendingConnectionHandoff
+              !self.gatewayController.hasPendingHandoff(awayFrom: self.appModel.chatTranscriptCacheGatewayID)
         else { return }
         let currentID = self.appModel.activeGatewayConnectConfig?.effectiveStableID
             ?? self.appModel.connectedGatewayID ?? self.registry.activeStableID

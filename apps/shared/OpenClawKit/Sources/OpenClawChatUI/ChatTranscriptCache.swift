@@ -677,7 +677,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                       let row = try Row.fetchOne(
                           db,
                           sql: """
-                          SELECT c.*, s.branch_epoch AS scope_branch_epoch
+                          SELECT c.*, s.branch_epoch AS scope_branch_epoch, s.last_active_leaf_id
                           FROM outbox_commands c
                           LEFT JOIN outbox_branch_scopes s
                             ON s.gateway_id = c.gateway_id AND s.session_key = c.session_key
@@ -702,6 +702,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                 guard db.changesCount > 0 else { return (nil, expiredScopes) }
                 var command = try Self.command(from: row, in: db, gatewayID: gatewayID)
                 command.status = .sending
+                command.expectedLeafEntryID = row["last_active_leaf_id"]
                 return (command, expiredScopes)
             }
             for scope in result.1 {
@@ -993,7 +994,7 @@ extension OpenClawChatSQLiteTranscriptCache {
             return try await self.databases.stateQueue.write { db in
                 try Self.ensureBranchScope(db, gatewayID: gatewayID, scope: scope)
                 let state = try Self.readBranchState(db, gatewayID: gatewayID, scope: scope)
-                return try OpenClawChatOutboxBranchState(
+                var current = try OpenClawChatOutboxBranchState(
                     epoch: state.epoch,
                     lastActiveLeafEntryID: state.lastActiveLeafEntryID,
                     hadPendingCommands: Self.unconfirmedCommandCount(
@@ -1001,6 +1002,18 @@ extension OpenClawChatSQLiteTranscriptCache {
                     switchPendingSince: state.switchPendingSince,
                     needsReconciliation: state.needsReconciliation,
                     revision: state.revision)
+                current.hasPendingSteer = try Bool.fetchOne(
+                    db,
+                    sql: """
+                    SELECT EXISTS(
+                        SELECT 1 FROM outbox_commands
+                        WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
+                          AND status <> 'failed' AND queue_mode = ?)
+                    """,
+                    arguments: [
+                        gatewayID, scope.sessionKey, scope.agentID ?? "", OpenClawChatQueueMode.steer.rawValue,
+                    ]) ?? false
+                return current
             }
         } catch { return nil }
     }
@@ -1091,15 +1104,16 @@ extension OpenClawChatSQLiteTranscriptCache {
                 try db.execute(
                     sql: """
                     UPDATE outbox_branch_scopes
-                    SET last_active_leaf_id = ?, branch_state_revision = branch_state_revision + 1
+                    SET last_active_leaf_id = ?,
+                        branch_state_revision = branch_state_revision + (last_active_leaf_id IS NOT NULL)
                     WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
                       AND branch_epoch = ? AND switch_pending_since IS NULL
                       AND needs_reconciliation = 0
-                      AND NOT EXISTS (
+                      AND (last_active_leaf_id IS NULL OR NOT EXISTS (
                           SELECT 1 FROM outbox_commands
                           WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
                             AND status IN ('queued', 'sending', 'awaiting_confirmation')
-                      )
+                      ))
                     """,
                     arguments: [
                         leaf,
@@ -1124,6 +1138,25 @@ extension OpenClawChatSQLiteTranscriptCache {
         activeTranscriptEntryIDs: Set<String> = [],
         lastError: String) async -> [OpenClawChatOutboxCommand]?
     {
+        await self.reconcileBranchScope(
+            scope,
+            previousState: previousState,
+            activeLeafEntryID: activeLeafEntryID,
+            branchLeafEntryIDs: branchLeafEntryIDs,
+            activeTranscriptEntryIDs: activeTranscriptEntryIDs,
+            gatewayChecksLeaf: false,
+            lastError: lastError)
+    }
+
+    public func reconcileBranchScope(
+        _ scope: OpenClawChatOutboxScope,
+        previousState: OpenClawChatOutboxBranchState,
+        activeLeafEntryID: String?,
+        branchLeafEntryIDs: Set<String>,
+        activeTranscriptEntryIDs: Set<String>,
+        gatewayChecksLeaf: Bool,
+        lastError: String) async -> [OpenClawChatOutboxCommand]?
+    {
         let leaf = activeLeafEntryID?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !self.isRetired, activeLeafEntryID == nil || leaf?.isEmpty == false else { return nil }
         let gatewayID = self.gatewayID
@@ -1138,9 +1171,6 @@ extension OpenClawChatSQLiteTranscriptCache {
                 let pending = try Self.unconfirmedCommandCount(
                     db, gatewayID: gatewayID, scope: scope, includingFailed: true)
                 var invalidated = false
-                // A cross-client switch can win after this reconciliation but before send reaches the gateway.
-                // Sends, like the web client, carry no branch precondition and land on the active branch at arrival.
-                // Close this only with a protocol-level expectedActiveLeaf precondition.
                 if let leaf,
                    let lastLeaf = previousState.lastActiveLeafEntryID,
                    lastLeaf != leaf,
@@ -1155,22 +1185,27 @@ extension OpenClawChatSQLiteTranscriptCache {
                         lastError: lastError)
                     invalidated = true
                 } else {
-                    let advancedOnActivePath = previousState.lastActiveLeafEntryID.map {
+                    let advancedOnActivePath = leaf != nil && previousState.lastActiveLeafEntryID.map {
                         activeTranscriptEntryIDs.contains($0)
                     } ?? false
-                    if previousState.lastActiveLeafEntryID != leaf,
-                       !advancedOnActivePath,
-                       pending > 0 || leaf == nil
-                    {
-                        try Self.parkPendingCommands(db, gatewayID: gatewayID, scope: scope, lastError: lastError)
-                        invalidated = true
+                    let hasMoved = previousState.lastActiveLeafEntryID != leaf
+                    let defersToGateway = hasMoved && leaf != nil && pending > 0 && gatewayChecksLeaf
+                    if hasMoved, !advancedOnActivePath, pending > 0 || leaf == nil {
+                        // The Gateway does not check the last read entry of a steering message.
+                        try Self.parkPendingCommands(
+                            db,
+                            gatewayID: gatewayID,
+                            scope: scope,
+                            lastError: lastError,
+                            steeringOnly: defersToGateway)
+                        invalidated = db.changesCount > 0 || !defersToGateway
                     }
                     try Self.writeBranchState(
                         db,
                         gatewayID: gatewayID,
                         scope: scope,
                         epoch: state.epoch,
-                        lastActiveLeafEntryID: leaf,
+                        lastActiveLeafEntryID: defersToGateway ? state.lastActiveLeafEntryID : leaf,
                         expectedRevision: previousState.revision)
                 }
                 return try (Self.readCommands(db, gatewayID: gatewayID), invalidated)
@@ -1533,7 +1568,8 @@ extension OpenClawChatSQLiteTranscriptCache {
         gatewayID: String,
         scope: OpenClawChatOutboxScope,
         lastError: String,
-        excludingEpoch: Int? = nil) throws
+        excludingEpoch: Int? = nil,
+        steeringOnly: Bool = false) throws
     {
         try db.execute(
             sql: """
@@ -1545,6 +1581,7 @@ extension OpenClawChatSQLiteTranscriptCache {
             WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
               AND (? IS NULL OR branch_epoch <> ?)
               AND status IN ('queued', 'sending', 'awaiting_confirmation', 'failed')
+              AND (? = 0 OR (status <> 'failed' AND queue_mode = ?))
             """,
             arguments: [
                 self.outboxUnconfirmedError, self.outboxExplicitUnconfirmedRetry, self.outboxUnconfirmedError,
@@ -1554,6 +1591,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                 scope.agentID ?? "",
                 excludingEpoch,
                 excludingEpoch,
+                steeringOnly,
+                OpenClawChatQueueMode.steer.rawValue,
             ])
     }
 }

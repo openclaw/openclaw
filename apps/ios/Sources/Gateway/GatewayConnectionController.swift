@@ -134,6 +134,13 @@ final class GatewayConnectionController {
             self.pendingAutoConnectGeneration != nil
     }
 
+    func hasPendingHandoff(awayFrom gatewayID: String?) -> Bool {
+        guard self.hasPendingConnectionHandoff else { return false }
+        guard let gatewayID, let targetID = self.pendingTrustPrompt?.stableID ?? self.pendingConnectionStableID
+        else { return true }
+        return !GatewayStableIdentifier.matches(targetID, gatewayID)
+    }
+
     /// Registration consumes the app-owned permission snapshot; constructing a location
     /// manager on this hot path can synchronously block the main thread on Core Location.
     var locationAuthorizationSnapshot: LocationAuthorizationSnapshot {
