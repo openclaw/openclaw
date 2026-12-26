@@ -201,7 +201,10 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       containerPath: destination.containerPath,
       signal: params.signal,
     });
-    const sourcePinned = await this.resolvePinnedTarget(source, "copy files", params.signal);
+    const sourcePinned =
+      params.expectedPolicyPath !== undefined
+        ? await this.resolveAdmittedCopySource(source, params.expectedPolicyPath, params.signal)
+        : await this.resolvePinnedTarget(source, "copy files", params.signal);
     const destinationPinned = await this.resolvePinnedTarget(
       destination,
       "copy files",
@@ -708,6 +711,48 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     }
     return {
       mountRootPath: canonicalMountRoot,
+      relativeParentPath: relativeParentPath === "." ? "" : relativeParentPath,
+      basename,
+    };
+  }
+
+  private async resolveAdmittedCopySource(
+    target: ResolvedRemotePath,
+    expectedPolicyPath: string,
+    signal?: AbortSignal,
+  ): Promise<RemotePinnedTarget> {
+    const canonical = await this.resolveCanonicalPath({
+      containerPath: target.containerPath,
+      mountRootPath: target.mountRootPath,
+      action: "authorize file reads",
+      signal,
+    });
+    if (canonical.logicalPath !== normalizeContainerPath(expectedPolicyPath)) {
+      throw new Error(`Sandbox file changed after authorization: ${target.containerPath}`);
+    }
+    if (!resolveRemoteMountByContainerPath(this.getMounts(), canonical.logicalPath)) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot copy files: ${target.containerPath}`,
+      );
+    }
+    const basename = path.posix.basename(canonical.canonicalPath);
+    const relativeParentPath = path.posix.relative(
+      canonical.canonicalMountRoot,
+      path.posix.dirname(canonical.canonicalPath),
+    );
+    if (
+      !basename ||
+      basename === "." ||
+      basename === "/" ||
+      relativePathEscapesContainerRoot(relativeParentPath)
+    ) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot copy files: ${target.containerPath}`,
+      );
+    }
+    assertNotOpenClawIdKey(canonical.canonicalPath);
+    return {
+      mountRootPath: canonical.canonicalMountRoot,
       relativeParentPath: relativeParentPath === "." ? "" : relativeParentPath,
       basename,
     };

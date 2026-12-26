@@ -13,6 +13,7 @@ import {
   getDockerArg,
   getDockerScript,
   installFsBridgeTestHarness,
+  mockContainerCanonicalPaths,
   mockedExecDockerRaw,
   mockedOpenRootFile,
 } from "./fs-bridge.test-helpers.js";
@@ -107,7 +108,7 @@ describe("sandbox fs bridge anchored ops", () => {
   });
 
   it("rejects copyFile sources that changed after authorization", async () => {
-    await fs.symlink("from.txt", path.join(workspaceDir, "alias.txt"));
+    mockContainerCanonicalPaths({ "/workspace/alias.txt": "/workspace/from.txt" });
     const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "alias.txt" });
     expect(expectedPolicyPath).toBe("/workspace/from.txt");
     await expect(
