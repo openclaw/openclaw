@@ -7,6 +7,7 @@ export function trustedClawSweeper(comment: unknown): boolean;
 export function sourceMatches(pr: unknown, run: unknown): boolean;
 export function ciHandoff(snapshot: unknown): {
   protection?: string;
+  needsSourceCheck?: boolean;
   task?: string;
   since?: number;
   forkRun?: unknown;

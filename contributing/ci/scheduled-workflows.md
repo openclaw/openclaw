@@ -980,19 +980,24 @@ an earlier warning can still be visible while the item is protected.
   Neither advisory label alone is a hold. Until publication, maintainers can
   use `no-stale`. The newer of the complete handoff and a request for information
   or live reproduction determines who acts next. A reporter request without a
-  complete handoff does not restart inactivity. Ambiguous timing preserves the issue.
+  complete handoff does not restart inactivity. Later label cleanup does not
+  move the reporter's handback date. Ambiguous timing preserves the issue.
 - **PRs:** Barnacle checks the current status against ClawSweeper's authenticated
   review for that PR and head. `status: 👀 ready for maintainer look` goes to
   review; `status: ⏳ waiting on maintainer` requires a blocked review;
   `status: needs maintainer proof decision` also accepts a blocked review with
   or without a separate decision hold. A superseding author status, new head or
   later request for changes from a verified repository writer can return work
-  to the contributor. Other human reviews count as activity but cannot release
+  to the contributor. Only each writer's latest decision on the current head
+  counts; a later approval supersedes that writer's request. Other human
+  reviews count as activity but cannot release
   a handoff. Incomplete evidence preserves the item without
   claiming that a maintainer action has been verified.
 - **CI:** Only an explicit `action_required` on the latest matching pull-request
   run of `ci.yml` queues CI authorization. Barnacle checks the head SHA, source
-  repository and branch, and PR number when GitHub supplies it. Failed, queued,
+  repository and branch, and PR number when GitHub supplies it. Without a PR
+  number, the source must uniquely identify the PR. Ambiguous runs do not
+  establish an approval or a release. Failed, queued,
   waiting and skipped runs do not establish an approval block. A completed,
   deliberately skipped run needs no execution proof. GitHub can update
   a fork run in place or start a new attempt after approval. Barnacle reads
@@ -1004,7 +1009,9 @@ an earlier warning can still be visible while the item is protected.
   longer.
 
 The summary shows the items inspected in **this scan**, oldest first, with one
-row per item. After seven days a reminder is due; after fourteen days the row
+row per item. When waits overlap, the oldest active wait sets the age and CI
+approval takes priority as the next action. After seven days a reminder is due;
+after fourteen days the row
 escalates. The due date advances weekly, not on each scan. Review the linked
 item and resolve the decision or request the missing work. Barnacle doesn't ping
 contributors, post reminders, or manage `no-stale`. Free text, reviewer requests

@@ -51,7 +51,7 @@ function snapshot(number = 10) {
       node_id: `pr-${number}`,
       state: "open",
       merged: false,
-      head: { sha: HEAD, ref: "feature", repo: { id: 55 } },
+      head: { sha: HEAD, ref: "feature", repo: { id: 55, owner: { login: "fork-owner" } } },
       user: human,
       author_association: "CONTRIBUTOR",
       created_at: OLD,
@@ -487,7 +487,7 @@ describe("Barnacle maintainer handoffs", () => {
     const start = new Date(NOW - 7 * DAY).toISOString();
     const review = harness(handOff(snapshot(10), READY, start));
     const approval = harness(handOff(snapshot(11), DECISION, start));
-    approval.state.workflowRuns = [blockedCi()];
+    approval.state.workflowRuns = [{ ...blockedCi(), pull_requests: [{ number: 11 }] }];
     const tables = [];
     const summary = {
       addHeading() {
@@ -617,6 +617,34 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
   });
 
+  it("uses each writer's latest decision on this head without counting comment-only reviews", async () => {
+    const seed = requestedChanges("2026-09-03T00:00:00Z");
+    seed.pr.labels = [READY];
+    seed.timeline = [statusEvent(READY, "2026-09-01T00:00:00Z")];
+    seed.comments.at(-1).body = seed.comments.at(-1).body.replace("state:blocked", "state:ready");
+    const h = harness(seed);
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission: "write" }));
+    const decision = {
+      ...seed.reviews[0],
+      id: 6,
+      node_id: "review-6",
+      state: "APPROVED",
+      submittedAt: "2026-09-05T00:00:00Z",
+    };
+    const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
+    h.state.reviews.unshift(decision);
+    assert.equal((await scan()).reason, "maintainer-handoff");
+    decision.state = "COMMENTED";
+    assert.equal((await scan()).action, "warn");
+    decision.state = "APPROVED";
+    decision.commit = { oid: "b".repeat(40) };
+    assert.equal((await scan()).action, "warn");
+    decision.commit = { oid: HEAD };
+    decision.author = { ...decision.author, id: 6, login: "another" };
+    assert.equal((await scan()).action, "warn");
+    assert.deepEqual(h.writes, []);
+  });
+
   it("withholds closure if reviewer access is lost after the close comment", async () => {
     let permission = "write";
     const seed = requestedChanges("2026-09-03T00:00:00Z");
@@ -675,8 +703,30 @@ describe("Barnacle maintainer handoffs", () => {
     issue.pr.labels.push("clawsweeper:needs-info");
     issue.timeline.push(statusEvent("clawsweeper:needs-info", RECENT));
     assert.equal(evaluateItem(issue, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
-    issue.pr.labels = [WAITING];
-    assert.equal(evaluateItem(issue, NOW).action, "warn");
+    const standalone = issueSnapshot();
+    standalone.pr.labels = [WAITING];
+    standalone.timeline.push(statusEvent(WAITING, WARNING));
+    assert.equal(evaluateItem(standalone, NOW).action, "warn");
+  });
+
+  it("keeps the reporter handback time through later cleanup and closure audit", async () => {
+    const seed = handOff(issueSnapshot({ bug: true }), WAITING, "2026-07-20T00:00:00Z");
+    seed.pr.labels.push("clawsweeper:needs-info");
+    seed.timeline.push(statusEvent("clawsweeper:needs-info", WARNING));
+    const noticeAt = "2026-09-01T00:00:00Z";
+    assert.equal(evaluateItem(seed, Date.parse(noticeAt)).action, "warn");
+    seed.comments.push(comment(1, noticeBody(seed.pr), noticeAt));
+    seed.pr.labels = ["bug", "clawsweeper:needs-info"];
+    seed.timeline.push(
+      statusEvent(WAITING, "2026-09-04T00:00:00Z", "unlabeled"),
+      statusEvent("clawsweeper:needs-product-decision", "2026-09-07T00:00:00Z", "unlabeled"),
+    );
+    const h = harness(seed);
+    assert.equal((await runStaleLifecycle({ ...h.options, dryRun: false })).closed, 1);
+    assert.equal(h.state.comments.at(-1).body, closeBody(seed.pr, 1, Date.parse(WARNING)));
+    h.state.timeline.push({ event: "closed", created_at: h.state.pr.closed_at, actor: bot });
+    h.options.github.rest.issues.listForRepo = async () => ({ data: [h.state.pr] });
+    assert.deepEqual((await auditRecentBugClosures(h.options)).violations, []);
   });
 
   it("orders maintainer routing against reporter requests without guessing ties", () => {
@@ -744,7 +794,7 @@ describe("Barnacle maintainer handoffs", () => {
 
   it("requires the current PR source and latest CI workflow, not arbitrary pending checks", () => {
     const seed = snapshot();
-    const run = blockedCi();
+    const run = { ...blockedCi(), pull_requests: [{ number: seed.pr.number }] };
     seed.workflowRuns = [run];
     assert.equal(evaluateItem(seed, NOW).action, "preserve");
     for (const change of [
@@ -791,6 +841,39 @@ describe("Barnacle maintainer handoffs", () => {
     };
     return { ...h, run, job, reads };
   }
+
+  it("does not attribute unassociated runs to a shared fork head across base branches", async () => {
+    const h = forkRun("2026-07-02T00:05:00Z");
+    const other = { ...h.state.pr, number: 12, base: { ref: "other" } };
+    const pending = { ...blockedCi(), id: 899 };
+    h.state.workflowRuns.push(pending);
+    h.options.github.rest.pulls.list = async ({ head }) => {
+      assert.equal(head, "fork-owner:feature");
+      return { data: [h.state.pr, other] };
+    };
+    const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    h.run.conclusion = "action_required";
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    h.run.pull_requests = [{ number: 12 }];
+    pending.pull_requests = [{ number: 10 }];
+    assert.equal((await scan()).task, "authorize CI");
+    assert.deepEqual(h.reads, []);
+    assert.deepEqual(h.writes, []);
+  });
+
+  it("keeps an overdue review visible while a newer CI approval blocks it", async () => {
+    const start = new Date(NOW - 10 * DAY).toISOString();
+    const h = harness(handOff(snapshot(), READY, start));
+    h.state.workflowRuns = [{ ...blockedCi(), created_at: new Date(NOW - DAY).toISOString() }];
+    const result = await runStaleLifecycle(h.options);
+    assert.equal(result.maintainerQueue.length, 1);
+    assert.partialDeepStrictEqual(result.maintainerQueue[0], {
+      task: "authorize CI",
+      since: start,
+      priority: "remind",
+    });
+  });
 
   it("finds the first executing attempt after approval and ignores later retries", async () => {
     const h = forkRun(RECENT);

@@ -155,31 +155,39 @@ async function repositoryPermission(io, login) {
   }
 }
 
-async function changeRequestWriters(io, pr, reviews) {
-  const writers = new Set();
+async function outstandingChangeRequestAt(io, pr, reviews) {
   if (!pr.head || !labelsOf(pr).some((name) => PR_HANDOFFS.includes(name))) {
-    return writers;
+    return 0;
   }
-  const reviewers = new Map();
-  for (const { state, author, commit_id } of reviews) {
+  const decisions = new Map();
+  for (const review of reviews) {
+    const { state, author, commit_id } = review;
     if (
-      state === "CHANGES_REQUESTED" &&
-      commit_id === pr.head.sha &&
-      author?.__typename === "User" &&
-      author.login &&
-      Number.isSafeInteger(author.id) &&
-      author.id > 0
+      commit_id !== pr.head.sha ||
+      author?.__typename !== "User" ||
+      !Number.isSafeInteger(author.id) ||
+      author.id <= 0 ||
+      !["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(state)
     ) {
-      reviewers.set(author.id, author.login);
+      continue;
+    }
+    const at = time(review.submittedAt);
+    const previous = decisions.get(author.id);
+    if (!previous || at > previous.at || (at === previous.at && state !== "CHANGES_REQUESTED")) {
+      decisions.set(author.id, { at, state, login: author.login });
     }
   }
-  for (const [id, login] of reviewers) {
+  let requested = 0;
+  for (const [id, { at, state, login }] of decisions) {
+    if (state !== "CHANGES_REQUESTED" || !login || at <= requested) {
+      continue;
+    }
     const permission = await repositoryPermission(io, login);
     if (permission?.writer && permission.id === id) {
-      writers.add(id);
+      requested = at;
     }
   }
-  return writers;
+  return requested;
 }
 
 export async function ownershipProtection(io, item) {
@@ -459,7 +467,7 @@ export function sourceMatches(pr, run) {
   );
 }
 
-export function ciHandoff({ pr, workflowRuns }) {
+export function ciHandoff({ pr, workflowRuns, uniqueSource = false }) {
   if (!pr.head) {
     return {};
   }
@@ -496,6 +504,9 @@ export function ciHandoff({ pr, workflowRuns }) {
   ) {
     return unknown;
   }
+  if (!latest.pull_requests?.length && !uniqueSource) {
+    return { ...unknown, needsSourceCheck: true };
+  }
   if (required(latest)) {
     return { task: "authorize CI", since: time(latest.created_at) };
   }
@@ -506,6 +517,28 @@ export function ciHandoff({ pr, workflowRuns }) {
     return { forkRun: latest };
   }
   return {};
+}
+
+async function observedCiHandoff(io, pr, workflowRuns) {
+  const ci = ciHandoff({ pr, workflowRuns });
+  if (!ci.needsSourceCheck) {
+    return ci;
+  }
+  const owner = pr.head.repo?.owner?.login;
+  if (!owner) {
+    return ci;
+  }
+  const pulls = await io.pages(io.github.rest.pulls.list, {
+    state: "all",
+    head: `${owner}:${pr.head.ref}`,
+  });
+  const matching = pulls.filter(
+    ({ head }) =>
+      head?.repo?.id === pr.head.repo.id && head.ref === pr.head.ref && head.sha === pr.head.sha,
+  );
+  return matching.length === 1 && matching[0].number === pr.number
+    ? ciHandoff({ pr, workflowRuns, uniqueSource: true })
+    : ci;
 }
 
 async function firstExecutionStart(io, run) {
@@ -674,9 +707,9 @@ export async function snapshotOf(
   ) {
     editHistory.activityProtection = "unknown-activity-identity";
   }
-  const ci = inspectChecks ? ciHandoff({ pr, workflowRuns }) : {};
+  const ci = inspectChecks ? await observedCiHandoff(io, pr, workflowRuns) : {};
   const firstStartedAt = ci.forkRun ? await firstExecutionStart(io, ci.forkRun) : 0;
-  const reviewWriters = inspectChecks ? await changeRequestWriters(io, pr, reviews) : undefined;
+  const changeRequestedAt = inspectChecks ? await outstandingChangeRequestAt(io, pr, reviews) : 0;
   const { data: observed } = await get();
   const unstable =
     observed.updated_at !== pr.updated_at ||
@@ -688,7 +721,7 @@ export async function snapshotOf(
     comments,
     reviewComments,
     reviews,
-    reviewWriters,
+    changeRequestedAt,
     timeline,
     runs,
     workflowRuns,

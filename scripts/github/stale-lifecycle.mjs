@@ -191,64 +191,115 @@ function reviewMarker(snapshot) {
   return { state: state[1], head: state[3], decision: Boolean(state[4]), at: time(version[2]) };
 }
 
-function issueReleaseTime(snapshot) {
-  const labels = new Set(labelsOf(snapshot.pr));
-  const paired = () => labels.has(WAITING) && ISSUE_HANDOFFS.some((name) => labels.has(name));
-  for (const entry of snapshot.timeline.toReversed()) {
-    const name = entry.label?.name?.toLowerCase();
-    if (name !== WAITING && !ISSUE_HANDOFFS.includes(name)) {
+const ISSUE_ROUTING = new Set([WAITING, ...ISSUE_HANDOFFS, ...REPORTER_STATUSES]);
+const UNKNOWN_HANDOFF = { protection: "unknown-maintainer-handoff" };
+
+function issueOwner(labels) {
+  const waiting = labels.get(WAITING);
+  const routes = ISSUE_HANDOFFS.filter((name) => labels.has(name));
+  if (waiting === undefined || !routes.length) {
+    return {};
+  }
+  const since = Math.max(waiting, ...routes.map((name) => labels.get(name)));
+  const reporter = REPORTER_STATUSES.filter((name) => labels.has(name));
+  const requested = Math.max(0, ...reporter.map((name) => labels.get(name)));
+  if (!waiting || !since || (reporter.length && (!requested || requested === since))) {
+    return UNKNOWN_HANDOFF;
+  }
+  if (requested > since) {
+    return {};
+  }
+  return {
+    since,
+    task: labels.has("clawsweeper:needs-product-decision") ? "product decision" : "review",
+  };
+}
+
+function rewindRouting(pr, events) {
+  const labels = new Set(labelsOf(pr));
+  for (const change of events.toReversed()) {
+    const name = change.label?.name?.toLowerCase();
+    if (!ISSUE_ROUTING.has(name)) {
       continue;
     }
-    if (entry.event === "labeled") {
+    if (change.event === "labeled") {
       labels.delete(name);
-    } else if (entry.event === "unlabeled") {
-      const held = paired();
+    } else if (change.event === "unlabeled") {
       labels.add(name);
-      if (!held && paired()) {
-        return time(entry.created_at) || Number.NaN;
-      }
     }
   }
-  return 0;
+  return [...labels];
+}
+
+function issueHandoff(snapshot) {
+  const events = snapshot.timeline
+    .filter(
+      (entry) =>
+        ["labeled", "unlabeled"].includes(entry.event) &&
+        ISSUE_ROUTING.has(entry.label?.name?.toLowerCase()),
+    )
+    .toSorted((a, b) => time(a.created_at) - time(b.created_at));
+  const current = labelsOf(snapshot.pr).filter((name) => ISSUE_ROUTING.has(name));
+  if (!events.length && !current.length) {
+    return {};
+  }
+  const labels = new Map(rewindRouting({ labels: current }, events).map((name) => [name, 0]));
+  let owner = issueOwner(labels);
+  let released = 0;
+  for (const event of events) {
+    const name = event.label.name.toLowerCase();
+    const at = time(event.created_at);
+    if (!at) {
+      return UNKNOWN_HANDOFF;
+    }
+    if (event.event === "labeled") {
+      labels.set(name, at);
+    } else {
+      labels.delete(name);
+    }
+    const next = issueOwner(labels);
+    if ((owner.task || owner.protection) && !next.task && !next.protection) {
+      released = at;
+    }
+    owner = next;
+  }
+  if (labels.size !== current.length || current.some((name) => !labels.has(name))) {
+    return UNKNOWN_HANDOFF;
+  }
+  return owner.task || owner.protection ? owner : { released };
 }
 
 function labelHandoff(snapshot, witnesses) {
   const { pr } = snapshot;
+  if (!pr.head) {
+    return issueHandoff(snapshot);
+  }
   const labels = labelsOf(pr);
-  const statuses = pr.head ? PR_HANDOFFS : [WAITING];
-  const active = statuses.filter((name) => labels.includes(name));
-  const removed = labelTime(snapshot, statuses, "unlabeled");
-  const released = pr.head ? removed : issueReleaseTime(snapshot);
-  const unknown = { protection: "unknown-maintainer-handoff" };
-  if (!Number.isFinite(removed) || !Number.isFinite(released)) {
+  const active = PR_HANDOFFS.filter((name) => labels.includes(name));
+  const released = labelTime(snapshot, PR_HANDOFFS, "unlabeled");
+  const unknown = UNKNOWN_HANDOFF;
+  if (!Number.isFinite(released)) {
     return unknown;
   }
   if (!active.length) {
-    const labeled = labelTime(snapshot, statuses, "labeled");
-    return labeled <= removed ? { released } : unknown;
+    const labeled = labelTime(snapshot, PR_HANDOFFS, "labeled");
+    return labeled <= released ? { released } : unknown;
   }
   const [status] = active;
-  const applied = labelTime(snapshot, active, "labeled");
-  const routing = pr.head ? [] : ISSUE_HANDOFFS.filter((name) => labels.includes(name));
-  if (!pr.head && !routing.length) {
-    return { released };
-  }
-  const since = Math.max(applied, labelTime(snapshot, routing, "labeled"));
-  if (active.length !== 1 || !applied || !since || removed > applied) {
+  const since = labelTime(snapshot, active, "labeled");
+  if (active.length !== 1 || !since || released > since) {
     return status === READY_FOR_MAINTAINER ? { protection: "protected-label" } : unknown;
   }
-  const marker = pr.head ? reviewMarker(snapshot) : null;
-  if (pr.head && !marker?.at) {
+  const marker = reviewMarker(snapshot);
+  if (!marker?.at) {
     return unknown;
   }
-  const handoffAt = Math.max(since, marker?.at ?? 0);
-  if (marker && marker.head !== pr.head.sha) {
+  const handoffAt = Math.max(since, marker.at);
+  if (marker.head !== pr.head.sha) {
     const headAt = witnesses[0]?.at;
     return headAt > handoffAt ? { released: Math.max(released, headAt) } : unknown;
   }
-  const returned = (pr.head ? AUTHOR_STATUSES : REPORTER_STATUSES).filter((name) =>
-    labels.includes(name),
-  );
+  const returned = AUTHOR_STATUSES.filter((name) => labels.includes(name));
   if (returned.length) {
     const at = labelTime(snapshot, returned, "labeled");
     if (!at || at === handoffAt) {
@@ -258,22 +309,8 @@ function labelHandoff(snapshot, witnesses) {
       return { released: Math.max(released, at) };
     }
   }
-  if (!pr.head) {
-    return {
-      since,
-      task: labels.includes("clawsweeper:needs-product-decision") ? "product decision" : "review",
-    };
-  }
-  const changed = snapshot.reviews.findLast(
-    (review) =>
-      review.state === "CHANGES_REQUESTED" &&
-      review.author?.__typename === "User" &&
-      snapshot.reviewWriters?.has(review.author.id) &&
-      review.commit_id === pr.head.sha &&
-      time(review.submittedAt) > handoffAt,
-  );
-  if (changed) {
-    return { released: Math.max(released, time(changed.submittedAt)) };
+  if (snapshot.changeRequestedAt > handoffAt) {
+    return { released: Math.max(released, snapshot.changeRequestedAt) };
   }
   if (marker.state === "needs-changes") {
     return marker.at > since ? { released: Math.max(released, marker.at) } : unknown;
@@ -328,7 +365,8 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
   const handoff = labelHandoff(snapshot, witnesses);
   const pending = ci.task ? ci : handoff;
   if (pending.task) {
-    return result("preserve", "maintainer-handoff", { task: pending.task, since: pending.since });
+    const since = Math.min(ci.since ?? pending.since, handoff.since ?? pending.since);
+    return result("preserve", "maintainer-handoff", { task: pending.task, since });
   }
   if (ci.protection || handoff.protection) {
     return result("preserve", ci.protection || handoff.protection);
@@ -438,22 +476,10 @@ export async function auditRecentBugClosures({ github, context, now = Date.now, 
     }
     const at = time(event.created_at);
     const closedIndex = snapshot.timeline.indexOf(event);
-    const labels = new Set(labelsOf(snapshot.pr));
-    for (const change of snapshot.timeline.slice(closedIndex + 1).toReversed()) {
-      const name = change.label?.name?.toLowerCase();
-      if (![WAITING, ...ISSUE_HANDOFFS, ...REPORTER_STATUSES].includes(name)) {
-        continue;
-      }
-      if (change.event === "labeled") {
-        labels.delete(name);
-      }
-      if (change.event === "unlabeled") {
-        labels.add(name);
-      }
-    }
+    const labels = rewindRouting(snapshot.pr, snapshot.timeline.slice(closedIndex + 1));
     const past = {
       ...snapshot,
-      pr: { ...snapshot.pr, labels: [...labels] },
+      pr: { ...snapshot.pr, labels },
       comments: snapshot.comments.filter((comment) => time(comment.created_at) <= at),
       timeline: snapshot.timeline.slice(0, closedIndex),
       edits: snapshot.edits.filter((edit) => time(edit.editedAt) <= at),
