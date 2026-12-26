@@ -452,7 +452,7 @@ suite.define(() => {
           await capture("queued", row, stop);
           await link.disconnect();
           await waitForControlUiGatewayReconnecting(page);
-          await stop.click();
+          await stop.press("Enter");
           const paused = pane.getByText("Queue paused", { exact: true });
           await paused.waitFor();
           expect(requests("chat.abort")).toHaveLength(0);
