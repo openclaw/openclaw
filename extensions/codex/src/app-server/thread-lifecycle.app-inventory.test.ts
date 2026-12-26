@@ -824,6 +824,7 @@ describe("Codex app inventory across physical process restart", () => {
     { source: "account", missing: "both", disconnected: false },
     { source: "account", missing: "both", disconnected: true },
     { source: "plugin", missing: "both", disconnected: true },
+    { source: "plugin", missing: "both", disconnected: "timeout" },
   ])(
     "keeps the cold thread after $source app loss (missing: $missing, disconnected: $disconnected)",
     async ({ source, missing, disconnected }) => {
@@ -841,8 +842,15 @@ describe("Codex app inventory across physical process restart", () => {
         f.process.faults.missingInventoryThreadId = f.first.threadId;
       }
       f.process.faults.missingAccountInventory = missing === "both";
+      const release = createDeferred<void>();
+      if (disconnected === "timeout") {
+        f.appServer.requestTimeoutMs = 400;
+        f.process.faults.beforeInventory = async () => {
+          f.process.faults.beforeAccountRefresh = () => release.promise;
+        };
+      }
       const boundary = f.calls.length;
-      const second = await f.process.run();
+      const second = await f.process.run().finally(() => release.resolve());
       expect(second.threadId).toBe(f.first.threadId);
       expect(f.readBinding()?.threadId).toBe(f.first.threadId);
       expect(f.process.subscribedThreads.has(f.first.threadId)).toBe(true);

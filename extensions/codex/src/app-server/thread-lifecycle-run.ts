@@ -473,9 +473,13 @@ export async function startOrResumeThread(
         return undefined;
       }
       throwIfAborted();
-      return appliedFingerprint && prebuiltPluginThreadConfig?.fingerprint === appliedFingerprint
-        ? recoverLostApps(current)
-        : prebuiltPluginThreadConfig;
+      if (!appliedFingerprint || prebuiltPluginThreadConfig?.fingerprint !== appliedFingerprint) {
+        return prebuiltPluginThreadConfig;
+      }
+      const recovered = await recoverLostApps(current);
+      return recovered?.diagnostics.some((item) => item.code === "plugin_config_timeout")
+        ? prebuiltPluginThreadConfig
+        : recovered;
     };
     const webSearchBindingChanged =
       binding?.threadId &&
