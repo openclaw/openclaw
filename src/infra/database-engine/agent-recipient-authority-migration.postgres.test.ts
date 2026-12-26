@@ -58,12 +58,11 @@ const withoutUnsetNodeColumns = (tables: Record<string, string | undefined>) => 
   ),
   cache_entries: JSON.stringify(
     (JSON.parse(tables.cache_entries!) as Array<Record<string, unknown>>).map((entry) => {
-      const retained = { ...entry };
       for (const { name } of openVoiceColumns) {
-        expect(retained[name] ?? null).toBeNull();
-        delete retained[name];
+        expect(entry[name] ?? null).toBeNull();
+        delete entry[name];
       }
-      return retained;
+      return entry;
     }),
   ),
 });
