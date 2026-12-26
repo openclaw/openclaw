@@ -4,6 +4,7 @@ import type {
   TelegramGroupConfig,
   TelegramTopicConfig,
 } from "openclaw/plugin-sdk/config-contracts";
+import { danger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { buildTelegramGroupPeerId, type TelegramThreadSpec } from "./bot/helpers.js";
 
 type TelegramErrorPolicy = "always" | "once" | "silent";
@@ -49,6 +50,35 @@ export function buildTelegramErrorScopeKey(params: {
     params.chatId,
     params.threadSpec ?? { scope: "none" },
   )}`;
+}
+
+type ErrorSource = {
+  runtime: RuntimeEnv;
+  telegramCfg: TelegramAccountConfig;
+  context: Parameters<typeof buildTelegramErrorScopeKey>[0] &
+    Parameters<typeof resolveTelegramErrorPolicy>[0];
+};
+
+export function canSendTelegramError({ telegramCfg, context }: ErrorSource, errorMessage: string) {
+  const { groupConfig, topicConfig } = context;
+  const { policy, cooldownMs } = resolveTelegramErrorPolicy({
+    accountConfig: telegramCfg,
+    groupConfig,
+    topicConfig,
+  });
+  if (policy !== "once") {
+    return policy === "always";
+  }
+  return !shouldSuppressTelegramError({
+    scopeKey: buildTelegramErrorScopeKey(context),
+    cooldownMs,
+    errorMessage,
+  });
+}
+
+export function reportTelegramError(source: ErrorSource, log: string, key = log, notify = true) {
+  source.runtime.error?.(danger(log));
+  return notify && canSendTelegramError(source, key);
 }
 
 export function shouldSuppressTelegramError(params: {

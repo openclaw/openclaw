@@ -292,6 +292,49 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     expect(calls.some((call) => String(call.fields.text).startsWith(DELIVERY_WARNING))).toBe(false);
   });
 
+  it("clears progress when the topic silences a failed turn", async () => {
+    const context = http.createContext();
+    context.groupConfig = { errorPolicy: "once" };
+    context.topicConfig = { errorPolicy: "silent" };
+    const finalReply: ReplyPayload = {
+      text: "Provider unavailable",
+      isError: true,
+      failure: { provider: "test", failoverReason: "rate_limit" },
+    };
+    const expectedErrors = ["telegram agent error reply reason=rate_limit runId=run-1"];
+    await dispatch(
+      async (options) => {
+        options?.onPreparedAgentRunStart?.({ runId: "run-1", transcriptStart: null });
+        await startTool(options, "failed");
+        options?.onAgentRunTerminalOutcome?.("failed");
+      },
+      { context, finalReply, expectedErrors },
+    );
+    expect(texts()).toEqual([]);
+    expect(deletedIds()).toHaveLength(1);
+    expect(JSON.stringify(calls)).not.toContain("Provider unavailable");
+  });
+
+  it("shows a media-only error once across runs", async () => {
+    const reply = { mediaUrl: "https://example.test/report.pdf", isError: true };
+    const runIds = ["run-1", "run-2"];
+    const suppressed: (boolean | undefined)[] = [];
+    await dispatch(
+      async (options) => {
+        for (const runId of runIds) {
+          options?.onPreparedAgentRunStart?.({ runId, transcriptStart: null });
+          suppressed.push(options?.suppressQueuedError?.(reply));
+        }
+      },
+      {
+        telegramCfg: { errorPolicy: "once" },
+        finalReply: { text: "NO_REPLY" },
+        expectedErrors: runIds.map((id) => `telegram agent error reply runId=${id}`),
+      },
+    );
+    expect(suppressed).toEqual([false, true]);
+  });
+
   it("preserves a post-progress error final when Telegram rejects cleanup", async () => {
     http.respondToCall = (call) =>
       call.method === "deleteMessage"
@@ -300,6 +343,7 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     await dispatch((options) => startTool(options, "cleanup"), {
       textLimit: 80,
       finalReply: { text: "A".repeat(80) + "B".repeat(40), isError: true },
+      expectedErrors: ["telegram agent error reply"],
     });
     await vi.advanceTimersByTimeAsync(4_100);
     await waitForCall((call) => call.method === "deleteMessage");

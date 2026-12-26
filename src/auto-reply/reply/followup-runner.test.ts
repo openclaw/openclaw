@@ -655,10 +655,13 @@ describe("createFollowupRunner", () => {
     { sendPolicy: "allow", silent: false, send: true },
     { sendPolicy: "deny", silent: false, send: false },
     { sendPolicy: "allow", silent: true, send: false },
+    { sendPolicy: "allow", silent: "channel", send: false },
   ] as const)(
     "records a queued refusal and respects channel delivery (policy $sendPolicy, silent $silent)",
     async ({ sendPolicy, silent, send }) => {
-      if (silent) {
+      if (silent === "channel") {
+        turn.queued.suppressQueuedError = (payload) => payload.isError === true;
+      } else if (silent) {
         turn.queued.run.sessionEventOrigin = { deliver: false };
       }
       const refusal = new OperatorRefusalError("role-denies", {

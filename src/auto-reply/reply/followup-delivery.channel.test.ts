@@ -164,6 +164,16 @@ beforeEach(() => {
 afterEach(() => setActivePluginRegistry(createTestRegistry()));
 
 describe("follow-up delivery channel boundary", () => {
+  it("does not route or retry a suppressed queued error", async () => {
+    const turn = createTurn();
+    turn.queued.suppressQueuedError = () => true;
+    const fallback = vi.fn(async () => {});
+    const defaults = createDefaults(fallback);
+    await sendToOrigin(turn, [{ text: "Provider failed", isError: true }], { defaults });
+    expect(channelState.deliver).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
   it.each(["suppressed", "delivered", "failed", "held", "ambiguous"] as const)(
     "records only confirmed origin delivery (%s)",
     async (outcome) => {

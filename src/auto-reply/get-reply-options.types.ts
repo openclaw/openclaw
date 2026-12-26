@@ -232,6 +232,7 @@ export type GetReplyOptions = {
   onQueuedFollowupReplyBatch?: QueuedFollowupReplyDelivery;
   queuedOriginReply?: Extract<OutboundReplyFacts, { source: "implicit" }>;
   prepareQueuedOriginReply?: (payload: ReplyPayload) => ReplyPayload;
+  suppressQueuedError?: (payload: ReplyPayload) => boolean;
   onFollowupQueueDisposition?: (disposition: FollowupQueueDisposition) => void;
   onVisibleWorkSessions?: (
     sessions: readonly VisibleWorkSession[],

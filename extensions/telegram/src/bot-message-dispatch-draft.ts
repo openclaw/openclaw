@@ -523,8 +523,10 @@ export function beginDraftQueuedFollowup(turn: Turn): void {
 }
 
 export async function cleanupDrafts(turn: Turn, superseded: boolean): Promise<void> {
+  const clearProgress =
+    turn.previewLifecycle.finalSuppressed && turn.activeAnswerDraftIsToolProgressOnly;
   await turn.previewLifecycle.cleanup({
-    failed: superseded || turn.dispatchError != null || turn.agentRunFailed,
+    failed: superseded || (!clearProgress && (turn.dispatchError != null || turn.agentRunFailed)),
   });
   await turn.answerLane.stream?.removeStopButton();
 }

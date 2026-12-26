@@ -588,10 +588,11 @@ export function createFollowupRunner(
               channel: origin,
               chatType: normalizeChatType(queued.originatingChatType ?? queued.run.chatType),
             });
+            const payload = { text: refusalNotice, isError: true };
             const result =
-              sendPolicy === "allow"
+              sendPolicy === "allow" && !queued.suppressQueuedError?.(payload)
                 ? await routeReply({
-                    payload: { text: refusalNotice, isError: true },
+                    payload,
                     channel: origin,
                     to: queued.originatingDeliveryTo ?? queued.originatingTo,
                     agentId: queued.run.agentId,
