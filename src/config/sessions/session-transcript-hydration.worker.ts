@@ -1,8 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import { sql, type Expression } from "kysely";
-import { beginEngineStoreReadSnapshot } from "../../infra/database-engine/adapters.js";
 import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
+import { beginOwnedReadSnapshot } from "../../infra/database-engine/owned-read-snapshot.js";
 import { engineTextByteSliceSql } from "../../infra/database-engine/text-bytes.js";
 import {
   executeSqliteQuerySync,
@@ -100,7 +100,7 @@ export async function streamSessionTranscriptHydration(
       throw new SessionTranscriptStorageUnavailableError(opened.reason);
     }
     const { database } = opened;
-    let snapshot: ReturnType<typeof beginEngineStoreReadSnapshot> | undefined;
+    let snapshot: ReturnType<typeof beginOwnedReadSnapshot> | undefined;
     let outcome:
       | { value: Exclude<SessionTranscriptHydrationWorkerResult, { kind: "bounded" }> }
       | { error: unknown };
@@ -108,7 +108,7 @@ export async function streamSessionTranscriptHydration(
       if (request.expectedIdentity) {
         assertOpenClawAgentDatabaseIdentity(database, request.expectedIdentity);
       }
-      snapshot = beginEngineStoreReadSnapshot(database.db);
+      snapshot = beginOwnedReadSnapshot(database.db);
       const claim = request.limits ? undefined : request.transcript;
       if (
         claim?.replayValidation &&
@@ -424,7 +424,7 @@ export async function streamSessionTranscriptHydration(
     }
     try {
       try {
-        snapshot?.close();
+        snapshot?.close("value" in outcome);
       } finally {
         database.close();
       }
