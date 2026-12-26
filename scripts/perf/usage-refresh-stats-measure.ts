@@ -18,6 +18,7 @@ const { values } = parseArgs({
   options: {
     root: { type: "string" },
     prepare: { type: "boolean" },
+    "cover-message-facts": { type: "boolean", default: false },
     sessions: { type: "string", default: "5000" },
     events: { type: "string", default: "280" },
     "body-kib": { type: "string", default: "32" },
@@ -255,6 +256,11 @@ if (values.prepare) {
       now,
     );
   }
+  if (values["cover-message-facts"]) {
+    db.exec(`INSERT INTO session_transcript_active_event_facts
+      SELECT session_id, seq, event_utf8_bytes + 1, '{}' FROM transcript_events
+      WHERE navigation_type = 'message'`);
+  }
   db.exec("COMMIT");
   db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   const manifest = {
@@ -266,6 +272,7 @@ if (values.prepare) {
     now,
     totalUtf8Bytes,
     compressedRows,
+    ...(values["cover-message-facts"] ? { coveredMessageFacts: true } : {}),
     shapes,
     databaseBytes: statSync(opened.path).size,
   };

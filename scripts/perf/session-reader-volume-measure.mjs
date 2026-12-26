@@ -27,6 +27,7 @@ const { values } = parseArgs({
     "prepare-identity": { type: "boolean", default: false },
     "identity-padding-bytes": { type: "string", default: "2688" },
     cold: { type: "boolean", default: false },
+    "first-read": { type: "boolean", default: false },
     allocation: { type: "boolean", default: false },
     "profile-dir": { type: "string" },
   },
@@ -44,6 +45,11 @@ const samples = Number(values.samples);
 const selected = Number(values.session);
 assert(Number.isSafeInteger(samples) && samples > 0);
 assert(Number.isSafeInteger(selected) && selected >= 0 && selected < fixture.sessions);
+if (values["first-read"]) {
+  assert.equal(values.flow, "kernel");
+  assert.equal(values.operation, "accounting");
+  assert.notEqual(selected, fixture.sessions - 1, "Reserve the last session for worker warmup");
+}
 Object.assign(process.env, {
   OPENCLAW_STATE_DIR: root,
   OPENCLAW_HOME: path.join(root, "home"),
@@ -60,6 +66,8 @@ const target = (index) => {
     storePath: fixture.databasePath,
   };
 };
+const resetWindowFile = "src/config/sessions/session-accessor.sqlite-reset-window.ts";
+const treeFile = "src/config/sessions/transcript-tree.ts";
 const ownerFiles = {
   identity: [
     "src/config/sessions/session-accessor.sqlite-entry-availability.ts",
@@ -67,6 +75,8 @@ const ownerFiles = {
   ],
   hydration: ["src/config/sessions/session-accessor.sqlite-active-context.ts"],
   accounting: [
+    resetWindowFile,
+    treeFile,
     "src/config/sessions/session-transcript-accounting.ts",
     "src/config/sessions/session-transcript-accounting-policy.ts",
   ],
@@ -118,12 +128,22 @@ if (values.flow === "repeat") {
             values["baseline-sha256"],
           );
           const sources = JSON.parse(source);
+          const bundleFiles =
+            values.operation === "accounting" &&
+            !values["first-read"] &&
+            !Object.hasOwn(sources, treeFile)
+              ? ownerFiles.filter(
+                  (filename) =>
+                    filename !== treeFile &&
+                    (filename !== resetWindowFile || Object.hasOwn(sources, resetWindowFile)),
+                )
+              : ownerFiles;
           assert.deepEqual(
             Object.keys(sources).toSorted((a, b) => a.localeCompare(b)),
-            ownerFiles.toSorted((a, b) => a.localeCompare(b)),
+            bundleFiles.toSorted((a, b) => a.localeCompare(b)),
           );
           return Object.fromEntries(
-            ownerFiles.map((filename) => {
+            bundleFiles.map((filename) => {
               assert.equal(typeof sources[filename], "string");
               return [pathToFileURL(path.resolve(filename)).href, sources[filename]];
             }),
@@ -141,6 +161,7 @@ if (values.flow === "repeat") {
             }),
           )
         : undefined;
+    const partialBaseline = baseline && Object.keys(baseline).length !== ownerFiles.length;
     let expectedDigest;
     for (let sample = 0; sample < samples; sample++) {
       for (const label of sample % 2 ? ["B", "A2", "A1"] : ["A1", "A2", "B"]) {
@@ -161,7 +182,9 @@ if (values.flow === "repeat") {
         assert(record, "worker did not publish a measurement");
         expectedDigest ??= record.digest;
         assert.equal(record.digest, expectedDigest, "baseline/candidate results differ");
-        console.log(JSON.stringify(record));
+        console.log(
+          JSON.stringify(partialBaseline ? { ...record, partialBaseline: true } : record),
+        );
       }
     }
   }
@@ -230,7 +253,7 @@ if (values.flow === "repeat") {
       return result.value;
     });
   await read(fixture.sessions - 1, true);
-  if (!values.cold) {
+  if (!values.cold && !values["first-read"]) {
     await read(selected);
   }
   await withHistoryDatabase(location, operation, () =>
@@ -323,6 +346,7 @@ if (values.flow === "repeat") {
         ]),
       ),
       cold: values.cold,
+      ...(values["first-read"] ? { firstRead: true } : {}),
       databaseBytes: statSync(fixture.databasePath).size,
       sessions: fixture.sessions,
       selectedEvents: fixture.shapes[selected].events,
