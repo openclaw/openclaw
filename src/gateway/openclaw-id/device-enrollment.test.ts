@@ -5,8 +5,9 @@ import {
   randomBytes,
   type ClawBinding,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { OpenClawIdAuthority } from "./authority.js";
 import type { EnrollRelay } from "./ceremony-relay.js";
-import type { EnrollmentRefusal } from "./client-recovery-operations.js";
+import { prepareClientRecovery } from "./client-recovery.js";
 import type { ClientTrust, DeliveryHead } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
 
@@ -15,6 +16,8 @@ vi.mock("../../logging/subsystem.js", async (original) => ({
   ...(await original<typeof import("../../logging/subsystem.js")>()),
   createSubsystemLogger: () => ({ warn }),
 }));
+
+type Recovery = OpenClawIdAuthority["clientRecovery"];
 
 const binary = (length = 32) => bytesToBase64url(randomBytes(length));
 const signal = new AbortController().signal;
@@ -100,9 +103,7 @@ function restartedAfterCommit() {
     },
     postResult,
   };
-  const decide = vi.fn(async (): Promise<{ refusal: EnrollmentRefusal | null }> => ({
-    refusal: null,
-  }));
+  const decide = vi.fn<Recovery["decide"]>(async () => ({ refusal: null }));
   /** Lists the same browser's request as new: not challenged, and its device not enrolled. */
   const ask = () => {
     item.operationId = undefined;
@@ -190,28 +191,22 @@ it("answers a setup request it cannot start with the reason, and still serves th
   ]);
 });
 
-it("refuses a passing cause only after it has lasted, and starts again once it has passed", async () => {
+it("keeps a request open through a passing problem, however long it lasts", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  const { enrollment, relay, postResult, decide, ask } = restartedAfterCommit();
+  warn.mockClear();
+  const { enrollment, postResult, decide, ask } = restartedAfterCommit();
   ask();
-  const later = async (ms: number) => {
-    vi.setSystemTime(Date.now() + ms);
-    await enrollment.serve(signal);
-  };
-  await enrollment.serve(signal);
-  await later(44_000);
-  expect(postResult).not.toHaveBeenCalled();
   decide.mockRejectedValueOnce(new Error("busy"));
-  await later(2_000);
-  expect(answers(postResult)).toEqual([
-    ["relay-request", { ok: false, reason: "gateway_not_ready" }],
-  ]);
-  postResult.mockClear();
-  const listed = vi.spyOn(relay, "listEnrollments").mockResolvedValueOnce([]);
-  await enrollment.serve(signal);
-  expect(listed).toHaveBeenCalledOnce();
-  await later(60_000);
+  for (let i = 0; i < 4; i++) {
+    await enrollment.serve(signal);
+    vi.setSystemTime(Date.now() + 40_000);
+  }
+  expect(decide).toHaveBeenCalledTimes(4);
   expect(postResult).not.toHaveBeenCalled();
+  expect(warn.mock.calls.flat()).toEqual([
+    "openclaw-id: a browser setup request failed and will be tried again: busy",
+    "openclaw-id: a browser setup request is waiting until this Gateway is ready",
+  ]);
 });
 
 it("never refuses an enrolled device because its result could not be delivered", async () => {
@@ -230,8 +225,8 @@ it("never refuses an enrolled device because its result could not be delivered",
   await expect(postResult.mock.results.at(-1)!.value).resolves.toBeUndefined();
 });
 
-it("answers during a reset that does not finish", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
+it("keeps a request open during a reset", async () => {
+  warn.mockClear();
   const { enrollment, trust, postResult, ask } = restartedAfterCommit();
   ask();
   const { binding, revision, digest } = trust;
@@ -244,31 +239,26 @@ it("answers during a reset that does not finish", async () => {
     storeKey: "store",
   };
   await enrollment.serve(signal);
-  expect(postResult).not.toHaveBeenCalled();
-  vi.setSystemTime(Date.now() + 45_000);
   await enrollment.serve(signal);
-  expect(answers(postResult)).toEqual([
-    ["relay-request", { ok: false, reason: "gateway_not_ready" }],
+  expect(postResult).not.toHaveBeenCalled();
+  expect(warn.mock.calls.flat()).toEqual([
+    "openclaw-id: a browser setup request is waiting until this Gateway is ready",
   ]);
 });
 
 it("logs each cause once however often Discovery lists the request", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
   warn.mockClear();
-  const { enrollment, postResult, decide, ask } = restartedAfterCommit();
+  const { enrollment, decide, ask } = restartedAfterCommit();
   ask();
   let attempt = 0;
   decide.mockImplementation(async () => {
     throw new Error(`busy ${++attempt}`);
   });
-  postResult.mockRejectedValue(new Error("offline"));
-  for (const ms of [0, 45_000, 1_000, 1_000]) {
-    vi.setSystemTime(Date.now() + ms);
-    await enrollment.serve(signal);
-  }
+  await enrollment.serve(signal);
+  await enrollment.serve(signal);
+  expect(attempt).toBe(2);
   expect(warn.mock.calls.flat()).toEqual([
-    "openclaw-id: a browser setup request failed: busy 1",
-    "openclaw-id: could not deliver a browser setup refusal (gateway_not_ready): offline",
+    "openclaw-id: a browser setup request failed and will be tried again: busy 1",
   ]);
 });
 
@@ -301,4 +291,38 @@ it("logs a refusal only once Discovery has it", async () => {
     "openclaw-id: could not deliver a browser setup refusal (device_limit): Discovery enrollment result failed: 503",
     "openclaw-id: refused a browser setup request: device_limit",
   ]);
+});
+
+it("never refuses a challenge whose reply was lost", async () => {
+  const { enrollment, trust, relay, postResult, decide, ask, item } = restartedAfterCommit();
+  ask();
+  const { registration } = trust.subjects[0]!;
+  const request = prepareClientRecovery(
+    {
+      binding: trust.binding,
+      authenticatedAccountId: "owner",
+      registration,
+      liveGrant: {
+        accountId: "owner",
+        role: "owner",
+        grantId: registration.grantId,
+        scopeDigest: binary(),
+      },
+      predecessorRevision: trust.revision,
+      predecessorDigest: trust.digest,
+    },
+    item.keys,
+    item,
+  )!;
+  decide.mockResolvedValue({ request });
+  relay.postChallenge = async () => {
+    trust.subjects[0]!.pending = request;
+    item.operationId = request.operationId;
+    throw new Error("reply lost");
+  };
+  const readProof = vi.spyOn(relay, "readProof").mockResolvedValue(null);
+  await enrollment.serve(signal);
+  await enrollment.serve(signal);
+  expect(postResult).not.toHaveBeenCalled();
+  expect(readProof).toHaveBeenCalledOnce();
 });

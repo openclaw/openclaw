@@ -3549,7 +3549,7 @@ it("refuses a member device past the grant limit without changing durable author
     expect(
       await recovery.prepare(connection, signer.keys, { method, peerKey: peer(73) }),
     ).toBeNull();
-    const why = async (accountId: string, peerKey = peer(73), keys = signer.keys) => {
+    const why = async (accountId: string | null, peerKey = peer(73), keys = signer.keys) => {
       using _ = vi.spyOn(source, "authenticatedAccount").mockReturnValue(accountId);
       const decided = await recovery.decide(connection, keys, { method, peerKey });
       return "refusal" in decided ? decided.refusal : "requested";
@@ -3563,6 +3563,8 @@ it("refuses a member device past the grant limit without changing durable author
     expect(await why("owner", peerKey)).toBe("not_available");
     expect(await why("stranger", peerKey)).toBe("not_available");
     expect(await why("stranger")).toBe("not_available");
+    // Nothing is known about the account until the first publication is confirmed.
+    expect(await why(null)).toBeNull();
   }
   expect(await readStoredClaw()).toEqual(before);
   await closeOpenClawStateDatabaseAsync();

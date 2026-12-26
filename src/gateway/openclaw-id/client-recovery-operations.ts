@@ -577,7 +577,11 @@ export function createClientRecoveryOperations(owner: {
         if (!current || !trust || trust.pendingReset || !registered) {
           return { refusal: null };
         }
+        // Accounts can't be told apart until Discovery confirms this Gateway's first publication.
         const id = source?.authenticatedAccount(connection);
+        if (!id) {
+          return { refusal: null };
+        }
         const subject = trust.subjects.find((s) => s.registration.accountId === id);
         if (
           subject?.devices.some(

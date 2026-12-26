@@ -39,8 +39,6 @@ type DeviceApproval =
 /** Owner approval may arrive before the new device confirms; poll on the relay's cadence. */
 const PROOF_POLL_MS = 1_000;
 const APPROVAL_WAIT_MS = 2 * 60_000;
-/** A cause that usually passes is refused after this long. The browser stops waiting after a minute. */
-const NOT_READY_MS = 45_000;
 
 const log = createSubsystemLogger("gateway/openclaw-id");
 
@@ -65,8 +63,6 @@ export function createDeviceEnrollment(inputs: {
 }) {
   const listeners = new Set<() => void>();
   const open = new Map<string, Enrollment>();
-  /** When each request first met a cause that usually passes. */
-  const waiting = new Map<string, number>();
   /** The causes already logged for each request, which Discovery lists again every second. */
   const logged = new Map<string, Set<string>>();
   function note(requestId: string, cause: string, error?: unknown) {
@@ -240,11 +236,9 @@ export function createDeviceEnrollment(inputs: {
       }
       const { clawId } = trust.binding;
       const items = await relay.listEnrollments(clawId, holder, signal);
-      for (const seen of [waiting, logged]) {
-        for (const id of seen.keys()) {
-          if (!items.some((item) => item.requestId === id)) {
-            seen.delete(id);
-          }
+      for (const id of logged.keys()) {
+        if (!items.some((item) => item.requestId === id)) {
+          logged.delete(id);
         }
       }
       const assertHolder = () => {
@@ -259,7 +253,7 @@ export function createDeviceEnrollment(inputs: {
       assertHolder();
       if (trust.pendingReset || !signer) {
         for (const item of items) {
-          await notReady(item);
+          notReady(item);
         }
         return;
       }
@@ -283,13 +277,10 @@ export function createDeviceEnrollment(inputs: {
       for (const item of items) {
         assertHolder();
         try {
-          if (await serveItem(item)) {
-            waiting.delete(item.requestId);
-          }
+          await serveItem(item);
         } catch (error) {
           assertHolder();
-          note(item.requestId, "a browser setup request failed", error);
-          await notReady(item);
+          note(item.requestId, "a browser setup request failed and will be tried again", error);
         }
       }
       async function refuse(
@@ -318,30 +309,22 @@ export function createDeviceEnrollment(inputs: {
         note(requestId, `refused a browser setup request: ${reason}`);
         open.delete(accountId);
       }
-      /** A challenged request keeps its own expiry, so a passing cause ends it only during a reset. */
-      async function notReady(item: (typeof items)[number]) {
-        if (item.operationId && !inputs.trust()?.pendingReset) {
-          return;
-        }
-        const since = waiting.get(item.requestId) ?? Date.now();
-        waiting.set(item.requestId, since);
-        if (Date.now() - since >= NOT_READY_MS) {
-          await refuse(item, "gateway_not_ready");
-        }
+      /** The request stays open for the next poll. How long to wait is the client's choice. */
+      function notReady({ requestId }: (typeof items)[number]) {
+        note(requestId, "a browser setup request is waiting until this Gateway is ready");
       }
-      /** Returns whether the request met no passing cause. */
-      async function serveItem(item: (typeof items)[number]): Promise<boolean> {
+      async function serveItem(item: (typeof items)[number]): Promise<void> {
         if (!relay || !holder) {
-          return false;
+          return;
         }
         const latest = inputs.trust();
         if (!latest || latest.pendingReset) {
-          await notReady(item);
-          return false;
+          notReady(item);
+          return;
         }
         const entry = open.get(item.accountId);
         if (entry?.completing) {
-          return true;
+          return;
         }
         const subject = latest.subjects.find((s) => s.registration.accountId === item.accountId);
         const operationId = item.operationId ?? entry?.request.operationId;
@@ -354,7 +337,7 @@ export function createDeviceEnrollment(inputs: {
               isDeepStrictEqual(device.keys, item.keys),
           ) ?? false;
         if (committed && !publishedAtRevision(latest)) {
-          return true;
+          return;
         }
         if (committed) {
           try {
@@ -365,21 +348,21 @@ export function createDeviceEnrollment(inputs: {
             assertHolder();
             note(item.requestId, "could not confirm a browser setup", error);
           }
-          return true;
+          return;
         }
         if (operationId && subject?.pending?.operationId !== operationId) {
           await refuse(item, entry?.refusal ?? "request_changed");
-          return true;
+          return;
         }
         if (!subject) {
           await refuse(item, "not_available");
-          return true;
+          return;
         }
-        return serveOne(item);
+        await serveOne(item);
       }
-      async function serveOne(item: (typeof items)[number]): Promise<boolean> {
+      async function serveOne(item: (typeof items)[number]): Promise<void> {
         if (!relay || !holder || !signer) {
-          return false;
+          return;
         }
         let entry = open.get(item.accountId);
         const id = item.requestId;
@@ -395,8 +378,12 @@ export function createDeviceEnrollment(inputs: {
             const decided = await recovery.decide(connection, item.keys, item);
             if ("refusal" in decided) {
               const { refusal } = decided;
-              await (refusal ? refuse(item, refusal) : notReady(item));
-              return false;
+              if (refusal) {
+                await refuse(item, refusal);
+              } else {
+                notReady(item);
+              }
+              return;
             }
             request = decided.request;
           }
@@ -410,7 +397,7 @@ export function createDeviceEnrollment(inputs: {
             (item.operationId && request.operationId !== item.operationId)
           ) {
             await refuse(item, "request_changed");
-            return true;
+            return;
           }
           if (!item.operationId) {
             const signature = bytesToBase64url(
@@ -427,15 +414,15 @@ export function createDeviceEnrollment(inputs: {
           }
         }
         if (!current(entry) || entry.completing) {
-          return true;
+          return;
         }
         if (entry.result === undefined) {
           if (entry.request.method === "approval") {
-            return true;
+            return;
           }
           const proof = await relay.readProof(clawId, holder, id, signal);
           if (proof === null || !current(entry)) {
-            return true;
+            return;
           }
           entry.result = await recovery.complete(
             entry.connection,
@@ -450,15 +437,14 @@ export function createDeviceEnrollment(inputs: {
         }
         const settled = inputs.trust();
         if (!current(entry) || !settled || (entry.result && !publishedAtRevision(settled))) {
-          return true;
+          return;
         }
         if (!entry.result) {
           await refuse(item, entry.refusal ?? "not_committed");
-          return true;
+          return;
         }
         await relay.postResult(clawId, holder, id, { ok: true }, signal);
         open.delete(item.accountId);
-        return true;
       }
     },
   };

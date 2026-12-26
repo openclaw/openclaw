@@ -46,7 +46,9 @@ it.each([
     }
     const body = JSON.parse(init.body);
     bodies.push(body);
-    return new Response(null, { status: "reason" in body ? 400 : 204 });
+    return "reason" in body
+      ? new Response("Bad Request", { status: 400 })
+      : new Response(null, { status: 204 });
   });
   await relay.postResult("claw", "holder", "request", result, new AbortController().signal);
   expect(bodies).toEqual(sent);

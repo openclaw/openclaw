@@ -83,7 +83,9 @@ export function createCeremonyRelay(
       signal,
     });
     const text = await response.text();
-    return { status: response.status, json: text ? (JSON.parse(text) as unknown) : null };
+    // Only the status of a failed call is used, and its body may not be JSON.
+    const json: unknown = response.ok && text ? JSON.parse(text) : null;
+    return { status: response.status, json };
   }
   function expect(result: { status: number; json: unknown }, ok: number[], what: string) {
     if (!ok.includes(result.status)) {
