@@ -1938,7 +1938,7 @@ const enSettings = {
       speakerphoneEnabled: "Use speakerphone",
       wakeTriggersTalkMode: "Wake triggers Talk mode",
       pushToTalkEnabled: "Hold Right Option to talk",
-      talkShiftToStopEnabled: "Shift to stop",
+      talkShiftToStopEnabled: "Right Option to stop",
       statusChimes: "Status chimes",
       talkStartChimeEnabled: "Listening",
       talkEndChimeEnabled: "Call end",
