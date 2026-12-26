@@ -274,10 +274,8 @@ export async function loadChatRoute(
     );
   const revalidatedResolution =
     revalidation?.sessionKey &&
-    ((target.kind === "short" &&
-      (revalidation.sessionResolutionFromCache !== "snapshot" ||
-        linkNamesSession(target, revalidation.sessionKey))) ||
-      (target.kind === "literal" && target.slugCandidate))
+    revalidation.sessionResolutionFromCache !== "snapshot-prefix" &&
+    (target.kind === "short" || (target.kind === "literal" && target.slugCandidate))
       ? await resolveReference(revalidation.sessionKey)
       : undefined;
   if (revalidatedResolution === null) {
@@ -477,7 +475,9 @@ export async function loadChatRoute(
         agentId: snapshot.agentId,
         ...sessionRouteHints(routeLocation),
         face,
-        sessionResolutionFromCache: "snapshot",
+        sessionResolutionFromCache: linkNamesSession(target, snapshot.key)
+          ? "snapshot"
+          : "snapshot-prefix",
       };
     }
   }

@@ -389,4 +389,86 @@ suite.define(() => {
       },
     );
   });
+
+  it("keeps a prefix-only preview look-only and holds the link's draft until the link resolves", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const gateway = await openCachedRoute(page);
+        const budgetKey = `agent:main:chat:${id.slice(0, 8)}-0000-4000-8000-000000000000`;
+        const budget = createControlUiSessionRow(budgetKey, "Budget review", 2);
+        await page.goto(
+          new URL(
+            `/chat/main/budget-review-${id.slice(0, 8)}?draft=Check+the+totals`,
+            suite.server.baseUrl,
+          ).href,
+        );
+        await page.getByText(transcript, { exact: true }).waitFor();
+        await gateway.waitForRequest("sessions.resolve");
+        await gateway.waitForRequest("chat.startup");
+        await gateway.resolveDeferred("chat.startup", {
+          messages: [{ role: "assistant", content: transcript }],
+          sessionInfo: { ...row, unread: true, sharingRole: "owner" },
+        });
+        const pane = page.locator(".chat-pane-cache__pane--active");
+        expect(await pane.evaluate((element) => element.closest("[inert]") !== null)).toBe(true);
+        expect(new URL(page.url()).searchParams.get("draft")).toBe("Check the totals");
+        expect(await pane.locator(".agent-chat__input textarea").inputValue()).toBe("");
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+        expect((await gateway.getRequests("sessions.resolve"))[0]?.params).toMatchObject({
+          shortId: id.slice(0, 8),
+          slugHint: "budget-review",
+        });
+        await gateway.setMethodResponse("sessions.resolve", { ok: true, ...budget });
+        await gateway.resolveDeferred("sessions.resolve", { ok: true, ...budget });
+        await expect
+          .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().sessionKey))
+          .toBe(budgetKey);
+        await expect
+          .poll(() => pane.locator(".agent-chat__input textarea").inputValue())
+          .toBe("Check the totals");
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+      },
+    );
+  });
+
+  it("releases the hold when the Gateway confirms the saved chat itself", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const gateway = await openCachedRoute(page);
+        await page.goto(
+          new URL(
+            `/chat/main/snapshot-conversation-${id.slice(0, 8)}?draft=Check+the+totals`,
+            suite.server.baseUrl,
+          ).href,
+        );
+        await page.getByText(transcript, { exact: true }).waitFor();
+        await gateway.waitForRequest("sessions.resolve");
+        await gateway.waitForRequest("chat.startup");
+        await gateway.resolveDeferred("chat.startup", {
+          messages: [{ role: "assistant", content: transcript }],
+          sessionInfo: { ...row, unread: true, sharingRole: "owner" },
+        });
+        const pane = page.locator(".chat-pane-cache__pane--active");
+        expect(await pane.evaluate((element) => element.closest("[inert]") !== null)).toBe(true);
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+        await gateway.resolveDeferred("sessions.resolve", { ok: true, ...row });
+        await expect
+          .poll(() => pane.locator(".agent-chat__input textarea").inputValue())
+          .toBe("Check the totals");
+        await expect.poll(() => new URL(page.url()).searchParams.get("draft")).toBeNull();
+        expect(await pane.evaluate((element) => element.closest("[inert]") !== null)).toBe(false);
+        expect(new URL(page.url()).pathname).toContain(id.slice(0, 8));
+        await pane
+          .getByText("Snapshot conversation", { exact: true })
+          .filter({ visible: true })
+          .first()
+          .waitFor();
+        expect(await pane.getByText(transcript, { exact: true }).isVisible()).toBe(true);
+        await pane.locator(".chat-header-session-menu__trigger").click();
+        await page.getByRole("menuitem").first().waitFor();
+      },
+    );
+  });
 });

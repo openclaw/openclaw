@@ -355,6 +355,10 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
 
   protected markSessionRead(row: GatewaySessionRow | undefined) {
     const state = this.state;
+    if (this.routeIdentityProvisional) {
+      this.readDeferredUntilRouteConfirmed = true;
+      return;
+    }
     if (
       !state ||
       !row ||

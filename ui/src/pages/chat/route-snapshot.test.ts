@@ -69,13 +69,14 @@ it("keeps cached roster admission ahead of a prewarmed full-UUID snapshot", asyn
 });
 
 it.each([
-  sessionRouteUuid,
-  sessionRouteUuid.replaceAll("-", ""),
-  "12345678",
-  "remembered-transcript-12345678",
+  [sessionRouteUuid, "snapshot"],
+  [sessionRouteUuid.replaceAll("-", ""), "snapshot"],
+  [`remembered-transcript-${sessionRouteUuid.replaceAll("-", "")}`, "snapshot"],
+  ["12345678", "snapshot-prefix"],
+  ["remembered-transcript-12345678", "snapshot-prefix"],
 ])(
-  "admits an off-roster address %s from the scoped snapshot and leaves it for the pane",
-  async (id) => {
+  "admits an off-roster address %s from the scoped snapshot as %s and leaves it for the pane",
+  async (id, source) => {
     const { context, request } = await setup();
     const resolving = createDeferred<"waiting for resolve">();
     request.mockImplementation(() => {
@@ -94,7 +95,7 @@ it.each([
     expect(result).toMatchObject({
       kind: "session",
       sessionKey: sessionRouteKey,
-      sessionResolutionFromCache: "snapshot",
+      sessionResolutionFromCache: source,
     });
     expect(result).not.toHaveProperty("canonicalLocation");
     expect(request).not.toHaveBeenCalled();
@@ -280,6 +281,7 @@ it.each(
 it.each([
   {
     link: "budget-review-12345678",
+    hint: { slugHint: "budget-review" },
     answer: {
       ok: true,
       key: "agent:roboclaw:chat:12345678-0000-4000-8000-000000000000",
@@ -292,6 +294,7 @@ it.each([
   },
   {
     link: "12345678",
+    hint: {},
     answer: {
       ok: false,
       candidates: [
@@ -303,7 +306,7 @@ it.each([
   },
 ])(
   "confirms a snapshot-admitted $link link by the link itself, not the saved chat",
-  async ({ link, answer, expected }) => {
+  async ({ link, hint, answer, expected }) => {
     const { context, request } = await setup();
     const resolved = createDeferred<unknown>();
     request.mockImplementation((method) =>
@@ -323,12 +326,16 @@ it.each([
     await vi.dynamicImportSettled();
     expect(router.getState().matches[0]?.data).toMatchObject({
       sessionKey: sessionRouteKey,
-      sessionResolutionFromCache: "snapshot",
+      sessionResolutionFromCache: "snapshot-prefix",
     });
     const resolves = request.mock.calls.filter(([method]) => method === "sessions.resolve");
     expect(resolves).toHaveLength(1);
-    expect(resolves[0]?.[1]).toMatchObject({ shortId: "12345678", agentId: "roboclaw" });
-    expect(resolves[0]?.[1]).not.toHaveProperty("reference");
+    expect(resolves[0]?.[1]).toEqual({
+      shortId: "12345678",
+      ...hint,
+      agentId: "roboclaw",
+      allowMissing: true,
+    });
     resolved.resolve(answer);
     await vi.dynamicImportSettled();
     expect(router.getState().matches[0]?.data).toMatchObject(expected);

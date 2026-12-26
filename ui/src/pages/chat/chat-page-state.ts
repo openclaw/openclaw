@@ -235,7 +235,12 @@ export function createChatPageState(
         }
       });
     }
-    if (data && routeHandoffRendered && renderedSnapshot?.options.pane.data === data) {
+    if (
+      data &&
+      data.sessionResolutionFromCache !== "snapshot-prefix" &&
+      routeHandoffRendered &&
+      renderedSnapshot?.options.pane.data === data
+    ) {
       const pane = retainedSessions.findPane(renderedSnapshot.layout.activePaneId, data.sessionKey);
       const draftRouteHref = routeHref;
       if (pane) {

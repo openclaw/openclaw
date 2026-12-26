@@ -257,6 +257,8 @@ export abstract class ChatPaneStateOwner {
   catalogProfileRelation: SessionCatalogProfileRelation | undefined = undefined;
   routeLoadingSkeleton = false;
   routeResolutionPending = false;
+  routeIdentityProvisional = false;
+  protected readDeferredUntilRouteConfirmed = false;
   agentId?: string = undefined;
   inputRegion: ChatInputRegion = "page";
   compact = false;

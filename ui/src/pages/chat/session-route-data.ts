@@ -23,7 +23,7 @@ export type ChatRouteData =
       face: BoardFace;
       shortId?: string;
       routeLoadingSkeleton?: true;
-      sessionResolutionFromCache?: "roster" | "snapshot";
+      sessionResolutionFromCache?: "roster" | "snapshot" | "snapshot-prefix";
       canonicalLocation?: RouteLocation;
       canonicalLocationReady?: Promise<RouteLocation | null>;
       canonicalLocationSource?: RouteLocation;

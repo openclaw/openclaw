@@ -27,9 +27,12 @@ export function sessionKeyUuid(sessionKey: string): string | null {
 }
 
 function fullSessionId(target: Extract<SessionPathTarget, { kind: "short" }>): string | null {
-  const literalId =
-    parseAgentSessionKey(target.literalSessionKey)?.rest.toLowerCase().replaceAll("-", "") ?? "";
-  return /^[0-9a-f]{32}$/u.test(literalId) ? literalId : null;
+  const reference =
+    target.shortId.length === 32
+      ? target.shortId
+      : (parseAgentSessionKey(target.literalSessionKey)?.rest ?? "");
+  const id = reference.toLowerCase().replaceAll("-", "");
+  return /^[0-9a-f]{32}$/u.test(id) ? id : null;
 }
 
 export function linkNamesSession(
