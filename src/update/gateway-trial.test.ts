@@ -845,7 +845,10 @@ it("keeps an earlier plugin update failure until a retry confirms recovery", asy
   onTestFinished(resetPluginRuntimeStateForTest);
   const maintenance = (warnings: { reason: string; message: string }[]) => ({
     stdout: JSON.stringify(
-      createPostCorePluginUpdateResult({ status: warnings.length ? "warning" : "ok", warnings }),
+      createPostCorePluginUpdateResult({
+        status: warnings.length ? "warning" : "ok",
+        warnings: warnings.map((warning) => ({ ...warning, guidance: [] })),
+      }),
     ),
     stderr: "",
     code: 0,
