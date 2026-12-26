@@ -793,6 +793,14 @@ openclaw-appearance-background .settings-background-preview .session-background_
 }
 
 @media not all and (max-width: 640px) {
+  .settings-tab-icon__previews .settings-row {
+    flex-wrap: wrap;
+  }
+
+  .settings-tab-icon__previews .settings-row__text {
+    flex: 1 1 8rem;
+  }
+
   .settings-tab-icon__previews .settings-row__control {
     max-width: 80%;
   }
