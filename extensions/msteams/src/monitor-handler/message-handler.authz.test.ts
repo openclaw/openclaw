@@ -12,6 +12,7 @@ import type { MSTeamsConfig, OpenClawConfig } from "../../runtime-api.js";
 import { resolveMSTeamsAccountConfig, withAccountScopedMSTeamsConfig } from "../accounts.js";
 import type { GraphThreadMessage } from "../graph-thread.js";
 import { createMSTeamsActivityHandler } from "../monitor-handler.js";
+import { resolveMSTeamsGroupToolPolicy } from "../policy.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
 
 // oxfmt-ignore
@@ -20,6 +21,7 @@ import {
   keepConfiguredMSTeamsAllowlistActive,
   projectStableMSTeamsGroupAllowlist,
   projectStableMSTeamsTeamsConfig,
+  resolveMSTeamsTeamsConfig,
 } from "../resolve-allowlist.js";
 import { createMSTeamsMessageHandler } from "./message-handler.js";
 import {
@@ -351,6 +353,78 @@ describe("msteams message authorization and supplemental context", () => {
       ]);
     },
   );
+
+  it.each([
+    ["allows a mentioned chat from an allowed sender", true, true, true, true],
+    ["blocks an unconfigured chat", false, true, true, false],
+    ["blocks an unauthorized sender", true, false, true, false],
+    ["requires the chat's bot mention", true, true, false, false],
+  ] as const)(
+    "%s for Graph 1:1 chats",
+    async (_name, listed, allowedSender, mentioned, admitted) => {
+      const chatId =
+        "19:11111111-1111-4111-8111-111111111111_22222222-2222-4222-8222-222222222222@unq.gbl.spaces";
+      const otherChatId =
+        "19:11111111-1111-4111-8111-111111111111_33333333-3333-4333-8333-333333333333@unq.gbl.spaces";
+      const { handle } = setup({
+        ...dmAccount,
+        groupPolicy: "allowlist",
+        groupAllowFrom: ["alice-aad"],
+        requireMention: false,
+        teams: projectStableMSTeamsTeamsConfig({
+          "*": { channels: { [chatId]: { requireMention: true } } },
+        }),
+      });
+      await handle(
+        buildChannelActivity({
+          conversation: { id: listed ? chatId : otherChatId, conversationType: "groupChat" },
+          channelData: {},
+          ...(allowedSender
+            ? { from: sender }
+            : { from: { id: "other", aadObjectId: "other-aad" } }),
+          ...(mentioned ? {} : { entities: [] }),
+        }),
+      );
+      expect(dispatch).toHaveBeenCalledTimes(admitted ? 1 : 0);
+    },
+  );
+
+  it("preserves wildcard mention and tool restrictions for a saved Graph 1:1 chat", async () => {
+    const chatId =
+      "19:11111111-1111-4111-8111-111111111111_22222222-2222-4222-8222-222222222222@unq.gbl.spaces";
+    const savedConfig = {
+      ...dmAccount,
+      groupPolicy: "allowlist",
+      groupAllowFrom: ["alice-aad"],
+      requireMention: false,
+      teams: {
+        "*": {
+          channels: { [chatId]: {}, "*": { requireMention: true, tools: { deny: ["exec"] } } },
+        },
+      },
+    } satisfies MSTeamsConfig;
+    const cfg = { channels: { msteams: savedConfig } };
+    const { teams } = await resolveMSTeamsTeamsConfig({
+      cfg,
+      teamIdMode: "bot-framework",
+      teams: savedConfig.teams,
+    });
+    const msteams = { ...savedConfig, teams };
+    const { handle } = setup(msteams);
+    const input = {
+      conversation: { id: chatId, conversationType: "groupChat" },
+      channelData: {},
+      from: sender,
+    };
+    await handle(buildChannelActivity({ ...input, id: "without-mention", entities: [] }));
+    expect.soft(dispatch).not.toHaveBeenCalled();
+    dispatch.mockClear();
+    await handle(buildChannelActivity({ ...input, id: "with-mention" }));
+    expect.soft(dispatch).toHaveBeenCalledTimes(1);
+    expect(
+      resolveMSTeamsGroupToolPolicy({ cfg: { channels: { msteams } }, groupId: chatId }),
+    ).toEqual({ deny: ["exec"] });
+  });
 
   it("does not widen an empty group sender allowlist through pairing or route entries", async () => {
     const { handle, conversationStore, readAllowFromStore } = setup({

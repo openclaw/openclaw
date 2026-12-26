@@ -57,6 +57,7 @@ Example:
 
 - List the teams and channels where the bot answers under `channels.msteams.teams`, or under `channels.msteams.accounts.<id>.teams` for one bot. With `groupPolicy: "allowlist"`, other teams and channels are then blocked.
 - Use IDs from Teams links as keys (see [Team and Channel IDs](#team-and-channel-ids-common-gotcha)). At startup OpenClaw also tries to look up names through Graph. Names it cannot find are not used.
+- To scope replies to a Graph one-to-one chat that delivers bot messages as group-chat activities, put its exact `19:<uuid>_<uuid>@unq.gbl.spaces` ID under `channels.msteams.teams["*"].channels`. If you also configure a wildcard channel under that team, the wildcard channel policy applies to Graph one-to-one chats. The group sender allowlist still applies.
 
 **Reading other channels**
 
