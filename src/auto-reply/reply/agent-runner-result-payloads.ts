@@ -414,10 +414,12 @@ export async function prepareReplyAgentPayloads(state: {
     cfg,
     context,
   );
-  const fallbackNoticeChanged =
+  const liveNotice = context.execution.fallback.liveNotice;
+  const checkFallbackNotice =
     !fallbackExhausted &&
     !preserveUserFacingSessionState &&
-    ((fallbackTransition.fallbackActive && fallbackTransition.stateChanged) ||
+    ((fallbackTransition.fallbackActive &&
+      (fallbackTransition.stateChanged || liveNotice !== undefined)) ||
       fallbackTransition.fallbackCleared);
   let fallbackNoticeText: string | null = successfulProviderPolicyRetry
     ? buildProviderPolicyRetryNotice({
@@ -426,7 +428,7 @@ export async function prepareReplyAgentPayloads(state: {
         cfg,
       })
     : null;
-  if (fallbackNoticeChanged) {
+  if (checkFallbackNotice) {
     const { fallbackActive, previousState, reasonSummary, attemptSummaries } = fallbackTransition;
     const models = {
       selectedProvider,
@@ -436,20 +438,22 @@ export async function prepareReplyAgentPayloads(state: {
       requestedFastMode: runResult.meta.agentMeta?.requestedFastMode,
     };
     const previousActiveModel = previousState.activeModel;
-    emitAgentEvent({
-      runId,
-      sessionKey,
-      stream: "lifecycle",
-      data: fallbackActive
-        ? {
-            phase: "fallback",
-            ...models,
-            reasonSummary,
-            attemptSummaries,
-            attempts: fallbackAttempts,
-          }
-        : { phase: "fallback_cleared", ...models, previousActiveModel },
-    });
+    if (fallbackTransition.stateChanged) {
+      emitAgentEvent({
+        runId,
+        sessionKey,
+        stream: "lifecycle",
+        data: fallbackActive
+          ? {
+              phase: "fallback",
+              ...models,
+              reasonSummary,
+              attemptSummaries,
+              attempts: fallbackAttempts,
+            }
+          : { phase: "fallback_cleared", ...models, previousActiveModel },
+      });
+    }
     if (!providerPolicyRetrySucceeded && noticeAudience) {
       fallbackNoticeText = fallbackActive
         ? buildFallbackNotice({
@@ -466,7 +470,7 @@ export async function prepareReplyAgentPayloads(state: {
       ? runResult.meta.agentMeta?.ultrafastFallback
       : undefined;
   const fallbackNoticePayloads: ReplyPayload[] = [
-    ...(fallbackNoticeText && fallbackNoticeText !== context.execution.fallback.liveNotice
+    ...(fallbackNoticeText && fallbackNoticeText !== liveNotice
       ? [
           {
             text: fallbackNoticeText,

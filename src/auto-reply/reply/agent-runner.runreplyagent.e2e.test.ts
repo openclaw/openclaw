@@ -3390,6 +3390,69 @@ describe("runReplyAgent typing", () => {
     },
   );
 
+  it.each([false, true])(
+    "announces the returning backup (live delivery failed: %s)",
+    async (failed) => {
+      const { sessionEntry, sessionStore, storePath } = await makeSessionFixture();
+      const onBlockReply = vi.fn();
+      const fallback = fireworksCooldownFallback();
+      const backup = { provider: "google", model: "gemini-2.5-flash" };
+      const error = new FailoverError("quota", { reason: "rate_limit" });
+      const finalBackup = {
+        ...fallback,
+        attempts: [
+          ...fallback.attempts,
+          { ...backup, reason: "rate_limit" as const, error: "quota" },
+        ],
+      };
+      state.runEmbeddedAgentMock
+        .mockResolvedValueOnce({ payloads: [{ text: "turn 1" }], meta: {} })
+        .mockRejectedValueOnce(error)
+        .mockImplementationOnce(async (params: AgentRunParams) => {
+          await params.onBlockReply?.({ text: "turn 2" });
+          return { payloads: [], meta: {} };
+        });
+      const spy = vi
+        .spyOn(modelFallbackModule, "runWithModelFallback")
+        .mockImplementationOnce(makeCompletedFallbackRunner(finalBackup))
+        .mockImplementationOnce(async (params) => {
+          await expect(
+            makeCompletedFallbackRunner({ ...fallback, ...backup })(params),
+          ).rejects.toBe(error);
+          return makeCompletedFallbackRunner(finalBackup)(params);
+        });
+      try {
+        const options = {
+          blockStreamingEnabled: true,
+          opts: { onBlockReply },
+          sessionStore,
+          storePath,
+          sessionKey: "main",
+        };
+        await createMinimalRun({ ...options, sessionEntry }).run();
+        expect(sessionStore.main.fallbackNotice?.activeModel).toContain("deepinfra/");
+        onBlockReply.mockClear();
+        if (failed) {
+          onBlockReply
+            .mockResolvedValueOnce(undefined)
+            .mockRejectedValueOnce(new Error("not sent"));
+        }
+        const res = await createMinimalRun({ ...options, sessionEntry: sessionStore.main }).run();
+        const payloads = Array.isArray(res) ? res : res ? [res] : [];
+        expect(onBlockReply.mock.calls.map(([p]) => p.text)).toEqual([
+          expect.stringContaining("google/gemini-2.5-flash"),
+          expect.stringContaining("deepinfra/"),
+          "turn 2",
+        ]);
+        expect(payloads.map((p) => p.text)).toEqual(
+          failed ? [expect.stringContaining("deepinfra/")] : [],
+        );
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
   it("sends one fallback notice per backup without blocking the next attempt", async () => {
     const { sessionEntry, sessionStore, storePath } = await makeSessionFixture();
     const onBlockReply = vi.fn();

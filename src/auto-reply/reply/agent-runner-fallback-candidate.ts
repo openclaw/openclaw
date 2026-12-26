@@ -334,13 +334,13 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               cfg: runtimeConfig,
               includeErrorDetails: audience.includeErrorDetails,
             };
-            const transition = resolveFallbackTransition({
-              ...notice,
-              state: turn.getActiveSessionEntry(),
-            });
-            const text =
-              transition.fallbackActive && transition.stateChanged && buildFallbackNotice(notice);
-            if (text && text !== params.state.liveFallbackNotice) {
+            const liveNotice = params.state.liveFallbackNotice;
+            const changed =
+              liveNotice !== undefined ||
+              resolveFallbackTransition({ ...notice, state: turn.getActiveSessionEntry() })
+                .stateChanged;
+            const text = changed && buildFallbackNotice(notice);
+            if (text && text !== liveNotice) {
               try {
                 const payload = markReplyPayloadForSourceSuppressionDelivery({
                   text,
