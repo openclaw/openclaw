@@ -50,14 +50,20 @@ export { durableComposerScopeIdentity };
 
 export function reportDurableComposerStorageError(
   scope: DurableComposerDraftScope,
-  onStorageError: () => void,
+  onStorageError: (reason?: "payload-too-large") => void,
+  reason?: "payload-too-large",
 ) {
-  const owner = JSON.stringify([scope.gatewayOwner, scope.recoveryScope]);
+  // Policy refusal is keyed apart so it cannot suppress a later database failure.
+  const owner = JSON.stringify([
+    scope.gatewayOwner,
+    scope.recoveryScope,
+    reason ?? "storage-failed",
+  ]);
   if (reportedStorageOwners.has(owner)) {
     return;
   }
   reportedStorageOwners.add(owner);
-  onStorageError();
+  onStorageError(reason);
 }
 
 export function captureDurableChatAttachments(
@@ -155,12 +161,16 @@ export class DurableChatComposerPersistence {
   initialRead?: Promise<void>;
 
   constructor(
-    private readonly onStorageError: (operation: "save" | "restore") => void,
+    private readonly onStorageError: (operation: "save" | "restore" | "payload-too-large") => void,
     private readonly onConflict: () => void,
   ) {}
 
-  private reportSaveError(scope: DurableComposerDraftScope) {
-    reportDurableComposerStorageError(scope, () => this.onStorageError("save"));
+  private reportSaveError(scope: DurableComposerDraftScope, reason?: "payload-too-large") {
+    reportDurableComposerStorageError(
+      scope,
+      (reported) => this.onStorageError(reported ?? "save"),
+      reason,
+    );
   }
 
   resetRestoreScope() {
@@ -174,7 +184,9 @@ export class DurableChatComposerPersistence {
     if (payloadUnavailable) {
       this.reportSaveError(snapshot.scope);
     }
-    if (result.status === "storage-failed" || result.status === "payload-too-large") {
+    if (result.status === "payload-too-large") {
+      this.reportSaveError(snapshot.scope, result.status);
+    } else if (result.status === "storage-failed") {
       this.reportSaveError(snapshot.scope);
     } else if (result.status === "conflict") {
       this.resetRestoreScope();

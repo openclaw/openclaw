@@ -244,8 +244,10 @@ export class ChatComposerPersistence {
       reportChatComposerDraftStorageError(state, "save");
       return undefined;
     }
-    if (payloadUnavailable || result.status === "payload-too-large") {
+    if (payloadUnavailable) {
       reportChatComposerDraftStorageError(state, "save");
+    } else if (result.status === "payload-too-large") {
+      reportChatComposerDraftStorageError(state, result.status);
     }
     if (!current()) {
       return "handled";

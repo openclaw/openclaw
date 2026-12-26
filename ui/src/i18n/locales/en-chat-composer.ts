@@ -206,6 +206,8 @@ const catalog = {
         "Couldn’t confirm that your browser discarded this message. If Discard is still available, try it again.",
       draftStorageFailed:
         "Couldn’t save the previous draft. Keep this tab open or copy it before reloading.",
+      draftSizeExceeded:
+        "These attachments exceed the draft storage limit. They remain available in this tab; remove attachments before reloading to save this draft.",
       reviewEdit: "Review edit",
       reloadBlocked: "Save or cancel your queued message edit before reloading.",
       memoryOnlyReloadBlocked:
