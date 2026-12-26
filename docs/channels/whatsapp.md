@@ -179,6 +179,11 @@ WhatsApp does not expose the [`ask_user`](/tools/ask-user) tool. The agent asks 
 
 Inbound `message_received` hook payloads include message content and phone numbers. Plugins receive them only when you set `channels.whatsapp.pluginHooks.messageReceived: true`, or `channels.whatsapp.accounts.<id>.pluginHooks.messageReceived` for one account. Enable it only for trusted plugins.
 
+For polls created by the connected WhatsApp account, the same hook also receives
+normalized `poll_created` and `poll_vote` events. Poll details are available under
+`event.metadata.whatsappPoll`. Vote observation lasts only for the current WhatsApp
+connection; polls seen before a reconnect are not retained.
+
 ## Access control
 
 ### Access control and activation
