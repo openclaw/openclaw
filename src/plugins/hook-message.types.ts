@@ -166,7 +166,18 @@ export type PluginHookMessageSentEvent = {
   error?: string;
 };
 
+export type PluginHookChannelIngressFailedEvent = {
+  eventId: string;
+  queueName: string;
+  receivedAt: number;
+  attempts: number;
+};
+
 export type PluginMessageHookHandlerMap = {
+  channel_ingress_failed: AsyncPluginHook<
+    PluginHookChannelIngressFailedEvent,
+    { channelId: string; accountId: string }
+  >;
   before_channel_ingress: AsyncPluginHook<
     PluginHookBeforeChannelIngressEvent,
     PluginHookBeforeChannelIngressContext,
