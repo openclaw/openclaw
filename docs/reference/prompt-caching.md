@@ -56,6 +56,7 @@ Keep-warm runs only when:
 - The last prompt was at least 50,000 tokens and the session is not near its compaction limit.
 - The route has a known cache lifetime from 5 minutes to one hour. This covers native OpenAI Responses with GPT-5.6 and later, Anthropic cache writes, and Kimi on Moonshot's API. Gemini, ChatGPT sign-in, Vertex, Bedrock Converse, and local models are not supported.
 - The session uses the built-in OpenClaw runtime, not Codex.
+- The session uses the default context engine. A selected context engine whose plugin is disabled counts as the default.
 - `cacheRetention` is not `"none"`, and fast mode is not `auto`.
 - A person used the session recently. Automations, subagents, and ACP sessions do not get keep-warm, except those eligible for an [idle summary](#idle-summary).
 
@@ -88,7 +89,7 @@ At your next message:
 
 If no summary is available, a large session that returns after its cache expired can get a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history, with the same `Idle compacted` mark. The full transcript is kept, and the model can still look up earlier messages.
 
-Idle summaries are also off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). Direct chats skip them while a memory plugin with its own provider, such as Knowledge, is active.
+Idle summaries are also off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when an active non-default [context engine](/concepts/context-engine) is selected (one whose plugin is disabled does not count). Direct chats skip them while a memory plugin with its own provider, such as Knowledge, is active.
 
 <a id="worker-turns" />
 

@@ -29,14 +29,15 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { boundContextEngineAssembly } from "../context-engine/bounded-context.js";
+import { resolveEffectiveContextEngineId } from "../context-engine/registry-selection.js";
 import { resolveMaxActiveTranscriptBytes } from "../context-engine/transcript-byte-limit.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
+import { getPluginRegistryForContext } from "../plugins/runtime/gateway-request-scope.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import {
@@ -144,6 +145,7 @@ const NOTED_SKIPS = new Set([
   "prewarm unsupported on this route",
   "prewarm unsupported on the ultrafast tier",
   "not interactive",
+  "custom context engine",
 ]);
 const MAX_NOTED_SKIPS = 256;
 
@@ -237,6 +239,10 @@ async function readPlan(
   /** Receives the route that answered the last settled reply, once read. */
   observed: { answering?: { provider: string; model: string } } = {},
 ): Promise<Plan | string> {
+  const registry = getPluginRegistryForContext();
+  const customEngine =
+    registry !== null &&
+    resolveEffectiveContextEngineId(cfg, registry) !== defaultSlotIdForKey("contextEngine");
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
   }
@@ -258,10 +264,9 @@ async function readPlan(
   });
   const branch = manager.getBranch();
   const { model } = resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry });
-  const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
   const idleEnabled =
     !isIdleSummaryDisabled(cfg) &&
-    (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
+    !customEngine &&
     !(entry.chatType === "direct" && getMemoryProviderRuntime());
   if (
     held &&
@@ -304,6 +309,9 @@ async function readPlan(
   const promptTokens = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
   if (promptTokens < MIN_PROMPT_TOKENS) {
     return "small prompt";
+  }
+  if (customEngine) {
+    return "custom context engine";
   }
   if (model?.provider !== route.provider || model.model !== route.model) {
     return "route changed";
