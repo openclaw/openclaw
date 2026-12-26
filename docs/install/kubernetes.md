@@ -208,6 +208,51 @@ To upgrade, back up the state, scale the Deployment to zero, and wait for the po
 Then change the image and scale back to one. See
 [container upgrades](/install/docker#upgrading-container-images).
 
+Before you scale down for the upgrade, check the state volume root and its `.cache`
+directory. `.cache` may not exist yet. The manifest keeps the cache on the state volume,
+and a newer image can refuse to start when either directory is writable by group or
+others without the sticky bit.
+
+```bash
+kubectl exec -n openclaw deploy/openclaw -c gateway -- ls -ld /home/node/.openclaw /home/node/.openclaw/.cache
+```
+
+Repair the permissions in any of these cases:
+
+- A mode shows group or other write access and does not end in `t` or `T`, for example
+  `drwxrwsr-x` or `drwxrwxrwx`.
+- A `sqlite-*` directory in `.cache/openclaw` shows any group or other access, or does not
+  belong to the Gateway user. If `.cache/openclaw` exists, list it in the same pod with
+  `ls -la /home/node/.openclaw/.cache/openclaw`.
+- The pod is already restarting, and its log says that either directory
+  `is writable by group or others and has no sticky bit`, or reports
+  `SQLite snapshot namespace must be a private user-owned directory`.
+
+1. Scale the Deployment to zero and wait for the pod to be deleted.
+2. Make sure the Deployment sets `fsGroupChangePolicy: OnRootMismatch`, as the manifest
+   does. Add it if it is missing. Otherwise Kubernetes can loosen the permissions again
+   at every mount. If the volume root does not already have the group and mode bits
+   that `fsGroup` sets, or your storage driver applies `fsGroup` itself, ask your storage
+   administrator to confirm that a mount keeps these modes.
+3. In the same namespace, start a temporary `busybox:1.38` pod as root that mounts
+   `openclaw-home-pvc` at `/data`. First check the entries directly in `/data`,
+   `/data/.cache`, and `/data/.cache/openclaw`. If `.cache`, `.cache/openclaw`, or a
+   `sqlite-*` entry is not a real directory, or if an entry whose owner you need to change
+   is a symbolic link, stop and check with whoever manages the volume. With the sticky bit
+   set, the Gateway (UID 1000 in the manifest) can replace or delete a file only if it
+   owns the file or its containing directory. If OpenClaw's own entries, such as
+   `openclaw.json` or a `sqlite-*` directory, have another owner, change the owner of only
+   those entries to the Gateway UID, without recursion. Then run:
+
+   ```sh
+   chmod +t /data
+   if [ -d /data/.cache ]; then chmod +t /data/.cache; fi
+   if [ -d /data/.cache/openclaw ]; then chmod -R go-rwx /data/.cache/openclaw; fi
+   ```
+
+4. If a command fails, stop and fix the cause before starting the new image. Otherwise
+   delete the temporary pod and continue the upgrade.
+
 ### Expose beyond port-forward
 
 By default, the Gateway listens only on loopback inside the pod, so only
