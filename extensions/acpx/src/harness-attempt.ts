@@ -1973,6 +1973,7 @@ export async function runAcpHarnessAttempt(params: {
       outcome.terminalStatus !== "cancelled" &&
       !promptStop.signal.aborted
     ) {
+      tools.retireCommands();
       await sleepWithAbort(AGY_RETRY_BACKOFF_MS, signal);
       assertActive();
       requestTextStart = text.length;

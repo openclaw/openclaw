@@ -30,6 +30,12 @@ export function createAcpToolTracker() {
   return {
     running: () => [...tools.values()].some((tool) => !tool.ended),
     commandRunning: () => [...tools.values()].some((tool) => tool.commandRunning),
+    retireCommands() {
+      for (const tool of tools.values()) {
+        tool.hasCommand = false;
+        tool.commandRunning = false;
+      }
+    },
     observe(event: Extract<AcpRuntimeEvent, { type: "tool_call" }>) {
       const id = event.toolCallId?.trim();
       const tool = id ? (tools.get(id) ?? { id }) : undefined;
