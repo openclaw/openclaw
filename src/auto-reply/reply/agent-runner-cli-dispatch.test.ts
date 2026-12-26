@@ -1,6 +1,5 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { withTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
 import { clearCliSessionInStore } from "../../agents/cli-session-store.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
@@ -13,6 +12,7 @@ import {
   onAgentEvent,
   resetAgentEventsForTest,
 } from "../../infra/agent-events.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import {
   createCliToolSummaryTracker,
   keepCliSessionBindingOnlyWhenReused,
@@ -56,7 +56,7 @@ type ReasoningProgressPayload = Parameters<
 const cliDispatchState = vi.hoisted(() => ({
   runCliAgentMock: vi.fn(),
 }));
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "cli-session-cleanup-");
 
 vi.mock("../../agents/cli-runner.js", () => ({
   runCliAgent: (...args: unknown[]) => cliDispatchState.runCliAgentMock(...args),
@@ -401,7 +401,7 @@ describe("clearCliSessionInStore", () => {
         claudeCliSessionId: "stale-session",
       };
       const storedEntry = structuredClone(activeEntry);
-      const storePath = path.join(tempDirs.make("cli-session-cleanup-"), "sessions.json");
+      const storePath = path.join(tempDirs.make(), "sessions.json");
       await replaceSessionEntry({ storePath, sessionKey: "main" }, structuredClone(activeEntry));
 
       let open = true;

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import os from "node:os";
+import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -38,6 +39,11 @@ function setPresence(
 ) {
   const existing = entries.get(key)?.presence;
   const wireKey = (existing && presenceKeys.get(existing)) ?? (++nextWireKey).toString(36);
+  if (presence.lastInputSeconds !== undefined) {
+    presence.lastInputSeconds = asSafeIntegerInRange(Math.floor(presence.lastInputSeconds), {
+      min: 0,
+    });
+  }
   presenceKeys.set(presence, wireKey);
   entries.set(key, { presence, pending });
 }

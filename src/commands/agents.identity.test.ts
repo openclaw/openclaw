@@ -123,6 +123,17 @@ describe("agents set-identity command", () => {
     },
   );
 
+  it("reports the current identity without rewriting an unchanged profile", async () => {
+    const identity = { name: "Pip", theme: "Garden" };
+    setAgents({ entries: { main: { identity } } });
+
+    expect(await jsonIdentity({ agent: "main", name: "Pip" })).toMatchObject({
+      agentId: "main",
+      identity,
+    });
+    expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+  });
+
   it("resolves --from-identity against the selected agent workspace", async () => {
     const { root, workspace } = await createIdentityWorkspace();
     await writeIdentityFile(workspace, ["- Name: Workspace Agent"]);

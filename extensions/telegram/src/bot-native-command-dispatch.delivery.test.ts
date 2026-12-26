@@ -541,7 +541,7 @@ describe("Telegram registered plugin delivery", () => {
     await bot.handleUpdate({ update_id: 3211, message: groupCommand("/plug", 77) });
     expect(effects().filter(({ method }) => method === "sendDocument")).toHaveLength(1);
     expect(effects().at(-1)?.payload).toMatchObject({
-      text: "Workspace report\n⚠️ private.pdf: Delivery failed. Try sending this file again.",
+      text: "Workspace report\n⚠️ private.pdf: Delivery failed. Try again.",
       message_thread_id: 77,
     });
   });

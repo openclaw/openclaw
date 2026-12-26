@@ -681,6 +681,17 @@ it("resumes acknowledged history after a cold restart without reinjecting user i
   expect(selectedItems(requests)).toEqual([]);
 });
 
+it("continues a chat whose native thread is gone in a new thread with its history", async () => {
+  const { params } = seedParams();
+  const first = selectedHarness("thread-gone");
+  await runTurn(params, first, "before-loss", "thread-gone");
+  await first.client.closeAndWait();
+  const next = selectedHarness("thread-new");
+  const replaced = await runTurn(params, next, "after-loss", "thread-new");
+  expect(JSON.stringify(selectedItems(replaced))).toContain(original);
+  expect(selectedItems(await runTurn(params, next, "after-replacement", "thread-new"))).toEqual([]);
+});
+
 it.each(["fresh", "reused"] as const)(
   "recovers a lost %s history acknowledgment on a fresh thread without duplicates or omissions",
   async (ownership) => {

@@ -1,3 +1,4 @@
+export const CLAUDE_FIVE_HOUR_LIMIT_CODE = "claude_five_hour_limit";
 export const API_KEY_EXPIRED_ERROR_CODE = "api_key_expired";
 export const OVERRIDE_CODES = [
   "api_key_rejected",

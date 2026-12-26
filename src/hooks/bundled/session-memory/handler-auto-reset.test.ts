@@ -5,12 +5,17 @@ import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import { replaceTranscriptEvents } from "../../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db-lifecycle.js";
 import { createInternalHookEvent } from "../../internal-hooks.js";
 import handler, { flushSessionMemoryWritesForTest } from "./handler.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-
-afterEach(flushSessionMemoryWritesForTest);
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await flushSessionMemoryWritesForTest();
+    await closeOpenClawAgentDatabasesAsync();
+    cleanup();
+  }),
+);
 
 it("retains overlapping daily/idle captures with matching content", async () => {
   const tempDir = tempDirs.make("openclaw-session-memory-auto-");

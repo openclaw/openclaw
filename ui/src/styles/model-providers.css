@@ -578,11 +578,6 @@
   margin-inline-end: auto;
 }
 
-.model-provider-login .model-providers__icon,
-[data-models-key-dialog] .model-providers__icon {
-  flex: none;
-}
-
 .model-providers__catalog-more {
   justify-self: center;
 }

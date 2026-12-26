@@ -68,7 +68,7 @@ describe("device placement projection", () => {
     [
       "update required",
       { issues: [updateIssue] },
-      "Update this device: run openclaw update, then reconnect. For a headless device, run openclaw node restart.",
+      "Update this device: stop its node, run openclaw update, then start the node again.",
     ],
   ] satisfies [string, Partial<DraftEnvironment>, string | undefined][])(
     "projects %s with one canonical eligibility decision",

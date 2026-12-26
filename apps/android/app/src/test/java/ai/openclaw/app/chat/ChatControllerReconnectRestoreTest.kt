@@ -575,15 +575,22 @@ class ChatControllerReconnectRestoreTest {
     }
 
   @Test
-  fun reconnectHistoryOmissionClearsStaleExactRunIds() =
+  fun reconnectHistoryOmissionClearsStaleRunActivity() =
     runTest {
       val gateway = ScriptedGateway(json)
       val controller = loadController(gateway, history(emptyList()))
       controller.handleGatewayEvent(
         "sessions.changed",
-        """{"reason":"patch","session":{"key":"main","agentId":"main","hasActiveRun":true,"activeRunIds":["run-stale"]}}""",
+        """{"reason":"patch","session":{"key":"main","agentId":"main","hasActiveRun":true,"activeRunIds":["run-stale"],"hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
       )
       assertEquals("run-stale", controller.selectedActiveRunPresentation.value.runId)
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"patch","session":{"key":"main","agentId":"main","label":"Still working"}}""",
+      )
+      val partial = controller.sessions.value.single { it.key == "main" }
+      assertEquals(true, partial.hasActiveSubagentRun)
+      assertEquals("active", partial.subagentRunState)
 
       gateway.respondWith(
         "chat.history",
@@ -595,6 +602,9 @@ class ChatControllerReconnectRestoreTest {
 
       assertEquals(1, controller.selectedActiveRunPresentation.value.count)
       assertNull(controller.selectedActiveRunPresentation.value.runId)
+      val refreshed = controller.sessions.value.single { it.key == "main" }
+      assertNull(refreshed.hasActiveSubagentRun)
+      assertNull(refreshed.subagentRunState)
     }
 
   @Test

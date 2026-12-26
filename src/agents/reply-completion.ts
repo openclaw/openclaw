@@ -112,7 +112,7 @@ export function resolveCommandReplyExpectation(params: {
     return "result-required";
   }
   if (isExecCompletionInputProvenance(provenance)) {
-    return "optional";
+    return provenance?.mcpTask ? "result-required" : "optional";
   }
   const peerSend =
     provenance?.kind === "inter_session" &&

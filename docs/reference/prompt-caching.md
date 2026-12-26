@@ -83,10 +83,10 @@ When a session with a last prompt of at least 150,000 tokens stays idle, OpenCla
 
 At your next message:
 
-- **The cache has expired:** OpenClaw compacts the session with that summary and logs `Idle compaction applied`.
+- **The cache has expired:** OpenClaw compacts the session with that summary and logs `Idle compaction applied`. The Control UI marks that turn `Idle compacted` with the size before and after.
 - **The cache is still warm:** OpenClaw discards the summary and uses the full history.
 
-If no summary is available, a large session that returns after its cache expired can get a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history. The Control UI marks that turn `Idle compacted` with the size before and after. The full transcript is kept, and the model can still look up earlier messages.
+If no summary is available, a large session that returns after its cache expired can get a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history, with the same `Idle compacted` mark. The full transcript is kept, and the model can still look up earlier messages.
 
 Idle summaries are also off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). Direct chats skip them while a memory plugin with its own provider, such as Knowledge, is active.
 

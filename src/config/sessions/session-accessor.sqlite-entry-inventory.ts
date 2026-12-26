@@ -82,7 +82,7 @@ export function readSessionEntryCount(
       ])
       .unionAll(
         query
-          .where("entry_valid", "!=", 1)
+          .where((eb) => eb("entry_valid", "!=", eb.lit(1)))
           .select((eb) => eb.val(0).as("count"))
           .select(sessionEntryInventoryJson),
       )
