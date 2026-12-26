@@ -115,7 +115,7 @@ allowBuilds:
 packageExtensions:
   "playwright-core@1.66.0":
     dependencies:
-      acorn: 8.19.0
+      acorn: 8.19.2
   # rc14 imports long directly; protobufjs's transitive edge is not visible in isolated graphs.
   "baileys@7.0.0-rc14":
     dependencies:
@@ -139,5 +139,4 @@ patchedDependencies:
   "@homebridge/ciao@1.3.12": patches/@homebridge__ciao@1.3.12.patch
   proper-lockfile@4.1.2: patches/proper-lockfile@4.1.2.patch
   "@clawdbot/lobster@2026.10.1": patches/@clawdbot__lobster@2026.10.1.patch
-  acorn@8.19.0: patches/acorn@8.19.0.patch
   tinyglobby@0.2.17: patches/tinyglobby@0.2.17.patch

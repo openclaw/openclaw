@@ -36,7 +36,6 @@ function makeRepo() {
 
 it("allows approved pnpm patches together", () => {
   const approvedPatches = [
-    ["acorn@8.19.0", "patches/acorn@8.19.0.patch"],
     ["@homebridge/ciao@1.3.12", "patches/@homebridge__ciao@1.3.12.patch"],
     ["proper-lockfile@4.1.2", "patches/proper-lockfile@4.1.2.patch"],
     ["@clawdbot/lobster@2026.10.1", "patches/@clawdbot__lobster@2026.10.1.patch"],
@@ -62,6 +61,7 @@ it("allows approved pnpm patches together", () => {
 });
 
 it.each([
+  ["acorn@8.19.0", "patches/acorn@8.19.0.patch"],
   ["left-pad@1.3.0", "patches/left-pad@1.3.0.patch"],
   ["tar@7.5.22", "patches/tar@7.5.22.patch"],
   ["apache-arrow@21.2.0", "patches/apache-arrow@21.2.0.patch"],
