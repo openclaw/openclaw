@@ -491,7 +491,12 @@ it("sends a Standard request while a retried store read is pending", async () =>
   await vi.waitFor(() => expect(live.readStore).toHaveBeenCalledTimes(2));
 
   expect(await send(live.provider, "claude-opus-5-5", false, false)).toEqual({});
-  const tiered = send(live.provider, "claude-opus-4-8", false, false);
+  const { signal } = new AbortController();
+  const waiting = vi.spyOn(signal, "addEventListener");
+  const sent = vi.fn();
+  const tiered = send(live.provider, "claude-opus-4-8", false, false, signal).finally(sent);
+  await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
+  expect(sent).not.toHaveBeenCalled();
   release();
   expect(await fast).not.toHaveProperty("speed");
   expect(await tiered).toHaveProperty("service_tier", "standard_only");
