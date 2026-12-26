@@ -296,7 +296,6 @@ export function readPendingSendStatus(
   message: unknown,
   presentation?: "footer",
 ): {
-  awaitingInjection?: true;
   reconciling?: true;
   error?: string;
   id: string;
@@ -328,7 +327,6 @@ export function readPendingSendStatus(
   return {
     id,
     state,
-    ...(metadata.awaitingInjection === true ? { awaitingInjection: true } : {}),
     ...(presentation === "footer" && metadata.reconciling === true ? { reconciling: true } : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
@@ -358,6 +356,13 @@ export function sanitizeStreamText(text: string): string {
   return stripped.trim().length > 0 ? stripped : "";
 }
 
+export function isReconcilingSend(item: ChatQueueItem): boolean {
+  return (
+    (item.sendAttempts ?? 0) > 0 &&
+    (item.sendState === "waiting-reconnect" || item.sendState === "submitting")
+  );
+}
+
 export function queuedSendThreadMessage(item: ChatQueueItem) {
   return buildLocalUserMessage({
     text: item.text,
@@ -375,9 +380,7 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
       id: item.id,
       state: item.sendState,
       error: item.sendError,
-      reconciling:
-        (item.sendAttempts ?? 0) > 0 &&
-        (item.sendState === "waiting-reconnect" || item.sendState === "submitting"),
+      reconciling: isReconcilingSend(item),
     },
   });
 }

@@ -19,12 +19,13 @@ import { connectedElementRef, elementRef } from "../../../lib/reactive/element-r
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
-import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "../chat-progress.ts";
+import { isQueuedSendInlineState } from "../chat-progress.ts";
 import { isSteerableQueuedMessage } from "../chat-queue.ts";
 import {
   describeChatQueueAttachmentLabels,
   isChatSendReconnecting,
 } from "../chat-send-presentation.ts";
+import { isReconcilingSend } from "../chat-thread-items.ts";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
 import { handleQueueEditKeydown } from "./chat-composer-keydown.ts";
 import { ChatQueueCopyAction } from "./chat-composer-queue-copy.tsx";
@@ -46,6 +47,7 @@ type ChatQueueProps = {
     ChatComposerProps,
     "canSend" | "connected" | "disabledReason" | "providerPaused" | "submitDisabledReason"
   >;
+  onSteerNow?: (runId: string) => void;
   onQueueMove?: (id: string, targetId: string) => void;
   pausedQueueIds?: ReadonlySet<string>;
   onQueueResume?: () => void;
@@ -153,14 +155,13 @@ function mountQueueEditInput(element: HTMLTextAreaElement, value: string): void 
   });
 }
 
+function queueRowKey(item: ChatQueueDisplayItem): string {
+  return item.sendRunId ?? item.pendingRunId ?? item.id;
+}
+
 export function renderChatQueueSolid(props: ChatQueueProps) {
   const visibleQueue = createMemo(() => {
-    const items = (props.displayQueue ?? props.queue).filter(
-      (item) =>
-        item.sendState !== "submitting" &&
-        item.sendState !== "sending" &&
-        !shouldRenderQueuedSendInThread(item),
-    );
+    const items = [...(props.displayQueue ?? props.queue)];
     const edit = props.queuedEdit;
     if (
       edit?.source &&
@@ -190,7 +191,9 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
   const mixedPause = () => pausedCount() > 0 && pausedCount() < visibleQueue().length;
   const globalState = createMemo(() => {
     const head = props.queue.find((item) => item.sendState !== "failed" || item.localCommandName);
-    return head?.sendState === "held" && isQueuedSendInlineState(head)
+    return head?.sendState === "held" &&
+      isQueuedSendInlineState(head) &&
+      !visibleQueue().some((item) => item.id === head.id)
       ? { label: t("chat.queue.states.blockedByReview"), tone: "warn" }
       : pausedCount() > 0
         ? {
@@ -298,7 +301,7 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
               );
             }}
           >
-            <For each={visibleQueue()} keyed={(item) => item.id}>
+            <For each={visibleQueue()} keyed={queueRowKey}>
               {(item) => (
                 <ChatQueueItem
                   item={item()}
@@ -350,6 +353,11 @@ function ChatQueueItem(rowProps: {
     !failed() &&
     (rowProps.controls.offline === true ||
       isChatSendReconnecting(item().sendState, rowProps.controls.connected));
+  const restoring = () =>
+    !item().serverQueued &&
+    !reconnecting() &&
+    rowProps.controls.connected === true &&
+    isReconcilingSend(item());
   const waitingLabel = () =>
     rowProps.mixedPause && !paused() && item().queueMode !== "steer"
       ? t("chat.queue.states.followup")
@@ -363,6 +371,15 @@ function ChatQueueItem(rowProps: {
     }
     if (item().waitingFor === "background") {
       return t("chat.queue.states.waitingForBackground");
+    }
+    if (restoring()) {
+      return t("connection.restoring");
+    }
+    if (item().steering && !failed() && !reconnecting()) {
+      return t("chat.pendingInputs.steering");
+    }
+    if (item().settling) {
+      return null;
     }
     if (item().serverQueued) {
       return t("chat.queue.states.followup");
@@ -407,6 +424,7 @@ function ChatQueueItem(rowProps: {
   const showsSteer = () =>
     steerOffered() &&
     !editing() &&
+    !item().steering &&
     !item().localCommandName &&
     !item().intent &&
     (isSteerableQueuedMessage(item()) || item().sendState === "waiting-model");
@@ -641,6 +659,9 @@ function ChatQueueItem(rowProps: {
         <span class="chat-queue__copy">
           <QueueMessageText raw={item().text} text={text()} mentions={item().mentions} />
           <span class="chat-queue__states">
+            {item().attachmentSummary && !previewUrl() ? (
+              <span class="chat-queue__state">{item().attachmentSummary}</span>
+            ) : null}
             {paused() ? (
               <span class="chat-queue__state">{t("chat.queue.states.paused")}</span>
             ) : null}
@@ -678,6 +699,15 @@ function ChatQueueItem(rowProps: {
               rowProps.controls.availability?.submitDisabledReason,
             )
           : null}
+        {item().sendNow && rowProps.controls.onSteerNow ? (
+          <button
+            class="chat-queue__action"
+            type="button"
+            onClick={() => rowProps.controls.onSteerNow?.(item().pendingRunId!)}
+          >
+            {t("chat.pendingInputs.sendNow")}
+          </button>
+        ) : null}
         {editing() ? (
           <>
             {mentions()?.length ? (
@@ -709,12 +739,15 @@ function ChatQueueItem(rowProps: {
             </button>
           </>
         ) : null}
-        {busy() || editing() ? null : (
+        {busy() || editing() || (item().steering && !failed()) ? null : (
           <button
             class="chat-queue__remove"
             type="button"
             disabled={
               item().removing ||
+              item().settling ||
+              restoring() ||
+              item().sendState === "sending" ||
               (item().serverQueued && !item().cancelled && !rowProps.controls.canRemoveServerQueued)
             }
             aria-busy={item().removing ? "true" : undefined}

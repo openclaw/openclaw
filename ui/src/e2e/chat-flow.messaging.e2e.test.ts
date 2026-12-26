@@ -117,19 +117,13 @@ suite.define(() => {
     expect(await gateway.getRequests("chat.send")).toEqual([]);
   });
 
-  it("sends a pending steer now without replacing its user bubble", async () => {
+  it("keeps pending steers above the composer until they can be sent now", async () => {
     const sessionKey = "agent:main:main";
     const sessionId = `session:${sessionKey}`;
     const runId = "pending-steer";
     const prompt = "Use the shorter approach.";
-    const message = persistedText("user", prompt, {
-      idempotencyKey: `${runId}:user`,
-      steerTargetRunId: "active-run",
-    });
-    const secondMessage = persistedText("user", "Also keep the examples.", {
-      idempotencyKey: "pending-steer-2:user",
-      steerTargetRunId: "active-run",
-    });
+    const message = timedText("user", prompt);
+    const secondMessage = timedText("user", "Also keep the examples.");
     const acceptedAt = Date.now();
     const secondInput = {
       id: "steer-input-2",
@@ -141,7 +135,7 @@ suite.define(() => {
     };
     const history = {
       sessionId,
-      messages: [message, secondMessage],
+      messages: [persistedText("user", "Update the guide.", { idempotencyKey: "active-run:user" })],
       pendingInputs: {
         items: [
           {
@@ -165,13 +159,14 @@ suite.define(() => {
       },
     });
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-    const user = page.locator(".chat-group.user", { hasText: prompt });
-    const links = user.getByRole("button", { name: "Send now", exact: true });
+    const rows = page.locator(".chat-queue__item");
+    const read = page.locator(".chat-group.user", { hasText: prompt });
+    const links = rows.getByRole("button", { name: "Send now", exact: true });
     const link = links.first();
     await link.waitFor({ state: "visible" });
     await expectCount(links, 1);
-    await expectCount(user, 1);
-    const bubble = await user.locator(".chat-bubble").first().elementHandle();
+    await expectCount(rows, 2);
+    await expectCount(read, 0);
     const banner = page.locator(".chat-pending-inputs");
     const historyReads = async () => (await gateway.getRequests("chat.history")).length;
     await gateway.setMethodResponse("chat.steerNow", {
@@ -200,18 +195,14 @@ suite.define(() => {
     await link.click();
     await gateway.waitForRequest("chat.steerNow", { after: 1 });
     await gateway.waitForRequest("chat.history", { after: reads });
-    const pending = user.locator('.chat-bubble[aria-busy="true"]');
-    await expectCount(pending, 2);
-    await expectCount(user.locator(".chat-pending-description.sr-only"), 2);
-    expect(await user.locator(".chat-steer-now").allTextContents()).toEqual([
+    await expectCount(links, 0);
+    expect(await rows.locator(".chat-queue__states").allTextContents()).toEqual([
       "Steering…",
       "Steering…",
     ]);
-    await expectCount(user.locator('.chat-group-footer [role="status"]'), 0);
-    await expectCount(links, 0);
+    await expectCount(rows.getByRole("button", { name: "Remove queued message" }), 0);
     await expectCount(banner, 0);
-    await expectCount(user, 1);
-    expect(await bubble?.evaluate((element) => element.isConnected)).toBe(true);
+    await expectCount(read, 0);
     const [firstInput] = history.pendingInputs.items;
     const remaining = {
       ...history,
@@ -222,17 +213,38 @@ suite.define(() => {
     await gateway.setMethodResponse("chat.steerNow", { status: "interrupted", tools: [] });
     await page.reload();
     await expectCount(links, 1);
-    await expectCount(pending, 2);
+    await expectCount(rows, 2);
     await gateway.setMethodResponse("chat.history", {
       ...history,
+      messages: [
+        ...history.messages,
+        persistedText("user", prompt, {
+          id: firstInput!.id,
+          seq: 2,
+          idempotencyKey: `${runId}:user`,
+          steerTargetRunId: "active-run",
+        }),
+        persistedText("user", "Also keep the examples.", {
+          id: secondInput.id,
+          seq: 3,
+          idempotencyKey: `${secondInput.runId}:user`,
+          steerTargetRunId: "active-run",
+        }),
+      ],
       pendingInputs: { items: [], total: 0 },
     });
     await links.click();
     const second = await gateway.waitForRequest("chat.steerNow");
     expect(second.params).toMatchObject({ runId });
-    await expectCount(links, 0);
-    await expectCount(pending, 0);
-    await expectCount(user.locator(".chat-bubble"), 2);
+    await expectCount(rows, 0);
+    await gateway.emitGatewayEvent("sessions.changed", {
+      key: sessionKey,
+      sessionKey,
+      sessionId,
+      reason: "agent.input.settled",
+      updatedAt: Date.now(),
+    });
+    await expectCount(read, 1);
   });
 
   it.each([
@@ -270,10 +282,6 @@ suite.define(() => {
     });
     const prompt = "Keep my browser-local prompt synchronized.";
     await page.goto(`${suite.server.baseUrl}chat`);
-    const region = page.locator('.chat-delivery-announcement[role="status"]');
-    await region.waitFor({ state: "attached" });
-    const live = await region.elementHandle();
-    expect(await live?.textContent()).toBe("");
     await sendMessage(page, prompt);
 
     const runId = await runIdFrom(gateway);
@@ -291,9 +299,7 @@ suite.define(() => {
       return [...new Set(samples)];
     });
     expect(opacities).toEqual(["1"]);
-    expect(await live?.textContent()).toBe("");
     await gateway.resolveDeferred("chat.send", { runId, status: "started" });
-    expect(await submitted.getAttribute("aria-busy")).toBeNull();
 
     await emitSession(
       gateway,
@@ -306,8 +312,6 @@ suite.define(() => {
 
     await expectCount(userRow, 1);
     await expectCount(submitted, 1);
-    await expect.poll(() => live?.textContent()).toBe("");
-    expect(await live?.evaluate((node) => node.isConnected)).toBe(true);
     expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
     const finalText = "Browser prompt stayed synchronized.";
     await gateway.setHistoryMessages([

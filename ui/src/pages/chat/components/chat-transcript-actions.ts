@@ -38,7 +38,6 @@ export function createTranscriptActions(
     onDiscardQueuedMessage: props.onDiscardQueuedMessage
       ? (id) => context.actions?.onDiscardQueuedMessage?.(id)
       : undefined,
-    onSteerNow: props.onSteerNow ? (runId) => context.actions?.onSteerNow?.(runId) : undefined,
     onFocusComposer: props.onFocusComposer ? () => context.actions?.onFocusComposer?.() : undefined,
     onOpenImage: props.onOpenImage
       ? (item, requestVersion) => context.actions?.onOpenImage?.(item, requestVersion)

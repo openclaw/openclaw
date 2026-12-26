@@ -160,7 +160,9 @@ describe("chat submission handoff", () => {
         waitingForInjection: true,
       });
       expect(findChatSendPayload(host)).not.toHaveProperty("waitingForInjection");
-      expect(host.chatMessages.at(-1)).toMatchObject({ __openclaw: { awaitingInjection: true } });
+      expect(host.chatMessages.at(-1)).toMatchObject({
+        __openclaw: { kind: "pending-send", state: "sending" },
+      });
     },
   );
 

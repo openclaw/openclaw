@@ -99,7 +99,9 @@ async function queueText(host: Parameters<typeof loadChatHistory>[0]) {
   });
   await vi.dynamicImportSettled();
   flush();
-  return Array.from(container.querySelectorAll(".chat-queue__text"), (row) => row.textContent);
+  return Array.from(container.querySelectorAll(".chat-queue__item"))
+    .filter((row) => !row.textContent?.includes("Steering…"))
+    .map((row) => row.querySelector(".chat-queue__text")?.textContent);
 }
 
 function expectPage(

@@ -35,13 +35,11 @@ type InputBlock = {
 export type ChatInputOrderState = {
   keys: string[];
   targets?: Map<string, string | null>;
-  unresolved?: Map<string, string | null>;
 };
 
 export type ChatInputPlacementProps = PendingInputDisplayOptions &
   Pick<ChatThreadDisplayProps, "runId" | "soleActiveRunId"> & {
     runActive?: boolean;
-    runFinishing?: boolean;
     queue?: ChatQueueItem[];
     initialTurnId?: string;
     pendingInputs?: ChatPendingInputsPage["items"];
@@ -68,8 +66,6 @@ export function placeChatInputs(
   const pendingKeys = new Set<string>();
   const unstartedRunIds = new Set<string>();
   const blocks: InputBlock[] = [];
-  const unresolved = orderState.unresolved;
-  orderState.unresolved = undefined;
   const previousTargets = orderState.targets;
   orderState.targets = undefined;
   const rememberTarget = (key: string, sendId?: string | null) => {
@@ -192,7 +188,6 @@ export function placeChatInputs(
     );
     block.beforeKey = followingChatInput(key, block.targetRunId);
   }
-  const activeRunId = props.runId ?? props.soleActiveRunId;
   for (const queued of queue) {
     if (!shouldRenderQueuedSendInThread(queued)) {
       continue;
@@ -204,62 +199,12 @@ export function placeChatInputs(
     const key = queued.sendRunId
       ? buildMessageItems([message])[0]!.key
       : `pending-send:${queued.id}`;
-    let target = queued.displayTargetRunId;
-    if (!target && queued.waitingForInjection) {
-      target = previousTargets?.get(key);
-      if (!target && queued.sendState === "sending" && queued.sendAttempts === 1) {
-        let original = unresolved?.get(key);
-        if (original === undefined) {
-          const prompt = items.findLast(
-            (item) =>
-              item.kind === "message" && readSessionMessageIdentity(item.message)?.role === "user",
-          );
-          original =
-            prompt?.kind === "message"
-              ? (steerTargetRunId(prompt.message) ??
-                previousTargets?.get(prompt.key) ??
-                readSessionMessageIdentity(prompt.message)?.runId ??
-                null)
-              : null;
-        }
-        if (
-          original &&
-          props.runActive &&
-          !props.runFinishing &&
-          activeRunId === original &&
-          activeRunId !== queued.sendRunId
-        ) {
-          target = original;
-        } else {
-          (orderState.unresolved ??= new Map()).set(key, original);
-        }
-      }
-    } else if (target === undefined) {
-      const canSteer =
-        !queued.sendAttempts &&
-        (queued.queueMode === "steer" ||
-          (!queued.queueMode && !queued.intent && !queued.offlineTarget));
-      if (canSteer && props.runActive && !props.runFinishing && !activeRunId) {
-        message["__openclaw"].awaitingInjection = true;
-      }
-      target = previousTargets?.has(key)
-        ? previousTargets.get(key)
-        : canSteer && activeRunId !== queued.sendRunId
-          ? activeRunId
-          : undefined;
-    }
-    (orderState.targets ??= new Map()).set(key, target ?? null);
-    if (target) {
-      message["__openclaw"].steerTargetRunId = target;
-    }
     const block: InputBlock = {
       items: [{ kind: "message", key, message }],
       runId: queued.sendRunId,
-      targetRunId: target ?? undefined,
       initial: queued.id === props.initialTurnId,
       local: true,
-      bypassesQueue:
-        Boolean(target) || queued.queueMode === "steer" || queued.queueMode === "interrupt",
+      bypassesQueue: queued.queueMode === "steer" || queued.queueMode === "interrupt",
     };
     hideSearchMiss(message, key);
     if (!activeInputKey && !isQueuedSendInlineState(queued)) {
@@ -340,10 +285,19 @@ export function placeChatInputs(
     pendingKeys.add(key);
   }
   orderState.keys = [];
+  let followsActivePrompt = false;
   for (const item of items) {
     if (item.kind === "message") {
       if (!hasRenderableNormalizedMessage(item.message)) {
         continue;
+      }
+      const identity = readSessionMessageIdentity(item.message);
+      if (currentRunId && identity?.role === "user" && identity.sendId && !identity.isImported) {
+        if (identity.sendId === currentRunId) {
+          followsActivePrompt = true;
+        } else if (followsActivePrompt && identity.sequence !== null) {
+          (orderState.targets ??= new Map()).set(item.key, currentRunId);
+        }
       }
       if (isPendingSendMessage(item.message) && !pendingKeys.has(item.key)) {
         const sendId = readSessionMessageIdentity(item.message)?.sendId;
@@ -359,7 +313,6 @@ export function placeChatInputs(
     currentRunId !== null &&
     item.kind === "message" &&
     (orderState.targets?.get(item.key) === currentRunId ||
-      previousTargets?.get(item.key) === currentRunId ||
       steerTargetRunId(item.message) === currentRunId);
   return { pendingKeys, historicalKeys, activeInputKey, steersCurrentRun };
 }

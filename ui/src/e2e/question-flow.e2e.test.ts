@@ -270,7 +270,7 @@ suite.define(() => {
       await gateway.resolveDeferred("chat.send", { status: "started", runId: "replacement-run" });
       await expectCount(
         page
-          .locator(".chat-group.user")
+          .locator(".chat-queue__item")
           .filter({ hasText: "Use the supported browser workflow instead." }),
         1,
       );

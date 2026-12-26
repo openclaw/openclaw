@@ -199,18 +199,20 @@ describe.skipIf(!enabled)("Task proof: Steer through a real Gateway", () => {
                 expect(accepted.response.ok).toBe(true);
                 expect(provider.requests()).toBe(1);
                 const bubble = pane.locator(".chat-group.user", { hasText: correction });
-                await bubble.waitFor();
-                const link = bubble.getByRole("button", { name: "Send now", exact: true });
+                const waiting = pane.locator(".chat-queue__item", { hasText: correction });
+                await waiting.waitFor();
+                expect(await bubble.count()).toBe(0);
+                const link = waiting.getByRole("button", { name: "Send now", exact: true });
                 expect(await link.count()).toBe(0);
                 const frame = await takeControlUiScreenshotFrame(
                   page,
-                  bubble,
-                  [bubble.getByText(correction, { exact: true })],
-                  { animations: "disabled", scrollTo: bubble, elements: [bubble] },
+                  waiting,
+                  [waiting.getByText(correction, { exact: true })],
+                  { animations: "disabled", elements: [waiting] },
                 );
                 await writeFile(path.join(suite.artifactDir, "steer-pending.png"), frame.png);
                 await writeFile(
-                  path.join(suite.artifactDir, "steer-bubble.png"),
+                  path.join(suite.artifactDir, "steer-row.png"),
                   frame.elements[0]!.png,
                 );
                 expect(provider.requests()).toBe(1);
@@ -218,7 +220,7 @@ describe.skipIf(!enabled)("Task proof: Steer through a real Gateway", () => {
                 await provider.waitClosed(signal);
                 await pane.getByRole("paragraph").filter({ hasText: answer }).waitFor();
                 await stop.waitFor({ state: "hidden" });
-                await expect.poll(() => link.count()).toBe(0);
+                await expect.poll(() => waiting.count()).toBe(0);
                 expect(await bubble.count()).toBe(1);
                 expect(provider.requests()).toBe(2);
                 const final = await takeControlUiScreenshotFrame(

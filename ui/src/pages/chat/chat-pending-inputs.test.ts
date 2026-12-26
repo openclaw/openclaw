@@ -285,7 +285,25 @@ describe("server-owned pending input display", () => {
     expect(remounted.chatMessages).toHaveLength(1);
   });
 
-  it.each(["pending", "pending-first", "consumed", "canonical", "canonical-first"])(
+  it("keeps an unlisted delivered source on screen once until the agent reads it", async () => {
+    const host = makeChatHost({ ...pendingScope, requestHandlers: {} });
+    const runId = "unlisted-delivery";
+    const scope = await retainDeliveredUserTurn(
+      host,
+      queuedSource(runId, { sessionId, text: "Collected input" }),
+    );
+    const settle = (receipt: ChatInputReceipts[number]) =>
+      applyChatPendingInputs(host, { items: [], total: 0 }, { receipts: [receipt] });
+    settle({ runId, state: "pending" });
+    expect(host.chatMessages).toHaveLength(1);
+    expect(await retireDeliveredQueuedUserTurn(host, runId, scope)).toBe("retired");
+    expect(host.chatMessages).toHaveLength(1);
+    expect(listStoredChatOutboxes(host)).toEqual([]);
+    settle({ runId, state: "consumed", consumedByEventId: "aggregate" });
+    expect(host.chatMessages).toEqual([]);
+  });
+
+  it.each(["pending-first", "consumed", "canonical", "canonical-first"])(
     "keeps a %s delivered source retired when its terminal is replayed",
     async (receipt) => {
       const host = makeChatHost({ ...pendingScope, requestHandlers: {} });
@@ -307,12 +325,12 @@ describe("server-owned pending input display", () => {
       if (receipt === "pending-first") {
         expect(host.chatMessages).toEqual([]);
         applyChatPendingInputs(host, { items: [], total: 0 });
-      } else if (receipt === "pending" || receipt === "consumed") {
-        const inputReceipt: ChatInputReceipts[number] =
-          receipt === "pending"
-            ? { runId, state: receipt }
-            : { runId, state: receipt, consumedByEventId: "aggregate" };
-        applyChatPendingInputs(host, { items: [], total: 0 }, { receipts: [inputReceipt] });
+      } else if (receipt === "consumed") {
+        applyChatPendingInputs(
+          host,
+          { items: [], total: 0 },
+          { receipts: [{ runId, state: receipt, consumedByEventId: "aggregate" }] },
+        );
       } else {
         if (receipt === "canonical") {
           reduceChatSessionProjection(host, { type: "snapshotLoaded", messages: [canonical] });

@@ -15,7 +15,6 @@ import {
 } from "../chat-assistant-reply.ts";
 import { readPendingSendStatus } from "../chat-thread-items.ts";
 import { hasForwardedSource } from "../chat-turn-boundary.ts";
-import { steerTargetRunId } from "../stream-causal-boundary.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
 import {
   resolveFileLinkOwnerOptions,
@@ -37,25 +36,6 @@ import { NO_REPLY_LINE, resolveGroupReplyLine } from "./chat-reply-attribution.t
 registerChatMessageMetadataEnglish();
 
 export type GroupMessage = MessageGroupData["messages"][number];
-
-export function userMessageDelivery(
-  message: unknown,
-  lookup: NativeMessageGroupOptions["pendingSteer"],
-  activeRunId?: string,
-) {
-  const pendingSteer = lookup?.(message);
-  const pendingSend = readPendingSendStatus(message, "footer");
-  const sending = pendingSend?.state === "submitting" || pendingSend?.state === "sending";
-  const pendingDelivery = Boolean(
-    pendingSteer ||
-    (pendingSend?.awaitingInjection && (sending || pendingSend.state === "waiting-reconnect")) ||
-    (sending && activeRunId && steerTargetRunId(message) === activeRunId),
-  );
-  const steering = pendingSteer
-    ? !pendingSteer.queued && !pendingSteer.steerOutcome
-    : pendingDelivery && sending;
-  return { pendingSteer, pendingSend, pendingDelivery, steering };
-}
 
 export function prepareGroupMessage(
   group: MessageGroupData,
@@ -97,11 +77,8 @@ export function prepareGroupMessage(
       opts.onToggleAssistantMessageExpanded?.(messageId);
     }
   }
-  const delivery =
-    role === "user"
-      ? userMessageDelivery(item.message, opts.pendingSteer, opts.activeInputRunId)
-      : undefined;
-  return { item, source, actions: details, ownsActions, ...delivery };
+  const pendingSend = role === "user" ? readPendingSendStatus(item.message, "footer") : undefined;
+  return { item, source, actions: details, ownsActions, pendingSend };
 }
 
 export function prepareMessageGroupFrame(
@@ -189,8 +166,6 @@ export function prepareMessageGroupFrame(
   const last = preparedMessages.at(-1);
   const footerActionDetails = last?.actions ?? null;
   const footerActionMessageKey = last?.item.key;
-  const pendingSteer = last?.pendingSteer;
-  const steering = last?.steering;
   const hasUserFooterActions =
     normalizedRole === "user" &&
     ((opts.onRewind && !opts.rewindDisabled) || hasMessageActionButtons(footerActionDetails, opts));
@@ -256,8 +231,6 @@ export function prepareMessageGroupFrame(
       !isTurnBlock &&
       opts.frameFooter !== false,
     hasUserFooterActions,
-    pendingSteer,
-    steering,
     sendStatus,
     inlineUserAvatar,
     hasAvatar,

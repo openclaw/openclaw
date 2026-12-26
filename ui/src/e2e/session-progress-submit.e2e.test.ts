@@ -196,7 +196,10 @@ suite.define(() => {
             sample.reveal === initial.reveal &&
             sample.detailsOpen === detailsOpen,
         );
-        every((sample) => close(sample.height, initial.height) && sample.queueRows === 0);
+        const steers = name === "active run default mode";
+        every(
+          (sample) => close(sample.height, initial.height) && sample.queueRows <= (steers ? 1 : 0),
+        );
         every(
           (sample) =>
             close(sample.detailsTop, initial.detailsTop) &&

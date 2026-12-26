@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, merge } from "solid-js";
 import type {
   SessionsCatalogReadResult,
@@ -24,7 +25,6 @@ import { showToast } from "../../lib/toast.ts";
 import { projectChatFailureRetirements } from "./chat-failure-retirement.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
-  buildPendingInputQueueItems,
   getChatPendingInputs,
   isPendingInputDismissHidden,
   mutateChatPendingInput,
@@ -34,6 +34,7 @@ import { chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatPlacementStartupNoticeProps } from "./chat-view-notices.tsx";
+import { projectChatInputs } from "./chat-waiting-inputs.ts";
 import type { AsyncQuestionPresentation } from "./components/chat-async-question.types.ts";
 import { createChatAttachmentDropHandlers } from "./components/chat-attachments.ts";
 import type { ChatComposerProps } from "./components/chat-composer-types.ts";
@@ -47,7 +48,6 @@ import type { SidebarContent, SidebarOpenResult } from "./components/chat-sideba
 import { getTranscriptState, type ChatThreadProps } from "./components/chat-thread-interactions.ts";
 import type { ChatTranscript } from "./components/chat-transcript-controller.ts";
 import type { WidgetCommentEditorScope } from "./components/widget-comment-intent.ts";
-import { selectChatInputDisplay } from "./history-merge.ts";
 import { chatFailureRunId } from "./run-lifecycle.ts";
 import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import {
@@ -61,7 +61,6 @@ export type ChatProps = Omit<
   | "runActive"
   | "runWorking"
   | "runFinalizing"
-  | "runFinishing"
   | "startupLabel"
   | "fallbackModel"
   | "fallbackWaiting"
@@ -74,7 +73,6 @@ export type ChatProps = Omit<
   | "queuedMessageAction"
   | "onRetryQueuedMessage"
   | "onDismissPendingInput"
-  | "onSteerNow"
   | "onFocusComposer"
   | "commentAttachments"
   | "commentsDisabled"
@@ -93,6 +91,7 @@ export type ChatProps = Omit<
     | "mobileActivityPills"
     | "mobileApprovalContent"
     | "onOpenSidebar"
+    | "onSteerNow"
   > &
   ChatDetailsProps &
   ChatPlacementStartupNoticeProps & {
@@ -294,6 +293,18 @@ export function createChatViewFrame(
         )
       : messages;
   });
+  const inputs = createMemo(() => {
+    const { runId, selectedSession } = presentation?.() ?? props;
+    return projectChatInputs({
+      messages: threadMessages(),
+      queue,
+      pendingInputs: displayedPendingInputs,
+      runId,
+      activeRunIds: selectedSession?.hasActiveRun ? selectedSession.activeRunIds : undefined,
+      initialTurnId: initialTurn?.id,
+      cancelling: pendingInputs?.cancelling,
+    });
+  });
   const failureActionsRunId = props.runActive
     ? undefined
     : chatFailureRunId(props.runError, props.selectedSession);
@@ -311,19 +322,22 @@ export function createChatViewFrame(
   });
   const threadProps: ChatThreadProps = merge(presentation ?? props, {
     get messages() {
-      return threadMessages();
+      return inputs().messages;
     },
     asyncQuestions,
     loading: props.loading && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
-    queue,
-    initialTurnId: props.placementStartup?.initialTurn?.id,
-    pendingInputs: displayedPendingInputs,
+    get queue() {
+      return inputs().queue;
+    },
+    initialTurnId: initialTurn?.id,
+    get pendingInputs() {
+      return inputs().pendingInputs;
+    },
     canResend: props.canSend && !props.suggestionComposer,
     runActive: props.runActive === true,
     runWorking,
     runFinalizing: !isSessionRunVisuallyActive(true, props.startupStatus?.phase),
-    runFinishing: props.startupStatus?.phase === "finishing",
     get startupLabel() {
       return startupLabel();
     },
@@ -352,10 +366,6 @@ export function createChatViewFrame(
     onRetryQueuedMessage: props.connected && canCompose ? props.onQueueRetry : undefined,
     onDiscardQueuedMessage: props.onDiscardQueuedMessage ?? props.onQueueRemove,
     onDismissPendingInput: dismissPendingInput,
-    onSteerNow:
-      props.connected && props.canSteerNow && historyState
-        ? (runId: string) => void mutateChatPendingInput(historyState, { kind: "steer", runId })
-        : undefined,
     resolveHomeAgentSelection:
       props.canSend && !props.suggestionComposer
         ? (sourceNode) => {
@@ -407,23 +417,6 @@ export function createChatViewFrame(
   } satisfies Partial<ChatThreadProps>);
   questionState.transcriptRenderContext.onAsyncQuestionSubmit = props.onAsyncQuestionSubmit;
   questionState.transcriptRenderContext.onAsyncQuestionDiscard = asyncQuestions.discard;
-  const inputDisplay = selectChatInputDisplay(
-    props.messages,
-    props.queue,
-    displayedPendingInputs ?? [],
-  );
-  const displayQueue = [
-    ...buildPendingInputQueueItems(
-      [
-        ...inputDisplay.queuedInputs,
-        ...(displayedPendingInputs?.filter(
-          (input) => input.state === "cancelled" && input.endCause === "revoked",
-        ) ?? []),
-      ],
-      pendingInputs?.cancelling,
-    ),
-    ...inputDisplay.queue,
-  ];
   const historyLoadState = props.historyState
     ? getChatHistoryLoadState(props.historyState)
     : undefined;
@@ -433,8 +426,7 @@ export function createChatViewFrame(
     !runWorking &&
     !props.runError &&
     props.messages.length === 0 &&
-    inputDisplay.pendingInputs.length === 0 &&
-    inputDisplay.queuedInputs.length === 0 &&
+    !displayedPendingInputs?.some((input) => asNullableRecord(input.message)?.display !== false) &&
     props.toolMessages.length === 0 &&
     props.streamSegments.length === 0 &&
     !props.stream &&
@@ -448,7 +440,13 @@ export function createChatViewFrame(
     commentSourceBubbles,
     threadProps,
     failureReceipt,
-    displayQueue,
+    get displayQueue() {
+      return inputs().waiting;
+    },
+    onSteerNow:
+      props.connected && props.canSteerNow && historyState
+        ? (runId: string) => void mutateChatPendingInput(historyState, { kind: "steer", runId })
+        : undefined,
     historyLoadState,
     historyFailed,
     get transcriptEmpty() {

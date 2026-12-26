@@ -139,7 +139,6 @@ export function buildLocalUserMessage(
         : {}),
       ...(input.runId ? { idempotencyKey: `${input.runId}:user` } : {}),
       ...(target ? { steerTargetRunId: target } : {}),
-      ...(waiting ? { awaitingInjection: true } : {}),
       ...(pending
         ? {
             kind: "pending-send",

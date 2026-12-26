@@ -174,8 +174,8 @@ suite.define(() => {
             await gateway.waitForRequest("chat.send");
             const sends = await observation.evaluate((proof) => proof.sends);
             const requests = await gateway.getRequests("chat.send");
-            const captureImages = pane.locator(".chat-attachment-thumb img, .chat-message-image");
-            await expectImages(captureImages, files.length);
+            const captureImages = pane.locator(".chat-attachment-thumb img, .chat-queue__images");
+            await expectImages(captureImages, 1);
             await history.waitFor();
             await active.waitFor();
 
@@ -222,8 +222,8 @@ suite.define(() => {
             ]);
             await expect.poll(() => composer.inputValue()).toBe("");
             await expect.poll(() => previews.count()).toBe(0);
-            await pane.locator(".chat-group.user", { hasText: message }).waitFor();
-            expect(await pane.locator(".chat-queue__item").count()).toBe(0);
+            await pane.locator(".chat-queue__item", { hasText: message }).waitFor();
+            expect(await pane.locator(".chat-group.user", { hasText: message }).count()).toBe(0);
             await stop.waitFor();
             await expectRequestCountStable(gateway, "chat.send", 1);
             const sent = sends[0];
