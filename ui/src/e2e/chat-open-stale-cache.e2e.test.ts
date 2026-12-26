@@ -306,7 +306,7 @@ suite.define(() => {
         authMethod: "trusted-proxy",
         authMode: "trusted-proxy",
         sessions: [row],
-        heldMethods: ["connect", "chat.startup"],
+        heldMethods: ["connect", "sessions.messages.subscribe"],
         historyMessages: [
           { role: "assistant", content: transcript },
           { role: "user", content: "New question" },
@@ -349,10 +349,21 @@ suite.define(() => {
       const pane = page.locator(".chat-pane-cache__pane--active");
       const rows = () =>
         pane
-          .locator(".chat-thread .chat-text:visible")
-          .evaluateAll((texts) => texts.map((text) => text.textContent.trim()));
+          .locator(".chat-thread .chat-text")
+          .evaluateAll((texts) =>
+            texts
+              .filter((text) =>
+                text.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+              )
+              .map((text) => text.textContent.trim()),
+          );
       const composer = pane.locator(".agent-chat__composer-combobox textarea");
       const expectDraft = async (text: string) => {
+        expect(
+          await composer.evaluate((field) =>
+            field.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+          ),
+        ).toBe(true);
         expect(await composer.inputValue()).toBe(text);
         expect(await composer.isEditable()).toBe(true);
         expect(
@@ -368,11 +379,16 @@ suite.define(() => {
       const edited = "Draft edited with the cached chat open";
       await composer.fill(edited);
       await gateway.resolveDeferred("connect");
-      await expect.poll(() => getInitialHistoryRequests(gateway, sessionKey)).toHaveLength(1);
+      const opening = await gateway.waitForRequest("sessions.messages.subscribe", {
+        match: { key: sessionKey },
+      });
+      expect(opening.params).toHaveProperty("initialHistory");
+      expect(await getInitialHistoryRequests(gateway, sessionKey)).toHaveLength(1);
       expect(await rows()).toEqual([transcript]);
       await expectDraft(edited);
-      await gateway.resolveDeferred("chat.startup");
+      await gateway.resolveDeferred("sessions.messages.subscribe");
       await expect.poll(rows).toEqual([transcript, "New question", "Live answer"]);
+      expect(await getInitialHistoryRequests(gateway, sessionKey)).toHaveLength(1);
       await expectDraft(edited);
       expect(await gateway.getRequests("chat.send")).toEqual([]);
     } finally {
