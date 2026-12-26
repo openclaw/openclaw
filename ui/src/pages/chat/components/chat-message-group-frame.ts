@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
@@ -199,7 +200,8 @@ export function prepareMessageGroupFrame(
       : isPeerGroup && group.sender
         ? resolveIdentityHue(group.sender)
         : null;
-  const pendingSend = preparedMessages.at(-1)?.pendingSend ?? null;
+  const last = preparedMessages.at(-1);
+  const pendingSend = last?.pendingSend ?? null;
   const waitingForPlacement =
     opts.queuedMessageAction?.id === pendingSend?.id &&
     opts.queuedMessageAction?.waitingForPlacement;
@@ -257,7 +259,12 @@ export function prepareMessageGroupFrame(
     hasUserFooterActions,
     pendingSteer,
     steering,
-    sendStatus,
+    sendStatus: sendStatus && {
+      ...sendStatus,
+      reconciling:
+        asNullableRecord(asNullableRecord(last?.item.message)?.["__openclaw"])?.reconciling ===
+        true,
+    },
     inlineUserAvatar,
     hasAvatar,
     className: [

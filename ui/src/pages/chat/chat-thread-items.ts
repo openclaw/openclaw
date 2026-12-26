@@ -294,7 +294,6 @@ export function resolveToolBlockId(
 
 export function readPendingSendStatus(message: unknown): {
   awaitingInjection?: true;
-  reconciling?: true;
   error?: string;
   id: string;
   state:
@@ -326,7 +325,6 @@ export function readPendingSendStatus(message: unknown): {
     id,
     state,
     ...(metadata.awaitingInjection === true ? { awaitingInjection: true } : {}),
-    ...(metadata.reconciling === true ? { reconciling: true } : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
 }

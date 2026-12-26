@@ -24,7 +24,7 @@ export type ChatSendStatusActions = {
   };
 };
 
-type SendStatus = ReturnType<typeof readPendingSendStatus>;
+type SendStatus = (ReturnType<typeof readPendingSendStatus> & { reconciling?: boolean }) | null;
 
 function SendStatusAction(props: {
   kind: "retry" | "discard";
