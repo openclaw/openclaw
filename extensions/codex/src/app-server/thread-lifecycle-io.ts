@@ -96,7 +96,7 @@ export type CodexResumeThreadContext = CodexThreadRequestContext & {
 };
 
 export type CodexStartThreadContext = CodexThreadRequestContext & {
-  prebuiltPluginThreadConfig?: CodexPluginThreadConfig;
+  pluginThreadConfig: CodexPluginThreadConfig | undefined;
   preserveExistingBinding: boolean;
   rotatedContextEngineBinding: boolean;
   replacementPredecessor?: CodexAppServerThreadBinding;
@@ -520,17 +520,11 @@ export async function startFreshCodexThread(
     lifecycleTiming,
     normalizeBindingModelProvider,
     throwIfAborted,
-    prebuiltPluginThreadConfig,
+    pluginThreadConfig,
     preserveExistingBinding,
     rotatedContextEngineBinding,
     replacementPredecessor,
   } = context;
-  const pluginThreadConfig = params.pluginThreadConfig?.enabled
-    ? (prebuiltPluginThreadConfig ??
-      (await lifecycleTiming.measure("plugin-config-build", () =>
-        params.pluginThreadConfig?.build(),
-      )))
-    : undefined;
   const finalConfigPatch = await prepareCodexThreadFinalConfigPatch(
     params,
     context.nativeModelInputTools,

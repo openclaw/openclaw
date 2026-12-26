@@ -477,9 +477,14 @@ export async function startOrResumeThread(
         return prebuiltPluginThreadConfig;
       }
       const recovered = await recoverLostApps(current);
-      return recovered?.diagnostics.some((item) => item.code === "plugin_config_timeout")
-        ? prebuiltPluginThreadConfig
-        : recovered;
+      const unavailable = recovered?.diagnostics.some(
+        ({ code }) =>
+          code === "plugin_config_timeout" ||
+          code === "account_app_inventory_unavailable" ||
+          code === "app_inventory_missing" ||
+          code === "app_inventory_stale",
+      );
+      return unavailable ? prebuiltPluginThreadConfig : recovered;
     };
     const webSearchBindingChanged =
       binding?.threadId &&
@@ -760,9 +765,15 @@ export async function startOrResumeThread(
     if (preserveExistingBinding || restrictedToolSurface || ringZeroActive) {
       params.appServerRuntimeFingerprint = input.appServerRuntimeFingerprint;
     }
+    if (params.pluginThreadConfig?.enabled && !prebuiltPluginThreadConfig) {
+      prebuiltPluginThreadConfig = await lifecycleTiming.measure("plugin-config-build", () =>
+        params.pluginThreadConfig?.build(),
+      );
+      throwIfAborted();
+    }
     const started = await startFreshCodexThread(params, {
       ...requestContext,
-      prebuiltPluginThreadConfig: await recoverLostApps(replacementPredecessor),
+      pluginThreadConfig: await recoverLostApps(replacementPredecessor),
       preserveExistingBinding,
       rotatedContextEngineBinding,
       replacementPredecessor,

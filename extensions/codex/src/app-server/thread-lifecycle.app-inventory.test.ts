@@ -37,6 +37,7 @@ import {
 
 describe("Codex app inventory across physical process restart", () => {
   const appId = "connector_0123456789abcdef0123456789abcdef";
+  const mailId = "connector_mail";
   const pluginName = "calendar";
   const pluginConfig = codexPluginConfig({
     plugins: {
@@ -145,6 +146,7 @@ describe("Codex app inventory across physical process restart", () => {
       const faults: {
         missingInventoryThreadId?: string;
         missingAccountInventory?: boolean;
+        missingOnResume?: boolean;
         accountSnapshotCallable: boolean;
         beforeAccountRefresh?: () => Promise<void>;
         beforeInventory?: () => Promise<void>;
@@ -269,6 +271,14 @@ describe("Codex app inventory across physical process restart", () => {
               ? threadId === faults.missingInventoryThreadId
               : faults.missingAccountInventory;
             const rows = missing ? [] : [row];
+            if (nativeApps[mailId]) {
+              rows.push({
+                ...row,
+                ...appInfo(mailId, true),
+                isEnabled: true,
+                toolSummaries: row.toolSummaries,
+              });
+            }
             if (method === "app/installed") {
               return codexAppInventoryResponse(
                 method,
@@ -332,7 +342,7 @@ describe("Codex app inventory across physical process restart", () => {
             return { ...threadStartResult(id, workspaceDir), model: params.modelId };
           }
           if (method === "thread/resume" && threadId) {
-            if (!durableThreads.has(threadId)) {
+            if (faults.missingOnResume || !durableThreads.has(threadId)) {
               throw new CodexAppServerRpcError(
                 { code: -32600, message: `thread not found: ${threadId}` },
                 method,
@@ -873,6 +883,68 @@ describe("Codex app inventory across physical process restart", () => {
       expect(refreshes(calls.slice(loaded))).toEqual(disconnected ? [true] : []);
     },
   );
+
+  it("keeps Mail on the verified cold resume if account recovery for Calendar fails", async () => {
+    const f = await continuation(false, "cold", codexPluginConfig({ allow_all_plugins: true }), {
+      [mailId]: { enabled: true },
+    });
+    expect(f.first.pluginAppPolicyContext?.apps[mailId]).toBeDefined();
+    f.process.faults.missingAccountInventory = true;
+    f.process.faults.missingInventoryThreadId = f.first.threadId;
+    f.process.faults.beforeInventory = async () => {
+      f.process.faults.beforeAccountRefresh = async () => {
+        throw new Error("account inventory unavailable");
+      };
+    };
+    const boundary = f.calls.length;
+    const second = await f.process.run();
+    const calls = f.calls.slice(boundary);
+    const resume = calls.findIndex((call) => call.method === "thread/resume");
+    expect(resume).toBeGreaterThanOrEqual(0);
+    expect(
+      calls
+        .slice(resume)
+        .some(
+          ({ method, params }) =>
+            method === "app/installed" && !params.threadId && params.forceRefresh,
+        ),
+    ).toBe(true);
+    expect(second.threadId).toBe(f.first.threadId);
+    expect(f.process.subscribedThreads.has(f.first.threadId)).toBe(true);
+    expect(
+      calls.some(({ method }) => method === "thread/unsubscribe" || method === "thread/start"),
+    ).toBe(false);
+    expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
+    expect(f.process.loadedThreads.get(second.threadId)?.apps).toMatchObject({
+      [mailId]: { enabled: true },
+    });
+  });
+
+  it("refreshes a stale startup snapshot if the cold thread no longer exists", async () => {
+    const f = await continuation(false, "cold");
+    f.process.faults.accountSnapshotCallable = false;
+    f.process.faults.missingOnResume = true;
+    const boundary = f.calls.length;
+    const second = await f.process.run();
+    const calls = f.calls.slice(boundary);
+    expect(second.threadId).not.toBe(f.first.threadId);
+    const resume = calls.findIndex((call) => call.method === "thread/resume");
+    const start = calls.findIndex((call) => call.method === "thread/start");
+    expect(resume).toBeGreaterThanOrEqual(0);
+    expect(start).toBeGreaterThan(resume);
+    expect(
+      calls
+        .slice(resume, start)
+        .filter(
+          ({ method, params }) =>
+            method === "app/installed" && !params.threadId && params.forceRefresh,
+        ),
+    ).toHaveLength(1);
+    expect(f.readBinding()?.pluginAppPolicyContext?.apps[appId]).toBeDefined();
+    expect(f.process.loadedThreads.get(second.threadId)?.apps).toMatchObject({
+      [appId]: { enabled: true },
+    });
+  });
 
   it("keeps the cold loaded thread when an optional app is disabled", async () => {
     const f = await continuation(false, "cold");
