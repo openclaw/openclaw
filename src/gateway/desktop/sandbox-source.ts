@@ -9,6 +9,7 @@ import {
 } from "../../agents/sandbox/browser-observer.js";
 import { resolveManagedWorktreeSandboxConfig } from "../../agents/sandbox/config-contract.js";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
+import { isNoVncEnabled } from "../../agents/sandbox/novnc-auth.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { resolveSandboxSession } from "../../agents/sandbox/session-selection.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
@@ -31,6 +32,13 @@ import type { DesktopSessionRegistry } from "./session-registry.js";
 
 export { SandboxBrowserLookupError } from "../../agents/sandbox/browser-observer.js";
 
+const WORKS_ELSEWHERE =
+  "This session does not work on the Gateway host now, so it has no sandbox browser to show.";
+const WORKSPACE_PENDING =
+  "This session's workspace is not ready yet, so it has no sandbox browser to show. Reopen Desktop when the workspace is ready.";
+const NOT_RUNNING =
+  "No sandbox browser runs for this session. Let the agent open a page with the browser tool, then reopen Desktop. If the agent does not have that tool, allow it first.";
+
 export async function resolveSandboxDesktopTarget(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -38,7 +46,7 @@ export async function resolveSandboxDesktopTarget(params: {
   entry: InternalSessionEntry;
   placementService?: WorkerSessionPlacementReader;
   assertCurrent: () => void;
-}) {
+}): Promise<SandboxBrowserObserverTarget | { refusal: string }> {
   const { config, agentId, sessionKey, entry } = params;
   const runtime = resolvePreparedSandboxRuntimeStatus({
     cfg: config,
@@ -46,14 +54,28 @@ export async function resolveSandboxDesktopTarget(params: {
     sessionKey,
     preparedSessionEntry: entry,
   });
-  if (
-    !runtime.sandboxed ||
-    !isToolAllowed(runtime.toolPolicy, "browser") ||
-    entry.execNode ||
-    entry.deviceFolder ||
-    entry.localWorkspaceHandoff
-  ) {
-    return undefined;
+  const { backend, browser } = resolveSandboxConfigForAgent(config, runtime.agentId);
+  let refusal: string | undefined;
+  if (!runtime.sandboxed) {
+    refusal = "This session does not run in a sandbox, so it has no sandbox browser to show.";
+  } else if (!isToolAllowed(runtime.toolPolicy, "browser")) {
+    refusal =
+      "The sandbox tool policy does not allow the browser tool for this session. Allow `browser` in `tools.sandbox.tools`, let the agent open a page, then reopen Desktop.";
+  } else if (backend !== "docker") {
+    refusal = "Desktop can show the sandbox browser only with the Docker sandbox backend.";
+  } else if (!browser.enabled) {
+    refusal =
+      "The sandbox browser is turned off for this session. Set `sandbox.browser.enabled` to `true`, let the agent open a page, then reopen Desktop.";
+  } else if (!isNoVncEnabled(browser)) {
+    refusal =
+      "The sandbox browser has no live view. Set `sandbox.browser.headless` to `false` and `sandbox.browser.noVncEnabled` to `true`, let the agent open a page, then reopen Desktop.";
+  } else if (entry.execNode || entry.deviceFolder) {
+    refusal = WORKS_ELSEWHERE;
+  } else if (entry.localWorkspaceHandoff) {
+    refusal = WORKSPACE_PENDING;
+  }
+  if (refusal !== undefined) {
+    return { refusal };
   }
   const resolved = await resolveSandboxSession({
     config,
@@ -64,8 +86,8 @@ export async function resolveSandboxDesktopTarget(params: {
     },
     preparedRuntimeStatus: runtime,
   });
-  if (!resolved || resolved.cfg.backend !== "docker" || !resolved.cfg.browser.enabled) {
-    return undefined;
+  if (!resolved) {
+    return { refusal: NOT_RUNNING };
   }
   const placement = await params.placementService?.prepareSessionPlacement?.(entry.sessionId);
   using _ = placement ? { [Symbol.dispose]: placement.release } : undefined;
@@ -75,7 +97,7 @@ export async function resolveSandboxDesktopTarget(params: {
   }
   const currentPlacement = placement?.current();
   if (currentPlacement && currentPlacement.state !== "local") {
-    return undefined;
+    return { refusal: WORKS_ELSEWHERE };
   }
   const workspaceOverride = resolveIngressWorkspaceOverrideForSessionRun({
     spawnedBy: entry.spawnedBy,
@@ -83,7 +105,7 @@ export async function resolveSandboxDesktopTarget(params: {
     cwd: entry.spawnedCwd,
   });
   if (!workspaceOverride && (entry.pendingWorktree || entry.pendingProjectGitUrl)) {
-    return undefined;
+    return { refusal: WORKSPACE_PENDING };
   }
   const workspaceDir = workspaceOverride ?? resolveAgentWorkspaceDir(config, agentId);
   using localWorkspace = entry.worktree
@@ -127,7 +149,10 @@ export async function resolveSandboxDesktopTarget(params: {
   params.assertCurrent();
   localWorkspace?.assertCurrent();
   const settledPlacement = placement?.current();
-  return settledPlacement && settledPlacement.state !== "local" ? undefined : target;
+  if (settledPlacement && settledPlacement.state !== "local") {
+    return { refusal: WORKS_ELSEWHERE };
+  }
+  return target ?? { refusal: NOT_RUNNING };
 }
 
 export function sandboxDesktopEnvironment({
@@ -148,7 +173,7 @@ export async function observeSandboxDesktop(params: {
   registry: DesktopSessionRegistry;
   control: boolean;
   requester: DesktopObserveRequester;
-  isAdmitted: () => boolean;
+  isAdmitted: () => Promise<boolean>;
   session: {
     chat: ChatRef;
     databaseIdentity: string;

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeSortedUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import {
   type EnvironmentSummary,
@@ -709,28 +710,59 @@ export const environmentsHandlers: GatewayRequestHandlers = {
       await respondUnavailableOnThrow(respond, async () => {
         const { SandboxBrowserLookupError, resolveSandboxDesktopTarget, observeSandboxDesktop } =
           await import("../desktop/sandbox-source.js");
-        const caller = await resolveSessionEnvironmentCaller(options, params.source);
-        try {
-          const entry = await caller.loadEntry();
+        const resolveTarget = async (
+          session: Awaited<ReturnType<typeof resolveSessionEnvironmentCaller>>,
+        ) => {
+          const entry = await session.loadEntry();
           const target = await resolveSandboxDesktopTarget({
             config: context.getRuntimeConfig(),
-            ...caller.identity,
+            ...session.identity,
             entry,
             placementService: context.workerSessionPlacementService,
-            assertCurrent: caller.assertCurrent,
+            assertCurrent: session.assertCurrent,
           });
-          caller.assertCurrent();
-          if (!target || !context.desktopSessionRegistry) {
-            throw new Error(
-              "No running headed sandbox browser is available for this session. It needs `headless: false` and `noVncEnabled: true`. Let the agent open a page with the browser tool, then reopen Desktop.",
-            );
+          session.assertCurrent();
+          return target;
+        };
+        const caller = await resolveSessionEnvironmentCaller(options, params.source);
+        try {
+          const target = await resolveTarget(caller);
+          if ("refusal" in target) {
+            respondError(respond, ErrorCodes.UNAVAILABLE, target.refusal);
+            return;
+          }
+          if (!context.desktopSessionRegistry) {
+            throw new Error("Desktop is unavailable on this Gateway.");
           }
           const observed = await observeSandboxDesktop({
             target,
             registry: context.desktopSessionRegistry,
             control: params.control ?? false,
             requester: connection,
-            isAdmitted: requester.isCurrent,
+            isAdmitted: async () => {
+              const opener = await resolveSessionEnvironmentCaller(
+                {
+                  ...options,
+                  signal: undefined,
+                  sessionMutationCommitGuard: undefined,
+                  sessionMutationAuthorization: undefined,
+                },
+                params.source,
+              );
+              try {
+                const current = await resolveTarget(opener);
+                return (
+                  requester.isCurrent() &&
+                  opener.identity.sessionId === caller.identity.sessionId &&
+                  isDeepStrictEqual(current, target)
+                );
+              } catch (error) {
+                warnSandboxBrowserLookupFailed(context, error);
+                return false;
+              } finally {
+                opener.release();
+              }
+            },
             session: caller,
           });
           caller.assertCurrent();

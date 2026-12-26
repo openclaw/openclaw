@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import net from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { WebSocket } from "ws";
 import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
@@ -119,17 +121,16 @@ it("discovers and observes an existing sandbox browser through the session opera
   const skillLibrarySelections = [
     { skillId: "sample-skill", revision: "a".repeat(64), name: "sample", ownerProfileId: null },
   ];
-  replaceSessionEntrySync(
-    { ...identity, storePath: config.session!.store },
-    {
-      sessionId: identity.sessionId,
-      updatedAt: 1,
-      spawnedBy: "agent:main:parent",
-      spawnedWorkspaceDir: workspace,
-      spawnedCwd: path.join(workspace, "nested"),
-      skillLibrarySelections,
-    },
-  );
+  const sessionStore = { ...identity, storePath: config.session!.store };
+  const storedEntry = {
+    sessionId: identity.sessionId,
+    updatedAt: 1,
+    spawnedBy: "agent:main:parent",
+    spawnedWorkspaceDir: workspace,
+    spawnedCwd: path.join(workspace, "nested"),
+    skillLibrarySelections,
+  };
+  replaceSessionEntrySync(sessionStore, storedEntry);
   config.agents = {
     ...config.agents,
     defaults: {
@@ -416,6 +417,55 @@ it("discovers and observes an existing sandbox browser through the session opera
     expect(JSON.stringify(result)).not.toContain("example1");
     expect(result).not.toHaveProperty("vncPassword");
     const observerUrl = await startObserveGateway(cleanup, desktopSessionRegistry);
+    const issueTicket = async (control: boolean) => {
+      const [issued, ticket] = await invokeEnvironment(
+        "desktop.observe",
+        { source: { kind: "sandbox", sessionKey: identity.sessionKey }, control },
+        context,
+        client,
+      );
+      expect(issued).toBe(true);
+      return observerUrl + ticket.wsPath;
+    };
+    const denied = structuredClone(config);
+    denied.tools = { sandbox: { tools: { deny: ["browser"] } } };
+    const disabledBrowser = structuredClone(config);
+    disabledBrowser.agents!.defaults!.sandbox!.browser!.enabled = false;
+    const headless = structuredClone(config);
+    headless.agents!.defaults!.sandbox!.browser!.headless = true;
+    const unsandboxed = structuredClone(config);
+    unsandboxed.agents!.defaults!.sandbox!.mode = "off";
+    execute.mockClear();
+    for (const [changed, reason] of [
+      [denied, "does not allow the browser tool"],
+      [disabledBrowser, "is turned off"],
+      [headless, "has no live view"],
+      [unsandboxed, "does not run in a sandbox"],
+    ] as const) {
+      const tickets = [await issueTicket(false), await issueTicket(true)];
+      execute.mockClear();
+      runtimeConfig = changed;
+      for (const ticket of tickets) {
+        await expectUnauthorizedUpgrade(ticket, cleanup);
+      }
+      await expectObserveRefused(reason);
+      await expectWorkerStatusWithoutSandbox();
+      expect(execute).not.toHaveBeenCalled();
+      runtimeConfig = config;
+    }
+    const allowed = new WebSocket(await issueTicket(false));
+    await once(allowed, "open");
+    allowed.terminate();
+    const beforeMove = await issueTicket(false);
+    replaceSessionEntrySync(sessionStore, { ...storedEntry, execNode: "example-node" });
+    await expectUnauthorizedUpgrade(beforeMove, cleanup);
+    await expectObserveRefused("does not work on the Gateway host");
+    replaceSessionEntrySync(sessionStore, storedEntry);
+    const beforeStop = await issueTicket(false);
+    inspect.State.Running = false;
+    await expectUnauthorizedUpgrade(beforeStop, cleanup);
+    await expectObserveRefused("No sandbox browser runs for this session");
+    inspect.State.Running = true;
     await resetSessionEntryLifecycle({
       agentId: identity.agentId,
       storePath: config.session!.store!,
@@ -427,22 +477,6 @@ it("discovers and observes an existing sandbox browser through the session opera
       }),
     });
     await expectUnauthorizedUpgrade(observerUrl + result.wsPath, cleanup);
-    config.agents.defaults!.sandbox!.browser!.enabled = false;
-    execute.mockClear();
-    const [disabled, , error] = await invokeEnvironment(
-      "desktop.observe",
-      {
-        source: { kind: "sandbox", sessionKey: identity.sessionKey },
-      },
-      context,
-      client,
-    );
-    expect(disabled).toBe(false);
-    expect(error.message).toContain("No running headed sandbox browser");
-    expect(execute).not.toHaveBeenCalled();
-
-    config.agents.defaults!.sandbox!.browser!.enabled = true;
-
     const agentWorkspace = path.join(workspace, "this-agent");
     const otherWorkspace = path.join(workspace, "other-agent");
     runtimeConfig = structuredClone(config);

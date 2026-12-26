@@ -165,6 +165,8 @@ The browser opens view-only. Choose **Take control** to use the keyboard and poi
 
 - Opening Desktop does not start a browser. Let the agent open a page first, then open or reopen
   Desktop.
+- Desktop checks the session, its settings and the browser again when a view starts. When they no
+  longer allow the view, **Reconnect** names the reason.
 - A tab that the agent opens comes to the front. After the agent closes its tabs, the pane shows an
   empty tab.
 - Taking control does not pause the agent. Stop its run first if it is still working.

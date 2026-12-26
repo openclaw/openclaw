@@ -103,7 +103,7 @@ it("authenticates single-use observations on the current noVNC port and closes t
     },
     registry,
     requester: { connId: "sandbox-operator", isCurrent: () => true },
-    isAdmitted: () => admitted,
+    isAdmitted: async () => admitted,
     session: {
       chat,
       databaseIdentity,

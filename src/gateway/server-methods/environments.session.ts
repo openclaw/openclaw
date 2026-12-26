@@ -305,22 +305,25 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
               sandboxDesktopEnvironment,
             } = await import("../desktop/sandbox-source.js");
             const entry = await caller.loadEntry();
-            const target = await resolveSandboxDesktopTarget({
+            const offered = await resolveSandboxDesktopTarget({
               config: context.getRuntimeConfig(),
               ...caller.identity,
               entry,
               placementService: context.workerSessionPlacementService,
               assertCurrent: caller.assertCurrent,
-            }).catch((error: unknown) => {
-              if (error instanceof SandboxBrowserLookupError) {
-                if (error.cause) {
-                  warnSandboxBrowserLookupFailed(context, error);
+            }).then(
+              (target) => !("refusal" in target),
+              (error: unknown) => {
+                if (error instanceof SandboxBrowserLookupError) {
+                  if (error.cause) {
+                    warnSandboxBrowserLookupFailed(context, error);
+                  }
+                  return true;
                 }
-                return true;
-              }
-              throw error;
-            });
-            if (target) {
+                throw error;
+              },
+            );
+            if (offered) {
               sandboxBrowser = {
                 sessionId: caller.identity.sessionId,
                 environment: sandboxDesktopEnvironment(caller.identity),

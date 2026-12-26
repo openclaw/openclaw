@@ -55,7 +55,7 @@ type DesktopObserverTokenEntry = {
   attachment: DesktopRfbAttachment;
   preauth?: RfbPreauthDescriptor;
   requester?: DesktopObserveRequester;
-  isAdmitted?: () => boolean;
+  isAdmitted?: () => Promise<boolean>;
   onAbandon?: () => Promise<void>;
   release?: () => void;
   audio?: ReturnType<typeof mintDesktopAudioObserver>;
@@ -80,7 +80,7 @@ export function mintDesktopObserverToken(params: {
   attachment: DesktopRfbAttachment;
   preauth?: RfbPreauthDescriptor;
   requester?: DesktopObserveRequester;
-  isAdmitted?: () => boolean;
+  isAdmitted?: () => Promise<boolean>;
   onAbandon?: () => Promise<void>;
   release?: () => void;
   nowMs?: number;
@@ -178,13 +178,15 @@ class WebSocketPreauthPeer extends RfbPreauthBuffer implements RfbPreauthPeer {
   }
 }
 
+type DesktopObserveDeps = {
+  registry: Pick<DesktopSessionRegistry, "attachObserver" | "claimStream">;
+};
+
 export function handleDesktopObserveUpgrade(
   req: IncomingMessage,
   socket: Duplex,
   head: Buffer,
-  deps: {
-    registry: Pick<DesktopSessionRegistry, "attachObserver" | "claimStream">;
-  },
+  deps: DesktopObserveDeps,
 ): boolean {
   const resource = new URL(req.url ?? "/", "http://127.0.0.1");
   if (resource.pathname !== DESKTOP_OBSERVE_PATH) {
@@ -194,16 +196,42 @@ export function handleDesktopObserveUpgrade(
   const ingress = getRemoteControlUiIngressContext(req);
   const entry = observerTokens.consume(token);
   const isCurrent = () => hasCurrentDesktopObserveRequester(entry?.requester, req);
-  if (!entry || entry.isAdmitted?.() === false || !isCurrent()) {
+  const reject = () => {
     entry?.audio?.close();
     entry?.release?.();
     rejectWebSocketUpgrade(socket, { status: 401 });
+  };
+  if (!entry || !isCurrent()) {
+    reject();
     return true;
   }
-  const release = entry.release;
-  if (release) {
-    socket.once("close", release);
+  if (entry.release) {
+    socket.once("close", entry.release);
   }
+  const accept = () => acceptDesktopObserver(req, socket, head, deps, entry);
+  if (entry.isAdmitted) {
+    void entry
+      .isAdmitted()
+      .then(
+        (admitted) => (admitted && isCurrent() && !ingress?.signal.aborted ? accept() : reject()),
+        reject,
+      );
+  } else {
+    accept();
+  }
+  return true;
+}
+
+function acceptDesktopObserver(
+  req: IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+  deps: DesktopObserveDeps,
+  entry: DesktopObserverTokenEntry,
+): void {
+  const ingress = getRemoteControlUiIngressContext(req);
+  const isCurrent = () => hasCurrentDesktopObserveRequester(entry.requester, req);
+  const release = entry.release;
   desktopObserverWss.handleUpgrade(req, socket, head, (ws) => {
     if (release) {
       socket.off("close", release);
@@ -399,5 +427,4 @@ export function handleDesktopObserveUpgrade(
       }
     })();
   });
-  return true;
 }
