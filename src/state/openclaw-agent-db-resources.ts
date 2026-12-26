@@ -170,7 +170,15 @@ export function registerOpenClawAgentDatabaseAsyncResource(
   creationOptions?: OpenClawAgentDatabaseOptions,
 ): () => void {
   return registerAgentDatabaseResource(
-    { ...resource, ownership: "known", agentId: normalizeAgentId(resource.agentId) },
+    {
+      ownership: "known",
+      agentId: normalizeAgentId(resource.agentId),
+      path: resource.path,
+      revoke: resource.revoke.bind(resource),
+      close: resource.close.bind(resource),
+      retireBeforeIdleWriter: resource.retireBeforeIdleWriter,
+      retireAfterResources: resource.retireAfterResources,
+    },
     creationOptions,
   );
 }
