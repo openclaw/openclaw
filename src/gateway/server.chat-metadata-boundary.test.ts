@@ -46,6 +46,7 @@ afterAll(async () => {
   minimalGatewayEnv?.restore();
 });
 
+const other = { id: "alternate", name: "Alternate" };
 const boundaryConfig = (missingOwner = false) =>
   ({
     agents: {
@@ -61,10 +62,7 @@ const boundaryConfig = (missingOwner = false) =>
       providers: {
         openai: {
           baseUrl: "https://openai.example.com/v1",
-          models: [
-            { id: "gpt-boundary", name: "GPT Boundary" },
-            { id: "alternate", name: "Alternate" },
-          ],
+          models: [{ id: "gpt-boundary", name: "GPT Boundary" }, other],
         },
       },
     },

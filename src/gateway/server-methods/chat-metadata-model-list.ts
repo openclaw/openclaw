@@ -141,7 +141,7 @@ export function retainPublishedModelsList(
       const pending = pendingProviders?.filter(keep);
       const { config, agentId, authStore } = current;
       const scope = (cfg: OpenClawConfig) => [cfg.agents, cfg.plugins, cfg.models?.mode];
-      if (!isDeepStrictEqual(scope(config), scope(previous.config))) {
+      if (!recording || !isDeepStrictEqual(scope(config), scope(previous.config))) {
         return pending;
       }
       const agentDir = resolveEffectiveAgentDir(config, agentId);
@@ -155,19 +155,15 @@ export function retainPublishedModelsList(
       const profiles = Object.values(authStore.profiles).map(({ provider }) => provider);
       const env = collectConfigRuntimeEnvVars(config);
       const present = (key: string) => normalizeOptionalSecretInput(process.env[key]) ?? env[key];
-      const metadataSnapshot = recording?.projector.metadataSnapshot;
-      const vars =
-        metadataSnapshot &&
-        resolveProviderEnvAuthLookupMaps({
-          config,
-          metadataSnapshot,
-          includeUntrustedWorkspacePlugins: false,
-        }).envCandidateMap;
-      const supplied = Object.keys(vars ?? {}).filter((id) => vars?.[id]?.some(present));
+      const { envCandidateMap: vars } = resolveProviderEnvAuthLookupMaps({
+        config,
+        metadataSnapshot: recording.projector.metadataSnapshot,
+        includeUntrustedWorkspacePlugins: false,
+      });
+      const supplied = Object.keys(vars).filter((id) => vars[id]?.some(present));
       const candidates = keys.concat(profiles, supplied).map(normalizeProviderId);
-      const policy = recording && parseConfiguredModelVisibilityEntries(recording.params);
-      const added = (id: string) =>
-        policy && (!policy.hasEntries || policy.providerWildcards.has(id));
+      const policy = parseConfiguredModelVisibilityEntries(recording.params);
+      const added = (id: string) => !policy.hasEntries || policy.providerWildcards.has(id);
       const rotating = candidates.filter((id) => (kept.has(id) || added(id)) && !keep(id));
       return rotating.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;
     },

@@ -160,11 +160,11 @@ describe("operator model discovery at registered reads", () => {
         return;
       }
       f.client.connect.caps = ["model-selection-policy"];
-      const extra = source === "alternate" ? "extra/*" : "extra/new";
+      const extra = source === "alternate" ? "aux/a*" : source === "user" ? "aux/b*" : "aux/a1";
       const allow = ["example/primary", "custom-choice", extra];
       f.role.modelPolicy = { sourceAgent: "main", allow };
       const defaults = expectDefined(f.cfg.agents?.defaults, "agent defaults");
-      defaults.modelPolicy = { allow: ["example/*", "extra/*"] };
+      defaults.modelPolicy = { allow: ["example/*", "aux/a*"] };
       if (source === "role") {
         const model = { primary: "example/custom", fallbacks: ["example/primary"] };
         expectDefined(f.cfg.agents?.entries, "agents").voice = { model };
@@ -216,7 +216,7 @@ describe("operator model discovery at registered reads", () => {
         return {
           models: [primary, voice],
           accountSelection: { kind: "automatic", label: "Automatic" },
-          pendingProviders: ["extra"],
+          pendingProviders: ["aux"],
         };
       };
       const full = response(await f.request("models.list", { ...scope, view: "configured" }));
@@ -226,7 +226,8 @@ describe("operator model discovery at registered reads", () => {
       const expected = { provider: "example", id: "custom", input: ["text", "audio"] };
       expect(composer.currentModel).toMatchObject(expected);
       expect(composer.recording).toEqual({ supported: true, revision: expect.any(String) });
-      expect(composer).toMatchObject({ hasChoices: !native, pending: source !== "role" });
+      const pending = source !== "role" && source !== "user";
+      expect(composer).toMatchObject({ hasChoices: !native, pending });
       expect(composer.recording).toEqual(full.recording);
       expect(composer.sessionModelRevision).toEqual(full.sessionModelRevision);
       expect(composer).not.toHaveProperty("accountSelection");

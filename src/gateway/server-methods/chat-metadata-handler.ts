@@ -209,8 +209,7 @@ export const handleChatMetadataRequest = createPreparedReadHandler(
             assertCurrent();
             const cfg = context.getRuntimeConfig();
             if (typeof metadata === "function") {
-              respond(true, metadata(cfg));
-              return;
+              return respond(true, metadata(cfg));
             }
             const policy =
               metadata.models &&

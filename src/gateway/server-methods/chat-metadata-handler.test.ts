@@ -4,11 +4,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
-import {
-  PreparedModelRuntimeOwnerNotPublishedError,
-  PreparedModelRuntimePublicationSupersededError as SupersededError,
-} from "../../agents/prepared-model-runtime.errors.js";
-import * as modelRuntime from "../../agents/prepared-model-runtime.js";
+import { PreparedModelRuntimePublicationSupersededError as SupersededError } from "../../agents/prepared-model-runtime.errors.js";
+import * as runtime from "../../agents/prepared-model-runtime.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -289,10 +286,10 @@ describe("chat metadata ownership", () => {
       }
       expect(load).not.toHaveBeenCalled();
       const read = () => request({ mode: "composer", sessionKey });
-      load.mockRejectedValueOnce(new PreparedModelRuntimeOwnerNotPublishedError("Starting"));
+      load.mockRejectedValueOnce(new runtime.PreparedModelRuntimeOwnerNotPublishedError("Busy"));
       const starting = expect.objectContaining({ code: "UNAVAILABLE", retryable: true });
       expect(await read()).toHaveBeenCalledExactlyOnceWith(false, undefined, starting);
-      using recover = vi.spyOn(modelRuntime, "ensureGatewayPreparedModelRuntimeReady");
+      using recover = vi.spyOn(runtime, "ensureGatewayPreparedModelRuntimeReady");
       recover.mockRejectedValueOnce(new Error("Retry later"));
       load.mockResolvedValue({ models: [] });
       const empty = expect.objectContaining({ currentModel: null });
