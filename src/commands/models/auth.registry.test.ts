@@ -302,6 +302,7 @@ it("offline allowlist hint covers aliases and method labels", async () => {
         provider: "fixture-canonical",
         method: "device",
         choiceId: "fixture-canonical-device",
+        choiceLabel: "Fixture menu label",
         appGuidedAuth: "device-code",
       },
     ],
@@ -349,6 +350,15 @@ it("offline allowlist hint covers aliases and method labels", async () => {
       mode: "offline",
     }),
   ).toMatch(hint);
+  expect(
+    resolveAllowlistBlockedProviderHint({
+      provider: "fixture-canonical",
+      method: "Fixture menu label",
+      config,
+      workspaceDir: root,
+      mode: "offline",
+    }),
+  ).toMatch(/and retry/);
 });
 
 it("offline allowlist diagnostic names an alias with an explicit method", async () => {
@@ -441,7 +451,10 @@ it("offline allowlist diagnostic names a catalog-only provider", async () => {
   writeFixtureJsonSync(path.join(pluginDir, "openclaw.plugin.json"), {
     id: "allowlist-catalog-fixture",
     providers: ["fixture-byteplus", "fixture-byteplus-plan"],
-    providerAuthAliases: { "fixture-byteplus-plan": "fixture-byteplus" },
+    providerAuthAliases: {
+      "fixture-byteplus-plan": "fixture-byteplus",
+      "fixture-auth-alias": "fixture-byteplus",
+    },
     setup: { providers: [{ id: "fixture-byteplus", envVars: ["FIXTURE_BYTEPLUS_API_KEY"] }] },
     providerAuthChoices: [
       {
@@ -489,12 +502,16 @@ it("offline allowlist diagnostic names a catalog-only provider", async () => {
       prompter: createWizardPrompter({}),
     }),
   ).rejects.toThrow(/installed but blocked by `plugins\.allow`.*"allowlist-catalog-fixture"/);
-  expect(
-    resolveAllowlistBlockedProviderHint({
-      provider: "fixture-byteplus-plan",
-      config,
-      workspaceDir: root,
-      mode: "offline",
-    }),
-  ).not.toMatch(/to enable sign-in/);
+  for (const provider of ["fixture-byteplus-plan", "fixture-auth-alias"]) {
+    expect(
+      resolveAllowlistBlockedProviderHint({
+        provider,
+        config,
+        workspaceDir: root,
+        mode: "offline",
+      }),
+    ).toMatch(
+      /Add "allowlist-catalog-fixture" to `plugins\.allow`, then sign in with `--provider fixture-byteplus`\.$/,
+    );
+  }
 });

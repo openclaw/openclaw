@@ -14,6 +14,7 @@ import {
   isProviderCliLoginChoiceStartable,
   matchesProviderLoginMethod,
 } from "../../plugins/provider-login-options.js";
+import { resolveOwningPluginIdsForProvider } from "../../plugins/providers.js";
 import { resolvePluginProvidersCore } from "../../plugins/providers.runtime.js";
 import {
   resolvePluginSetupProviderCore,
@@ -132,10 +133,15 @@ export function resolveAllowlistBlockedProviderHint(params: {
       config: params.config,
       workspaceDir: params.workspaceDir,
     });
-    const ownerIds = snapshot.declaredProviderOwners.get(normalized);
-    if (!ownerIds || ownerIds.size === 0) {
-      return undefined;
-    }
+    const ownerIds =
+      snapshot.declaredProviderOwners.get(normalized) ??
+      resolveOwningPluginIdsForProvider({
+        provider: normalized,
+        config: params.config,
+        workspaceDir: params.workspaceDir,
+        manifestRegistry: snapshot.manifestRegistry,
+      }) ??
+      [];
     const normalizedConfig = normalizePluginsConfig(params.config.plugins);
     const blockedOwners = [...ownerIds].filter((id) => {
       const plugin = snapshot.byPluginId.get(id);
@@ -184,11 +190,25 @@ export function resolveAllowlistBlockedProviderHint(params: {
     }
     const isCredentialOnlySetupProvider = blockedOwners.some((id) =>
       (snapshot.byPluginId.get(id)?.setup?.providers ?? []).some(
-        (setup) => normalizeProviderId(setup.id) === normalized && (setup.authMethods?.length ?? 0) > 0,
+        (setup) =>
+          normalizeProviderId(setup.id) === normalized && (setup.authMethods?.length ?? 0) > 0,
       ),
     );
     if (choices.length === 0 && isCredentialOnlySetupProvider) {
       return undefined;
+    }
+    if (choices.length === 0) {
+      const authTarget = blockedOwners
+        .flatMap((id) => Object.entries(snapshot.byPluginId.get(id)?.providerAuthAliases ?? {}))
+        .find(([alias]) => normalizeProviderId(alias) === normalized)?.[1];
+      if (
+        typeof authTarget === "string" &&
+        allChoices.some(
+          (choice) => normalizeProviderId(choice.providerId) === normalizeProviderId(authTarget),
+        )
+      ) {
+        return `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\`, then sign in with \`--provider ${authTarget}\`.`;
+      }
     }
     if (method === "device-code") {
       const ambiguousMethods = [
@@ -204,9 +224,7 @@ export function resolveAllowlistBlockedProviderHint(params: {
       }
     }
     const methodConfirmed =
-      !method ||
-      choices.some((choice) => matchesProviderLoginMethod(choice, method)) ||
-      choices.some((choice) => choice.choiceLabel.toLowerCase() === method);
+      !method || choices.some((choice) => matchesProviderLoginMethod(choice, method));
     if (
       choices.length > 0 &&
       methodConfirmed &&
