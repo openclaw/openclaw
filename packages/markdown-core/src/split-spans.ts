@@ -29,14 +29,14 @@ export type MarkdownSplitSpans = {
 
 const BYTE_ORDER_MARK_RE = /^\uFEFF/;
 const FENCE_OPENING_RE = /^(`{3,}|~{3,}).*/;
-const FENCE_CLOSING_RE = /^(`{3,}|~{3,})\s*$/;
 const TOP_LEVEL_INDENT_RE = /^ {0,3}$/;
-const NEXT_FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/m;
+const ADJACENT_CLOSER_RE = /^[^\S\r\n]*\r?\n(?:[ \t]*\r?\n)* {0,3}(`{3,}|~{3,})[ \t]*(?=\r?\n|$)/;
 const JOINS_PRECEDING_PARAGRAPH_RE =
   /^((?: {0,3}> ?)*) {0,3}(?:(?!1[.)])\d+[.)](?=\s|$)|[-=]+\s*$)/;
 
 export function findMarkdownSplitSpans(markdown: string): MarkdownSplitSpans {
   const lines = new Map<number, ContainerLine>();
+  const fencedCode = new WeakMap<MarkdownCode, boolean>();
   const scanIndent = createIndentScanner(markdown, lines);
   const tree = fromMarkdown(markdown.replace(BYTE_ORDER_MARK_RE, " "), {
     mdastExtensions: [
@@ -46,23 +46,31 @@ export function findMarkdownSplitSpans(markdown: string): MarkdownSplitSpans {
           linePrefix: scanIndent,
           listItemIndent: scanIndent,
           listItemPrefix: scanIndent,
+          codeFencedFence() {
+            const node = this.stack.findLast((entry) => entry.type === "code");
+            if (node) {
+              fencedCode.set(node, fencedCode.has(node));
+            }
+          },
         },
       },
     ],
   });
   const listItems: SourceSpan[] = [];
   const nestedFences: MarkdownSplitFence[] = [];
-  const allFencesClose = !scanFenceSpans(markdown).state.open;
   const pending: MarkdownNode[] = [tree];
   for (let node = pending.pop(); node; node = pending.pop()) {
     if (node.type === "listItem") {
       const start = node.position?.start.offset ?? 0;
       listItems.push({ start, end: findContentEnd(markdown, node) });
     }
-    const fence =
-      node.type === "code" ? readNestedFence(markdown, node, lines, allFencesClose) : undefined;
-    if (fence) {
-      nestedFences.push(fence);
+    if (node.type === "code") {
+      const hasCloser = fencedCode.get(node);
+      const fence =
+        hasCloser === undefined ? undefined : readNestedFence(markdown, node, lines, hasCloser);
+      if (fence) {
+        nestedFences.push(fence);
+      }
     }
     for (const child of "children" in node ? node.children : []) {
       pending.push(child);
@@ -122,7 +130,7 @@ function readNestedFence(
   markdown: string,
   node: MarkdownCode,
   lines: Map<number, ContainerLine>,
-  allFencesClose: boolean,
+  hasCloser: boolean,
 ): MarkdownSplitFence | undefined {
   const { start, end } = node.position ?? {};
   const line = lines.get(start?.line ?? 0);
@@ -131,17 +139,11 @@ function readNestedFence(
     return undefined;
   }
   const contentEnd = findContentEnd(markdown, node);
-  const closing =
-    end?.line === start?.line
-      ? undefined
-      : FENCE_CLOSING_RE.exec(markdown.slice(lines.get(end?.line ?? 0)?.end, end?.offset));
-  const endsWithContainer = !closing?.[1]?.startsWith(marker);
+  const endsWithContainer = !hasCloser;
   const isTopLevelIndent = TOP_LEVEL_INDENT_RE.test(markdown.slice(line.start, start?.offset));
-  if (
-    endsWithContainer &&
-    isTopLevelIndent &&
-    closesOutsideList(markdown.slice(contentEnd), marker, allFencesClose)
-  ) {
+  const adjacentCloser =
+    endsWithContainer && ADJACENT_CLOSER_RE.exec(markdown.slice(contentEnd))?.[1];
+  if (isTopLevelIndent && adjacentCloser && adjacentCloser.startsWith(marker)) {
     return undefined;
   }
   const trailingCodeSpace = endsWithContainer
@@ -170,22 +172,6 @@ function readNestedFence(
     endsWithContainer,
     ownIndent,
   };
-}
-
-/**
- * Replies often leave the list's indent out for the closing line, or for the code too.
- * The line scan still pairs that line with its fence when the rest of the
- * fences balance or no content comes between the list and the closer.
- */
-function closesOutsideList(rest: string, marker: string, allFencesClose: boolean): boolean {
-  const match = NEXT_FENCE_LINE_RE.exec(rest);
-  const [, nextMarker = "", info = ""] = match ?? [];
-  return (
-    match !== null &&
-    nextMarker.startsWith(marker) &&
-    !info.trim() &&
-    (allFencesClose || !rest.slice(0, match.index).trim())
-  );
 }
 
 export function continueMarkdownFence(

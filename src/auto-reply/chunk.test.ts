@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { scanFenceSpans } from "../../packages/markdown-core/src/fences.js";
+import { findMarkdownSplitSpans } from "../../packages/markdown-core/src/split-spans.js";
 import { hasBalancedFences } from "../test-utils/chunk-test-helpers.js";
 import {
   chunkByNewline,
@@ -267,9 +269,9 @@ describe("chunkMarkdownText", () => {
       ["- Run:\n", "```sh\nif ready; then\n  echo go\n```", "```sh\nfi\n```\n\nThen check."],
     ],
     [
-      "a list item with code that loses its indent after a blank line",
+      "a list item that ends when its content dedents after a blank line",
       "- Run:\n\n  ```sh\n  echo one\n  echo two\n\necho three\n  ```\n\nThen check.",
-      ["- Run:\n", "```sh\necho one\necho two\n\n```", "```sh\necho three\n  ```\n", "Then check."],
+      ["- Run:\n", "```sh\necho one\necho two\n```\n", "echo three\n  ```\n\nThen check."],
     ],
     [
       "a list item without a closing fence before the next block",
@@ -321,14 +323,28 @@ describe("chunkMarkdownText", () => {
     expectFencesBalanced(chunks, 4_000);
   });
 
-  it("keeps dedented prose and a later fenced block outside a detached list fence", () => {
-    const prose = "After the list.";
-    const tail = `${prose}\n\n\`\`\`\nother code\n\`\`\``;
-    const text = `- Run:\n  \`\`\`sh\n  ${"x".repeat(4_100)}\n${tail}`;
+  it.each(["", "\n\n```\nfinal code"])(
+    "keeps dedented prose and later fences outside a detached list fence (%j)",
+    (suffix) => {
+      const tail = `After the list.\n\n\`\`\`\nother code\n\`\`\`${suffix}`;
+      const text = `- Run:\n  \`\`\`sh\n  ${"x".repeat(4_100)}\n${tail}`;
+      const chunks = chunkMarkdownText(text, 4_000);
+
+      expect(chunks.at(-1)).toContain(`\n\`\`\`\n${tail}`);
+      expectFencesBalanced(chunks.slice(0, -1), 4_000);
+    },
+  );
+
+  it("treats backticks followed by a nonbreaking space as code inside a list fence", () => {
+    const text = `10. Run:\n    \`\`\`sh\n    ${"x".repeat(4_100)}\n    \`\`\`\u00a0\n11. Done`;
     const chunks = chunkMarkdownText(text, 4_000);
 
-    expect(chunks.at(-1)).toContain(`\n\`\`\`\n${tail}`);
-    expectFencesBalanced(chunks, 4_000);
+    expect(findMarkdownSplitSpans(text).fences[0]?.endsWithContainer).toBe(true);
+    expect(chunks.at(-1)).toContain("\n```\u00a0\n```\n11. Done");
+    for (const chunk of chunks) {
+      expect(scanFenceSpans(chunk).state.open).toBeUndefined();
+      expect(chunk.length).toBeLessThanOrEqual(4_000);
+    }
   });
 
   runChunkCases(chunkMarkdownText, [

@@ -149,7 +149,16 @@ export function chunkByNewline(
 export function chunkByParagraph(
   text: string,
   limit: number,
-  opts?: { splitLongParagraphs?: boolean; keepMarkdownListFences?: boolean },
+  opts?: { splitLongParagraphs?: boolean },
+): string[] {
+  return packParagraphs(text, limit, opts?.splitLongParagraphs !== false);
+}
+
+function packParagraphs(
+  text: string,
+  limit: number,
+  splitLongParagraphs: boolean,
+  keepMarkdownListFences = false,
 ): string[] {
   if (!text) {
     return [];
@@ -157,7 +166,6 @@ export function chunkByParagraph(
   if (limit <= 0) {
     return [text];
   }
-  const splitLongParagraphs = opts?.splitLongParagraphs !== false;
 
   let normalizationCodeRegions: ReturnType<typeof findCodeRegions> | undefined;
   const paragraphNormalized = text.replace(/\u2029/g, (separator: string, index: number) =>
@@ -188,7 +196,7 @@ export function chunkByParagraph(
       ? normalizationCodeRegions
       : findCodeRegions(normalized);
   const listFenceRegions =
-    opts?.keepMarkdownListFences && /`{3}|~{3}/.test(normalized)
+    keepMarkdownListFences && /`{3}|~{3}/.test(normalized)
       ? findMarkdownSplitSpans(normalized).fences.flatMap((fence) => {
           const itemStart = fence.containers?.find(
             (container) => container.itemStart !== undefined,
@@ -255,10 +263,7 @@ export function chunkTextWithMode(text: string, limit: number, mode: ChunkMode):
 export function chunkMarkdownTextWithMode(text: string, limit: number, mode: ChunkMode): string[] {
   const normalizedLimit = normalizeChunkLimit(limit);
   if (mode === "newline") {
-    const paragraphChunks = chunkByParagraph(text, normalizedLimit, {
-      splitLongParagraphs: false,
-      keepMarkdownListFences: true,
-    });
+    const paragraphChunks = packParagraphs(text, normalizedLimit, false, true);
     return paragraphChunks.flatMap((chunk) => chunkMarkdownText(chunk, normalizedLimit));
   }
   return chunkMarkdownText(text, normalizedLimit);
