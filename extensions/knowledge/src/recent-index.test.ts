@@ -623,6 +623,24 @@ it("lists only claims recorded in the last 14 days, whatever number of old ones 
   expect(scanned).toContain(`- fact: ${text}`);
 });
 
+it("keeps a recent page when many newer claims follow it", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Healthy page");
+  const text = "The ferry leaves at nine.";
+  const { id, raw } = await claim(f, text);
+  for (let n = 0; n < 200; n++) {
+    await writeFile(
+      path.join(f.root, "private", "claims", `newer-${n}.md`),
+      raw!.replaceAll(id, randomUUID()).replaceAll(text, `Newer claim ${n}`),
+    );
+  }
+  await search(f);
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("- note: Healthy page");
+  expect(index).toContain("- fact: Newer claim");
+});
+
 it("keeps a recent claim when many newer pages follow it", async () => {
   const f = await memoryFixture(tempDirs);
   await claim(f, "The ferry leaves at nine.");

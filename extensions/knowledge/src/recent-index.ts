@@ -342,11 +342,10 @@ export function readRecentIndex(
       }
     }
   };
-  let extra = 0;
   for (const id of new Set(rows.map((row) => row.id))) {
     const claimsDone = claims.size >= MAX_CLAIMS;
     const pagesDone = pages.size >= MAX_PAGES;
-    if (records.full || (claimsDone && (pagesDone || extra++ >= MAX_CHECKED_RECORDS))) {
+    if (records.full || (claimsDone && pagesDone)) {
       break;
     }
     // Skip what cannot be listed before it counts against the limits.
@@ -360,9 +359,9 @@ export function readRecentIndex(
     }
     add(id);
   }
-  // A recent claim may lie behind the limits.
+  // Another recent record may lie behind the limits.
   if (
-    claims.size < MAX_CLAIMS &&
+    (claims.size < MAX_CLAIMS || pages.size < MAX_PAGES) &&
     (records.full || (newest.length === HISTORY_ROWS && isRecent(rows.at(-1)!.at, asOf)))
   ) {
     throw new ScanRequired();
