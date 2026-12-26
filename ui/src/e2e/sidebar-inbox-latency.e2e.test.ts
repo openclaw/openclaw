@@ -10,7 +10,11 @@ import { createSidebarCustomizationSuite } from "./sidebar-customization.test-su
 
 const suite = createSidebarCustomizationSuite("Control UI Inbox opening latency");
 
-async function expectInboxOnNextFrame(page: Page, populated: boolean) {
+async function expectInboxOnNextFrame(
+  page: Page,
+  populated: boolean,
+  whileOpen?: () => Promise<unknown>,
+) {
   const frame = await page.locator(".sidebar-issues-button").evaluate(
     (button) =>
       new Promise<{ visible: boolean; hasItem: boolean; hasSkeleton: boolean }>((resolve) => {
@@ -37,6 +41,7 @@ async function expectInboxOnNextFrame(page: Page, populated: boolean) {
   if (!populated) {
     await page.locator(".sidebar-issues-panel__empty").waitFor();
   }
+  await whileOpen?.();
   await page.keyboard.press("Escape");
   await page.locator("#sidebar-issues-panel").waitFor({ state: "detached" });
 }
@@ -163,11 +168,12 @@ suite.define(() => {
         await page.locator(".sidebar-issues-button").waitFor();
         await expectInboxOnNextFrame(page, populated);
 
-        const reads = await gateway.getRequests("cron.list");
-        await gateway.deferNext("cron.list");
+        const match = { agentId: "main" };
+        const after = await gateway.deferNext("cron.list", match);
         await gateway.emitGatewayEvent("cron.inventory.changed", {});
-        await gateway.waitForRequest("cron.list", { after: reads.length });
-        await expectInboxOnNextFrame(page, populated);
+        await expectInboxOnNextFrame(page, populated, () =>
+          gateway.waitForRequest("cron.list", { match, after }),
+        );
         await gateway.resolveDeferred("cron.list");
       },
     );

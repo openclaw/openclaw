@@ -528,6 +528,26 @@ async function restoreCachedRows(
 }
 
 describe("sidebar projection memo", () => {
+  it("keeps authorized worktree summaries before the first live badge binding", async () => {
+    const { sidebar, gateway } = await mount([session("plain")]);
+    const method = "controlUi.sessionPullRequests.subscribe";
+    const badges = getAppSidebarOwner(sidebar.hostElement)!.sessionPullRequests;
+    const initial = { numbers: [7], state: "open" as const };
+    const read = () => badges.summary(key("plain"), "work", initial);
+    await update(sidebar, () =>
+      gateway.publish({ hello: gatewayHelloForMethods([method], ["operator.read"]) }),
+    );
+    expect(read()).toEqual(initial);
+    await update(sidebar, () =>
+      gateway.publish({ hello: gatewayHelloForMethods([method], ["operator.sessions.read"]) }),
+    );
+    expect(read()).toBeUndefined();
+    await update(sidebar, () =>
+      gateway.publish({ hello: gatewayHelloForMethods([], ["operator.read"]) }),
+    );
+    expect(read()).toBeUndefined();
+  });
+
   it("only watches rows with a PR summary, repository or delegated work for badges", async () => {
     const rows = Array.from({ length: 42 }, (_, index) =>
       session("plain-" + index, { updatedAt: 100 - index }),

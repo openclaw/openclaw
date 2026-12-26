@@ -245,8 +245,9 @@ export function ChatDetails(props: ChatDetailsViewProps) {
         : undefined
       : trigger;
   let progressMenu: MenuHandle | undefined;
-  const isDesktopWaitingForDetails = () =>
-    desktop() && isPresented() && !props.contentPending && wantsPanel() && !available();
+  const needsDesktopDiscovery = () =>
+    desktop() && isPresented() && !props.contentPending && !available();
+  const isDesktopWaitingForDetails = () => needsDesktopDiscovery() && wantsPanel();
   const readLayout = () =>
     [
       presentation(),
@@ -265,7 +266,9 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       isDesktopWaitingForDetails(),
       available(),
       opened() ||
-        (!props.deferDiscovery && isDesktopWaitingForDetails()) ||
+        (!props.deferDiscovery &&
+          needsDesktopDiscovery() &&
+          (wantsPanel() || props.chat?.detailsWorkspace?.git === true)) ||
         (isPresented() &&
           Boolean(
             props.hasPullRequestActivity ||
@@ -681,7 +684,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
           <ChatDetailsObservers
             chat={props.chat}
             observing={observeDesktop()}
-            opened={opened()}
             visible={visible()}
             host={() => host}
             onReady={setObservers}

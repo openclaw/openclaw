@@ -1,10 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { BrowserContext, Locator, Page } from "playwright";
 import { expect, it } from "vitest";
-import {
-  CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
-  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
-} from "../../../src/gateway/control-ui-contract.js";
 import type { ControlUiLinkReaderPreview } from "../../../src/shared/control-ui-link-reader.js";
 import { installControlUiE2eRendererStallProbe } from "../test-helpers/control-ui-e2e-renderer-stall.ts";
 import {
@@ -13,8 +9,6 @@ import {
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
 import { TEST_LINK_READER } from "../test-helpers/link-reader.ts";
-import { openChatDetails } from "./chat-details.test-support.ts";
-import { reviewHome, waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
 import { createLightDesktopControlUiContextOptions } from "./control-ui-browser-options.test-support.ts";
 import {
   createControlUiE2eSuite,
@@ -321,10 +315,8 @@ suite.define(() => {
     const repository = { owner: "openclaw", repo: "openclaw" };
     const namedRepository = { owner: "openclaw", repo: "clawsweeper" };
     const gateway = await installPreview(page, {
-      sessions: [reviewHome],
       featureMethods: [
         ...defaultControlUiFeatureMethods,
-        SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
         "projects.list",
         "forge.preview",
         "forge.detail",
@@ -341,7 +333,6 @@ suite.define(() => {
         ),
       ],
       methodResponses: {
-        [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD]: { subscribed: true },
         "projects.list": {
           projects: [
             ["openclaw", "OpenClaw"],
@@ -369,11 +360,6 @@ suite.define(() => {
       },
     });
     await page.goto(suite.server.baseUrl + "chat");
-    await openChatDetails(page);
-    const key = await waitForWatchedSessionKey(gateway);
-    await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
-      sessions: { [key]: { repository, pullRequests: [], rateLimited: false, status: "ready" } },
-    });
     const followUpRow = page.locator(".chat-bubble p").filter({ hasText: "Follow-up PR" });
     const unqualified = page.locator(".chat-bubble p").filter({ hasText: "Unqualified:" });
     await unqualified.waitFor({ state: "visible" });
@@ -427,17 +413,10 @@ suite.define(() => {
   it("keeps formatted PR references and their hover targets consistent", async () => {
     const context = await newBrowserContext();
     const page = await context.newPage();
-    const repository = { owner: "synthetic", repo: "formatting-demo" };
     const href = "https://github.com/synthetic/formatting-demo/pull/1576";
     const otherHref = "https://github.com/synthetic/other-project/pull/1576#issuecomment-1";
     const gateway = await installPreview(page, {
-      sessions: [reviewHome],
-      featureMethods: [
-        ...defaultControlUiFeatureMethods,
-        SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
-        "forge.preview",
-        "forge.detail",
-      ],
+      featureMethods: [...defaultControlUiFeatureMethods, "forge.preview", "forge.detail"],
       historyMessages: [
         assistantMessage(
           [
@@ -450,7 +429,6 @@ suite.define(() => {
         ),
       ],
       methodResponses: {
-        [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD]: { subscribed: true },
         "forge.preview": {
           cases: [
             referencePreview(
@@ -468,11 +446,6 @@ suite.define(() => {
       },
     });
     await page.goto(`${suite.server.baseUrl}chat`);
-    await openChatDetails(page);
-    const key = await waitForWatchedSessionKey(gateway);
-    await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
-      sessions: { [key]: { repository, pullRequests: [], rateLimited: false, status: "ready" } },
-    });
     const formatted = page.locator("strong a.markdown-github-item");
     await formatted.waitFor({ state: "visible" });
     await formatted.focus();

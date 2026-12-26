@@ -231,6 +231,41 @@ it.each(["stream", "final"] as const)(
   },
 );
 
+it("allows a replay after closing Details cancels a queued refresh", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { pane, state, request } = createPullRequestPane();
+  state.refreshSessionPullRequests = (options) => pane.refreshSessionPullRequests(options);
+  const replay = () =>
+    refreshPullRequestsForFinalReply(state, "run", {
+      role: "assistant",
+      content: [{ type: "text", text: pullRequest(7, "open").url }],
+    });
+  pane.presentPullRequests(true);
+  await nextFrame();
+  replay();
+  await vi.advanceTimersByTimeAsync(1_000);
+  pane.presentPullRequests(false);
+  await nextFrame();
+  pane.presentPullRequests(true);
+  await nextFrame();
+  replay();
+  await vi.advanceTimersByTimeAsync(4_000);
+  const refreshes = () =>
+    request.mock.calls.flatMap(([, params]) => params.refreshSessionKeys ?? []);
+  expect(refreshes()).toEqual([]);
+  replay();
+  await vi.advanceTimersByTimeAsync(1_000);
+  await nextFrame();
+  expect(refreshes()).toEqual([state.sessionKey]);
+  replay();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(refreshes()).toEqual([state.sessionKey]);
+  pane.presentPullRequests(false);
+});
+
 it("uses a confirmed active-row PR to reveal Details without watching empty or unrelated rows", async () => {
   const { pane, state, request, emitGatewayEvent } = createPullRequestPane();
   const store = sessionPullRequestsForGateway(pane.context.gateway);

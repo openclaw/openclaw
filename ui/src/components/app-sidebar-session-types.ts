@@ -13,11 +13,14 @@ import type {
   SessionCreatedActor,
   SessionOwner,
 } from "../../../packages/gateway-protocol/src/schema/sessions.js";
+import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../src/gateway/control-ui-contract.js";
+import { operatorScopeSatisfied } from "../../../src/shared/operator-scope-compat.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus } from "../api/types.ts";
 import type { SidebarZoneEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { BoardFace } from "../lib/board/settings.ts";
+import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import type { SessionRowAttention } from "../lib/session-attention.ts";
 import type { SessionChannelPresentation } from "../lib/session-channel.ts";
 import type { SessionWorkContext } from "../lib/session-display.ts";
@@ -42,6 +45,16 @@ import {
   type SidebarRouteSelection,
 } from "./app-sidebar-route-selection.ts";
 import type { CloudWorkerStopAction } from "./cloud-worker-stop.ts";
+
+export function sidebarPullRequestAccess(gateway: ApplicationContext["gateway"] | undefined) {
+  const snapshot = gateway?.snapshot;
+  if (!canCallGatewayMethod(snapshot, SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, "operator.read")) {
+    return undefined;
+  }
+  return operatorScopeSatisfied("operator.read", snapshot?.hello?.auth?.scopes ?? [])
+    ? "broad"
+    : "session";
+}
 
 type SidebarAttentionRequest = {
   kind: "question" | "approval";

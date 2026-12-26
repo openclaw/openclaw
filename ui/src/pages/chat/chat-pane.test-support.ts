@@ -120,6 +120,7 @@ export type TestChatPane = HTMLElement &
     createSession: () => Promise<boolean>;
     restoreArchivedSession: (sessionKey: string, expectedSessionId: string) => Promise<void>;
     handleDocumentKeydown: (event: KeyboardEvent) => void;
+    presentPullRequests: (open: boolean) => void;
     refreshSessionPullRequests: (options?: { refresh?: boolean; automatic?: boolean }) => boolean;
     sessionPullRequests: ControlUiSessionPullRequest[];
     sessionPullRequestsBranch: ControlUiSessionBranch | undefined;

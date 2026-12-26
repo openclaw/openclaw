@@ -31,7 +31,6 @@ export function ChatDetailsObservers(props: {
   chat?: ChatDetailsProps;
   host: () => HTMLElement;
   observing: boolean;
-  opened: boolean;
   visible: boolean;
   onReady: (observers: DesktopDetailsObservers) => void;
 }) {
@@ -86,9 +85,7 @@ export function ChatDetailsObservers(props: {
           : "";
       },
       get presented() {
-        return (
-          props.observing && (props.opened || props.chat?.selectedSession?.hasAutomation === true)
-        );
+        return props.observing;
       },
     },
     props.host,

@@ -18,7 +18,12 @@ import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 
 export type ChatProcessShowRequest = { instanceId: string | null; fromDetails: boolean };
 
-type ChatDetailsWorkspace = { root: string | null; label: string | null; branch?: string };
+type ChatDetailsWorkspace = {
+  root: string | null;
+  label: string | null;
+  branch?: string;
+  git?: boolean;
+};
 
 export type ChatDetailsDesktopSectionId =
   | "people"

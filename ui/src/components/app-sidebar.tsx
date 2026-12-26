@@ -2,6 +2,7 @@ import "../styles/sidebar-attention-floating.css";
 import { getObserver } from "@solidjs/signals";
 import type { JSX } from "@solidjs/web";
 import {
+  createDeferred,
   createEffect,
   createMemo,
   createProjection,
@@ -36,6 +37,7 @@ import {
 import { sameSidebarZone } from "./app-sidebar-session-navigation-logic.ts";
 import {
   loadStoredHiddenSessionCatalogIds,
+  sidebarPullRequestAccess,
   SIDEBAR_HIDDEN_SESSION_CATALOGS_CHANGED_EVENT,
 } from "./app-sidebar-session-types.ts";
 import { createSessionAttention } from "./session-attention.ts";
@@ -444,7 +446,7 @@ function AppSidebarContent(
   const needsIndicators = createMemo(
     () => props.connected && prepared().isConnected && watchableRows().length > 0,
   );
-  const indicators = createMemo(
+  const indicators = createDeferred(
     () =>
       needsIndicators()
         ? retryControlUiImport(() => import("./app-sidebar-session-pr-indicators.ts")).catch(
@@ -470,7 +472,14 @@ function AppSidebarContent(
     count: (key) => live()?.count(key),
     summary(key, worktree, initial) {
       const current = live();
-      return current ? current.summary(key, worktree, initial) : worktree ? undefined : initial;
+      if (current) {
+        return current.summary(key, worktree, initial);
+      }
+      return !initial ||
+        !worktree ||
+        sidebarPullRequestAccess(prepared().sessionDataContext?.gateway) === "broad"
+        ? initial
+        : undefined;
     },
   };
   const SessionBody = () => hostView.renderSessionsBody();

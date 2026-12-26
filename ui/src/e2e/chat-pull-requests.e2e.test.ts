@@ -280,6 +280,34 @@ suite.define(() => {
     await pollCount(pills).toBe(0);
   });
 
+  it("reveals Details from an agent workspace PR below docking width without sidebar focus", async () => {
+    const context = await newBrowserContext();
+    const page = await context.newPage();
+    const sessionKey = "agent:main:checkout";
+    const gateway = await installMockGateway(page, {
+      sessionKey,
+      workspace: "/example/project",
+      workspaceGit: true,
+      featureMethods: subscriptionMethods,
+      methodResponses: subscriptionResponses,
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+    const watched = await waitForWatchedSessionKey(gateway);
+    expect(watched).toBe(sessionKey);
+    const trigger = page.locator(".chat-details-toggle");
+    await trigger.waitFor({ state: "attached" });
+    expect(await trigger.isVisible()).toBe(false);
+    await emitPullRequests(gateway, watched, {
+      pullRequests: [pullRequest(17, { state: "open" })],
+      rateLimited: false,
+      status: "ready",
+    });
+    await trigger.waitFor({ state: "visible" });
+    expect(await trigger.getAttribute("aria-expanded")).toBe("false");
+    await openDetailsPullRequests(page);
+    await pollCount(page.locator(".chat-pr")).toBe(1);
+  });
+
   it("shows detected PRs in Details with rate-limit staleness", async () => {
     const context = await newBrowserContext();
     const page = await context.newPage();

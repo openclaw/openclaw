@@ -237,6 +237,13 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       detailsEnabled: !catalog && !this.compact,
       detailsWorkspace: {
         ...workspace,
+        git:
+          workspaceGit ||
+          Boolean(
+            selectedSession?.worktree ||
+            selectedSession?.repository ||
+            selectedSession?.repositoryWorkspaceId,
+          ),
         branch:
           selectedSession?.repository?.branch ??
           selectedSession?.worktree?.branch ??

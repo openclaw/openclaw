@@ -138,10 +138,7 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
     if (open) {
       void this.refreshSessionPullRequests();
     } else if (this.watchedPullRequestSession) {
-      this.watchedPullRequestSession = undefined;
-      this.repository.target = null;
-      this.previousRepository = null;
-      existingPullRequests(this.context.gateway)?.unwatch(this);
+      this.stopWatchingPullRequests();
     }
   };
 
@@ -273,7 +270,7 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
     return refreshAdmitted;
   }
 
-  protected resetSessionPullRequests(): void {
+  private stopWatchingPullRequests(): void {
     this.watchedPullRequestSession = undefined;
     if (this.state) {
       retirePullRequestRefreshes(this.state);
@@ -281,6 +278,10 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
     existingPullRequests(this.context.gateway)?.unwatch(this);
     this.repository.target = null;
     this.previousRepository = null;
+  }
+
+  protected resetSessionPullRequests(): void {
+    this.stopWatchingPullRequests();
     this.publication.binding?.detach();
     this.publication.binding = null;
     this.repository.dismissedIds = new Set();

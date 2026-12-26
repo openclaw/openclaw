@@ -79,9 +79,10 @@ function mountDetails(overrides: Partial<ChatDetailsProps> = {}) {
 }
 
 it.each([
-  [870, false],
-  [1190, true],
-] as const)("requests PR discovery only for a waiting Details dock at %ipx", (width, expected) => {
+  [870, false, false],
+  [1190, false, true],
+  [870, true, true],
+] as const)("discovers PRs at %ipx (git=%s)", (width, git, expected) => {
   const pane = document.body.appendChild(document.createElement("div"));
   const frame = pane.appendChild(document.createElement("div"));
   pane.style.width = String(width) + "px";
@@ -99,6 +100,7 @@ it.each([
           sessionKey: "agent:main:dock",
           currentAgentId: "main",
           selectedSession: { key: "agent:main:dock", kind: "direct" },
+          detailsWorkspace: { root: "/example", label: null, git },
           messages: [],
           displayPullRequests: receipts(),
         }}
@@ -148,7 +150,7 @@ it.each([
   flush();
   const toggle = frame.querySelector<HTMLButtonElement>(".chat-details-toggle")!;
   expect(toggle.hidden).toBe(false);
-  if (expected) {
+  if (width === 1190) {
     toggle.click();
     flush();
   }
