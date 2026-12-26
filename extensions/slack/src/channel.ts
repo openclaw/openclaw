@@ -372,6 +372,7 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
         }
         let peerKind: "direct" | "channel" | "group" = isDm ? "direct" : "channel";
         let peerId = formatSlackTarget(parsed);
+        let dmChannelId: string | undefined;
         let recipientSessionExact = isDm
           ? /^[UW][A-Z0-9]{8,}$/i.test(parsed.id)
           : /^C[A-Z0-9]{8,}$/i.test(parsed.id);
@@ -386,6 +387,7 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
             return null;
           }
           peerKind = "direct";
+          dmChannelId = apiTargetId;
           peerId = formatSlackTarget({
             teamId: parsed.teamId,
             kind: "user",
@@ -442,7 +444,7 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
             to: parsed.teamId
               ? peerId
               : peerKind === "direct"
-                ? `user:${peerId}`
+                ? (dmChannelId ?? `user:${peerId}`)
                 : `channel:${peerId}`,
           },
           replyToId: params.replyToId,
