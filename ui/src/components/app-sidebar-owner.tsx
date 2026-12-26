@@ -196,9 +196,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   clearSidebarSnapshot(): void {
-    // Also called while the list is live, whose pages must stay.
+    // Also called while the list is live, whose pages must stay. Cached ones may be another account's.
     if (this.sidebarSnapshot) {
       this.sessionProjection.resetMembership();
+      this.sessionData.visibleSessionLimits = new Map();
     }
     this.sidebarSnapshot = null;
     this.sidebarPluginSnapshot = null;

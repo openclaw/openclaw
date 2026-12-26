@@ -2032,6 +2032,53 @@ describe("sidebar projection memo", () => {
     expect(read).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { profile: "ada", limit: 30 },
+    { profile: "bob", limit: undefined },
+  ])(
+    "gives $profile the page limit $limit after ada's cached group was expanded",
+    async ({ profile, limit }) => {
+      const pending = createDeferred<SidebarSnapshotModel | null>();
+      vi.spyOn(SessionSnapshotStore.prototype, "readSidebar").mockReturnValue(pending.promise);
+      const sessions = createSessionsHarness("main", [key("cached")]);
+      const client = createQuestionClient();
+      const gateway = createGatewayHarness(client);
+      gateway.publish({ phase: "connecting", client: null, hello: null });
+      const context = createContext(gateway.gateway, sessions.sessions, makeBootRoster());
+      onTestFinished(
+        admitSidebarBootScope(gateway.gateway, {
+          scope: gateway.gateway.connection.gatewayUrl,
+          recoveryScope: "synthetic-account",
+          profileId: "ada",
+        }),
+      );
+      const { sidebar } = await mountSidebarContext(context);
+      const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+      pending.resolve({
+        ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
+        mode: "chip",
+      });
+      await waitForSolid(() => expect(owner.sidebarSnapshot).not.toBeNull());
+      owner.setVisibleSessionLimit("category:A", 30);
+      const limits = () => owner.sessionData.visibleSessionLimits.get("category:category:A");
+      expect(limits()).toBe(30);
+
+      const hello = gatewayHelloForMethods([]);
+      gateway.publish({
+        phase: "connected",
+        client,
+        hello: {
+          ...hello,
+          auth: { role: "operator", scopes: [], recoveryScope: "synthetic-account" },
+        },
+        selfUser: { id: profile, name: profile },
+      });
+      await settleLitElement(sidebar);
+      expect(limits()).toBe(limit);
+    },
+  );
+
   it("adds no sidebar placeholder for a create; the listed row arrives while naming runs", async () => {
     const old = session("old");
     const created = session("dashboard:creating", { label: undefined, titlePending: true });
