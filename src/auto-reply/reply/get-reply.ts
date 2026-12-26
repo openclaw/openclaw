@@ -76,7 +76,6 @@ import { hasInboundMedia, hasInboundMediaForUnderstanding } from "./inbound-medi
 import { emitPreAgentMessageHooks } from "./message-preprocess-hooks.js";
 import { createModelSelectionState, resolveTurnModelSelection } from "./model-selection.js";
 import { getPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
-import { attachProgressNarratorToReplyOptions } from "./progress-narrator.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { createReplyProbeModelLevelResolver } from "./reply-model-levels.js";
@@ -536,7 +535,7 @@ async function resolveReplyFromConfig(
     const turnToolOverrides = admittedSessionSettings
       ? admittedSessionSettings.toolOverrides
       : sessionEntry.toolOverrides;
-    const optsWithSessionSkillOverrides = {
+    const resolvedOpts = {
       ...optsWithCommandQueueOverride,
       ...(scheduledModel ? { thinkingLevelOverride: scheduledModel.thinkingLevelOverride } : {}),
       ...(scheduledModel && opts?.scheduledAutomation && !sessionModelSelectionLocked
@@ -558,16 +557,9 @@ async function resolveReplyFromConfig(
       ...(turnToolOverrides?.skills ? { skillOverrides: turnToolOverrides.skills } : {}),
       ...(awaitSessionDiffBaseline ? { awaitSessionDiffBaseline } : {}),
     };
-    const resolvedOpts = attachProgressNarratorToReplyOptions({
-      cfg,
-      agentId,
-      userMessage: finalized.agentText,
-      opts: optsWithSessionSkillOverrides,
-      disabled: sessionModelSelectionLocked,
-    });
     let { abortedLastRun } = sessionState;
     resolverTimingSessionKey = sessionKey ?? resolverTimingSessionKey;
-    resolvedOpts?.onSessionPrepared?.({
+    resolvedOpts.onSessionPrepared?.({
       sessionKey,
       sessionId,
       lifecycleRevision: sessionEntry.lifecycleRevision,

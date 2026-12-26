@@ -1,10 +1,13 @@
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { observeCandidateGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { buildEmbeddedAttemptToolRunContext } from "../../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
+import * as pluginMetadata from "../../plugins/current-plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import {
@@ -24,6 +27,7 @@ import {
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
 import { buildInboundUserContext, formatThreadStarterNote } from "./inbound-meta.js";
+import * as narration from "./progress-narrator-model.js";
 import { createQueueCase } from "./queue.case.test-support.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
@@ -105,6 +109,75 @@ describe("executeFollowupTurn queue overflow notice", () => {
     expect(modelContexts).toEqual([notices, []]);
     clearFollowupQueue(q.key, "reset");
   });
+});
+
+it.each(["local", "plain", "hidden"])("narrates refreshed queued route %s", async (mode) => {
+  const local = { defaultUtilityModel: "small", models: [] };
+  const plugin = { id: "local", modelCatalog: { providers: { local } } };
+  using metadata = vi.spyOn(pluginMetadata, "getCurrentPluginMetadataSnapshot");
+  metadata.mockReturnValue(createPluginMetadataSnapshotFixture({ plugins: [plugin] }));
+  using prepare = vi.spyOn(narration, "prepareNarrationModel").mockResolvedValue(null);
+  const turn = createTurn();
+  const provider = mode === "plain" ? "plain" : "local";
+  Object.assign(turn.queued.run, { provider, model: "chat", authProfileId: "mine" });
+  turn.queued.run.verboseLevelOverride = mode === "hidden" ? "off" : "on";
+  const onToolStart = vi.fn();
+  mockExecution(async ({ opts }) => {
+    await opts?.onToolStart?.({ name: "read", phase: "start" });
+  });
+  const opts = { onToolStart, onNarrationUpdate: vi.fn() };
+  const result = await executeTestTurn({ turn, opts });
+  await result.progress.drain();
+  expect(onToolStart).toHaveBeenCalledTimes(mode === "hidden" ? 0 : 1);
+  const routes = prepare.mock.calls.map(([call]) => call.sessionPrimary?.primaryModelRef);
+  expect(routes).toEqual(mode === "local" ? ["local/chat@mine"] : []);
+});
+
+it.each(["denied", "stopped"])("isolates queued narration from the starter: %s", async (mode) => {
+  const stop = new AbortController();
+  const turn = createTurn({
+    operation: createMockReplyOperation({ abortSignal: stop.signal }).replyOperation,
+  });
+  turn.queued.run.config = { agents: { defaults: { utilityModel: "local/small" } } };
+  if (mode === "denied") {
+    turn.queued.operatorAuthority = createTestOperatorAuthority({
+      profileId: "guest",
+      scopes: ["operator.write"],
+      modelPolicy: { models: [], allows: ({ model }) => model !== "small" },
+    });
+  }
+  const pending = createDeferred<{ text: string }>();
+  using generate = vi
+    .spyOn(narration, "generateNarrationWithUtilityModel")
+    .mockReturnValue(pending.promise);
+  const onNarrationUpdate = vi.fn();
+  mockExecution(async ({ opts }) => {
+    await opts?.onToolStart?.({ name: "read", phase: "start" });
+  });
+  const result = await executeTestTurn({
+    turn,
+    opts: {
+      onToolStart: vi.fn(),
+      onNarrationUpdate,
+      operatorAuthority: createTestOperatorAuthority({
+        profileId: "starter",
+        scopes: ["operator.write"],
+      }),
+      abortSignal: new AbortController().signal,
+    },
+  });
+  await result.progress.drain();
+  const request = generate.mock.calls[0]?.[0];
+  stop.abort();
+  pending.resolve({ text: "Too late" });
+  await new Promise(setImmediate);
+  if (mode === "denied") {
+    expect(generate).not.toHaveBeenCalled();
+  } else {
+    expect(request?.abortSignal.aborted).toBe(true);
+    expect(request?.operatorAuthority).toBeUndefined();
+  }
+  expect(onNarrationUpdate).not.toHaveBeenCalled();
 });
 
 describe("executeFollowupTurn", () => {

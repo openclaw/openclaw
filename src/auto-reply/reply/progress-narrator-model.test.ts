@@ -1,9 +1,12 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { FailoverError } from "../../agents/failover-error.js";
+import * as pluginMetadata from "../../plugins/current-plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import {
   generateNarrationWithUtilityModel,
   prepareNarrationModel,
 } from "./progress-narrator-model.js";
+import { attachProgressNarratorToReplyOptions } from "./progress-narrator.js";
 
 const complete = vi.hoisted(() => vi.fn());
 // mock-isolation: Narration fixtures control completion without loading live auth/provider state.
@@ -29,6 +32,48 @@ const utilityConfig = {
 };
 beforeEach(() => {
   complete.mockReset();
+});
+
+it.each([
+  ["local", undefined, undefined],
+  ["local", "local:mine", undefined],
+  ["plain", undefined, undefined],
+  ["primary", "work", undefined],
+  ["plain", "plain:mine", "backup/small@service"],
+] as const)("narrates on %s with account %s", async (provider, authProfileId, fallback) => {
+  using metadata = vi.spyOn(pluginMetadata, "getCurrentPluginMetadataSnapshot");
+  metadata.mockReturnValue(
+    createPluginMetadataSnapshotFixture({
+      plugins: ["primary", "local"].map((id) => ({
+        id,
+        modelCatalog: { providers: { [id]: { defaultUtilityModel: "small", models: [] } } },
+      })),
+    }),
+  );
+  complete.mockResolvedValue({ text: "Checking." });
+  const updated = Promise.withResolvers<void>();
+  const original = { onNarrationUpdate: () => updated.resolve(), onToolStart: vi.fn() };
+  const defaults = {
+    model: "primary/chat@work",
+    utilityModel: fallback ? { fallbacks: [fallback] } : undefined,
+  };
+  const config = { agents: { defaults } };
+  const run = { config, agentId: "main", provider, model: "chat", authProfileId };
+  const opts = attachProgressNarratorToReplyOptions({ run, opts: original });
+  await opts?.onToolStart?.({ name: "read", phase: "start" });
+  if (provider === "plain" && !fallback) {
+    expect(opts).toBe(original);
+    expect(complete).not.toHaveBeenCalled();
+    return;
+  }
+  await updated.promise;
+  expect(complete).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      provider: fallback ? "backup" : provider,
+      model: "small",
+      authProfileId: fallback ? "service" : authProfileId,
+    }),
+  );
 });
 
 it.each(["fallback", "exhausted", "direct", "aborted"] as const)(

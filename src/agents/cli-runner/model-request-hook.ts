@@ -168,6 +168,7 @@ export function createCliRunModelRequestGate(params: {
   >;
   model: string;
   prompt: string;
+  requestKind?: "background";
   history: () => readonly unknown[];
 }): CliModelRequestGate | undefined {
   if (!params.hookRunner?.hasHooks("before_model_request")) {
@@ -182,7 +183,8 @@ export function createCliRunModelRequestGate(params: {
     model: params.model,
     beforePrompt: run.beforePrompt,
     requestKind:
-      run.cliForkHistorySource || run.controlOperation === "fork" ? "side_question" : "turn",
+      params.requestKind ??
+      (run.cliForkHistorySource || run.controlOperation === "fork" ? "side_question" : "turn"),
     messages: async () => {
       currentTurn ??= Promise.resolve(run.userTurnTranscriptRecorder?.resolveMessage()).then(
         (message) =>

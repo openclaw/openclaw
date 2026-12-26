@@ -7,6 +7,8 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { withTargetedRateLimitProbe } from "../llm/provider-rate-limit.js";
 import type { Model } from "../llm/types.js";
+import { isInsideModelRequestPolicy } from "../plugins/hook-model.js";
+import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
@@ -18,6 +20,7 @@ import {
 import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from "./agent-scope.js";
 import { resolveCliBackendConfig } from "./cli-backends.js";
 import { normalizeCliModel } from "./cli-runner/helpers.js";
+import { createCliRunModelRequestGate } from "./cli-runner/model-request-hook.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import { FailoverError } from "./failover/error.js";
 import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
@@ -307,6 +310,22 @@ async function runIsolatedCompletionOwned(
             );
             try {
               request.assertCurrent?.();
+              const gate = createCliRunModelRequestGate({
+                hookRunner: isInsideModelRequestPolicy() ? undefined : getGlobalHookRunner(),
+                hookContext: { agentId: request.agentId },
+                run: { provider: cliOwner },
+                model: request.model,
+                prompt: request.prompt,
+                requestKind: "background",
+                history: () => [],
+              });
+              let prompt = request.prompt;
+              if (gate) {
+                const { composeCliPromptContext } = await import("./cli-runner/prompt-context.js");
+                const screened = await gate({ prompt });
+                prompt = composeCliPromptContext(screened.prompt, screened);
+                request.assertCurrent?.();
+              }
               const execute = () =>
                 runCliAgent({
                   preparedRunAdmission,
@@ -317,7 +336,7 @@ async function runIsolatedCompletionOwned(
                   agentDir: request.agentDir,
                   agentId: request.agentId,
                   config,
-                  prompt: request.prompt,
+                  prompt,
                   extraSystemPrompt: request.systemPrompt,
                   timeoutMs: remainingTimeoutMs(),
                   runId: sessionId,
