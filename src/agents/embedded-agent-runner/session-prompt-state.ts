@@ -112,6 +112,7 @@ type SystemPromptRestartReason =
   | "history"
   | "model-change"
   | "requester-mcp-listing"
+  | "prompt-change"
   | `route:${SystemPromptRoutePart}`;
 export type SystemPromptSeriesStatus = "pinned" | `restarted:${SystemPromptRestartReason}`;
 
@@ -792,23 +793,6 @@ export function readSessionSentTools(
   return pin?.tools.map(refusePinnedTool);
 }
 
-export function detachSessionPromptState(
-  state: EmbeddedSessionPromptState,
-  entries: readonly SessionEntry[],
-  pinnedSurfaces: readonly string[],
-): EmbeddedSessionPromptState {
-  const marker = entries.findLast(
-    (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
-  );
-  const data = marker?.type === "custom" && isRecord(marker.data) ? marker.data : undefined;
-  const surface = parseSystemPromptRouteKey(
-    state.systemPrompt?.routeKey ?? data?.routeKey,
-  )?.surface;
-  return typeof surface === "string" && pinnedSurfaces.includes(surface.split(":", 1)[0]!)
-    ? { activeAttempts: 0, toolResults: state.toolResults, detached: true }
-    : state;
-}
-
 export function beginSessionSystemPrompt(state: EmbeddedSessionPromptState): void {
   state.pendingSystemPrompt = undefined;
   state.historyBoundary = undefined;
@@ -901,6 +885,33 @@ export function resolveSessionSystemPromptSeries(params: SessionPromptSeriesInpu
   return { series, historyId, restart, seriesStatus };
 }
 
+export function detachSessionPromptState(params: {
+  state: EmbeddedSessionPromptState;
+  entries: SessionEntry[];
+  historyBoundaryCount?: number;
+  route: Parameters<typeof buildSystemPromptRouteKey>[0];
+  surfaces: readonly string[];
+}): EmbeddedSessionPromptState {
+  const { state, entries, historyBoundaryCount, route, surfaces } = params;
+  const marker = entries.findLast(
+    (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
+  );
+  const data = marker?.type === "custom" && isRecord(marker.data) ? marker.data : undefined;
+  const surface = parseSystemPromptRouteKey(
+    state.systemPrompt?.routeKey ?? data?.routeKey,
+  )?.surface;
+  if (typeof surface !== "string" || !surfaces.includes(surface.split(":", 1)[0]!)) {
+    return state;
+  }
+  const { restart } = resolveSessionSystemPromptSeries({
+    state: { ...state },
+    routeKey: buildSystemPromptRouteKey({ ...route, surface }),
+    entries,
+    historyBoundaryCount,
+  });
+  return restart ? state : { activeAttempts: 0, toolResults: state.toolResults, detached: true };
+}
+
 export function composeSessionPermissionNotice(
   systemPrompt: string,
   permissionNotice?: string,
@@ -922,7 +933,7 @@ export function prepareSessionSystemPrompt(
     params.state.detached && !resolved.restart && series?.renderedPrefix !== systemPrompt,
   );
   const restart = resolved.restart || changedDetachedPrompt;
-  const seriesStatus = changedDetachedPrompt ? "restarted:route:surface" : resolved.seriesStatus;
+  const seriesStatus = changedDetachedPrompt ? "restarted:prompt-change" : resolved.seriesStatus;
   const renderedPrefix =
     series?.renderedPrefix === systemPrompt
       ? series.renderedPrefix

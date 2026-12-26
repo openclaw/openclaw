@@ -184,7 +184,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       isRecord(tool.parameters.properties) &&
       !Object.hasOwn(tool.parameters.properties, "user"),
   );
-  const promptRouteKey = buildSystemPromptRouteKey({
+  const promptRoute = {
     provider: attempt.provider,
     model: attempt.modelId,
     wireModel: attempt.model.wireModelId ?? attempt.model.id,
@@ -193,7 +193,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
     surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}`,
-  });
+  };
+  const promptRouteKey = buildSystemPromptRouteKey(promptRoute);
   const rankingEnabled =
     usesSystemPromptSeries &&
     attempt.config?.agents?.defaults?.experimental?.usageRankedToolIndex === true;
@@ -281,11 +282,12 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     resources.promptStateLease = promptStateLease;
     const sessionPromptState =
       toolSurface === "exact-grant"
-        ? detachSessionPromptState(
-            promptStateLease.state,
-            prepared.sessionManager[sessionManagerReadPromptHistory]().entries,
-            ["code-mode", toolSearchConfig.mode],
-          )
+        ? detachSessionPromptState({
+            state: promptStateLease.state,
+            ...prepared.sessionManager[sessionManagerReadPromptHistory](),
+            route: promptRoute,
+            surfaces: ["code-mode", toolSearchConfig.mode],
+          })
         : promptStateLease.state;
     const rankingStartedAt = Date.now();
     await prepareUsageRanking(prepared.sessionManager, sessionPromptState);

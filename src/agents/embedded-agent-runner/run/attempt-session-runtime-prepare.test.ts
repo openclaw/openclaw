@@ -561,28 +561,38 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(await turn([read])).toEqual({ series: "pinned", listed: ["read"] });
   });
 
+  const createAlertFixture = (surface: "code-mode" | "search") => {
+    const fixture = createHistoryFixture([]);
+    const { input } = fixture;
+    const [exec, notify] = [createStubTool("exec"), createStubTool("notify")];
+    input.toolBase.toolSearchConfig = resolveToolSearchConfig({
+      tools: { toolSearch: { enabled: true, mode: "tools" } },
+    });
+    const turn = async (kind: "chat" | "alert", current: string) => {
+      const chat = kind === "chat";
+      mocks.retainSessionPromptState.mockImplementation(() => ({
+        state: { toolResults: fixture.promptState.toolResults },
+        [Symbol.dispose]: vi.fn(),
+      }));
+      input.toolBase.codeModeControlsEnabledForRun = chat && surface === "code-mode";
+      input.toolBase.toolSearchControlsEnabledForRun = chat && surface === "search";
+      input.toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls = !chat;
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!(current, true);
+      prompt.commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const listed = (pinTools([chat ? exec : notify]) as AnyAgentTool[]).map(({ name }) => name);
+      await fixture.persist(runtime);
+      return { runtime, series: runtime.state.systemPromptSeries, prompt, listed };
+    };
+    return { ...fixture, turn };
+  };
+
   it.each(["code-mode", "search"] as const)(
     "keeps the %s chat's prompt, tools and updates after a run with an exact grant",
     async (surface) => {
-      const fixture = createHistoryFixture([]);
-      const { input, agentState, entries } = fixture;
-      const [exec, notify] = [createStubTool("exec"), createStubTool("notify")];
-      input.toolBase.toolSearchConfig = resolveToolSearchConfig({
-        tools: { toolSearch: { enabled: true, mode: "tools" } },
-      });
-      const turn = async (kind: "chat" | "alert", current: string) => {
-        const chat = kind === "chat";
-        input.toolBase.codeModeControlsEnabledForRun = chat && surface === "code-mode";
-        input.toolBase.toolSearchControlsEnabledForRun = chat && surface === "search";
-        input.toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls = !chat;
-        const runtime = await fixture.prepare();
-        const prompt = await runtime.prepareSystemPromptUpdate!(current, true);
-        prompt.commit?.();
-        const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
-        const listed = (pinTools([chat ? exec : notify]) as AnyAgentTool[]).map(({ name }) => name);
-        await fixture.persist(runtime);
-        return { runtime, series: runtime.state.systemPromptSeries, prompt, listed };
-      };
+      const fixture = createAlertFixture(surface);
+      const { agentState, entries, turn } = fixture;
       await turn("chat", "## Policy\nA");
       const { update } = (await turn("chat", "## Policy\nB")).prompt;
       const sent = expectDefined(update, "policy update");
@@ -598,6 +608,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await fixture.persist(alert.runtime);
       expect(changed.systemPrompt).toBe("## Policy\nD");
       expect(changed.update).toBeUndefined();
+      expect(alert.runtime.state.systemPromptSeries).toBe("restarted:prompt-change");
       expect(entries).toEqual(saved);
 
       agentState.messages = [sent];
@@ -609,6 +620,41 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       });
       expect(next.prompt.update?.content).toContain("## Policy\nC");
       expect(agentState.messages).toEqual([sent]);
+    },
+  );
+
+  it.each(["model switch", "model switch and back", "compaction", "retirement"] as const)(
+    "saves an exact grant's own prompt when a %s ended the chat's",
+    async (ended) => {
+      const { appendCustomEntryAsync, entries, input, sessionManager, turn } =
+        createAlertFixture("code-mode");
+      await turn("chat", "## Policy\nA");
+      const base = { id: ended, parentId: null, timestamp: "2026-10-01T00:00:00Z" };
+      if (ended === "compaction") {
+        entries.push({
+          ...base,
+          type: "compaction",
+          summary: "Earlier chat",
+          firstKeptEntryId: "marker",
+          tokensBefore: 1,
+        });
+        sessionManager.getBoundaryCount = () => 1;
+      } else if (ended === "retirement") {
+        const marker = entries.findLast((entry) => entry.type === "custom");
+        const { routeKey } = marker!.data as { routeKey: string };
+        await appendCustomEntryAsync("openclaw.system-prompt", { restart: true, routeKey });
+      } else {
+        entries.push({ ...base, type: "model_change", provider: "next", modelId: "next" });
+        if (ended === "model switch") {
+          input.attempt.modelId = "next";
+        }
+      }
+      await turn("alert", "## Policy\nB");
+      expect(await turn("alert", "## Policy\nC")).toMatchObject({
+        series: "pinned",
+        prompt: { systemPrompt: "## Policy\nB" },
+        listed: ["notify"],
+      });
     },
   );
 
