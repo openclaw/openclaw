@@ -204,8 +204,6 @@ function limitSectionRows(
   return { rows: visible, hiddenIncognitoCount, routeShaped };
 }
 
-type CachedPage = { id: string; rows: readonly SidebarRecentSession[]; limit: number };
-
 function requiredBy(route: SidebarRouteSelection) {
   return (row: SidebarRecentSession) =>
     row.pinned || row.key === route.activeKey || sidebarRouteBelow(row, route);
@@ -560,8 +558,8 @@ export class SidebarSessionProjection {
   #nextCreatedOrder = 0;
   #stickySections = new Map<string, Set<string>>();
   #windowScope: SidebarWindowScope | null = null;
-  /** The cached pages that the windows were last built from, until the first live pass. */
-  #cachedPages: CachedPage[] | null = null;
+  /** Cached pages that grew for a visited chat, until the first live pass; else null. */
+  #visitedPages: Set<string> | null = null;
   readonly children = new SidebarChildExpansion(() => {
     this.revision += 1;
   });
@@ -634,9 +632,14 @@ export class SidebarSessionProjection {
     const scopeChanged =
       changed("agentId") || changed("connectionIdentity") || changed("listSource");
     // The connection first appears as the live list replaces the cached one, whose visited pages stay.
-    if (this.#cachedPages) {
-      this.#resetUnvisitedPages(this.#cachedPages, input.route);
-      this.#cachedPages = null;
+    if (this.#visitedPages) {
+      for (const id of this.#stickySections.keys()) {
+        // Any other page takes in newer live chats without growing.
+        if (!this.#visitedPages.has(id)) {
+          this.resetMembership(id);
+        }
+      }
+      this.#visitedPages = null;
     } else if (scopeChanged) {
       this.resetMembership();
     }
@@ -788,8 +791,9 @@ export class SidebarSessionProjection {
     /** Null leaves a section as it was saved. */
     limitOf: (section: T) => number | null,
   ): T[] {
-    const pages: CachedPage[] = [];
-    this.#cachedPages = pages;
+    const previousVisited = this.#visitedPages;
+    const visitedPages = new Set<string>();
+    this.#visitedPages = visitedPages;
     this.#enterWindowScope(scope);
     const previousWindows = this.#stickySections;
     this.#stickySections = new Map();
@@ -798,13 +802,14 @@ export class SidebarSessionProjection {
       if (visibleLimit === null) {
         return section;
       }
-      const { rows } = limitSectionRows(
-        section.rows,
-        visibleLimit,
-        previousWindows.get(section.id),
-        requiredBy(route),
-      );
-      pages.push({ id: section.id, rows: section.rows, limit: visibleLimit });
+      const page = (window?: ReadonlySet<string>) =>
+        limitSectionRows(section.rows, visibleLimit, window, requiredBy(route)).rows;
+      const rows = page(previousWindows.get(section.id));
+      const visited =
+        route.activeKey === null ? previousVisited?.has(section.id) : rows.length > page().length;
+      if (visited) {
+        visitedPages.add(section.id);
+      }
       // A draw before the route is known, at startup or in a chat switch, changes no window.
       const window =
         route.activeKey === null
@@ -815,18 +820,6 @@ export class SidebarSessionProjection {
       }
       return { ...section, rows, visibleRowCount: rows.length, visibleLimit };
     });
-  }
-
-  /** A page that shows only its default rows takes in newer live chats without growing. */
-  #resetUnvisitedPages(pages: readonly CachedPage[], route: SidebarRouteSelection): void {
-    for (const { id, rows, limit } of pages) {
-      const plain = limitSectionRows(rows, limit, undefined, requiredBy(route)).rows;
-      const plainKeys = new Set(plain.map((row) => row.key));
-      const window = this.#stickySections.get(id);
-      if (window && [...window].every((key) => plainKeys.has(key))) {
-        window.clear();
-      }
-    }
   }
 
   #enterWindowScope(scope: SidebarWindowScope): void {
