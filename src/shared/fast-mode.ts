@@ -161,7 +161,7 @@ export function formatFastModeCurrentStatus(params: {
 }): string {
   const label = params.label ?? "Current fast mode";
   if (params.declined) {
-    return `${label}: off (${formatFastModeDeclined(params.declined)}). Choose a speed or model again to retry.`;
+    return `${label}: off (${formatFastModeDeclined(params.declined)}). Choose a speed again or switch models to retry.`;
   }
   return `${label}: ${formatFastModeStatusValue({
     mode: params.mode,

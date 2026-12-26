@@ -410,7 +410,7 @@ export async function switchChatModel(
         ? !isSessionRuntimePinned(activeRow?.agentRuntime)
         : isSessionRuntimePinned(activeRow?.agentRuntime) &&
           activeRow?.agentRuntime?.id === runtimeSelection));
-  if (currentOverride === nextModel && runtimeUnchanged && !activeRow?.fastModeDeclinedReason) {
+  if (currentOverride === nextModel && runtimeUnchanged) {
     return true;
   }
   const modelOwnerAgentId = scopedAgentParamsForSession(host, targetSessionKey).agentId;
