@@ -16,6 +16,7 @@ import {
   type SessionStoreTarget as ResolvedSessionStoreTarget,
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { isPathInside } from "../infra/path-guards.js";
 import {
   canonicalMigrationFilePath,
@@ -80,7 +81,7 @@ export async function prepareDoctorSessionSqliteTargets(
       env: params.env,
       authority: params.authority,
       targets: projectExistingAgentDatabaseTargets(targets, params.env, params.cfg, {
-        includeFormerOwners: true,
+        includeFormerOwners: !isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS),
       }),
       deferSchemaRepair: params.mode === "import",
       integrityCheck: params.mode === "import" ? params.integrityCheck : "full",

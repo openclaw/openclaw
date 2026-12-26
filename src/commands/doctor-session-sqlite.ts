@@ -140,7 +140,7 @@ function reportDeferredFormerStore(target: SessionStoreTarget, env: NodeJS.Proce
     issues: [
       {
         code: "former_store_deferred",
-        message: `${target.storePath} was not processed: its database belongs to another agent. The files are unchanged.`,
+        message: `${target.storePath} was not processed: its database belongs to another agent. Keep the files; see /cli/doctor/sqlite-maintenance#former-agent-stores.`,
       },
     ],
     sqlitePath: resolveTargetSqlitePath(target, env),
