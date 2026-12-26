@@ -1,6 +1,4 @@
-import path from "node:path";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
-import { MATERIALIZED_SANDBOX_DOCS } from "../../shared/sandbox-workspace-paths.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { computeSandboxConfigHash } from "./config-hash.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
@@ -42,6 +40,7 @@ import {
   resolvePodmanSandboxConfigHash,
   resolvePodmanSandboxContainerPrefix,
   resolvePodmanSandboxRuntimeInfo,
+  resolvePodmanUnsyncedRootArgs,
 } from "./podman-runtime.js";
 import {
   completeSandboxRegistryReservation,
@@ -107,7 +106,6 @@ type EnsureSandboxContainerParams = {
   agentWorkspaceDir: string;
   skillsWorkspaceDir?: string;
   readOnlyResourceMounts?: Array<{ hostPath: string; containerPath: string }>;
-  beforeCreate?: () => Promise<void>;
   cfg: SandboxConfig;
   requireCurrentConfig?: boolean;
 };
@@ -257,6 +255,16 @@ async function ensureSandboxContainerLifecycle<T>(
           dockerTmpfsSource: params.cfg.dockerTmpfsSource,
         })
       : genericConfigHash;
+  const start = async (rootIsReadOnly: boolean) => {
+    const unsyncedRootArgs = rootIsReadOnly
+      ? await resolvePodmanUnsyncedRootArgs(podmanRuntimeInfo)
+      : [];
+    return execContainer(
+      { ...engine, globalArgs: [...(engine.globalArgs ?? []), ...unsyncedRootArgs] },
+      ["start", containerId],
+      { assertCurrent: params.assertCurrent },
+    );
+  };
   const now = Date.now();
   const needsSetupReservation =
     Boolean(params.cfg.docker.setupCommand?.trim()) ||
@@ -307,10 +315,6 @@ async function ensureSandboxContainerLifecycle<T>(
               containerName: containerId,
               plan: mountPlan,
               mounts: state.mounts,
-              deferredResourceTarget: path.posix.join(
-                params.cfg.docker.workdir,
-                MATERIALIZED_SANDBOX_DOCS,
-              ),
             });
         if (
           mounts === "protected-mounts-added" &&
@@ -334,8 +338,6 @@ async function ensureSandboxContainerLifecycle<T>(
         }
       }
       if (!isHot) {
-        params.assertCurrent?.();
-        await params.beforeCreate?.();
         params.assertCurrent?.();
         phases.mark("attempt.setup.sandbox.backend.container_replace");
         const removed = await execContainer(engine, ["rm", "-f", containerId], {
@@ -384,11 +386,6 @@ async function ensureSandboxContainerLifecycle<T>(
     return prepare ? await prepare(allocation) : allocation;
   };
   if (!hasContainer) {
-    if (!state.exists) {
-      params.assertCurrent?.();
-      await params.beforeCreate?.();
-      params.assertCurrent?.();
-    }
     if (params.workspaceSource === "managed-worktree" || needsSetupReservation) {
       params.assertCurrent?.();
       phases.mark("attempt.setup.sandbox.backend.registry_reserve");
@@ -421,7 +418,7 @@ async function ensureSandboxContainerLifecycle<T>(
       }
       params.assertCurrent?.();
       phases.mark("attempt.setup.sandbox.backend.container_start");
-      await execContainer(engine, ["start", containerId], { assertCurrent: params.assertCurrent });
+      await start(params.cfg.docker.readOnlyRoot);
       const setupCommand = params.cfg.docker.setupCommand;
       if (setupCommand?.trim()) {
         params.assertCurrent?.();
@@ -482,7 +479,7 @@ async function ensureSandboxContainerLifecycle<T>(
         allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
       });
       phases.mark("attempt.setup.sandbox.backend.container_start");
-      await execContainer(engine, ["start", containerId], { assertCurrent: params.assertCurrent });
+      await start(readOnlyRoot);
     }
   }
   phases.mark("attempt.setup.sandbox.backend.registry_publish");

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { resolveModelRoutes } from "./provider-policy-api.js";
+import { resolveModelRoutes, supportsNativeAudioInput } from "./provider-policy-api.js";
 
 describe("OpenAI capability route policy", () => {
   it("selects Decisions independently of the unchanged dual chat route", () => {
@@ -86,4 +86,68 @@ describe("OpenAI capability route policy", () => {
       }),
     ).toMatchObject({ kind: "incompatible" });
   });
+
+  it.each([
+    {
+      provider: "openai",
+      modelId: "gpt-6.3-astra",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      expected: true,
+    },
+    {
+      provider: "openai",
+      modelId: "gpt-6.3-astra",
+      api: "openclaw-openai-responses-transport",
+      baseUrl: undefined,
+      expected: true,
+    },
+    {
+      provider: "openai",
+      modelId: "gpt-6.3-astra",
+      api: "openai-chatgpt-responses",
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+      expected: false,
+    },
+    {
+      provider: "openai",
+      modelId: "gpt-6.3-astra",
+      api: "openai-responses",
+      baseUrl: "https://proxy.example.com/v1",
+      expected: false,
+    },
+    {
+      provider: "openai",
+      modelId: "gpt-6.2-astra",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      expected: false,
+    },
+    {
+      provider: "openai",
+      modelId: "gpt-audio",
+      api: "openai-completions",
+      baseUrl: "https://api.openai.com/v1",
+      expected: true,
+    },
+    {
+      provider: "openai",
+      modelId: "gpt-4o-audio-preview-2025-06-03",
+      api: "openai-completions",
+      baseUrl: "https://api.openai.com/v1",
+      expected: true,
+    },
+    {
+      provider: "openai",
+      modelId: "gpt-4o",
+      api: "openai-completions",
+      baseUrl: "https://api.openai.com/v1",
+      expected: false,
+    },
+  ] as const)(
+    "evaluates OpenAI native audio input for $modelId ($api, $baseUrl) as $expected",
+    ({ expected, ...ctx }) => {
+      expect(supportsNativeAudioInput(ctx)).toBe(expected);
+    },
+  );
 });

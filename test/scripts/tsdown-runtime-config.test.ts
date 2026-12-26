@@ -213,9 +213,12 @@ describe("tsdown config", () => {
         [
           "config/sessions/session-transcript.worker",
           "infra/shared-worker-host.worker",
-          "infra/sqlite-readonly-location.worker",
           "state/openclaw-state-read.worker",
         ],
+      ],
+      [
+        "infra/sqlite-readonly-location.worker-[name]-[hash].mjs",
+        ["infra/sqlite-readonly-location.worker"],
       ],
       [
         "standalone-files/[name]-[hash].mjs",
@@ -271,6 +274,21 @@ describe("tsdown config", () => {
       throw new Error(`expected one source for ${entry}`);
     }
     expect(path.resolve(actual)).toBe(path.resolve(source));
+  });
+
+  it("builds the storage, model catalog and Git workers together", () => {
+    const entries = [
+      "agents/plugin-model-catalog-read.worker",
+      "config/sessions/session-transcript-reconcile.worker",
+      "cron/store/read-only.worker",
+      "infra/git-operation.worker",
+    ];
+    const graph = runtimeGraph(entries[0]!);
+    expect(Object.keys(entrySources(graph)).toSorted()).toEqual(entries);
+    expect(graph.outputOptions).toMatchObject({
+      codeSplitting: true,
+      chunkFileNames: "standalone-storage/[name]-[hash].mjs",
+    });
   });
 
   it("bundles SDK-owned helpers while retaining native package ownership", async () => {

@@ -4,6 +4,18 @@ import { en } from "./en.ts";
 const catalog = {
   chat: {
     systemNotice: {
+      guardian: {
+        approvedSummary: "Guardian approved {action}.",
+        deniedLabel: "Guardian review ended without approval",
+        deniedSummary: "{action} · risk: {risk}\n\n{rationale}",
+        warningLabel: "Guardian warning",
+        warningFallback: "Guardian reported a warning without details.",
+        strictReviewRequiredLabel: "Guardian review required",
+        strictReviewRequiredSummary: "Guardian is reviewing this action before it can continue.",
+        requestedAction: "Requested action",
+        unknownRisk: "unknown",
+        noRationale: "No rationale was provided.",
+      },
       modelSignIn: "OpenClaw couldn’t sign in. Check your account in Models.",
       managedRules:
         "OpenClaw couldn’t apply one of your organization’s rules. Ask your admin to review it.",
@@ -18,7 +30,7 @@ const catalog = {
       restoreChat: "Restore the chat that started this automation or recreate it in another chat.",
       deliveryFailed: "{name} finished, but delivery failed",
       notStarted: "{name} couldn’t start",
-      continueTask: "Send a message to continue.",
+      taskWaiting: "A task needs your input.",
       automationFailed: "An automation failed",
       automationIncomplete: "{name} couldn’t finish all its checks",
       incomplete: "Results may be incomplete. Review the missing items in Automations.",
@@ -42,7 +54,8 @@ const catalog = {
       resendImages: "Send the missing images again.",
       helperResult: "A helper’s result couldn’t reach this chat",
       openHelper: "Open the helper’s chat in Codex to see the result.",
-      askHelper: "Send a message to get the saved update.",
+      taskSaved: "Task update saved.",
+      viewTaskUpdate: "View update",
       backgroundResult: "OpenClaw couldn’t deliver a background task’s result",
       restoreAccess:
         "The person who started the task lost access. Ask an admin to restore it, then start the task again.",
@@ -52,8 +65,8 @@ const catalog = {
         "The selected model didn’t work. OpenClaw switched back to the previous model.",
       accessChanged:
         "This model doesn’t support the previous access level. OpenClaw switched to {level}.",
-      recent:
-        "Only recent messages were available for this reply. Your history is saved. Resend any earlier details you need.",
+      recentLabel: "Only recent messages were available",
+      recent: "Your full history is saved. Older messages weren’t included in this reply.",
       busy: "Some connected tools are busy. Try your request again in a moment.",
       tools: "Some connected tools couldn’t restart",
       askAdmin: "Ask whoever manages OpenClaw for help, then try again.",
@@ -82,7 +95,9 @@ const catalog = {
 
 export const registerChatNoticeContentEnglish = Object.assign(
   () => {
-    Object.assign(en.chat.systemNotice, catalog.chat.systemNotice);
+    const { guardian, ...labels } = catalog.chat.systemNotice;
+    Object.assign(en.chat.systemNotice, labels);
+    Object.assign(en.chat.systemNotice.guardian, guardian);
   },
   { catalog },
 );

@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-state.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
+import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
 import { emitAgentRunOutputTokens } from "../../infra/agent-events.js";
 import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
@@ -20,6 +23,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
+import { readCommittedSteeredInputs } from "../../sessions/reply-operation-steered-input.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
@@ -42,6 +46,10 @@ import {
   retainAdmittedRunBeforeToolCallRecovery,
 } from "../admitted-run-context.js";
 import { createOpenClawCodingToolsInternalAsync } from "../agent-tools.async.js";
+import {
+  findSkillReadMatch,
+  recordSkillUsed,
+} from "../agent-tools.before-tool-call.diagnostics.js";
 import { runBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
 import { log } from "../embedded-agent-runner/logger.js";
@@ -59,7 +67,7 @@ import { resolveEffectiveSessionReadOnly } from "../session-permission-exec-mode
 import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
 import { createRuntimeToolMatcher } from "../tool-policy-match.js";
 import { promptToolsAllowRestrictsTools } from "../tool-policy-scope.js";
-import { copyToolGrant, isToolExecutionAllowed } from "../tool-policy-shared.js";
+import { canReadInstalledSkills, copyToolGrant } from "../tool-policy-shared.js";
 import { isToolResultError } from "../tool-result-error.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import {
@@ -89,6 +97,7 @@ import { bindHarnessMedia } from "./host-media.js";
 import {
   registerAgentHarnessBeforeToolCallRetention,
   registerAgentHarnessScheduledToolProjectionCapability,
+  createHarnessRecordingReader,
   registerAgentHarnessTtsProvenanceTransferCapability,
   resolveAgentQuestionAnswerAuthority,
   withAgentQuestionAnswerAuthority,
@@ -126,6 +135,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       })
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
+  const { sessionId: attemptSessionId, fullAccessConsentSessionId } = attempt;
   const nativeTools = params.nativeTools && Object.freeze([...params.nativeTools]);
   const runGrant = copyToolGrant(readToolGrant(attempt));
   const loopbackAttempt = Object.freeze({ ...attempt, ...projectToolGrant(runGrant) });
@@ -181,8 +191,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     if (loopbackAttempt.skipPreparedUserTurnMessage || loopbackAttempt.trigger === "memory") {
       return [];
     }
-    const message = loopbackAttempt.userTurnTranscriptRecorder?.getPersistedMessage?.();
-    return message ? [message] : [];
+    const opener = loopbackAttempt.userTurnTranscriptRecorder?.getPersistedMessage?.();
+    return [
+      ...(opener ? [opener] : []),
+      ...readCommittedSteeredInputs(loopbackAttempt.replyOperation),
+    ];
   };
   const callerSource = {
     agentId: attempt.agentId,
@@ -234,6 +247,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const capturedWorkspaceOptions = requiredWorkspace?.apply();
   const media = bindHarnessMedia({
     attempt,
+    inputAudio: params.inputAudio,
     config,
     assertActive,
     signal: lifetime.signal,
@@ -293,7 +307,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     requiredRoot: requiredWorkspace?.root,
     readable:
       attempt.operation !== "settled-tool-finalization" &&
-      (!attempt.toolExecutionAllow || isToolExecutionAllowed(attempt.toolExecutionAllow, "read")),
+      canReadInstalledSkills(attempt.toolExecutionAllow),
     assertCurrent: assertActive,
   });
   const preparedRunEnvironment = prepareAgentHarnessEnvironment({
@@ -491,6 +505,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     options?.toolConstructionPlan?.includeBaseCodingTools !== false
       ? skillsSnapshot
       : undefined;
+  const recordingReader =
+    params.readAudio && params.pluginId === "codex"
+      ? createHarnessRecordingReader(assertActive)
+      : undefined;
   const toolConstructionInputs = (
     options: HostToolSurfaceOptions,
     libraryEntries: readonly SkillEntry[],
@@ -500,6 +518,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   ) => {
     assertCurrent();
     const effectiveOptions = { ...options, ...requiredWorkspace?.apply(options) };
+    const policy = effectiveOptions.sessionPermissionPolicy;
     const resourceSnapshot = skillResourceSnapshot(options);
     const exact = isExactToolGrant(runGrant)
       ? exactToolGrant(
@@ -509,9 +528,18 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     return {
       options: {
         ...effectiveOptions,
+        onReadAudio: recordingReader?.capture,
         ...(exact && { runtimeToolAllowlist: exact.allow, exactToolGrant: exact }),
         readDelegationConfig,
         ...toolConstructionFacts,
+        sessionSendPermissionPolicy: policy && {
+          ...policy,
+          fullAccessConsentSessionId: resolveSessionFullAccessConsent({
+            sessionId: attemptSessionId,
+            permissionMode: policy.mode,
+            fullAccessConsentSessionId,
+          }),
+        },
         githubPublicationConfigurationAware: undefined,
         exec: { ...effectiveOptions.exec, preparedRunEnvironment },
         ...(conversationScribeToolBindings
@@ -622,6 +650,17 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     ...(annotateCurrentUserTurn ? { annotateCurrentUserTurn } : {}),
     ...media.capabilities,
     ...bindBoundedSeed(attempt, assertActive, withCaller, lifetime.signal, media),
+    findAcpRequest: async (requestId?: string, signal?: AbortSignal) => {
+      assertActive();
+      const { agentId, sessionId } = attempt;
+      if (!sessionId) {
+        throw new Error("ACP request lookup requires a session");
+      }
+      const storePath = resolveSessionStorePathCore(config?.session?.store, { agentId });
+      const scope = { agentId, sessionId, sessionKey: attempt.sessionKey, storePath };
+      const match = { kind: "acp-request", requestId } as const;
+      return (await findTranscriptEvent(scope, match, signal))?.event;
+    },
     ...bindHarnessTrajectory(attempt, assertActive.assertScopeCurrent),
     preparedEnvironment: () => {
       assertActive.assertScopeCurrent();
@@ -695,7 +734,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         return undefined;
       }
       await workspaceReadiness.capability?.waitUntilReady();
-      return await withCaller(() =>
+      const loopback = await withCaller(() =>
         openHarnessToolLoopback({
           attempt: loopbackAttempt,
           config,
@@ -709,6 +748,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           options,
         }),
       );
+      if (loopback && conversationScribe) {
+        conversationScribe.explicitPages = true;
+      }
+      return loopback;
     },
     prepareMutableFileApproval: async (request) => {
       assertActive();
@@ -729,6 +772,21 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       });
     },
     runBeforeToolCall,
+    recordNativeSkillUse: (use) => {
+      if (lifetime.signal.aborted) {
+        return;
+      }
+      const ctx = hookContextForOperation(use.cwd === undefined ? undefined : { cwd: use.cwd });
+      const match = findSkillReadMatch(use.path, ctx);
+      if (match) {
+        recordSkillUsed({
+          ctx,
+          match: { ...match, activation: use.activation },
+          toolName: use.toolName,
+          toolCallId: use.toolCallId,
+        });
+      }
+    },
     requestApproval: async (request) => {
       assertActive();
       request.signal?.throwIfAborted();
@@ -774,6 +832,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       );
     },
   });
+  recordingReader?.bind(capabilities);
   registerAgentHarnessTtsProvenanceTransferCapability({
     hostCapabilities: capabilities,
     ownerPluginId: params.pluginId,

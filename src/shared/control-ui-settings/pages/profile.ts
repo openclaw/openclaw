@@ -11,6 +11,7 @@ export const PROFILE_SETTINGS = defineSettingsPage({
     "profile.openclawId": { label: "OpenClaw ID" },
     "profile.modelAccounts.*": { label: "Saved accounts" },
     "profile.github.mine": { label: "My GitHub" },
+    "profile.github.allowConversationalPublishing": { label: "Allow conversational publishing" },
     "profile.github.shared": { label: "Shared agent account" },
     "profile.github.agents.*": { label: "Agent GitHub accounts" },
     "profile.gitCoauthor": { label: "Git co-author credit" },

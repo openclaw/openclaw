@@ -3,7 +3,12 @@ import { isSessionRunActive } from "../../../sessions/session-controller.queries
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
-import { ensureDeliveryState, loadPendingFinalDeliveryPayload } from "./subagent-delivery-state.js";
+import {
+  ensureDeliveryState,
+  isTerminalDiscardedSubagentRun,
+  loadPendingFinalDeliveryPayload,
+  keepsUndeliveredSubagentResult,
+} from "./subagent-delivery-state.js";
 import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
 import {
   assertSubagentCleanupGeneration,
@@ -100,6 +105,9 @@ export function createSubagentChildSessionCleanup(
     return childSessionEffectsAllowed();
   };
   const cleanupChildSession = async () => {
+    if (keepsUndeliveredSubagentResult(getCurrentSubagentRunOwner(params.runs, entry) ?? entry)) {
+      return true;
+    }
     if (cleanup === "delete" && (await prepareChildSessionEffects())) {
       const childAgentId = resolveSubagentChildAgentId(entry);
       const currentSession = await loadRequesterSessionEntry(entry.childSessionKey, childAgentId);
@@ -169,7 +177,7 @@ export function createSubagentChildSessionCleanup(
               draft.completion?.required === true &&
               draft.delivery?.status !== "delivered" &&
               draft.delivery?.status !== "failed" &&
-              draft.delivery?.status !== "discarded" &&
+              !isTerminalDiscardedSubagentRun(draft) &&
               draft.delivery?.status !== "not_required"
             ) {
               const delivery = ensureDeliveryState(draft);
@@ -186,7 +194,10 @@ export function createSubagentChildSessionCleanup(
           let cleanupDispatched = false;
           const sessionCleanup = await deleteSubagentSessionForCleanup({
             callGateway: params.callGateway,
-            gatewayBinding: { resolveGatewayContext: getGatewayContextResolver(entry) },
+            gatewayBinding: {
+              resolveGatewayContext:
+                getGatewayContextResolver(entry) ?? getGatewayContextResolver(params.runs),
+            },
             isCurrent: deletionCurrent,
             prepareCurrent: prepareDeletion,
             onDispatch: () => selected.clearUndispatchedMarker(),

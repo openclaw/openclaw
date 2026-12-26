@@ -13,7 +13,7 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
   resolveToolResultBudget,
-  toolResultFitsBudget,
+  toolResultFitsReader,
   type ToolResultBudget,
 } from "../tool-result-limits.js";
 import {
@@ -28,13 +28,6 @@ import type { CronToolOptions } from "./cron-tool.types.js";
 import type { callGatewayTool, GatewayCallOptions } from "./gateway.js";
 
 const NEXT_CHECK_DURATION_ERROR = 'Set `in` to a duration greater than zero, for example `"5m"`.';
-
-function scratchFits(text: string, budget: ToolResultBudget, maxBytes?: number): boolean {
-  return (
-    (maxBytes === undefined || Buffer.byteLength(text) <= maxBytes) &&
-    toolResultFitsBudget(text, budget)
-  );
-}
 
 function scratchReadResult(
   snapshot: CronScratchGetResult,
@@ -60,7 +53,7 @@ function scratchReadResult(
   }
   if (offset === undefined && maxChars === undefined) {
     const text = JSON.stringify({ ...snapshot, totalChars: content.length });
-    if (scratchFits(text, budget, maxBytes)) {
+    if (toolResultFitsReader(text, budget, maxBytes)) {
       return textResult(text, snapshot);
     }
   }
@@ -90,14 +83,17 @@ function scratchReadResult(
         : {}),
     };
     const text = JSON.stringify(page);
-    if ((end > start || end === content.length) && scratchFits(text, budget, maxBytes)) {
+    if ((end > start || end === content.length) && toolResultFitsReader(text, budget, maxBytes)) {
       return textResult(text, offset === undefined && maxChars === undefined ? snapshot : page);
     }
     if (width <= 1) {
       const message = "The output budget is too small to return a scratch page.";
       if (offset === undefined && maxChars === undefined) {
         const compact = JSON.stringify(snapshot);
-        return textResult(scratchFits(compact, budget, maxBytes) ? compact : message, snapshot);
+        return textResult(
+          toolResultFitsReader(compact, budget, maxBytes) ? compact : message,
+          snapshot,
+        );
       }
       throw new ToolInputError(message);
     }
@@ -169,7 +165,7 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
           });
           const text = JSON.stringify(result);
           return textResult(
-            result.ok && !scratchFits(text, budget, maxBytes)
+            result.ok && !toolResultFitsReader(text, budget, maxBytes)
               ? JSON.stringify({ ok: true, currentRevision: result.currentRevision })
               : text,
             result,
@@ -181,6 +177,11 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
               "record_result is only available inside the currently running automation",
             );
           }
+          if (params.stop === true && params.outcome === "no_change") {
+            throw new ToolInputError(
+              "Set outcome to done and add a summary that tells the user why this automation is stopping.",
+            );
+          }
           const result = recordResult(
             {
               outcome: params.outcome,
@@ -188,6 +189,9 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
             },
             params.checks,
           );
+          if (params.stop === true && automationRun) {
+            automationRun.nextCheckMs = Infinity;
+          }
           return jsonResult({ ok: true, ...result });
         }
         case "next_check": {
@@ -195,6 +199,11 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
           const runId = opts?.runId?.trim();
           if (!jobId || !runId || !activeRun || !assertCurrentRun) {
             throw new Error("cron next_check is only available to the currently running job");
+          }
+          if (automationRun?.nextCheckMs === Infinity) {
+            throw new ToolInputError(
+              "This automation turns off after this run, so it has no next check.",
+            );
           }
           const rawDuration = readToolStringParam(params, "in");
           if (rawDuration === undefined) {

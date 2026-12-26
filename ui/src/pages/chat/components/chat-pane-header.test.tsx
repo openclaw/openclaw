@@ -16,6 +16,7 @@ import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../../test-helpers/storage.ts";
 import { createChatMobileHostFixture } from "../chat-mobile-host.test-support.ts";
 import type { ChatMobileHost } from "../chat-mobile-host.ts";
+import { sidebarPanelDefinitions } from "../chat-pane-embedded-panels.ts";
 import {
   activePlacementSession,
   createPaneHeaderWorkspaceFixture,
@@ -341,19 +342,57 @@ describe("chat pane header", () => {
     expect(container.querySelector("openclaw-chat-header-session-menu")).not.toBeNull();
   });
 
-  it("translates the saved-conversation status through the header's English catalog registration", () => {
-    const { container, update } = mountHeader({
-      savedConversation: true,
-      gatewayStatus: { kind: "reconnecting" },
-    });
-    const savedStatus = () => text(container, ".chat-pane__connection-state");
-    expect(savedStatus()).toBe("Reconnecting · Saved conversation");
+  it("shows only the connection state in the status pill", () => {
+    const { container, update } = mountHeader({ gatewayStatus: { kind: "connecting" } });
+    const status = () => text(container, ".chat-pane__connection-state");
+    expect(status()).toBe("Connecting");
+    update({ gatewayStatus: { kind: "reconnecting" } });
+    expect(status()).toBe("Reconnecting");
     update({ gatewayStatus: undefined });
     absent(container, ".chat-pane__connection");
     update({ gatewayStatus: { kind: "offline" } });
-    expect(savedStatus()).toBe("Disconnected · Saved conversation");
-    update({ savedConversation: false, gatewayStatus: { kind: null } });
+    expect(status()).toBe("Disconnected");
+    update({ gatewayStatus: { kind: null } });
     absent(container, ".chat-pane__connection");
+  });
+
+  it.each([
+    ["close-pane", "onClosePane"],
+    ["open-split-view", "onOpenSplitView"],
+    ["split-down", "onSplitDown"],
+    ["split-right", "onSplitRight"],
+  ] as const)("opens Layout with only %s available", async (id, callback) => {
+    const activate = vi.fn();
+    const { container } = mountHeader({ mergedChrome: true, [callback]: activate });
+    const menu = container.querySelector(".chat-pane__layout-menu");
+    expect(menu).not.toBeNull();
+    await selectNativeMenu(menu!, id);
+    expect(activate).toHaveBeenCalledExactlyOnceWith(
+      ...(callback === "onOpenSplitView" ? [] : ["pane-1"]),
+    );
+  });
+
+  it("keeps a header link as the only Layout item and hides an empty menu", async () => {
+    const href = "https://example.test/panel";
+    const { container, update } = mountHeader({
+      mergedChrome: true,
+      narrow: true,
+      onSplitDown: vi.fn(),
+    });
+    const menu = () => container.querySelector(".chat-pane__layout-menu");
+    expect(menu()).toBeNull();
+    update({
+      panelDefinitions: [
+        {
+          ...sidebarPanelDefinitions()[0]!,
+          slot: "conversation",
+          headerLink: { href, label: "Open panel" },
+        },
+      ],
+    });
+    expect(menu()).not.toBeNull();
+    await openNativeMenu(menu()!);
+    await waitForSolid(() => expect(menu()?.querySelector("a")?.getAttribute("href")).toBe(href));
   });
 
   it("defers narrow Layout shortcuts and retains their nodes across label updates", async () => {
@@ -367,14 +406,21 @@ describe("chat pane header", () => {
         return readShortcut();
       },
     });
+    const terminal = action("Terminal");
+    const panelMenuActions = [terminal];
+    const readAction = vi.fn(() => terminal);
+    Object.defineProperty(panelMenuActions, 0, { get: readAction });
     const { container, update } = mountHeader({
       narrow: true,
       mergedChrome: true,
-      panelMenuActions: [action("Terminal")],
+      panelMenuActions,
     });
     const menu = container.querySelector(".chat-pane__layout-menu")!;
+    expect(menu).not.toBeNull();
+    expect(readAction).not.toHaveBeenCalled();
     expect(readShortcut).not.toHaveBeenCalled();
     await openNativeMenu(menu, "terminal");
+    expect(readAction).toHaveBeenCalled();
     const shortcut = menu.querySelector('[data-value="terminal"] kbd');
     expect(shortcut).not.toBeNull();
     update({ panelMenuActions: [action("Open terminal")] });

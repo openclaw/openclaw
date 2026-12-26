@@ -35,13 +35,14 @@ export type SessionActionRow = Pick<
   | "label"
   | "pinned"
   | "archived"
-  | "active"
   | "category"
   | "sharingRole"
   | "sidebarParentKey"
   | "sidebarParentHidden"
   | "updatedAt"
 > & {
+  /** Archive targets only: archiving stops work running in it (the prompt warns). */
+  active?: boolean;
   gatewayHasActiveRun?: boolean;
   hasActiveRun?: boolean;
   hasActiveSubagentRun?: boolean;

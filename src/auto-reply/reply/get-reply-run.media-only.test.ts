@@ -90,9 +90,11 @@ import {
   resetPreparedReplySessionStore,
 } from "./get-reply-run.test-support.js";
 import { buildSourceConversationContexts } from "./groups.js";
+import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import {
   buildInboundMetaSystemPrompt,
   buildInboundUserContext,
+  refreshQueuedThreadStarter,
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
@@ -1178,7 +1180,12 @@ describe("runPreparedReply media-only handling", () => {
         } finally {
           runCapability.mockRestore();
         }
-        expect(input.ctx.RawBody).toBe(initial || "[Telegram Ada]");
+        expect(input.ctx.Body).toContain("[Telegram Ada]");
+        expect(input.ctx).toMatchObject({
+          RawBody: initial,
+          CommandBody: initial,
+          BodyForCommands: initial,
+        });
         expect(input.ctx.agentText).toContain(description);
         if (audio && page) {
           input.ctx.agentText = withPage(input.ctx.agentText ?? "");
@@ -1304,15 +1311,33 @@ describe("runPreparedReply media-only handling", () => {
   ] as const)(
     "selects thread context for %s at prompt admission",
     async (_turn, isNewSession, resetTriggered, reduced, expected) => {
-      const params = baseParams({
-        isNewSession,
-        resetTriggered,
-        ...turn("continue", {
-          OriginatingChannel: "slack",
-          OriginatingTo: "D123",
-          ChatType: "direct",
-        }),
+      vi.mocked(buildInboundUserContext).mockReturnValue({
+        text: "Conversation info",
+        hasHistory: false,
       });
+      const starter = {
+        body: reduced,
+        history: true,
+        read: async () => ({ body: "edited reply" }),
+      };
+      const params = {
+        ...baseParams({
+          isNewSession,
+          resetTriggered,
+          ...turn("continue", {
+            OriginatingChannel: "slack",
+            OriginatingTo: "D123",
+            ChatType: "direct",
+          }),
+        }),
+        opts: {
+          turnAdoptionLifecycle: {
+            admission: "exclusive" as const,
+            onAdopted: () => {},
+            queuedThreadStarter: starter,
+          },
+        },
+      };
       for (const context of [params.ctx, params.sessionCtx]) {
         context.ThreadHistoryBody = "prior reply and unseen reply";
         context.ThreadStarterBody = "out-of-window root";
@@ -1339,6 +1364,17 @@ describe("runPreparedReply media-only handling", () => {
       expect(authorizationKey).toContain("continue");
       expect(authorizationKey).not.toContain("unseen reply");
       expect(authorizationKey).not.toContain("prior reply");
+      const context = expectDefined(followupRun.currentInboundContext, "inbound context");
+      const admitted = structuredClone(context);
+      await refreshQueuedThreadStarter(context, starter, new AbortController().signal);
+      if (isNewSession) {
+        expect(context).toEqual(admitted);
+      } else {
+        const note = "[Thread history - for context]\nedited reply";
+        const layout = ["Conversation info", note, CURRENT_MESSAGE_MARKER];
+        expect(context.fragments?.map((fragment) => fragment.text)).toEqual(layout);
+        expect(context.text).toBe(layout.join("\n\n"));
+      }
     },
   );
 
@@ -1986,6 +2022,28 @@ describe("runPreparedReply media-only handling", () => {
     expect(call?.followupRun.currentInboundContext?.text).toContain("quoted status body");
   });
 
+  it("persists the external reply label separately from the inbound text and transport target", async () => {
+    const externalReply = { channelLabel: "Nextcloud", messageId: "41" };
+    await runPrepared({
+      ...turn("My reply", {
+        ...createProviderSurface("nextcloud-talk"),
+        OriginatingChannel: "nextcloud-talk",
+        MessageSid: "42",
+        ChatType: "group",
+        ExternalReply: externalReply,
+      }),
+    });
+    const { userTurnTranscriptRecorder } = requireRunReplyAgentCall(-1).followupRun;
+    const message = userTurnTranscriptRecorder?.message;
+    expect(message).toMatchObject({
+      role: "user",
+      content: "My reply",
+      __openclaw: { externalReply, transport: { channel: "nextcloud-talk", messageId: "42" } },
+    });
+    expect(message).not.toHaveProperty("__openclaw.replyToId");
+    expect(message).not.toHaveProperty("__openclaw.transport.replyToId");
+  });
+
   it("runs room events as contextual events instead of direct user prompts", async () => {
     mockInboundUserContext(
       [
@@ -2154,6 +2212,34 @@ describe("runPreparedReply media-only handling", () => {
       "visible_reply_contract: message_tool_only",
     );
   });
+
+  it.each([
+    ["report", "result-required"],
+    ["unrelated", "optional"],
+  ] as const)(
+    "restores the reply expectation for recovered command %s",
+    async (execSourceRunId, expected) => {
+      await runPrepared({
+        isNewSession: false,
+        sessionEntry: {
+          sessionId: "report-session",
+          updatedAt: 1,
+          lastRunId: "report",
+          status: "failed",
+          suppressErrorNotice: true,
+        },
+        opts: {
+          internalEventExecution: { execSourceRunId, onStarted: vi.fn(), onTerminal: vi.fn() },
+        },
+        ...turn("The report was interrupted.", {
+          ...createProviderSurface("webchat"),
+          InternalTurnSource: "event",
+          InputProvenance: { kind: "internal_system", sourceTool: "exec", runId: execSourceRunId },
+        }),
+      });
+      expect(requireRunReplyAgentCall(-1).followupRun.run.terminalReplyExpectation).toBe(expected);
+    },
+  );
 
   it.each(["background-task", "exec-event"])(
     "keeps event metadata private and preserves %s provenance",

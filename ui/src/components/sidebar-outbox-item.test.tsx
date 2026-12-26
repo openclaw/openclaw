@@ -5,6 +5,7 @@ import type { ApplicationContext } from "../app/context.ts";
 import { createGatewayHarness, client } from "../app/overlays-access.test-support.ts";
 import { disposeSidebarContextLifecycles } from "../test-helpers/app-sidebar-context-lifecycle.ts";
 import { createContext, createSessionsHarness } from "../test-helpers/app-sidebar.ts";
+import { emptySidebarAttentionStore } from "../test-helpers/application-context-fixtures.ts";
 import { cleanupSolid, mountSolid } from "../test-helpers/mount-solid.ts";
 import type { SidebarInboxEntry } from "./sidebar-attention-entries.ts";
 import { renderSidebarOutboxItem } from "./sidebar-outbox-item.tsx";
@@ -56,19 +57,14 @@ it.each([
     basePath: "/team",
     navigate,
     sidebarAttention: {
-      hasFailedAutomation: false,
-      isAutomationResultRead: () => true,
-      markAutomationResultRead: vi.fn(),
+      ...emptySidebarAttentionStore,
       get entries() {
         return entries;
       },
       activate() {
         throw new Error("not used by renderer");
       },
-      refreshOpenClawId: vi.fn(),
       dismiss: vi.fn(),
-      subscribe: () => () => {},
-      dispose() {},
     },
   } satisfies ApplicationContext;
   const { container } = mountSolid(() =>

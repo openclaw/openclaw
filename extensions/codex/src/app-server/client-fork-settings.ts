@@ -1,3 +1,4 @@
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import { resolveCodexToolResultMaxBytes } from "./config-layer-policy.js";
@@ -8,6 +9,9 @@ import type {
   CodexThreadStartParams,
   CodexTurnStartParams,
 } from "./protocol.js";
+
+export const CODEX_SIDE_QUESTION_NEEDS_TURN =
+  "Codex hasn't loaded this chat yet. Send a normal message first, then ask again.";
 
 type TurnSettings = Pick<
   CodexTurnStartParams,
@@ -122,8 +126,9 @@ export function requireCodexThreadForkSettings(
 ): CodexThreadForkSettings & { turn: TurnSettings } {
   const settings = clients.get(client)?.get(threadId);
   if (!settings?.turn) {
-    throw new Error(
+    throw new AgentHarnessPreflightError(
       "Cache-parity session fork requires a parent turn prepared by this OpenClaw runtime. Send a normal message first.",
+      { userMessage: CODEX_SIDE_QUESTION_NEEDS_TURN },
     );
   }
   return { ...settings, turn: settings.turn };

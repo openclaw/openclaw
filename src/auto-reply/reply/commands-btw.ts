@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { listReadOnlyCoreToolIds } from "../../agents/core-tool-facts.js";
+import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import {
   runSessionSideFork,
@@ -16,6 +17,7 @@ import {
 } from "../../gateway/message-action-turn-capability.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { extractBtwQuestion } from "./btw-command.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
@@ -106,6 +108,13 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
               },
             })
           : undefined;
+      if (params.storePath) {
+        recordAcceptedSessionParticipantInput(params.ctx, {
+          agentId: sessionAgentId,
+          sessionKey: params.sessionKey,
+          storePath: params.storePath,
+        });
+      }
       let reply: Awaited<ReturnType<typeof runSessionSideFork>>;
       const senderId = params.ctx.SenderId ?? params.command.senderId;
       const groupChannel =
@@ -193,7 +202,9 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
       return rejectQuestion(
         error instanceof SideQuestionUnavailableError
           ? error.message
-          : "⚠️ Couldn't answer that side question. Try again, or ask it in the chat without /btw.",
+          : isAgentHarnessPreflightError(error) && error.userMessage
+            ? error.userMessage
+            : "⚠️ Couldn't answer that side question. Try again, or ask it in the chat without /btw.",
       );
     }
   },

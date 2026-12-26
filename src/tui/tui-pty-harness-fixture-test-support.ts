@@ -128,6 +128,8 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
       ${TUI_PTY_STARTUP_SESSION_FIXTURE.variables(opts.failInitialHistory === true)}
       const footerModel = process.env.OPENCLAW_TUI_PTY_MODEL;
       const footerThinkingLevel = process.env.OPENCLAW_TUI_PTY_THINKING_LEVEL;
+      const effectiveQueueMode = process.env.OPENCLAW_TUI_PTY_QUEUE_MODE;
+      let heldRunId: string | undefined;
       let verboseLevel = process.env.OPENCLAW_TUI_PTY_VERBOSE_LEVEL;
       let modeTargetTraceLevel: string | undefined;
       const launchThinkingLevel = process.env.OPENCLAW_TUI_PTY_LAUNCH_THINKING;
@@ -196,6 +198,7 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
           contextTokens: 128,
           ...(entryFastMode !== undefined ? { fastMode: entryFastMode } : {}),
           ...(currentThinkingLevel ? { thinkingLevel: currentThinkingLevel } : {}),
+          ...(effectiveQueueMode ? { effectiveQueueMode } : {}),
           ...(entryVerboseLevel ? { verboseLevel: entryVerboseLevel } : {}),
           ...(entryTraceLevel ? { traceLevel: entryTraceLevel } : {}),
           ...(isModeSource ? { reasoningLevel: "stream" } : {}),
@@ -308,7 +311,8 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
             });
           }
           if (startRenderingFixture(this, opts.message, runId, opts.sessionKey)) return { runId };
-          if (opts.message === "/btw picker focus proof") {
+          if (opts.message === "/btw picker focus proof" || opts.message === "/btw refresh proof") {
+            const refresh = opts.message === "/btw refresh proof";
             queueMicrotask(() => {
               record("pickerSideResult", { runId, sessionKey: opts.sessionKey });
               this.onEvent?.({
@@ -318,13 +322,20 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
                   runId,
                   sessionKey: opts.sessionKey,
                   question: process.env.OPENCLAW_TUI_PTY_BTW_QUESTION ?? "picker focus proof",
-                  text: "PTY_SIDE_OK",
+                  text: refresh ? "PTY_SECOND_SIDE_OK" : "PTY_SIDE_OK",
                 },
               });
               this.onEvent?.({
                 event: "chat",
                 payload: { runId, sessionKey: opts.sessionKey, state: "final" },
               });
+              if (refresh) {
+                liveReplyHistory.push({ role: "assistant", content: "PTY_REFRESHED_HISTORY" });
+                this.onEvent?.({
+                  event: "sessions.changed",
+                  payload: { sessionKey: opts.sessionKey, phase: "message" },
+                });
+              }
             });
             return { runId };
           }
@@ -393,8 +404,13 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
             opts.message === "slow reset proof" ||
             opts.message === "streaming prompt"
               ? 500
-              : 20;
-          if (opts.message === "streaming prompt") {
+              : opts.message === "held prompt"
+                ? 60_000
+                : 20;
+          if (opts.message === "held prompt") {
+            heldRunId = runId;
+          }
+          if (opts.message === "streaming prompt" || opts.message === "held prompt") {
             setTimeout(() => {
               this.onEvent?.({
                 event: "chat",
@@ -404,7 +420,7 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
                   state: "delta",
                   message: {
                     role: "assistant",
-                    content: [{ type: "text", text: "PTY_STREAMING: streaming prompt" }],
+                    content: [{ type: "text", text: "PTY_STREAMING: " + opts.message }],
                     timestamp: Date.now(),
                   },
                 },
@@ -467,6 +483,14 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
             await new Promise((resolve) => setTimeout(resolve, 80));
             record("abortResolved", { sessionKey: opts.sessionKey });
           }
+          const abortedRunId = heldRunId;
+          heldRunId = undefined;
+          if (abortedRunId) {
+            this.onEvent?.({
+              event: "chat",
+              payload: { runId: abortedRunId, sessionKey: opts.sessionKey, state: "aborted" },
+            });
+          }
           return { ok: true, aborted: true };
         }
 
@@ -508,7 +532,7 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
             };
           }
           const includeSessionInfo =
-            Boolean(footerModel) || sessionKey.endsWith(":mode-source") || sessionKey.endsWith(":mode-target");
+            Boolean(footerModel || effectiveQueueMode) || sessionKey.endsWith(":mode-source") || sessionKey.endsWith(":mode-target");
           return {
             messages: [],
             fastMode,
@@ -680,6 +704,7 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
             session: { scope: "per-sender", mainKey: "main" },
           },
           deliver: process.env.OPENCLAW_TUI_PTY_DELIVER === "1",
+          screenReader: ${opts.screenReader === true},
           session: process.env.OPENCLAW_TUI_PTY_SESSION,
           thinking: launchThinkingLevel,
           message: initialMessage,

@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import { waitForSessionParticipantRecording } from "../../../sessions/session-participant-recording.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { buildTrajectoryRunMetadata } from "../../../trajectory/metadata.js";
 import { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
@@ -9,16 +10,18 @@ import {
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
 import { createAnthropicPayloadLogger } from "../../anthropic-payload-log.js";
+import { preparePrivateChatAudience } from "../../automations-prompt.js";
 import { createCacheTrace } from "../../cache-trace.js";
 import { bindCodeModeSessionStore } from "../../code-mode-session-store.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { getOpenClawSystemUpdateKind } from "../../internal-runtime-context.js";
 import { MODEL_WITHOUT_TOOLS_SURFACE } from "../../model-tool-support.js";
+import { resolveSessionPromptRoute } from "../../runtime-capabilities.js";
 import type { AgentSession, SessionManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import {
+  sessionManagerReadPromptHistory,
   sessionManagerReadToolResultProjectionEntries,
-  sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
 import {
   readToolUsageRankingSnapshot,
@@ -84,6 +87,8 @@ type EmbeddedAttemptSessionRuntimeState = {
   promptCache: EmbeddedRunAttemptResult["promptCache"];
   systemPromptText: string;
   systemPromptSeries?: ReturnType<typeof prepareSessionSystemPrompt>["seriesStatus"];
+  /** Saved tool definitions that this turn reuses unchanged. */
+  restoredTools?: { names: ReadonlySet<string>; savedAt?: string };
 };
 
 export async function prepareEmbeddedAttemptSessionRuntime(input: {
@@ -99,7 +104,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   prepareSystemPrompt: (
     promptInputs: Pick<
       Parameters<typeof prepareEmbeddedAttemptSystemPrompt>[0],
-      "getUsageRanking" | "supportsTurnInstructionReferences" | "toolUsageRankingReady"
+      | "automationProfileIds"
+      | "getUsageRanking"
+      | "supportsTurnInstructionReferences"
+      | "toolUsageRankingReady"
     >,
   ) => Promise<Awaited<ReturnType<typeof prepareEmbeddedAttemptSystemPrompt>>>;
   sessionLock: Awaited<ReturnType<typeof prepareEmbeddedAttemptTranscriptLifecycle>>;
@@ -171,25 +179,49 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       ? "code-mode"
       : toolBase.toolSearchControlsEnabledForRun
         ? toolSearchConfig.mode
-        : "direct";
+        : toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls
+          ? // Older versions saved every tool under "direct" for these runs.
+            "exact-grant"
+          : "direct";
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
-  // A saved coordinator chat may still list sessions_send without revisionOf.
-  const offersWorkerRevision = uncompactedEffectiveTools.some(
+  const ownerWorkerTools = uncompactedEffectiveTools.some(
     (tool) =>
-      tool.name === "sessions_send" &&
+      (tool.name === "sessions_send" || tool.name === "sessions_create") &&
       "properties" in tool.parameters &&
       isRecord(tool.parameters.properties) &&
-      Object.hasOwn(tool.parameters.properties, "revisionOf"),
+      !Object.hasOwn(tool.parameters.properties, "user"),
   );
+  const { sessionReader } = sessionLock.ownedTranscriptWriteContext;
+  const chatAudience =
+    usesSystemPromptSeries && sessionReader
+      ? await preparePrivateChatAudience({
+          chatType: resolveSessionPromptRoute(attempt.sessionPromptDelivery, {
+            chatType: attempt.chatType,
+          }).chatType,
+          config: attempt.config ?? {},
+          account: { channel: attempt.messageChannel, accountId: attempt.agentAccountId },
+          actorProfileId:
+            attempt.bootstrapContextRunKind === "cron"
+              ? readRunOperatorAuthority(attempt)?.profileId
+              : undefined,
+          readParticipants: async () => {
+            await waitForSessionParticipantRecording(
+              sessionLock.ownedTranscriptWriteContext.sessionTarget,
+            );
+            const read = await sessionReader.readEntry(sessionPreparation.assertCurrent, "list");
+            return read.entry.participants;
+          },
+        })
+      : undefined;
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
     model: attempt.modelId,
-    wireModel: attempt.model.id,
+    wireModel: attempt.model.wireModelId ?? attempt.model.id,
     api: attempt.model.api,
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${offersWorkerRevision ? ":worker-review" : ""}`,
+    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}${chatAudience?.size === 0 || attempt.sessionForkRequest?.sharedAudience ? ":shared" : ""}`,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&
@@ -214,8 +246,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     usageRanking = await prepareSessionToolUsageRanking({
       state: sessionPromptState,
       routeKey: promptRouteKey,
-      entries: sessionManager[sessionManagerReadTranscriptBranch](),
-      historyBoundaryCount: sessionManager.getBoundaryCount(),
+      ...sessionManager[sessionManagerReadPromptHistory](),
       enabled: rankingEnabled,
       catalogIds: toolSearchCatalogRef?.current?.entries.map((entry) => entry.id) ?? [],
       inherited: inheritedRanking,
@@ -287,6 +318,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     await settleCurrentReadPreparations([
       history,
       input.prepareSystemPrompt({
+        automationProfileIds: chatAudience,
         getUsageRanking: () => usageRanking,
         supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
         toolUsageRankingReady: usesSystemPromptSeries ? history : undefined,
@@ -311,8 +343,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const promptSeriesInput = () => ({
     state: sessionPromptState,
     routeKey: promptRouteKey,
-    entries: sessionManager[sessionManagerReadTranscriptBranch](),
-    historyBoundaryCount: sessionManager.getBoundaryCount(),
+    ...sessionManager[sessionManagerReadPromptHistory](),
     requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
   });
   const toolPolicyDigest = selectSessionToolPolicyDigest(
@@ -432,10 +463,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         if (forkPin) {
           return listSessionForkTools(forkPin, tools, attempt.sessionForkRequest);
         }
+        if (attempt.disableTools) {
+          return tools;
+        }
         const pending = sessionPromptState.pendingToolSurface;
         const pinned = prepareSessionToolSurface({
           ...toolScope(),
           tools,
+          sessionToolDenylist: toolBase.runtimeCapabilityProfile.policy.sessionToolDenylist,
           legacyRefusalAliases: input.toolCatalog.legacyRefusalAliases,
           clientTools,
           sessionId: attempt.sessionId,
@@ -482,6 +517,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               sessionAgentId,
               toolSearchCatalogRef,
               toolSearchConfig,
+              toolSearchEnabledOverride: toolBase.toolSearchEnabledOverride,
               toolSearchProfileDefaults,
               toolSearchRuntimeConfig,
               uncompactedEffectiveTools,
@@ -508,6 +544,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   );
   const { activeSession, setActiveSessionSystemPrompt, settingsManager } = preparedAgentSession;
   sessionTools.refresh = preparedAgentSession.refreshTools;
+  if (!sessionPromptState.pendingToolSurface && sessionPromptState.toolSurface?.tools) {
+    state.restoredTools = {
+      names: new Set(sessionPromptState.toolSurface.tools.map(({ name }) => name)),
+      savedAt: promptSeriesInput().entries.findLast(
+        (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
+      )?.timestamp,
+    };
+  }
   const recordCurrentTurnImageFailure = (count: number) => {
     state.currentTurnImageFailureCount = Math.max(state.currentTurnImageFailureCount, count);
   };
@@ -576,7 +620,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     getPromptCache: () => state.promptCache,
     onCurrentTurnImageFailure: recordCurrentTurnImageFailure,
     getPromptCacheRetention: () => transport.effectivePromptCacheRetention,
-    getServerToolClearingEnabled: () => transport.serverToolClearingEnabled,
+    getSkipsClientPruning: () => transport.skipsClientPruning,
     getSupportsNativeAudio: () => transport.supportsNativeAudio,
     toolResultPromptProjectionState,
     getSystemPrompt: () => state.systemPromptText,

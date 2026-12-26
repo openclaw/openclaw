@@ -43,7 +43,7 @@ import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
 import { executeJobCore } from "./timer-execution.js";
-import { applyJobResult } from "./timer-outcomes.js";
+import { applyJobResult, applyOutcomeToAuthoritativeJob } from "./timer-outcomes.js";
 import { isRunnableJob } from "./timer-runnable.js";
 import { onTimer, runMissedJobs } from "./timer.test-support.js";
 
@@ -90,6 +90,7 @@ it("keeps a command trigger's consecutive failure count when paused-parent wordi
       admitScheduledOccurrence: async ({ job }) => ({
         pause: { reason: "removed", parentSessionKey },
         release() {},
+        async admitRequester() {},
         async mint(run) {
           return {
             result: buildScheduledExecutionContext(job, {
@@ -393,6 +394,84 @@ it("retains the last meaningful result across quiet checks and execution failure
     expect(job.state.lastDurationMs).toBe(20);
     expect(job.state.lastMeaningfulResult).toEqual(meaningfulResult);
   }
+});
+
+it("turns a finished automation off after its run and tells its owner", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt);
+  const result = { outcome: "done", summary: "Release 4.2 shipped." } as const;
+  const nextCheck = { delayMs: Infinity };
+  apply({ status: "ok", result });
+  expect(job.enabled).toBe(true);
+  expect(deferredNotifications).toEqual([]);
+  apply({ status: "ok", result, nextCheck, delivered: true });
+  expect(job).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
+  expect(job.state.nextRunAtMs).toBeUndefined();
+  expect(job.state.autoDisabled).toBeUndefined();
+  expect(deferredNotifications).toMatchObject([
+    { kind: "auto-disabled", text: expect.stringContaining("is finished and now off") },
+  ]);
+  expect(JSON.stringify(deferredNotifications)).not.toContain(result.summary);
+});
+
+it.each([{ min: "1m" }, { min: "1m", max: "1h" }])(
+  "keeps the normal schedule when a stop has no recorded result: %o",
+  (pacing) => {
+    const { job, apply } = outcomeFixture(startedAt, { pacing });
+    apply({ status: "ok", nextCheck: { delayMs: Infinity } });
+    expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: startedAt + 60_000 } });
+  },
+);
+
+it("keeps an automation on when its final report could not be delivered", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    delivery: { mode: "webhook", to: "https://example.com/hook" },
+  });
+  const result = { outcome: "done", summary: "Release 4.2 shipped." } as const;
+  apply({ status: "ok", result, nextCheck: { delayMs: Infinity }, completionStatus: "failed" });
+  expect(job.enabled).toBe(true);
+  expect(JSON.stringify(deferredNotifications)).not.toContain("now off");
+});
+
+it("keeps an automation on when the user changed it while its old task was finishing", () => {
+  const { state, job, deferredNotifications } = outcomeFixture(startedAt);
+  const finished: Parameters<typeof applyOutcomeToAuthoritativeJob>[2] = {
+    jobId: job.id,
+    job: structuredClone(job),
+    status: "ok",
+    completionStatus: "succeeded",
+    deliveryState: {
+      status: "not-requested",
+      failureNotification: { status: "not-requested" },
+    },
+    errorReason: undefined,
+    result: { outcome: "done", summary: "Postgres is dropped." },
+    nextCheck: { delayMs: Infinity },
+    startedAt,
+    endedAt: startedAt + 10,
+  };
+  job.payload = { kind: "agentTurn", message: "Remind me about the MySQL move" };
+  applyOutcomeToAuthoritativeJob(state, job, finished, { deferredNotifications });
+  expect(job.enabled).toBe(true);
+  finished.job.payload = job.payload;
+  applyOutcomeToAuthoritativeJob(state, job, finished, { deferredNotifications });
+  expect(job.enabled).toBe(false);
+});
+
+it("cancels the planned time when a reminder started early turns itself off", () => {
+  const planned = startedAt + 60_000;
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(planned).toISOString() },
+  });
+  job.state.nextRunAtMs = planned;
+  const result = { outcome: "done", summary: "Already handled." } as const;
+  apply({ status: "ok", result }, { scheduleMode: "preserve" });
+  expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: planned } });
+  apply(
+    { status: "ok", completionStatus: "succeeded", result, nextCheck: { delayMs: Infinity } },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.enabled).toBe(false);
+  expect(job.state.nextRunAtMs).toBeUndefined();
 });
 
 function outcomeFixture(
@@ -790,11 +869,22 @@ it.each([true, false])("schedules a skipped one-shot with a saved provider reset
   expect(job.state.consecutiveErrors).toBe(1);
 });
 
-it("moves a quick retry to a reset just past its backoff instead of the next daily slot", () => {
-  const resetAt = startedAt + 45_000;
+it("keeps a deferred startup catch-up when Run Now succeeds after a skip", () => {
+  const catchup = startedAt + 3 * 60_000;
   const { job, apply } = outcomeFixture(startedAt, {
-    schedule: { kind: "cron", expr: "0 6 * * *", tz: "UTC" },
+    schedule: { kind: "cron", expr: "0 0 * * *", tz: "UTC" },
+    state: { lastRunStatus: "skipped", nextRunAtMs: catchup, startupCatchupAtMs: catchup },
   });
+  apply({ status: "ok", delivered: true }, { scheduleMode: "preserve" });
+  expect(job.state.nextRunAtMs).toBe(catchup);
+});
+
+it.each([
+  [{ kind: "every", everyMs: 24 * 60 * 60_000, anchorMs: startedAt }, -5_000, 24],
+  [{ kind: "cron", expr: "0 6 * * *", tz: "UTC" }, 1_000, 6],
+] as const)("a forced success cancels the retry for %j", (jobSchedule, endOffsetMs, hours) => {
+  const resetAt = startedAt + 45_000;
+  const { job, apply } = outcomeFixture(startedAt, { schedule: jobSchedule });
   apply({
     status: "error",
     error: "429 rate limited",
@@ -802,6 +892,12 @@ it("moves a quick retry to a reset just past its backoff instead of the next dai
     rateLimitResetAt: resetAt,
   });
   expect(job.state.nextRunAtMs).toBe(resetAt);
+
+  apply(
+    { status: "ok", delivered: true, startedAt: resetAt - 10_000, endedAt: resetAt + endOffsetMs },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.state.nextRunAtMs).toBe(startedAt + hours * 60 * 60_000);
 });
 
 it.each([

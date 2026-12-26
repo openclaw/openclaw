@@ -71,6 +71,49 @@ it.each(["marker", "reasoning", "answer", "media", "source"] as const)(
   },
 );
 
+it.each([
+  { earlierAnswer: true, terminal: "delivered" },
+  { earlierAnswer: false, terminal: "missing" },
+] as const)(
+  "reports $terminal before a refused fragment (earlier answer: $earlierAnswer)",
+  async ({ earlierAnswer, terminal }) => {
+    await withOpenClawTestState({ label: "refused-fragment-delivery" }, async () => {
+      const { dispatch, append } = await createReplyTranscriptFixture();
+      dispatch.captureAgentTranscriptStart();
+      await append("tool-step", {
+        role: "assistant",
+        stopReason: "toolUse",
+        content: [
+          {
+            type: "text",
+            text: "The note is saved.",
+            textSignature: JSON.stringify({
+              v: 1,
+              id: "step",
+              phase: earlierAnswer ? "final_answer" : "commentary",
+            }),
+          },
+          { type: "toolCall", id: "call", name: "exec", arguments: {} },
+        ],
+      });
+      await append("refused", {
+        role: "assistant",
+        stopReason: "error",
+        content: [{ type: "text", text: "Checking the no" }],
+        diagnostics: [
+          {
+            type: "provider_refusal",
+            timestamp: 1,
+            details: { provider: "anthropic", category: "bio" },
+          },
+        ],
+      });
+      expect((await dispatch.resolveReplyDeliveryFacts()).terminal).toBe("delivered");
+      expect((await dispatch.resolveReplyDeliveryFacts(0, 1)).terminal).toBe(terminal);
+    });
+  },
+);
+
 it("distinguishes committed source replies from terminal deliveries", async () => {
   await withOpenClawTestState({ label: "chat-delivery-one-snapshot" }, async () => {
     const { dispatch, append } = await createReplyTranscriptFixture();

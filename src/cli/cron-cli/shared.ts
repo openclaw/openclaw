@@ -26,6 +26,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { formatExactDuration } from "../../infra/format-time/format-duration-exact.js";
 import { formatDurationHuman } from "../../infra/format-time/format-duration.ts";
 import { formatTimestamp } from "../../logging/timestamps.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { defaultRuntime, ExitError, type RuntimeEnv } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { formatCliCommand } from "../command-format.js";
@@ -57,6 +58,16 @@ export function parseCronStringOption(
     throw new CronCliError(`${flag} must not be blank`);
   }
   return parsed;
+}
+
+export function requireCronAgentId(value: string): string {
+  const id = normalizeAgentIdSelectorStrict(value);
+  if (!id.ok) {
+    throw new CronCliError(
+      `Invalid --agent id. Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
+    );
+  }
+  return id.value;
 }
 
 export function parseCronThinkingOption(value: unknown): string | undefined {
@@ -110,12 +121,12 @@ export function parseCronCommandEnv(values: unknown): Record<string, string> | u
   const env: Record<string, string> = Object.create(null);
   for (const raw of rawValues) {
     if (typeof raw !== "string") {
-      throw new CronCliError("--command-env must be KEY=VALUE");
+      throw new CronCliError("--command-env must be NAME=VALUE");
     }
     const idx = raw.indexOf("=");
     const key = idx > 0 ? raw.slice(0, idx).trim() : "";
     if (!key) {
-      throw new CronCliError("--command-env must be KEY=VALUE");
+      throw new CronCliError("--command-env must be NAME=VALUE");
     }
     env[key] = raw.slice(idx + 1);
   }
@@ -347,7 +358,7 @@ export function requireCronJobId(id: unknown, accepted = "Pass it positionally."
   return jobId;
 }
 
-export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts) {
+export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts): Promise<boolean> {
   try {
     const res = (await callGatewayFromCli("cron.status", opts, {})) as {
       enabled?: boolean;
@@ -356,7 +367,7 @@ export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts) {
       sqlitePath?: string;
     };
     if (res?.enabled !== false) {
-      return;
+      return false;
     }
     const store =
       typeof res?.sqlitePath === "string"
@@ -373,7 +384,11 @@ export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts) {
         .filter(Boolean)
         .join("\n"),
     );
-  } catch {}
+    return true;
+  } catch {
+    getAsyncWorkSignal()?.throwIfAborted();
+    return false;
+  }
 }
 
 export async function buildCronCommandShellArgvForGateway(
@@ -538,10 +553,16 @@ function formatCronPolicies(job: CronJob): string {
   );
 }
 
+export type ListedCronJob = CronJob & { effectiveAgentId?: string | null };
+
+function displayedCronAgent(job: ListedCronJob) {
+  return job.effectiveAgentId ?? job.agentId;
+}
+
 export function printCronList(
-  jobs: Array<CronJob & { effectiveAgentId?: string | null }>,
+  jobs: ListedCronJob[],
   runtime: RuntimeEnv = defaultRuntime,
-  opts?: { deliveryPreviews?: Map<string, CronDeliveryPreview> },
+  opts?: { deliveryPreviews?: Map<string, CronDeliveryPreview>; schedulerDisabled?: boolean },
 ) {
   if (jobs.length === 0) {
     runtime.log("No automations.");
@@ -558,14 +579,17 @@ export function printCronList(
     const state = job.state ?? {};
     const status = describeCronRuntime(job);
     const deliveryPreview = opts?.deliveryPreviews?.get(job.id);
-    const agentId = job.effectiveAgentId ?? job.agentId;
+    const agentId = displayedCronAgent(job);
     const model = job.payload?.kind === "agentTurn" ? job.payload.model : undefined;
     const cells = {
       id: [job.id, theme.accent],
       declaration: [job.declarationKey, theme.muted],
       name: [job.displayName ?? job.name, theme.info],
       schedule: [formatSchedule(job.schedule, job.trigger !== undefined), theme.info],
-      next: [job.enabled ? formatRelative(status.nextRunAtMs, now) : "-", theme.muted],
+      next: [
+        job.enabled && !opts?.schedulerDisabled ? formatRelative(status.nextRunAtMs, now) : "-",
+        theme.muted,
+      ],
       last: [formatRelative(state.lastRunAtMs, now), theme.muted],
       status: [status.label, status.color],
       target: [job.sessionTarget, job.sessionTarget === "main" ? theme.accent : theme.accentBright],
@@ -596,9 +620,9 @@ export function printCronList(
 }
 
 export function printCronShow(
-  job: CronJob,
+  job: ListedCronJob,
   runtime: RuntimeEnv = defaultRuntime,
-  opts?: { deliveryPreview?: CronDeliveryPreview },
+  opts?: { deliveryPreview?: CronDeliveryPreview; schedulerDisabled?: boolean },
 ) {
   const preview = opts?.deliveryPreview ?? { label: "-", detail: "unavailable" };
   const state = job.state ?? {};
@@ -622,11 +646,13 @@ export function printCronShow(
     `trigger: ${job.trigger ? `once=${job.trigger.once === true ? "yes" : "no"}; evals=${state.triggerEvalCount ?? 0}; last eval=${formatRelative(state.lastTriggerEvalAtMs, Date.now())}; last fire=${formatRelative(state.lastTriggerFireAtMs, Date.now())}` : "-"}`,
   );
   runtime.log(`session: ${showValue(job.sessionTarget)}`);
-  runtime.log(`agent: ${showValue(job.agentId)}`);
+  runtime.log(`agent: ${showValue(displayedCronAgent(job))}`);
   runtime.log(`model: ${showValue(model)}`);
   runtime.log(`delivery: ${showValue(preview.label)} (${showValue(preview.detail)})`);
   const status = describeCronRuntime(job);
-  runtime.log(`next: ${formatRelative(status.nextRunAtMs, Date.now())}`);
+  runtime.log(
+    `next: ${opts?.schedulerDisabled ? "-" : formatRelative(status.nextRunAtMs, Date.now())}`,
+  );
   runtime.log(`last: ${formatRelative(state.lastRunAtMs, Date.now())}`);
   runtime.log(`status: ${showValue(status.label)}`);
   if (status.waitingDetail) {

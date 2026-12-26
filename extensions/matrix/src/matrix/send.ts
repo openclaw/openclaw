@@ -1,7 +1,6 @@
-import { parseBuffer, TrackType, type IFileInfo, type IFormat } from "music-metadata";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
-import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
+import { loadOutboundMediaFromUrl, readMediaDurationMs } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { PollInput } from "openclaw/plugin-sdk/poll-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -53,22 +52,6 @@ export { resolveMatrixMentionsForBody } from "./send/formatting.js";
 export { resolveMatrixRoomId } from "./send/targets.js";
 
 type MatrixClientResolveOpts = Parameters<typeof withResolvedMatrixControlClient>[0];
-
-function resolveMediaPresentationDuration(format: IFormat): number | undefined {
-  const [track] = format.trackInfo;
-  if (
-    format.trackInfo.length === 1 &&
-    track?.type === TrackType.audio &&
-    track.codecId === "mp4a" &&
-    track.codecName === "MPEG-4/AAC" &&
-    format.containerDuration !== undefined &&
-    Number.isFinite(format.containerDuration) &&
-    format.containerDuration > 0
-  ) {
-    return format.containerDuration;
-  }
-  return format.duration;
-}
 
 function resolvePreviousThreadId(previousEvent: unknown): string | undefined {
   const content = asOptionalObjectRecord(asOptionalObjectRecord(previousEvent)?.content);
@@ -190,27 +173,10 @@ export async function sendMessageMatrix(
             contentType: media.contentType,
             filename: media.fileName,
           });
-          let durationMs: number | undefined;
-          if (media.kind === "audio" || media.kind === "video") {
-            try {
-              const fileInfo: IFileInfo | string | undefined =
-                media.contentType || media.fileName
-                  ? {
-                      mimeType: media.contentType,
-                      size: media.buffer.byteLength,
-                      path: media.fileName,
-                    }
-                  : undefined;
-              const metadata = await parseBuffer(media.buffer, fileInfo, {
-                duration: true,
-                skipCovers: true,
-              });
-              const durationSeconds = resolveMediaPresentationDuration(metadata.format);
-              if (typeof durationSeconds === "number" && Number.isFinite(durationSeconds)) {
-                durationMs = Math.max(0, Math.round(durationSeconds * 1000));
-              }
-            } catch {}
-          }
+          const durationMs =
+            media.kind === "audio" || media.kind === "video"
+              ? await readMediaDurationMs(media.buffer, media)
+              : undefined;
           const baseMsgType = resolveMatrixMsgType(media.contentType);
           const useVoice = opts.audioAsVoice === true && isVoiceMessageCompatibleAudio(media);
           const msgtype = useVoice ? MsgType.Audio : baseMsgType;

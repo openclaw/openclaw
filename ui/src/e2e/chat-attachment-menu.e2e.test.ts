@@ -1,13 +1,17 @@
 import type { FileChooser, Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { captureComposerProof } from "./browser-talk-start-stop.fixtures.ts";
+import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
+  captureComposerProof,
+} from "./browser-talk-start-stop.fixtures.ts";
 import {
   attachmentBrowser,
   attachmentImage,
   attachmentOption,
   installAttachmentBrowserIdentity,
 } from "./chat-attachment-menu.test-support.ts";
+import { recordingScenario } from "./chat-runtime-fixtures.test-support.ts";
 import {
   createControlUiE2eSuite,
   holdModuleResponse,
@@ -16,9 +20,7 @@ import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Platform attachment menu",
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
 });
 
 type ChatFixture = {
@@ -149,7 +151,7 @@ async function expectPickerAtPlusButton(chooser: FileChooser) {
 suite.define(() => {
   it.each(["chat", "new"])("keeps the %s mic on dictation by default", async (route) => {
     await suite.withPage({ viewport: { width: 820, height: 860 } }, async ({ page }) => {
-      await installMockGateway(page);
+      await installMockGateway(page, { ...recordingScenario, audioRecordingsEnabled: false });
       await page.goto(suite.server.baseUrl + route);
       await page
         .getByRole("button", { name: route === "chat" ? "Dictation" : "Dictate", exact: true })
@@ -163,7 +165,7 @@ suite.define(() => {
       await suite.withPage(
         { viewport: { width: 1280, height: 860 }, permissions: ["microphone"] },
         async ({ page }) => {
-          const gateway = await installMockGateway(page, { audioRecordingsEnabled: true });
+          const gateway = await installMockGateway(page, recordingScenario);
           await page.goto(suite.server.baseUrl + route);
           await page.getByRole("button", { name: "Record audio", exact: true }).click();
           await expect
@@ -193,7 +195,7 @@ suite.define(() => {
       { viewport: { width: 390, height: 844 }, permissions: ["microphone"] },
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
-          audioRecordingsEnabled: true,
+          ...recordingScenario,
           deferredMethods: ["chat.send"],
         });
         await page.goto(suite.server.baseUrl + "chat");
@@ -224,7 +226,7 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width: 1280, height: 860 }, permissions: ["microphone"] },
       async ({ page }) => {
-        const gateway = await installMockGateway(page, { audioRecordingsEnabled: true });
+        const gateway = await installMockGateway(page, recordingScenario);
         await page.goto(suite.server.baseUrl + "chat");
         const draft = page.locator(".agent-chat__composer-shell textarea").first();
         await draft.fill("Keep this text");
@@ -256,7 +258,7 @@ suite.define(() => {
           throw new DOMException("Permission denied", "NotAllowedError");
         };
       });
-      const gateway = await installMockGateway(page, { audioRecordingsEnabled: true });
+      const gateway = await installMockGateway(page, recordingScenario);
       await page.goto(suite.server.baseUrl + "chat");
       const mic = page.getByRole("button", { name: "Record audio", exact: true });
       await mic.click();
@@ -279,7 +281,7 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width: 400, height: 860 }, permissions: ["microphone"] },
       async ({ page }) => {
-        const gateway = await installMockGateway(page, { audioRecordingsEnabled: true });
+        const gateway = await installMockGateway(page, recordingScenario);
         await page.goto(suite.server.baseUrl + "chat");
         const draft = page.locator(".agent-chat__composer-shell textarea").first();
         const trigger = page.getByRole("button", { name: "Record audio", exact: true });
@@ -353,7 +355,7 @@ suite.define(() => {
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           attachmentMaxBytes: 12_289,
-          audioRecordingsEnabled: true,
+          ...recordingScenario,
         });
         await page.goto(suite.server.baseUrl + "new");
         await page.getByRole("button", { name: "Record audio", exact: true }).click();

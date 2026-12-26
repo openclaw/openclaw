@@ -129,6 +129,9 @@ function normalizeChatAttachment(entry: unknown): ChatAttachment | null {
   }
   if (entry.recordedAudio === true) {
     restored.recordedAudio = true;
+    if (typeof entry.recordingRevision === "string") {
+      restored.recordingRevision = entry.recordingRevision;
+    }
   }
   const selectionAnnotation = readChatSelectionAnnotation(entry.selectionAnnotation);
   if (selectionAnnotation) {

@@ -4,12 +4,11 @@ import { mockSessionReplacementForStore } from "./subagent-control.leaf-mocks.te
 import { runSubagentStateWorkerOperation, useSubagentControlFixture, useSubagentControlSessionStores } from "./subagent-control.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
-  withTestTimeout,
 } from "../../../../test/helpers/promise.js";
 import { stopSubagentsForRequester } from "../../../auto-reply/reply/abort-operation.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
@@ -30,6 +29,7 @@ import { createContext as createGatewayContext } from "../../../gateway/server-p
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
+import { publishSystemEventStoreResolver } from "../../../infra/system-event-ownership.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -56,6 +56,7 @@ import {
 } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { setTestEnvValue } from "../../../test-utils/env.js";
+import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import {
   createSubagentRunRecord,
@@ -67,6 +68,7 @@ import * as announceSources from "../announce/subagent-announce-controller-sourc
 import * as announceDelivery from "../announce/subagent-announce-delivery.runtime.js";
 import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import { setSubagentAnnounceDeliveryDepsForTest } from "../announce/subagent-announce-overrides.test-support.js";
+import * as completionAdmission from "../completion/subagent-completion-admission.store.js";
 import { killSessionSubagentRuns } from "./subagent-control-kill.js";
 import { startControlProducer as startProducer } from "./subagent-control-native.test-support.js";
 import * as killSession from "./subagent-control-session.js";
@@ -104,6 +106,7 @@ import * as registryPersistence from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import { readFullSubagentRuns } from "./subagent-registry-read-cache.js";
 import * as registryReadCache from "./subagent-registry-read-cache.js";
+import { restoreSubagentRunMetadata } from "./subagent-registry-restore-metadata.js";
 import { listUnsettledRequesterChildren, startQueuedSubagentRun } from "./subagent-registry.js";
 import * as subagentRegistry from "./subagent-registry.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
@@ -112,6 +115,7 @@ import {
   getSubagentRunByChildSessionKey as latestRun,
 } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { markSubagentsStopping } from "./subagent-stop-mark.js";
 
 const fixture = useSubagentControlFixture({ reuseStateDir: true });
 const { cfgWithSessionStore, writeSessionStoreFixture: writeSessionStore } =
@@ -290,6 +294,37 @@ async function storedRun(
   return { run, storePath, childSessionKey: run.childSessionKey };
 }
 
+function pendingCompletion(endedAt: number, resultText = "completed") {
+  return {
+    endedAt,
+    endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+    outcome: { status: "ok" },
+    expectsCompletionMessage: true,
+    completion: { required: true, resultText, capturedAt: endedAt },
+    delivery: { status: "pending" },
+  } satisfies Partial<SubagentRunRecordOverrides>;
+}
+
+function reserveCompletionNotice(
+  run: SubagentRunRecord,
+  storePath: string,
+  incarnation: string,
+  adapter?: Parameters<typeof reserveSessionControllerSource>[1]["adapter"],
+) {
+  return reserveSessionControllerSource(run.requesterSessionKey, {
+    sourceTurnId: subagentCompletionSourceId(run),
+    policy: { mode: "followup" },
+    ...(adapter ? { adapter } : {}),
+    target: captureSessionTarget({
+      storeScope: run.requesterStorePath ?? storePath,
+      physicalStorePath: run.requesterStorePath,
+      sessionKey: run.requesterSessionKey,
+      agentId: run.requesterAgentId ?? "main",
+      incarnation,
+    }),
+  });
+}
+
 const controlTestDeps = {
   addRun,
   cfgWithSessionStore,
@@ -393,19 +428,7 @@ describe("killSubagentRunAdmin", () => {
       expect(loadSessionEntry({ storePath, sessionKey: childSessionKey })?.abortedLastRun).not.toBe(
         true,
       );
-      const notice = claimed
-        ? reserveSessionControllerSource(run.requesterSessionKey, {
-            sourceTurnId: subagentCompletionSourceId(run),
-            policy: { mode: "followup" },
-            target: captureSessionTarget({
-              storeScope: run.requesterStorePath ?? storePath,
-              physicalStorePath: run.requesterStorePath,
-              sessionKey: run.requesterSessionKey,
-              agentId: run.requesterAgentId ?? "main",
-              incarnation: "retry-notice",
-            }),
-          })
-        : undefined;
+      const notice = claimed ? reserveCompletionNotice(run, storePath, "retry-notice") : undefined;
       const claim = notice && tryClaimSessionControllerTask(notice);
       if (claimed) {
         expect(claim).toBeDefined();
@@ -453,26 +476,18 @@ describe("killSubagentRunAdmin", () => {
         completion: { required: true, resultText: null, capturedAt: endedAt },
         delivery: { status: "pending" },
       });
-      const notice = reserveSessionControllerSource(run.requesterSessionKey, {
-        sourceTurnId: subagentCompletionSourceId(run),
-        policy: { mode: "followup" },
-        ...(mode === "callback failed"
+      const notice = reserveCompletionNotice(
+        run,
+        storePath,
+        "requester-notice",
+        mode === "callback failed"
           ? {
-              adapter: {
-                cancel: () => {
-                  throw new Error("notice callback failed");
-                },
+              cancel: () => {
+                throw new Error("notice callback failed");
               },
             }
-          : {}),
-        target: captureSessionTarget({
-          storeScope: run.requesterStorePath ?? storePath,
-          physicalStorePath: run.requesterStorePath,
-          sessionKey: run.requesterSessionKey,
-          agentId: run.requesterAgentId ?? "main",
-          incarnation: "requester-notice",
-        }),
-      });
+          : undefined,
+      );
       const claim = mode === "claimed" ? tryClaimSessionControllerTask(notice) : undefined;
       if (mode === "rejected") {
         fixture.rejectRegistryWrites(
@@ -551,12 +566,7 @@ describe("killSubagentRunAdmin", () => {
     const root = await addRun(
       runFixture("terminal-retirement-refusal", {
         ...adminOwner,
-        endedAt,
-        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-        outcome: { status: "ok" },
-        expectsCompletionMessage: true,
-        completion: { required: true, resultText: "completed", capturedAt: endedAt },
-        delivery: { status: "pending" },
+        ...pendingCompletion(endedAt),
         requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
       }),
     );
@@ -594,9 +604,9 @@ describe("killSubagentRunAdmin", () => {
     expect(subagentRuns.get(child.runId)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
   });
 
-  it.each(["announcement", "reservation"] as const)(
+  it.for(["announcement", "reservation"] as const)(
     "settles a retired announcement input without replacement registry readback (%s)",
-    async (phase) => {
+    async (phase, ctx) => {
       const requesterSessionKey = "agent:main:retired-announcement-requester";
       replaceSessionEntrySync(
         { agentId: "main", sessionKey: requesterSessionKey },
@@ -613,12 +623,7 @@ describe("killSubagentRunAdmin", () => {
         completionTarget: "parent",
         completionRequesterSessionId: "retired-announcement-requester",
         cleanup: "keep",
-        endedAt,
-        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-        outcome: { status: "ok" },
-        expectsCompletionMessage: true,
-        completion: { required: true, resultText: "completed", capturedAt: endedAt },
-        delivery: { status: "pending" },
+        ...pendingCompletion(endedAt),
       });
       const source = captureOpenClawStateWorkerContext();
       const scratch = fs.mkdtempSync(path.join(path.dirname(fixture.stateDir), "retired-input-"));
@@ -706,7 +711,7 @@ describe("killSubagentRunAdmin", () => {
       });
       try {
         subagentRegistry.resumeSubagentRun(run.runId);
-        await withTestTimeout(entered.promise, 10_000, "announcement did not reserve an input");
+        await withinTest(entered.promise, ctx.signal);
         const reserved = input;
         if (!reserved) {
           throw new Error("announcement did not supply its reserved input");
@@ -720,7 +725,7 @@ describe("killSubagentRunAdmin", () => {
         expect(reserved.custody.rpcAdopted).not.toBe(true);
         release.resolve();
         if (phase === "announcement") {
-          await withTestTimeout(producerFinished.promise, 10_000, "announcement did not retire");
+          await withinTest(producerFinished.promise, ctx.signal);
         }
         await expect(fixture.settle()).rejects.toMatchObject({
           errors: [
@@ -735,7 +740,7 @@ describe("killSubagentRunAdmin", () => {
           policy: { mode: "followup" },
           target: reserved.target,
         });
-        await withTestTimeout(reserved.settlement.promise, 1_000, "retired input kept its hold");
+        await withinTest(reserved.settlement.promise, ctx.signal);
         expect(reserved.withdrawalHolds).toBe(0);
         expect(cancel).toHaveBeenCalledOnce();
         claim = tryClaimSessionControllerTask(successor);
@@ -760,6 +765,7 @@ describe("killSubagentRunAdmin", () => {
             await reserved.settlement.promise;
           }
         }
+        await cleanupSessionStateForTest({ stateDir: replacementDir, rootPath: scratch });
         fs.rmSync(scratch, { recursive: true, force: true });
       }
     },
@@ -784,25 +790,9 @@ describe("killSubagentRunAdmin", () => {
     const endedAt = Date.now() - 1_000;
     const { run, storePath, childSessionKey } = await storedRun("requester-claimed-completion", {
       ...adminOwner,
-      endedAt,
-      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-      outcome: { status: "ok" },
-      expectsCompletionMessage: true,
-      completion: { required: true, resultText: "completed", capturedAt: endedAt },
-      delivery: { status: "pending" },
+      ...pendingCompletion(endedAt),
     });
-    const reserve = () =>
-      reserveSessionControllerSource(run.requesterSessionKey, {
-        sourceTurnId: subagentCompletionSourceId(run),
-        policy: { mode: "followup" },
-        target: captureSessionTarget({
-          storeScope: run.requesterStorePath ?? storePath,
-          physicalStorePath: run.requesterStorePath,
-          sessionKey: run.requesterSessionKey,
-          agentId: run.requesterAgentId ?? "main",
-          incarnation: "requester-claim",
-        }),
-      });
+    const reserve = () => reserveCompletionNotice(run, storePath, "requester-claim");
     let input = late ? undefined : reserve();
     const heldWork = createDeferred();
     if (input && retainedWork) {
@@ -935,12 +925,7 @@ describe("killSubagentRunAdmin", () => {
       requesterSessionKey: requesterKey,
       requesterAgentId: owner === "explicit" ? "research" : undefined,
       requesterStorePath: requester.physicalStorePath ?? requester.storePath,
-      endedAt,
-      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-      outcome: { status: "ok" },
-      expectsCompletionMessage: true,
-      completion: { required: true, resultText: "completed", capturedAt: endedAt },
-      delivery: { status: "pending" },
+      ...pendingCompletion(endedAt),
     });
     const input = await reserveSubagentCompletionControllerSource(run, undefined, { requester });
     if (!input) {
@@ -993,12 +978,7 @@ describe("killSubagentRunAdmin", () => {
       const endedAt = Date.now() - 1_000;
       const { run, storePath, childSessionKey } = await storedRun("withdrawal-source-change", {
         ...adminOwner,
-        endedAt,
-        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-        outcome: { status: "ok" },
-        expectsCompletionMessage: true,
-        completion: { required: true, resultText: "completed", capturedAt: endedAt },
-        delivery: { status: "pending" },
+        ...pendingCompletion(endedAt),
       });
       const source = captureOpenClawStateWorkerContext();
       const physicalReplacement = replacement !== "directory";
@@ -1067,18 +1047,7 @@ describe("killSubagentRunAdmin", () => {
       using retirement = vi.spyOn(subagentRegistry, "retireSubagentObligations");
       retirement.mockImplementation((...args) => {
         const pending = retire(...args);
-        input = reserveSessionControllerSource(run.requesterSessionKey, {
-          sourceTurnId: subagentCompletionSourceId(run),
-          policy: { mode: "followup" },
-          adapter: { cancel },
-          target: captureSessionTarget({
-            storeScope: run.requesterStorePath ?? storePath,
-            physicalStorePath: run.requesterStorePath,
-            sessionKey: run.requesterSessionKey,
-            agentId: run.requesterAgentId ?? "main",
-            incarnation: "withdrawal-recovery",
-          }),
-        });
+        input = reserveCompletionNotice(run, storePath, "withdrawal-recovery", { cancel });
         return pending;
       });
       try {
@@ -1108,12 +1077,13 @@ describe("killSubagentRunAdmin", () => {
           retireSessionControllerInput(input);
           await input.settlement.promise;
         }
+        await cleanupSessionStateForTest({ stateDir: replacementDir, rootPath: scratch });
         fs.rmSync(scratch, { recursive: true, force: true });
       }
     },
   );
 
-  it.each([
+  it.for([
     "before write",
     "lost receipt",
     "live sibling",
@@ -1123,16 +1093,11 @@ describe("killSubagentRunAdmin", () => {
     "readback publication",
     "publication refused",
     "withdrawal callback",
-  ] as const)("settles requester withdrawal after %s", async (fault) => {
+  ] as const)("settles requester withdrawal after %s", async (fault, ctx) => {
     const endedAt = Date.now() - 1_000;
     const { run, storePath, childSessionKey } = await storedRun("withdrawal-outcome", {
       ...adminOwner,
-      endedAt,
-      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-      outcome: { status: "ok" },
-      expectsCompletionMessage: true,
-      completion: { required: true, resultText: "completed", capturedAt: endedAt },
-      delivery: { status: "pending" },
+      ...pendingCompletion(endedAt),
     });
     const failure = new SqliteWorkerError("withdrawal outcome unknown", "outcome-unknown");
     const uncertain =
@@ -1148,12 +1113,7 @@ describe("killSubagentRunAdmin", () => {
         ? (
             await storedRun("readback-sibling", {
               ...adminOwner,
-              endedAt,
-              endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-              outcome: { status: "ok" },
-              expectsCompletionMessage: true,
-              completion: { required: true, resultText: "sibling reply", capturedAt: endedAt },
-              delivery: { status: "pending" },
+              ...pendingCompletion(endedAt, "sibling reply"),
               ...(fault === "held readback"
                 ? { requesterSettleWake: { status: "pending" as const, attemptCount: 0 } }
                 : {}),
@@ -1302,17 +1262,8 @@ describe("killSubagentRunAdmin", () => {
     using retirement = vi.spyOn(subagentRegistry, "retireSubagentObligations");
     retirement.mockImplementation((...args) => {
       const pending = retire(...args);
-      input = reserveSessionControllerSource(run.requesterSessionKey, {
-        sourceTurnId: subagentCompletionSourceId(run),
-        policy: { mode: "followup" },
-        adapter: { cancel: cancelInput },
-        target: captureSessionTarget({
-          storeScope: run.requesterStorePath ?? storePath,
-          physicalStorePath: run.requesterStorePath,
-          sessionKey: run.requesterSessionKey,
-          agentId: run.requesterAgentId ?? "main",
-          incarnation: "withdrawal-recovery",
-        }),
+      input = reserveCompletionNotice(run, storePath, "withdrawal-recovery", {
+        cancel: cancelInput,
       });
       return pending;
     });
@@ -1342,41 +1293,24 @@ describe("killSubagentRunAdmin", () => {
       }
       if (fault === "publication refused") {
         await expect(
-          mutateSubagentRuns([run.runId], (rows) => ({
-            value: undefined,
-            postimages: new Map([
-              [run.runId, { ...rows.get(run.runId)!, task: "after failed publication" }],
-            ]),
-          })),
+          publishRun(run.runId, (current) => ({ ...current, task: "after failed publication" })),
         ).rejects.toMatchObject({ outcome: "committed" });
       }
       if (fault === "withdrawal callback") {
         expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
-        await mutateSubagentRuns([run.runId], (rows) => {
-          const current = rows.get(run.runId)!;
-          return {
-            value: undefined,
-            postimages: new Map([[run.runId, { ...current, task: "after callback" }]]),
-          };
-        });
+        await publishRun(run.runId, (current) => ({ ...current, task: "after callback" }));
         expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
       }
       if (fault === "held readback") {
-        await withTestTimeout(readbackEntered.promise, 10_000, "targeted readback did not start");
+        await withinTest(readbackEntered.promise, ctx.signal);
         if (!sibling) {
           throw new Error("Expected the independent sibling");
         }
-        siblingWrite = mutateSubagentRuns([sibling.runId], (rows) => ({
-          value: undefined,
-          postimages: new Map([
-            [sibling.runId, { ...rows.get(sibling.runId)!, task: "independent write" }],
-          ]),
+        siblingWrite = publishRun(sibling.runId, (current) => ({
+          ...current,
+          task: "independent write",
         }));
-        await withTestTimeout(
-          siblingWrite,
-          5_000,
-          "independent write waited for targeted readback",
-        );
+        await withinTest(siblingWrite, ctx.signal);
         await vi.waitFor(() =>
           expect(fixture.wake).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -1404,21 +1338,16 @@ describe("killSubagentRunAdmin", () => {
             expect(published).not.toEqual(recoveredPublications[0]);
           }
           expect(persistenceNotified).toBe(true);
-          await mutateSubagentRuns([run.runId], (rows) => ({
-            value: undefined,
-            postimages: new Map([
-              [run.runId, { ...rows.get(run.runId)!, task: "after readback publication" }],
-            ]),
+          await publishRun(run.runId, (current) => ({
+            ...current,
+            task: "after readback publication",
           }));
         }
       } else if (fault === "publication refused") {
         await vi.waitFor(() =>
           expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required"),
         );
-        await mutateSubagentRuns([run.runId], (rows) => ({
-          value: undefined,
-          postimages: new Map([[run.runId, { ...rows.get(run.runId)!, task: "after readback" }]]),
-        }));
+        await publishRun(run.runId, (current) => ({ ...current, task: "after readback" }));
       } else {
         await restoreSubagentRunsFromDisk({ runs: subagentRuns });
       }
@@ -1514,10 +1443,7 @@ describe("killSubagentRunAdmin", () => {
         if (readback === "first read fails") {
           expect(recovery.mock.calls.length).toBeGreaterThanOrEqual(2);
         }
-        await mutateSubagentRuns([run.runId], (rows) => ({
-          value: undefined,
-          postimages: new Map([[run.runId, { ...rows.get(run.runId)!, label: "recovered" }]]),
-        }));
+        await publishRun(run.runId, (current) => ({ ...current, label: "recovered" }));
       } finally {
         await restoreSubagentRunsFromDisk({ runs: subagentRuns });
       }
@@ -1566,11 +1492,7 @@ describe("killSubagentRunAdmin", () => {
         }
         return set(id, row);
       });
-      const rename = (label: string) =>
-        mutateSubagentRuns([run.runId], (rows) => ({
-          value: undefined,
-          postimages: new Map([[run.runId, { ...rows.get(run.runId)!, label }]]),
-        }));
+      const rename = (label: string) => publishRun(run.runId, (current) => ({ ...current, label }));
       try {
         await expect(rename("first write")).rejects.toMatchObject({
           outcome: fault === "unknown" ? "unknown" : "committed",
@@ -1602,7 +1524,7 @@ describe("killSubagentRunAdmin", () => {
     },
   );
 
-  it.each([
+  it.for([
     "attempt exits first",
     "readback finishes first",
     "cleanup start pending",
@@ -1615,7 +1537,7 @@ describe("killSubagentRunAdmin", () => {
     "unpublished: attempt exits first",
     "unpublished: readback finishes first",
     "unpublished: retry before readback",
-  ] as const)("settles interrupted reply cleanup after readback (%s)", async (order) => {
+  ] as const)("settles interrupted reply cleanup after readback (%s)", async (order, ctx) => {
     const genericMetadata = order.endsWith("metadata");
     const deliveredMetadata = order === "delivered metadata";
     const lostReceipt = order.startsWith("committed:");
@@ -1638,12 +1560,7 @@ describe("killSubagentRunAdmin", () => {
       requesterSessionKey,
       completionTarget: "parent",
       completionRequesterSessionId: "recovery-requester",
-      endedAt,
-      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-      outcome: { status: "ok" },
-      expectsCompletionMessage: true,
-      completion: { required: true, resultText: "completed", capturedAt: endedAt },
-      delivery: { status: "pending" },
+      ...pendingCompletion(endedAt),
     });
     const gateway = order === "full restore" ? createGatewayContext() : undefined;
     if (gateway) {
@@ -1844,30 +1761,31 @@ describe("killSubagentRunAdmin", () => {
       subagentRegistry.resumeSubagentRun(run.runId);
       let stopped: Promise<unknown>;
       if (order === "cleanup start pending") {
-        await withTestTimeout(cleanupStartEntered.promise, 30_000, "cleanup start was not reached");
+        await withinTest(cleanupStartEntered.promise, ctx.signal);
         stopped = expect(
           adminKill(childSessionKey, storePath, { suppressTaskDelivery: true }),
         ).rejects.toMatchObject({ outcome: "unknown" });
-        await withTestTimeout(retirementEntered.promise, 30_000, "retirement was not reached");
+        await withinTest(
+          awaitGateBeforeSettlement(
+            retirementEntered.promise,
+            stopped,
+            "Stop settled before retirement began",
+          ),
+          ctx.signal,
+        );
         releaseCleanupStart.resolve();
-        await withTestTimeout(lookupEntered.promise, 30_000, "requester lookup was not reached");
+        await withinTest(lookupEntered.promise, ctx.signal);
       } else {
-        await withTestTimeout(
+        await withinTest(
           deliveredMetadata ? deliveryCommitted.promise : lookupEntered.promise,
-          30_000,
-          "announcement phase was not reached",
+          ctx.signal,
         );
         if (deliveredMetadata) {
           expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("delivered");
           expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeUndefined();
         }
         const write = genericMetadata
-          ? mutateSubagentRuns([run.runId], (rows) => ({
-              value: undefined,
-              postimages: new Map([
-                [run.runId, { ...rows.get(run.runId)!, label: "readback metadata" }],
-              ]),
-            }))
+          ? publishRun(run.runId, (current) => ({ ...current, label: "readback metadata" }))
           : adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
         stopped = publicationRefused
           ? expect(write).resolves.toMatchObject({
@@ -1884,7 +1802,7 @@ describe("killSubagentRunAdmin", () => {
       if (follower) {
         await expect(follower).rejects.toMatchObject({ outcome: "unknown" });
       }
-      await withTestTimeout(readbackEntered.promise, 30_000, "registry readback was not reached");
+      await withinTest(readbackEntered.promise, ctx.signal);
       if (attemptExitsFirst) {
         releaseLookup.resolve();
         await vi.waitFor(() => expect(inputs).toHaveLength(1));
@@ -1895,11 +1813,7 @@ describe("killSubagentRunAdmin", () => {
             setImmediate(resolve);
           });
           watchRetry = true;
-          await withTestTimeout(
-            retryChecked.promise,
-            30_000,
-            "cleanup retry did not inspect its pending write",
-          );
+          await withinTest(retryChecked.promise, ctx.signal);
         }
         releaseReadback.resolve();
       } else {
@@ -1925,7 +1839,9 @@ describe("killSubagentRunAdmin", () => {
       if (cancelled) {
         expect(fixture.wake).not.toHaveBeenCalled();
       }
-      expect(inputs).toHaveLength(attemptExitsFirst && !cancelled ? 2 : 1);
+      expect(inputs).toHaveLength(
+        cancelled ? Number(attemptExitsFirst) : attemptExitsFirst ? 2 : 1,
+      );
       await Promise.allSettled(inputs.map((input) => input.settlement.promise));
       const stored = await readFullSubagentRuns(
         captureOpenClawStateWorkerContext(),
@@ -1946,37 +1862,575 @@ describe("killSubagentRunAdmin", () => {
     }
   });
 
-  it("keeps pending delivery while a parent declines Stop", async () => {
-    const endedAt = Date.now() - 1_000;
-    const { run, storePath } = await storedRun("declined-parent-stop", {
+  it.each([
+    { stop: "declines", cleanup: "delete" },
+    { stop: "accepts", cleanup: "keep" },
+    { stop: "accepts", cleanup: "delete" },
+  ] as const)(
+    "retains a waiting $cleanup result when the parent $stop Stop",
+    async ({ stop, cleanup }) => {
+      const accepted = stop === "accepts";
+      const endedAt = Date.now() - 31 * 60_000;
+      const { run, storePath, childSessionKey } = await storedRun(`parent-${stop}-${cleanup}`, {
+        ...adminOwner,
+        ...pendingCompletion(endedAt, "retained result"),
+        cleanup,
+      });
+      const input = reserveCompletionNotice(run, storePath, "requester-session");
+      const beforeKill = vi.fn(() => {
+        expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
+        expect(tryClaimSessionControllerTask(input)).toBeUndefined();
+        return accepted;
+      });
+      const stoppedAt = Date.now();
+      const result = await killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+        beforeKill,
+      });
+      expect(beforeKill).toHaveBeenCalledOnce();
+      expect(result.unaddedResults).toBe(accepted ? 1 : undefined);
+      const current = subagentRuns.get(run.runId);
+      expect(current).toMatchObject({
+        delivery: { status: accepted ? "not_required" : "pending" },
+        completion: { resultText: "retained result" },
+      });
+      expect(loadSessionEntry({ sessionKey: childSessionKey, storePath })).toBeDefined();
+      expect(hasSubagentControllerInput(current!)).toBe(!accepted);
+      if (accepted && cleanup === "delete") {
+        await vi.waitFor(
+          () => expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined(),
+          { timeout: 30_000 },
+        );
+        await restoreSubagentRunMetadata(
+          subagentRuns,
+          captureOpenClawStateWorkerContext(),
+          () => {},
+        );
+        const kept = subagentRuns.get(run.runId);
+        expect(kept?.delivery?.discardedAt).toBeGreaterThanOrEqual(stoppedAt);
+        expect(kept?.archiveAtMs).toBeGreaterThanOrEqual(stoppedAt + 60 * 60_000);
+      }
+      if (!accepted) {
+        const claim = tryClaimSessionControllerTask(input);
+        expect(claim).toBeDefined();
+        releaseSessionControllerClaim(claim!);
+        retireSessionControllerInput(input);
+      }
+    },
+  );
+
+  it.each(["accepts", "declines"] as const)(
+    "holds a result that starts to queue while the parent %s Stop",
+    async (stop) => {
+      const requester = { sessionId: "requester-session", updatedAt: Date.now() };
+      const run = await addRun(
+        runFixture(`late-queue-${stop}`, {
+          ...adminOwner,
+          ...pendingCompletion(Date.now() - 1_000, "retained result"),
+        }),
+      );
+      const storePath = await writeSessionStoreFixture(`late-queue-${stop}`, {
+        [run.requesterSessionKey]: requester,
+        [run.childSessionKey]: { ...run.childSessionIdentity, updatedAt: Date.now() },
+      });
+      setRuntimeConfigSnapshot(cfgWithSessionStore(storePath));
+      const lookupEntered = createDeferred();
+      const releaseLookup = createDeferred();
+      const lookedUp = createDeferred();
+      const lookup = announceDelivery.loadRequesterSessionEntry;
+      const reserve = announceSources.reserveSubagentCompletionControllerSource;
+      const inputs: Awaited<ReturnType<typeof reserve>>[] = [];
+      using observers = new DisposableStack();
+      observers.use(
+        vi
+          .spyOn(announceDelivery, "loadRequesterSessionEntry")
+          .mockImplementationOnce(async (...args) => {
+            const found = await lookup(...args);
+            lookupEntered.resolve();
+            await releaseLookup.promise;
+            lookedUp.resolve();
+            return found;
+          }),
+      );
+      observers.use(
+        vi
+          .spyOn(announceSources, "reserveSubagentCompletionControllerSource")
+          .mockImplementation(async (...args) => {
+            const input = await reserve(...args);
+            inputs.push(input);
+            void input?.settlement.promise.catch(() => {});
+            return input;
+          }),
+      );
+      fixture.announce.mockResolvedValue("delivered");
+      subagentRegistry.resumeSubagentRun(run.runId);
+      await lookupEntered.promise;
+      const result = await killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+        beforeKill: async () => {
+          releaseLookup.resolve();
+          await lookedUp.promise;
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 50);
+          });
+          expect(inputs).toEqual([]);
+          expect(hasSubagentControllerInput(run)).toBe(false);
+          return stop === "accepts";
+        },
+      });
+      await vi.waitFor(() => expect(inputs).toHaveLength(1), { timeout: 30_000 });
+      expect(inputs[0] === undefined).toBe(stop === "accepts");
+      expect(result.unaddedResults).toBe(stop === "accepts" ? 1 : undefined);
+      await vi.waitFor(
+        () => expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined(),
+        { timeout: 30_000 },
+      );
+    },
+  );
+
+  it("reports a result that is still being added after the time limit", async () => {
+    const { run, storePath } = await storedRun("stuck-claim", {
       ...adminOwner,
-      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-      execution: {
-        status: "terminal",
-        endedAt,
-        outcome: { status: "ok" },
-        suppressSessionEffects: true,
+      ...pendingCompletion(Date.now() - 1_000, "retained result"),
+    });
+    const input = reserveCompletionNotice(run, storePath, "requester-session");
+    const claim = tryClaimSessionControllerTask(input);
+    expect(claim).toBeDefined();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stopping = killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+      });
+      await vi.waitFor(() => expect(input.abortSignal.aborted).toBe(true));
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(stopping).resolves.toMatchObject({ status: "error", undroppedResults: 1 });
+    } finally {
+      vi.useRealTimers();
+      releaseSessionControllerClaim(claim!);
+      retireSessionControllerInput(input);
+    }
+  });
+
+  it("leaves a result the chat already picked up when Stop loses its access", async () => {
+    const { run, storePath } = await storedRun("claim-after-access-lost", {
+      ...adminOwner,
+      ...pendingCompletion(Date.now() - 1_000, "retained result"),
+    });
+    const input = reserveCompletionNotice(run, storePath, "requester-session");
+    const claim = tryClaimSessionControllerTask(input);
+    expect(claim).toBeDefined();
+    let allowed = true;
+    try {
+      const stopping = killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+        assertCurrent: () => {
+          if (!allowed) {
+            throw new Error("Stop lost its access");
+          }
+        },
+        beforeKill: () => {
+          allowed = false;
+          return true;
+        },
+      });
+      const refusal = await stopping.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(input.abortSignal.aborted).toBe(false);
+      expect(input.claim).toBe(claim);
+      expect(refusal).toEqual(new Error("Stop lost its access"));
+    } finally {
+      releaseSessionControllerClaim(claim!);
+      retireSessionControllerInput(input);
+    }
+  });
+
+  it.each(["waiting", "waking the parent"])(
+    "reports a result %s it could not drop",
+    async (state) => {
+      const { run, storePath } = await storedRun(`drop-rejected-${state.split(" ")[0]}`, {
+        ...adminOwner,
+        ...pendingCompletion(Date.now() - 1_000, "retained result"),
+        ...(state === "waiting"
+          ? {}
+          : { requesterSettleWake: { status: "pending" as const, attemptCount: 0 } }),
+      });
+      fixture.rejectRegistryWrites(
+        (row) => row.suppressCompletionDelivery === true,
+        "drop write rejected",
+      );
+      const result = await killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+      });
+      expect(result).toMatchObject({
+        status: "error",
+        failed: 1,
+        error: expect.stringContaining("drop write rejected"),
+      });
+      expect(result).toMatchObject({ undroppedResults: 1 });
+      expect(result.unaddedResults).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { origin: "the stopped subagent", dropped: true },
+    { origin: "its replacement after a reset", revision: "after-reset", dropped: false },
+    { origin: "a session without a recorded version", revision: undefined, dropped: false },
+    { origin: "a turn that reports to another chat", requester: "other", dropped: false },
+  ])("drops a nested result only if it came from $origin: $dropped", async (testCase) => {
+    const { run, storePath, childSessionKey } = await storedRun("reset-subagent", {
+      ...adminOwner,
+      endedAt: Date.now() - 3_000,
+      cleanupCompletedAt: Date.now() - 2_000,
+    });
+    const identity = run.childSessionIdentity!;
+    const nested = await addRun(
+      runFixture("reset-subagent-helper", {
+        ...runOwner(childSessionKey, testCase.requester && otherOwner.requesterSessionKey),
+        ...pendingCompletion(Date.now() - 500),
+        requesterTurnRunId: "a-later-turn",
+        completionRequesterSessionId: identity.sessionId,
+        completionRequesterLifecycleRevision:
+          "revision" in testCase ? testCase.revision : identity.lifecycleRevision,
+      }),
+    );
+    const result = await killSessionSubagentRuns({
+      cfg: cfgWithSessionStore(storePath),
+      sessionKey: run.requesterSessionKey,
+      agentId: "main",
+    });
+    expect(result.status).toBe("ok");
+    expect(subagentRuns.get(nested.runId)?.delivery?.status).toBe(
+      testCase.dropped ? "not_required" : "pending",
+    );
+  });
+
+  it.each([
+    ["drops a result that finishes after Stop cleared the waiting ones", true],
+    ["leaves a result that finishes after Stop lost its access", false],
+  ])("%s", async (_name, keepsAccess) => {
+    const inputs = [
+      runFixture("finished-first", { ...adminOwner, ...pendingCompletion(Date.now() - 1_000) }),
+      runFixture("finishes-late", { ...adminOwner }),
+    ] as const;
+    const storePath = await writeSessionStoreFixture(
+      "finishes-late",
+      Object.fromEntries(
+        inputs.map((input) => [
+          input.childSessionKey,
+          { ...input.childSessionIdentity, updatedAt: Date.now() },
+        ]),
+      ),
+    );
+    const waiting = await addRun(inputs[0]);
+    const running = await addRun(inputs[1]);
+    let allowed = true;
+    const settleSaves = vi
+      .spyOn(completionAdmission, "waitForSubagentHistorySaves")
+      .mockImplementationOnce(async () => {
+        await publishRun(running.runId, (current) => ({
+          ...current,
+          endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+          expectsCompletionMessage: true,
+          completion: { required: true, resultText: "late result", capturedAt: Date.now() },
+          delivery: { status: "pending" },
+          execution: {
+            ...current.execution,
+            status: "terminal",
+            endedAt: Date.now(),
+            outcome: { status: "ok" },
+          },
+        }));
+        allowed = keepsAccess;
+      });
+    onTestFinished(() => settleSaves.mockRestore());
+    const stopping = killSessionSubagentRuns({
+      cfg: cfgWithSessionStore(storePath),
+      sessionKey: waiting.requesterSessionKey,
+      agentId: "main",
+      assertCurrent: () => {
+        if (!allowed) {
+          throw new Error("Stop lost its access");
+        }
       },
-      expectsCompletionMessage: true,
-      completion: { required: true, resultText: "retained result", capturedAt: endedAt },
-      delivery: { status: "pending" },
     });
-    const beforeKill = vi.fn(() => {
-      expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
-      return false;
+    if (!keepsAccess) {
+      await expect(stopping).rejects.toThrow("Stop lost its access");
+      expect(subagentRuns.get(running.runId)?.delivery?.status).toBe("pending");
+      return;
+    }
+    const result = await stopping;
+    expect(result).toMatchObject({ status: "ok", killed: 0, unaddedResults: 2 });
+    expect(subagentRuns.get(running.runId)).toMatchObject({
+      delivery: { status: "not_required" },
+      completion: { resultText: "late result" },
     });
+  });
+
+  it("leaves results of a newer run, a replaced or separate chat and another store alone", async () => {
+    const { run, storePath, childSessionKey } = await storedRun("reused-subagent", {
+      ...adminOwner,
+      ...pendingCompletion(Date.now() - 3_000),
+    });
+    const successor = await addRun(
+      runFixture("reused-subagent-successor", {
+        ...otherOwner,
+        childSessionKey,
+        childSessionIdentity: run.childSessionIdentity,
+        createdAt: Date.now() - 1_000,
+        startedAt: Date.now() - 1_000,
+      }),
+    );
+    const nested = (
+      suffix: string,
+      requesterTurnRunId: string,
+      controllerStorePath?: string,
+      completionRequesterLifecycleRevision?: string,
+    ) =>
+      addRun(
+        runFixture(suffix, {
+          ...runOwner(childSessionKey),
+          controllerStorePath,
+          completionRequesterSessionId: run.childSessionIdentity?.sessionId,
+          completionRequesterLifecycleRevision,
+          ...pendingCompletion(Date.now() - 500),
+          requesterTurnRunId,
+        }),
+      );
+    const own = await nested("reused-subagent-own-result", run.runId);
+    const foreign = await nested("reused-subagent-newer-result", successor.runId);
+    const replaced = await nested(
+      "replaced-subagent-result",
+      run.runId,
+      undefined,
+      "replacement-revision",
+    );
+    const chatKey = "agent:main:dashboard:own-chat";
+    await addRun(
+      runFixture("own-chat", {
+        ...adminOwner,
+        ...pendingCompletion(Date.now() - 500),
+        childSessionKey: chatKey,
+      }),
+    );
+    const helper = await addRun(
+      runFixture("own-chat-helper", {
+        ...runOwner(chatKey),
+        ...pendingCompletion(Date.now() - 500),
+        requesterTurnRunId: "run-own-chat",
+      }),
+    );
+    publishSystemEventStoreResolver(() => run.requesterStorePath ?? storePath);
+    onTestFinished(() => publishSystemEventStoreResolver(undefined));
+    const elsewhere = await nested("reused-subagent-other-store", run.runId, "/other/store.sqlite");
+    const earlierStore = await addRun(
+      runFixture("requester-other-store", {
+        ...adminOwner,
+        ...pendingCompletion(Date.now() - 500),
+        requesterStorePath: "/other/store.sqlite",
+      }),
+    );
+
     await killSessionSubagentRuns({
       cfg: cfgWithSessionStore(storePath),
       sessionKey: run.requesterSessionKey,
       agentId: "main",
-      beforeKill,
     });
-    expect(beforeKill).toHaveBeenCalledOnce();
+
+    expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+    expect(subagentRuns.get(own.runId)?.delivery?.status).toBe("not_required");
+    expect(subagentRuns.get(foreign.runId)?.delivery?.status).toBe("pending");
+    expect(subagentRuns.get(replaced.runId)?.delivery?.status).toBe("pending");
+    expect(subagentRuns.get(elsewhere.runId)?.delivery?.status).toBe("pending");
+    expect(subagentRuns.get(earlierStore.runId)?.delivery?.status).toBe("pending");
+    expect(subagentRuns.get(helper.runId)?.delivery?.status).toBe("pending");
+  });
+
+  it("counts a finished result that was queued to wake the stopped parent", async () => {
+    const { run, storePath } = await storedRun("parent-wake", {
+      ...adminOwner,
+      ...pendingCompletion(Date.now() - 1_000, "retained result"),
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    const result = await killSessionSubagentRuns({
+      cfg: cfgWithSessionStore(storePath),
+      sessionKey: run.requesterSessionKey,
+      agentId: "main",
+    });
+    expect(result).toMatchObject({ status: "ok", killed: 0, unaddedResults: 1 });
     expect(subagentRuns.get(run.runId)).toMatchObject({
-      delivery: { status: "pending" },
+      suppressCompletionDelivery: true,
       completion: { resultText: "retained result" },
     });
-    expect(subagentRuns.get(run.runId)?.suppressCompletionDelivery).not.toBe(true);
+  });
+
+  it.each([
+    {
+      state: "delivered status",
+      delivery: (at: number) => ({
+        status: "delivered" as const,
+        deliveredAt: at,
+        announcedAt: at,
+      }),
+      delivered: true,
+      expectedStatus: "delivered",
+      expectedDisposition: undefined,
+    },
+    {
+      state: "delivered disposition",
+      delivery: () => ({
+        status: "pending" as const,
+        disposition: "delivered" as const,
+      }),
+      delivered: true,
+      expectedStatus: "pending",
+      expectedDisposition: "delivered",
+    },
+    {
+      state: "consumed input",
+      delivery: (at: number) => ({
+        status: "pending" as const,
+        requesterDelivery: { state: "consumed" as const, runId: "requester-turn", at },
+      }),
+      delivered: true,
+      expectedStatus: "delivered",
+      expectedDisposition: "delivered",
+    },
+    {
+      state: "undelivered",
+      delivery: () => ({ status: "pending" as const }),
+      delivered: false,
+      expectedStatus: "not_required",
+      expectedDisposition: undefined,
+    },
+  ] as const)(
+    "handles a yielded cleanup:delete subagent on Stop ($state)",
+    async ({ state, delivery, delivered, expectedStatus, expectedDisposition }) => {
+      const endedAt = Date.now() - 1_000;
+      const suffix = `yield-stop-${state.replaceAll(" ", "-")}`;
+      const runId = `run-${suffix}`;
+      const { run, storePath, childSessionKey } = await storedRun(suffix, {
+        ...adminOwner,
+        ...pendingCompletion(endedAt, "yielded result"),
+        cleanup: "delete",
+        delivery: delivery(endedAt),
+        requesterSettleWake: {
+          status: "pending",
+          attemptCount: 0,
+          requesterYieldBatch: true,
+          batchRunIds: [runId],
+          rearmGeneration: 1,
+        },
+      });
+      setRuntimeConfigSnapshot(cfgWithSessionStore(storePath));
+      fixture.gateway.mockImplementation(async (request) => {
+        if (request.method === "sessions.delete") {
+          return { ok: true };
+        }
+        if (request.method !== "agent.wait") {
+          throw new Error(`Unexpected registry RPC ${request.method}`);
+        }
+        return await new Promise<never>(() => {});
+      });
+
+      const stoppedAt = Date.now();
+      const result = await killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+      });
+      expect(result).toMatchObject({
+        status: "ok",
+        killed: 0,
+        continuationRetired: true,
+      });
+      expect(result.unaddedResults).toBe(delivered ? undefined : 1);
+
+      const retired = subagentRuns.get(run.runId);
+      expect(retired?.requesterSettleWake).toBeUndefined();
+      expect(retired?.suppressCompletionDelivery).toBe(true);
+      expect(retired?.delivery?.status).toBe(expectedStatus);
+      expect(retired?.delivery?.disposition).toBe(expectedDisposition);
+      if (delivered) {
+        expect(retired?.delivery?.discardedAt).toBeUndefined();
+        expect(retired?.archiveAtMs).toBeUndefined();
+      } else {
+        expect(retired?.delivery?.discardedAt).toBeGreaterThanOrEqual(stoppedAt);
+        expect(retired?.archiveAtMs).toBeGreaterThanOrEqual(stoppedAt + 60 * 60_000);
+      }
+
+      subagentRegistry.resumeSubagentRun(run.runId);
+      if (delivered) {
+        await vi.waitFor(() => expect(subagentRuns.has(run.runId)).toBe(false), {
+          timeout: 30_000,
+        });
+        expect(fixture.gateway).toHaveBeenCalledWith(
+          expect.objectContaining({
+            method: "sessions.delete",
+            params: expect.objectContaining({
+              key: childSessionKey,
+              expectedSessionId: run.childSessionIdentity?.sessionId,
+            }),
+          }),
+        );
+      } else {
+        await vi.waitFor(
+          () => expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined(),
+          { timeout: 30_000 },
+        );
+        expect(fixture.gateway).not.toHaveBeenCalledWith(
+          expect.objectContaining({ method: "sessions.delete" }),
+        );
+        const kept = subagentRuns.get(run.runId);
+        expect(kept?.delivery?.status).toBe("not_required");
+        expect(kept?.delivery?.discardedAt).toBeGreaterThanOrEqual(stoppedAt);
+        expect(kept?.archiveAtMs).toBeGreaterThanOrEqual(stoppedAt + 60 * 60_000);
+      }
+    },
+  );
+
+  it("leaves a result dropped by a timed-out local run to normal cleanup", async () => {
+    const { run, storePath, childSessionKey } = await storedRun("local-timeout", {
+      ...pendingCompletion(Date.now() - 1_000),
+      cleanup: "delete",
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    expect(
+      await adminKill(childSessionKey, storePath, {
+        expectedRunId: run.runId,
+        suppressTaskDelivery: true,
+      }),
+    ).toMatchObject({ found: true, continuationRetired: true });
+    expect(subagentRuns.get(run.runId)?.delivery?.discardedAt).toBeUndefined();
+  });
+
+  it("drops only results of the store a reset was started on", async () => {
+    const { run, storePath } = await storedRun("reset-store", {
+      ...adminOwner,
+      ...pendingCompletion(Date.now() - 1_000),
+    });
+    const reset = (target: string) =>
+      killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+        storePath: target,
+      });
+    await reset(path.join(path.dirname(storePath), "earlier.sqlite"));
+    expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
+    await reset(run.requesterStorePath!);
+    expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
   });
 
   it("retires a completed child’s pending delivery only when requested", async () => {
@@ -3011,6 +3465,130 @@ describe("killAllControlledSubagentRuns", () => {
     ).toEqual({ stopped: 1, failed: 1 });
     expect((await latestRun(first.childSessionKey))?.execution.endedAt).toBeUndefined();
     expect((await latestRun(second.childSessionKey))?.execution.endedAt).toBeTypeOf("number");
+  });
+
+  it.each(["still running", "just finished"] as const)(
+    "stops a waiting subagent whose task resumed while Stop began and is %s",
+    async (state) => {
+      const { run, storePath, childSessionKey } = await storedRun(`resumed-${state}`, {
+        ...adminOwner,
+        createdAt: Date.now() - 9_000,
+        startedAt: Date.now() - 8_000,
+        endedAt: Date.now() - 2_000,
+        pauseReason: "sessions_yield",
+      });
+      const resumedRunId = `${run.runId}-resumed`;
+      const result = await killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+        beforeKill: async () => {
+          expect(
+            await subagentRegistry.replaceSubagentRunAfterSteerCore({
+              previousRunId: run.runId,
+              nextRunId: resumedRunId,
+              expected: run,
+              allowEndedSource: true,
+              preserveRequesterSettleWake: true,
+            }),
+          ).toBe(true);
+          if (state === "just finished") {
+            await publishRun(resumedRunId, (current) => ({
+              ...current,
+              endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+              expectsCompletionMessage: true,
+              completion: { required: true, resultText: "late result", capturedAt: Date.now() },
+              delivery: { status: "pending" },
+              execution: {
+                ...current.execution,
+                status: "terminal",
+                endedAt: Date.now(),
+                outcome: { status: "ok" },
+              },
+            }));
+          }
+          return true;
+        },
+      });
+      const current = await latestRun(childSessionKey);
+      expect(current?.runId).toBe(resumedRunId);
+      expect(current?.execution.status).toBe("terminal");
+      if (state === "still running") {
+        expect(result).toMatchObject({ status: "ok", killed: 1 });
+        expect(current?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+      } else {
+        expect(result).toMatchObject({ status: "ok", killed: 0, unaddedResults: 1 });
+        expect(current?.delivery?.status).toBe("not_required");
+        expect(current?.completion?.resultText).toBe("late result");
+      }
+    },
+  );
+
+  it("drops the result of a direct subagent registered after Stop began", async () => {
+    const input = runFixture("registered-late", {
+      ...adminOwner,
+      ...pendingCompletion(Date.now() - 1_000),
+    });
+    const storePath = await writeSession("registered-late", input.childSessionKey, {
+      ...input.childSessionIdentity,
+      updatedAt: Date.now(),
+    });
+    const result = await controlledKill([], storePath, {
+      suppressTaskDelivery: true,
+      requestSelection: {
+        runs: [],
+        ownsRoot: (entry) => entry.runId === input.runId,
+        selectPublishedRoot: (entry) => entry.runId === input.runId,
+      },
+      beforeKill: async () => {
+        await addRun(input);
+        return true;
+      },
+    });
+    expect(result).toMatchObject({ status: "ok", unaddedResults: 1 });
+    expect(subagentRuns.get(input.runId)?.delivery?.status).toBe("not_required");
+  });
+
+  it("refuses resumes and starts in a stopped tree, but not new work", async () => {
+    const { run, childSessionKey } = await storedRun("stop-mark", {
+      ...adminOwner,
+      createdAt: Date.now() - 9_000,
+      startedAt: Date.now() - 8_000,
+      endedAt: Date.now() - 2_000,
+      pauseReason: "sessions_yield",
+    });
+    const start = (suffix: string, requesterSessionKey: string) =>
+      subagentRegistry.registerSubagentRun({
+        runId: `run-${suffix}`,
+        childSessionKey: `agent:main:subagent:${suffix}`,
+        childAgentId: "main",
+        sessionEntry: { sessionId: `session-${suffix}` },
+        requesterSessionKey,
+        requesterAgentId: "main",
+        requesterDisplayKey: requesterSessionKey,
+        completionRequesterSessionId: run.childSessionIdentity?.sessionId,
+        completionRequesterLifecycleRevision: run.childSessionIdentity?.lifecycleRevision,
+        task: "work",
+        cleanup: "keep",
+      });
+    const resume = () =>
+      subagentRegistry.replaceSubagentRunAfterSteerCore({
+        previousRunId: run.runId,
+        nextRunId: `${run.runId}-resumed`,
+        expected: run,
+        allowEndedSource: true,
+      });
+    const mark = markSubagentsStopping([run], {});
+    onTestFinished(() => mark.lift());
+
+    await start("before-stop", childSessionKey);
+    mark.accept();
+    expect(await resume()).toBe(false);
+    await expect(start("after-stop", childSessionKey)).rejects.toThrow("is being stopped");
+    await start("other-work", run.requesterSessionKey);
+    mark.lift();
+
+    expect(await resume()).toBe(true);
   });
 
   it("does not let a stale bulk entry suppress the current yielded entry", async () => {

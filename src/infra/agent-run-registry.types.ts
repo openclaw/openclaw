@@ -3,6 +3,7 @@ import type { VerboseLevel } from "../auto-reply/thinking.shared.js";
 import type { AutomationChecks } from "../cron/automation-checks-schema.js";
 import type { ProjectMemoryBudget } from "../plugins/project-memory-budget.js";
 import type { ReplyRunLane } from "../process/lanes.js";
+import type { AutomationCreationPlan } from "../shared/automation-creation.js";
 import type {
   AgentRunApprovalLeases,
   AgentRunApprovalClosureReason,
@@ -26,6 +27,7 @@ export type AgentRunContext = {
     claim: () => boolean;
   }>;
   execSourceRunId?: string;
+  resumesRunId?: string;
   replyLane?: ReplyRunLane;
   watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;
@@ -50,6 +52,7 @@ export type AgentRunContext = {
   activeModel?: AgentRunModel;
   verboseLevel?: VerboseLevel;
   isControlUiVisible?: boolean;
+  webchatCompactionNotices?: boolean;
   projectSessionActive?: boolean;
   capacityWaits?: Set<symbol>;
   projectSessionMessages?: boolean;
@@ -58,6 +61,10 @@ export type AgentRunContext = {
   projectSessionLifecycle?: boolean;
   preserveSessionActivity?: true;
   mainSessionRestartRecovery?: true;
+  automationCreationPlans?: {
+    declared?: AutomationCreationPlan;
+    pending: Map<string, Set<string>>;
+  };
   cronRunsByJobId?: Map<
     string,
     {

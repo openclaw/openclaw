@@ -135,6 +135,7 @@ function inferWhatsAppMediaKind(
 export async function prepareWhatsAppOutboundMedia(
   media: WhatsAppLoadedMediaLike,
   mediaUrl?: string,
+  options?: { forceDocument?: boolean },
 ): Promise<CanonicalWhatsAppLoadedMedia> {
   const filenameMimeType = mimeTypeFromFilePath(media.fileName);
   const normalizedContentType = normalizeMimeType(media.contentType);
@@ -142,7 +143,9 @@ export async function prepareWhatsAppOutboundMedia(
     !normalizedContentType || normalizedContentType === "application/octet-stream"
       ? (filenameMimeType ?? normalizedContentType)
       : normalizedContentType;
-  const kind = inferWhatsAppMediaKind(media, resolvedContentType);
+  const kind = options?.forceDocument
+    ? "document"
+    : inferWhatsAppMediaKind(media, resolvedContentType);
   const nativeVoice = kind === "audio" && isWhatsAppNativeVoiceAudio(media.buffer);
   const mimetype = nativeVoice
     ? WHATSAPP_VOICE_MIMETYPE

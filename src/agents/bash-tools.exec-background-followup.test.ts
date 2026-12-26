@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import {
   afterAll,
@@ -13,9 +14,12 @@ import {
   onTestFinished,
   test,
   vi,
+  type MockInstance,
 } from "vitest";
+import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -25,28 +29,33 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
+import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import {
   consumeSelectedSystemEventEntries,
   enqueueRequiredSystemEventEntry,
-  hasSystemEventWakeCapacity,
   peekSystemEventEntries,
   resetSystemEventsForTest,
   type SystemEvent,
 } from "../infra/system-events.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import * as wakeOwner from "../sessions/wake.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   createOpenClawTestState,
@@ -55,13 +64,14 @@ import {
 import { readAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
-import { getFinishedSession, getSession, waitForExecScope } from "./bash-process-registry.js";
-import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import {
-  awaitExecsForYield,
-  listYieldAwaitableExecs,
+  getFinishedSession,
+  getSession,
   openExecYieldResume,
-} from "./bash-tools.exec-notify.js";
+  waitForExecScope,
+} from "./bash-process-registry.js";
+import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import {
@@ -82,6 +92,7 @@ import {
 } from "./plugin-tool-execution.js";
 import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
 import { SessionFollowupCompletion } from "./subagents/completion/session-followup-completion.js";
+import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
@@ -127,7 +138,9 @@ beforeAll(async () => {
   openOpenClawStateDatabase();
 });
 
+let owedWakes: MockInstance<typeof wakeOwner.wakeForOwed>;
 beforeEach(() => {
+  owedWakes = vi.spyOn(wakeOwner, "wakeForOwed");
   setRuntimeConfigSnapshot(config);
   model.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
     await admitModelTurn(params);
@@ -141,9 +154,13 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  // A wake starts a moment after its command exits; it must not reach the next test.
+  const waiting = owedWakes.mock.results.map(({ value }) => value);
+  waiting.forEach((wake) => wake.withdraw());
   for (const receipt of receipts) {
     receipt.cancel();
   }
+  await Promise.all(waiting.map((wake) => wake.settled));
   await Promise.all(receipts.map((receipt) => receipt.settled));
   receipts.length = 0;
   checkedReceipts = 0;
@@ -395,6 +412,12 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
           expect(receipts).toHaveLength(0);
         }
         expect(model).not.toHaveBeenCalled();
+        // The run has no later turn, so its saved result must not stay queued.
+        await vi.waitFor(async () =>
+          expect((await listSessionPendingInputs({ ...exact, sessionId })).items).toMatchObject([
+            { state: "cancelled", endCause: "failed" },
+          ]),
+        );
       } else {
         await completion(signal);
         expect(receipts).toHaveLength(1);
@@ -507,6 +530,156 @@ test("admits every completion that arrives while its cron run is live", async ({
   }
 });
 
+test.for(["room", "read", "stop", "ended"] as const)(
+  "finishes a cron command while its result waits behind a full queue: %s",
+  async (scenario, { signal }) => {
+    const sessionKey = `agent:main:cron:nightly:run:full-${scenario}`;
+    const sessionId = sessionKey.replaceAll(":", "-");
+    const runId = `cron-run-full-${scenario}`;
+    const identity = { runId, sessionKey, sessionId, agentId: "main" };
+    await seedOrigin(sessionKey);
+    const claim = claimAgentRunContext(
+      runId,
+      { sessionKey, sessionId, agentId: "main", cronRunsByJobId: cronInvocation() },
+      { trackOwner: true },
+    );
+    const pending = () =>
+      listSessionPendingInputs({ agentId: "main", sessionKey, sessionId }).then(
+        ({ items }) => items,
+      );
+    try {
+      const filler = fillWakeQueue(sessionKey);
+      const started = await withExecRequestTurn({ identity }, () =>
+        backgroundExec(sessionKey, identity)("cron-full", 'process.stdout.write("CRON_FULL_DONE")'),
+      );
+      const { sessionId: processId } = runningSession(started.details);
+      const wakeAttempts = vi.mocked(sessionEvents.enqueueSessionEventForHost).mock.calls;
+      await vi.waitFor(() => expect(wakeAttempts.length).toBeGreaterThan(0), WAKE_WAIT);
+      await vi.waitFor(() => expect(getFinishedSession(processId)?.finalizing).toBe(false));
+      expect(receipts).toHaveLength(0);
+      expect(await pending()).toMatchObject([{ state: "queued" }]);
+
+      if (scenario === "read") {
+        const result = await createProcessTool({
+          scopeKey: sessionKey,
+          sessionKey,
+          agentId: "main",
+        }).execute("collect", { action: "poll", sessionId: processId });
+        expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+        acknowledgeInternalToolResult(result);
+      }
+      if (scenario === "stop") {
+        expect(captureExecRequestCancellation(identity).cancel()).toBe(true);
+      }
+      if (scenario === "ended") {
+        releaseAgentRunContext(runId, claim);
+      }
+      if (scenario !== "room") {
+        const endCause = scenario === "ended" ? "failed" : "user-stop";
+        await vi.waitFor(
+          async () => expect(await pending()).toMatchObject([{ state: "cancelled", endCause }]),
+          WAKE_WAIT,
+        );
+      }
+      const attemptsBeforeRoom = wakeAttempts.length;
+      consumeSelectedSystemEventEntries(sessionKey, filler);
+      if (scenario === "room") {
+        await completion(signal);
+        expect(model.mock.calls[0]?.[0].prompt).toContain("CRON_FULL_DONE");
+      }
+      // Longer than the wait between two attempts.
+      await sleep(1_200);
+      expect(wakeAttempts.length - attemptsBeforeRoom).toBe(scenario === "room" ? 1 : 0);
+      expect(receipts).toHaveLength(scenario === "room" ? 1 : 0);
+      expect(model).toHaveBeenCalledTimes(scenario === "room" ? 1 : 0);
+    } finally {
+      releaseAgentRunContext(runId, claim);
+    }
+  },
+);
+
+test.for(["channel chat", "cron run", "cron run that ends"] as const)(
+  "keeps one copy of a result while its turn is refused for now: %s",
+  async (scenario, { signal }) => {
+    const cron = scenario !== "channel chat";
+    const name = scenario.replaceAll(" ", "-");
+    const sessionKey = cron ? `agent:main:cron:nightly:run:${name}` : `agent:main:${name}`;
+    const sessionId = sessionKey.replaceAll(":", "-");
+    await seedOrigin(sessionKey);
+    const claim = claimAgentRunContext(
+      name,
+      {
+        sessionKey,
+        sessionId,
+        agentId: "main",
+        ...(cron ? { cronRunsByJobId: cronInvocation() } : {}),
+      },
+      { trackOwner: true },
+    );
+    const leftovers: SystemEvent[] = [];
+    vi.mocked(sessionEvents.enqueueSessionEventForHost).mockImplementation((text, options) => {
+      leftovers.push(...peekSystemEventEntries(sessionKey));
+      const refuse = scenario === "cron run that ends" || receipts.length < 2;
+      let queued = false;
+      const receipt = enqueue(text, {
+        ...options,
+        assertAcceptanceCurrent: () => {
+          options.assertAcceptanceCurrent?.();
+          if (refuse && queued) {
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+        },
+      });
+      queued = true;
+      receipts.push(receipt);
+      return receipt;
+    });
+    try {
+      await backgroundExec(sessionKey, {
+        agentId: "main",
+        ...(cron ? {} : { messageProvider: "telegram", currentChannelId: "-100001" }),
+      })("refused", 'process.stdout.write("REFUSED_DONE")');
+      await vi.waitFor(() => expect(receipts).toHaveLength(2), WAKE_WAIT);
+      expect(await expectDefined(receipts[1], "second attempt").settled).toMatchObject({
+        status: "failed",
+        executionStarted: false,
+        retryable: true,
+      });
+      // What an ordinary message would pick up between two attempts.
+      const nextMessage = await drainFormattedSystemEvents({
+        cfg: config,
+        agentId: "main",
+        sessionKey,
+        isMainSession: false,
+        isNewSession: false,
+      });
+      expect(nextMessage ?? "").not.toContain("REFUSED_DONE");
+      if (scenario === "cron run that ends") {
+        releaseAgentRunContext(name, claim);
+        await vi.waitFor(
+          async () =>
+            expect(
+              (await listSessionPendingInputs({ agentId: "main", sessionKey, sessionId })).items,
+            ).toMatchObject([{ state: "cancelled", endCause: "failed" }]),
+          WAKE_WAIT,
+        );
+        await sleep(1_200);
+        expect(model).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(receipts).toHaveLength(3), WAKE_WAIT);
+        await completion(signal);
+        expect(receipts).toHaveLength(3);
+        expect(model).toHaveBeenCalledOnce();
+        expect(model.mock.calls[0]?.[0].prompt.split("REFUSED_DONE")).toHaveLength(2);
+      }
+      expect(leftovers).toEqual([]);
+      expect(peekSystemEventEntries(sessionKey)).toEqual([]);
+    } finally {
+      releaseAgentRunContext(name, claim);
+    }
+  },
+);
+
 test.for([
   { label: "starting run", runId: "origin-run", expected: { runId: "origin-run" } },
   { label: "no run", runId: undefined, expected: {} },
@@ -536,12 +709,6 @@ test.for([
 test.for([
   { label: "share the next turn", runIds: ["run-0", "run-0", "run-0"], turns: [[1], [2, 3]] },
   {
-    label: "share their live output when the owed store is unavailable",
-    runIds: ["live", "live", "live"],
-    turns: [[1], [2, 3]],
-    storeUnavailable: true,
-  },
-  {
     label: "keep separate launch runs apart",
     runIds: ["run-0", "run-0", "run-1"],
     turns: [[1], [2], [3]],
@@ -554,11 +721,6 @@ test.for([
   },
 ])("completions pending behind a completion turn $label", async (testCase, { signal }) => {
   const { runIds } = testCase;
-  if (testCase.storeUnavailable) {
-    const unavailable = new Error("Owed result store is unavailable");
-    vi.spyOn(owedResults, "owe").mockRejectedValue(unavailable);
-    vi.spyOn(owedResults, "fold").mockRejectedValue(unavailable);
-  }
   const sessionKey = `agent:main:dashboard:batched-${runIds.join("-")}`;
   await seedOrigin(sessionKey);
   const gate = createDeferredCore();
@@ -587,10 +749,7 @@ test.for([
   await withinTest(firstTurn.promise, signal);
   await fs.writeFile(release(2), "");
   await withinTest(waitForExecScope(sessionKey), signal);
-  await vi.waitFor(
-    () => expect(peekSystemEventEntries(sessionKey)).toHaveLength(runIds.length - 1),
-    { timeout: 30_000 },
-  );
+  // The finished commands wait in their stored rows while the first turn runs.
   expect(receipts).toHaveLength(1);
   gate.resolve();
   const turnCount = (testCase.sizes ?? testCase.turns ?? []).length;
@@ -749,75 +908,52 @@ test("tells a woken conversation to end its wait and names its other running com
   }
 });
 
-async function idleCommandPoll(sessionKey: string, sessionId: string) {
-  const idle = await createProcessTool({ scopeKey: sessionKey }).execute("busy-poll", {
-    action: "poll",
-    sessionId,
+function fillWakeQueue(sessionKey: string) {
+  return Array.from({ length: 20 }, (_, i) =>
+    expectDefined(enqueueRequiredSystemEventEntry(`other ${i}`, { sessionKey }), "queue slot"),
+  );
+}
+
+test("keeps a stored exit result through a full wake queue and delivers it once there is room", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:full-queue-exit";
+  await seedOrigin(sessionKey);
+  const chat = chatRef({
+    agentId: "main",
+    sessionKey,
+    storePath: resolveSessionStorePathCore(config.session?.store, { agentId: "main" }),
   });
-  return idle.content.map((part) => (part.type === "text" ? part.text : "")).join("");
-}
-
-function fillWakeQueue(sessionKey: string, occupied = 0) {
-  const others: SystemEvent[] = [];
-  for (let i = occupied; i < 20; i++) {
-    others.push(
-      expectDefined(enqueueRequiredSystemEventEntry(`other ${i}`, { sessionKey }), "queue slot"),
-    );
-  }
-  expect(hasSystemEventWakeCapacity(sessionKey)).toBe(false);
-  return others;
-}
-
-test.for(["conversation", "hidden subagent"])(
-  "recommends polling only while the exit wake queue is full for a %s",
-  async (kind, { signal }) => {
-    const hidden = kind === "hidden subagent";
-    const sessionKey = `agent:main:dashboard:busy-waiter-${hidden}`;
-    await seedOrigin(sessionKey, hidden ? "agent:main:main" : undefined);
-    const exec = backgroundExec(sessionKey, {
-      agentId: "main",
-      ...(hidden ? { runId: "busy-hidden", sessionsYieldAvailabilityRef: { value: true } } : {}),
+  const stored = vi.spyOn(owedResults, "owe");
+  const withheld = vi.spyOn(owedResults, "withhold");
+  // Exits from earlier tests can settle late; only this conversation's row matters.
+  const ownCall = ([owed]: [owedResults.Owed, ...unknown[]]) => owed.to.sessionKey === sessionKey;
+  const release = path.join(state.workspaceDir, "release-full-queue-exit");
+  const others = fillWakeQueue(sessionKey);
+  try {
+    const exec = backgroundExec(sessionKey, { agentId: "main" });
+    runningSession((await exec("full-queue-exit", waitForRelease(release))).details);
+    await fs.writeFile(release, "release");
+    await vi.waitFor(() => expect(stored.mock.calls.some(ownCall)).toBe(true), WAKE_WAIT);
+    const ownWrite = stored.mock.results[stored.mock.calls.findIndex(ownCall)];
+    await withinTest(expectDefined(ownWrite, "owed write").value, signal);
+    // The refused admission settles within a few reads of the stored row.
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 1_500);
     });
-    const release = path.join(state.workspaceDir, `release-busy-waiter-${hidden}`);
-    const others = fillWakeQueue(sessionKey);
-    try {
-      const result = await exec("busy-waiter", waitForRelease(release));
-      const started = runningSession(result.details);
-      const poll = () => idleCommandPoll(sessionKey, started.sessionId);
-      const followUp = expectDefined(started.followUp, "background continuation guidance");
-      const first = await poll();
-      const second = await poll();
-      for (const hint of [followUp, first, second]) {
-        expect(hint).toContain("poll with a timeout");
-        expect(hint).not.toContain("wakes this conversation");
-        expect(hint).not.toContain("do not poll");
-        expect(hint).not.toContain("call sessions_yield");
-      }
-      expect(first).not.toContain("polls in a row");
-      expect(second).toContain("Nothing new in 2 polls in a row.");
-      expect(result.content).toContainEqual(
-        expect.objectContaining({
-          text: expect.stringContaining(followUp),
-        }),
-      );
-      expect(hasSystemEventWakeCapacity(sessionKey)).toBe(false);
-      consumeSelectedSystemEventEntries(sessionKey, [expectDefined(others.pop(), "queue slot")]);
-      expect(await poll()).toContain(hidden ? "call sessions_yield" : "wakes this conversation");
-    } finally {
-      consumeSelectedSystemEventEntries(sessionKey, others);
-      await fs.writeFile(release, "release");
-      await withinTest(waitForExecScope(sessionKey), signal);
-    }
-    if (hidden) {
-      expect(sessionEvents.enqueueSessionEventForHost).not.toHaveBeenCalled();
-      return;
-    }
-    await completion(signal);
-    expect(vi.mocked(sessionEvents.enqueueSessionEventForHost).mock.calls.at(-1)?.[0]).toMatch(
-      /^Exec completed .*code 0, [^\n]+\nWAITER_DONE$/,
-    );
-  },
-);
+    expect(withheld.mock.calls.filter(ownCall)).toEqual([]);
+    expect(await owedResults.shouldWake(chat)).toBe(true);
+  } finally {
+    consumeSelectedSystemEventEntries(sessionKey, others);
+  }
+  await completion(signal);
+  expect(vi.mocked(sessionEvents.enqueueSessionEventForHost).mock.calls.at(-1)?.[0]).toMatch(
+    /^Exec completed .*code 0, [^\n]+\nWAITER_DONE$/,
+  );
+  await vi.waitFor(async () => expect(await owedResults.shouldWake(chat)).toBe(false), WAKE_WAIT);
+  expect(withheld.mock.calls.filter(ownCall)).toEqual([]);
+  await withinTest(waitForExecScope(sessionKey), signal);
+});
 
 test("wakes a dashboard conversation on silent success, with exit, duration, a bounded tail and the output file", async ({
   signal,
@@ -826,8 +962,8 @@ test("wakes a dashboard conversation on silent success, with exit, duration, a b
   await seedOrigin(sessionKey);
   const exec = backgroundExec(sessionKey, { agentId: "main" });
   const wakes = vi.mocked(sessionEvents.enqueueSessionEventForHost);
-  const wake = async (script: string) => {
-    await exec("silent-waiter", script);
+  const wake = async (script: string, run = exec) => {
+    await run("silent-waiter", script);
     await withinTest(waitForExecScope(sessionKey), signal);
     await completion(signal);
     return String(wakes.mock.calls.at(-1)?.[0]);
@@ -845,6 +981,12 @@ test("wakes a dashboard conversation on silent success, with exit, duration, a b
   expect(await fs.readFile(expectDefined(shortPath, "path"), "utf8")).toBe(
     `${"x".repeat(3000)}TAIL_END`,
   );
+  const padded = await wake('process.stdout.write("Invoice 1 missing" + "\\n".repeat(2500))');
+  expect(padded).toContain("Invoice 1 missing");
+  expect(padded).toContain("Full output:");
+  const quiet = backgroundExec(sessionKey, { agentId: "main", notifyOnExitEmptySuccess: false });
+  const spilled = await wake('process.stdout.write("FIRST" + "\\n".repeat(250000))', quiet);
+  expect(spilled).toMatch(/Full output: \S+ \(250005 bytes\)/);
   const long = await wake('process.stdout.write("FIRST\\n" + "y".repeat(500000) + "LAST")');
   const [, longPath] = expectDefined(
     /\nFull output: (\S+) \(500010 bytes\)$/.exec(long),
@@ -964,35 +1106,13 @@ test("notices a quiet background command once, and its exit still wakes the chat
 test("a command exit reclaims its queued stall alert and preserves a quiet sibling", async ({
   signal,
 }) => {
-  await checkQuietCommandExit(signal, "together");
-});
-
-test("only the owner of a pending stall alert can count its slot on an idle poll", async ({
-  signal,
-}) => {
-  await checkQuietCommandExit(signal, "separate");
-});
-
-async function checkQuietCommandExit(signal: AbortSignal, alerts: "together" | "separate") {
-  const sessionKey = `agent:main:dashboard:pending-stall-${alerts}`;
+  const sessionKey = "agent:main:dashboard:pending-stall";
   await seedOrigin(sessionKey);
-  const release = path.join(state.workspaceDir, `release-pending-stall-${alerts}`);
-  const siblingRelease = path.join(state.workspaceDir, `release-sibling-stall-${alerts}`);
+  const release = path.join(state.workspaceDir, "release-pending-stall");
+  const siblingRelease = path.join(state.workspaceDir, "release-sibling-stall");
   const first = await startQuietCommand(sessionKey, "first", waitForRelease(release));
   const sibling = await startQuietCommand(sessionKey, "sibling", waitForRelease(siblingRelease));
   const pending = () => peekSystemEventEntries(sessionKey).map((event) => event.text);
-  let firstHint = "";
-  let siblingHint = "";
-  const signalStall = (...commands: (typeof first)[]) => {
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
-    try {
-      for (const command of commands) {
-        command.check();
-      }
-    } finally {
-      clock.mockRestore();
-    }
-  };
   await withSessionTurn(
     {
       sessionKey,
@@ -1001,31 +1121,32 @@ async function checkQuietCommandExit(signal: AbortSignal, alerts: "together" | "
       storePath: resolveSessionStorePathCore(config.session?.store, { agentId: "main" }),
     },
     async () => {
-      if (alerts === "together") {
-        signalStall(first, sibling);
-      } else {
-        signalStall(first);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+      try {
+        first.check();
+        sibling.check();
+      } finally {
+        clock.mockRestore();
       }
-      await vi.waitFor(() => expect(receipts).toHaveLength(1), WAKE_WAIT);
+      expect(receipts).toHaveLength(2);
       const alert = expectDefined(receipts[0], "first quiet-command alert");
       expect(await withinTest(alert.accepted, signal)).toEqual({ ok: true });
       expect(model).not.toHaveBeenCalled();
-      if (alerts === "separate") {
-        const fillers = fillWakeQueue(sessionKey, 1);
-        try {
-          firstHint = await idleCommandPoll(sessionKey, first.processId);
-          siblingHint = await idleCommandPoll(sessionKey, sibling.processId);
-        } finally {
-          consumeSelectedSystemEventEntries(sessionKey, fillers);
-        }
-        signalStall(sibling);
-      }
       expect(pending()).toEqual([
         expect.stringContaining(first.processId),
         expect.stringContaining(sibling.processId),
       ]);
-      const others = fillWakeQueue(sessionKey, 2);
+      const others: SystemEvent[] = [];
       try {
+        for (let i = 0; i < 18; i++) {
+          others.push(
+            expectDefined(
+              enqueueRequiredSystemEventEntry(`other ${i}`, { sessionKey }),
+              "queue slot",
+            ),
+          );
+        }
+        expect(peekSystemEventEntries(sessionKey)).toHaveLength(20);
         await fs.writeFile(release, "release");
         await vi.waitFor(() => {
           expect(pending()).toEqual([
@@ -1050,11 +1171,7 @@ async function checkQuietCommandExit(signal: AbortSignal, alerts: "together" | "
   await fs.writeFile(siblingRelease, "release");
   await withinTest(waitForExecScope(sessionKey), signal);
   await completion(signal);
-  if (alerts === "separate") {
-    expect(firstHint).toContain("wakes this conversation");
-    expect(siblingHint).toContain("poll with a timeout");
-  }
-}
+});
 
 test("keeps an emoji whole when the quiet-command notice caps its command and output", async ({
   signal,
@@ -1244,6 +1361,79 @@ test.for(["before settlement", "after a later wait"])(
   },
 );
 
+test("tells a visible child whose parent awaits its result to yield instead of ending the turn", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:visible-waiter";
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey },
+    {
+      sessionId: "visible-waiter",
+      lifecycleRevision: "original",
+      updatedAt: Date.now(),
+      sessionStartedAt: Date.now(),
+      permissionMode: "full",
+      spawnedBy: "agent:main:main",
+      spawnDepth: 1,
+      createdVia: "spawn",
+    },
+  );
+  const exec = backgroundExec(sessionKey, {
+    agentId: "main",
+    runId: "visible-run",
+    sessionsYieldAvailabilityRef: { value: true },
+  });
+  onTestFinished(() => {
+    subagentRuns.delete("visible-run");
+  });
+  const setRun = (parentWaits: boolean) =>
+    subagentRuns.set(
+      "visible-run",
+      createSubagentRunRecord({
+        runId: "visible-run",
+        childSessionKey: sessionKey,
+        childAgentId: "main",
+        expectsCompletionMessage: true,
+        ...(parentWaits ? {} : { startedAt: 1, endedAt: 2 }),
+      }),
+    );
+  const processTool = createProcessTool({ scopeKey: sessionKey });
+  const pollText = async (sessionId: string) => {
+    const result = await processTool.execute("visible-poll", { action: "poll", sessionId });
+    return result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+  };
+  for (const parentWaits of [false, true]) {
+    setRun(parentWaits);
+    const release = path.join(state.workspaceDir, `release-visible-${parentWaits}`);
+    try {
+      const started = runningSession(
+        (await exec(`visible-${parentWaits}`, waitForRelease(release))).details,
+      );
+      expect(started.followUp).toContain("Its exit wakes this conversation with the result");
+      if (parentWaits) {
+        expect(started.followUp).toContain(
+          "Your parent receives this turn's reply as your final result, so if only waiting remains, call sessions_yield now",
+        );
+        expect(started.followUp).not.toContain("end this turn");
+        const awaited = listYieldAwaitableExecs({ agentId: "main", sessionKey });
+        expect(awaited.map((session) => session.id)).toEqual([started.sessionId]);
+        expect(await pollText(started.sessionId)).toContain(
+          "call sessions_yield instead of polling",
+        );
+        setRun(false);
+        const laterPoll = await pollText(started.sessionId);
+        expect(laterPoll).toContain("If only waiting remains, end this turn now");
+        expect(laterPoll).not.toContain("Your parent receives");
+      } else {
+        expect(started.followUp).toContain("If only waiting remains, end this turn now");
+      }
+    } finally {
+      await fs.writeFile(release, "release");
+      await withinTest(waitForExecScope(sessionKey), signal);
+    }
+  }
+});
+
 test("resumes a yielded cron run in place with the exit instead of a session event", async ({
   signal,
 }) => {
@@ -1256,7 +1446,6 @@ test("resumes a yielded cron run in place with the exit instead of a session eve
   });
   using resume = openExecYieldResume({ agentId: "main", sessionKey });
   const release = path.join(state.workspaceDir, "release-cron-yield");
-  const others = fillWakeQueue(sessionKey);
   try {
     const started = runningSession((await exec("cron-yield", waitForRelease(release))).details);
     expect(started.followUp).toContain("If only waiting remains, call sessions_yield now");
@@ -1267,9 +1456,7 @@ test("resumes a yielded cron run in place with the exit instead of a session eve
     );
     expect(await resume.next(signal)).toBeUndefined();
     expect(vi.mocked(sessionEvents.enqueueSessionEventForHost)).not.toHaveBeenCalled();
-    expect(hasSystemEventWakeCapacity(sessionKey)).toBe(false);
   } finally {
-    consumeSelectedSystemEventEntries(sessionKey, others);
     await fs.writeFile(release, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
   }
@@ -1357,8 +1544,12 @@ test.for(["completed", "retry", "revoked", "missing"] as const)(
     await seedOrigin(sessionKey);
     const revoked = new AbortController();
     let references = 1;
+    const guest = ensureProfileForEmail("original-guest@example.test");
+    const gateway = createContext();
+    gateway.getRuntimeConfig = () => config;
+    gateway.resolveGatewayContext = () => gateway;
     const authority = createTestOperatorAuthority({
-      profileId: "original-guest",
+      profileId: guest.id,
       scopes: ["operator.write"],
       signal: revoked.signal,
       retain() {
@@ -1435,12 +1626,16 @@ test.for(["completed", "retry", "revoked", "missing"] as const)(
       return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
     });
     try {
-      const started = await withGatewayToolCallerIdentity(
-        { agentId: "main", sessionKey, operatorAuthority: original },
+      const started = await withPluginRuntimeGatewayContextResolver(
+        () => gateway,
         () =>
-          backgroundExec(sessionKey, { agentId: "main" })(
-            "guest-command",
-            'process.stdout.write("GUEST_COMMAND_DONE")',
+          withGatewayToolCallerIdentity(
+            { agentId: "main", sessionKey, operatorAuthority: original },
+            () =>
+              backgroundExec(sessionKey, { agentId: "main" })(
+                "guest-command",
+                'process.stdout.write("GUEST_COMMAND_DONE")',
+              ),
           ),
       );
       runningSession(started.details);

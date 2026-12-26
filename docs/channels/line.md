@@ -35,11 +35,9 @@ For a custom path, set `channels.line.webhookPath` or `channels.line.accounts.<i
 Enable **Webhook redelivery** in the LINE Developers Console so LINE re-sends events OpenClaw could not save. [LINE redelivery](https://developers.line.biz/en/docs/messaging-api/receiving-messages/#webhook-redelivery) is best effort; events may arrive late, out of order, or twice.
 
 - OpenClaw answers `200` only after an event is saved, with the header `x-openclaw-delivery-accepted: durable`. Verification pings, standby-only batches, and errors omit the header. If saving fails, the webhook returns `500`.
-- Events in one chat run in received order. A retrying event delays later events in that chat only.
-- Failed deliveries are retried with backoff, including after a Gateway restart. After 8 failed attempts the event is dead-lettered as `retry-limit-exceeded`.
+- Failed deliveries are retried, including after a Gateway restart, and delay later events in that chat. After 8 failed attempts the event is dead-lettered as `retry-limit-exceeded`.
 - `invalid-event`, `delivery-side-effects-committed`, and `authentication-failed` (LINE API 401/403) dead-letter immediately.
-- A delivery that does not start an agent turn within 5 minutes is retried as `handler-timeout`.
-- A crash during delivery can replay the turn. Repeated webhooks for the same event are ignored for up to 30 days or 4096 records per account.
+- A crash during delivery can replay the turn.
 
 To recover dead-lettered events, see [Troubleshooting](#troubleshooting).
 
@@ -96,7 +94,7 @@ openclaw pairing approve line <CODE>
 | Key under `channels.line` | Values                                                                                                                                                                  |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `dmPolicy`                | `pairing \| allowlist \| open \| disabled` (default `pairing`)                                                                                                          |
-| `allowFrom`               | LINE user IDs for DMs. `dmPolicy: "open"` requires `["*"]`                                                                                                              |
+| `allowFrom`               | LINE user IDs for DMs. Public DMs need `dmPolicy: "open"` and `["*"]`                                                                                                   |
 | `groupPolicy`             | `allowlist \| open \| disabled` (default `allowlist`, also when `channels.line` is missing entirely)                                                                    |
 | `groupAllowFrom`          | LINE user IDs for groups. DM `allowFrom` entries do not admit group senders. With `allowlist`, set this or a per-group `allowFrom`; an empty list blocks group messages |
 | `groups.<groupId>`        | Per-group `allowFrom`, `enabled`, `requireMention`, `systemPrompt`, `skills`                                                                                            |
@@ -105,8 +103,6 @@ openclaw pairing approve line <CODE>
 Allowlists also accept `accessGroup:<name>` ([Access groups](/channels/access-groups)). LINE IDs are case-sensitive: users are `U` + 32 hex chars, groups `C` + 32, rooms `R` + 32. See [Groups](/channels/groups) for shared rules.
 
 Quoting one of the bot's recent messages counts as a mention. Set `channels.defaults.implicitMentions.quotedBot: false` to require an explicit mention; LINE has no channel-level `implicitMentions`. Quoting messages from before the last Gateway restart does not count.
-
-Editing a skipped group message updates the history the bot sees but does not start a reply.
 
 ## Directory
 
@@ -118,11 +114,20 @@ When the bot joins an allowed group or multi-person room, it posts one introduct
 
 ## Message behavior
 
-- Text is chunked at 5000 characters. Markdown is stripped; code blocks and tables become Flex cards when possible.
+- Text messages split at 5,000 UTF-16 code units by default. Set `channels.line.textChunkLimit` to an integer of at least 2 so a character that needs a surrogate pair, such as 😀, fits in one message. An account’s `channels.line.accounts.<accountId>.textChunkLimit` overrides the channel setting. Values above 5,000 still split at 5,000.
+- Markdown is stripped; code blocks and tables become Flex cards when possible.
+- A push combines up to five message objects per request. A card, caption, and image passed to LINE together count as one monthly message per recipient, not three. Parts the Gateway hands off separately count separately. [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
+- If an attachment cannot be prepared, OpenClaw sends the usable parts. If LINE definitively rejects rich content with HTTP 400, OpenClaw tries the remaining text and quick replies without the rich content, then stops. It reports partial delivery if anything was sent. It does not resend accepted batches or start a text fallback when delivery is uncertain.
+- If a reply-token request may already have reached LINE, OpenClaw does not push the same batch. It can still send text and quick replies that were never attempted; if those arrive, it reports partial delivery.
 - The loading animation shows only in one-to-one chats.
 - `channels.line.historyLimit` sets how many group messages are included as context (per account: `channels.line.accounts.<accountId>.historyLimit`). Fallback: `messages.groupChat.historyLimit`, then 50. Max 200. `0` disables the extra context.
 - `channels.line.mediaMaxMb` (default 10) caps media. Inbound media is saved under `~/.openclaw/media/inbound/`.
 - Several images sent in one action are combined into one turn; an incomplete set is delivered after a few seconds. A model without native vision reads only the first image unless `tools.media.image.attachments` sets both `mode: "all"` and `maxAttachments`.
+
+`channels.line.responsePrefix` adds a prefix to reply text. Override it for one
+account with `channels.line.accounts.<accountId>.responsePrefix`; set `""` to
+disable an inherited prefix. See [reply prefixes](/concepts/messages#prefixes-threading-and-replies)
+for `"auto"` and template values.
 
 ## Reply quoting
 
@@ -136,13 +141,13 @@ When the bot joins an allowed group or multi-person room, it posts one introduct
 
 `"batched"` and `replyToModeByChatType` are rejected on LINE.
 
-A reply is sent unquoted when:
+The quote appears once on the answer, not on an attachment link or a location displayed as text. A reply is sent unquoted when:
 
 - The quoted message is not text, image, video, or sticker.
 - The reply contains only Flex cards, media, or location pins.
 - It answers one of the bot's own messages, a skipped group-history message, or a button tap.
 - The quoted message is older than the last Gateway restart or the 500 most recent per account, or the send comes from a separate process such as `openclaw message send`.
-- LINE rejects the quote with HTTP 400.
+- LINE definitively rejects a quoted send with HTTP 400. If LINE rejects only the quote token, OpenClaw retries the same message without the quote, including any attachment. For other rejected rich pushes, it recovers the text and quick replies without resending the rich content. Text outside the rejected batch keeps its quote.
 
 ## Block streaming
 
@@ -233,7 +238,7 @@ Other card shapes:
 
 Double-bracket strings such as `[[buttons: ...]]` are plain text. The plugin also ships a `/card` command for Flex presets, for example `/card info "Welcome" "Thanks for joining!"`.
 
-Card images and icons must use HTTPS; invalid ones are removed, with an "Image unavailable" note when it fits LINE's 30 KB bubble and 50 KB carousel limits. Malformed quick replies are dropped. Camera, photo-library, and location actions work only as quick replies; rich-menu switching is not allowed in messages.
+Card images and icons must use HTTPS; invalid ones are removed. Camera, photo-library, and location actions work only as quick replies.
 
 ## ACP support
 
@@ -247,7 +252,7 @@ Media URLs must be public HTTPS, at most 2000 characters. Private-network hosts 
 - **Videos**: require `channelData.line.previewImageUrl`.
 - **Audio**: duration defaults to 60 seconds unless `channelData.line.durationMs` is set.
 
-Without `mediaKind`, the type is inferred from the URL suffix: JPEG/PNG, MP4, MP3/M4A. Suffixless URLs are sent as images. Other suffixes, and MP4 without a preview, are sent as text links.
+Without `mediaKind`, the type is inferred from the URL suffix: JPEG/PNG, MP4, MP3/M4A. Suffixless URLs are sent as images. Other suffixes, and MP4 without a preview, are sent as text links. If an attachment URL exceeds the configured text limit, LINE shows an **Open attachment** button instead. URLs too long for a LINE URI action (over 1,000 characters) stay intact in one text message. If LINE definitively rejects the button on push, text recovery also keeps the attachment link intact. This exception applies only to validated attachment URLs, not links typed in a message.
 
 To send local files, set `gateway.publicOrigin` to the Gateway's public HTTPS origin and forward `/line/media/` to the Gateway, which must be running. Anyone holding a file's secret URL can fetch it for 10 minutes. At most 64 files and 64 MiB are held at once; beyond that a send fails.
 

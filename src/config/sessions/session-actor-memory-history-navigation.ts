@@ -48,8 +48,10 @@ export function memoryHistoryDisplayEvent(row: SessionActorMemoryHistoryRow, thr
   });
 }
 
-export function createSessionActorMemoryHistoryNavigation(window: SessionActorMemoryWindow) {
-  const tree = scanSessionTranscriptTree(window.events.map((row) => row.event));
+export function createSessionActorMemoryHistoryNavigation(
+  window: SessionActorMemoryWindow,
+  tree = scanSessionTranscriptTree(window.events.map((row) => row.event)),
+) {
   const nodes = new Map(tree.nodes.map((node) => [window.events[node.index], node]));
   let messagePosition = 0;
   const active = selectSessionTranscriptActiveEntries({

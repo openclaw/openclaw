@@ -46,6 +46,37 @@ function expectSnapshotOwners(callback: unknown, globalPath: string, agentPath: 
 type HardlinkOwner = { role: string; journal: string };
 
 describe("backup SQLite ownership", () => {
+  it.each(["direct", "dot"])(
+    "backs up a registered database under its owner, not its former directory name (%s)",
+    backupCase({ prefix: "backup-former-owner-" })(async (state, spelling) => {
+      await isolateBackupScratch(state);
+      const sourcePath = path.join(state.agentDir("former"), "openclaw-agent.sqlite");
+      openOpenClawAgentDatabase({ agentId: "scribe", path: sourcePath, env: state.env });
+      closeOpenClawAgentDatabasesForTest();
+      if (spelling === "dot") {
+        const registration = { agentId: "scribe", path: sourcePath, env: state.env };
+        unregisterOpenClawAgentDatabase(registration);
+        registerOpenClawAgentDatabase({
+          ...registration,
+          path: `${state.agentDir("former")}${path.sep}.${path.sep}openclaw-agent.sqlite`,
+        });
+      }
+      closeOpenClawStateDatabase();
+
+      const snapshots = vi.fn();
+      const archive = await createVerifiedBackup(
+        state,
+        { onSqliteSnapshots: snapshots },
+        createTestRuntime(),
+      );
+      expect(archive.verified).toBe(true);
+      expect(snapshots).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ role: "global" }),
+        expect.objectContaining({ role: "agent", agentId: "scribe", sourcePath }),
+      ]);
+    }),
+  );
+
   it.each(["dot", "symlink", ...(process.platform === "win32" ? ["namespace"] : [])])(
     "backs up registered %s aliases inside their workspace",
     backupCase({ layout: "home", prefix: "backup-workspace-alias-" })(async (state, alias) => {
@@ -110,6 +141,22 @@ describe("backup SQLite ownership", () => {
           [{ agent_id: "main" }],
         );
       }
+    }),
+  );
+
+  it(
+    "does not infer a new owner for a reserved system database",
+    backupCase({ prefix: "backup-reserved-owner-" })(async (state) => {
+      const sourcePath = path.join(state.agentDir("openclaw"), "openclaw-agent.sqlite");
+      openOpenClawAgentDatabase({ agentId: "scribe", path: sourcePath, env: state.env });
+      closeOpenClawAgentDatabasesForTest();
+      closeOpenClawStateDatabase();
+      await expect(
+        backupCreateCommand(createTestRuntime(), {
+          output: state.path("rejected.tar.gz"),
+          verify: true,
+        }),
+      ).rejects.toThrow(/SQLite path aliases multiple core database owners/iu);
     }),
   );
 
@@ -401,51 +448,62 @@ describe("backup Doctor migration originals", () => {
       registerOpenClawAgentDatabase({ agentId: "aliased", path: aliasPath, env: state.env });
       closeOpenClawStateDatabase();
       const postgresOriginal = `${statePath}.pre-startup-migration-${id}.postgres.bak`;
-      const originals = [
+      const schema = "restore_0123456789abcdef0123456789abcdef";
+      const staged = `${agentPath}.pre-startup-migration-${id}.postgres.bak.retiring-${schema}`;
+      const fileOriginals = [
         `${agentPath}.pre-startup-migration-${id}.bak`,
         `${agentPath}.pre-startup-migration-${id}.scoped.bak`,
         `${agentPath}.pre-startup-migration-restart-recovery-${id}.bak`,
         `${statePath}.pre-startup-migration-${id}.bak`,
-        postgresOriginal,
         `${retiredPath}.pre-startup-migration-${id}.bak`,
         `${registeredPath}.pre-startup-migration-${id}.bak`,
         `${aliasPath}.pre-startup-migration-${id}.bak`,
         `${physicalPath}.pre-startup-migration-${id}.bak`,
       ];
+      const originals = [...fileOriginals, postgresOriginal, staged];
       const neighbors = [
+        `${staged}.notes`,
+        `${agentPath}.pre-startup-migration-${id}.bak.retiring-${schema}`,
+        `${postgresOriginal}.retiring-restore_short`,
         `${agentPath}.pre-startup-migration-notes.bak`,
         `${agentPath}.pre-startup-migration-restart-recovery-notes.bak`,
         `${statePath}.pre-startup-migration-notes.postgres.bak`,
         path.join(state.agentDir(), "operator.bak"),
       ];
       const postgresDump = path.join(postgresOriginal, "dump", "toc.dat");
+      const retainedFiles = [
+        ...fileOriginals,
+        postgresDump,
+        path.join(staged, "anchor.sqlite"),
+        path.join(staged, "manifest.json"),
+      ];
       await fs.mkdir(path.dirname(postgresDump), { recursive: true });
-      await fs.writeFile(postgresDump, "synthetic original");
-      for (const file of [...originals, ...neighbors].filter((f) => f !== postgresOriginal)) {
+      await fs.mkdir(staged);
+      for (const file of [...retainedFiles, ...neighbors]) {
         await fs.writeFile(file, "synthetic original");
       }
-      const archived = async (
-        archive: { archivePath: string; archiveRoot: string },
-        file: string,
-      ) => {
-        const member = buildBackupArchivePath(archive.archiveRoot, file).replaceAll("\\", "/");
-        return (await listArchiveEntries(archive.archivePath)).some(
-          (entry) => entry === member || entry.startsWith(`${member}/`),
-        );
+      const archiveContains = async (archive: { archivePath: string; archiveRoot: string }) => {
+        const entries = await listArchiveEntries(archive.archivePath);
+        return (file: string) => {
+          const member = buildBackupArchivePath(archive.archiveRoot, file).replaceAll("\\", "/");
+          return entries.some((entry) => entry === member || entry.startsWith(`${member}/`));
+        };
       };
 
       const full = await createVerifiedBackup(state);
       expect(full.verified).toBe(true);
-      for (const file of [...originals, ...neighbors]) {
-        expect(await archived(full, file)).toBe(true);
+      const inFull = await archiveContains(full);
+      for (const file of [...retainedFiles, ...neighbors]) {
+        expect(inFull(file)).toBe(true);
       }
 
       const lean = await createVerifiedBackup(state, {
         output: state.path("lean.tar.gz"),
         excludeMigrationBackups: true,
       });
+      const inLean = await archiveContains(lean);
       for (const file of originals) {
-        expect(await archived(lean, file)).toBe(false);
+        expect(inLean(file), file).toBe(false);
       }
       expect(lean).toMatchObject({ excludeMigrationBackups: true, verified: true });
       for (const file of originals) {
@@ -457,12 +515,14 @@ describe("backup Doctor migration originals", () => {
           }),
         );
       }
-      expect(lean.skipped.filter((s) => s.sourcePath.startsWith(postgresOriginal))).toHaveLength(1);
-      for (const file of [...originals.filter((f) => f !== postgresOriginal), postgresDump]) {
+      for (const directory of [postgresOriginal, staged]) {
+        expect(lean.skipped.filter((s) => s.sourcePath.startsWith(directory))).toHaveLength(1);
+      }
+      for (const file of retainedFiles) {
         expect(await fs.readFile(file, "utf8")).toBe("synthetic original");
       }
       for (const file of neighbors) {
-        expect(await archived(lean, file)).toBe(true);
+        expect(inLean(file)).toBe(true);
       }
       await expect(restoreBackup(state, lean)).resolves.toMatchObject({ ok: true });
       const restoredAgent = path.join(

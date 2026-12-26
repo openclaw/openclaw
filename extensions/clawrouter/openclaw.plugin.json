@@ -4,6 +4,7 @@
   "categories": [
     "models"
   ],
+  "homepage": "https://docs.openclaw.ai/providers/clawrouter",
   "activation": {
     "onStartup": false,
     "onConfigPaths": [

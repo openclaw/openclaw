@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, assert, expect, expectTypeOf, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { assert, expect, expectTypeOf, it, vi } from "vitest";
 import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
@@ -15,10 +14,8 @@ import {
 } from "../agents/auth-profiles/sqlite.js";
 import { saveAuthProfileStore as saveStore } from "../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
-import {
-  closeOpenClawAgentDatabasesForTest,
-  openOpenClawAgentDatabase,
-} from "../state/openclaw-agent-db.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import {
   upsertAuthProfileWithLock as upsertApiKey,
   upsertAuthProfileWithLockOrThrow as upsertOrThrow,
@@ -29,12 +26,7 @@ import {
   upsertAuthProfileWithLock as upsert,
 } from "./provider-auth.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-
-afterEach(() => {
-  clearRuntimeAuthProfileStoreSnapshots();
-  closeOpenClawAgentDatabasesForTest();
-});
+const tempDirs = useAgentDatabaseDirectories(clearRuntimeAuthProfileStoreSnapshots);
 
 function makeAgentDir(profiles?: AuthProfileStore["profiles"]) {
   const agentDir = path.join(tempDirs.make("auth-sdk-"), "agents", "work", "agent");

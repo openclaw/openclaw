@@ -66,7 +66,7 @@ Your `package.json` needs an `openclaw` field that tells the plugin system what 
 </Tabs>
 
 <Note>
-Publishing externally on ClawHub requires `compat` and `build`. Shared publish snippets live in `docs/snippets/plugin-publish/`.
+Publishing externally on ClawHub requires `compat` and `build`.
 </Note>
 
 ### `openclaw` fields
@@ -135,7 +135,7 @@ Package metadata for channel discovery and setup surfaces before runtime loads.
 
 ### Channel-owned setup fields
 
-Define setup fields once in runtime code with `defineChannelSetupContract(...)` and publish the matching projection under `openclaw.channel.setup.fields`. The metadata lets `openclaw channels add <channel-id> --help` and `openclaw channels add --channel <channel-id> --help` list the channel's options without loading the plugin.
+Define setup fields once in runtime code with `defineChannelSetupContract(...)` and publish the matching projection under `openclaw.channel.setup.fields`. `openclaw channels add <channel-id> --help` and `openclaw channels add --channel <channel-id> --help` can then list the channel's options without loading the plugin.
 
 ```ts
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
@@ -188,11 +188,11 @@ export const setupContract = defineChannelSetupContract({
 
 - Field kinds are `string`, `boolean`, `integer`, `string-list`, and `choice`. Use `sensitive: true` for credentials.
 - Each key must equal the camelCased name of its long CLI flag, such as `apiToken` for `--api-token`. Boolean fields may add `cli.negatedFlags` for a `--no-*` form.
-- `channel`, `account`, and the account display `name` stay in the shared control envelope.
+- `channel`, `account`, and the account display `name` are shared options, not channel fields.
 - For a boolean `useEnv` field, set `envVars` to the environment variable names the runtime requires. Non-interactive setup then rejects `--use-env` before writing config when any is empty. Set `envVarMode: "any"` when one is enough.
 - The `setup`/`ChannelSetupInput` adapter stays available for existing external plugins. New plugins should expose `setupContract`, which OpenClaw prefers when both are present.
 
-Use `afterAccountConfigWritten` (or a wizard's `afterConfigWritten`) for connection checks and other work that requires saved configuration. The callbacks run after the write succeeds, with a `cfg` reread from the committed file and `${VAR}` references resolved. Failures are post-setup warnings and do not undo the saved configuration.
+Use `afterAccountConfigWritten` (or a wizard's `afterConfigWritten`) for connection checks and other work that requires saved configuration. The callbacks receive the saved `cfg` with `${VAR}` references resolved. Failures are warnings and do not undo the saved configuration.
 
 ### `openclaw.install`
 
@@ -223,11 +223,11 @@ Pinned npm install:
 }
 ```
 
-Interactive onboarding uses these hints to offer ClawHub, npm, or local install for plugins that expose provider auth choices or channel metadata before runtime loads. Keep "what to show" in `openclaw.plugin.json` and "how to install it" in `package.json`.
+Keep "what to show" in `openclaw.plugin.json` and "how to install it" in `package.json`.
 
 ### Setup-time gateway methods
 
-Keep gateway RPC methods on a plugin-specific prefix. Reserved core admin namespaces (`config.*`, `exec.approvals.*`, `wizard.*`, `update.*`) stay core-owned and always normalize to `operator.admin`.
+Put gateway RPC methods on a plugin-specific prefix. The core admin namespaces (`config.*`, `exec.approvals.*`, `wizard.*`, `update.*`) are reserved and always require `operator.admin`.
 
 ## Plugin manifest
 
@@ -315,9 +315,8 @@ export const acmeSetupAdapter: ChannelSetupAdapter = {
 };
 ```
 
-Other channel-specific fields still typed on `ChannelSetupInput` are deprecated.
-Each is deleted as soon as no published plugin reads it, with no version
-boundary. New and bundled plugins must not rely on them.
+Other channel-specific fields still typed on `ChannelSetupInput` are deprecated
+and can be deleted in any release. Do not rely on them.
 
 ### Channel-owned single-account promotion
 
@@ -332,12 +331,12 @@ Extend or narrow the promotion through the setup adapter:
 | `namedAccountPromotionKeys`                | When named accounts already exist, move only these keys.                                                                        |
 | `resolveSingleAccountPromotionTarget(...)` | Choose which existing account receives promoted values.                                                                         |
 
-Adapters that omit `singleAccountKeysToMove` keep a legacy promotion tier for already-published plugins. Each legacy key is deleted as soon as its published readers migrate, with no version boundary.
+Adapters that omit `singleAccountKeysToMove` still get legacy key promotion, which can be removed in any release.
 
 Declare `openclaw.setupFeatures.configPromotion` in `package.json` so Doctor can honor the choice for bundled, installed, and disabled plugins:
 
-- `true` loads the declarations from the lightweight setup entry. The setup-only surface and the full channel plugin must expose the same declarations.
-- `"preserve-root"` declares a plugin-owned root layout without executing the plugin. Also put the runtime declaration on the adapter passed to `defineChannelSetupContract`. It does not change helpers that explicitly migrate a base name; use a selected-account writer when the root remains an implicit identity.
+- `true` loads the declarations from the lightweight setup entry. The setup entry and the full channel plugin must expose the same declarations.
+- `"preserve-root"` declares a plugin-owned root layout without executing the plugin. Also put the runtime declaration on the adapter passed to `defineChannelSetupContract`.
 
 Omitting it or using `false` does not opt out of promotion. When calling `moveSingleAccountChannelSectionToDefaultAccount(...)` with an already resolved plugin, pass its setup adapter as `setupSurface`.
 
@@ -424,11 +423,10 @@ const setupWizard: ChannelSetupWizard = {
 
 `ChannelSetupWizard` also supports `textInputs`, `dmPolicy`, `allowFrom`, `groupAccess`, `prepare`, `finalize`, and more. See the Discord plugin's `src/setup-core.ts` for a full bundled example.
 
-Before a durable setup effect, await `options.beforePersistentEffect?.()` to run
-host preparation. Hosted wizards also supply
-`options.assertPersistentEffectCurrent`, a synchronous check of the live wizard
-owner; call it at the final storage write. Detached QR login callbacks must stop
-after their wizard is disposed, replaced, or completed.
+Before a setup effect that persists, await `options.beforePersistentEffect?.()`.
+Hosted wizards also supply `options.assertPersistentEffectCurrent`; call it right
+before the final storage write. Detached QR login callbacks must stop after their
+wizard is disposed, replaced, or completed.
 
 Shared helpers:
 
@@ -452,10 +450,10 @@ openclaw plugins install clawhub:@myorg/openclaw-my-plugin    # ClawHub only
 openclaw plugins install npm:@myorg/openclaw-my-plugin        # npm directly
 ```
 
-Only bare plugin ids without a version or tag can select a bundled copy or official catalog entry. Use `clawhub:`, `npm:`, `git:`, or `npm-pack:` to select the source explicitly; see [Manage plugins](/plugins/manage-plugins). Place in-repo plugins under the bundled plugin workspace tree; the build discovers them.
+Only a bare plugin id without a version or tag can select a bundled copy or official catalog entry. Use `clawhub:`, `npm:`, `git:`, or `npm-pack:` to select the source explicitly; see [Manage plugins](/plugins/manage-plugins).
 
 <Info>
-npm-sourced installs go into a per-plugin project under `~/.openclaw/npm/projects` with lifecycle scripts disabled (`--ignore-scripts`). Keep dependency trees pure JS/TS and avoid packages that require `postinstall` builds.
+npm installs go into a per-plugin project under `~/.openclaw/npm/projects` with lifecycle scripts disabled (`--ignore-scripts`). Use pure JS/TS dependencies and avoid packages that require `postinstall` builds.
 </Info>
 
 <Note>
