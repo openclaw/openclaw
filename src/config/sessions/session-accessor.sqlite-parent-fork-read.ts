@@ -130,6 +130,7 @@ export function* iterateUnindexedForkRows(
 }
 
 export function* iterateForkLabels({ database, resolved }: CurrentTranscriptProjection) {
+  const eventJson = transcriptEventJsonSql(database.db, "event");
   for (const row of iterateSqliteQuerySync(
     database.db,
     getActiveTranscriptKysely(database)
@@ -139,7 +140,17 @@ export function* iterateForkLabels({ database, resolved }: CurrentTranscriptProj
           .onRef("event.session_id", "=", "identity.session_id")
           .onRef("event.seq", "=", "identity.seq"),
       )
-      .select(transcriptEventJsonSql(database.db, "event").as("event_json"))
+      .innerJoin("transcript_event_identities as target", (join) =>
+        join
+          .onRef("target.session_id", "=", "identity.session_id")
+          .on(
+            "target.event_id",
+            "=",
+            jsonPathValue<string>(database.db, eventJson, sql.lit("$.targetId")),
+          )
+          .onRef("target.seq", "<", "identity.seq"),
+      )
+      .select(eventJson.as("event_json"))
       .where("identity.session_id", "=", resolved.sessionId)
       .where("identity.event_type", "=", "label")
       .orderBy("identity.seq", "asc"),

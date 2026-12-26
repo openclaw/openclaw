@@ -440,6 +440,40 @@ it.each<{ name: string; after: Row[]; labels: Record<string, string>; unindexed?
   expect(full.map(({ id }) => id)).toContain("e0");
 });
 
+it.each<{ name: string; after: Row[]; expected?: string }>([
+  {
+    name: "stored before its message",
+    after: [mark("m1", "last", "late", "early"), branch("late")],
+  },
+  {
+    name: "stored before its message without a timestamp",
+    after: [{ ...mark("m1", "last", "late", "early"), timestamp: undefined }, branch("late")],
+  },
+  {
+    name: "removed and set again without a timestamp",
+    after: [
+      branch("late"),
+      mark("m1", "last", "late", "keep"),
+      mark("m2", "last", "late"),
+      { ...mark("m3", "last", "late", "keep"), timestamp: undefined },
+      { ...branch("b"), parentId: "late" },
+    ],
+    expected: "keep",
+  },
+])("shows the parent's bookmark in both copies when it was $name", async ({ after, expected }) => {
+  const { thread, parent } = await fork([], after);
+  const ordinary = await forkOrdinary(parent);
+  for (const sessionId of ["parent", thread.sessionId, ordinary.sessionId]) {
+    const manager = await SessionManager.openAsync({
+      agentId: "main",
+      sessionId,
+      sessionKey: "agent:main:reader",
+      storePath: parent.storePath,
+    });
+    expect(manager.getLabel("late")).toBe(expected);
+  }
+});
+
 it.each([
   { name: "saved twice", names: ["First name", "Last name"], expected: "Last name" },
   { name: "cleared", names: ["First name", ""], expected: "" },

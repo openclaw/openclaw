@@ -306,17 +306,26 @@ export function resolveParentForkSourceTranscript(
     branchEntries,
     cwd: typeof header?.cwd === "string" ? header.cwd : undefined,
     version: header?.version ?? MIN_READABLE_SESSION_VERSION,
-    labelsToWrite: selectForkLabels(labels ?? entries, pathEntryIds),
+    labelsToWrite: selectForkLabels(labels ?? entries, pathEntryIds, labels && pathEntryIds),
     leafId: forkFrom === "last-completed" ? lastBranchEntryId : tree.leafId,
     preserveLeafControl:
       forkFrom !== "last-completed" && isSessionTranscriptLeafControl(lastLeafUpdateNode?.entry),
   };
 }
 
-function selectForkLabels(entries: Iterable<TranscriptEvent>, copiedIds: ReadonlySet<string>) {
+function selectForkLabels(
+  entries: Iterable<TranscriptEvent>,
+  copiedIds: ReadonlySet<string>,
+  storedIds: ReadonlySet<string> = new Set(),
+) {
+  const seenIds = new Set<string>(storedIds);
   const latest = new Map<string, ParentForkSourceTranscript["labelsToWrite"][number]>();
   for (const entry of entries) {
-    if (isIndexedSessionEntry(entry) && entry.type === "label" && copiedIds.has(entry.targetId)) {
+    if (!isIndexedSessionEntry(entry)) {
+      continue;
+    }
+    seenIds.add(entry.id);
+    if (entry.type === "label" && copiedIds.has(entry.targetId) && seenIds.has(entry.targetId)) {
       const { targetId, timestamp } = entry;
       const label = entry.label || undefined;
       if (copiedIds.has(entry.id)) {
