@@ -125,6 +125,73 @@ it("preserves deny-rule character-class semantics and accepts range denials", ()
   ).not.toThrow();
 });
 
+it("denies cross-segment class matches for write grants", () => {
+  const policy = resolveFsSandboxPolicy(
+    { sandbox: { containerWorkdir: "/sandbox" } } as never,
+    {
+      sandbox: {
+        permissions: {
+          type: "managed",
+          file_system: {
+            type: "restricted",
+            entries: [
+              {
+                access: "write",
+                path: { type: "glob_pattern", pattern: "/work/public[!.]*.txt" },
+              },
+            ],
+          },
+        },
+      },
+    } as never,
+  );
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [{ path: "/work/public_note.txt", access: "write" }]),
+  ).not.toThrow();
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [{ path: "/work/public/secret.txt", access: "write" }]),
+  ).toThrow("Codex fs sandbox denied write access");
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [{ path: "/work/public/secret.txt", access: "read" }]),
+  ).toThrow("Codex fs sandbox denied read access");
+});
+
+it("preserves read-only carveouts when narrowing write grants", () => {
+  const policy = resolveFsSandboxPolicy(
+    { sandbox: { containerWorkdir: "/sandbox" } } as never,
+    {
+      sandbox: {
+        permissions: {
+          type: "managed",
+          file_system: {
+            type: "restricted",
+            entries: [
+              { access: "write", path: { type: "path", path: "file:///work" } },
+              {
+                access: "read",
+                path: { type: "glob_pattern", pattern: "/work/private/foo[!.]*.txt" },
+              },
+            ],
+          },
+        },
+      },
+    } as never,
+  );
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [
+      { path: "/work/private/foo/secret.txt", access: "write" },
+    ]),
+  ).toThrow("Codex fs sandbox denied write access");
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [
+      { path: "/work/private/foo/secret.txt", access: "read" },
+    ]),
+  ).not.toThrow();
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [{ path: "/work/other.txt", access: "write" }]),
+  ).not.toThrow();
+});
+
 it("stops globstars at line terminators like the old dot without dotAll", () => {
   for (const terminator of ["\n", "\r", "\u2028", "\u2029"]) {
     expect(createGlobReadMatcher("/work/**")(`/work/a${terminator}b`)).toBe(false);

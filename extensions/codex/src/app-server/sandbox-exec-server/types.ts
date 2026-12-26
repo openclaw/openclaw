@@ -45,6 +45,7 @@ export type ResolvedFsSandboxEntry =
       kind: "glob";
       pattern: string;
       matcher: (target: string) => boolean;
+      legacyMatcher: (target: string) => boolean;
       literalPrefix: string;
       access: FsAccessMode;
     };
