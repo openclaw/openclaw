@@ -154,6 +154,36 @@ describe("git install target ownership", () => {
     },
   );
 
+  it.runIf(process.platform === "linux")(
+    "updates from a byte-named .git sibling ahead of an ordinary file",
+    async () => {
+      const installed = await install();
+      const commit = await commitPlugin("demo", "2.0.0");
+      const base = Buffer.concat([Buffer.from(sourceDir), Buffer.from([0xff])]);
+      await fs.rename(sourceDir, Buffer.concat([base, Buffer.from(".git")]));
+      await fs.writeFile(base, "ordinary file");
+      const config = state.path("gitconfig");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+      await fs.writeFile(
+        config,
+        Buffer.concat([
+          Buffer.from('[url "'),
+          base,
+          Buffer.from(`"]\n\tinsteadOf = ${pathToFileURL(sourceDir).href}\n`),
+        ]),
+      );
+
+      const updated = await install({ mode: "update", expectedPluginId: "demo" });
+      expect(updated).toMatchObject({
+        targetDir: installed.targetDir,
+        version: "2.0.0",
+        git: { commit },
+      });
+      expect(await head(updated.targetDir)).toBe(commit);
+      expect(await fs.readFile(base, "utf8")).toBe("ordinary file");
+    },
+  );
+
   it("preserves a local Git source reached through an alias of the managed checkout", async () => {
     const gitDir = state.path("git");
     const target = resolvePluginGitRepoDir(gitDir, spec);

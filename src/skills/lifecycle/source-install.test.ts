@@ -342,6 +342,34 @@ describe("installSkillFromSource", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each(["bare", "worktree"])(
+    "installs an external %s repository reached through a symlink before ..",
+    async (kind) => {
+      const target = path.join(workspaceDir, "skills", "demo");
+      await writeSkill(target, { name: "existing" });
+      const child = path.join(root, "child");
+      await fs.mkdir(child);
+      const alias = path.join(workspaceDir, "skills", "alias");
+      await fs.symlink(child, alias);
+      const repo = path.join(root, "demo");
+      if (kind === "bare") {
+        await initGitSkillRepo(sourceDir, "demo");
+        await runGitOk(root, ["clone", "--bare", sourceDir, repo]);
+      } else {
+        await initGitSkillRepo(repo, "demo");
+      }
+      const head = await runGitOk(repo, ["rev-parse", "HEAD"]);
+
+      const result = await install({
+        spec: `git:${pathToFileURL(alias).href}/../demo`,
+        force: true,
+      });
+      expect(result.git?.commit).toBe(head);
+      expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toContain("name: demo");
+      expect(await runGitOk(repo, ["rev-parse", "HEAD"])).toBe(head);
+    },
+  );
+
   it("checks a bare shared repository's own alternates even when an empty .git directory exists", async () => {
     const target = path.join(workspaceDir, "skills", "demo");
     await writeSkill(target, { name: "existing" });

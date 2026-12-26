@@ -49,9 +49,6 @@ async function selectLocalGitCheckout(
   }
   const sibling = Buffer.concat([base, Buffer.from(".git")]);
   const stat = fs.statSync(base, { throwIfNoEntry: false });
-  if (stat?.isFile()) {
-    return { originPath: origin, originGitDir: origin };
-  }
   const probeByteRepo = async (target: Buffer, aliasName: string, dir: string) => {
     const alias = path.join(dir, aliasName);
     await fs.promises.symlink(target, alias);
@@ -74,7 +71,6 @@ async function selectLocalGitCheckout(
       if (siblingGitDir) {
         return { originPath: sibling, originGitDir: siblingGitDir };
       }
-      return { originPath: sibling };
     }
     const bundle = Buffer.concat([base, Buffer.from(".bundle")]);
     return {

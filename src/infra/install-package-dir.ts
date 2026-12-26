@@ -114,12 +114,14 @@ function gitSourceOverlapsTarget(
   const real = (name: string) =>
     fsSync.realpathSync.native(native(name), { encoding: "buffer" }).toString(encoding);
   const root = project(targetDir);
+  const traversesTarget = (entry: string) =>
+    (windows || !entry.split("/").includes("..")) && isPathInside(root, entry);
   const inside = (name: string) => {
     const paths = new Set<string>();
     if (!resolveGitStoragePath(name, paths, () => {}, encoding)) {
       throw new Error("Cannot resolve the Git source path. Check the checkout and retry.");
     }
-    return [...paths].some((entry) => isPathInside(root, entry));
+    return [...paths].some(traversesTarget);
   };
   const pointer = (file: string, prefix: string) => {
     const raw = readGitMetadataFile(native(file))
@@ -139,9 +141,7 @@ function gitSourceOverlapsTarget(
   // A shared clone can depend on objects under the target even when its
   // checkout and Git directory are both elsewhere.
   const usesTargetObjects = (dir: string) =>
-    readGitObjectStorageDependencies(dir, () => {}, encoding).paths.some((entry) =>
-      isPathInside(root, entry),
-    );
+    readGitObjectStorageDependencies(dir, () => {}, encoding).paths.some(traversesTarget);
   if (
     fsSync.statSync(origin).isFile() &&
     /^# v[23] git bundle\n/.test(readGitMetadataPrefix(origin, 16))
@@ -159,7 +159,7 @@ function gitSourceOverlapsTarget(
       const metadata = readGitMetadataDirectories(origin);
       if (metadata) {
         return (
-          metadata.paths.some((entry) => isPathInside(targetDir, entry)) ||
+          metadata.paths.some((entry) => traversesTarget(project(entry))) ||
           usesTargetObjects(project(metadata.commonDir))
         );
       }
