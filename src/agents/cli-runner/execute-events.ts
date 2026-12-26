@@ -107,7 +107,6 @@ export function createCliEventHandlers(params: {
   };
   let commentaryCounter = 0;
   let assistantVisibleText = "";
-  let replyStart = 0;
   let startsReply = false;
   const toolSummaryById = new Map<string, { failed: boolean; terminalObserved?: boolean }>();
   const toolArgsByCallId = new Map<
@@ -574,7 +573,6 @@ export function createCliEventHandlers(params: {
       ? sourceText.slice(assistantVisibleText.length)
       : sourceText;
     assistantVisibleText = sourceText;
-    replyStart = Math.min(replyStart, sourceText.length);
     const opensReply = startsReply && !replace;
     if (opensReply) {
       startsReply = false;
@@ -600,7 +598,11 @@ export function createCliEventHandlers(params: {
       assistantSource,
     );
   };
-  const emitCliCompletedReply = (text: string, assistantMessageIndex: number) => {
+  const emitCliCompletedReply = (
+    text: string,
+    assistantMessageIndex: number,
+    streamedText?: string,
+  ) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {
       return;
     }
@@ -608,12 +610,12 @@ export function createCliEventHandlers(params: {
       runParams.diagnosticOwner?.watchdogAttempt?.progress("semantic", "cli:completed_reply");
       observedCliActivity = true;
     }
-    const reply = text.trimEnd();
-    const start = `${assistantVisibleText.trimEnd()}\n\n`.lastIndexOf(`${reply}\n\n`);
-    const wasStreamed = Boolean(reply) && start >= replyStart;
     // Later deltas still carry this reply in their cumulative text, and may have come before it.
-    replyStart = wasStreamed ? start + reply.length : assistantVisibleText.length;
-    startsReply = !assistantVisibleText.slice(replyStart).trim();
+    const streamed =
+      streamedText === undefined
+        ? undefined
+        : (stripMixedSilentReplyTokens(streamedText) ?? streamedText);
+    startsReply = !assistantVisibleText.slice((streamed ?? assistantVisibleText).length).trim();
     const prepared = prepareAgentRunTerminalReply({ rawText: text });
     const visibleText = applyPluginTextReplacements(
       prepared.text,
@@ -625,7 +627,14 @@ export function createCliEventHandlers(params: {
     emitLiveEvent("assistant", () => ({
       assistantMessageIndex,
       completedText: visibleText,
-      ...(wasStreamed ? { wasStreamed } : {}),
+      ...(streamed === undefined
+        ? {}
+        : {
+            streamedThrough: applyPluginTextReplacements(
+              streamed,
+              context.backendResolved.textTransforms?.output,
+            ).length,
+          }),
     }));
   };
 

@@ -655,6 +655,37 @@ it("delivers completed shared-prefix results before settlement and retains retry
   expect(parser.getOutput()).toMatchObject({ text: results.join("\n"), textParts: results });
 });
 
+it.each([false, true])(
+  "reports where a late reply ended although the next one starts alike (commentary: %s)",
+  (commentary) => {
+    const completed: Array<[string, string | undefined]> = [];
+    const parser = createClaudeParser({
+      onCompletedReply: (text, _index, streamedText) => completed.push([text, streamedText]),
+      ...(commentary ? { onCommentaryText: () => {} } : {}),
+    });
+    const held = (text: string) => result(text, { openclaw_interim_result: true });
+    const first = "Blue Pelican";
+    const next = `${first} again`;
+    finishFrames(
+      parser,
+      init("late-reply"),
+      ...message(first),
+      messageStop,
+      ...message(first),
+      ...(commentary ? [" again", messageStop, held(first)] : [held(first), " again", messageStop]),
+      held(next),
+      held("Never streamed"),
+      result("Done"),
+    );
+    const both = `${first}${commentary ? "" : "\n\n"}${next}`;
+    expect(completed).toEqual([
+      [first, first],
+      [next, both],
+      ["Never streamed", undefined],
+    ]);
+  },
+);
+
 it.each(["Checking.\n\n", "MEDIA:/tmp/chart.png\n\n"])(
   "does not redeliver a bare repeat of an answer that followed %j",
   (note) => {

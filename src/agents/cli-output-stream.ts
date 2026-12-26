@@ -84,6 +84,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let segmentStart = 0;
   let preserveFrom = 0;
   let flushedMessageStart = 0;
+  let replyEnds: number[] = [];
+  let reportedThrough = 0;
   let sawToolUseSinceText = false;
   let currentMessageHadToolUse = false;
   let previousMessageHadToolUse = false;
@@ -194,6 +196,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const beginClaudeMessage = (messageId?: string) => {
     finishTaggedReasoningMessage();
+    if (!currentMessageHadToolUse && assistantText.length > (replyEnds.at(-1) ?? reportedThrough)) {
+      replyEnds.push(assistantText.length);
+    }
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
     pendingMessageSeparator = true;
@@ -334,6 +339,20 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     previousMessageHadToolUse = false;
   };
 
+  /** The next reply may have begun before this one is reported, even with the same words. */
+  const takeStreamedReply = (reply: string): string | undefined => {
+    const end = [...replyEnds, assistantText.length].find((candidate) => {
+      const streamed = assistantText.slice(reportedThrough, candidate).trimEnd();
+      return streamed !== "" && streamed.endsWith(reply);
+    });
+    if (end === undefined) {
+      return undefined;
+    }
+    reportedThrough = end;
+    replyEnds = replyEnds.filter((replyEnd) => replyEnd > end);
+    return assistantText.slice(0, end);
+  };
+
   const handleParsedRecord = (parsed: Record<string, unknown>) => {
     if (parseErrorText) {
       return;
@@ -431,6 +450,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingNativeText = "";
     }
     if (stopHook) {
+      reportedThrough = assistantText.length;
+      replyEnds = [];
       resetReplySegment();
     }
 
@@ -555,7 +576,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       output = withCliRawFinalText(settled, finalMessageText);
       if (completedInterim) {
-        params.onCompletedReply?.(completedInterim, partIndex);
+        params.onCompletedReply?.(
+          completedInterim,
+          partIndex,
+          takeStreamedReply(result.text.trim() || completedInterim),
+        );
       }
       resetReplySegment();
       return;

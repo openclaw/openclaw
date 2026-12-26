@@ -34,6 +34,7 @@ const MAX_WAITING_LATER_ENTRIES = 4;
 const FAILURE_TEXT = `${RUN_FAILURE_FALLBACK_SUMMARY} Please try again.`;
 const TIMEOUT_TEXT = "Your request timed out. Try again with a smaller request.";
 const UNHEARD_TEXT = "The reply could not be spoken. It is in the chat.";
+const NO_TEXT = "OpenClaw finished with no text.";
 const MORE_IN_CHAT_TEXT = "There are more messages in the chat.";
 
 /** Records a failure the caller hears with another call; some providers speak even silent results. */
@@ -171,7 +172,10 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   private observeText(data: AgentEventPayload["data"]): void {
     if (typeof data.completedText === "string") {
-      this.observeCompleted(data.completedText, data.wasStreamed === true);
+      this.observeCompleted(
+        data.completedText,
+        typeof data.streamedThrough === "number" ? data.streamedThrough : undefined,
+      );
       return;
     }
     const delta = typeof data.delta === "string" ? data.delta : "";
@@ -198,16 +202,18 @@ export class SteeredReplyFollower implements SteeredReplies {
   }
 
   /** Speaks a finished reply at once, as the agent may say nothing more until background work ends. */
-  private observeCompleted(rawText: string, wasStreamed: boolean): void {
-    const text = rawText.trimEnd();
-    const seen = this.seenText ?? "";
-    const start = `${seen.trimEnd()}\n\n`.lastIndexOf(`${text}\n\n`);
-    const end = start < 0 ? seen.length : start + text.length;
-    if (end <= this.segmentStart && (wasStreamed || this.openText().trim())) {
+  private observeCompleted(text: string, streamedThrough: number | undefined): void {
+    // The CLI may report a reply only after it has streamed the next one, which stays open.
+    const end = streamedThrough ?? this.seenText?.length ?? 0;
+    if (
+      streamedThrough !== undefined &&
+      (this.seenText === undefined || end <= this.segmentStart)
+    ) {
+      // Text that began right where the reported reply ended is a reply of its own.
+      this.startedBeforeSteer &&= end !== this.segmentStart;
       return;
     }
-    // The CLI may report a reply only after it has streamed the next one, which stays open.
-    this.segmentStart = Math.max(this.segmentStart, end);
+    this.segmentStart = end;
     if (!this.startedBeforeSteer) {
       this.speak(text);
     }
@@ -297,29 +303,16 @@ export class SteeredReplyFollower implements SteeredReplies {
       return [this.answer(newest, texts.join("\n\n"), open.slice(0, -1))];
     }
     const text = laterTexts.join("\n\n");
-    return text
-      ? [
-          this.session.speech.speak(() =>
-            this.session.bridge.sendUserMessage(buildLaterReplySpeechPrompt(text)),
-          ),
-        ]
-      : [];
+    return text ? [this.speakAsMessage(text)] : [];
   }
 
   /** A refused answer isn't repeated; the caller hears at the end of the run that it is in the chat. */
   private async answer(callId: string, text: string, older: string[]): Promise<void> {
-    const { activeAgentToolCalls, bridge, speech } = this.session;
-    // Some providers speak no tool result while another call is open, but do speak a message.
-    const isHeldBack =
-      !this.isForced(callId) &&
-      suppressedToolResultOptions(this.session) !== undefined &&
-      [...activeAgentToolCalls.keys()].some((id) => id !== callId && !older.includes(id));
+    const isHeldBack = this.isResultHeldBack(callId, older);
     try {
-      await speech.speak(() =>
-        isHeldBack
-          ? bridge.sendUserMessage(buildLaterReplySpeechPrompt(text))
-          : this.settle(callId, { result: text }),
-      );
+      await (isHeldBack
+        ? this.speakAsMessage(text)
+        : this.session.speech.speak(() => this.settle(callId, { result: text })));
     } catch (error) {
       for (const unheard of [...older, callId]) {
         this.unheardCallIds.add(unheard);
@@ -341,6 +334,50 @@ export class SteeredReplyFollower implements SteeredReplies {
         }),
       ),
     );
+  }
+
+  /** Some providers speak no tool result while another call is open, but do speak a message. */
+  private isResultHeldBack(callId: string, closing: string[]): boolean {
+    return (
+      !this.isForced(callId) &&
+      suppressedToolResultOptions(this.session) !== undefined &&
+      [...this.session.activeAgentToolCalls.keys()].some(
+        (id) => id !== callId && !closing.includes(id),
+      )
+    );
+  }
+
+  private speakAsMessage(text: string): void | Promise<void> {
+    return this.session.speech.speak(() =>
+      this.session.bridge.sendUserMessage(buildLaterReplySpeechPrompt(text)),
+    );
+  }
+
+  /** Speaks how the run ended for a consult that got no answer, and closes it. */
+  private async settleAloud(
+    callId: string,
+    text: string,
+    isFailure: boolean,
+    closing: string[],
+  ): Promise<void> {
+    if (!this.isResultHeldBack(callId, closing)) {
+      await this.session.speech.speak(() =>
+        this.settle(callId, isFailure ? { error: text } : { result: text }),
+      );
+      return;
+    }
+    try {
+      await this.speakAsMessage(text);
+    } finally {
+      if (this.isCurrent) {
+        await this.settleSilently(
+          callId,
+          isFailure
+            ? buildUnspokenFailure(text)
+            : { ...buildAlreadyDeliveredToolResult(), result: text },
+        );
+      }
+    }
   }
 
   /** The caller misses nothing when this is refused, so it is logged and doesn't count as a Talk error. */
@@ -371,9 +408,7 @@ export class SteeredReplyFollower implements SteeredReplies {
       if (!this.closingSpokenByCaller) {
         this.flush();
       }
-      result = silent
-        ? buildAlreadyDeliveredToolResult()
-        : { result: "OpenClaw finished with no text." };
+      result = silent ? buildAlreadyDeliveredToolResult() : { result: NO_TEXT };
     } else {
       this.session.speech.drop(this);
       if (outcome === "cancellation") {
@@ -396,7 +431,7 @@ export class SteeredReplyFollower implements SteeredReplies {
         }
         const error = isUnheard(callId) ? UNHEARD_TEXT : failure;
         if (callId === spoken) {
-          return this.session.speech.speak(() => this.settle(callId, error ? { error } : result));
+          return this.settleAloud(callId, error || NO_TEXT, Boolean(error), open);
         }
         return this.settleSilently(callId, error ? buildUnspokenFailure(error) : result);
       });

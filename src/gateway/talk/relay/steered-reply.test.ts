@@ -302,7 +302,7 @@ describe("steered realtime relay consults", () => {
   it.each([
     [{ text: "Checking the disk", delta: " disk" }],
     [{ text: "Checking the disk", delta: " disk" }, { completedText: "Checking the disk" }],
-    [{ completedText: "Checking the disk", wasStreamed: true }],
+    [{ completedText: "Checking the disk", streamedThrough: 17 }],
   ])("leaves out a reply that had begun before the steer (%j)", (...events) => {
     steer("second");
     for (const event of events) {
@@ -337,11 +337,14 @@ describe("steered realtime relay consults", () => {
     if (streamed) {
       emit("assistant", { text: "The answer", delta: "The answer" });
     }
-    emit("assistant", { completedText: "The answer", ...(streamed ? { wasStreamed: true } : {}) });
+    emit("assistant", {
+      completedText: "The answer",
+      ...(streamed ? { streamedThrough: 10 } : {}),
+    });
     expect(results()).toEqual([["second", { result: "The answer" }]]);
   });
 
-  function streamCli() {
+  function streamCli(commentary = false) {
     const events = createCliEventHandlers({
       context: buildContext(runId),
       toolTracking: buildToolTracking(),
@@ -350,6 +353,7 @@ describe("steered realtime relay consults", () => {
     const parser = createClaudeParser({
       onAssistantDelta: events.emitCliAssistantDelta,
       onCompletedReply: events.emitCliCompletedReply,
+      ...(commentary ? { onCommentaryText: events.emitCliCommentaryText } : {}),
     });
     return (...frames: unknown[]) => parser.push(joinJsonlFrames(...frames, ""));
   }
@@ -398,6 +402,41 @@ describe("steered realtime relay consults", () => {
         ...(between ? [["third", { result: "Blue Pelican" }]] : []),
       ]);
       expect(laterTexts()).toEqual(between ? [] : ["Blue Pelican"]);
+    },
+  );
+
+  it.each([
+    { alone: false, commentary: false },
+    { alone: false, commentary: true },
+    { alone: true, commentary: false },
+    { alone: true, commentary: true },
+  ])(
+    "tells a late CLI reply from a next one that starts with the same words (%j)",
+    async ({ alone, commentary }) => {
+      voiceBound(false);
+      speaksEveryResult();
+      const push = streamCli(commentary);
+      if (!alone) {
+        steer("second");
+      }
+      push(claudeMessageStart("first"), claudeTextDelta("Blue Pelican"), claudeMessageStop());
+      steer("third");
+      push(
+        claudeMessageStart("next"),
+        claudeTextDelta("Blue Pelican"),
+        ...(commentary ? [claudeMessageStop()] : []),
+        interimResult("Blue Pelican"),
+      );
+      const earlier = alone ? [] : [["second", { result: "Blue Pelican" }]];
+      expect(results()).toEqual(earlier);
+      if (!commentary) {
+        push(claudeTextDelta(" is the guest network"));
+      }
+      await end();
+      await playResponse();
+      const next = commentary ? "Blue Pelican" : "Blue Pelican is the guest network";
+      expect(results()).toEqual([...earlier, ["third", { result: next }]]);
+      expect(laterTexts()).toEqual([]);
     },
   );
 
@@ -645,19 +684,53 @@ describe("steered realtime relay consults", () => {
       expect(laterTexts()).toEqual([]);
     });
 
-    it("keeps the consult open when the message is refused", async () => {
+    it.each([
+      { ending: { phase: "end" }, text: "OpenClaw finished with no text.", failed: false },
+      {
+        ending: { phase: "error", error: "boom", executionSettled: true },
+        text: FAILED.error,
+        failed: true,
+      },
+    ])("speaks how the run ended before that consult closes (%j)", async (testCase) => {
+      voiceBound(false);
       startConsult("first");
       steer("second");
-      bridge.sendUserMessage.mockImplementationOnce(() => {
-        throw new Error("provider rejected");
-      });
-      reply("The answer");
-      await vi.advanceTimersByTimeAsync(0);
-      expect(relayErrors()).toEqual([LOST_REPLY]);
-      expect(results()).toEqual([]);
-      await end();
-      expect(results()).toEqual([["second", UNHEARD]]);
+      await end(testCase.ending);
+      expect(laterTexts()).toEqual([testCase.text]);
+      expect(results()).toEqual([
+        [
+          "second",
+          testCase.failed ? unspoken(FAILED) : { ...ALREADY_DELIVERED, result: testCase.text },
+          silent,
+        ],
+      ]);
     });
+
+    it.each([false, true])(
+      "speaks where a refused answer is (refused again: %s)",
+      async (again) => {
+        startConsult("first");
+        steer("second");
+        bridge.sendUserMessage.mockImplementationOnce(() => {
+          throw new Error("provider rejected");
+        });
+        reply("The answer");
+        await vi.advanceTimersByTimeAsync(0);
+        expect(relayErrors()).toEqual([LOST_REPLY]);
+        expect(results()).toEqual([]);
+        if (again) {
+          bridge.sendUserMessage.mockImplementationOnce(() => {
+            throw new Error("provider rejected");
+          });
+        }
+        await end();
+        expect(laterTexts()).toEqual(["The answer", UNHEARD.error]);
+        expect(results()).toEqual([["second", unspoken(UNHEARD), silent]]);
+        void submit("first", { result: "All done" });
+        await playResponse();
+        expect(results().slice(1)).toEqual([["first", { result: "All done" }]]);
+      },
+    );
   });
 
   it("speaks in the next turn although the provider never decided on an answer", async () => {
