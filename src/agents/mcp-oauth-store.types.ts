@@ -4,6 +4,8 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/client";
 
+type McpOAuthDiscoveryState = OAuthDiscoveryState & { issuerVerified?: true };
+
 export type McpOAuthStore = {
   authorizationId?: string;
   credentialState?: "uninitialized" | "cleared";
@@ -14,7 +16,7 @@ export type McpOAuthStore = {
   tokenExpiresAt?: number;
   tokensAuthorizationServerUrl?: string;
   codeVerifier?: string;
-  discoveryState?: OAuthDiscoveryState;
+  discoveryState?: McpOAuthDiscoveryState;
   lastAuthorizationUrl?: string;
   redirectUrl?: string;
   pendingAuthorizationChallenge?: {
@@ -46,7 +48,7 @@ export type McpOAuthMutation =
       redirectUrl?: string;
       codeVerifier?: string;
     }
-  | { kind: "discoveryState"; discoveryState: OAuthDiscoveryState }
+  | { kind: "discoveryState"; discoveryState: McpOAuthDiscoveryState }
   | {
       kind: "invalidate";
       scope: "all" | "client" | "tokens" | "verifier" | "discovery";

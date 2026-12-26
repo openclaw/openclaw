@@ -5,7 +5,7 @@ import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolveSessionMcpOAuthTransport } from "./mcp-oauth-client-secret.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { configuredMcpOAuthClient } from "./mcp-oauth-provider.js";
+import { configuredMcpOAuthClient, reusableMcpOAuthDiscoveryState } from "./mcp-oauth-provider.js";
 import { createMcpOAuthSignInError } from "./mcp-oauth-sign-in-failure.js";
 import { isMcpOAuthStoreBoundToClient } from "./mcp-oauth-status.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
@@ -74,7 +74,12 @@ export async function startOperatorMcpOAuthLink(
   try {
     params.assertCurrent?.();
     const stored = await readMcpOAuthStore(identity.storeKey);
-    const state = URL.parse(stored.lastAuthorizationUrl ?? "")?.searchParams.get("state");
+    const pendingUrl = URL.parse(stored.lastAuthorizationUrl ?? "");
+    const state = pendingUrl?.searchParams.get("state");
+    const discovery = reusableMcpOAuthDiscoveryState(stored.discoveryState, config.oauth);
+    const endpoint = URL.parse(
+      discovery?.authorizationServerMetadata?.authorization_endpoint ?? "",
+    );
     params.assertCurrent?.();
     assertMcpOAuthClientRedirect(identity.serverName, config.oauth, redirectUrl);
     const pending =
@@ -82,6 +87,8 @@ export async function startOperatorMcpOAuthLink(
       stored.redirectUrl === redirectUrl &&
       isMcpOAuthStoreBoundToClient(stored, configuredMcpOAuthClient(config.oauth)) &&
       stored.codeVerifier &&
+      (config.oauth?.clientSecret === undefined ||
+        (pendingUrl?.origin === endpoint?.origin && pendingUrl?.pathname === endpoint?.pathname)) &&
       (await readMcpOAuthPendingAuthorization(state)) === identity.storeKey;
     params.assertCurrent?.();
     const result =

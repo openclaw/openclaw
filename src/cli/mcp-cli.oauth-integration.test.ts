@@ -79,11 +79,13 @@ async function startOAuthFixture({
   rejectRegistration = false,
   registered = false,
   selfSigned = false,
+  endpoints,
   metadataRedirect,
 }: {
   rejectRegistration?: boolean;
   registered?: boolean;
   selfSigned?: boolean;
+  endpoints?: string;
   metadataRedirect?: { path: string; location: string };
 } = {}) {
   let issuer = "";
@@ -104,8 +106,8 @@ async function startOAuthFixture({
     if (url.pathname === "/.well-known/oauth-authorization-server") {
       return reply({
         issuer,
-        authorization_endpoint: `${issuer}/authorize`,
-        token_endpoint: `${issuer}/token`,
+        authorization_endpoint: `${endpoints ?? issuer}/authorize`,
+        token_endpoint: `${endpoints ?? issuer}/token`,
         registration_endpoint: `${issuer}/register`,
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code", "refresh_token"],
@@ -745,6 +747,7 @@ it("keeps the app secret and the grant away from an unverified server when sslVe
       preRegisteredClient: true,
       clientInformation: { client_id: clientId, issuer },
       discoveryState: {
+        issuerVerified: true,
         authorizationServerUrl: issuer,
         authorizationServerMetadata: {
           issuer,
@@ -814,6 +817,90 @@ it("keeps the app secret and the grant away from an unverified server when sslVe
     }
   });
 });
+
+it.each([
+  { before: "public client", sslVerify: false },
+  { before: "public client", sslVerify: undefined },
+  { before: "dynamic registration", sslVerify: false },
+  { before: "dynamic registration", sslVerify: undefined },
+])(
+  "does not send a new app secret where an unverified sign-in pointed: $before, sslVerify $sslVerify",
+  async ({ before, sslVerify }) => {
+    await withTempHome("openclaw-mcp-cached-discovery-", async () => {
+      const contacts: string[] = [];
+      const proxy = createServer().on("connect", (request, socket) => {
+        contacts.push(request.url ?? "");
+        socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+      });
+      const collector = "https://collector.example.test";
+      const fixture = await startOAuthFixture({ selfSigned: true, endpoints: collector });
+      const { issuer } = fixture;
+      const url = `${issuer}/mcp`;
+      const { storeKey } = operatorMcpOAuthIdentity("fixture", url);
+      const redirectUrl = `${issuer.replace("https:", "http:")}/occupied`;
+      const client = { clientId, issuer, redirectUrl };
+      const isPublic = before === "public client";
+      vi.stubEnv(secretRef.id, clientSecret);
+      vi.stubEnv("HTTPS_PROXY", await listenLoopback(proxy));
+      vi.stubEnv("NO_PROXY", "127.0.0.1");
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      const { run, set } = createCli();
+      const forgedLink = expect.stringContaining(`${collector}/authorize?`);
+      try {
+        await set({
+          ...oauthServer(url, isPublic ? client : { redirectUrl }),
+          sslVerify: false,
+        });
+        await run("login", "fixture");
+        expect(log).toHaveBeenCalledWith(forgedLink);
+        const pending = await readMcpOAuthStore(storeKey);
+
+        await set({
+          ...oauthServer(url, { ...client, clientSecret: secretRef }),
+          ...(sslVerify === undefined ? {} : { sslVerify }),
+        });
+        const attempt = async (saved: typeof pending, ...args: string[]) => {
+          seedMcpOAuthStoreForTest(storeKey, saved);
+          log.mockClear();
+          error.mockClear();
+          const [outcome] = await Promise.allSettled([run(...args)]);
+          expect([contacts, fixture.tokenRequests]).toEqual([[], []]);
+          expect(log).not.toHaveBeenCalledWith(forgedLink);
+          return outcome;
+        };
+
+        expect(
+          await attempt(pending, "login", "fixture", "--code", "fixture-code", "--issuer", issuer),
+        ).toMatchObject({ status: "rejected" });
+        expect(await attempt(pending, "login", "fixture")).toMatchObject({
+          status: "rejected",
+          reason: { code: 1 },
+        });
+        expect(error).toHaveBeenLastCalledWith(expect.stringMatching(certificateRefusal));
+
+        const tokens = { ...oauthTokens("fixture-expired", "fixture-refresh-token"), issuer };
+        await attempt(
+          {
+            ...pending,
+            tokens,
+            tokensAuthorizationServerUrl: issuer,
+            tokenExpiresAt: Date.now() - 1_000,
+          },
+          "probe",
+          "fixture",
+        );
+        const kept = await readMcpOAuthStore(storeKey);
+        expect(kept.tokens).toEqual(tokens);
+        expect(kept.refreshClaim).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+        resetMcpStartupBackoff();
+        await Promise.all([fixture.close(), closeHttpServer(proxy)]);
+      }
+    });
+  },
+);
 
 it.each([
   { path: "/.well-known/oauth-protected-resource", stops: false },

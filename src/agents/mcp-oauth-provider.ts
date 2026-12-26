@@ -112,9 +112,20 @@ export function isMcpOAuthDiscoveryStateForClient(
   discoveryState: McpOAuthStore["discoveryState"],
   client: McpOAuthClientBinding,
 ): boolean {
-  const cachedIssuer =
-    discoveryState?.authorizationServerMetadata?.issuer ?? discoveryState?.authorizationServerUrl;
-  return cachedIssuer === client.issuer;
+  const discoveredUrl = discoveryState?.authorizationServerUrl;
+  return (
+    (discoveredUrl === client.issuer || discoveredUrl === `${client.issuer}/`) &&
+    (discoveryState?.authorizationServerMetadata?.issuer ?? discoveredUrl) === client.issuer
+  );
+}
+
+export function reusableMcpOAuthDiscoveryState(
+  discoveryState: McpOAuthStore["discoveryState"],
+  config: McpOAuthConfig | undefined,
+): McpOAuthStore["discoveryState"] {
+  return !discoveryState || config?.clientSecret === undefined || discoveryState.issuerVerified
+    ? discoveryState
+    : { ...discoveryState, authorizationServerMetadata: undefined };
 }
 
 function resolveOAuthRedirectUrl(config: McpOAuthConfig, store: McpOAuthStore = {}): string {
@@ -440,7 +451,13 @@ export async function createMcpOAuthClientProvider(params: {
       });
     },
     async saveDiscoveryState(discoveryState) {
-      await updateStore({ kind: "discoveryState", discoveryState });
+      await updateStore({
+        kind: "discoveryState",
+        discoveryState:
+          config.clientSecret === undefined
+            ? discoveryState
+            : { ...discoveryState, issuerVerified: true },
+      });
       params.login?.assertCurrent();
     },
     async discoveryState() {
@@ -452,7 +469,7 @@ export async function createMcpOAuthClientProvider(params: {
       ) {
         return undefined;
       }
-      return store.discoveryState;
+      return reusableMcpOAuthDiscoveryState(store.discoveryState, config);
     },
   };
 }

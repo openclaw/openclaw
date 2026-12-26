@@ -57,6 +57,9 @@ function assertDiscoveryState(storeKey: string, value: unknown): void {
   if (!isRecord(value) || typeof value.authorizationServerUrl !== "string") {
     throw new McpOAuthStoreCorruptionError(storeKey, "discoveryState is invalid");
   }
+  if (value.issuerVerified !== undefined && value.issuerVerified !== true) {
+    throw new McpOAuthStoreCorruptionError(storeKey, "discoveryState issuerVerified is invalid");
+  }
   if (!URL.canParse(value.authorizationServerUrl)) {
     throw new McpOAuthStoreCorruptionError(storeKey, "discoveryState URLs are invalid");
   }

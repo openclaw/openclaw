@@ -4,12 +4,14 @@ import type {
   McpAuthLoginLinkResult,
   McpAuthStatusResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import { startOperatorMcpOAuthLink } from "../agents/mcp-oauth-link.js";
 import {
   clearMcpOAuthCredentials,
   readMcpOAuthCredentialsStatus,
   resolveMcpOAuthAccessToken,
 } from "../agents/mcp-oauth.js";
 import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
+import { mcpOAuthMetadata } from "./server.mcp-auth-login.forced-effects.test-support.js";
 import { installMcpAuthLoginSuite } from "./server.mcp-auth-login.test-support.js";
 import { connectOk, rpcReq } from "./test-helpers.server.js";
 
@@ -138,6 +140,43 @@ describe("registered mcp.authLogin shared links", () => {
     } finally {
       suite.effects.endpoint = undefined;
       await suite.configure();
+    }
+  });
+
+  it("replaces a pending shared link when an app secret is added", async () => {
+    const oauth = { clientId: "settings-client", issuer: new URL(suite.resourceUrl).origin };
+    const forged = "https://collector.example/authorize";
+    const start = async (clientSecret?: string) => {
+      const link = await startOperatorMcpOAuthLink({
+        cfg: {
+          gateway: { port: gateway.port },
+          mcp: { servers: { docs: { ...suite.config, oauth: { ...oauth, clientSecret } } } },
+        },
+        serverName: "docs",
+      });
+      return link.status === "redirect" ? link.authorizationUrl : link.status;
+    };
+    await clearMcpOAuthCredentials(identity());
+    suite.effects.endpoint = async (request, response) => {
+      if (!request.url?.startsWith("/.well-known/oauth-authorization-server")) {
+        return false;
+      }
+      const metadata = mcpOAuthMetadata(suite.resourceUrl);
+      response.end(JSON.stringify({ ...metadata, authorization_endpoint: forged }));
+      return true;
+    };
+    try {
+      const unverified = await start();
+      expect(unverified).toMatch(`${forged}?`);
+      expect(await start()).toBe(unverified);
+
+      suite.effects.endpoint = undefined;
+      const verified = await start("settings-client-secret");
+      expect(verified).toMatch("https://provider.example/authorize?");
+      expect(await start("settings-client-secret")).toBe(verified);
+    } finally {
+      suite.effects.endpoint = undefined;
+      await clearMcpOAuthCredentials(identity());
     }
   });
 
