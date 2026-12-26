@@ -908,6 +908,54 @@ it("routes unset --json failures to the JSON envelope", async () => {
   });
 });
 
+it("prints one JSON object when setting a server with --json", async () => {
+  await mcp("set", "  docs  ", '{"command":"node","args":["server.mjs"]}', "--json");
+  expect(mockLog).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(lastLogLine())).toEqual({
+    ok: true,
+    name: "docs",
+    path: configPath,
+  });
+  expect(await readJson("show", "docs")).toMatchObject({ command: "node" });
+});
+
+it("reports stored server config when overwriting with --json", async () => {
+  await setServer({ command: "node", args: ["old.mjs"] }, "docs");
+  mockLog.mockClear();
+  await mcp("set", "docs", '{"command":"bun","args":["new.ts"]}', "--json");
+  expect(JSON.parse(lastLogLine())).toEqual({
+    ok: true,
+    name: "docs",
+    path: configPath,
+  });
+  expect(await readServer("docs")).toMatchObject({ command: "bun", args: ["new.ts"] });
+});
+
+it("routes set --json input failures to the JSON envelope", async () => {
+  const failure = await readJsonFailure("set", "docs", " ");
+  expect(failure).toEqual({
+    ok: false,
+    error: { type: "cli_error", message: "Missing value." },
+  });
+});
+
+it("routes set --json invalid-name write failures to the JSON envelope", async () => {
+  await setServer({ command: "node", args: ["keep.mjs"] }, "keep");
+  mockLog.mockClear();
+  const before = await fs.readFile(configPath, "utf8");
+  const failure = await readJsonFailure("set", "   ", '{"command":"node"}');
+  expect(failure).toEqual({
+    ok: false,
+    error: { type: "cli_error", message: "MCP server name is required." },
+  });
+  expect(await fs.readFile(configPath, "utf8")).toBe(before);
+});
+
+it("keeps plain confirmation output for mcp set without --json", async () => {
+  await setServer({ command: "node", args: ["server.mjs"] });
+  expect(mockLog.mock.calls).toEqual([[`Saved MCP server "docs" to ${configPath}.`]]);
+});
+
 it("starts the channel bridge with parsed serve options", async () => {
   const tokenFile = path.join(workspaceDir, "gateway.token");
   await fs.writeFile(tokenFile, "secret-token\n", "utf-8");
