@@ -749,6 +749,24 @@ it.each<[string, Record<string, unknown>, string[], string?]>([
   },
 );
 
+it("declares the call-back agent when inbound consults are pinned and call-backs are on", () => {
+  const { transcriptReader } = registerVoiceCall({
+    config: {
+      provider: "mock",
+      inboundPolicy: "open",
+      agentId: "voice",
+      numbers: { "+15550001111": { agentId: "sales" } },
+      callbacks: { enabled: true },
+      realtime: {
+        enabled: true,
+        fastContext: { enabled: true },
+        inboundConsultSessionKey: "agent:voice:main",
+      },
+    },
+  });
+  expect(transcriptReader).toEqual({ agentIds: ["voice"] });
+});
+
 it("declares no chat reader when several agents leave Voice Call without an owner", () => {
   const { transcriptReader } = registerVoiceCall({
     coreConfig: { agents: { entries: { main: {}, sales: {} } } },

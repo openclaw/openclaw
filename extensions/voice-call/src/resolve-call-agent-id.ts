@@ -16,8 +16,8 @@ export function resolveVoiceCallAgentId(
       });
 }
 
-export function listVoiceCallInboundAgentIds(
-  config: Pick<VoiceCallConfig, "agentId" | "numbers">,
+export function listVoiceCallChatReaderAgentIds(
+  config: Pick<VoiceCallConfig, "agentId" | "numbers" | "callbacks" | "realtime">,
   coreConfig: OpenClawConfig,
 ): string[] {
   let owner: string;
@@ -25,6 +25,9 @@ export function listVoiceCallInboundAgentIds(
     owner = resolveVoiceCallAgentId(config, coreConfig);
   } catch {
     return [];
+  }
+  if (config.realtime.inboundConsultSessionKey) {
+    return config.callbacks.enabled ? [owner] : [];
   }
   const routed = Object.values(config.numbers).flatMap((route) =>
     route.agentId ? [normalizeAgentId(route.agentId)] : [],

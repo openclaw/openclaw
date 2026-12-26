@@ -32,7 +32,7 @@ import {
   validateProviderConfig,
   type VoiceCallConfig,
 } from "./src/config.js";
-import { listVoiceCallInboundAgentIds } from "./src/resolve-call-agent-id.js";
+import { listVoiceCallChatReaderAgentIds } from "./src/resolve-call-agent-id.js";
 import { TELEPHONY_DEFAULT_TTS_TIMEOUT_MS } from "./src/telephony-tts.js";
 import { VoiceCallToolSchema } from "./src/tool-schema.js";
 
@@ -93,9 +93,8 @@ export default definePluginEntry({
         realtime.enabled &&
         realtime.toolPolicy !== "none" &&
         realtime.fastContext.enabled &&
-        realtime.fastContext.sources.includes("sessions") &&
-        !realtime.inboundConsultSessionKey
-          ? listVoiceCallInboundAgentIds(config, api.config)
+        realtime.fastContext.sources.includes("sessions")
+          ? listVoiceCallChatReaderAgentIds(config, api.config)
           : [],
     });
 
