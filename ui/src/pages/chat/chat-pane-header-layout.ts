@@ -429,10 +429,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           hasPullRequestActivity: Boolean(
             paneChatProps.mobileActivities &&
             (chatProps.pullRequests?.length ||
-              paneChatProps.mobileActivities.publication?.eligible ||
-              (!this.sessionDetailsDeferred &&
-                selectedSession?.worktree &&
-                (selectedSession.worktreeState ?? "ready") === "ready")),
+              paneChatProps.mobileActivities.publication?.eligible),
           ),
           deferDiscovery: this.sessionDetailsDeferred,
           contentPending:

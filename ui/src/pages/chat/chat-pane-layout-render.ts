@@ -1,7 +1,9 @@
 import { buildControlUiFocusPath } from "@openclaw/session-url-contract";
 import { merge } from "solid-js";
+import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import "./components/chat-details.tsx";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import { resolveChatPaneDesktopTarget } from "../../components/desktop/desktop-source.ts";
@@ -92,13 +94,24 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
   private toolIcons?: PluginToolIcons;
 
   mountToolIcons(readGateway: () => unknown): void {
-    this.toolIcons = createChatToolIcons(() => {
-      readGateway();
-      return {
-        context: this.context,
-        session: this.state && !this.history.catalogHost ? this.resolveChatReadTarget() : undefined,
-      };
-    });
+    this.toolIcons = createChatToolIcons(
+      () => {
+        readGateway();
+        return {
+          context: this.context,
+          session:
+            this.state && !this.history.catalogHost ? this.resolveChatReadTarget() : undefined,
+        };
+      },
+      (name) => {
+        for (const call of this.state?.toolStreamById.values() ?? []) {
+          if (unwrapToolCallForDisplay(call).name === name) {
+            return true;
+          }
+        }
+        return false;
+      },
+    );
   }
   desktopFocus: {
     key: string;
@@ -237,13 +250,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       detailsEnabled: !catalog && !this.compact,
       detailsWorkspace: {
         ...workspace,
-        git:
-          workspaceGit ||
-          Boolean(
-            selectedSession?.worktree ||
-            selectedSession?.repository ||
-            selectedSession?.repositoryWorkspaceId,
-          ),
+        git: selectedSession?.worktree
+          ? (selectedSession.worktreeState ?? "ready") === "ready"
+          : Boolean(
+              workspaceGit || selectedSession?.repository || selectedSession?.repositoryWorkspaceId,
+            ) && hasOperatorReadAccess(this.context.gateway.snapshot.hello?.auth ?? null),
         branch:
           selectedSession?.repository?.branch ??
           selectedSession?.worktree?.branch ??

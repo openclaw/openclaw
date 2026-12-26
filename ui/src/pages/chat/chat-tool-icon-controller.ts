@@ -18,7 +18,10 @@ type ToolIconSource = {
   session: { sessionKey: string; agentId?: string } | undefined;
 };
 
-export function createChatToolIcons(readSource: () => ToolIconSource) {
+export function createChatToolIcons(
+  readSource: () => ToolIconSource,
+  isLiveTool?: (name: string) => boolean,
+) {
   const readBinding = () => {
     const { context, session } = readSource();
     const { snapshot, connectionRevision: revision } = context.gateway;
@@ -155,7 +158,7 @@ export function createChatToolIcons(readSource: () => ToolIconSource) {
         }
       },
       get(name: string) {
-        if (!enabled()) {
+        if (!enabled() && !requested.has(name) && !isLiveTool?.(name)) {
           return undefined;
         }
         const keys = toolKeys();

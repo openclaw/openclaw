@@ -273,7 +273,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   #needsAutomationInventory(): boolean {
-    return this.#automationObservers > 0 || this.hasFailedAutomation;
+    return (
+      this.#automationObservers > 0 || this.hasFailedAutomation || this.#healthyCronJobIds.size > 0
+    );
   }
 
   get hasFailedAutomation(): boolean {
