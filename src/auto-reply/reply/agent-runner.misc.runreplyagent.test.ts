@@ -49,6 +49,7 @@ import {
 } from "../../sessions/session-controller.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { createCommandTurnContext } from "../command-turn-context.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import {
   getReplyPayloadMetadata,
@@ -216,6 +217,12 @@ it.each([
     config: { session: { sendPolicy: { default: "deny" as const } } },
     shown: false,
   },
+  {
+    label: "a native command",
+    input: "telegram",
+    context: { CommandTurn: createCommandTurnContext("native", { authorized: true }) },
+    shown: false,
+  },
   { label: "a scheduled job", input: undefined, shown: false },
   { label: "a Gateway send that names that chat", input: "webchat", shown: false },
 ])("records whether a direct reply shows questions: $label", async (test) => {
@@ -226,7 +233,7 @@ it.each([
     return replyResult("done", {});
   });
   const { followupRun, run } = channelRun("telegram", directChat.to, {
-    context: { OriginatingChannel: "telegram" },
+    context: { OriginatingChannel: "telegram", ...test.context },
     run: { config: test.config ?? {} },
     reply: { sessionKey: "main", sessionEntry, sessionStore: { main: sessionEntry } },
   });

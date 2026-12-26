@@ -31,7 +31,7 @@ import {
   type DeliveryContext,
   normalizeDeliveryContext,
 } from "../../utils/delivery-context.shared.js";
-import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { isNativeCommandTurn } from "../command-turn-context.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
 import {
   getReplyPayloadMetadata,
@@ -189,11 +189,11 @@ export function isDirectChatAppReply(
     followupRun: Pick<FollowupRun, "run">;
   },
 ): boolean {
-  const channel = readReplyInputChannel(params.followupRun.run);
+  const { CommandTurn, OriginatingChannel } = params.sessionCtx;
   return (
-    channel !== undefined &&
-    !isInternalMessageChannel(channel) &&
-    channel === params.sessionCtx.OriginatingChannel &&
+    !isNativeCommandTurn(CommandTurn) &&
+    OriginatingChannel !== undefined &&
+    readReplyInputChannel(params.followupRun.run) === OriginatingChannel &&
     resolveReplyRunDeliveryContext(params) !== undefined
   );
 }
