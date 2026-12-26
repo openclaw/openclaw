@@ -135,24 +135,25 @@ disable a plugin.
 
 ## Scheduled automations
 
-Automations created in an authenticated Codex owner turn record app IDs and
-approval limits. Runs use the narrower of those limits and current policy.
-Creating a job on the Automations page alone doesn't capture Codex app access.
+Create the job in an authenticated Codex owner turn. The Automations page
+alone doesn't grant app access. Both saved and current limits apply.
+Unattended actions that need approval are declined.
 
-- **Unattended calls:** an action must be allowed without a prompt both when the
-  job was created and when it runs. An action that needs approval is declined.
-- **Access loss:** a changed account or runtime, revoked app, narrower policy, or
-  unavailable inventory stops app actions and reports how to restore access.
-- **`toolsAllow`:** a finite list must match the creator's available tools.
-  Use exact `mcp__codex_apps__…` names for read-only app tools. Only the selected
-  reads are saved. Ambiguous, unavailable, destructive or open-world app tools
-  prevent saving. Don't remove a required tool to retry.
-- **Edits:** to change a job's app limit, the original owner replaces `toolsAllow`
-  from a new authenticated turn with the same session and account. If that fails,
-  recreate the automation. If a manager replaces another owner's tool list, the
-  next run reports that app access requires reauthorization.
-- **Jobs without recorded app access:** they run without Codex apps. Recreate or
-  reauthorize the job from a new authenticated owner turn.
+- **Exact native reads:** use the creator's exact `mcp__codex_apps__…` names in
+  `toolsAllow`. Ambiguous, unavailable, destructive or open-world tools block
+  saving. Choose a read tied to a fixed connection, not one that takes an
+  account argument. Check the connection and retry without broadening the list.
+  For example, selecting `mcp__codex_apps__calendar_list` and `read` saves
+  that Calendar read alongside the local tool. Other Calendar reads stay
+  unavailable, even if the app adds them later.
+- **Changes:** if the account, runtime, tool mapping or access changes, app
+  actions can stop. The original owner can replace `toolsAllow` in a fresh
+  authenticated turn on the same session and account. Manager edits to
+  another owner's list require reauthorization. Reauthorize or recreate jobs
+  missing app access.
+- **Rollback:** older releases reject exact-read grants. Pause these jobs
+  before rolling back. Restore a compatible release, verify the selected reads
+  and reauthorize if needed before resuming. Don't substitute whole-app access.
 
 See [Automations](/automation/cron-jobs#codex-apps-in-scheduled-automations).
 

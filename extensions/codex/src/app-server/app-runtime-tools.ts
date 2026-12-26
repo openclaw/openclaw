@@ -8,6 +8,8 @@ const MCP_STATUS_MAX_PAGES = 100;
 
 export type CodexAppRuntimeTool = {
   actionName?: string;
+  connectorName?: string;
+  resourceUri?: string;
   readOnlyHint?: boolean;
   hiddenFromModel?: true;
   title?: string;
@@ -53,6 +55,11 @@ export async function readCodexAppRuntimeTools(params: {
           const resource =
             typeof hosted?.resource_uri === "string" ? hosted.resource_uri.split("/") : [];
           tools.set(toolName, {
+            connectorName:
+              typeof appMetadata?.connector_name === "string"
+                ? appMetadata.connector_name
+                : undefined,
+            resourceUri: typeof hosted?.resource_uri === "string" ? hosted.resource_uri : undefined,
             actionName:
               resource.length === 4 &&
               resource[0] === "" &&

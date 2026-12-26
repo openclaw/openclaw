@@ -300,10 +300,123 @@ describe("scheduled Codex app authority", () => {
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     _meta: {
       connector_id: "calendar",
+      connector_name: "Calendar",
       _codex_apps: { resource_uri: "/calendar/link/list" },
     },
   };
   const requestedTools = ["read", "mcp__codex_apps__calendar_list"];
+  function withReads(id: string, ...names: string[]) {
+    return {
+      ...appMetadata(id),
+      toolSummaries: names.map((name) => ({
+        name,
+        title: null,
+        description: "",
+        disabledReason: null,
+        isEnabled: true,
+        isReadOnly: true,
+      })),
+    };
+  }
+
+  it("binds the callable Calendar selector to the raw MCP action on the creator thread", async () => {
+    const request = policyClient({
+      inventory: [withReads("calendar", "list")],
+      tools: { "calendar-list": read },
+    });
+    const captured = await capture(request, { requestedTools });
+    expect(captured?.payload).toMatchObject({
+      apps: [{ id: "calendar", tools: { "calendar-list": "auto" } }],
+    });
+    expect(request).toHaveBeenCalledWith(
+      "app/read",
+      { threadId: "thread-final", appIds: ["calendar"], includeTools: true },
+      expect.any(Object),
+    );
+  });
+
+  it("uses the displayed connector namespace and strips a raw connector ID prefix", async () => {
+    const calendar = { ...read, _meta: { ...read._meta, connector_name: "Work Calendar" } };
+    const request = policyClient({
+      inventory: [withReads("calendar", "list")],
+      tools: { "calendar-List": calendar },
+    });
+    const captured = await capture(request, {
+      requestedTools: ["mcp__codex_apps__work_calendar_list"],
+    });
+    expect(captured?.payload).toMatchObject({
+      apps: [{ id: "calendar", tools: { "calendar-List": "auto" } }],
+    });
+  });
+
+  it.each(["/calendar/other/list", "/calendar/link/search"])(
+    "stops a scheduled read whose resource changes to %s",
+    async (resource_uri) => {
+      const inventory = [withReads("calendar", "list", "search")];
+      const request = policyClient({ inventory, tools: { "calendar-list": read } });
+      const captured = await capture(request, { requestedTools });
+      const moved = policyClient({
+        inventory,
+        tools: {
+          "calendar-list": { ...read, _meta: { ...read._meta, _codex_apps: { resource_uri } } },
+        },
+      });
+      const current = await readCurrentCodexScheduledAppPolicy({
+        request: moved,
+        appInventory: inventory,
+      });
+      expect(() =>
+        intersectCodexPluginThreadConfigWithScheduledAuthority(
+          threadConfig(true),
+          captured,
+          current,
+          requestedTools,
+        ),
+      ).toThrow(/saved grant.*reauthorize/i);
+    },
+  );
+
+  it("refuses an argument-selected connection on both capture and replay", async () => {
+    const inventory = [withReads("calendar", "list")];
+    const fixed = policyClient({ inventory, tools: { "calendar-list": read } });
+    const captured = await capture(fixed, { requestedTools });
+    const request = policyClient({
+      inventory,
+      tools: {
+        "calendar-list": {
+          ...read,
+          _meta: {
+            ...read._meta,
+            _codex_apps: { ...read._meta["_codex_apps"], requires_explicit_link_id: true },
+          },
+        },
+      },
+    });
+    const current = await readCurrentCodexScheduledAppPolicy({ request, appInventory: inventory });
+    expect(() =>
+      intersectCodexPluginThreadConfigWithScheduledAuthority(
+        threadConfig(true),
+        captured,
+        current,
+        requestedTools,
+      ),
+    ).toThrow(/calendar_list/i);
+    await expect(capture(request, { requestedTools })).rejects.toThrow(/calendar_list.*retry/i);
+  });
+
+  it.each(["missing", "different", "disabled", "write"])(
+    "does not save a callable read with a %s summary",
+    async (fault) => {
+      const app = withReads("calendar", fault === "different" ? "search" : "list");
+      app.toolSummaries[0]!.isEnabled = fault !== "disabled";
+      app.toolSummaries[0]!.isReadOnly = fault !== "write";
+      const request = policyClient({
+        tools: { "calendar.list": read },
+        inventory: [fault === "missing" ? appMetadata("calendar") : app],
+      });
+      await expect(capture(request, { requestedTools })).rejects.toThrow(/calendar_list.*retry/i);
+    },
+  );
 
   it("restricts a mixed selection to its five apps and fourteen native reads", async () => {
     const apps = Array.from({ length: 6 }, (_, i) => ({
@@ -321,7 +434,11 @@ describe("scheduled Codex app authority", () => {
           `${id}.${action}`,
           {
             ...read,
-            _meta: { connector_id: id, _codex_apps: { resource_uri: `/${id}/link/${action}` } },
+            _meta: {
+              connector_id: id,
+              connector_name: id,
+              _codex_apps: { resource_uri: `/${id}/link/${action}` },
+            },
           },
         ]),
       ),
@@ -329,13 +446,15 @@ describe("scheduled Codex app authority", () => {
     const names = Object.keys(tools)
       .slice(0, 14)
       .map((key) => `mcp__codex_apps__${key.replace(".", "_")}`);
-    const stored = await capture(policyClient({ apps, tools }), {
+    const inventory = apps.map(({ id }) => withReads(id, "profile", "search", "list"));
+    const stored = await capture(policyClient({ apps, tools, inventory }), {
       requestedTools: ["local_report", ...names],
       policyContext: context,
     });
     expect(stored).toEqual(
       authority({
         version: 2,
+        selectionFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
         apps: apps.slice(0, 5).map(({ id }) => ({
           id,
           readOnly: true,
@@ -356,6 +475,7 @@ describe("scheduled Codex app authority", () => {
     const captured = await capture(
       policyClient({
         apps: ["calendar", "disabled"].map((id) => ({ id, enabled: true, callable: true })),
+        inventory: [withReads("calendar", "list")],
         tools: {
           "calendar.list": read,
           "calendar.edit": connectorTool(true, false),
@@ -367,22 +487,11 @@ describe("scheduled Codex app authority", () => {
     expect(captured).toEqual(
       authority({
         version: 2,
+        selectionFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
         apps: [{ ...capturedApp({ "calendar.list": "auto" }, false, "deny"), readOnly: true }],
       }),
     );
-    const inventory = [
-      {
-        ...appMetadata("calendar"),
-        toolSummaries: ["list", "new"].map((name) => ({
-          name,
-          isEnabled: true,
-          isReadOnly: true,
-          title: null,
-          description: "",
-          disabledReason: null,
-        })),
-      },
-    ];
+    const inventory = [withReads("calendar", "list", "new")];
     const request = policyClient({
       inventory,
       tools: {
@@ -391,6 +500,7 @@ describe("scheduled Codex app authority", () => {
           ...read,
           _meta: {
             connector_id: "calendar",
+            connector_name: "Calendar",
             _codex_apps: { resource_uri: "/calendar/link/new" },
           },
         },
@@ -437,7 +547,21 @@ describe("scheduled Codex app authority", () => {
 
   it.each([
     ["unknown", {}],
-    ["write", { "calendar.list": connectorTool(true, false) }],
+    [
+      "write",
+      { "calendar.list": { ...read, annotations: { ...read.annotations, destructiveHint: true } } },
+    ],
+    [
+      "different namespace",
+      { "calendar.list": { ...read, _meta: { ...read._meta, connector_name: "Notes" } } },
+    ],
+    [
+      "ambiguous namespace",
+      {
+        "calendar.list": read,
+        "calendar.search": { ...read, _meta: { ...read._meta, connector_id: "disabled" } },
+      },
+    ],
     [
       "hidden from the model",
       { "calendar.list": { ...read, _meta: { ...read._meta, ui: { visibility: ["app"] } } } },
@@ -451,9 +575,10 @@ describe("scheduled Codex app authority", () => {
     ["disabled", { "calendar.list": read }],
   ] as const)("refuses a native read before saving: %s", async (kind, tools) => {
     const config = kind === "disabled" ? { apps: { calendar: { enabled: false } } } : {};
-    await expect(capture(policyClient({ tools, config }), { requestedTools })).rejects.toThrow(
-      /mcp__codex_apps__calendar_list/,
-    );
+    const inventory = [withReads("calendar", "list")];
+    await expect(
+      capture(policyClient({ tools, config, inventory }), { requestedTools }),
+    ).rejects.toThrow(/mcp__codex_apps__calendar_list/);
   });
 
   it("fits a large tool catalog in the cron authority budget without losing approval limits", async () => {

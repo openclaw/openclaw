@@ -125,9 +125,8 @@ type ScheduledCodexAppAuthorityAuth =
   | ScheduledCodexAppConfiguredServerAuth;
 
 type ScheduledCodexAppAuthorityPayload = {
-  // v1 stores sparse approval overrides. v2 stores an exhaustive list of reads.
-  // Older runtimes must reject v2 rather than treat omitted tools as defaults.
   version: 1 | 2;
+  selectionFingerprint?: string;
   auth: ScheduledCodexAppAuthorityAuth;
   apps: Array<{
     id: string;
@@ -230,7 +229,9 @@ function parseScheduledCodexAppAuthority(
   });
   if (
     payload.version === 2 &&
-    (!apps.length ||
+    (typeof payload.selectionFingerprint !== "string" ||
+      !/^[a-f0-9]{64}$/u.test(payload.selectionFingerprint) ||
+      !apps.length ||
       apps.some(
         (app) =>
           !app.readOnly ||
@@ -242,7 +243,14 @@ function parseScheduledCodexAppAuthority(
   ) {
     throw new Error("Stored Codex app authority is invalid; reauthorize this automation.");
   }
-  return { version: payload.version, auth: parsedAuth, apps };
+  return {
+    version: payload.version,
+    auth: parsedAuth,
+    apps,
+    ...(payload.version === 2
+      ? { selectionFingerprint: normalizeOptionalString(payload.selectionFingerprint) }
+      : {}),
+  };
 }
 
 type CodexScheduledAppPolicyRequest = (
@@ -279,58 +287,107 @@ export function requestedCodexAppTools(names?: readonly string[]): string[] {
   return names?.filter((name) => name.startsWith(APP_TOOL_PREFIX)) ?? [];
 }
 
+function codexAppSlug(name: string) {
+  return (
+    name
+      .replace(/[^a-zA-Z0-9]/gu, "_")
+      .replace(/^_+|_+$/gu, "")
+      .toLowerCase() || "app"
+  );
+}
+
+function unavailableRead(name: string) {
+  return new Error(
+    `Cannot verify ${name} as a unique, enabled, read-only Codex app tool with a fixed connection and open-world access off. Check the connection and tool list, then retry from a fresh authenticated owner turn.`,
+  );
+}
+
 function selectScheduledAppReads(
   requestedTools: readonly string[] | undefined,
   context: PluginAppPolicyContext,
   current: CurrentCodexScheduledAppPolicy,
-): Map<string, Set<string>> | undefined {
+) {
   const requested = new Set(requestedCodexAppTools(requestedTools));
   if (!requested.size) {
     return undefined;
   }
-  const matches = new Map<string, { id: string; name: string }>();
+  const matches = new Map<
+    string,
+    { id: string; name: string; namespace: string; resource: string; linkId?: string }
+  >();
+  const namespaces = new Map<string, string | null>();
   for (const [id, tools] of current.toolsByApp) {
     for (const [name, tool] of tools) {
-      const qualified = name.startsWith(APP_TOOL_PREFIX)
-        ? name
-        : APP_TOOL_PREFIX + name.replaceAll(".", "_");
+      if (!tool.connectorName?.trim()) {
+        continue;
+      }
+      const connector = codexAppSlug(tool.connectorName);
+      const namespace = APP_TOOL_PREFIX + connector;
+      namespaces.set(
+        namespace,
+        namespaces.has(namespace) && namespaces.get(namespace) !== id ? null : id,
+      );
+      const raw = codexAppSlug(name);
+      const prefix = [connector, codexAppSlug(id)].find(
+        (value) => raw.startsWith(value) && raw.length > value.length,
+      );
+      const action = prefix ? raw.slice(prefix.length) : raw;
+      const qualified = namespace + (action.startsWith("_") ? "" : "__") + action;
       if (!requested.has(qualified)) {
         continue;
       }
       const policy = context.apps[id];
       if (
         matches.has(qualified) ||
-        !/^[a-z0-9_]+$/u.test(qualified) ||
+        namespace.length + action.length + 2 > 128 ||
         !Object.hasOwn(context.apps, id) ||
         !policy ||
         tool.hiddenFromModel ||
+        tool.requiresExplicitLinkId ||
         (policy.readOnlyTools && policy.readOnlyTools[name]?.enabled !== true) ||
+        !tool.resourceUri ||
         !tool.actionName ||
         !tool.readOnlyHint ||
         tool.destructiveHint !== false ||
         tool.openWorldHint !== false ||
         !readCurrentToolPolicy(current.config, id, name, tool).enabled
       ) {
-        throw new Error(
-          `Cannot verify ${qualified} as a unique, enabled, read-only Codex app tool with open-world access off.`,
-        );
+        throw unavailableRead(qualified);
       }
-      matches.set(qualified, { id, name });
+      matches.set(qualified, {
+        id,
+        name,
+        namespace,
+        resource: tool.resourceUri,
+        linkId: tool.linkId,
+      });
     }
   }
   const byApp = new Map<string, Set<string>>();
   for (const qualified of requested) {
     const match = matches.get(qualified);
-    if (!match) {
-      throw new Error(
-        `Requested Codex app tool ${qualified} is missing from the current thread inventory.`,
-      );
+    if (!match || namespaces.get(match.namespace) !== match.id) {
+      throw unavailableRead(qualified);
     }
     const tools = byApp.get(match.id) ?? new Set<string>();
     tools.add(match.name);
     byApp.set(match.id, tools);
   }
-  return byApp;
+  return { byApp, matches, fingerprint: fingerprintCodexPolicy(Object.fromEntries(matches)) };
+}
+
+function scheduledReadOnlyTools(
+  current: CurrentCodexScheduledAppPolicy,
+  id: string,
+  policy: CodexAppPolicyContextEntry,
+) {
+  const inventoryApp = current.appInventory?.find((app) => app.id === id);
+  return buildCodexAppReadOnlyTools(
+    current.config,
+    inventoryApp ? toCodexPluginOwnedAccountApp(inventoryApp) : { id },
+    current.toolsByApp.get(id),
+    policy.readOnlyTools,
+  );
 }
 
 export async function captureScheduledCodexAppAuthority(params: {
@@ -370,19 +427,45 @@ export async function captureScheduledCodexAppAuthority(params: {
   let currentPolicy: CurrentCodexScheduledAppPolicy;
   let auth: ScheduledCodexAppAuthorityAuth;
   const creatorAuth = params.auth;
+  const capturePolicy = async () => {
+    const policy = await readCurrentCodexScheduledAppPolicy({
+      request: (method, requestParams) =>
+        boundedClient.request(method as never, requestParams as never),
+      threadId: params.threadId,
+      configCwd: params.configCwd,
+    });
+    const selection = selectScheduledAppReads(params.requestedTools, params.policyContext, policy);
+    if (selection) {
+      const ids = [...selection.byApp.keys()];
+      policy.appInventory = [];
+      for (let start = 0; start < ids.length; start += 100) {
+        const { apps } = await boundedClient.request("app/read", {
+          threadId: params.threadId,
+          appIds: ids.slice(start, start + 100),
+          includeTools: true,
+        });
+        policy.appInventory.push(...apps);
+      }
+      const reads = new Map(
+        ids.map((id) => [id, scheduledReadOnlyTools(policy, id, params.policyContext.apps[id]!)]),
+      );
+      for (const [qualified, { id, name }] of selection.matches) {
+        if (!reads.get(id)?.[name]?.enabled) {
+          throw unavailableRead(qualified);
+        }
+      }
+    }
+    return { policy, selection };
+  };
+  let selection: ReturnType<typeof selectScheduledAppReads>;
   try {
-    [installed, currentPolicy, auth] = await withAbortableTimeout({
+    [installed, { policy: currentPolicy, selection }, auth] = await withAbortableTimeout({
       promise: Promise.all([
         boundedClient.request("app/installed", {
           threadId: params.threadId,
           forceRefresh: false,
         }),
-        readCurrentCodexScheduledAppPolicy({
-          request: (method, requestParams) =>
-            boundedClient.request(method as never, requestParams as never),
-          threadId: params.threadId,
-          configCwd: params.configCwd,
-        }),
+        capturePolicy(),
         creatorAuth.kind === "prepared-profile"
           ? Promise.resolve({ profileId: creatorAuth.profileId, accountId: creatorAuth.accountId })
           : readCodexManagedRequirementsFingerprint(boundedClient, params.signal).then(
@@ -414,14 +497,10 @@ export async function captureScheduledCodexAppAuthority(params: {
   const callableIds = new Set(
     installed.apps.filter((app) => app.enabled && app.callable).map((app) => app.id),
   );
-  const selected = selectScheduledAppReads(
-    params.requestedTools,
-    params.policyContext,
-    currentPolicy,
-  );
+  const selected = selection?.byApp;
   if (selected && [...selected.keys()].some((id) => !callableIds.has(id))) {
     throw new Error(
-      "A selected Codex app is no longer callable. No automation changes were saved.",
+      "A selected Codex app is no longer callable. Restore its connection and retry. No automation changes were saved.",
     );
   }
   const apps: ScheduledCodexAppAuthorityPayload["apps"] = [];
@@ -475,6 +554,7 @@ export async function captureScheduledCodexAppAuthority(params: {
     namespace: CODEX_SCHEDULED_APP_AUTHORITY_NAMESPACE,
     payload: {
       version: selected ? 2 : 1,
+      ...(selection ? { selectionFingerprint: selection.fingerprint } : {}),
       auth,
       apps: apps.toSorted((left, right) => left.id.localeCompare(right.id)),
     },
@@ -539,10 +619,16 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
     );
   }
   const capturedById = new Map(scheduled.apps.map((app) => [app.id, app] as const));
-  const selected = selectScheduledAppReads(requestedTools, config.policyContext, currentPolicy);
+  const selection = selectScheduledAppReads(requestedTools, config.policyContext, currentPolicy);
+  const selected = selection?.byApp;
   if (scheduled.version === 2 && !selected) {
     throw new AgentHarnessPreflightError(
       "The exact tool list for these Codex reads is missing. Reauthorize the automation.",
+    );
+  }
+  if (selection && selection.fingerprint !== scheduled.selectionFingerprint) {
+    throw new AgentHarnessPreflightError(
+      "The selected Codex read no longer matches the saved grant. Reauthorize the automation.",
     );
   }
   if (selected && [...selected.keys()].some((id) => !capturedById.has(id))) {
@@ -556,19 +642,11 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
     if (!captured || (selected && !selected.has(id))) {
       continue;
     }
-    const inventoryApp = captured.readOnly
-      ? currentPolicy.appInventory?.find((app) => app.id === id)
-      : undefined;
     apps[id] = {
       ...current,
       ...(captured.readOnly
         ? {
-            readOnlyTools: buildCodexAppReadOnlyTools(
-              currentPolicy.config,
-              inventoryApp ? toCodexPluginOwnedAccountApp(inventoryApp) : { id },
-              currentPolicy.toolsByApp.get(id),
-              current.readOnlyTools,
-            ),
+            readOnlyTools: scheduledReadOnlyTools(currentPolicy, id, current),
           }
         : {}),
       allowDestructiveActions: current.allowDestructiveActions && captured.allowDestructiveActions,
