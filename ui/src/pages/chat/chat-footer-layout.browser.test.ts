@@ -309,7 +309,13 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
     await withBrowserPage(openBrowserPage(600, 300), async (page) => {
       await page.setContent(
         `<!doctype html><html><head><style>${readUiCss()}
-            .chat-thread-inner--virtual, .chat-virtual-sizer { height: 160px; }</style></head><body>
+            .chat-thread-inner--virtual { display: flex; flex-flow: column; height: 160px; }
+            .chat-virtual-sizer { flex: 1; }
+            .chat-virtual-clip { inset: -64px 0 0; }
+            .chat-virtual-track {
+              display: flex; flex-flow: column; position: absolute;
+              inset: calc(128px - 100%) 0 calc(64px - 100%);
+            }</style></head><body>
           <div class="chat-thread" style="width: 500px; height: 200px; --accent: rgb(255, 0, 0);">
             ${nest(
               "chat-thread-inner chat-thread-inner--virtual > chat-virtual-sizer > chat-virtual-clip > chat-virtual-track > chat-virtual-layer > chat-virtual-block",

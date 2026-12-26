@@ -645,10 +645,6 @@ openclaw-pending-session-create {
 }
 
 .chat-virtual-track {
-  position: absolute;
-  display: flex;
-  flex-flow: column;
-
   &::before,
   &::after {
     flex: 1;

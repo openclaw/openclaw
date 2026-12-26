@@ -638,8 +638,11 @@ it("keeps a revealed message visible when row measurements arrive after the jump
       .poll(() => host.querySelector('[data-entry-id="geometry-row-80"].chat-bubble--reply-target'))
       .not.toBeNull();
     const original = requireElement(host, '[data-entry-id="geometry-row-80"]');
-    const rows = [...virtualizer.elementsCache.values()].filter((row) => row.isConnected);
     const targetIndex = Number(original.closest(".chat-virtual-row")?.getAttribute("data-index"));
+    await expect
+      .poll(() => host.querySelector(`.chat-virtual-row[data-index="${targetIndex - 1}"]`))
+      .not.toBeNull();
+    const rows = [...virtualizer.elementsCache.values()].filter((row) => row.isConnected);
     const preceding = expectDefined(
       rows.find((row) => Number(row.dataset.index) < targetIndex),
       "preceding transcript row",
