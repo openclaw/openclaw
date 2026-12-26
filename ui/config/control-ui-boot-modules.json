@@ -1287,6 +1287,7 @@
   "packages/markdown-core/src/ir-metadata.ts",
   "packages/markdown-core/src/reasoning-tag-syntax.ts",
   "packages/markdown-core/src/reasoning-tags-batch.ts",
+  "packages/media-core/src/base64.ts",
   "packages/net-policy/src/ip.ts",
   "packages/normalization-core/src/code-points.ts",
   "packages/tool-call-repair/src/contracts.ts",

@@ -1,5 +1,4 @@
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import {
   COMMAND_PALETTE_TARGET_EVENT,
   type CommandPaletteTargetDetail,
@@ -18,7 +17,11 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
+import {
+  restoreChatEditorDraft,
+  rewindChatHistory,
+  switchChatHistoryBranch,
+} from "./chat-history-actions.ts";
 import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
   chatHistoryOlderSelector,
@@ -569,12 +572,6 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       this.ownsHeaderOutcomeScope(scope) &&
       visibleSessionMatches(state, sourceKey, agentParams.agentId);
     try {
-      const { restoreChatEditorDraft } = await retryControlUiImport(
-        () => import("./chat-history-branch-actions.runtime.ts"),
-      );
-      if (!isCurrent()) {
-        return;
-      }
       const result = await state.sessions.forkAtMessage(sourceKey, entryId, agentParams);
       if (!isCurrent()) {
         return;

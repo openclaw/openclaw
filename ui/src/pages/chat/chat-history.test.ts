@@ -8,8 +8,11 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsRewindResult } from "../../api/types.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
-import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
-import { restoreChatEditorDraft } from "./chat-history-branch-actions.runtime.ts";
+import {
+  restoreChatEditorDraft,
+  rewindChatHistory,
+  switchChatHistoryBranch,
+} from "./chat-history-actions.ts";
 import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
 import { loadOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
@@ -337,7 +340,6 @@ it("reconciles committed rewind history without overwriting a replacement draft"
   const state = rewindState({ messages: [canonical] }, pending.promise);
   state.chatMessages = [message("assistant", "stale history")];
   const loading = rewind(state);
-  await vi.waitFor(() => expect(state.sessions.rewind).toHaveBeenCalledOnce());
   state.connectionEpoch += 2;
   state.chatMessage = "new connection draft";
   const attachments = [
@@ -396,21 +398,12 @@ it("rejects in-flight history after switching branches on the same session", asy
   expect(state.chatMessages).toEqual([next]);
 });
 
-it("does not send a rewind when the connection changes while its code loads", async () => {
-  const state = rewindState({ messages: [] }, Promise.resolve({ editorText: "stale" }));
-  const loading = rewind(state);
-  state.connectionEpoch += 2;
-  expect(await loading).toBeNull();
-  expect(state.sessions.rewind).not.toHaveBeenCalled();
-});
-
 it("reconciles a committed branch switch after a same-client reconnect", async () => {
   const pending = createDeferred<object>();
   const next = message("assistant", "selected branch after reconnect");
   const state = withSessions({ messages: [next] }, { switchBranch: vi.fn(() => pending.promise) });
   state.chatMessages = [message("assistant", "stale branch")];
   const loading = switchChatHistoryBranch(state, "stale-leaf");
-  await vi.waitFor(() => expect(state.sessions.switchBranch).toHaveBeenCalledOnce());
   state.connectionEpoch += 2;
   pending.resolve({});
   await expect(loading).resolves.toBe(false);
