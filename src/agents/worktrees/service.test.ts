@@ -11,12 +11,14 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import * as commandRunner from "../../process/exec-runner.js";
 import { isPidAlive } from "../../shared/pid-alive.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
+import { createCommandResult } from "../../test-utils/process-result.js";
 import { killPidIfAlive } from "../../test-utils/process-tree.js";
 import { InvalidWorktreeBaseRefError } from "./base-ref.js";
 import {
@@ -306,23 +308,96 @@ exec git-upload-pack "$1"
     ).toBe("origin/remote-only");
   });
 
-  it("creates a tracking worktree when a config lock is never released", async () => {
-    await addRemote(root, repo);
-    const lock = path.join(repo, ".git", "config.lock");
-    await fs.writeFile(lock, "held\n", { flag: "wx" });
-    try {
+  describe("config lock", () => {
+    const registrations = (command: MockInstance<typeof commandRunner.runCommandWithTimeout>) =>
+      command.mock.calls
+        .filter(([argv]) => isWorktreeAdd(argv))
+        .map(([argv]) => (argv.includes("--no-track") ? "no-track" : "track"));
+    const branches = async () =>
+      (await git(repo, "for-each-ref", "--format=%(refname)", "refs/heads")).split("\n");
+
+    it("creates a worktree without upstream when a config lock is never released", async () => {
+      await addRemote(root, repo);
+      const before = await branches();
+      const lock = path.join(repo, ".git", "config.lock");
+      await fs.writeFile(lock, "held\n", { flag: "wx" });
+      const warnings = createWarnLogCapture("worktree-config-lock");
+      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      try {
+        const created = await service.create({
+          repoRoot: repo,
+          name: "config-locked",
+          baseRef: "origin/main",
+        });
+        expect(await git(created.path, "rev-parse", "HEAD")).toBe(
+          await git(repo, "rev-parse", "origin/main"),
+        );
+        const ref = await git(created.path, "symbolic-ref", "HEAD");
+        await expect(
+          git(created.path, "rev-parse", "--symbolic-full-name", "@{upstream}"),
+        ).rejects.toThrow();
+        expect((await branches()).toSorted()).toEqual([...before, ref].toSorted());
+        expect(registrations(command)).toEqual(["track", "track", "no-track"]);
+        expect(await warnings.findText("was created without an upstream")).toContain(
+          "config.lock was left in place",
+        );
+        expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+      } finally {
+        warnings.cleanup();
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it("keeps the upstream when a config lock is released after the first attempt", async () => {
+      await addRemote(root, repo);
+      const lock = path.join(repo, ".git", "config.lock");
+      await fs.writeFile(lock, "", { flag: "wx" });
+      const run = commandRunner.runCommandWithTimeout;
+      const command = vi
+        .spyOn(commandRunner, "runCommandWithTimeout")
+        .mockImplementation(async (...args) => {
+          const result = await run(...args);
+          if (isWorktreeAdd(args[0])) {
+            await fs.rm(lock, { force: true });
+          }
+          return result;
+        });
       const created = await service.create({
         repoRoot: repo,
-        name: "config-locked",
+        name: "config-released",
         baseRef: "origin/main",
       });
-      const base = await git(repo, "rev-parse", "origin/main");
-      expect(await git(created.path, "rev-parse", "HEAD")).toBe(base);
-      expect(await git(created.path, "symbolic-ref", "HEAD")).toBe(`refs/heads/${created.branch}`);
-      expect(await fs.readFile(lock, "utf8")).toBe("held\n");
-    } finally {
-      await fs.rm(lock, { force: true });
-    }
+      expect(registrations(command)).toEqual(["track", "track"]);
+      expect(
+        await git(created.path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"),
+      ).toBe("origin/main");
+    });
+
+    it("does not retry other registration failures", async () => {
+      await addRemote(root, repo);
+      const run = commandRunner.runCommandWithTimeout;
+      const command = vi
+        .spyOn(commandRunner, "runCommandWithTimeout")
+        .mockImplementation(async (...args) =>
+          isWorktreeAdd(args[0])
+            ? createCommandResult({ code: 128, stderr: "fatal: simulated registration failure\n" })
+            : await run(...args),
+        );
+      await expect(
+        service.create({ repoRoot: repo, name: "other-failure", baseRef: "origin/main" }),
+      ).rejects.toThrow("fatal: simulated registration failure");
+      expect(registrations(command)).toEqual(["track"]);
+    });
+
+    it("adds no Git calls to a healthy registration", async () => {
+      await addRemote(root, repo);
+      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      await service.create({ repoRoot: repo, name: "healthy", baseRef: "origin/main" });
+      expect(registrations(command)).toEqual(["track"]);
+      expect(
+        command.mock.calls.filter(([argv]) => argv.includes("update-ref") && argv.includes("-d")),
+      ).toEqual([]);
+    });
   });
 
   it("normalizes dashed refs and revision expressions before creating branches", async () => {

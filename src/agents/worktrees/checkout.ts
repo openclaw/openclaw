@@ -419,56 +419,35 @@ async function hasCopiedTemplateMarker(destination: string, source: string) {
   throw new Error("Worktree clone marker changed; preserve the checkout for recovery.");
 }
 
-const UPSTREAM_RETRY_DELAYS_MS = [0, 100, 400];
+const CONFIG_LOCK_RETRY_MS = 250;
 
-// Git would write a new branch's upstream into the shared repository config, and a
-// leftover or busy config.lock then fails the whole checkout. The branch is created
-// with --no-track, and the upstream git would have chosen is set here, best effort.
-async function resolveManagedUpstream(input: CheckoutOptions): Promise<string | undefined> {
+// Git creates the branch before it writes the upstream, so a config.lock failure leaves
+// the new branch behind. Delete it only while it is unused and still at the base commit.
+async function dropConfigLockedBranch(input: CheckoutOptions, branch: string): Promise<boolean> {
+  const ref = `refs/heads/${branch}`;
   const options = gitOptions(input);
-  const setting = await runGit(
+  const tip = await runGit(input.repoRoot, ["rev-parse", "--verify", "--quiet", ref], options);
+  if (tip.code !== 0) {
+    return true;
+  }
+  const base = await requireGit(
     input.repoRoot,
-    ["config", "--get", "branch.autoSetupMerge"],
+    ["rev-parse", "--verify", `${input.base}^{commit}`],
     options,
   );
-  if (setting.code === 0 && /^(?:false|no|off|0|simple)$/iu.test(setting.stdout.trim())) {
-    return undefined;
-  }
-  const ref = await runGit(
+  const worktrees = await requireGit(
     input.repoRoot,
-    ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", input.base],
+    ["worktree", "list", "--porcelain", "-z"],
     options,
   );
-  const name = ref.code === 0 ? ref.stdout.trim() : "";
-  return name.startsWith("refs/remotes/") ? name : undefined;
-}
-
-async function trackManagedUpstream(
-  input: CheckoutOptions,
-  branch: string,
-  upstream: string,
-): Promise<void> {
-  let stderr = "";
-  for (const delay of UPSTREAM_RETRY_DELAYS_MS) {
-    if (delay) {
-      await sleep(delay, undefined, { signal: input.signal });
-    }
-    const result = await runGit(
-      input.repoRoot,
-      ["branch", `--set-upstream-to=${upstream}`, branch],
-      gitOptions(input),
-    );
-    if (result.code === 0) {
-      return;
-    }
-    stderr = result.stderr.trim();
-    if (!stderr.includes("could not lock config file")) {
-      break;
-    }
+  if (tip.stdout.trim() !== base || worktrees.split("\0").includes(`branch ${ref}`)) {
+    return false;
   }
-  log.warn(
-    `Managed worktree branch ${branch} was created without upstream ${upstream}; Git could not write ${path.join(input.commonDir, "config")} (is ${path.join(input.commonDir, "config.lock")} left behind?): ${stderr.split("\n").find((line) => line.startsWith("error:")) ?? stderr}`,
-  );
+  const deleted = await runGit(input.repoRoot, ["update-ref", "-d", ref, base], {
+    ...options,
+    refMutationDirectory: input.commonDir,
+  });
+  return deleted.code === 0;
 }
 
 export async function addManagedWorktree(input: CheckoutOptions): Promise<CheckoutResult> {
@@ -522,26 +501,49 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     }
   }
   await assertExistingSeed();
-  const upstream = createdBranch ? await resolveManagedUpstream(input) : undefined;
-  const added = await timeWorktreePreparationPhase("registration", () =>
-    runGit(
-      input.repoRoot,
-      [
-        "worktree",
-        "add",
-        "--no-checkout",
-        ...(existingBranch
-          ? []
-          : createdBranch
-            ? ["--no-track", "-b", createdBranch]
-            : ["--detach"]),
-        "--",
-        input.destination,
-        existingBranch ?? input.base,
-      ],
-      checkoutGitOptions(input, 0),
-    ),
-  );
+  const register = (track: string[] = []) =>
+    timeWorktreePreparationPhase("registration", () =>
+      runGit(
+        input.repoRoot,
+        [
+          "worktree",
+          "add",
+          "--no-checkout",
+          ...(existingBranch
+            ? []
+            : createdBranch
+              ? [...track, "-b", createdBranch]
+              : ["--detach"]),
+          "--",
+          input.destination,
+          existingBranch ?? input.base,
+        ],
+        checkoutGitOptions(input, 0),
+      ),
+    );
+  let added = await register();
+  // A held config.lock fails the branch's upstream write after Git created the branch.
+  // Retry once as is for a busy lock, then without tracking for a lock that stays.
+  for (const track of [[], ["--no-track"]]) {
+    if (
+      added.code === 0 ||
+      !createdBranch ||
+      !added.stderr.includes("could not lock config file") ||
+      !(await dropConfigLockedBranch(input, createdBranch))
+    ) {
+      break;
+    }
+    if (track.length === 0) {
+      await sleep(CONFIG_LOCK_RETRY_MS, undefined, { signal: input.signal });
+    }
+    added = await register(track);
+    if (added.code === 0 && track.length > 0) {
+      const config = path.join(input.commonDir, "config");
+      log.warn(
+        `Managed worktree branch ${createdBranch} was created without an upstream because ${config} is locked; ${config}.lock was left in place.`,
+      );
+    }
+  }
   if (added.code !== 0) {
     return added;
   }
@@ -566,9 +568,6 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   const expectedHeadRef = expectedRef ?? (createdBranch ? `refs/heads/${createdBranch}` : "HEAD");
   if (!commit || headRef !== expectedHeadRef || (expectedCommit && commit !== expectedCommit)) {
     throw new Error("Worktree registration changed during creation; preserve it for recovery.");
-  }
-  if (createdBranch && upstream) {
-    await trackManagedUpstream(input, createdBranch, upstream);
   }
   const options = { ...input, base: commit };
   let preserve = false;
