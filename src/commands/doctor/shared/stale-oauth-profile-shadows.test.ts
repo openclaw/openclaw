@@ -206,6 +206,7 @@ describe("stale OAuth profile shadow doctor repair", () => {
       shared.profiles[id] = oauthCredential({ provider: "openai", accountId: "work" });
       local.profiles[id] = credential;
     }
+    local.order = { openai: [profileId, ...Object.keys(privateLogins)] };
     writePersistedAuthProfileStoreRaw(shared);
     writePersistedAuthProfileStoreRaw(local, mainDir);
 
@@ -555,6 +556,84 @@ describe("stale OAuth profile shadow doctor repair", () => {
     expect(loadPersistedAuthProfileStore(mainDir)?.profiles).toEqual({
       [workId]: localWork,
       [refreshGrantId]: localRefreshGrant,
+    });
+  });
+
+  it("preserves automatic account selection and refresh grants across equivalent and expired-access paths", async () => {
+    writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+    const mainDir = path.join(stateDir, "agents", "main", "agent");
+    const workId = "openai:work";
+    const personalId = "openai:personal";
+    const equivGrantId = "google:equiv";
+    const unboundedRefreshId = "google:unbounded";
+    const equivalentWork = oauthCredential({
+      provider: "openai",
+      accountId: "ws-work",
+      access: "work-same-access",
+      refresh: "work-same-refresh",
+      expires: now + 3_600_000,
+    });
+    const localEquivGrant = oauthCredential({
+      provider: "google",
+      accountId: "acct-google-equiv",
+      access: "google-same-access",
+      refresh: "google-same-refresh",
+      expires: now + 3_600_000,
+      refreshExpiresAt: now + 24 * 60 * 60_000,
+    });
+    const localUnboundedRefresh = oauthCredential({
+      provider: "google",
+      accountId: "acct-google-unbounded",
+      access: "google-expired-access",
+      refresh: "google-unbounded-refresh",
+      expires: now - 60_000,
+    });
+    writePersistedAuthProfileStoreRaw({
+      version: 1,
+      profiles: {
+        [personalId]: oauthCredential({
+          provider: "openai",
+          accountId: "ws-personal",
+          access: "personal-access",
+          refresh: "personal-refresh",
+          expires: now + 3_600_000,
+        }),
+        [workId]: equivalentWork,
+        [equivGrantId]: {
+          ...localEquivGrant,
+          refreshExpiresAt: now - 60_000,
+        },
+        [unboundedRefreshId]: oauthCredential({
+          provider: "google",
+          accountId: "acct-google-unbounded",
+          access: "google-fresh-access",
+          refresh: "google-bounded-refresh",
+          expires: now + 3_600_000,
+          refreshExpiresAt: now + 20 * 60_000,
+        }),
+      },
+    });
+    writePersistedAuthProfileStoreRaw(
+      {
+        version: 1,
+        profiles: {
+          [workId]: equivalentWork,
+          [equivGrantId]: localEquivGrant,
+          [unboundedRefreshId]: localUnboundedRefresh,
+        },
+      },
+      mainDir,
+    );
+
+    const { hits } = await scanStaleOAuthProfileShadows({ cfg: {}, now });
+    expect(hits).toEqual([]);
+
+    const result = await repairStaleOAuthProfileShadows({ cfg: {} });
+    expect(result).toEqual({ changes: [], warnings: [] });
+    expect(loadPersistedAuthProfileStore(mainDir)?.profiles).toEqual({
+      [workId]: equivalentWork,
+      [equivGrantId]: localEquivGrant,
+      [unboundedRefreshId]: localUnboundedRefresh,
     });
   });
 

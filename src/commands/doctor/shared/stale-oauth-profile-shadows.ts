@@ -6,7 +6,10 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentDir, listAgentEntries } from "../../../agents/agent-scope.js";
-import { hasUsableOAuthCredential } from "../../../agents/auth-profiles/credential-state.js";
+import {
+  hasRefreshableOAuthGrant,
+  hasUsableOAuthCredential,
+} from "../../../agents/auth-profiles/credential-state.js";
 import {
   isLegacyOAuthRef,
   LEGACY_OAUTH_REF_PROVIDER,
@@ -17,6 +20,7 @@ import {
   hasMatchingOAuthIdentity,
   isSafeToAdoptMainStoreOAuthIdentity,
 } from "../../../agents/auth-profiles/oauth-shared.js";
+import { resolveAuthProfileOrder } from "../../../agents/auth-profiles/order.js";
 import { resolveSharedAuthStorePath } from "../../../agents/auth-profiles/path-resolve.js";
 import {
   loadPersistedAuthProfileStore,
@@ -32,7 +36,6 @@ import type {
   ProfileUsageStats,
 } from "../../../agents/auth-profiles/types.js";
 import { resolveProfileUnusableUntil } from "../../../agents/auth-profiles/usage-state.js";
-import { normalizeProviderId } from "../../../agents/model-selection.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../../infra/errno.js";
@@ -245,60 +248,92 @@ function coversRefreshGrantLifetime(
   main: OAuthCredential,
   now: number,
 ): boolean {
+  if (!hasRefreshableOAuthGrant(local, now)) {
+    return true;
+  }
+  if (!hasRefreshableOAuthGrant(main, now)) {
+    return false;
+  }
   if (main.refreshExpiresAt === undefined) {
     return true;
   }
-  if (local.refreshExpiresAt !== undefined) {
-    return local.refreshExpiresAt <= now || main.refreshExpiresAt >= local.refreshExpiresAt;
+  if (local.refreshExpiresAt === undefined) {
+    return false;
   }
-  return !hasUsableOAuthCredential(local, { now, refreshMarginMs: 0 });
+  return main.refreshExpiresAt >= local.refreshExpiresAt;
 }
 
-function findNormalizedProviderOrder(
-  order: Record<string, string[]> | undefined,
-  providerKey: string,
-): string[] | undefined {
-  if (!order) {
-    return undefined;
-  }
-  for (const [key, value] of Object.entries(order)) {
-    if (normalizeProviderId(key) === providerKey) {
-      return value;
+function removeProfileFromStoreClone(
+  localStore: AuthProfileStore,
+  profileId: string,
+): AuthProfileStore {
+  const profiles = { ...localStore.profiles };
+  delete profiles[profileId];
+  let usageStats = localStore.usageStats;
+  if (usageStats && profileId in usageStats) {
+    usageStats = { ...usageStats };
+    delete usageStats[profileId];
+    if (Object.keys(usageStats).length === 0) {
+      usageStats = undefined;
     }
   }
-  return undefined;
+  let lastGood = localStore.lastGood;
+  if (lastGood) {
+    const nextLastGood = { ...lastGood };
+    let changed = false;
+    for (const [provider, lastGoodProfileId] of Object.entries(nextLastGood)) {
+      if (lastGoodProfileId === profileId) {
+        delete nextLastGood[provider];
+        changed = true;
+      }
+    }
+    if (changed) {
+      lastGood = Object.keys(nextLastGood).length > 0 ? nextLastGood : undefined;
+    }
+  }
+  return {
+    ...localStore,
+    profiles,
+    usageStats,
+    lastGood,
+  };
 }
 
-function wouldChangeEffectiveExplicitOrder(params: {
+function wouldChangeEffectiveAccountOrder(params: {
+  cfg: OpenClawConfig;
   localStore: AuthProfileStore;
   mainStore: AuthProfileStore;
   profileId: string;
-  provider: string;
+  main: StoredOAuthCredential;
 }): boolean {
-  const { localStore, mainStore, profileId, provider } = params;
-  const providerKey = normalizeProviderId(provider);
-  if (
-    findNormalizedProviderOrder(localStore.order, providerKey) ||
-    !findNormalizedProviderOrder(mainStore.order, providerKey)
-  ) {
-    return false;
-  }
-  const beforeOrder = findNormalizedProviderOrder(
-    mergeAuthProfileStores(mainStore, localStore).order,
-    providerKey,
-  );
-  const remainingProfiles = { ...localStore.profiles };
-  delete remainingProfiles[profileId];
-  const afterOrder = findNormalizedProviderOrder(
-    mergeAuthProfileStores(mainStore, { ...localStore, profiles: remainingProfiles }).order,
-    providerKey,
-  );
+  const { cfg, localStore, mainStore, profileId, main } = params;
+  const afterLocal = removeProfileFromStoreClone(localStore, profileId);
+  const beforeLocal: AuthProfileStore = {
+    ...afterLocal,
+    profiles: {
+      ...localStore.profiles,
+      [profileId]: main,
+    },
+  };
+  const beforeOrder = resolveAuthProfileOrder({
+    cfg,
+    store: mergeAuthProfileStores(mainStore, beforeLocal),
+    provider: main.provider,
+    readinessMode: "read-only",
+  });
+  const afterOrder = resolveAuthProfileOrder({
+    cfg,
+    store: mergeAuthProfileStores(mainStore, afterLocal),
+    provider: main.provider,
+    readinessMode: "read-only",
+  });
   return JSON.stringify(beforeOrder) !== JSON.stringify(afterOrder);
 }
 
 type StoredOAuthCredential = Extract<AuthProfileCredential, { type: "oauth" }>;
 
 function shouldRemoveLocalOAuthShadow(params: {
+  cfg: OpenClawConfig;
   local: StoredOAuthCredential;
   main: StoredOAuthCredential | undefined;
   localStore: AuthProfileStore;
@@ -306,7 +341,7 @@ function shouldRemoveLocalOAuthShadow(params: {
   profileId: string;
   now: number;
 }): boolean {
-  const { local, main, localStore, mainStore, profileId, now } = params;
+  const { cfg, local, main, localStore, mainStore, profileId, now } = params;
   const mainUsageStats = mainStore.usageStats?.[profileId];
   if (
     !main ||
@@ -316,11 +351,13 @@ function shouldRemoveLocalOAuthShadow(params: {
     main.setup !== undefined ||
     (local.dpop !== undefined && main.dpop === undefined) ||
     !canSharedOAuthGrantReplaceLocal(local, main) ||
-    wouldChangeEffectiveExplicitOrder({
+    !coversRefreshGrantLifetime(local, main, now) ||
+    wouldChangeEffectiveAccountOrder({
+      cfg,
       localStore,
       mainStore,
       profileId,
-      provider: local.provider,
+      main,
     })
   ) {
     return false;
@@ -338,7 +375,6 @@ function shouldRemoveLocalOAuthShadow(params: {
     return isSafeToAdoptMainStoreOAuthIdentity(local, main);
   }
   if (
-    !coversRefreshGrantLifetime(local, main, now) ||
     !matchesOpenAISharedAccountIdentity(local, main) ||
     !hasMatchingOAuthIdentity(local, main) ||
     !hasUsableOAuthCredential(main, { now })
@@ -394,6 +430,7 @@ export async function scanStaleOAuthProfileShadows(params: {
       const main = mainStore.profiles[profileId];
       if (
         shouldRemoveLocalOAuthShadow({
+          cfg: params.cfg,
           local,
           main: main?.type === "oauth" ? main : undefined,
           localStore,
@@ -410,6 +447,7 @@ export async function scanStaleOAuthProfileShadows(params: {
 }
 
 function removeStaleProfilesFromStore(params: {
+  cfg: OpenClawConfig;
   store: AuthProfileStore;
   mainStore: AuthProfileStore;
   profileIds: Set<string>;
@@ -423,6 +461,7 @@ function removeStaleProfilesFromStore(params: {
     if (
       local?.type !== "oauth" ||
       !shouldRemoveLocalOAuthShadow({
+        cfg: params.cfg,
         local,
         main: main?.type === "oauth" ? main : undefined,
         localStore: params.store,
@@ -496,6 +535,7 @@ export async function repairStaleOAuthProfileShadows(params: {
         agentDir,
         updater: (store) => {
           removedProfileIds = removeStaleProfilesFromStore({
+            cfg: params.cfg,
             store,
             mainStore,
             profileIds: removableIds,
