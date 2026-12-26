@@ -165,7 +165,7 @@ Add only the permissions you need:
 To limit file reads to chosen sites, use `Sites.Selected` instead and grant the app access to those sites:
 
 - It works only if the app has neither `Files.Read.All` nor `Sites.ReadWrite.All` (used for [sending files](/channels/msteams/messaging#sending-files-in-group-chats)). Both allow reads anywhere.
-- Set `sharePointSiteId` to a selected site if the bot sends files.
+- Set `sharePointSiteId` to a selected site if the bot sends files. This setting also applies to channels: it replaces site discovery, and OpenClaw creates an organization-wide link for channel files. See [Sending files](/channels/msteams/messaging#sending-files-in-group-chats).
 - Group-chat files are stored in the sender's OneDrive. The bot can read them only if that OneDrive is also selected.
 
 ### Channel/group file recovery (`graphMediaFallback`)
