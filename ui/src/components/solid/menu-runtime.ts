@@ -426,7 +426,9 @@ export function createMenuRuntime(
       if (open) {
         pointerHighlight = false;
       }
-      if (open && inputCatalog) {
+      // Pickers publish an empty catalog while closed. Let the next input update
+      // initialize the highlight instead of queuing a clear behind it.
+      if (open && inputCatalog?.length) {
         service.send({
           type: "HIGHLIGHTED.SET",
           value: resolveHighlight(inputCatalog, inputSelection),
