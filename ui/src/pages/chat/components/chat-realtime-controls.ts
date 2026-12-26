@@ -72,18 +72,29 @@ function savedCaptionPosition(
 }
 
 function visibleTalkAnchor(
-  messages: readonly unknown[],
+  { messages, messagesWithContext }: Pick<ChatThreadProps, "messages" | "messagesWithContext">,
   anchor: string,
   displayedTails?: ReadonlyMap<string, string>,
 ) {
   const visible = savedMessageAnchors(messages);
   const start = visible.get(anchor);
+  // Only a known hidden Side Chat predecessor belongs before the first local row.
+  if (
+    start === undefined &&
+    messagesWithContext &&
+    savedMessageAnchors(messagesWithContext).has(anchor)
+  ) {
+    return null;
+  }
   const tail = start && displayedTails?.get(start);
   return tail ? visible.get(tail) : start === undefined ? anchor : start;
 }
 
 export function placeTalkCaptions(
-  props: Pick<ChatThreadProps, "messages" | "sessionKey" | "readRealtimeTalkConversation">,
+  props: Pick<
+    ChatThreadProps,
+    "messages" | "messagesWithContext" | "sessionKey" | "readRealtimeTalkConversation"
+  >,
   state: ChatThreadState,
 ) {
   const { messages } = props;
@@ -132,7 +143,7 @@ export function placeTalkCaptions(
     }
     for (const [id, anchor] of anchors) {
       if (anchor) {
-        anchors.set(id, visibleTalkAnchor(messages, anchor) ?? null);
+        anchors.set(id, visibleTalkAnchor(props, anchor) ?? null);
       }
     }
     for (let from = 1; from < result.length; from++) {
@@ -166,7 +177,12 @@ export function placeTalkCaptions(
 export function projectRealtimeTalkConversation(
   props: Pick<
     ChatThreadProps,
-    "assistantName" | "userName" | "messages" | "readRealtimeTalkConversation" | "transcriptVisible"
+    | "assistantName"
+    | "userName"
+    | "messages"
+    | "messagesWithContext"
+    | "readRealtimeTalkConversation"
+    | "transcriptVisible"
   >,
   readAvatar?: () => {
     assistant: ChatAvatarProps["assistant"];
@@ -203,7 +219,7 @@ export function projectRealtimeTalkConversation(
           const anchor =
             !replacement &&
             entry.afterMessageId &&
-            visibleTalkAnchor(props.messages, entry.afterMessageId, displayedTails);
+            visibleTalkAnchor(props, entry.afterMessageId, displayedTails);
           return anchor ? [anchor] : [];
         }),
       { equals: transcriptArraysEqual },
@@ -243,7 +259,7 @@ export function projectRealtimeTalkConversation(
           // pending speech past an intervening typed message.
           let anchor = entry.afterMessageId;
           if (anchor) {
-            anchor = visibleTalkAnchor(props.messages, anchor, displayedTails);
+            anchor = visibleTalkAnchor(props, anchor, displayedTails);
             if (anchor) {
               anchor = resolveTalkRowAnchor(
                 history?.messages ?? props.messages,
