@@ -636,10 +636,15 @@ export function resolvePluginMetadataSnapshotInput(
   if (selection.kind === "current") {
     return selection.snapshot;
   }
-  return (
-    readPluginMetadataSnapshotCache(resolvePluginMetadataSnapshotCacheKey(params)) ??
-    loadPluginMetadataSnapshotInput(params, () => registryReader(params.workspaceDir))
-  );
+  const key = resolvePluginMetadataSnapshotCacheKey(params);
+  const cached = readPluginMetadataSnapshotCache(key);
+  if (cached) {
+    return cached;
+  }
+  const input = loadPluginMetadataSnapshotInput(params, () => registryReader(params.workspaceDir));
+  const frozen = restorePluginMetadataSnapshot(buildPluginMetadataSnapshot(input, params));
+  cachePluginMetadataSnapshot(key, frozen);
+  return frozen;
 }
 
 export function buildPluginMetadataSnapshot(
