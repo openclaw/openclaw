@@ -162,6 +162,25 @@ openclaw doctor --fix
 
 Deeper docs: [Blocked plugin path ownership](/tools/plugin#blocked-plugin-path-ownership), [Docker: Permissions and EACCES](/install/docker#permissions-and-eacces)
 
+## Directory is writable by group or others
+
+If `openclaw gateway status` reports that a directory “is writable by group or others and has no sticky bit,” ask the owner to fix the directory named in the error:
+
+- For a private directory, run `chmod go-w <path>`.
+- For a shared temp directory that others need to write to, run `chmod +t <path>`.
+
+Retry the original command. If it names another parent directory, fix that directory too.
+
+If you already have saved settings or data, keep your current state directory. Changing it would point OpenClaw at a different database. If Doctor reported the error, rerun Doctor after the repair so it checks the same database. To install the managed Gateway service, use the [standard account and profile paths](/cli/gateway/restart-and-supervision#install-identity).
+
+### First-run workaround
+
+If you have no saved OpenClaw settings or data and only want to check Gateway status, choose a private directory outside the affected path. Its parent directories must also pass the permission check. Set `OPENCLAW_STATE_DIR` for that command only:
+
+```sh
+OPENCLAW_STATE_DIR=/path/to/private/state openclaw gateway status
+```
+
 ## Decision tree
 
 ```mermaid
