@@ -183,19 +183,27 @@ export function mergeCronDelivery(
         }
       }
       if (patchFd) {
+        if ("mode" in patchFd) {
+          const mode = normalizeOptionalString(patchFd.mode);
+          nextFd.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
+        }
         for (const field of ["channel", "to", "accountId"] as const) {
           if (field in patchFd) {
             nextFd[field] = normalizeOptionalString(patchFd[field]);
           }
         }
+        if (
+          !("to" in patchFd) &&
+          existingFd?.mode &&
+          nextFd.mode &&
+          existingFd.mode !== nextFd.mode
+        ) {
+          delete nextFd.to;
+        }
         if ("threadId" in patchFd) {
           nextFd.threadId = normalizeOptionalThreadValue(patchFd.threadId);
         } else if (nextFd.to !== existingFd?.to) {
           delete nextFd.threadId;
-        }
-        if ("mode" in patchFd) {
-          const mode = normalizeOptionalString(patchFd.mode);
-          nextFd.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
         }
       }
       const hasFailureDestination =

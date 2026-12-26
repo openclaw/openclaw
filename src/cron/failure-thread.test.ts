@@ -106,4 +106,44 @@ describe("failure destination threads", () => {
       threadId: 42,
     });
   });
+
+  it.each([
+    [
+      "announce to webhook",
+      { mode: "announce", channel: "slack", to: "channel:C123", threadId: 42 },
+      { mode: "webhook" },
+      { mode: "webhook", channel: "slack" },
+    ],
+    [
+      "webhook to announce",
+      { mode: "webhook", to: "https://example.com/notify", threadId: 42 },
+      { mode: "announce" },
+      { mode: "announce" },
+    ],
+  ] as const)(
+    "drops the stale failure destination recipient when switching %s without a new target",
+    (_name, initial, patch, expected) => {
+      const delivery = mergeCronDelivery(primary, { failureDestination: initial }, "announce");
+      const switched = mergeCronDelivery(delivery, { failureDestination: patch }, "announce");
+      expect(switched?.failureDestination).toEqual(expected);
+    },
+  );
+
+  it("keeps an explicit failure destination target when switching modes", () => {
+    const delivery = mergeCronDelivery(
+      primary,
+      { failureDestination: { mode: "announce", channel: "slack", to: "channel:C123" } },
+      "announce",
+    );
+    const switched = mergeCronDelivery(
+      delivery,
+      { failureDestination: { mode: "webhook", to: "https://example.com/notify" } },
+      "announce",
+    );
+    expect(switched?.failureDestination).toEqual({
+      mode: "webhook",
+      channel: "slack",
+      to: "https://example.com/notify",
+    });
+  });
 });
