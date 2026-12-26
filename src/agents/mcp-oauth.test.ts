@@ -785,6 +785,10 @@ describe("MCP OAuth provider", () => {
           issuer: config.issuer,
           client_secret: config.clientSecret,
         });
+        await expect(readStore()).resolves.toMatchObject({
+          preRegisteredClient: true,
+          clientInformation: { client_id: config.clientId, issuer: config.issuer },
+        });
       });
     },
   );

@@ -45,7 +45,8 @@ export function isMcpOAuthStoreBoundToClient(
   client: McpOAuthClientBinding | undefined,
 ): boolean {
   return client
-    ? store.clientInformation?.client_id === client.client_id &&
+    ? store.preRegisteredClient === true &&
+        store.clientInformation?.client_id === client.client_id &&
         store.clientInformation.issuer === client.issuer
     : !store.preRegisteredClient;
 }
