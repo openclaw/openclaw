@@ -247,6 +247,7 @@ describe("resolveRequesterToolPolicies", () => {
       deny: ROLE_DENIES,
       scope: "conversation",
       restricted: false,
+      nativeDenies: [],
     },
     {
       name: "a captured coding-profile allowlist",
@@ -307,7 +308,15 @@ describe("resolveRequesterToolPolicies", () => {
       tools: { profile: "coding" as const },
       channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
       allow: [...CODEX_NATIVE, "sessions_spawn"],
-      roomDeny: "exec",
+      scope: "turn",
+      restricted: true,
+    },
+    {
+      name: "a helper without limits after the room added an exec deny",
+      owner: false,
+      parent: "agent:main:telegram:group:dev",
+      channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
+      savedToolsKept: true,
       scope: "turn",
       restricted: true,
     },
@@ -350,12 +359,15 @@ describe("resolveRequesterToolPolicies", () => {
     );
     expect(completion.toolPolicyScope).toBe(scope);
     expect(completion.toolPolicyRestricted).toBe(restricted);
+    if ("savedToolsKept" in test) {
+      const applied = [completion.groupPolicy, ...completion.runtimePolicies];
+      expect(isToolAllowedByPolicies("exec", applied)).toBe(true);
+    }
+    if ("nativeDenies" in test) {
+      expect(completion.safeDeniedToolNames).toEqual(test.nativeDenies);
+    }
     for (const name of deny) {
       expect(isToolAllowedByPolicies(name, completion.runtimePolicies), name).toBe(false);
-    }
-    if ("roomDeny" in test && test.roomDeny) {
-      const applied = [completion.groupPolicy, ...completion.runtimePolicies];
-      expect(isToolAllowedByPolicies(test.roomDeny, applied)).toBe(false);
     }
     if (allow) {
       expect(isToolAllowedByPolicies("sessions_create", completion.runtimePolicies)).toBe(false);

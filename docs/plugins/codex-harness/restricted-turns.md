@@ -29,7 +29,7 @@ In a restricted turn:
 - OpenClaw supplies the tools your policy allows, including configured MCP tools.
 - The workspace `AGENTS.md` still applies.
 - A restriction on the whole conversation keeps the same thread. A temporary one uses a temporary thread, and the conversation resumes its normal thread afterward.
-- A helper started with `sessions_spawn` from an ordinary chat turn returns its result in the conversation's thread, with the conversation's native tools. Its limits still apply to OpenClaw tools. A helper started from a turn with a temporary restriction returns its result in a temporary thread.
+- A helper started with `sessions_spawn` from an ordinary chat turn returns its result in the conversation's thread, with the conversation's native tools. Its limits still apply to OpenClaw tools. The result uses a temporary thread instead when the helper was started from a turn with a temporary restriction, has limits the conversation doesn't share now, or returns to a room whose tool rules restrict it.
 
 To check access before a turn, see [Verify tool access](/plugins/codex-harness/commands#verify-tool-access-before-a-codex-turn).
 

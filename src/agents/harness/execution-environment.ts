@@ -761,18 +761,15 @@ export function resolvePluginHarnessToolPolicies(
     policy.requesterPolicySource === "completion-handoff" &&
     (policy.inheritedToolPolicyScope === "conversation" ||
       (policy.inheritedToolPolicyScope === "restricted-conversation" && currentRestricted)) &&
-    collectHarnessSafeDeniedToolNames([policy.inheritedToolPolicy], safeDenyToolNameSet).every(
-      (name) =>
+    expandToolGroups(policy.inheritedToolPolicy?.deny ?? []).every((entry) => {
+      const name = normalizeToolPolicyName(entry);
+      return (
         senderRoleDenies.has(name) ||
-        !isToolAllowedByPolicies(name, [...profilePolicies, ...currentPolicies]),
-    );
+        (name !== "*" && !isToolAllowedByPolicies(name, [...profilePolicies, ...currentPolicies]))
+      );
+    });
   const nativeSurfacePolicy = helperLimitsFollowConversation
-    ? {
-        ...policy,
-        inheritedToolPolicy: policy.inheritedToolPolicy?.deny
-          ? { deny: policy.inheritedToolPolicy.deny }
-          : undefined,
-      }
+    ? { ...policy, inheritedToolPolicy: undefined }
     : policy;
   return {
     toolPolicyScope: classifyToolPolicyScope({
@@ -785,9 +782,7 @@ export function resolvePluginHarnessToolPolicies(
           profilePolicies.some(toolPolicyRestrictsTools)),
       runtimePluginToolGrant: params.runtimePluginToolGrant,
       swarmCollector: params.swarmCollector,
-      policy: helperLimitsFollowConversation
-        ? { ...policy, inheritedToolPolicy: undefined }
-        : policy,
+      policy: nativeSurfacePolicy,
       senderScopedGroupPolicy,
     }),
     sessionEventSteerEligible:
@@ -816,10 +811,14 @@ export function resolvePluginHarnessToolPolicies(
       policy.inheritedToolPolicy,
       requestedToolPolicy,
     ],
-    safeDeniedToolNames: collectHarnessSafeDeniedToolNames(explicitPolicies, safeDenyToolNameSet),
+    safeDeniedToolNames: collectHarnessSafeDeniedToolNames(
+      helperLimitsFollowConversation ? currentPolicies : explicitPolicies,
+      safeDenyToolNameSet,
+    ),
     requiresLiveToolAuthority: Boolean(policy.delegatedToolPolicy),
     toolPolicyRestricted:
       currentRestricted ||
+      toolPolicyRestrictsHarnessNativeTools(policy.completionRoomPolicy, safeDenyToolNameSet) ||
       (!helperLimitsFollowConversation &&
         toolPolicyRestrictsHarnessNativeTools(policy.inheritedToolPolicy, safeDenyToolNameSet)),
     requesterIsSubagent: policy.subagentPolicy !== undefined,

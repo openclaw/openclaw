@@ -10,7 +10,8 @@ import { readToolAllowlistIntersection, toolPolicyRestrictsTools } from "./tool-
 type ToolPolicyScopePolicy = Pick<
   ResolvedConversationCapabilityProfile["policy"],
   "delegatedToolPolicy" | "requesterPolicySource" | "inheritedToolPolicy" | "senderPolicy"
->;
+> &
+  Partial<Pick<ResolvedConversationCapabilityProfile["policy"], "completionRoomPolicy">>;
 
 export function resolveRequestedToolPolicy(params: {
   disableTools?: boolean;
@@ -48,7 +49,8 @@ export function classifyToolPolicyScope(params: {
     params.runtimePluginToolGrant !== undefined ||
     Boolean(policy.delegatedToolPolicy) ||
     (policy.requesterPolicySource === "completion-handoff" &&
-      toolPolicyRestrictsTools(policy.inheritedToolPolicy)) ||
+      (toolPolicyRestrictsTools(policy.inheritedToolPolicy) ||
+        toolPolicyRestrictsTools(policy.completionRoomPolicy))) ||
     params.swarmCollector === true ||
     toolPolicyRestrictsTools(policy.senderPolicy) ||
     toolPolicyRestrictsTools(params.senderScopedGroupPolicy)
