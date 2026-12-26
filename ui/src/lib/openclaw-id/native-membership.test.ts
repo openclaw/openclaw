@@ -117,7 +117,9 @@ it("says when this browser cannot use its own keys, and commits nothing", async 
     (error: unknown) => error,
   );
   expect(failure).toMatchObject({ code: "device_keys_unusable" });
-  expect(peopleError(failure, "update", (text) => text).message).toContain("nothing was changed");
+  expect(peopleError(failure, "update", (text) => text).message).toBe(
+    "This browser cannot approve access changes, so nothing was changed. Use another browser that is already set up for your account, such as one on a computer.",
+  );
   await expect(signedMembership(request, membership, params)).rejects.toThrow("expired");
   expect(request).toHaveBeenCalledTimes(2);
 });

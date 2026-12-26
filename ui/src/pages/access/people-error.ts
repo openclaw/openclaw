@@ -17,7 +17,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   not_direct: "Use an approved owner browser to change access.",
   missing_capability: OWNER_BROWSER,
   device_keys_unusable:
-    "This browser cannot approve access changes, so nothing was changed. Use another approved owner browser, such as one on a computer.",
+    "This browser cannot approve access changes, so nothing was changed. Use another browser that is already set up for your account, such as one on a computer.",
   not_linked: "Turn on remote access on the computer that runs this claw before inviting people.",
   unconfigured:
     "Remote access is not set up for this claw. Ask the person who manages it to finish setup.",
