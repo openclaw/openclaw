@@ -49,6 +49,7 @@ import {
 } from "./sidebar-attention-dismissals.ts";
 import {
   buildSidebarInboxEntries,
+  type InboxSeenRecord,
   type SidebarAttentionItem,
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
@@ -120,7 +121,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
   #seen: SeenModule.SidebarInboxSeen | null = null;
   readonly #seenLoad: ReturnType<typeof createIdleImport<typeof SeenModule>>;
-  #isNewInboxEntry: typeof SeenModule.isNewInboxEntry | null = null;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
   readonly #automationOffers = new Map<string, { name: string; review: CronJobReview }>();
@@ -219,7 +219,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.#seenLoad = createIdleImport(
       () => import("./sidebar-inbox-seen.ts"),
       (seen) => {
-        this.#isNewInboxEntry = seen.isNewInboxEntry;
         this.#seen = new seen.SidebarInboxSeen(sources.gateway, onChange);
       },
     );
@@ -263,12 +262,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     );
   }
 
-  get seen(): SeenModule.InboxSeenRecord | null | undefined {
+  get seen(): InboxSeenRecord | null | undefined {
     return this.#seen?.record;
-  }
-
-  isNew(entry: SidebarInboxEntry, record: SeenModule.InboxSeenRecord | null | undefined): boolean {
-    return this.#isNewInboxEntry?.(entry, record) ?? false;
   }
 
   markSeen(entries: readonly SidebarInboxEntry[]): void {

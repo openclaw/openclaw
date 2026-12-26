@@ -19,6 +19,7 @@ import {
   snapshotIssuesCount,
   type SidebarSnapshotModel,
 } from "./sidebar-snapshot-model.ts";
+import { isIncognitoInboxEntry, newInboxCount } from "./sidebar-attention-entries.ts";
 
 function displayUser(user: AuthenticatedUser | null | undefined) {
   return user
@@ -160,8 +161,9 @@ export function captureSidebarSnapshotModel(
     }),
     issuesCount: snapshotIssuesCount(attention.entries),
     ...(seen && {
-      issuesNewCount: snapshotIssuesCount(
-        attention.entries.filter((entry) => attention.isNew(entry, seen)),
+      issuesNewCount: newInboxCount(
+        attention.entries.filter((entry) => !isIncognitoInboxEntry(entry)),
+        seen,
       ),
     }),
     ...snapshotSections(sections, host.collapsedSessionSections, presentation),

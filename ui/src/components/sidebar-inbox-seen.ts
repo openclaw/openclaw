@@ -4,56 +4,19 @@ import type { ApplicationGateway } from "../app/gateway.ts";
 import { invalidateUserPreferences, saveUserPreferences } from "../app/user-prefs-cache.ts";
 import { loadUserPreferences } from "../app/user-prefs-request.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
-import { isIncognitoInboxEntry, type SidebarInboxEntry } from "./sidebar-attention-entries.ts";
+import {
+  inboxSeenId,
+  isIncognitoInboxEntry,
+  type InboxSeenRecord,
+  type SidebarInboxEntry,
+} from "./sidebar-attention-entries.ts";
 
 const INBOX_SEEN_PREFERENCE_KEY = "ui.inbox.seen";
 const MAX_SEEN_IDS = 300;
 
-export type InboxSeenRecord = { readonly ids: ReadonlySet<string> };
-
-function inboxSeenId(parts: readonly string[]): string {
-  let hash = 0x811c9dc5;
-  for (const char of parts.join("\n")) {
-    hash ^= char.codePointAt(0)!;
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(36);
-}
-
-function inboxEntrySeenId(entry: SidebarInboxEntry): string | null {
-  switch (entry.type) {
-    case "approval":
-      return inboxSeenId(["approval", entry.approval.id]);
-    case "mention":
-      return inboxSeenId(["mention", entry.mention.id]);
-    case "attention":
-      return entry.action.kind === "gatewayHealth" ||
-        entry.kind === "automationReset" ||
-        (entry.kind === "modelAuthExpired" && entry.action.kind === "askCustodian")
-        ? null
-        : inboxSeenId(["attention", entry.kind, entry.signature]);
-    case "outbox":
-      return inboxSeenId(["outbox", entry.id, entry.sessionKey]);
-    case "update":
-      return null;
-  }
-  return entry satisfies never;
-}
-
 function readStoredIds(value: unknown): string[] {
   const ids = asNullableRecord(value)?.ids;
   return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
-}
-
-export function isNewInboxEntry(
-  entry: SidebarInboxEntry,
-  record: InboxSeenRecord | null | undefined,
-): boolean {
-  if (record === undefined) {
-    return false;
-  }
-  const id = inboxEntrySeenId(entry);
-  return id === null || !record?.ids.has(id);
 }
 
 export class SidebarInboxSeen {
@@ -130,7 +93,7 @@ export class SidebarInboxSeen {
   #merge(entries: readonly SidebarInboxEntry[], retry: boolean): void {
     const visible: string[] = [];
     for (const entry of entries) {
-      const id = inboxEntrySeenId(entry);
+      const id = inboxSeenId(entry);
       if (id !== null && isIncognitoInboxEntry(entry)) {
         this.#memory.add(id);
       } else if (id !== null) {

@@ -2,8 +2,8 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
-import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
-import { isNewInboxEntry, SidebarInboxSeen } from "./sidebar-inbox-seen.ts";
+import { isNewInboxEntry, type SidebarAttentionItem } from "./sidebar-attention-entries.ts";
+import { SidebarInboxSeen } from "./sidebar-inbox-seen.ts";
 
 const owners: SidebarInboxSeen[] = [];
 
@@ -23,6 +23,7 @@ const overload: SidebarAttentionItem = {
   requiresAction: true,
   severity: "error",
   action: { kind: "gatewayHealth", facts: ["Event loop delayed"], canOpenChat: false },
+  recurring: true,
 };
 
 const automationReset: SidebarAttentionItem = {
@@ -37,6 +38,7 @@ const automationReset: SidebarAttentionItem = {
   requiresAction: true,
   severity: "warning",
   action: { kind: "navigate", routeId: "cron", search: "?paused" },
+  recurring: true,
 };
 
 const missingCredentials: SidebarAttentionItem = {
@@ -50,6 +52,7 @@ const missingCredentials: SidebarAttentionItem = {
   dismissal: { kind: "modelAuthExpired", signature: "anthropic\nprovider:null" },
   requiresAction: true,
   severity: "error",
+  recurring: true,
   action: {
     kind: "askCustodian",
     alert: { id: "modelAuthExpired:anthropic", title: "Anthropic", facts: [], question: "" },

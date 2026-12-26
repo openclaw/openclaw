@@ -15,10 +15,15 @@ import { listen } from "../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { showToast } from "../lib/toast.ts";
 import "../styles/sidebar-attention-floating.css";
-import { sidebarInboxTabCounts, type SidebarAttentionItem } from "./sidebar-attention-entries.ts";
+import {
+  isNewInboxEntry,
+  newInboxCount,
+  sidebarInboxTabCounts,
+  type InboxSeenRecord,
+  type SidebarAttentionItem,
+} from "./sidebar-attention-entries.ts";
 import type { SidebarAttentionPanelPosition } from "./sidebar-attention-panel.runtime.tsx";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
-import type { InboxSeenRecord } from "./sidebar-inbox-seen.ts";
 import { Icon } from "./solid/icon.tsx";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
@@ -76,10 +81,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
     const total = sidebarInboxTabCounts(entries).all;
     const record = props.cachedCount === undefined ? seen.read() : undefined;
     if (record !== undefined) {
-      const fresh = entries.filter(
-        (entry) => entry.requiresAction && context.sidebarAttention.isNew(entry, record),
-      );
-      return { total, count: fresh.length, tracked: record !== null };
+      return { total, count: newInboxCount(entries, record), tracked: record !== null };
     }
     const { count = total, newCount } = held();
     return { total: count, count: newCount ?? count, tracked: newCount !== undefined };
@@ -248,7 +250,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
         <Loading>
           <Panel
             entries={attention.read()}
-            isNew={(entry) => visit() !== null && context.sidebarAttention.isNew(entry, visit())}
+            isNew={(entry) => visit() !== null && isNewInboxEntry(entry, visit())}
             onClose={() => closePanel(true)}
             onDismiss={(dismissal) => context.sidebarAttention.dismiss(dismissal)}
             onNavigate={(route, options) => {

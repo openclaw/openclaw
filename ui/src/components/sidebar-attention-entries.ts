@@ -40,6 +40,7 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system" | "approvals">
   detail: string;
   meta?: { context?: string; status: string };
   arrivedAtMs?: number;
+  recurring?: true;
   action:
     | { kind: "navigate"; routeId: NavigationRouteId; search?: string; hash?: string }
     | { kind: "askCustodian"; alert: CustodianAlert }
@@ -81,6 +82,65 @@ export function isIncognitoInboxEntry(entry: SidebarInboxEntry): boolean {
           ? [entry.mention.sessionKey]
           : [];
   return keys.some((key) => isIncognitoSessionKey(key));
+}
+
+export function inboxEntryIdentity(
+  entry: SidebarInboxEntry,
+  connectionRevision: number,
+  recoveryScope: string | undefined,
+): string {
+  switch (entry.type) {
+    case "approval":
+      return JSON.stringify([entry.type, entry.approval.id]);
+    case "mention":
+      return JSON.stringify([entry.type, entry.mention.id]);
+    case "attention":
+      return JSON.stringify([entry.type, entry.kind, entry.signature]);
+    case "outbox":
+      return JSON.stringify([
+        entry.type,
+        entry.id,
+        entry.sessionKey,
+        entry.agentId,
+        connectionRevision,
+        recoveryScope,
+      ]);
+    case "update":
+      return entry.type;
+  }
+  return entry satisfies never;
+}
+
+export type InboxSeenRecord = { readonly ids: ReadonlySet<string> };
+
+export function inboxSeenId(entry: SidebarInboxEntry): string | null {
+  if (entry.type === "update" || (entry.type === "attention" && entry.recurring)) {
+    return null;
+  }
+  let hash = 0x811c9dc5;
+  for (const char of inboxEntryIdentity(entry, 0, undefined)) {
+    hash ^= char.codePointAt(0)!;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(36);
+}
+
+export function isNewInboxEntry(
+  entry: SidebarInboxEntry,
+  record: InboxSeenRecord | null | undefined,
+): boolean {
+  if (record === undefined) {
+    return false;
+  }
+  const id = inboxSeenId(entry);
+  return id === null || !record?.ids.has(id);
+}
+
+export function newInboxCount(
+  entries: readonly SidebarInboxEntry[],
+  record: InboxSeenRecord | null,
+): number {
+  return entries.filter((entry) => entry.requiresAction && isNewInboxEntry(entry, record)).length;
 }
 
 function inboxEntryArrivedAt(entry: SidebarInboxEntry): number | undefined {

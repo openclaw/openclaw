@@ -184,6 +184,7 @@ export function buildSidebarAttentionEntries(params: {
         agentId: params.modelAuthAgentId ?? null,
       },
       signature,
+      recurring: true,
       action: {
         kind: "askCustodian",
         alert: {

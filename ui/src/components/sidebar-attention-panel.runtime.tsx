@@ -33,6 +33,7 @@ import "../styles/sidebar-issues.css";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import type { SidebarAttentionDismissal } from "./sidebar-attention-dismissals.ts";
 import {
+  inboxEntryIdentity,
   sidebarInboxEntryMatchesTab,
   sidebarInboxTabCounts,
   type SidebarAttentionItem,
@@ -46,7 +47,7 @@ import {
 import "../styles/hub-tabs.css";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import { canOpenGatewayHealthChat } from "./sidebar-gateway-health.ts";
-import { createSidebarMentionExit, inboxEntryIdentity } from "./sidebar-inbox-rows.ts";
+import { createSidebarMentionExit } from "./sidebar-inbox-rows.ts";
 import {
   renderSidebarApprovalItem as SidebarApprovalItem,
   SidebarIssueItem,

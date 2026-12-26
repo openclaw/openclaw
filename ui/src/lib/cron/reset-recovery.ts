@@ -273,6 +273,7 @@ export function automationResetAttention(gateway: ApplicationGateway): SidebarAt
         detail: t("attention.resetReview"),
         action: { kind: "navigate", routeId: "cron", search: "?paused" },
         signature: "automationReset",
+        recurring: true,
       }
     : null;
 }
