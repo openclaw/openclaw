@@ -146,10 +146,11 @@ export function registerWebCapabilityCommands(capability: Command): void {
           };
         }
         const { resolveWebFetchDefinition } = await import("../../web-fetch/runtime.js");
-        const resolved = resolveWebFetchDefinition({
+        const resolved = await resolveWebFetchDefinition({
           config: cfg,
           providerId: provider,
         });
+        signal?.throwIfAborted();
         if (!resolved) {
           throwExpectedCliError(
             cfg.tools?.web?.fetch?.enabled === false

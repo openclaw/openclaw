@@ -7,7 +7,9 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { coerceConfig, resolveConfigForRead } from "../config/io.read-helpers.js";
 import { setConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { inspectLocalAudioSelection } from "../media-understanding/local-audio.js";
+import type { WebFetchProviderToolDefinition } from "../plugins/types.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
 import {
   interruptCapability,
   registerEmbeddingCapabilityCliTests,
@@ -2054,6 +2056,43 @@ describe("capability cli", () => {
     },
   );
 
+  function explicitFetch(execute: WebFetchProviderToolDefinition["execute"]) {
+    const definition = { description: "Fetch", parameters: {}, execute };
+    const provider = createWebFetchTestProvider({
+      id: "firecrawl",
+      pluginId: "firecrawl",
+      credentialPath: "plugins.entries.firecrawl.config.webFetch.apiKey",
+      createTool: () => definition,
+    });
+    return { provider, definition };
+  }
+
+  it("does not start an explicit fetch cancelled during provider discovery", async () => {
+    const scope = new AsyncWorkScope();
+    const fetch = await import("../web-fetch/runtime.js");
+    const execute = vi.fn(async () => ({ content: "unused" }));
+    vi.mocked(fetch.resolveWebFetchDefinition).mockImplementationOnce(async () => {
+      scope.beginClose(new Error("interrupted"));
+      return explicitFetch(execute);
+    });
+    await scope.track(() =>
+      runCapability(
+        "web",
+        "fetch",
+        "--url",
+        "https://example.com",
+        "--provider",
+        "firecrawl",
+        "--json",
+      ),
+    );
+    expect(scope.signal.aborted).toBe(true);
+    await scope.drain();
+    expect(execute).not.toHaveBeenCalled();
+    expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+    expect(mocks.runtime.error).not.toHaveBeenCalled();
+  });
+
   it.each([
     { enabled: false, provider: undefined },
     { enabled: false, provider: "firecrawl" },
@@ -2105,10 +2144,7 @@ describe("capability cli", () => {
           result: { results: [] },
         });
       } else {
-        vi.mocked(fetch.resolveWebFetchDefinition).mockReturnValueOnce({
-          provider: { id: "firecrawl" },
-          definition: { execute },
-        } as never);
+        vi.mocked(fetch.resolveWebFetchDefinition).mockResolvedValueOnce(explicitFetch(execute));
       }
       await runCap("infer", "web", action, ...args, "--provider", "firecrawl", "--json");
       expect(targets).toHaveBeenCalledWith(config, { providerId: "firecrawl" });

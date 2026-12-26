@@ -11,6 +11,7 @@ import { NativeWorker } from "../infra/worker-native-handle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as jitiFactory from "./jiti-factory.js";
 import { pluginFixtureConfig, writeFixtureJson } from "./loader-fixture-builders.test-support.js";
+import * as loadContext from "./loader-load-context.js";
 import { loadOpenClawPlugins, loadOpenClawPluginsAsync } from "./loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -613,19 +614,41 @@ it("records acquisition failure for one plugin and still loads its sibling", () 
 it.each(["synchronous CLI", "cached async"])("loads %s without worker acquisition", (mode) =>
   isolated(async ({ options }) => {
     const first = mode === "cached async" ? await loadOpenClawPluginsAsync(options) : undefined;
-    vi.spyOn(preparation, "preparePluginGenerationArtifact").mockRejectedValue(
-      new Error("worker unavailable"),
-    );
-    const registry =
-      mode === "cached async"
-        ? await loadOpenClawPluginsAsync(options)
-        : loadOpenClawPlugins(options);
+    const resolveContext = vi.spyOn(loadContext, "resolvePluginLoadCacheContext");
+    const prepare = vi
+      .spyOn(preparation, "preparePluginGenerationArtifact")
+      .mockRejectedValue(new Error("worker unavailable"));
+    const retain = vi.fn();
+    const loaded = first ? loadOpenClawPluginsAsync(options, retain) : loadOpenClawPlugins(options);
+    if (first) {
+      expect(retain).toHaveBeenCalledTimes(1);
+      expect(retain.mock.calls[0]?.[0]).toBe(first);
+    }
+    const registry = await loaded;
+    expect(resolveContext).toHaveBeenCalledTimes(1);
+    expect(prepare).not.toHaveBeenCalled();
     if (first) {
       expect(registry).toBe(first);
     }
     expect(registry.providers.map(({ provider }) => provider.label)).toEqual(["First", "Second"]);
   }),
 );
+
+it("resolves a synchronous tool lookup once while another scope is loading", () =>
+  isolated(async ({ first, second, options }) => {
+    const tools = { ...options, toolDiscovery: true, onlyPluginIds: [first.id] };
+    const cached = loadOpenClawPlugins(tools);
+    const resolveContext = vi.spyOn(loadContext, "resolvePluginLoadCacheContext");
+    const pending = loadOpenClawPluginsAsync({ ...options, onlyPluginIds: [second.id] });
+    try {
+      expect(resolveContext).toHaveBeenCalledTimes(1);
+      resolveContext.mockClear();
+      expect(loadOpenClawPlugins(tools)).toBe(cached);
+      expect(resolveContext).toHaveBeenCalledTimes(1);
+    } finally {
+      await pending;
+    }
+  }));
 
 it.each([
   { first: "lenient", second: "strict", toolDiscovery: false },
@@ -635,6 +658,7 @@ it.each([
   "applies the $second policy when joining a $first load (toolDiscovery=$toolDiscovery)",
   async ({ first, second, toolDiscovery }) => {
     useNoBundledPlugins();
+    const resolveContext = vi.spyOn(loadContext, "resolvePluginLoadCacheContext");
     const counterKey = "__openclawJoinedLoadRegistrations";
     const plugin = writePlugin({
       id: "joined-load-failure",
@@ -670,6 +694,8 @@ it.each([
         },
       });
       expect(Reflect.get(globalThis, counterKey)).toBe(first === "lenient" ? 1 : 2);
+      const lenientLoads = resolveContext.mock.calls.filter(([input]) => !input?.throwOnLoadError);
+      expect(lenientLoads).toHaveLength(first === "strict" ? 2 : 1);
     } finally {
       Reflect.deleteProperty(globalThis, counterKey);
     }

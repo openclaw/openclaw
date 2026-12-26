@@ -11,6 +11,7 @@ import { discoverOpenClawPlugins, type PluginDiscoveryResult } from "./discovery
 import { artifactKey } from "./installs.js";
 import { isCachedPluginRegistryLoad } from "./loader-cache.js";
 import {
+  type PluginLoadCacheContext,
   resolvePluginLoadCacheContext,
   resolvePluginLoadContext,
   resolveRuntimeSubagentMode,
@@ -211,9 +212,17 @@ export function bindBorrowedCachedRegistryView(
 export function* loadOpenClawPluginsSteps(
   options: PluginLoadOptions,
   nativeBindings: NativePluginLoadBindings,
-  overrides?: InternalPluginLoadOverrides,
-  inspectionResources?: PluginRegistryInspectionResources,
-  trackActivationCleanup?: (completion: Promise<void>) => void,
+  {
+    preparedContext,
+    overrides,
+    inspectionResources,
+    trackActivationCleanup,
+  }: {
+    preparedContext?: PluginLoadCacheContext;
+    overrides?: InternalPluginLoadOverrides;
+    inspectionResources?: PluginRegistryInspectionResources;
+    trackActivationCleanup?: (completion: Promise<void>) => void;
+  } = {},
 ): Generator<(() => Promise<void>) | undefined, PluginRegistry> {
   if (getPluginCache().retirement) {
     throw new PluginInventoryRetiredError();
@@ -246,7 +255,7 @@ export function* loadOpenClawPluginsSteps(
     return emptyRegistry;
   }
 
-  const context = resolvePluginLoadCacheContext(options);
+  const context = preparedContext ?? resolvePluginLoadCacheContext(options);
   const logger = options.logger ?? createSubsystemLogger("plugins");
   const validateOnly = options.mode === "validate";
   const onlyPluginIdSet = createPluginIdScopeSet(context.onlyPluginIds);
