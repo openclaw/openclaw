@@ -515,7 +515,7 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
         return null;
       }) ?? null,
   );
-  const content = (
+  const renderContent = () => (
     <div
       class="model-setup"
       aria-busy={props.detecting || props.page.phase === "loading" ? "true" : "false"}
@@ -568,6 +568,7 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
       <ModelSetupBody {...props} detection={detection} />
     </div>
   );
+  const content = <Show when={props.discoveryOpen}>{renderContent()}</Show>;
   const wizardOpen = () => props.wizard.phase !== "idle" || props.activation.phase === "success";
   return (
     <>

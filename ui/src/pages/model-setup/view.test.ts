@@ -620,18 +620,40 @@ describe("renderModelSetup", () => {
   );
 
   it("reopens Advanced setup with a fresh provider picker while retaining the catalog", () => {
-    const view = props({ embedded: true, inlineCatalog: () => document.createElement("section") });
+    const readChoices = vi.fn(() => detected.authOptions);
+    const inventory = () => ({
+      ...detected,
+      get authOptions() {
+        return readChoices();
+      },
+    });
+    const view = props({
+      embedded: true,
+      inlineCatalog: () => document.createElement("section"),
+      discoveryOpen: false,
+      page: { phase: "ready", result: inventory() },
+    });
     const container = mount(view);
     const picker = () => container.querySelector(".model-setup-provider-select__trigger");
+    const catalog = container.firstElementChild;
+    expect(catalog?.localName).toBe("section");
+    expect(readChoices).not.toHaveBeenCalled();
+    view.discoveryOpen = true;
+    renderSetup(view, container);
+    expect(readChoices).toHaveBeenCalled();
     const first = picker();
     expect(first).not.toBeNull();
-    const catalog = container.firstElementChild;
     view.discoveryOpen = false;
     renderSetup(view, container);
     expect(container.firstElementChild).toBe(catalog);
     expect(picker()).toBeNull();
+    readChoices.mockClear();
+    view.page = { phase: "ready", result: inventory() };
+    renderSetup(view, container);
+    expect(readChoices).not.toHaveBeenCalled();
     view.discoveryOpen = true;
     renderSetup(view, container);
+    expect(readChoices).toHaveBeenCalled();
     expect(container.firstElementChild).toBe(catalog);
     expect(picker()).not.toBeNull();
     expect(picker()).not.toBe(first);
