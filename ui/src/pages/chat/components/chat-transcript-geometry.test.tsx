@@ -433,6 +433,33 @@ it("keeps fractional observer sizes as the sole skipped-row sizing input", async
   }
 });
 
+it("reveals measured opening rows after one frame even when compact history is still pending", async () => {
+  const frame = stubAnimationFrames();
+  transcriptDomState.measuredRowHeight = 90;
+  const rows = contentRows(2, "opening:", "Recent message");
+  const deferInitialReveal = vi.fn(() => true);
+  const transcript = createChatTranscript(() => "opening", { deferInitialReveal });
+  transcript.renderSession("agent:main:opening", (session) => {
+    session.layout.configureRows(threadProps("opening", "agent:main:opening", []), "gutter", false);
+  });
+  const mounting = mountTestTranscript("opening", rows, transcript);
+  try {
+    await waitForSolid(() => expect(deferInitialReveal).toHaveBeenCalled());
+    const container = expectDefined(transcript.scrollElement, "opening viewport");
+    const inner = requireElement(container, ".chat-thread-inner");
+    expect(inner.style.visibility).toBe("hidden");
+    expect(transcript.isPositionSettled).toBe(false);
+    frame();
+    await waitForSolid(() => expect(inner.style.visibility).toBe(""));
+    expect(transcript.isPositionSettled).toBe(true);
+    expect(container.scrollTop).toBe(0);
+  } finally {
+    transcript.scrollToEnd();
+    await mounting;
+    transcript.dispose();
+  }
+});
+
 it.each([false, true])(
   "coalesces end geometry across commits and retires disconnected work=%s",
   async (disconnect) => {

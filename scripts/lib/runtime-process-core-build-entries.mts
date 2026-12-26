@@ -56,6 +56,8 @@ const taskWorkerBuildEntries = createRuntimeProcessBuildEntries([
 const storageWorkerBuildEntries = createRuntimeProcessBuildEntries([
   runtimeProcessEntrypoints.cronReadOnly,
   runtimeProcessEntrypoints.sessionTranscriptReconcile,
+  runtimeProcessEntrypoints.pluginModelCatalogRead,
+  runtimeProcessEntrypoints.gitOperations,
 ]);
 
 // One group for all of these would save more but make most of them load extra code at startup.
@@ -67,8 +69,7 @@ const bundledFileWorkerBuildEntries = createRuntimeProcessBuildEntries([
 
 const privateChunkRuntimeProcessEntrypoints = [
   runtimeProcessEntrypoints.stateLeaseHeartbeat,
-  runtimeProcessEntrypoints.pluginModelCatalogRead,
-  runtimeProcessEntrypoints.gitOperations,
+  runtimeProcessEntrypoints.sqliteReadOnly,
   runtimeProcessEntrypoints.spawnBroker,
   {
     ...pluginRuntimeProcessManifest.codexCatalogPage,
@@ -84,6 +85,7 @@ const individualRuntimeProcessBuildEntries = createRuntimeProcessBuildEntries([
   ...Object.values(runtimeProcessScriptEntrypoints).flatMap((entry) =>
     "runtimeEntrypoint" in entry ? [runtimeProcessEntrypoints[entry.runtimeEntrypoint]] : [],
   ),
+  runtimeProcessEntrypoints.pluginBrowserCompiler,
   runtimeProcessEntrypoints.pluginGenerationPreparation,
   runtimeProcessEntrypoints.sqliteSourceRevision,
   ...privateChunkRuntimeProcessEntrypoints,
@@ -97,7 +99,6 @@ const sharedWorkerHostBuildEntries = createRuntimeProcessBuildEntries([
   runtimeProcessEntrypoints.sharedWorkerHost,
   runtimeProcessEntrypoints.stateRead,
   runtimeProcessEntrypoints.sessionTranscript,
-  runtimeProcessEntrypoints.sqliteReadOnly,
 ]);
 
 const brokerNativeResourceBuildEntries = createRuntimeProcessBuildEntries([

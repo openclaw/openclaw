@@ -464,9 +464,35 @@ function AttachmentContent(
     }
     return key;
   });
+  const tile = createMemo<{ identity: string; key?: string } | undefined>((previous) => {
+    const key = preview();
+    if (
+      !key &&
+      (props.presentation !== "preview" ||
+        attachment().kind !== "video" ||
+        props.options.mediaReadAllowed === false ||
+        model().resolved?.status !== "checking" ||
+        !model().openAttachmentSidebar)
+    ) {
+      return undefined;
+    }
+    const identity = scope(attachment().label, attachment().mimeType, props.gallery);
+    const playback = attachment().playback;
+    if (
+      key ||
+      props.gallery ||
+      playback === "native" ||
+      (playback === undefined &&
+        previous?.identity === identity &&
+        isCanonicalInboundMediaSource(attachment().url))
+    ) {
+      return { identity, key };
+    }
+    return undefined;
+  });
   return (
     <Switch fallback={card()}>
-      <Match when={preview()}>
+      <Match when={tile()?.key}>
         {(key) => (
           <MessageVideoPreview
             key={key()}
@@ -490,6 +516,14 @@ function AttachmentContent(
             onOpen={() => (props.onPlay ?? model().openAttachmentSidebar)?.()}
           />
         )}
+      </Match>
+      <Match when={tile()}>
+        <div
+          class="chat-video-preview__content chat-video-preview__content--poster"
+          role="img"
+          aria-label={title()}
+          aria-busy="true"
+        />
       </Match>
       <Match when={unavailable()}>
         <AssistantAttachmentStatusCard

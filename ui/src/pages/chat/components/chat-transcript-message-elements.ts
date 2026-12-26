@@ -6,12 +6,22 @@ export function createTranscriptMessageElements(
   entryRefFor: (key: string) => MessageElementRef | undefined,
 ) {
   const mounted = new Map<string, HTMLElement>();
+  const indicators = new Set<HTMLElement>();
   let changed: ((previous: HTMLElement | undefined) => void) | undefined;
   let prepareLayout: (() => (() => void) | undefined) | undefined;
   return {
     prepareInitialLayout: () => prepareLayout?.(),
     get elements(): ReadonlyMap<string, HTMLElement> {
       return mounted;
+    },
+    get workingIndicators(): ReadonlySet<HTMLElement> {
+      return indicators;
+    },
+    workingIndicator: (element: HTMLElement): (() => void) => {
+      indicators.add(element);
+      return () => {
+        indicators.delete(element);
+      };
     },
     forKey(key: string): MessageElementRef {
       let registered: HTMLElement | undefined;
@@ -46,6 +56,7 @@ export function createTranscriptMessageElements(
     },
     dispose(): void {
       mounted.clear();
+      indicators.clear();
       changed = undefined;
       prepareLayout = undefined;
     },

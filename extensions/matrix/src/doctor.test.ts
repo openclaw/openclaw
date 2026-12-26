@@ -52,3 +52,51 @@ describe("matrix doctor streaming alias migration", () => {
     expect(accounts.work?.streaming).toBeUndefined();
   });
 });
+
+describe("matrix doctor text dm.allowFrom", () => {
+  const dm = (allowFrom: unknown) => ({ policy: "open", allowFrom });
+  const repair = (allowFrom: unknown) =>
+    normalizeCompatibilityConfig({
+      cfg: {
+        channels: { matrix: { dm: dm(allowFrom), accounts: { bot2: { dm: dm(allowFrom) } } } },
+      },
+    } as never);
+
+  it("turns one user ID into a list on every account", () => {
+    const result = repair(" @alice:example.org ");
+    const list = dm(["@alice:example.org"]);
+    expect(result.config.channels?.matrix).toEqual({ dm: list, accounts: { bot2: { dm: list } } });
+    expect(result.changes).toHaveLength(2);
+    expect(repair(["@alice:example.org"]).changes).toEqual([]);
+  });
+
+  it.each([
+    "@alice:example.org,@bob:example.org",
+    "alice",
+    "   ",
+    "@alice:example.org/path",
+    "@alice:example.org:badport",
+    222,
+  ])("names any other single value: %j", (text) => {
+    const result = repair(text);
+    expect(result.config.channels?.matrix).toEqual({
+      dm: dm(text),
+      accounts: { bot2: { dm: dm(text) } },
+    });
+    expect(result.changes).toEqual([]);
+    expect(result.warnings).toEqual([
+      expect.stringContaining("channels.matrix.dm.allowFrom"),
+      expect.stringContaining("channels.matrix.accounts.bot2.dm.allowFrom"),
+    ]);
+  });
+
+  it.each([
+    ["open", undefined],
+    ["allowlist", [expect.stringContaining("channels.matrix.dm.allowFrom")]],
+  ])("names a text wildcard only when it stays text: %s", (policy, warnings) => {
+    const cfg = { channels: { matrix: { dm: { policy, allowFrom: "*" } } } } as never;
+    const result = normalizeCompatibilityConfig({ cfg });
+    expect(result.config).toBe(cfg);
+    expect(result.warnings).toEqual(warnings);
+  });
+});

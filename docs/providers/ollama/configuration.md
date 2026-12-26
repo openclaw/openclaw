@@ -9,20 +9,13 @@ sidebarTitle: "Configuration"
 
 ## Configuration
 
-For native Ollama chat, a `baseUrl` explicitly set on a model overrides the
-provider URL for that model. Without a model override, the configured provider
-URL takes precedence over model defaults, including localhost defaults in
-Docker setups.
-
 <Tabs>
   <Tab title="Basic (implicit discovery)">
     ```bash
     export OLLAMA_API_KEY="ollama-local"
     ```
 
-    <Tip>
-    If `OLLAMA_API_KEY` is set, you can omit `apiKey` in the provider entry; OpenClaw fills it in for availability checks.
-    </Tip>
+    OpenClaw then finds the models on `http://127.0.0.1:11434`. With `OLLAMA_API_KEY` set, you can omit `apiKey` from a provider entry.
 
   </Tab>
 
@@ -86,9 +79,9 @@ Docker setups.
     }
     ```
 
-    <Warning>
-    Do not add `/v1`. That path selects OpenAI-compatible mode, where tool calling is not reliable.
-    </Warning>
+    Do not add `/v1`. Tool calling is not reliable in OpenAI-compatible mode. To send
+    one model to a different server, set `baseUrl` on that model entry. It overrides the
+    provider URL.
 
   </Tab>
 </Tabs>

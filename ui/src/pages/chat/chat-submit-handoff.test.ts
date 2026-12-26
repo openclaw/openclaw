@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
+import { setGatewayRequestTracer } from "../../api/gateway-request-trace.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import * as payloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { readStoredOutboxStore, storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
@@ -44,11 +47,123 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setGatewayRequestTracer(undefined);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("chat submission handoff", () => {
+  it("reserves the send trace before attachment storage yields to another click", async () => {
+    const storing = createDeferred();
+    const allowStorage = createDeferred();
+    const writePayload = payloadStore.writeOutboxPayload;
+    vi.spyOn(payloadStore, "writeOutboxPayload").mockImplementation(async (...args) => {
+      storing.resolve();
+      await allowStorage.promise;
+      return writePayload(...args);
+    });
+    const release = vi.fn();
+    const capture = vi.fn((_runId: string) => release);
+    setGatewayRequestTracer({
+      request: () => undefined,
+      chatReply: () => {},
+      captureChatSend: capture,
+    });
+    const host = makeChatHost({
+      chatMessage: "Read the attachment",
+      chatAttachments: [
+        { id: "trace-attachment", dataUrl: "data:text/plain;base64,aQ==", mimeType: "text/plain" },
+      ],
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    const sending = handleSendChat(host);
+    try {
+      await awaitGateBeforeSettlement(
+        storing.promise,
+        sending,
+        "submission did not store its attachment",
+      );
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(release).not.toHaveBeenCalled();
+      document.body.appendChild(document.createElement("button")).click();
+    } finally {
+      allowStorage.resolve();
+      await sending;
+    }
+    expect(capture).toHaveBeenCalledExactlyOnceWith(findChatSendPayload(host).idempotencyKey);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["opener", "inherited", "steer"] as const)(
+    "retains the original display target for a %s across outbox recovery without sending it",
+    async (mode) => {
+      const dispatched = createDeferred();
+      const ack = createDeferred<unknown>();
+      const host = makeChatHost({
+        currentSessionId: "physical-session",
+        chatRunId: mode === "opener" ? null : "working",
+        chatFollowUpMode: "steer",
+        requestHandlers: {
+          "chat.send": () => {
+            dispatched.resolve();
+            return ack.promise;
+          },
+        },
+      });
+      const sending = handleSendChat(
+        host,
+        "Update the summary",
+        mode === "steer" ? { followUpMode: "steer" } : {},
+      );
+      await dispatched.promise;
+      const stored = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "stored input");
+      ack.resolve({ runId: stored.sendRunId, status: "started" });
+      await sending;
+      expect(stored).toMatchObject({ displayTargetRunId: mode === "opener" ? null : "working" });
+      expect(findChatSendPayload(host)).not.toHaveProperty("displayTargetRunId");
+      if (mode === "inherited") {
+        expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
+      }
+    },
+  );
+
+  it.each([{ ids: [] }, { ids: ["one"] }, { ids: ["one", "two"] }])(
+    "remembers a session-level steer without guessing its target ($ids)",
+    async ({ ids }) => {
+      const dispatched = createDeferred();
+      const ack = createDeferred<unknown>();
+      const host = makeChatHost({
+        sessionKey: "main",
+        currentSessionId: "physical-session",
+        chatRunId: null,
+        sessionsResult: {
+          ...sessionsResult(
+            [row("main", { hasActiveRun: true, status: "running", activeRunIds: ids })],
+            0,
+          ),
+          path: "",
+        },
+        requestHandlers: {
+          "chat.send": () => {
+            dispatched.resolve();
+            return ack.promise;
+          },
+        },
+      });
+      const sending = handleSendChat(host, "Update the summary", { followUpMode: "steer" });
+      await dispatched.promise;
+      const stored = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "stored steer");
+      ack.resolve({ runId: stored.sendRunId, status: "started" });
+      await sending;
+      expect(stored).toMatchObject({
+        displayTargetRunId: ids.length === 1 ? "one" : null,
+        waitingForInjection: true,
+      });
+      expect(findChatSendPayload(host)).not.toHaveProperty("waitingForInjection");
+      expect(host.chatMessages.at(-1)).toMatchObject({ __openclaw: { awaitingInjection: true } });
+    },
+  );
+
   it("keeps a setup-held original ahead of a steer through dispatch, custody, and persistence", async () => {
     const originalRunId = "setup-run";
     const original = {

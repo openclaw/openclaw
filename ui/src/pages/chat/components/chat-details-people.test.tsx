@@ -52,7 +52,7 @@ it("keeps same-name identities distinct, marks only the owner and retains focuse
   expect(view.container.querySelector("[data-viewer-id]")).toBeNull();
 });
 
-it("shows the collapsed total only when people exceed the three preview slots", () => {
+it("shows just the overlapping avatars and overflow without a second visible total", () => {
   const people: SessionParticipant[] = Array.from({ length: 8 }, (_, index) => ({
     identity: { type: "profile", id: `person-${index}` },
     label: `Person ${index}`,
@@ -63,7 +63,7 @@ it("shows the collapsed total only when people exceed the three preview slots", 
     <ChatDetailsPeopleSummary people={available()} expanded={expanded()} />
   ));
   expect(view.getByText("People: 8.")).toBeDefined();
-  expect(view.getByText("8")).toBeDefined();
+  expect(view.queryByText("8")).toBeNull();
   expect(view.getByText("+6")).toBeDefined();
   expect(view.container.querySelectorAll(".chat-details-people__preview-avatar")).toHaveLength(2);
   expect(view.container.querySelector("a, button")).toBeNull();
@@ -77,7 +77,7 @@ it("shows the collapsed total only when people exceed the three preview slots", 
   setExpanded(false);
   flush();
   expect(view.container.querySelector(".chat-details-people__overflow")).toBeNull();
-  expect(view.container.querySelector(".chat-details-people__count")).toBeNull();
+
   expect(view.container.querySelectorAll(".chat-details-people__preview-avatar")).toHaveLength(3);
 });
 
@@ -91,10 +91,10 @@ it("omits count metadata for a partial People list", () => {
     <ChatDetailsPeopleSummary people={people} expanded={false} partial={partial()} />
   ));
   expect(view.queryByText("People: 4.")).toBeNull();
-  expect(view.container.querySelector(".chat-details-people__count")).toBeNull();
+
   setPartial(false);
   flush();
-  expect(view.getByText("4")).toBeDefined();
+  expect(view.queryByText("4")).toBeNull();
   expect(view.getByText("People: 4.")).toBeDefined();
 });
 

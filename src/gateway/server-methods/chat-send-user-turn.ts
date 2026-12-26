@@ -12,6 +12,7 @@ import {
   formatAudioTranscriptForAgent,
 } from "../../media-understanding/echo-transcript.js";
 import {
+  isRecordedAudioFact,
   readPersistedMediaFacts,
   resolveMediaFactKind,
   type MediaFact,
@@ -79,8 +80,10 @@ async function prepareChatUiAudio(params: {
   }
   const captionTargets = new Map<number, number>();
   for (const [factIndex, entry] of params.entries.entries()) {
-    if (entry.fact.nativeAudio && !entry.fact.audioCaption) {
-      const index = sources.findIndex((fact) => fact.nativeAudio && fact.path === entry.path);
+    if (isRecordedAudioFact(entry.fact) && !entry.fact.audioCaption) {
+      const index = sources.findIndex(
+        (fact) => isRecordedAudioFact(fact) && fact.path === entry.path,
+      );
       if (index >= 0) {
         captionTargets.set(index, factIndex);
       }
@@ -207,13 +210,20 @@ function buildChatSendPromptMedia(
         url: ref.mediaRef,
         contentType: ref.mimeType,
         ...(ref.nativeAudio ? { nativeAudio: true } : {}),
+        ...(ref.audioUpload ? { audioUpload: true } : {}),
       });
     }
   }
   if (!attachments.offloadedRefs.length) {
-    for (const { path, url, contentType, nativeAudio } of attachments.mediaPathOffloads) {
+    for (const {
+      path,
+      url,
+      contentType,
+      nativeAudio,
+      audioUpload,
+    } of attachments.mediaPathOffloads) {
       if (nativeAudio) {
-        media.push({ path, url, contentType, nativeAudio });
+        media.push({ path, url, contentType, nativeAudio, audioUpload });
       }
     }
   }

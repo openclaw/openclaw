@@ -8,7 +8,7 @@ import { SessionMutationAuthorizationChangedError } from "../session-mutation-au
 import { MAX_NODE_BOOTSTRAP_TIMEOUT_MS } from "./bootstrap-timeouts.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import { createDedicatedNodeLeaseAttestations } from "./dedicated-node-lease-attestations.js";
-import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
+import { DEVICE_WORKER_PROVIDER_ID, usesGatewayWorkerBundle } from "./device-provider-identity.js";
 import {
   WorkerEnvironmentServiceError,
   workerEnvironmentServiceError as serviceError,
@@ -597,13 +597,15 @@ export function createWorkerProviderLifecycle(
       ["ready", "idle", "attached"].includes(record.state)
     ) {
       try {
-        currentBundle = await step("installation", () =>
-          options.prepareInstallation("bundle", workSignal),
-        );
+        if (usesGatewayWorkerBundle(record)) {
+          currentBundle = await step("installation", () =>
+            options.prepareInstallation("bundle", workSignal),
+          );
+        }
         if (
           !nodeLeasePaused(record) &&
           record.bootstrapReceipt &&
-          sameWorkerBuild(record.bootstrapReceipt, currentBundle)
+          (!currentBundle || sameWorkerBuild(record.bootstrapReceipt, currentBundle))
         ) {
           const sessionId = record.state === "attached" ? record.attachedSessionIds[0] : null;
           if (record.state !== "attached" || sessionId) {

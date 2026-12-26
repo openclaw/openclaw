@@ -2,8 +2,13 @@ import { MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { OpenClawStateWorkerErrorPayload } from "../state/openclaw-state-worker-error.js";
-import type { DiagnosticWorkerRequestFields } from "./diagnostic-process-types.js";
+import type {
+  DiagnosticWorkerRequestFields,
+  PostgresStatementBatch,
+} from "./diagnostic-process-types.js";
+import type { PostgresTrace } from "./diagnostic-trace-propagation.js";
 import type { PostgresPoolEndpoints } from "./postgres-sync/pool-state.js";
+import { readProcessClockNs } from "./process-clock.js";
 import type { SqliteDatabaseAdmissions } from "./sqlite-database-admission.js";
 import {
   SQLITE_WORKER_SOURCE_FENCE,
@@ -58,12 +63,6 @@ export type SqliteWorkerDatabaseAuthority = {
   created?: (identity: DatabasePathIdentity) => void;
   acquireSchema(): { assertCurrent(): void; release(): void };
 };
-
-const processMonotonicClock = process.hrtime;
-
-export function readSqliteWorkerMonotonicNs(): bigint {
-  return processMonotonicClock.bigint();
-}
 
 export type SqliteWorkerOperations = Record<string, { input: unknown; output: unknown }>;
 export type SqliteWorkerCommand<Operations extends SqliteWorkerOperations> = {
@@ -132,6 +131,7 @@ export type SqliteWorkerRequest = {
   id: number;
   actor: number;
   postgresPool?: PostgresPoolEndpoints;
+  postgresTrace?: PostgresTrace;
   stateContext?: SqliteWorkerStateContext;
   operationAdmission?: MessagePort;
   databaseAdmissionDeadlineAtMs?: number;
@@ -163,6 +163,7 @@ export type SqliteWorkerRequest = {
 
 export type SqliteWorkerReply = {
   id: number;
+  postgresStatements?: PostgresStatementBatch;
   transactionCount?: number;
   timing?: DiagnosticWorkerRequestFields["timing"];
   lockHolderOperation?: string;
@@ -230,11 +231,10 @@ export function readSqliteWorkerAdmissionDecision(message: unknown):
   const decision = new Int32Array(message.decision);
   const deadlineNs =
     typeof message.deadlineMs === "number" && Number.isFinite(message.deadlineMs)
-      ? readSqliteWorkerMonotonicNs() +
-        BigInt(Math.max(0, Math.ceil(message.deadlineMs))) * 1_000_000n
+      ? readProcessClockNs() + BigInt(Math.max(0, Math.ceil(message.deadlineMs))) * 1_000_000n
       : undefined;
   const expired = () => {
-    if (deadlineNs !== undefined && readSqliteWorkerMonotonicNs() >= deadlineNs) {
+    if (deadlineNs !== undefined && readProcessClockNs() >= deadlineNs) {
       if (Atomics.compareExchange(decision, 0, REQUESTED, TIMED_OUT) === REQUESTED) {
         Atomics.notify(decision, 0);
       }

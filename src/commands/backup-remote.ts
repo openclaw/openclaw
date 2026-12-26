@@ -127,6 +127,14 @@ export async function createOffsiteBackupArchive(
     const plaintextBytes = (await fs.stat(result.archivePath)).size;
     const key = createRemoteBackupKey(Date.parse(result.createdAt));
     await assertBackupNamespaceOwner(location, namespace, deviceId);
+    let priorKeys: { keys: string[] } | { error: unknown } | undefined;
+    if (Object.keys(retention).length) {
+      try {
+        priorKeys = { keys: (await listBackupObjects(location)).map((object) => object.key) };
+      } catch (error) {
+        priorKeys = { error };
+      }
+    }
     const uploaded = await location.putObject(key, createReadStream(result.archivePath), {
       sizeBytes: plaintextBytes,
       precondition: () => assertBackupNamespaceOwner(location, namespace, deviceId),
@@ -158,11 +166,11 @@ export async function createOffsiteBackupArchive(
         storedBytes: stored.storedBytes,
       },
     };
-    if (Object.values(retention).some((value) => value !== undefined)) {
-      const selected = selectBackupRetention(
-        (await listBackupObjects(location)).map((object) => object.key),
-        retention,
-      );
+    if (priorKeys) {
+      if ("error" in priorKeys) {
+        throw priorKeys.error;
+      }
+      const selected = selectBackupRetention([key, ...priorKeys.keys], retention);
       for (const expired of selected.deleted) {
         await location.delete(expired, {
           precondition: () => assertBackupNamespaceOwner(location, namespace, deviceId),

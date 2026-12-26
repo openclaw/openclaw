@@ -44,7 +44,7 @@ describe("tunnel child restarts for a linked claw", () => {
     });
     const { service } = serviceFor(
       authority,
-      { enabled: true, relayUrl: "https://relay.test/" },
+      { enabled: true, protocol: "v1", relayUrl: "https://relay.test/" },
       claw.stateDir,
     );
     try {
@@ -63,7 +63,7 @@ describe("tunnel child restarts for a linked claw", () => {
     const claw = await linkedClaw();
     const { service } = serviceFor(
       claw.authority,
-      { enabled: true, relayUrl: "https://relay.test/" },
+      { enabled: true, protocol: "v1", relayUrl: "https://relay.test/" },
       claw.stateDir,
     );
     try {
@@ -109,7 +109,7 @@ describe("tunnel child restarts for a linked claw", () => {
         owner = authority;
         service = serviceFor(
           authority,
-          { enabled: true, relayUrl: "https://relay.test/" },
+          { enabled: true, protocol: "v1", relayUrl: "https://relay.test/" },
           stateDir,
         ).service;
         await service.reconcileRuntimePolicy();

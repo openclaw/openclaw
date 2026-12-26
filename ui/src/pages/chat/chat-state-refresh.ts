@@ -499,6 +499,7 @@ export function readChatModelCatalogState(host: ChatPageHost) {
       models: host.chatModelCatalog,
       refreshFailed: host.chatModelCatalogRefreshFailed,
       pendingProviders: host.chatModelCatalogPendingProviders,
+      recording: host.chatModelRecording,
       modelSelectionPolicy: host.chatModelSelectionPolicy,
     },
     {
@@ -516,6 +517,7 @@ function applyChatModelCatalog(host: ChatPageHost, result?: ModelCatalogResult) 
   host.chatModelCatalogInitialized =
     result !== undefined || hasUnrestrictedModelCatalogSnapshot(host.client);
   host.chatModelSelectionPolicy = result?.modelSelectionPolicy;
+  host.chatModelRecording = result?.recording;
   host.chatModelCatalogRetired = false;
   host.chatAccountSelection = result?.accountSelection ?? null;
   host.chatModelCatalogError = null;
