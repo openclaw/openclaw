@@ -134,6 +134,52 @@ const selectHistoryHarness = (
     },
   });
 
+it.each([
+  { local: true, showThinking: true, deltaOnly: false },
+  { local: false, showThinking: false, deltaOnly: false },
+  { local: false, showThinking: false, deltaOnly: true },
+])(
+  "keeps a literal (no output) through final and reload (local=$local, deltaOnly=$deltaOnly)",
+  async ({ local, showThinking, deltaOnly }) => {
+    const event = { sessionKey: mainSession.key, runId: "reply-run" };
+    const text = { type: "text", text: "(no output)" };
+    const message = {
+      role: "assistant",
+      content: showThinking ? [{ type: "thinking", thinking: "Checking" }, text] : [text],
+    };
+    const saved = {
+      ...message,
+      stopReason: "stop",
+      __openclaw: { id: "reply", seq: 1, runId: event.runId },
+    };
+    const h = selectHistoryHarness([saved], {}, { showThinking });
+    const handlers = h.events({ isLocalRunId: () => local });
+    const expectReply = () => {
+      const output = renderChat(h.chatLog);
+      expect(output.match(/\(no output\)/g)).toEqual(["(no output)"]);
+      if (showThinking) {
+        expect(output).toContain("Checking");
+      }
+    };
+    try {
+      if (deltaOnly || showThinking) {
+        handlers.handleChatEvent({ ...event, state: "delta", message });
+      }
+      handlers.handleChatEvent({
+        ...event,
+        state: "final",
+        message: deltaOnly ? { role: "assistant", content: [] } : message,
+      });
+      expectReply();
+      expect(h.client.loadHistory).not.toHaveBeenCalled();
+      expect((await h.loadHistory()).loaded).toBe(true);
+      expectReply();
+    } finally {
+      handlers.dispose();
+    }
+  },
+);
+
 it("retires requester-private text after the history renderer adopts it", async () => {
   const canonical = {
     role: "assistant",
