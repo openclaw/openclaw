@@ -935,13 +935,23 @@ async function summarizeIdleSession(params: {
   if (endedAt === undefined) {
     return { ok: false, error: "no summary request was sent", cancelled: true };
   }
+  const cut = pathEntries.findIndex((entry) => entry.id === result?.firstKeptEntryId);
+  const firstKept =
+    cut < 0
+      ? undefined
+      : pathEntries
+          .slice(cut)
+          .find(
+            (entry) => entry.type !== "custom" || entry.customType !== "openclaw.system-prompt",
+          );
   return {
     ok: true,
     usage,
     ...(result
       ? {
           summary: {
-            result,
+            // Ordinary history reads omit saved prompts, so a summary must not start at one.
+            result: firstKept ? { ...result, firstKeptEntryId: firstKept.id } : result,
             endedAt,
             expiresAt,
             ...(pin.personalProfile ? { personalProfile: pin.personalProfile } : {}),
