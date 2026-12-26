@@ -414,9 +414,9 @@ it.each([
   const context = buildPreparedCliRunContext({
     output: "text",
     provider: "google-gemini-cli",
-    prompt: "ask bob@example.com about @notes.txt and \\@done.txt, a @ b",
     ...(row.limited ? { cliToolAvailability: { native: [], openClaw: [] } } : {}),
   });
+  context.params.prompt = "ask bob@example.com about @notes.txt and \\@done.txt, a @ b";
   context.preparedBackend.backend.imageArg = "@";
   context.params.images = [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }];
   mockOutput(["done"]);
