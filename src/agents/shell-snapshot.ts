@@ -60,7 +60,7 @@ const ZSH_GENERATED_COMPLETION_BODY_PATTERN =
 function buildZshFallbackCaptureCommand(fallbackOutputPath: string): string {
   return [
     "if (( ${+functions[_openclaw_root_completion]} )) 2>/dev/null; then",
-    `  ( set -- "\${(@kv)functions[@]}"; \\disable -f builtin command print alias 2>/dev/null || true; builtin print -rN -- "$(builtin alias -L 2>/dev/null || true)" "$@" ${shQuote(ZSH_FALLBACK_DONE_MARKER)} ) >| ${shQuote(fallbackOutputPath)} 2>/dev/null || true`,
+    `  ( argv=("\${(@kv)functions[@]}"); \\disable -f builtin command print alias 2>/dev/null || true; argv=("$(\\builtin alias -L 2>/dev/null)" "$@") && builtin print -rN -- "$@" ${shQuote(ZSH_FALLBACK_DONE_MARKER)} ) >| ${shQuote(fallbackOutputPath)} 2>/dev/null || true`,
     "fi",
   ].join("\n");
 }

@@ -603,6 +603,8 @@ describe("exec shell snapshots", () => {
         "_openclaw_command_0_001() { printf zeros-ok; }",
         "builtin() { return 1; }",
         "command() { return 1; }",
+        'set() { \\builtin set "$@"; }',
+        "alias builtin=false",
         "printdoc() {",
         "  cat <<'END'",
         "before",
