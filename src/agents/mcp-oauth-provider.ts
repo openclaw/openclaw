@@ -43,6 +43,13 @@ export type McpOAuthConfig = {
 
 export class McpOAuthClientConfigError extends Error {
   override name = "McpOAuthClientConfigError";
+
+  constructor(
+    message: string,
+    readonly reason?: "secret-unavailable",
+  ) {
+    super(message);
+  }
 }
 
 export function withConfiguredMcpOAuthAuthorizationServer(
@@ -120,6 +127,7 @@ function resolveConfiguredClientSecret(serverName: string, secret: unknown): str
   throw new McpOAuthClientConfigError(
     `MCP server "${serverName}": ${path}${ref ? ` (${secretRefKey(ref)})` : ""} is not resolved. ` +
       "Make the secret available, then run openclaw secrets reload or restart the Gateway.",
+    "secret-unavailable",
   );
 }
 

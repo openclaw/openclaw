@@ -7,6 +7,7 @@ import {
   requesterMcpOAuthStoreKeyPrefix,
 } from "../agents/mcp-oauth-identity.js";
 import { MCP_OAUTH_LINK_CALLBACK_PATH } from "../agents/mcp-oauth-link.js";
+import { McpOAuthClientConfigError } from "../agents/mcp-oauth-provider.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
 import { completeOAuthCallback } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
@@ -45,6 +46,13 @@ const CERTIFICATE_RECOVERY_HTML = renderOAuthPage({
   message:
     "Fix the certificate. If a private CA issued it, set NODE_EXTRA_CA_CERTS to that CA’s PEM file before OpenClaw starts, then ask the bot to connect again.",
 });
+const SECRET_RECOVERY_HTML = renderOAuthPage({
+  title: "Sign-in needs the app secret",
+  heading: "OpenClaw couldn’t read the OAuth app secret",
+  state: "error",
+  message:
+    "Ask the Gateway administrator to restore the OAuth app secret, then ask the bot to connect again.",
+});
 
 type CallbackLog = Pick<Console, "warn">;
 
@@ -54,6 +62,15 @@ function respondHtml(res: ServerResponse, status: number, body: string): void {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Content-Security-Policy", OAUTH_PAGE_CSP);
   res.end(body);
+}
+
+function sharedServerFailurePage(error: unknown): string {
+  if (error instanceof McpOAuthClientConfigError && error.reason === "secret-unavailable") {
+    return SECRET_RECOVERY_HTML;
+  }
+  return findMcpOAuthTransportError(error)?.reason === "tls-certificate"
+    ? CERTIFICATE_RECOVERY_HTML
+    : RETRY_HTML;
 }
 
 function isPerRequesterServer(server: Record<string, unknown>): boolean {
@@ -179,12 +196,7 @@ export async function handleMcpOAuthCallback(
     params.log.warn(
       `MCP OAuth callback failed for server "${configuredServer.serverName}": ${formatErrorMessage(error)}`,
     );
-    const certificateRefusal = findMcpOAuthTransportError(error)?.reason === "tls-certificate";
-    respondHtml(
-      res,
-      400,
-      sharedServer && certificateRefusal ? CERTIFICATE_RECOVERY_HTML : RETRY_HTML,
-    );
+    respondHtml(res, 400, sharedServer ? sharedServerFailurePage(error) : RETRY_HTML);
   }
   return true;
 }

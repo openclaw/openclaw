@@ -4,7 +4,9 @@ import {
   operatorMcpOAuthIdentity,
   requesterMcpOAuthStoreKeyPrefix,
 } from "../agents/mcp-oauth-identity.js";
+import { McpOAuthClientConfigError } from "../agents/mcp-oauth-provider.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { SecretRef } from "../config/types.secrets.js";
 
 const mocks = vi.hoisted(() => ({
   complete: vi.fn(),
@@ -32,6 +34,10 @@ const STORE_KEY = `${requesterMcpOAuthStoreKeyPrefix("calendar", SERVER_URL)}fed
 const SHARED_STORE_KEY = operatorMcpOAuthIdentity("calendar", SERVER_URL).storeKey;
 const AUTHORIZATION_URL =
   "https://accounts.example.com/authorize?state=state-1234567890&client_id=openclaw";
+const SHARED_PENDING = {
+  lastAuthorizationUrl: AUTHORIZATION_URL,
+  redirectUrl: "http://127.0.0.1:18790/oauth/mcp/callback",
+};
 const server = {
   url: SERVER_URL,
   transport: "streamable-http",
@@ -43,15 +49,25 @@ function callbackConfig(serverName = "calendar"): OpenClawConfig {
   return { mcp: { servers: { [serverName]: server } } };
 }
 
-function sharedCallbackConfig(): OpenClawConfig {
+function sharedCallbackConfig(clientSecret?: SecretRef): OpenClawConfig {
   return {
+    secrets: {
+      providers: {
+        private_vault: { source: "file", path: "/synthetic/private-secret", mode: "singleValue" },
+      },
+    },
     mcp: {
       servers: {
         calendar: {
+          ...(clientSecret ? { enabled: false } : {}),
           url: SERVER_URL,
           transport: "streamable-http",
           auth: "oauth",
-          oauth: { clientId: "synthetic-client", issuer: "https://accounts.example.com" },
+          oauth: {
+            clientId: "synthetic-client",
+            issuer: "https://accounts.example.com",
+            ...(clientSecret ? { clientSecret } : {}),
+          },
         },
       },
     },
@@ -169,10 +185,7 @@ it.each(["provider", "exchange"])("does not expose %s failures", async (source) 
 
 it("shows fixed certificate recovery for a validated shared callback", async () => {
   mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
-  mocks.readStore.mockResolvedValue({
-    lastAuthorizationUrl: AUTHORIZATION_URL,
-    redirectUrl: "http://127.0.0.1:18790/oauth/mcp/callback",
-  });
+  mocks.readStore.mockResolvedValue(SHARED_PENDING);
   mocks.complete.mockRejectedValue(
     new McpOAuthTransportError(
       "certificate failure at https://private.example/token (SYNTHETIC_CERT_CODE)",
@@ -189,6 +202,41 @@ it("shows fixed certificate recovery for a validated shared callback", async () 
     /private\.example|SYNTHETIC_CERT_CODE|authorization-code|calendar|synthetic-client/,
   );
   expect(result.warn).toHaveBeenCalledOnce();
+});
+
+it("asks for the app secret when a session's server cannot read it, before using the code", async () => {
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  mocks.readStore.mockResolvedValue(SHARED_PENDING);
+  const config = sharedCallbackConfig({
+    source: "file",
+    provider: "private_vault",
+    id: "value",
+  });
+
+  const result = await dispatch(undefined, { config });
+
+  expectPage(result, 400, "Ask the Gateway administrator to restore the OAuth app secret");
+  expect(result.response.getBody()).toContain("ask the bot to connect again");
+  expect(result.response.getBody()).not.toMatch(
+    /private_vault|private-secret|clientSecret|authorization-code|state-1234567890|calendar|synthetic-client/,
+  );
+  expect(mocks.complete).not.toHaveBeenCalled();
+  expect(result.warn).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("SecretRef is unresolved (file:private_vault:value)"),
+  );
+});
+
+it("keeps other client configuration failures generic", async () => {
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  mocks.readStore.mockResolvedValue(SHARED_PENDING);
+  mocks.complete.mockRejectedValue(
+    new McpOAuthClientConfigError("The discovered issuer does not match for private.example"),
+  );
+
+  const result = await dispatch(undefined, { config: sharedCallbackConfig() });
+
+  expectPage(result, 400, "Sign-in didn’t complete");
+  expect(result.response.getBody()).not.toMatch(/app secret|issuer|private\.example/);
 });
 
 it("keeps certificate failures generic for requester callbacks", async () => {

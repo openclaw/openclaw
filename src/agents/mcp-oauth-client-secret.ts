@@ -40,6 +40,7 @@ export async function resolveMcpOAuthClientSecret<Server extends Record<string, 
       isSecretRef(ref) && ref.source === "env" && !process.env[ref.id]?.trim()
         ? `Set the missing environment variable ${ref.id} to the app secret, then try signing in again.`
         : `${unresolvedRefReason ?? `${path} is empty.`} Check the saved app secret, then try again.`,
+      "secret-unavailable",
     );
   }
   registerSecretValueForRedaction(clientSecret);

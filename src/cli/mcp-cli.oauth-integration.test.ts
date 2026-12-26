@@ -19,6 +19,7 @@ import {
   operatorMcpOAuthIdentity,
   requesterMcpOAuthIdentity,
 } from "../agents/mcp-oauth-identity.js";
+import { startOperatorMcpOAuthLink } from "../agents/mcp-oauth-link.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
 import { readMcpOAuthCredentialsStatus, resolveMcpOAuthAccessToken } from "../agents/mcp-oauth.js";
 import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
@@ -32,6 +33,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import * as gatewayLock from "../infra/gateway-lock.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { defaultRuntime } from "../runtime.js";
+import { prepareSecretsRuntimeSnapshot } from "../secrets/runtime.js";
 import { withOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -507,6 +509,71 @@ it("asks for a new sign-in when the client ID changes while consent is pending",
     }
   });
 });
+
+it.each([
+  { server: "enabled in one session", enabled: false },
+  { server: "enabled for everyone, after a restart", enabled: true },
+])(
+  "asks for the app secret on the callback page and completes a new link once it is back: $server",
+  async ({ enabled }) => {
+    await withTempHome("openclaw-mcp-callback-secret-", async () => {
+      const fixture = await startOAuthFixture({ registered: true });
+      const { issuer, tokenRequests } = fixture;
+      const server = {
+        enabled,
+        url: `${issuer}/mcp`,
+        transport: "streamable-http",
+        auth: "oauth",
+        oauth: { clientId, issuer, clientSecret: secretRef },
+      } as const;
+      const load = async (secret: string | undefined) => {
+        vi.stubEnv(secretRef.id, secret);
+        const snapshot = await prepareSecretsRuntimeSnapshot({
+          config: { mcp: { servers: { fixture: server } } },
+          includeAuthStoreRefs: false,
+          allowUnavailableSecretOwners: true,
+        });
+        return snapshot.config;
+      };
+      const consent = async (cfg: OpenClawConfig) => {
+        const link = await startOperatorMcpOAuthLink({
+          cfg,
+          serverName: "fixture",
+          serverEnabled: true,
+        });
+        if (link.status !== "redirect") {
+          throw new Error("Expected a sign-in link");
+        }
+        const response = await fetch(link.authorizationUrl, { redirect: "manual" });
+        return new URL(response.headers.get("location") ?? expect.fail("Missing callback"));
+      };
+      const finish = async (callback: URL, config: OpenClawConfig) => {
+        const response = createResponse();
+        const path = callback.pathname + callback.search;
+        await handleMcpOAuthCallback(createRequest({ path }), response.res, {
+          config,
+          log: { warn: vi.fn() },
+        });
+        return { status: response.res.statusCode, body: response.getBody() };
+      };
+      try {
+        const callback = await consent(await load(clientSecret));
+        expect(await finish(callback, await load(undefined))).toEqual({
+          status: 400,
+          body: expect.stringContaining("restore the OAuth app secret"),
+        });
+        expect(tokenRequests).toEqual([]);
+
+        const restored = await load(clientSecret);
+        expect(await finish(await consent(restored), restored)).toMatchObject({ status: 200 });
+        expect(tokenRequests).toHaveLength(1);
+      } finally {
+        vi.unstubAllEnvs();
+        await fixture.close();
+      }
+    });
+  },
+);
 
 const missingSecret = `Set the missing environment variable ${secretRef.id}`;
 
