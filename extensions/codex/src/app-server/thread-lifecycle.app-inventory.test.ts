@@ -300,7 +300,9 @@ describe("Codex app inventory across physical process restart", () => {
                     : null,
                   tools: {},
                 },
-              ],
+              ].filter(
+                (server) => !requestParams.serverName || server.name === requestParams.serverName,
+              ),
               nextCursor: null,
             };
           }
@@ -376,7 +378,7 @@ describe("Codex app inventory across physical process restart", () => {
         abort,
         faults,
         abandonClient,
-        run: () =>
+        run: (legacy = false) =>
           startOrResumeThreadImpl({
             client: fake.client,
             abandonClient,
@@ -390,7 +392,7 @@ describe("Codex app inventory across physical process restart", () => {
             nativeCodeModeEnabled: !scheduled,
             ...(scheduled ? { webSearchAllowed: false, persistentWebSearchAllowed: false } : {}),
             hostSystemAgentActive: false,
-            pluginThreadConfig: provider(),
+            pluginThreadConfig: legacy ? undefined : provider(),
           }),
       };
     }
@@ -421,6 +423,58 @@ describe("Codex app inventory across physical process restart", () => {
       },
     };
   }
+
+  it.each([
+    { loaded: false, config: {} },
+    { loaded: true, config: {} },
+    { loaded: false, config: { codexPlugins: { enabled: false } } },
+    { loaded: true, config: { codexPlugins: { enabled: false } } },
+  ])(
+    "verifies denial on an unstamped thread (loaded=$loaded, $config)",
+    async ({ loaded, config }) => {
+      const f = await fixture(false, config);
+      const original = await f.createProcess();
+      const first = await original.run(true);
+      expect(f.readBinding()?.pluginAppsFingerprint).toBeUndefined();
+      const previous = original.loadedThreads.get(first.threadId)!;
+      expect(previous["features.apps"]).not.toBe(false);
+      original.close();
+      f.restartStore();
+      const next = await f.createProcess(first.threadId);
+      if (loaded) {
+        next.loadedThreads.set(first.threadId, previous);
+      }
+      next.faults.beforeMcpAttestation = async () => {
+        expect(f.readBinding()?.pluginAppsFingerprint).toBeUndefined();
+      };
+      const second = await next.run();
+      expect(next.loadedThreads.get(second.threadId)).toMatchObject({
+        "features.apps": false,
+        apps: { _default: { enabled: false } },
+      });
+      expect(second.threadId === first.threadId).toBe(!loaded);
+      expect(f.readBinding()).toMatchObject({
+        threadId: second.threadId,
+        pluginAppsFingerprint: expect.any(String),
+      });
+      expect(f.calls.some((call) => call.method === "thread/resume")).toBe(true);
+    },
+  );
+
+  it("leaves the old binding unstamped when the app server cannot confirm denial", async () => {
+    const f = await fixture(false, {});
+    const original = await f.createProcess();
+    const first = await original.run(true);
+    original.close();
+    f.restartStore();
+    const next = await f.createProcess(first.threadId);
+    next.faults.beforeMcpAttestation = async () => {
+      throw new Error("app status unavailable");
+    };
+    await expect(next.run()).rejects.toThrow("app status unavailable");
+    expect(f.readBinding()?.threadId).toBe(first.threadId);
+    expect(f.readBinding()?.pluginAppsFingerprint).toBeUndefined();
+  });
 
   async function continuation(
     scheduled: boolean,

@@ -33,10 +33,10 @@ import {
   buildCodexPluginThreadConfig,
   buildCodexPluginThreadConfigInputFingerprint,
   buildCodexPluginThreadConfigTimeoutFallback,
+  intersectCodexPluginAppPolicyContext,
   isCodexPluginThreadBindingStale,
   mergeCodexThreadConfigs,
   refreshCodexPluginAppApprovalPolicy,
-  shouldBuildCodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
 import { preparePluginThreadConfigForTest } from "./plugin-thread-config.test-helpers.js";
 import type {
@@ -827,7 +827,6 @@ describe("Codex plugin thread config", () => {
       allow_all_plugins: true,
       allow_destructive_actions: false,
     });
-    expect(shouldBuildCodexPluginThreadConfig(pluginConfig)).toBe(true);
     const installedParams: CodexAppServerRequestParams<"app/installed">[] = [];
     const accountApps = [
       { ...appInfo("chatgpt-meetings", true), name: "ChatGPT Meetings" },
@@ -1437,21 +1436,6 @@ describe("Codex plugin thread config", () => {
   );
 
   it("does not let per-plugin enablement override disabled native plugin support", async () => {
-    expect(
-      shouldBuildCodexPluginThreadConfig({
-        codexPlugins: {
-          enabled: false,
-          plugins: {
-            "google-calendar": {
-              enabled: true,
-              marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-              pluginName: "google-calendar",
-            },
-          },
-        },
-      }),
-    ).toBe(true);
-
     const config = await buildCodexPluginThreadConfig({
       pluginConfig: {
         codexPlugins: {
@@ -2524,10 +2508,27 @@ describe("Codex plugin thread config", () => {
     { name: "changed input", missing: false, enabled: true, current: "input-2", stale: true },
     { name: "unchanged input", missing: false, enabled: true, current: "input-1", stale: false },
     { name: "disabled plugins", missing: false, enabled: false, current: undefined, stale: true },
-  ])("marks $name stale=$stale", ({ missing, enabled, current, stale }) => {
+    {
+      name: "unstamped binding under deny-all",
+      missing: true,
+      enabled: true,
+      denied: true,
+      current: "input-2",
+      stale: false,
+    },
+    {
+      name: "stamped binding under deny-all",
+      missing: false,
+      enabled: true,
+      denied: true,
+      current: "input-2",
+      stale: true,
+    },
+  ])("marks $name stale=$stale", ({ missing, enabled, denied, current, stale }) => {
     expect(
       isCodexPluginThreadBindingStale({
         codexPluginsEnabled: enabled,
+        appsDenied: denied,
         currentInputFingerprint: current,
         ...(!missing
           ? {
@@ -2773,5 +2774,62 @@ describe("Codex native app approval settings", () => {
     }
     expect(config.diagnostics).toEqual([]);
     expect(replay.diagnostics).toEqual([]);
+  });
+});
+
+describe("intersectCodexPluginAppPolicyContext", () => {
+  const app = (configKey: string, allowDestructiveActions: boolean) => ({
+    configKey,
+    marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
+    pluginName: configKey,
+    allowDestructiveActions,
+    mcpServerNames: [],
+  });
+
+  it("keeps current limits for apps the saved grant also had", () => {
+    const current = {
+      fingerprint: "current",
+      apps: { shared: app("work", false), added: app("work", false) },
+      pluginAppIds: { work: ["shared", "added"] },
+    };
+    const saved = {
+      fingerprint: "saved",
+      apps: { shared: app("old", true), removed: app("old", true) },
+      pluginAppIds: { old: ["shared", "removed"] },
+    };
+    expect(intersectCodexPluginAppPolicyContext(current, saved)).toEqual({
+      fingerprint: "current",
+      apps: {
+        shared: { ...app("work", false), allowOpenWorld: true, destructiveApprovalMode: "deny" },
+      },
+      pluginAppIds: { work: ["shared"] },
+    });
+  });
+
+  it("never loosens a saved limit", () => {
+    const readOnlyTools = { read: { enabled: true } };
+    const current = {
+      fingerprint: "current",
+      apps: { shared: { ...app("work", true), destructiveApprovalMode: "allow" as const } },
+      pluginAppIds: { work: ["shared"] },
+    };
+    const saved = {
+      fingerprint: "saved",
+      apps: {
+        shared: {
+          ...app("work", false),
+          allowOpenWorld: false,
+          destructiveApprovalMode: "ask" as const,
+          readOnlyTools,
+        },
+      },
+      pluginAppIds: { work: ["shared"] },
+    };
+    expect(intersectCodexPluginAppPolicyContext(current, saved).apps.shared).toMatchObject({
+      allowDestructiveActions: false,
+      allowOpenWorld: false,
+      destructiveApprovalMode: "ask",
+      readOnlyTools,
+    });
   });
 });

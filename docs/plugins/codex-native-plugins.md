@@ -262,6 +262,11 @@ without a matching plugin package:
 }
 ```
 
+Upgrading: earlier releases let Codex's own defaults expose connected account
+apps when `codexPlugins` was left out of the config. OpenClaw now applies the
+documented default in that case, so those apps disappear from the agent's tools
+on its next turn. If your agents relied on them, add the opt-in above.
+
 `allow_all_plugins: true` admits only apps that are accessible to the account and
 that Codex confirms are enabled and callable. It does not install, authenticate,
 or enable apps. Existing threads keep their app set; use `/new`, `/reset`, or a
@@ -278,6 +283,8 @@ OpenClaw gives each Codex thread a restrictive `config.apps` patch: `_default` i
 disabled with `open_world_enabled: false`, and only apps from enabled plugins or
 `allow_all_plugins` are enabled, with `open_world_enabled: true`. There is no
 plugin-level open-world setting and no per-plugin list of denied tool names.
+Leaving `codexPlugins` out, or setting `codexPlugins.enabled: false`, also turns
+off Codex's `features.apps`, so the thread lists no connected account apps.
 
 `destructive_enabled` follows the effective `allow_destructive_actions` value:
 `true`, `"auto"`, and `"ask"` set it to `true`; `false` sets it to `false`.
