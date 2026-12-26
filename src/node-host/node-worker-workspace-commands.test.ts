@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -14,6 +14,20 @@ import { runWorkspaceCommand } from "./node-worker-workspace-commands.js";
 import { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("runs internal node commands in standalone script mode", async () => {
+  vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+  const root = tempDirs.make("workspace-standalone-");
+  await expect(
+    runWorkspaceCommand({
+      workspaceDir: root,
+      homeDir: root,
+      argv: ["node", "-e", "process.stdout.write(process.env.BUN_BE_BUN ?? 'unset')"],
+    }),
+  ).resolves.toBe("1");
+});
 
 it("preserves the shipped refresh command identity", () => {
   expect(createHash("sha256").update(AUTHENTICATED_REF_REFRESH_JS).digest("hex")).toBe(

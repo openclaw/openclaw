@@ -4,6 +4,7 @@ import {
   createAgentRunRestartAbortError,
   createAgentRunSupersededAbortError,
   createCausedAbortError,
+  isAgentRunRestartAbortReason,
 } from "../agents/run-termination.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
@@ -24,6 +25,7 @@ import {
 } from "./session-controller.mailbox-source.js";
 import {
   getAttachedBackend,
+  hasReplyOperationExecutionStarted,
   isReplyOperationAbortable,
   isCurrentSessionControllerOperation,
 } from "./session-controller.state.js";
@@ -307,11 +309,18 @@ function applySessionControllerStop(
     const hadResult = Boolean(operation?.result);
     const wasRetiring = input.retirementRequested;
     const wasAborted = input.abortSignal.aborted;
+    const inputReason =
+      sourceCause === "reset" &&
+      isAgentRunRestartAbortReason(reason) &&
+      (!operation ||
+        (!hasReplyOperationExecutionStarted(operation) && !getAttachedBackend(operation)))
+        ? createAgentRunDirectAbortError("reset")
+        : reason;
     const cancel = once(
       () =>
         abortSessionControllerInput(
           input,
-          reason ??
+          inputReason ??
             (operation
               ? createAgentRunDirectAbortError(sourceCause)
               : createCausedAbortError(sourceCause)),

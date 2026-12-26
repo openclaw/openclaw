@@ -66,7 +66,10 @@ export function readOpenAIModelAccessPrograms(
   });
 }
 
-export function buildOpenAICodexReadyOutcome(rows: readonly unknown[]): ProviderCatalogOutcome {
+export function buildOpenAICodexReadyOutcome(
+  rows: readonly unknown[],
+  models: ModelProviderConfig["models"],
+): ProviderCatalogOutcome {
   const modelServiceTiers = readOpenAIModelServiceTiers(rows, {
     api: "openai-chatgpt-responses",
     baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
@@ -80,6 +83,16 @@ export function buildOpenAICodexReadyOutcome(rows: readonly unknown[]): Provider
   return {
     provider: "openai",
     status: "ready",
+    modelAudioInput: {
+      api: "openai-chatgpt-responses",
+      baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
+      byModel: Object.fromEntries(
+        models.map((model) => [
+          model.id,
+          model.inference?.audioInput !== false && model.input.includes("audio"),
+        ]),
+      ),
+    },
     ...(modelServiceTiers.length ? { modelServiceTiers } : {}),
     ...(modelAccessPrograms.length ? { modelAccessPrograms } : {}),
     listedModelIds: rows.flatMap((row) => {

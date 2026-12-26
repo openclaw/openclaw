@@ -280,15 +280,17 @@ async function startConnectProxy(connectTarget: string) {
   };
 }
 
-afterEach(async () => {
-  for (const stop of cleanup.splice(0).toReversed()) {
-    await stop();
-  }
-  vi.restoreAllMocks();
-  await closeOpenClawStateDatabaseAsync();
-  vi.unstubAllEnvs();
-});
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker((removeTempDirs) =>
+  afterEach(async () => {
+    for (const stop of cleanup.splice(0).toReversed()) {
+      await stop();
+    }
+    vi.restoreAllMocks();
+    await closeOpenClawStateDatabaseAsync();
+    vi.unstubAllEnvs();
+    removeTempDirs();
+  }),
+);
 
 describe("startDebugProxyServer", () => {
   it("masks a short request credential only in its exchange's stored previews and headers", async () => {

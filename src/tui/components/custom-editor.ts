@@ -44,6 +44,7 @@ type EditorRuntimeInternals = {
   cancelAutocomplete?: () => void;
   autocompleteList?: { getSelectedItem: () => AutocompleteItem | null };
   renderedAutocompleteHeight?: number;
+  isOnFirstVisualLine?: () => boolean;
 };
 
 function isEditorRuntimeState(value: unknown): value is EditorRuntimeState {
@@ -139,9 +140,12 @@ export class CustomEditor extends Editor {
   onPasteImage?: () => void;
   onBracketedPaste?: (content: string) => boolean;
   onBackspaceEmpty?: () => boolean;
+  onRecallQueued?: () => boolean;
+  onSendNow?: () => boolean;
   shouldSubmitAutocomplete?: (text: string) => boolean;
   emojiShortcodesEnabled = true;
 
+  private pendingCtrlX = false;
   private readonly emojiResolver = createTuiEmojiResolver();
 
   private editorInternals(): EditorRuntimeInternals | undefined {
@@ -223,6 +227,14 @@ export class CustomEditor extends Editor {
       return;
     }
 
+    if (this.pendingCtrlX) {
+      this.pendingCtrlX = false;
+      if (matchesKey(data, Key.ctrl("s")) && this.onSendNow) {
+        this.onSendNow();
+        return;
+      }
+    }
+
     const internals = this.editorInternals();
     if (
       this.onBracketedPaste &&
@@ -248,9 +260,9 @@ export class CustomEditor extends Editor {
 
     if (
       this.onBackspaceEmpty &&
+      matchesKey(data, Key.backspace) &&
       this.getText().length === 0 &&
       !this.isShowingAutocomplete() &&
-      matchesKey(data, Key.backspace) &&
       this.onBackspaceEmpty()
     ) {
       if (internals && internals.jumpMode != null) {
@@ -290,6 +302,16 @@ export class CustomEditor extends Editor {
       return;
     }
 
+    if (this.onSendNow && !this.isShowingAutocomplete()) {
+      if (matchesKey(data, Key.ctrl("x"))) {
+        this.pendingCtrlX = true;
+        return;
+      }
+      if (matchesKey(data, Key.ctrl("enter")) && this.onSendNow()) {
+        return;
+      }
+    }
+
     const altGrPrintable = decodeAltGrPrintable(data);
     if (altGrPrintable !== undefined) {
       if (this.tryCompleteClosingEmojiShortcode(altGrPrintable)) {
@@ -304,6 +326,17 @@ export class CustomEditor extends Editor {
     }
 
     const keybindings = getKeybindings();
+    if (
+      this.onRecallQueued &&
+      !this.isShowingAutocomplete() &&
+      keybindings.matches(data, "tui.editor.cursorUp") &&
+      this.getCursor().line === 0 &&
+      internals?.isOnFirstVisualLine?.() !== false &&
+      this.onRecallQueued()
+    ) {
+      return;
+    }
+
     if (
       this.isShowingAutocomplete() &&
       keybindings.matches(data, "tui.select.confirm") &&

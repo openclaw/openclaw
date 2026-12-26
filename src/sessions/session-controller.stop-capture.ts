@@ -7,6 +7,7 @@ import {
   captureSessionControllerEffects,
   type CapturedSessionControllerEffect,
 } from "./session-controller.lifecycle-work.js";
+import { hasEarlierWaitingInput } from "./session-controller.mailbox-source.js";
 import {
   captureSessionControllerSourceSettlement,
   type SessionControllerInput,
@@ -44,6 +45,30 @@ function isStandaloneStopEffect(
         run.controlUiVisible !== false &&
         !rpcSourcesByRunId.has(run.runId)))
   );
+}
+
+export function isPreparingAgentInput(input: SessionControllerInput): boolean {
+  if (input.phase !== "preparing" || input.custody.enqueued || hasEarlierWaitingInput(input)) {
+    return false;
+  }
+  const active = input.mailbox.owner.active;
+  if (active && active !== input.claim?.operation) {
+    return false;
+  }
+  const writer = input.mailbox.claim;
+  if (writer && writer !== input.claim && !writer.released && !writer.operation?.result) {
+    return false;
+  }
+  for (const effect of input.mailbox.owner.lifecycle?.effects ?? []) {
+    if (
+      effect.sourceInput === input &&
+      effect.producer === "agent-rpc" &&
+      effect.phase === "acquired"
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function inputMatchesStopIncarnation(
@@ -129,7 +154,8 @@ export function captureSessionControllerStop(params: {
         ) {
           continue;
         }
-        const active = input.claim !== undefined || input.phase === "injecting";
+        const active =
+          input.claim !== undefined || input.phase === "injecting" || isPreparingAgentInput(input);
         if (active ? params.includeActive !== false : params.includeQueued !== false) {
           inputs.add(input);
         }
@@ -143,7 +169,11 @@ export function captureSessionControllerStop(params: {
     const operation = input.claim?.operation;
     if (!operation) {
       if (!input.custody.cancellationRetired && input.phase !== "consumed") {
-        if ((input.claim && !input.claim.released) || input.phase === "injecting") {
+        if (
+          (input.claim && !input.claim.released) ||
+          input.phase === "injecting" ||
+          isPreparingAgentInput(input)
+        ) {
           selectedInputs.push(input);
         } else {
           queuedInputs.push(input);
@@ -170,6 +200,7 @@ export function captureSessionControllerStop(params: {
   let settled: Promise<void> | undefined;
   const isPending = (input: SessionControllerInput) =>
     !input.claim &&
+    !isPreparingAgentInput(input) &&
     input.phase !== "injecting" &&
     input.phase !== "consumed" &&
     !input.custody.cancellationRetired &&

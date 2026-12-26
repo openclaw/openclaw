@@ -10,7 +10,10 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
-import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  createMockPluginRegistry,
+  loadUserTurnTranscriptRecorderFactoryForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -38,6 +41,7 @@ import {
 } from "./transcript-history-projection.js";
 import {
   codexTranscriptMirrorRuntime,
+  createCodexAppServerUserMessagePersistenceNotifier,
   importCodexThreadHistoryToTranscript,
   mirrorPromptAtTurnStartBestEffort,
 } from "./transcript-mirror.js";
@@ -675,6 +679,65 @@ describe("mirrorTranscript", () => {
   describe("projected transcript persistence", () => {
     registerCodexEventProjectorTestLifecycle();
 
+    it.each(["active", "blocked", "lost"] as const)(
+      "confirms a recording after annotation fails only if admission remains active (%s)",
+      async (admission) => {
+        const target = await createTarget("openclaw-codex-recording-annotation-");
+        const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+        const recorder = createRecorder({
+          input: { text: "recording" },
+          target: { ...target, sessionEntry: undefined },
+          message: {
+            role: "user",
+            content: "recording",
+            timestamp: 1,
+            __openclaw: {
+              chatSendRuntime: { recordingRevision: "recording" },
+              media: [
+                { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true },
+              ],
+            },
+          },
+        });
+        await recorder.persistApproved();
+        expect(recorder.getPersistedMessage?.()?.excludeFromContext).toBe(true);
+        const onUserMessagePersisted = vi.fn();
+        const annotateCurrentUserTurn = vi.fn(async () => {
+          if (admission === "blocked") {
+            recorder.markBlocked();
+          } else if (admission === "lost") {
+            vi.spyOn(recorder, "getAdmissionReceipt").mockReturnValue(undefined);
+          }
+          throw new Error("annotation unavailable");
+        });
+        const params = await projectorParams(target, {
+          userTurnTranscriptRecorder: recorder,
+          hostCapabilities: createCodexTestHostCapabilities({ annotateCurrentUserTurn }),
+          onUserMessagePersisted,
+        });
+        const notifyUserMessagePersisted =
+          createCodexAppServerUserMessagePersistenceNotifier(params);
+        await mirrorPromptAtTurnStartBestEffort({
+          ...settlementOptionsForPrompt(params),
+          notifyUserMessagePersisted,
+          upstreamUserText: "recording",
+        });
+        await recorder.waitForRuntimePersistence();
+        expect(annotateCurrentUserTurn).toHaveBeenCalledOnce();
+        if (admission === "active") {
+          await settle(params, snapshot([mirroredUser("recording", "turn-1:prompt")]), {
+            notifyUserMessagePersisted,
+          });
+        }
+        expect(onUserMessagePersisted).toHaveBeenCalledTimes(admission === "active" ? 1 : 0);
+        const messages = await readTranscriptMessages(target);
+        expect(messages).toHaveLength(1);
+        expect(asOptionalRecord(messages[0])?.excludeFromContext).toBe(
+          admission === "active" ? undefined : true,
+        );
+      },
+    );
+
     it.each([false, true])(
       "freezes receipt occurrences before continuation arrives (retry=%s)",
       async (retry) => {
@@ -1214,6 +1277,7 @@ describe("coordination transcript visibility", () => {
         message: castAgentMessage({
           ...(event as { message: Record<string, unknown> }).message,
           display: true,
+          excludeFromContext: undefined,
         }),
       }));
       await mirrorPromptAtTurnStartBestEffort({
@@ -1231,8 +1295,9 @@ describe("coordination transcript visibility", () => {
       await expectHistory([
         ["user", params.prompt],
         ["assistant", "progress"],
-        ["assistant", "answer"],
+        ...(privateCompletion ? [] : [["assistant", "answer"] satisfies [string, string]]),
       ]);
+      expect((await readMirrorMessages(target)).at(-1)).toEqual(row("assistant", "answer"));
     },
   );
 });

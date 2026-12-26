@@ -17,7 +17,7 @@ registerEnglishCatalog(registerModelControlsEnglish);
 
 const EFFORT_GAUGE_PATH = "M3.34 17a10 10 0 1 1 17.32 0";
 
-const ChatEffortPickerPanel = lazy(() => import("./chat-effort-picker-panel.tsx"), {
+export const ChatEffortPickerPanel = lazy(() => import("./chat-effort-picker-panel.tsx"), {
   export: "ChatEffortPickerPanel",
 });
 

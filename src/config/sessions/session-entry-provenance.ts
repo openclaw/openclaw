@@ -56,28 +56,6 @@ export function sessionIsolationProfileId(actor: CreatorInput | undefined): stri
   return actor?.type === "human" && actor.source === "profile" ? actor.id : undefined;
 }
 
-export function isOwnerOrchestratorSession(
-  source: {
-    createdVia?: SessionCreatedVia;
-    createdActor?: SessionCreatedActor;
-    spawnedBy?: string;
-    parentSessionKey?: string;
-    sandbox?: "required";
-    incognito?: boolean;
-  },
-  profileId: string,
-): boolean {
-  return (
-    source.createdVia === "operator" &&
-    !source.createdActor?.delegatedBy &&
-    sessionIsolationProfileId(source.createdActor) === profileId &&
-    !source.spawnedBy &&
-    !source.parentSessionKey &&
-    !source.sandbox &&
-    !source.incognito
-  );
-}
-
 export function attributeDelegatedSessionCreator(
   actor: SessionCreatedActor | undefined,
   requesterProfileId?: string,

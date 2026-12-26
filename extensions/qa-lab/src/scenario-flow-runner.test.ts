@@ -270,7 +270,15 @@ type GoalFlowOrder = {
   deliveries?: { at: number; text: string; to?: string; replyToId?: string; deleted?: boolean }[];
   edits?: { messageIndex: number; at: number; text: string }[];
   continueReply?: string;
+  successorReply?: { at: number; text: string; replyTo?: string };
+  interveningRun?: boolean;
   rejectedReplies?: string[];
+};
+
+const successorGoalOrder: GoalFlowOrder = {
+  continueStartedAt: 1000,
+  receipt: { at: 1090, runId: "successor-run" },
+  successorReply: { at: 1100, text: goalDone },
 };
 
 const automaticGoalOrder: GoalFlowOrder = {
@@ -289,6 +297,7 @@ function runGoalFlow(order: GoalFlowOrder) {
     ctimeMs: beforeRewrite === undefined ? (order.artifactChangedAt ?? mtimeMs) : mtimeMs,
   });
   const sessionListCalls: string[] = [];
+  let successorPending = false;
   const hasContinued = () =>
     state.getSnapshot().messages.some((m) => m.direction === "inbound" && m.text === "continue");
   const result = runLoadedScenarioFlow("goal-followthrough-live", {
@@ -333,15 +342,34 @@ function runGoalFlow(order: GoalFlowOrder) {
               return { items: order.nativeApproval === "denied" ? [denied] : [] };
             }
             sessionListCalls.push(method);
+            const successorActive = successorPending;
+            if (successorPending && order.successorReply) {
+              successorPending = false;
+              state.addOutboundMessage({
+                accountId: "qa-channel",
+                to: goalTarget,
+                text: order.successorReply.text,
+                replyToId: state
+                  .getSnapshot()
+                  .messages.find(
+                    (message) =>
+                      order.successorReply?.replyTo !== undefined &&
+                      message.text.startsWith(order.successorReply.replyTo),
+                  )?.id,
+                timestamp: order.successorReply.at,
+              });
+            }
             const completedAt =
-              hasContinued() && order.goalStatus !== "active"
+              hasContinued() && !successorActive && order.goalStatus !== "active"
                 ? (order.sessionCompletedAt ?? order.receipt?.completedAt ?? order.receipt?.at)
                 : undefined;
             return {
               sessions: [
                 {
                   key: sessionKey,
-                  hasActiveRun: order.goalStatus !== "complete" && sessionListCalls.length === 1,
+                  hasActiveRun:
+                    successorActive ||
+                    (order.goalStatus !== "complete" && sessionListCalls.length === 1),
                   goal: {
                     id: "goal-1",
                     status: order.goalStatus ?? (completedAt === undefined ? "active" : "complete"),
@@ -467,11 +495,14 @@ function runGoalFlow(order: GoalFlowOrder) {
           { message: completionMessage },
           terminal(runId, receipt.finalText ?? goalDone),
         ];
+        const continued = terminal("continue-run", order.continueReply ?? goalDone);
+        if (order.successorReply) {
+          const intervening = order.interveningRun ? [terminal("intervening-run", goalDone)] : [];
+          return { events: [user, continued, ...intervening, ...completing] };
+        }
         return {
           events:
-            runId === "continue-run"
-              ? [user, ...completing]
-              : [...completing, user, terminal("continue-run", order.continueReply ?? goalDone)],
+            runId === "continue-run" ? [user, ...completing] : [...completing, user, continued],
         };
       },
       waitForCompletedQaReply: (
@@ -496,6 +527,7 @@ function runGoalFlow(order: GoalFlowOrder) {
           }
         }
         if (continued) {
+          successorPending = order.successorReply !== undefined;
           beforeRewrite = undefined;
           for (const edit of order.edits ?? []) {
             state.editMessage({
@@ -642,6 +674,7 @@ describe("scenario-flow-runner", () => {
       receipt: { at: 1020, runId: "continue-run" },
       continueStartedAt: 1000,
     },
+    { name: "completion by the automatic turn after the continue reply", ...successorGoalOrder },
     {
       name: "automatic DONE with later wording edit",
       ...automaticGoalOrder,
@@ -695,11 +728,54 @@ describe("scenario-flow-runner", () => {
   it.each([
     { name: "lost", deliveries: [{ at: 1030, text: goalDone, deleted: true }] },
     { name: "late", deliveries: [{ at: 1060, text: goalDone }] },
-  ])("rejects $name completing-turn delivery despite later DONE", async (order) => {
-    await expect(
-      runGoalFlow({ ...automaticGoalOrder, ...order, continueReply: goalDone }).result,
-    ).rejects.toThrow("goal completing turn lost its retained completion marker");
-  });
+    {
+      name: "unmarked successor",
+      ...successorGoalOrder,
+      successorReply: { at: 1100, text: "Goal closed." },
+    },
+    {
+      name: "delayed continue reply instead of successor",
+      ...successorGoalOrder,
+      successorReply: { at: 1100, text: goalDone, replyTo: "continue" },
+    },
+    {
+      name: "delayed goal-start reply instead of successor",
+      ...successorGoalOrder,
+      successorReply: { at: 1100, text: goalDone, replyTo: "/goal start " },
+    },
+  ] satisfies (GoalFlowOrder & { name: string })[])(
+    "rejects $name completing-turn delivery despite later DONE",
+    async (order) => {
+      await expect(
+        runGoalFlow({ ...automaticGoalOrder, ...order, continueReply: goalDone }).result,
+      ).rejects.toThrow("goal completing turn lost its retained completion marker");
+    },
+  );
+
+  it.each([
+    {
+      name: "invisible same-turn completion",
+      receipt: { at: 1070, runId: "continue-run" },
+      error: "was not recorded by continue or the automatic turn after it",
+    },
+    {
+      name: "a later automatic turn",
+      interveningRun: true,
+      error: "was not recorded by continue or the automatic turn after it",
+    },
+    {
+      name: "delayed completion without a receipt",
+      receipt: undefined,
+      sessionCompletedAt: 1090,
+      error: "or a receipt when continue replied",
+    },
+  ] satisfies (GoalFlowOrder & { name: string; error: string })[])(
+    "rejects $name despite later visibility",
+    async ({ error, ...order }) => {
+      const { result } = runGoalFlow({ ...successorGoalOrder, ...order });
+      await expect(result).rejects.toThrow(error);
+    },
+  );
 
   it.each([
     { name: "late-artifact", artifactAt: 1060 },

@@ -6,6 +6,7 @@ export type ChatReplyStage = "sent" | "accepted" | "delta" | "final" | "error" |
 type GatewayTracer = {
   request: (method: string) => GatewayRequestTrace | undefined;
   chatReply: (runId: string, stage: ChatReplyStage) => void;
+  captureChatSend: (runId: string) => (() => void) | undefined;
 };
 
 let tracer: GatewayTracer | undefined;
@@ -21,4 +22,9 @@ export function traceGatewayRequest(method: string): GatewayRequestTrace | undef
 
 export function traceChatReply(runId: string, stage: ChatReplyStage): void {
   tracer?.chatReply(runId, stage);
+}
+
+/** Keeps the submitting interaction available across the initial asynchronous handoff. */
+export function captureChatSend(runId: string): (() => void) | undefined {
+  return tracer?.captureChatSend(runId);
 }
