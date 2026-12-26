@@ -27,17 +27,25 @@ export function readTranscriptRawDelta(
   return readRawDelta(openOpenClawAgentDatabase(toDatabaseOptions(resolved)), resolved, limits);
 }
 
+function acceptsRawDelta(result: SessionTranscriptRawDeltaResult): boolean {
+  return result.kind !== "reset";
+}
+
 export function readWorkerTranscriptRawDelta(
   database: OpenClawAgentReadOnlyDatabase,
   resolved: ResolvedTranscriptReadScope,
   limits: SessionTranscriptRawDeltaLimits,
 ): SessionTranscriptRawDeltaResult {
-  return runOwnedReadSnapshotSync(database.db, () => {
-    const result = readOpenClawAgentDatabase(database, () =>
-      readRawDelta(database, resolved, limits),
-    );
-    return result.found ? result.value : { kind: "missing" };
-  });
+  return runOwnedReadSnapshotSync<SessionTranscriptRawDeltaResult>(
+    database.db,
+    () => {
+      const result = readOpenClawAgentDatabase(database, () =>
+        readRawDelta(database, resolved, limits),
+      );
+      return result.found ? result.value : { kind: "missing" };
+    },
+    { shouldCommit: acceptsRawDelta },
+  );
 }
 
 function readRawDelta(
@@ -69,5 +77,6 @@ function readRawDelta(
     : runOwnedReadSnapshotSync(database.db, readSnapshot, {
         databaseLabel: database.path,
         operationLabel: "session transcript raw delta",
+        shouldCommit: acceptsRawDelta,
       });
 }

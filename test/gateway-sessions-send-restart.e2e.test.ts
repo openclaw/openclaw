@@ -32,6 +32,11 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
     let holding = true;
     let step = 0;
     let resendNotices = 0;
+    const resend: {
+      toolRequested?: number;
+      senderStepFive?: number;
+      recipientSawMessage?: number;
+    } = {};
     const sendRunIds: string[] = [];
     const requests: Array<{ busy: boolean; waiting: number; started: number }> = [];
     const count = (body: string, text: string) => body.split(text).length - 1;
@@ -81,6 +86,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
           if (body.includes("RESEND-CORRECTION")) {
             resendNotices = count(body, "did not deliver a message this chat sent");
             if (step === 4) {
+              resend.toolRequested = Date.now();
               writeToolCall(response, "sessions_send", {
                 sessionKey: chat("busy"),
                 message: WAITING,
@@ -88,6 +94,9 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
                 timeoutSeconds: 0,
               });
               return;
+            }
+            if (step === 5) {
+              resend.senderStepFive = Date.now();
             }
           }
           reply("Sent.");
@@ -98,6 +107,9 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
           waiting: count(body, WAITING),
           started: count(body, STARTED),
         });
+        if (resend.toolRequested && requests.at(-1)?.waiting === 1) {
+          resend.recipientSawMessage ??= Date.now();
+        }
         if (holding && !(body.includes("IDLE-TASK") && !body.includes(STARTED))) {
           await release.promise;
         }
@@ -136,13 +148,14 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
       try {
         return database
           .prepare(
-            `SELECT state, end_cause, consumed_event_id IS NOT NULL AS consumed,
+            `SELECT state, accepted_at, end_cause, consumed_event_id IS NOT NULL AS consumed,
                message_json FROM session_pending_inputs ORDER BY seq`,
           )
           .all()
           .map((row) => {
             const input = row as {
               state: string;
+              accepted_at: number;
               end_cause: string | null;
               consumed: number;
               message_json: string;
@@ -151,6 +164,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
             const provenance = JSON.parse(text).provenance;
             return {
               state: input.state,
+              acceptedAt: input.accepted_at,
               end_cause: input.end_cause,
               consumed: input.consumed,
               kind: text.includes(WAITING)
@@ -283,13 +297,34 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
         );
       }
       expect(await undeliveredNotices()).toHaveLength(1);
+      const snapshotReturned = Date.now();
       expect(step).toBe(3);
       const resendStart = requests.length;
       await send("sender", "RESEND-CORRECTION: it still matters; send it again.");
-      await vi.waitUntil(
-        () => step === 5 && requests.slice(resendStart).some((entry) => entry.waiting === 1),
-        { timeout: 60_000 },
-      );
+      const chatSendReturned = Date.now();
+      try {
+        await vi.waitUntil(
+          () => step === 5 && requests.slice(resendStart).some((entry) => entry.waiting === 1),
+          { timeout: 60_000 },
+        );
+      } catch (error) {
+        try {
+          const pending = inputs()
+            .filter((input) => input.kind === "waited" && input.acceptedAt >= snapshotReturned)
+            .map(({ acceptedAt, state, consumed }) => ({ acceptedAt, state, consumed }));
+          console.error("Restart resend pending inputs", JSON.stringify(pending));
+        } catch {
+          console.error("Restart resend pending inputs unavailable");
+        }
+        throw error;
+      } finally {
+        if (global) {
+          console.info(
+            "Restart resend timeline (Unix ms)",
+            JSON.stringify({ snapshotReturned, chatSendReturned, ...resend, step }),
+          );
+        }
+      }
       expect(resendNotices).toBe(1);
       expect(Math.max(...requests.slice(resendStart).map((entry) => entry.waiting))).toBe(1);
       expect(await undeliveredNotices()).toHaveLength(1);

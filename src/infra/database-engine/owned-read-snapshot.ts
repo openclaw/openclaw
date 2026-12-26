@@ -9,7 +9,7 @@ import { beginEngineStoreReadSnapshot } from "./adapters.js";
 export function runOwnedReadSnapshotSync<T>(
   db: EngineConnection,
   operation: () => T,
-  options?: SqliteTransactionOptions,
+  options?: SqliteTransactionOptions & { shouldCommit?: (result: T) => boolean },
 ): T {
   if (isPostgresSqlConnection(db) && !db.isTransaction) {
     return runPostgresReadSnapshotSync(db, operation, options);

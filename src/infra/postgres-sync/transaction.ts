@@ -57,10 +57,14 @@ export function runPostgresTransactionSync<T>(
   return runTransaction(db, operation, options, readOnly ? "isolated" : "write", reserved);
 }
 
+type ReadSnapshotOptions<T> = PostgresTransactionOptions & {
+  shouldCommit?: (result: T) => boolean;
+};
+
 export function runPostgresReadSnapshotSync<T>(
   db: PostgresSqlConnection,
   operation: () => T,
-  options?: PostgresTransactionOptions,
+  options?: ReadSnapshotOptions<T>,
 ): T {
   return runTransaction(db, operation, options, "snapshot", false);
 }
@@ -68,7 +72,7 @@ export function runPostgresReadSnapshotSync<T>(
 function runTransaction<T>(
   db: PostgresSqlConnection,
   operation: () => T,
-  options: PostgresTransactionOptions | undefined,
+  options: ReadSnapshotOptions<T> | undefined,
   mode: "write" | "isolated" | "snapshot",
   reserved: boolean,
 ): T {
@@ -108,12 +112,12 @@ function runTransaction<T>(
         db.exec("RELEASE SAVEPOINT openclaw_tx_nested");
       } else {
         const commit = () => {
-          if (mode === "snapshot") {
+          if (mode === "snapshot" && options?.shouldCommit?.(result) !== false) {
             commitPostgresReadSnapshot(db);
             return;
           }
           assertPostgresOperationCurrent();
-          if (mode === "isolated") {
+          if (readOnly) {
             db.exec("ROLLBACK");
           } else {
             prepareSqliteTransactionCommit(db);

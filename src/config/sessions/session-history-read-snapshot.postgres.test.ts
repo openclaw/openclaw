@@ -436,7 +436,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
     }
   });
 
-  it("commits each raw delta at its worker and keeps SDK callbacks isolated", async () => {
+  it("commits each raw delta page, rolls back rejected cursors and isolates SDK callbacks", async () => {
     const database = openOpenClawAgentDatabase({ agentId: "main" });
     const sessionId = randomUUID();
     const scope = {
@@ -456,37 +456,38 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
       toDatabaseOptions(resolved),
     );
     const target = { agentId: database.agentId, path: database.path };
-    const input = {
-      scope,
-      resolved,
-      limits: {},
-      expectedIdentity: readDatabasePathIdentitySync(database.path),
-    };
-    const history = await prepareSessionHistoryReadOperation({
-      kind: "transcript-raw-delta",
-      database: target,
-      ...input,
-    });
+    const expectedIdentity = readDatabasePathIdentitySync(database.path);
     const operations = await loadAgentTranscriptReadOperations();
     statements.subscribe(observe);
-    expect(await withHistoryDatabase(target, "transcript-raw-delta", history)).toMatchObject({
-      ok: true,
-      value: { result: { kind: "page" } },
-    });
-    expect(
-      operations["session.transcript.rawDelta.read"](input, {
-        open: () => database,
-        options: target,
-        admit: vi.fn(),
-        writeTransaction: vi.fn(),
-      }),
-    ).toMatchObject({ ok: true, value: { kind: "page" } });
+    for (const [limits, expected] of [
+      [{}, { kind: "page" }],
+      [{ cursor: "!" }, { kind: "reset", reason: "invalid_cursor", cursor: expect.any(String) }],
+    ] as const) {
+      const input = { scope, resolved, limits, expectedIdentity };
+      const history = await prepareSessionHistoryReadOperation({
+        kind: "transcript-raw-delta",
+        database: target,
+        ...input,
+      });
+      expect(await withHistoryDatabase(target, "transcript-raw-delta", history)).toMatchObject({
+        ok: true,
+        value: { result: expected },
+      });
+      expect(
+        operations["session.transcript.rawDelta.read"](input, {
+          open: () => database,
+          options: target,
+          admit: vi.fn(),
+          writeTransaction: vi.fn(),
+        }),
+      ).toMatchObject({ ok: true, value: expected });
+    }
     expect(withOpenClawAgentDatabaseReadOnly(() => 1, target, { snapshot: true })).toEqual({
       found: true,
       value: 1,
     });
-    expect(begins()).toEqual(Array(3).fill("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"));
-    expect(closes()).toEqual(["COMMIT", "COMMIT", "ROLLBACK"]);
+    expect(begins()).toEqual(Array(5).fill("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"));
+    expect(closes()).toEqual(["COMMIT", "COMMIT", "ROLLBACK", "ROLLBACK", "ROLLBACK"]);
   });
 
   it("commits a transcript page but rolls back invalid cursors before returning a typed error", async () => {
