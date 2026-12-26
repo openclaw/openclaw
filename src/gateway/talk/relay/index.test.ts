@@ -3266,6 +3266,7 @@ describe("talk realtime gateway relay", () => {
     consultCall(captured.request, "call-2", "call-2", "run the lint");
     captured.request?.onResponseDone?.({ status: "completed", responseId: "ask-2" });
     stopChat("agent:main:main", { keptQueued: true });
+    await relayRunSettlements.at(-1)?.();
     await claimRelayRunForTest(queued);
     await registerRun(fixture.session, "call-1", "run-2");
     await expect(registerRun(fixture.session, "call-2")).rejects.toThrow(
