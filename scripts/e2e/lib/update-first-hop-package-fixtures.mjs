@@ -313,7 +313,7 @@ export function packTransformedFixture(candidateTarball, outputTarball, transfor
   const root = fs.mkdtempSync(path.resolve(os.tmpdir(), "openclaw-future-update-"));
   try {
     const compression =
-      process.platform === "linux" ? ["-I", "node update-fixture-gzip.mjs"] : ["-z"];
+      process.platform === "linux" ? ["-b", "512", "-I", "node update-fixture-gzip.mjs"] : ["-z"];
     execFileSync("tar", [...compression, "-xf", source, "-C", root], { cwd: import.meta.dirname });
     const packageRoot = path.join(root, "package");
     const sourceVersion = readJson(path.join(packageRoot, "package.json")).version;
