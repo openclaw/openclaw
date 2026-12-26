@@ -48,6 +48,7 @@ import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
   getInProcessGatewayRequestContext,
+  getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { wrapExternalContent } from "../security/external-content.js";
@@ -264,7 +265,8 @@ export async function maybeNotifyOnExit(
   session: ProcessSession,
   status: "completed" | "failed",
   subagentSession: boolean,
-  resolveGatewayContext: GatewayContextResolver = getInProcessGatewayRequestContext,
+  resolveGatewayContext: GatewayContextResolver = getPluginRuntimeGatewayRequestScope()
+    ?.resolveGatewayContext ?? getInProcessGatewayRequestContext,
 ) {
   clearTimeout(execStallDeadlines.get(session));
   execStallDeadlines.delete(session);
@@ -621,12 +623,21 @@ async function notifyOnExit(
             }
           };
           const neverHadSource = !authority?.retain && isMissingOwedExecRequester(operatorSource);
-          const context = resolveGatewayContext() ?? getGatewayContextResolver(target)?.();
+          const findGateway = () =>
+            resolveGatewayContext() ?? getGatewayContextResolver(target)?.();
+          const gateway = findGateway();
           const admitRequester = (
             source: unknown,
             assertCurrent = () => {},
             requester?: typeof authority,
-          ) => captureOwedRequesterTarget(owed.to, source, context, assertCurrent, requester);
+          ) =>
+            captureOwedRequesterTarget(
+              owed.to,
+              source,
+              gateway ?? findGateway(),
+              assertCurrent,
+              requester,
+            );
           const wake: OwedWake = {
             owed,
             sessionId: target.sessionId,

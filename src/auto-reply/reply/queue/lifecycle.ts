@@ -199,7 +199,11 @@ export async function prepareFollowupRunOperatorAuthority(
       return;
     }
     const automation = run.run.scheduledAutomation;
-    const restore = automation
+    const scheduled =
+      automation ||
+      (isExecCompletionInputProvenance(inputProvenance) &&
+        run.operatorAuthority.originStartGrant === "operator.cron");
+    const restore = scheduled
       ? restoreScheduledAutomationOperator
       : inputProvenance?.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
         ? restoreTalkConsultOperator
