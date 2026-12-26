@@ -366,6 +366,13 @@ openclaw-appearance-background .settings-background-preview .session-background_
   max-width: 1120px;
 }
 
+.shell--settings .content.content--settings-page .content-header:where(:not(.settings-page *)),
+.shell--settings .settings-page,
+.shell--settings .config-lead,
+.shell--settings .config-content-callout {
+  max-width: 960px;
+}
+
 .settings-page {
   width: 100%;
   max-width: 760px;
