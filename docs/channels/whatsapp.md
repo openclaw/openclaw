@@ -250,6 +250,7 @@ Safeguards skip read receipts, suppress native self-mention triggers, and add an
 
 - **Quoted replies** add a block from `[Replying to <sender> id:<stanzaId>]` to `[/Replying]`. `ReplyToId`, `ReplyToBody`, and `ReplyToSender` are set when available. Quoted downloadable media is exposed as `MediaPath`/`MediaType`.
 - **Media-only messages** become `<media:image>`, `<media:video>`, `<media:audio>`, `<media:document>`, or `<media:sticker>`.
+- **Message order** in direct chats allows the agent to answer a later text while a voice note is downloading or being transcribed. Texts stay in order with each other, as do voice notes. Groups keep one shared order.
 - **Locations** render as coordinates. Location labels, contact cards, and ad details appear as fenced untrusted metadata.
 - **Read receipts** are sent for accepted messages. Turn them off with `channels.whatsapp.sendReadReceipts: false` or `channels.whatsapp.accounts.<id>.sendReadReceipts`.
 

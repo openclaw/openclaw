@@ -3,6 +3,7 @@ import {
   type InboundDebounceCreateParams,
 } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import { hasWhatsAppAudioBody } from "../auto-reply/monitor/audio-preflight.js";
 import { getIdentityAliasIds, getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit } from "../quoted-message.js";
 import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./durable-receive.js";
@@ -54,7 +55,10 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   };
   const buildKey = (msg: WhatsAppQueuedInboundMessage): string => {
     const admission = msg.admission;
-    return `${admission.accountId}:${admission.conversation.id}`;
+    const key = `${admission.accountId}:${admission.conversation.id}`;
+    return admission.conversation.kind === "direct" && hasWhatsAppAudioBody(msg)
+      ? `${key}:audio`
+      : key;
   };
   const isHistoryOnlyEdit = (msg: AdmittedWebInboundCallbackMessage): boolean =>
     Boolean(msg.event.revision) && msg.wasMentioned === false;
