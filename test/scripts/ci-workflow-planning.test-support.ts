@@ -271,7 +271,7 @@ export function createCiWorkflowPlanningFixtures(
   ): Record<string, string> {
     const outputPath = path.join(tempDirs.make("openclaw-ci-scope-"), "scope.out");
     writeGitHubOutput(
-      detectChangedScope(changedPaths),
+      detectChangedScope(changedPaths, workflowEventName),
       outputPath,
       detectNodeFastScope(changedPaths),
       shouldRunNativeI18n(changedPaths),
