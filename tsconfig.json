@@ -184,6 +184,9 @@
       "@openclaw/normalization-core/agent-run-terminal-outcome": [
         "./packages/normalization-core/src/agent-run-terminal-outcome.ts"
       ],
+      "@openclaw/normalization-core/bang-command-input": [
+        "./packages/normalization-core/src/bang-command-input.ts"
+      ],
       "@openclaw/normalization-core/boolean-coercion": [
         "./packages/normalization-core/src/boolean-coercion.ts"
       ],

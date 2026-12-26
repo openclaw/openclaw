@@ -590,6 +590,19 @@ it("retains App attachment receipts without changing model text and binds them t
   await expectRejected({ appContext: [{ title: "x".repeat(201) }] });
 });
 
+it.each(["!?", "!!!", "!?? Really?"])(
+  "keeps ambient context on punctuation-only bang %s, which is chat text",
+  async (message) => {
+    const value = await normalizeValue({ message, appContext: [{ title: "Clam" }] });
+    expect(value).toMatchObject({ rawMessage: message });
+  },
+);
+
+it("rejects ambient context on a real bang command", async () => {
+  await expectRejected({ message: "!poll", appContext: [{ title: "Clam" }] });
+  await expectRejected({ message: "! echo hi", workContext: { page: "chat" } });
+});
+
 it.each([
   [undefined, "off", false],
   ["other-tool", "off", false],

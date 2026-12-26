@@ -1,3 +1,4 @@
+import { isBangCommandInput } from "@openclaw/normalization-core/bang-command-input";
 import type { SessionsListResult } from "../../api/types.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { RetainedChatSubmission } from "../../app/chat-submissions.ts";
@@ -89,7 +90,7 @@ export function acceptsChatAmbientContext(
   message: string,
   intent?: ChatQueueItem["intent"],
 ): boolean {
-  return !intent && !message.startsWith("/") && !message.startsWith("!");
+  return !intent && !message.startsWith("/") && !isBangCommandInput(message);
 }
 
 function requiresChatInputConsumption(item: ChatQueueItem): boolean {

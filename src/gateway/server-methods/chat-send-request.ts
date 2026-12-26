@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { isBangCommandInput } from "@openclaw/normalization-core/bang-command-input";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import type { Static } from "typebox";
 import type { ChatAppContextAttachment } from "../../../packages/gateway-protocol/src/chat-app-context.js";
@@ -369,7 +370,7 @@ export function normalizeChatSendRequest(params: {
     !stopCommand &&
     turnKind === "main" &&
     !rawMessage.startsWith("/") &&
-    !rawMessage.startsWith("!");
+    !isBangCommandInput(rawMessage);
   if (p.retryAbortedAttempt && !p.requireIdle) {
     return reject("Retrying a stopped attempt requires idle admission.");
   }
