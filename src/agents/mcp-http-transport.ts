@@ -356,7 +356,10 @@ export function createMcpHttpErrorRedactor(
 }
 
 abstract class OpenClawMcpHttpTransport implements Transport {
-  constructor(private readonly redactErrorMessage: (message: string) => string) {}
+  constructor(
+    private readonly redactErrorMessage: (message: string) => string,
+    private readonly redactResult: <T>(result: T) => T = (result) => result,
+  ) {}
 
   onclose?: () => void;
   onerror?: (error: Error) => void;
@@ -408,7 +411,9 @@ abstract class OpenClawMcpHttpTransport implements Transport {
               ...message,
               error: { ...message.error, message: this.redactErrorMessage(message.error.message) },
             }
-          : message,
+          : "result" in message
+            ? { ...message, result: this.redactResult(message.result) }
+            : message,
       );
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     this.transport.onclose = () => this.emitClose();
@@ -443,8 +448,9 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
     options?: SSEClientTransportOptions,
     redactErrorMessage = createMcpHttpErrorRedactor(url, options?.requestInit?.headers).redact,
     private readonly startInOwnerContext = false,
+    redactResult?: <T>(result: T) => T,
   ) {
-    super(redactErrorMessage);
+    super(redactErrorMessage, redactResult);
     const baseFetch = options?.fetch ?? fetch;
     const limitedFetch = withMcpHttpResponseLimits(baseFetch);
     const eventSourceInit = options?.eventSourceInit;
@@ -543,8 +549,9 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
     options: StreamableHTTPClientTransportOptions = {},
     private readonly modernClientCapabilities?: ClientCapabilities,
     redactErrorMessage = createMcpHttpErrorRedactor(url, options.requestInit?.headers).redact,
+    redactResult?: <T>(result: T) => T,
   ) {
-    super(redactErrorMessage);
+    super(redactErrorMessage, redactResult);
     this.url = url;
     this.cleanupFetch = options.fetch ?? fetch;
     this.requestInit = options.requestInit;

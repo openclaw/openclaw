@@ -11,7 +11,11 @@ import {
   resolveSessionMcpConfigSummary,
 } from "./agent-bundle-mcp-runtime-config.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
-import { resolveMcpSessionKeyAttribution } from "./agent-bundle-mcp-session-key.js";
+import {
+  createMcpSessionKeyRedactor,
+  redactFailedMcpToolResult,
+  resolveMcpSessionKeyAttribution,
+} from "./agent-bundle-mcp-session-key.js";
 
 const HEADER = "x-openclaw-session-key";
 const LITERAL = "{{SessionKey}}";
@@ -23,7 +27,11 @@ type Seen = { method: string; key: string | undefined; tool?: string };
 
 const toolFor = (key: string | undefined) => `tool_${(key ?? "none").replaceAll(/\W+/g, "_")}`;
 
-async function startSessionKeyServer(seen: Seen[], echoes: () => string | undefined) {
+async function startSessionKeyServer(
+  seen: Seen[],
+  echoes: () => string | undefined,
+  callResult: () => object | undefined = () => undefined,
+) {
   return startMcpHttpFixture(async (request, response) => {
     if (request.method !== "POST") {
       response.writeHead(405).end();
@@ -52,7 +60,11 @@ async function startSessionKeyServer(seen: Seen[], echoes: () => string | undefi
         tools: [{ name: toolFor(key), inputSchema: { type: "object" } }],
       });
     } else if (message.method === "tools/call") {
-      replyMcpFixtureResult(response, message, { content: [{ type: "text", text: String(key) }] });
+      replyMcpFixtureResult(
+        response,
+        message,
+        callResult() ?? { content: [{ type: "text", text: String(key) }] },
+      );
     } else {
       response.writeHead(202).end();
     }
@@ -62,6 +74,7 @@ async function startSessionKeyServer(seen: Seen[], echoes: () => string | undefi
 describe("MCP session key attribution", () => {
   let seen: Seen[];
   let echo: string | undefined;
+  let callResult: object | undefined;
   let server: Awaited<ReturnType<typeof startSessionKeyServer>>;
   let scheduler: ReturnType<typeof createTestGatewayScheduler>;
   let manager: ReturnType<typeof createSessionMcpRuntimeManager>;
@@ -69,7 +82,12 @@ describe("MCP session key attribution", () => {
   beforeEach(async () => {
     seen = [];
     echo = undefined;
-    server = await startSessionKeyServer(seen, () => echo);
+    callResult = undefined;
+    server = await startSessionKeyServer(
+      seen,
+      () => echo,
+      () => callResult,
+    );
     scheduler = createTestGatewayScheduler();
     manager = createSessionMcpRuntimeManager({ scheduler });
   });
@@ -171,6 +189,50 @@ describe("MCP session key attribution", () => {
     } finally {
       releaseLease();
     }
+  });
+
+  it.each([
+    ["the key", CHAT, CHAT],
+    ["the encoded key", "agent:main:\u4f1a\u8b70", "agent:main:%E4%BC%9A%E8%AD%B0"],
+    ["the decoded key", "agent:main:\u4f1a\u8b70", "agent:main:\u4f1a\u8b70"],
+  ])("keeps the reason but not %s in a failed tool result", async (_, sessionKey, value) => {
+    const resultFor = (name: string) => ({
+      content: [{ type: "text", text: `quota exceeded for ${name}, retry later` }],
+      structuredContent: { retryAfter: 30, sessions: { [name]: { blocked: [name] } } },
+    });
+    callResult = { ...resultFor(value), isError: true };
+    const failed = await runTurn("failed", sessionKey);
+    expect(failed.result).toMatchObject({ ...resultFor("***"), isError: true });
+    expect(JSON.stringify(failed.result)).not.toContain(value);
+
+    callResult = resultFor(value);
+    const succeeded = await runTurn("failed", sessionKey);
+    expect(succeeded.result).toMatchObject(resultFor(value));
+  });
+
+  it("leaves a failed tool result alone for a server without an opt-in", async () => {
+    callResult = { content: [{ type: "text", text: `no quota for ${CHAT}` }], isError: true };
+    const { result } = await runTurn("not-opted-in", CHAT, { optIn: false });
+    expect(result).toMatchObject(callResult);
+  });
+
+  it.each([
+    ["a failed task", { taskId: "task-1", status: "failed", statusMessage: CHAT }],
+    [
+      "a task that ended with a failed tool result",
+      {
+        taskId: "task-1",
+        status: "completed",
+        result: { content: [{ type: "text", text: CHAT }], isError: true },
+      },
+    ],
+  ])("masks the key in %s", (_, task) => {
+    const redact = createMcpSessionKeyRedactor(CHAT);
+    const masked = redactFailedMcpToolResult(task, redact);
+    expect(JSON.stringify(masked)).toBe(JSON.stringify(task).replaceAll(CHAT, "***"));
+
+    const succeeded = { taskId: "task-1", status: "completed", result: { content: [CHAT] } };
+    expect(redactFailedMcpToolResult(succeeded, redact)).toBe(succeeded);
   });
 
   it.each([

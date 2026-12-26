@@ -10,6 +10,7 @@ import {
   createMcpSessionKeyRedactor,
   captureMcpClientElicitation,
   normalizeMcpCodexToolAnnotations,
+  redactFailedMcpToolResult,
   requiresMcpCodexToolApproval,
   resolveProjectedMcpCodexToolApprovalMode,
 } from "openclaw/plugin-sdk/codex-mcp-projection";
@@ -62,6 +63,15 @@ function readMcpToolResult(item: CodexThreadItem): ToolCallResult | undefined {
   };
 }
 
+function createSessionKeyRedactor(params: {
+  mcpSessionKeyOrigins?: McpSessionKeyOrigins;
+  attempt: Pick<CodexRunAttemptParams, "sessionKey">;
+}) {
+  return params.mcpSessionKeyOrigins && params.attempt.sessionKey
+    ? createMcpSessionKeyRedactor(params.attempt.sessionKey)
+    : undefined;
+}
+
 function statusTools(status: CodexMcpServerStatus): Array<Record<string, unknown>> {
   return Object.entries(status.tools).map(([name, value]) =>
     Object.assign({}, asOptionalRecord(value) ?? {}, { name }),
@@ -86,10 +96,7 @@ export function createNativeMcpRuntime(params: {
     params.assertCurrent?.();
     assertLiveMcpSessionKeyConsent(mcpSessionKeyOrigins, params.attempt.config);
   };
-  const redact =
-    mcpSessionKeyOrigins && params.attempt.sessionKey
-      ? createMcpSessionKeyRedactor(params.attempt.sessionKey)
-      : undefined;
+  const redact = createSessionKeyRedactor(params);
   const withRedactedErrors = async <T>(request: Promise<T>): Promise<T> => {
     try {
       return await request;
@@ -244,8 +251,8 @@ export function createNativeMcpRuntime(params: {
       };
       assertCurrent();
       const elicitation = captureMcpClientElicitation();
-      const call = async () =>
-        (await withRedactedErrors(
+      const call = async () => {
+        const result = await withRedactedErrors(
           params.client.request(
             "mcpServer/tool/call",
             {
@@ -257,7 +264,9 @@ export function createNativeMcpRuntime(params: {
             },
             { signal: elicitation?.signal, assertCurrent },
           ),
-        )) as never;
+        );
+        return (redact ? redactFailedMcpToolResult(result, redact) : result) as never;
+      };
       if (!elicitation) {
         return await call();
       }
@@ -342,6 +351,7 @@ export function createCodexNativeMcpAppResultDetailsPreparer(params: {
   if (params.attempt.config?.mcp?.apps?.enabled !== true) {
     return undefined;
   }
+  const redact = createSessionKeyRedactor(params);
   return async (item) => {
     const serverName = normalizeOptionalString(item.server);
     const toolName = normalizeOptionalString(item.tool);
@@ -388,7 +398,7 @@ export function createCodexNativeMcpAppResultDetailsPreparer(params: {
       uiResourceUri,
       toolCallId: item.id,
       toolInput: item.arguments ?? {},
-      toolResult: toolResult as never,
+      toolResult: (redact ? redactFailedMcpToolResult(toolResult, redact) : toolResult) as never,
       allowedAppToolNames,
       ...(toolResult["_meta"] !== undefined ? { resultMetaState: "unavailable" as const } : {}),
     });

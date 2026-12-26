@@ -11,8 +11,9 @@ import {
 import { hasCodexAppServerLiveThread, protectCodexAppServerLiveThread } from "./client-runtime.js";
 import { listCodexMcpServerStatuses } from "./mcp-server-status.js";
 import {
+  canReuseThreadForMcpApp,
   hasCurrentMcpSessionKeyConsent,
-  type McpSessionKeyOrigins,
+  type McpSessionKeyThreadConsent,
 } from "./mcp-session-key-consent.js";
 import { projectCodexMcpServerMetadata, projectCodexMcpToolMetadata } from "./mcp-tool-metadata.js";
 import type { CodexMcpServerStatus } from "./protocol.js";
@@ -164,11 +165,8 @@ export async function acquireCodexMcpAppRuntime(
   const identity = sessionBindingIdentity(params);
   const binding = await options.bindingStore.readAsync(identity);
   params.assertCurrent();
-  let thread:
-    | { threadId: string; clientId?: string; mcpSessionKeyOrigins?: McpSessionKeyOrigins }
-    | undefined = hasCurrentMcpSessionKeyConsent(binding?.mcpSessionKeyOrigins, params.config)
-    ? binding
-    : undefined;
+  let thread: ({ threadId: string; clientId?: string } & McpSessionKeyThreadConsent) | undefined =
+    canReuseThreadForMcpApp(binding, params.config) ? binding : undefined;
   let retained = await retainSharedCodexAppServerClientByInstanceId(thread?.clientId);
   const appThreads = await loadMcpAppSessionPreparation();
   params.assertCurrent();

@@ -192,11 +192,11 @@ Session keys can contain phone numbers, user IDs, and room IDs. Add only a serve
 </Warning>
 
 - **Origin:** it must match the origin of the server's `url` in `mcp.servers`. A plugin bundle's server never gets the key. OpenClaw refuses MCP redirects from this server to another origin.
-- **Clients:** the Gateway sends the key, including for the tools it serves to CLI backends. Local Codex app-server threads send it if the server has an `Authorization` header or uses `auth: "oauth"`. Connections that Claude Code, Gemini CLI, Codex CLI, or a remote Codex app-server open themselves do not.
+- **Clients:** the Gateway sends the key, including for the tools it serves to CLI backends. Local Codex app-server threads send it only if the server uses `auth: "oauth"` or OpenClaw sets its `Authorization` header. A `${VAR}` value counts, because OpenClaw fills it in. An escaped `$${VAR}`, which Codex reads itself, does not. Connections that Claude Code, Gemini CLI, Codex CLI, or a remote Codex app-server open themselves do not.
 - **OAuth:** sign-in, discovery, and token requests do not carry the key. For the same reason, OpenClaw ignores the scope and metadata URL in this server's sign-in challenges. The server must publish its OAuth metadata at the well-known path. To request scopes that the metadata doesn't list, set `oauth.scope`.
 - **Encoding:** `%`, control, and non-ASCII characters are percent-encoded as UTF-8. Decode the value once.
-- **Opting out:** new turns and Apps stop sending the key. An App that is already open stops working until you open it again.
-- **Diagnostics:** the Gateway redacts the key from its MCP errors, MCP App errors, and debug proxy captures. Codex gives its model the server's own error text.
+- **Changing the opt-in:** new turns and newly opened Apps follow it. After you opt out, an App that was sending the key stops working until you open it again.
+- **Diagnostics:** the Gateway redacts the key from MCP errors and failed tool results, in Apps too, and from debug proxy captures. Codex gives its model the server's own error text. Successful results are not changed.
 
 Use the value for attribution, not authorization.
 

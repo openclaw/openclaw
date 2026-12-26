@@ -18,8 +18,10 @@ import { readCodexRequirementsToml } from "./config-requirements.js";
 import { jsonObjectSchema } from "./json-schema.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
 import {
-  hasCurrentMcpSessionKeyConsent,
+  canReuseThreadForMcpApp,
+  fingerprintMcpSessionKeyOptIns,
   type McpSessionKeyOrigins,
+  type McpSessionKeyThreadConsent,
 } from "./mcp-session-key-consent.js";
 import { readCodexNotificationThreadId } from "./notification-correlation.js";
 import {
@@ -50,11 +52,7 @@ import {
   rollbackCodexAppServerBindingSubscription,
 } from "./thread-ownership.js";
 
-type CodexMcpAppThread = {
-  threadId: string;
-  clientId?: string;
-  mcpSessionKeyOrigins?: McpSessionKeyOrigins;
-};
+type CodexMcpAppThread = { threadId: string; clientId?: string } & McpSessionKeyThreadConsent;
 type CodexMcpAppThreadEntry = { started: Promise<CodexMcpAppThread>; thread?: CodexMcpAppThread };
 
 const appThreads = new Map<string, CodexMcpAppThreadEntry>();
@@ -68,7 +66,7 @@ export function peekCodexMcpAppThread(
   config: OpenClawConfig,
 ) {
   const thread = appThreads.get(appThreadKey(identity))?.thread;
-  return hasCurrentMcpSessionKeyConsent(thread?.mcpSessionKeyOrigins, config) ? thread : undefined;
+  return canReuseThreadForMcpApp(thread, config) ? thread : undefined;
 }
 
 export function forgetCodexMcpAppThread(
@@ -301,6 +299,7 @@ export async function prepareCodexMcpAppSession(params: {
             threadId: thread.threadId,
             clientId: thread.clientId,
             mcpSessionKeyOrigins,
+            mcpSessionKeyOptInsFingerprint: fingerprintMcpSessionKeyOptIns(input.config),
           };
           const disposers: Array<() => void> = [];
           const drop = () => {
@@ -338,7 +337,7 @@ export async function prepareCodexMcpAppSession(params: {
     if (pending) {
       const thread = await pending.started.catch(() => undefined);
       assertCurrent();
-      if (thread && hasCurrentMcpSessionKeyConsent(thread.mcpSessionKeyOrigins, input.config)) {
+      if (thread && canReuseThreadForMcpApp(thread, input.config)) {
         return thread;
       }
     }

@@ -288,36 +288,78 @@ it.each([false, true])(
   },
 );
 
+async function sessionKeyFixture(
+  context: Parameters<typeof startPolicyHttpServer>[0],
+  headers: Record<string, string>,
+  optedIn: boolean,
+) {
+  const app = await appFixture(["first-thread", "second-thread"]);
+  const url = await startPolicyHttpServer(context);
+  const servers = {
+    demo: { transport: "streamable-http" as const, url, headers, enabled: undefined },
+  };
+  const setOptIn = (enabled: boolean) => {
+    const optIn = enabled ? { sessionKeyOrigins: { demo: new URL(url).origin } } : {};
+    app.params.config = { ...app.params.config, mcp: { servers, ...optIn } };
+    setRuntimeConfigSnapshot(app.params.config);
+  };
+  onTestFinished(clearRuntimeConfigSnapshot);
+  setOptIn(optedIn);
+  return { app, setOptIn };
+}
+
+async function warmThreadFixture(
+  context: Parameters<typeof startPolicyHttpServer>[0],
+  owner: "chat" | "App",
+  optedIn: boolean,
+  headers: Record<string, string> = { Authorization: "Bearer static-token" },
+) {
+  const { app, setOptIn } = await sessionKeyFixture(context, headers, optedIn);
+  const open = async () => {
+    const lease = await app.openApp();
+    expect(lease).toBeDefined();
+    lease!.releaseLease();
+    await lease!.runtime.joinCleanup?.();
+  };
+  if (owner === "chat") {
+    app.params.disableTools = false;
+    await expect(app.runTurn()).resolves.toBeDefined();
+  }
+  await open();
+  return { app, open, setOptIn };
+}
+
+it.for(["chat", "App"] as const)(
+  "opens a new App off a warm %s thread once its session key opt-in is granted",
+  async (owner, context) => {
+    const { app, open, setOptIn } = await warmThreadFixture(context, owner, false);
+    expect(app.startedHeaders()).toEqual([undefined]);
+    const chat = app.binding();
+
+    setOptIn(true);
+    await open();
+    await open();
+
+    expect(app.startedHeaders()).toEqual([undefined, app.params.sessionKey]);
+    expect(app.binding()).toEqual(chat);
+    expect(app.methods()).not.toContain("thread/unsubscribe");
+  },
+);
+
+it.for(["chat", "App"] as const)(
+  "keeps Apps on a warm %s thread whose opted-in server can't be sent the key",
+  async (owner, context) => {
+    const { app, open } = await warmThreadFixture(context, owner, true, {});
+    await open();
+
+    expect(app.startedHeaders()).toEqual([undefined]);
+  },
+);
+
 it.for(["chat", "App"] as const)(
   "moves an App off a warm %s thread once its session key opt-in is gone",
   async (owner, context) => {
-    const app = await appFixture(["first-thread", "second-thread"]);
-    const url = await startPolicyHttpServer(context);
-    const server = {
-      transport: "streamable-http" as const,
-      url,
-      headers: { Authorization: "Bearer static-token" },
-    };
-    const setOrigins = (sessionKeyOrigins?: Record<string, string>) => {
-      app.params.config = {
-        ...app.params.config,
-        mcp: { servers: { demo: server }, ...(sessionKeyOrigins ? { sessionKeyOrigins } : {}) },
-      };
-      setRuntimeConfigSnapshot(app.params.config);
-    };
-    const open = async () => {
-      const lease = await app.openApp();
-      expect(lease).toBeDefined();
-      lease!.releaseLease();
-      await lease!.runtime.joinCleanup?.();
-    };
-    onTestFinished(clearRuntimeConfigSnapshot);
-    setOrigins({ demo: new URL(url).origin });
-    if (owner === "chat") {
-      app.params.disableTools = false;
-      await expect(app.runTurn()).resolves.toBeDefined();
-    }
-    await open();
+    const { app, open, setOptIn } = await warmThreadFixture(context, owner, true);
     const view = await app.openApp();
     onTestFinished(async () => {
       view!.releaseLease();
@@ -327,7 +369,7 @@ it.for(["chat", "App"] as const)(
     expect(app.startedHeaders()).toEqual([app.params.sessionKey]);
     const chat = app.binding();
 
-    setOrigins();
+    setOptIn(false);
     const calls = () => app.methods().filter((method) => method === "mcpServer/tool/call");
     await expect(view!.runtime.callTool("demo", "read", {})).rejects.toThrow("opt-in changed");
     expect(calls()).toHaveLength(1);
@@ -346,16 +388,7 @@ async function openSessionKeyView(
   headers: Record<string, string>,
   optedIn = true,
 ) {
-  const app = await appFixture(["first-thread", "second-thread"]);
-  const url = await startPolicyHttpServer(context);
-  const servers = { demo: { transport: "streamable-http" as const, url, headers } };
-  const setOptIn = (enabled: boolean) => {
-    const optIn = enabled ? { sessionKeyOrigins: { demo: new URL(url).origin } } : {};
-    app.params.config = { ...app.params.config, mcp: { servers, ...optIn } };
-    setRuntimeConfigSnapshot(app.params.config);
-  };
-  onTestFinished(clearRuntimeConfigSnapshot);
-  setOptIn(optedIn);
+  const { app, setOptIn } = await sessionKeyFixture(context, headers, optedIn);
   app.params.disableTools = false;
   await expect(app.runTurn()).resolves.toBeDefined();
   await testCodexAppServerBindingStore.mutate(app.identity, {

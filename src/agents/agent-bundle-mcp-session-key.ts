@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { McpConfig } from "../config/types.mcp.js";
 import { createExactSecretValueRedactor } from "../infra/request-header-secrets.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
@@ -57,6 +58,31 @@ function attributeSessionKey(sessionKey: string): Omit<McpSessionKeyAttribution,
 export function createMcpSessionKeyRedactor(sessionKey: string): (text: string) => string {
   const redact = createExactSecretValueRedactor(attributeSessionKey(sessionKey).sensitiveValues);
   return (text) => redact(text, false);
+}
+
+/**
+ * A server can repeat the key when it reports a failure as a tool result. This masks it there,
+ * property names included. A task response carries its tool result one level down.
+ */
+export function redactFailedMcpToolResult<T>(result: T, redact: (text: string) => string): T {
+  if (!isRecord(result)) {
+    return result;
+  }
+  const failed =
+    result.isError === true ||
+    (typeof result.taskId === "string" &&
+      (result.status === "failed" || (isRecord(result.result) && result.result.isError === true)));
+  return failed
+    ? JSON.parse(JSON.stringify(result), (_name, value: unknown) =>
+        typeof value === "string"
+          ? redact(value)
+          : isRecord(value)
+            ? Object.fromEntries(
+                Object.entries(value).map(([name, entry]) => [redact(name), entry]),
+              )
+            : value,
+      )
+    : result;
 }
 
 export function resolveMcpSessionKeyAttribution(params: {

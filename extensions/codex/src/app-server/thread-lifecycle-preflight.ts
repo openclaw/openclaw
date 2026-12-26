@@ -31,7 +31,10 @@ import {
   getCodexInferenceThread,
   prepareCodexInferenceThreadConfig,
 } from "./inference-routing.js";
-import type { McpSessionKeyOrigins } from "./mcp-session-key-consent.js";
+import {
+  fingerprintMcpSessionKeyOptIns,
+  type McpSessionKeyOrigins,
+} from "./mcp-session-key-consent.js";
 import { assertCodexNativeCommandAuthConfig } from "./native-auth-validation.js";
 import {
   assertCodexNativeHookRelayAllowed,
@@ -449,6 +452,7 @@ export function buildCodexThreadBindingPolicy(
     nativeSkillIsolationFingerprint: preflight.nativeSkillIsolationFingerprint,
     userMcpServersFingerprint: preflight.userMcpServersFingerprint,
     mcpSessionKeyOrigins: preflight.mcpSessionKeyOrigins,
+    mcpSessionKeyOptInsFingerprint: fingerprintMcpSessionKeyOptIns(params.params.config),
     configuredMcpOwnershipVersion: params.configuredMcpOwnershipVersion,
     networkProxyProfileName: params.appServer.networkProxy?.profileName,
     networkProxyConfigFingerprint: preflight.networkProxyConfigFingerprint,

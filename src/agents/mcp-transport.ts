@@ -6,6 +6,8 @@ import type {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logDebug } from "../logger.js";
 import {
+  createMcpSessionKeyRedactor,
+  redactFailedMcpToolResult,
   resolveMcpSessionKeyAttribution,
   withMcpSessionKeyHeader,
 } from "./agent-bundle-mcp-session-key.js";
@@ -146,6 +148,13 @@ export function resolveMcpTransport(
     headers,
     sessionKeyAttribution?.sensitiveValues,
   );
+  const redactKey =
+    sessionKeyAttribution && options?.sessionKey
+      ? createMcpSessionKeyRedactor(options.sessionKey)
+      : undefined;
+  const redactResult = redactKey
+    ? <T>(result: T) => redactFailedMcpToolResult(result, redactKey)
+    : undefined;
   const httpFetchOptions = {
     sslVerify: resolved.sslVerify,
     clientCert: resolved.clientCert,
@@ -205,6 +214,7 @@ export function resolveMcpTransport(
         { requestInit, fetch: httpFetch },
         options?.modernClientCapabilities,
         errorRedactor.redact,
+        redactResult,
       ),
       transportType: "streamable-http",
       ...metadata,
@@ -228,6 +238,7 @@ export function resolveMcpTransport(
       },
       errorRedactor.redact,
       sharedStream,
+      redactResult,
     ),
     transportType: "sse",
     ...metadata,
