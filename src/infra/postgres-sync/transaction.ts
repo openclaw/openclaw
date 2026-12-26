@@ -11,6 +11,8 @@ import { beginPostgresReadSnapshotScope } from "../sqlite-schema-facts.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { currentSqliteWorkerOperationAdmission } from "../sqlite-worker-operation-settlement.js";
 
+const sessionTransactions = new WeakSet<PostgresSqlConnection>();
+
 function assertPostgresOperationCurrent(): void {
   const scope = currentSqliteWorkerOperationAdmission.getStore();
   if (scope && (!scope.active || scope.owner.refusal)) {
@@ -37,6 +39,9 @@ export function runPostgresTransactionSync<T>(
   const anchor = sqlPublicationAnchor(db);
   return withSqlitePostCommitPublications(anchor, () => {
     const nested = db.isTransaction && !reserved;
+    if (nested && options?.maintenance && sessionTransactions.has(db)) {
+      throw new Error("Maintenance requires an exclusive PostgreSQL store transaction");
+    }
     let writeCommitted = false;
     let closeReadScope: (() => void) | undefined;
     try {
@@ -56,6 +61,7 @@ export function runPostgresTransactionSync<T>(
             : `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT ${lock}(${db.advisoryLockKey})`,
         );
         if (session) {
+          sessionTransactions.add(db);
           const keys = typeof session === "string" ? [session] : session;
           for (const name of keys.map((k) => k.trim().toLowerCase()).toSorted()) {
             const key = createHash("sha256").update(`${db.advisoryLockKey}:${name}`).digest();
@@ -121,6 +127,9 @@ export function runPostgresTransactionSync<T>(
       }
       throw error;
     } finally {
+      if (!nested) {
+        sessionTransactions.delete(db);
+      }
       closeReadScope?.();
     }
   });

@@ -26,6 +26,7 @@ import {
   captureSessionEntryMaintenanceAgeChange,
   publishSessionEntryMaintenanceAgeChanges,
 } from "./session-accessor.sqlite-maintenance-age.js";
+import { sessionActorWriteKeys } from "./session-actor-command.js";
 import type {
   SessionActorAuthority,
   SessionActorAuthorityFacts,
@@ -70,6 +71,7 @@ export type SessionActorTransport = {
     concurrentBoardReads?: "transcript-only",
     source?: Pick<SessionActorAuthority, "readCustody" | "workspaceEvidence">,
     postgresWriter?: number,
+    chatKeys?: readonly string[],
   ): Promise<T>;
   afterCommitted?<Value extends SessionActorPhaseResults[SessionActorPhase]>(
     outcome: Extract<SessionActorOutcome<Value>, { kind: "committed" }>,
@@ -550,6 +552,7 @@ export function createSqliteSessionActorExecutor(
           : undefined,
         authority,
         captured.expected?.postgresWriter,
+        sessionActorWriteKeys(target.sessionKey, "turn" in captured ? captured.turn : undefined),
       );
     } catch (error) {
       if (running) {

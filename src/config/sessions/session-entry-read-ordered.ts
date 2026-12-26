@@ -86,7 +86,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
     params.execution.assertCurrent();
     params.generation.assertCurrent();
   };
-  const cohort: SessionEntryCohortReader = {
+  return {
     database,
     identity: Object.freeze(params.identity),
     sessionKey: params.sessionKey,
@@ -105,16 +105,13 @@ export function createAdmittedSessionEntryCohortReader(params: {
         sessionKeys: [params.sessionKey],
         snapshotFields: projection === "list" ? [] : projection === "full" ? undefined : projection,
       };
-      const read =
-        params.generation.postgresWriter !== undefined
-          ? await cohort.withRead(request, assertOwnerCurrent, (result) => result)
-          : await readSessionEntriesWithRetainedFacts(database, request, () =>
-              withSessionHistoryWorkerDatabase(
-                database,
-                (reader) => reader.readExactEntries({ ...request, env: database.env }),
-                sessionStoreLane,
-              ),
-            );
+      const read = await readSessionEntriesWithRetainedFacts(database, request, () =>
+        withSessionHistoryWorkerDatabase(
+          database,
+          (reader) => reader.readExactEntries({ ...request, env: database.env }),
+          sessionStoreLane,
+        ),
+      );
       assertCurrent();
       const entry = read.entries.find((row) => row.sessionKey === params.sessionKey)?.entry;
       const admitted = expected.sessions.find(
@@ -213,7 +210,6 @@ export function createAdmittedSessionEntryCohortReader(params: {
       return result.value;
     },
   };
-  return cohort;
 }
 
 export function captureSessionEntryNativeMutationWitness(

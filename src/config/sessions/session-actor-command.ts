@@ -3,6 +3,29 @@ import type {
   SessionActorAuthorityFacts,
   SessionActorOperations,
 } from "./session-actor-contract.js";
+import type { SessionTurnPlan } from "./session-turn.types.js";
+
+export function sessionActorWriteKeys(sessionKey: string, turn?: SessionTurnPlan) {
+  if (!turn) {
+    return [sessionKey];
+  }
+  const keys = new Set([sessionKey, turn.sessionKey]);
+  if (turn.custody) {
+    keys.add(turn.custody.sessionKey);
+    for (const source of turn.custody.sources ?? []) {
+      keys.add(source.sessionKey);
+    }
+  }
+  for (const predicate of turn.ownerSources ?? []) {
+    keys.add(predicate.sessionKey);
+  }
+  for (const append of turn.options.messages) {
+    for (const predicate of append.sources ?? []) {
+      keys.add(predicate.sessionKey);
+    }
+  }
+  return [...keys];
+}
 
 export function projectSessionActorAuthority(
   state: SessionActorAuthorityFacts,

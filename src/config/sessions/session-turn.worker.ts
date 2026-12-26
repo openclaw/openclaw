@@ -28,6 +28,7 @@ import {
   readTranscriptContextVersionInTransaction,
 } from "./session-accessor.sqlite-transcript-state.js";
 import type { ResolvedSessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
+import { sessionActorWriteKeys } from "./session-actor-command.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 import { transferSessionEntryWorkerCandidate } from "./session-entry-patch.worker.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
@@ -386,7 +387,7 @@ export function applySessionTurn<T>(
         false,
         input.custody || input.options.initialSessionEntry || input.options.resolveRuntimeTarget
           ? undefined
-          : input.sessionKey,
+          : sessionActorWriteKeys(input.sessionKey, input),
       ),
     () => selectedPostimage,
   );

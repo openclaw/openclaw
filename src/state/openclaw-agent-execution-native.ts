@@ -72,7 +72,7 @@ type WriterArgs = [
   processOwner: ReturnType<typeof captureGatewayStateOwner>,
   logicalLifetime: Int32Array<SharedArrayBuffer>,
   assertLogicalCurrent: () => void,
-  assertCleanupOwned: () => void,
+  assertCleanupOwned: (failedWriter?: AgentDatabaseNativeGeneration) => void,
   originalExpectedIdentity: AgentDatabaseExecutionFileIdentity | undefined,
   acceptFileIdentity: (identity: AgentDatabaseExecutionFileIdentity) => void,
   onTerminal: (reason: Error) => void,
@@ -90,30 +90,57 @@ export function createAgentDatabaseNativeGeneration(
     return createWriter(undefined, args);
   }
   const writers = new Map<number, AgentDatabaseNativeGeneration>();
-  const expectedIdentity = args[7];
-  const purpose = args[12];
-  const acceptedIdentity = args[14];
+  const assertCleanupOwned = args[6];
+  const onTerminal = args[9];
+  const hasPeer = (index: number) =>
+    [...writers].some(([key, writer]) => key !== index && !writer.failure());
   let creator: AgentDatabaseNativeGeneration | undefined;
   function current(index = currentWriterIndex()) {
-    let writer = writers.get(index);
-    if (!writer) {
-      writer = createWriter(index, args);
-      writers.set(index, writer);
+    const existing = writers.get(index);
+    if (existing) {
+      return existing;
     }
+    const local: WriterArgs = [...args];
+    local[6] = () => assertCleanupOwned(writer);
+    local[9] = (error) => {
+      if (!hasPeer(index)) {
+        onTerminal(error);
+      }
+    };
+    const writer = createWriter(index, local);
+    writers.set(index, writer);
     return writer;
   }
-  return {
-    failure() {
-      for (const writer of writers.values()) {
-        const failure = writer.failure();
-        if (failure) {
-          return failure;
-        }
+  const retiring = new Set<AgentDatabaseNativeGeneration>();
+  const retireWriter = async () => {
+    const index = currentWriterIndex();
+    const writer = writers.get(index);
+    if (!writer) {
+      return;
+    }
+    retiring.add(writer);
+    try {
+      await writer.close();
+      if (writers.get(index) === writer) {
+        writers.delete(index);
       }
-      return undefined;
+    } finally {
+      retiring.delete(writer);
+    }
+  };
+  return {
+    ownsRetiringWriter: (writer) => retiring.has(writer) && [...writers.values()].includes(writer),
+    retireWriter,
+    failure() {
+      const index = currentWriterIndex();
+      return hasPeer(index) ? undefined : writers.get(index)?.failure();
     },
-    isPrepared: () => writers.get(currentWriterIndex())?.isPrepared() ?? false,
-    getPendingNativeOpen: () => writers.get(currentWriterIndex())?.getPendingNativeOpen(),
+    isPrepared() {
+      const writer = writers.get(currentWriterIndex());
+      return writer !== undefined && !writer.failure() && writer.isPrepared();
+    },
+    getPendingNativeOpen: () =>
+      creator?.getPendingNativeOpen() ?? writers.get(currentWriterIndex())?.getPendingNativeOpen(),
     getPendingPreparation() {
       const pending = [...writers.values()]
         .map((writer) => writer.getPendingPreparation())
@@ -132,13 +159,27 @@ export function createAgentDatabaseNativeGeneration(
       return claim;
     },
     async run(source, operation, check, create, signal) {
-      if (purpose !== "shutdown-checkpoint" && !expectedIdentity && !acceptedIdentity?.()) {
-        creator ??= current();
-        if (!(await creator.run(source, async () => true, check, create, signal))) {
-          return undefined;
+      const index = currentWriterIndex();
+      if (writers.get(index)?.failure()) {
+        await retireWriter();
+      }
+      while (args[12] !== "shutdown-checkpoint" && !args[7] && !args[14]?.()) {
+        const pending = creator?.getPendingPreparation();
+        if (pending) {
+          await racePromiseWithAbortSignal(pending, signal, (aborted) => aborted.reason);
+          continue;
+        }
+        const opening = current(index);
+        creator = opening;
+        try {
+          return await opening.run(source, operation, check, create, signal);
+        } finally {
+          if (creator === opening) {
+            creator = undefined;
+          }
         }
       }
-      return current().run(source, operation, check, create, signal);
+      return current(index).run(source, operation, check, create, signal);
     },
     async close(onClose) {
       let incomplete: AgentDatabaseExecutionFileIdentity | undefined;

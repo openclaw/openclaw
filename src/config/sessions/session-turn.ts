@@ -8,6 +8,7 @@ import {
 } from "../../infra/sqlite-lifecycle-errors.js";
 import { retainSqliteWorkerErrorCode } from "../../infra/sqlite-worker-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { captureSessionPendingInputWorkerCustody } from "./session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
 import {
@@ -21,6 +22,7 @@ import type {
   SessionTranscriptTurnMessageAppend,
   SessionTranscriptTurnWriteContext,
 } from "./session-accessor.types.js";
+import { sessionActorWriteKeys } from "./session-actor-command.js";
 import type { SessionActorAuthority } from "./session-actor-contract.js";
 import type { SessionActorMemoryTurnReads } from "./session-actor-memory-turn-contract.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
@@ -171,25 +173,23 @@ export async function appendSessionTurnInWorker(
   const restoreOnCold =
     fixedMessages && !options.voiceTranscript && !prepareColdTranscript && messages.length > 0;
   let outcome = await (async () => {
-    const resolveTarget = async () => {
-      if (!actor && options.resolveRuntimeTarget) {
-        selectRuntimeTarget(
-          await resolveSessionTranscriptRuntimeTarget(
-            { ...scope, storePath: scope.path },
-            options.config,
-            { keyFormat: options.keyFormat },
-          ),
-        );
-      }
-    };
-    if (options.resolveRuntimeTarget && getDatabaseEngineInput("agent")) {
-      await resolveTarget();
+    const resolveTarget = () =>
+      resolveSessionTranscriptRuntimeTarget({ ...scope, storePath: scope.path }, options.config, {
+        keyFormat: options.keyFormat,
+      });
+    if (!actor && options.resolveRuntimeTarget && getDatabaseEngineInput("agent")) {
+      const admissionScope = { chatKeys: [scope.sessionKey] };
+      selectRuntimeTarget(
+        await runOpenClawAgentWriteAdmission({ ...database, admissionScope }, resolveTarget, true),
+      );
     }
     const restore = async () => {
       if (memory) {
         return undefined;
       }
-      await resolveTarget();
+      if (!actor && options.resolveRuntimeTarget) {
+        selectRuntimeTarget(await resolveTarget());
+      }
       return restoreSessionTurnColdTranscript(
         scope,
         options,
@@ -208,7 +208,14 @@ export async function appendSessionTurnInWorker(
     }
     const operation = {
       database,
-      chatKeys: custody || options.initialSessionEntry ? undefined : [scope.sessionKey],
+      chatKeys:
+        options.initialSessionEntry ||
+        (!actor &&
+          (custody ||
+            options.resolveRuntimeTarget ||
+            messages.some((append) => append.workerPreparation?.beforeFreshMessageCommit)))
+          ? undefined
+          : sessionActorWriteKeys(scope.sessionKey, plan),
       workspaceEvidence: ownerSource?.workspaceEvidence,
       readCustody: ownerSource?.readCustody,
       retainedExecution: execution,
@@ -508,6 +515,14 @@ export async function appendSessionTurnInWorker(
               undefined,
               undefined,
               operation.onTransactionFacts,
+              undefined,
+              undefined,
+              "write",
+              undefined,
+              undefined,
+              authority.workspaceEvidence,
+              authority.readCustody,
+              operation.chatKeys,
             );
           },
           async () => {

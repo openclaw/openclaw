@@ -96,7 +96,10 @@ async function withAvailableWriter<T>(
     throw new Error("Unknown PostgreSQL writer");
   }
   const held = writer.getStore();
-  if (held?.active && (required === undefined || held.index === required)) {
+  if (held?.active) {
+    if (required !== undefined && held.index !== required) {
+      throw new Error("Nested PostgreSQL read requires a different writer");
+    }
     return run();
   }
   const position = required === undefined ? 0 : available.indexOf(required);
@@ -348,6 +351,9 @@ export function runOpenClawAgentPreparedWriteAdmission<
         true,
         source.identity,
         admissionKeys(request?.admissionScope),
+        request?.caller === "history.hydration" || request?.caller === "history.model-context"
+          ? "history"
+          : undefined,
       ),
     request?.signal,
   );
@@ -480,10 +486,9 @@ async function runAgentDatabasePathWriteAdmission<T>(
               if (!worker || retained) {
                 assertCurrent();
               }
-              return (worker && getDatabaseEngineInput("agent")) ||
-                (observed.operation === "ordered-read" &&
-                  readWriter !== "history" &&
-                  (keys || readWriter !== undefined))
+              return readWriter !== "history" &&
+                ((worker && getDatabaseEngineInput("agent")) ||
+                  (observed.operation === "ordered-read" && (keys || readWriter !== undefined)))
                 ? await withAvailableWriter(
                     () => run(currentIdentity, assertCurrent),
                     signal,
@@ -624,6 +629,9 @@ export function runOpenClawAgentBoardReadAdmission<T>(
     return run();
   }
   const pathname = resolveOpenClawAgentSqlitePath(options);
+  const chatKeys = options.sessionKey
+    ? admissionKeys({ chatKeys: [options.sessionKey] })
+    : undefined;
   return acquireAgentDatabaseWriter(
     undefined,
     () => readDatabasePathIdentity(pathname),
@@ -635,12 +643,8 @@ export function runOpenClawAgentBoardReadAdmission<T>(
             queues: admission.queues,
             storePath: identity.canonicalPath,
             label: "agent database board read admission",
-            keys: getDatabaseEngineInput("agent")
-              ? options.sessionKey
-                ? admissionKeys({ chatKeys: [options.sessionKey] })
-                : undefined
-              : ["board"],
-            reentrant: !currentHolder(identity.canonicalPath)?.worker,
+            keys: getDatabaseEngineInput("agent") ? chatKeys : ["board"],
+            reentrant: !currentHolder(identity.canonicalPath, chatKeys)?.worker,
             fn: run,
           }),
         [],
@@ -665,7 +669,11 @@ export async function runOpenClawAgentWriteAdmissions<T>(
     options.map((option) => [resolveOpenClawAgentSqlitePath(option), option]),
   );
   const inherited = [...admission.queues.keys()].filter((pathname) =>
-    isActiveStoreWriter(admission.queues, pathname, keys ? new Set(keys) : undefined),
+    isActiveStoreWriter(
+      admission.queues,
+      pathname,
+      requested.has(pathname) ? keys && new Set(keys) : new Set(),
+    ),
   );
   const identities = new Map<string, DatabasePathIdentity>();
   const missing: string[] = [];
@@ -688,7 +696,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
   }
   const reserve = (captured: ReadonlyMap<string, DatabasePathIdentity>): Promise<T> => {
     let selected = requested;
-    if (selected.size > 1) {
+    if (selected.size > 1 || inherited.length > 0) {
       const physicalKey = (pathname: string) => {
         const identity = captured.get(pathname)!;
         return `${identity.key}:${identity.birthtime ?? ""}`;

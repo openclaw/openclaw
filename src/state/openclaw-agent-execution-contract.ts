@@ -68,6 +68,8 @@ export type AgentDatabaseFileExecutionOwner = {
 };
 
 export type AgentDatabaseNativeGeneration = {
+  ownsRetiringWriter?(writer: AgentDatabaseNativeGeneration): boolean;
+  retireWriter?(): Promise<void>;
   failure(): "open-refused" | "native" | "lost" | undefined;
   isPrepared(): boolean;
   getPendingNativeOpen(): Promise<void> | undefined;

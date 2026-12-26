@@ -345,7 +345,11 @@ export function commitSessionEntryPatch(
     commit,
     undefined,
     false,
-    input.sessionKey,
+    input.sources?.length
+      ? undefined
+      : input.selection.kind === "target"
+        ? [input.sessionKey, ...input.selection.target.storeKeys]
+        : input.sessionKey,
   );
 }
 

@@ -71,6 +71,7 @@ import { buildInboundSessionCreationStamp } from "./session-entry-provenance.js"
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { kickSessionHistoryDiskBudgetMaintenance } from "./session-history-eviction.js";
 import {
+  canPrepareSessionPredicates,
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
   sessionEntryCommitGuardOptions,
@@ -418,11 +419,12 @@ async function patchSqliteSessionEntrySnapshot(
           expectedCreationIdentity: targetIdentity,
         })
       : undefined;
-  const chatKeys = useWorker
-    ? params.selection.kind === "entry"
-      ? [sessionKey]
-      : [sessionKey, ...params.selection.target.storeKeys]
-    : undefined;
+  const chatKeys =
+    useWorker && !canPrepareSessionPredicates(options.workerGuard?.source)
+      ? params.selection.kind === "entry"
+        ? [sessionKey]
+        : [sessionKey, ...params.selection.target.storeKeys]
+      : undefined;
   const shutdownCapture =
     captureWorker &&
     !creatingExecution &&

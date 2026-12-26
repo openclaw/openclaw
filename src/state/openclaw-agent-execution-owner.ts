@@ -293,8 +293,11 @@ export function createAgentDatabaseExecution(
       processOwner,
       lifetime.state,
       assertCurrent,
-      () => {
-        if (!ownsGeneration() || !nativeClosing) {
+      (retiringWriter) => {
+        if (
+          !ownsGeneration() ||
+          (!nativeClosing && !(retiringWriter && created.ownsRetiringWriter?.(retiringWriter)))
+        ) {
           throw new Error("Agent cleanup no longer owns its original execution reference");
         }
       },
@@ -396,6 +399,8 @@ export function createAgentDatabaseExecution(
           if (nativeFailure === "native" && !contended && !nativeClosing) {
             acceptedWork.reportTerminal(error);
             await owner.close();
+          } else if (current.retireWriter && !nativeClosing) {
+            await current.retireWriter();
           } else {
             await closeNative(current);
           }
@@ -714,7 +719,8 @@ export function createAgentDatabaseExecution(
             }
             return await execute();
           } catch (error) {
-            let retireNative = runOptions?.retireNativeOnFailure === true;
+            let retireNative =
+              runOptions?.retireNativeOnFailure === true && !capturedGeneration?.retireWriter;
             if (capturedGeneration && generation === capturedGeneration && fileIdentity) {
               retireNative ||= !(await fileReference.isPhysicalFileCurrent());
             }

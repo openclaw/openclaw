@@ -27,7 +27,7 @@ import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-ope
 import { readStagedConversationPublications } from "./session-accessor.sqlite-conversation-publication.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import { captureSessionEntrySnapshot } from "./session-accessor.sqlite-entry-snapshot.js";
-import { projectSessionActorAuthority } from "./session-actor-command.js";
+import { projectSessionActorAuthority, sessionActorWriteKeys } from "./session-actor-command.js";
 import { initializeSessionActorContextStats } from "./session-actor-context-stats.worker.js";
 import type {
   SessionActorAuthorityFacts,
@@ -654,7 +654,10 @@ export function createSessionActorWorker(
           apply,
           diagnosticContext,
           command.type === "session.actor.adoptRun" && !command.input.turn,
-          target.sessionKey,
+          sessionActorWriteKeys(
+            target.sessionKey,
+            "turn" in command.input ? command.input.turn : undefined,
+          ),
         );
         observed.settled(outcome.kind);
         return outcome;
