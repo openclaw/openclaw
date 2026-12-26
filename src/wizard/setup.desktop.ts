@@ -3,6 +3,7 @@ import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
 import { hasManagedComputerOverride } from "../gateway/desktop/computer-target.js";
+import type { ComputerUseCapabilityDescriptor } from "../plugins/computer-use-contract.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { WizardPrompter } from "./prompts.js";
 import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.js";
@@ -33,7 +34,10 @@ const checkGuidance = new Map([
   ["cancelled", "The test was interrupted. Check the desktop session and retry."],
 ]);
 
-async function gatewayAllowsComputer(config: OpenClawConfig) {
+async function gatewayAllowsComputer(
+  config: OpenClawConfig,
+  checked?: ComputerUseCapabilityDescriptor,
+) {
   if (!config.tools?.gatewayPolicy) {
     return true;
   }
@@ -42,9 +46,12 @@ async function gatewayAllowsComputer(config: OpenClawConfig) {
   if (isGatewayToolAllowedWithoutAction("computer", config)) {
     return false;
   }
-  const { createComputerToolSchema } = await import("../agents/tools/computer-tool-schema.js");
-  const { COMPUTER_USE_V2_ACTION_NAMES } = await import("../plugins/computer-use-contract.js");
-  const parameters = createComputerToolSchema(COMPUTER_USE_V2_ACTION_NAMES);
+  const { availableComputerActions, createComputerToolSchema } =
+    await import("../agents/tools/computer-tool-schema.js");
+  const actions = checked
+    ? availableComputerActions(checked.actions, true)
+    : (await import("../plugins/computer-use-contract.js")).COMPUTER_USE_V2_ACTION_NAMES;
+  const parameters = createComputerToolSchema(actions);
   return applyGatewayToolPolicy([{ name: "computer", parameters }], config).length > 0;
 }
 
@@ -266,6 +273,8 @@ export async function setupGatewayDesktop(params: {
   });
   const sandbox = await resolveSandboxRuntimeStatusAsync({ cfg: current, agentId, sessionKey });
   const model = resolveDefaultModelForAgent({ cfg: current, agentId });
+  const policyDenied =
+    "The agent’s tool policy excludes computer. Review the profile, sandbox and tool restrictions before retrying. No permissions changed.";
   const policy = resolveEffectiveToolPolicy({
     config: current,
     agentId,
@@ -287,10 +296,7 @@ export async function setupGatewayDesktop(params: {
     ]) ||
     !(await gatewayAllowsComputer(current))
   ) {
-    await prompter.note(
-      "The agent’s tool policy excludes computer. Review the profile, sandbox and tool restrictions before retrying. No permissions changed.",
-      title,
-    );
+    await prompter.note(policyDenied, title);
     return config;
   }
   if (model) {
@@ -329,6 +335,7 @@ export async function setupGatewayDesktop(params: {
 
     const progress = prompter.progress(`Checking desktop access on ${host}…`);
     let failure: string | undefined;
+    let checked: ComputerUseCapabilityDescriptor | undefined;
     let binding: string | null = null;
     try {
       effects.assertCurrent();
@@ -340,7 +347,7 @@ export async function setupGatewayDesktop(params: {
       }
       const { checkNativeGatewayDesktop } = await import("../gateway/desktop/computer-process.js");
       effects.assertCurrent();
-      await checkNativeGatewayDesktop({
+      checked = await checkNativeGatewayDesktop({
         ...effects,
         update: (step) => progress.update(terminalText`${host}: ${step}`),
       });
@@ -359,7 +366,12 @@ export async function setupGatewayDesktop(params: {
       progress.stop();
     }
     effects.assertCurrent();
-    if (!failure && binding) {
+    if (!failure && binding && checked) {
+      if (!(await gatewayAllowsComputer(current, checked))) {
+        await prompter.note(policyDenied, title);
+        return config;
+      }
+      effects.assertCurrent();
       const confirmed =
         managing && selection && (await hasComputerConsent(selection, params.configPath));
       effects.assertCurrent();

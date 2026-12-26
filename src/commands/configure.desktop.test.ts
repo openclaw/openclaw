@@ -4,10 +4,15 @@ import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { resetConfigRuntimeState } from "../config/io.js";
+import { resolveConfigPath } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { hasComputerConsent } from "../gateway/desktop/computer-consent.js";
+import {
+  hasComputerConsent,
+  hasStoredComputerConsent,
+} from "../gateway/desktop/computer-consent.js";
 import * as computer from "../gateway/desktop/computer-process.js";
 import { resolveGatewayComputerTarget } from "../gateway/desktop/computer-target.js";
+import { computerCapabilities } from "../gateway/desktop/computer.test-support.js";
 import * as machine from "../infra/current-machine-identity.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -24,6 +29,12 @@ import * as shared from "../wizard/setup.shared.js";
 import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
 const provider = "cua-computer";
+const checked = computerCapabilities({ id: provider, label: "Test", generation: "checked" }, [
+  "screenshot",
+  "left_click",
+  "type",
+  "get_window_state",
+]);
 const active = { plugins: { entries: { [provider]: { enabled: true } } } };
 afterEach(() => {
   closeOpenClawStateDatabaseForTest();
@@ -133,7 +144,7 @@ it.each([
       expect(assemble).toThrow("tools.gatewayPolicy.actions.computer");
     }
     await fixture(config, async ({ attempt, read, check }) => {
-      check.mockResolvedValue();
+      check.mockResolvedValue(checked);
       const prompts = await attempt(["allow"]);
       expect(check).toHaveBeenCalledTimes(allowed ? 1 : 0);
       if (allowed) {
@@ -144,6 +155,41 @@ it.each([
           expect.stringContaining("tool policy"),
           expect.any(String),
         );
+      }
+    });
+  },
+);
+
+it.each([
+  { actions: ["hold_key"], allowed: false },
+  { actions: ["left_mouse_down"], allowed: false },
+  { actions: ["left_mouse_down"], allowed: true, mouseDown: true },
+  { actions: ["hold_key", "get_window_state"], allowed: true },
+  { actions: ["wait"], allowed: true },
+  { actions: ["take_control"], allowed: true },
+])(
+  "checks the verified provider before saving desktop access: %j",
+  async ({ actions, allowed, mouseDown }) => {
+    const config = {
+      tools: { gatewayPolicy: { allow: ["computer"], actions: { computer: actions } } },
+    };
+    await fixture(config, async ({ attempt, read, check }) => {
+      check.mockResolvedValue(
+        mouseDown ? { ...checked, actions: [...checked.actions, "left_mouse_down"] } : checked,
+      );
+      const prompts = await attempt(["allow"]);
+      expect(check).toHaveBeenCalledOnce();
+      const saved = await read();
+      expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(allowed);
+      expect(
+        vi
+          .mocked(prompts.note)
+          .mock.calls.some(([message]) => message.includes("Desktop test passed")),
+      ).toBe(allowed);
+      if (allowed) {
+        expect(saved).toMatchObject({ ...config, ...active });
+      } else {
+        expect(saved).toEqual(config);
       }
     });
   },
@@ -174,7 +220,7 @@ it("checks image input for the selected agent before testing or approving the de
     },
   };
   await fixture(config, async ({ attempt, check, read }) => {
-    check.mockResolvedValue();
+    check.mockResolvedValue(checked);
     for (const [agentId, reason] of [
       ["beta", "beta’s model (fixture/text) does not support image input"],
       ["gamma", "could not verify image input for gamma’s model (fixture/unknown)"],
@@ -203,7 +249,7 @@ it("accepts bundled image input without changing the selected agent’s model", 
     entries: { main: { model: "fixture/text" }, beta: { model: "openai/gpt-6-astra" } },
   };
   await fixture({ agents }, async ({ attempt, check, read }) => {
-    check.mockResolvedValue();
+    check.mockResolvedValue(checked);
     const prompts = await attempt(["allow"], undefined, async () => "beta");
     expect(prompts.note).not.toHaveBeenCalledWith(
       expect.stringContaining("Gateway settings changed"),
@@ -299,6 +345,7 @@ it("keeps skip inert, retries with one consent and saves only verified access, t
       .mockRejectedValueOnce(new Error("DESKTOP_CHECK_FAILED:capture"))
       .mockImplementationOnce(async () => {
         expect(await read()).toEqual(config);
+        return checked;
       });
     const prompts = await attempt(["allow", "retry"]);
     expect(prompts.note).toHaveBeenCalledWith(
@@ -344,7 +391,7 @@ it.each([
       config.gateway = { reload: { mode: "off" } };
     }
     await fixture(config, async ({ attempt, read, check }) => {
-      check.mockResolvedValue();
+      check.mockResolvedValue(checked);
       const first = await attempt([manual ? "test" : "allow"]);
       const saved = await read();
       expect(await hasComputerConsent(saved.desktop!.computer!)).toBe(true);
@@ -379,16 +426,17 @@ it("keeps a manually enabled provider unchanged until an explicit successful ret
     check.mockRejectedValueOnce(new Error("DESKTOP_CHECK_FAILED:cleanup"));
     await attempt(["test", "skip"]);
     expect(await read()).toEqual(active);
-    check.mockResolvedValueOnce();
+    check.mockResolvedValueOnce(checked);
     await attempt(["test"]);
     const verified = await read();
     expect(await hasComputerConsent(verified.desktop!.computer!)).toBe(true);
-    check.mockResolvedValueOnce();
+    check.mockResolvedValueOnce(checked);
     await attempt(["test"]);
     expect(await read()).toEqual(verified);
     const work = new AsyncWorkScope();
     check.mockImplementationOnce(async () => {
       work.beginClose(new Error("cancelled retest"));
+      return checked;
     });
     await expect(work.run(() => attempt(["test"]))).rejects.toThrow("cancelled retest");
     expect(await read()).toEqual(verified);
@@ -398,7 +446,7 @@ it("keeps a manually enabled provider unchanged until an explicit successful ret
 
 it("keeps managed hosting intact but blocks computer control after Off until the override is removed", async () => {
   await fixture(active, async ({ attempt, read, check, restore }) => {
-    check.mockResolvedValueOnce();
+    check.mockResolvedValueOnce(checked);
     await attempt(["test"]);
     const approved = await read();
     const selection = approved.desktop!.computer!;
@@ -424,7 +472,7 @@ it("keeps managed hosting intact but blocks computer control after Off until the
     expect(check).toHaveBeenCalledTimes(2);
     expect((await read()).desktop?.computer).toBe("off");
     expect(await hasComputerConsent(selection)).toBe(false);
-    check.mockResolvedValueOnce();
+    check.mockResolvedValueOnce(checked);
     await attempt(["allow"]);
     const renewed = (await read()).desktop!.computer!;
     expect(renewed).not.toBe(selection);
@@ -442,7 +490,7 @@ it.each([false, undefined, true])(
     await fixture(managed, async ({ attempt, check, read, restore }) => {
       expect((await attempt([])).select).not.toHaveBeenCalled();
       await restore({});
-      check.mockResolvedValueOnce();
+      check.mockResolvedValueOnce(checked);
       await attempt(["allow"]);
       const approved = await read();
       const selection = approved.desktop!.computer!;
@@ -480,7 +528,7 @@ it.each([false, undefined, true])(
 
 it("revokes the same approval through a directory alias but not a copied profile", async () => {
   await fixture({}, async ({ attempt, check, read, restore }) => {
-    check.mockResolvedValue();
+    check.mockResolvedValue(checked);
     await attempt(["allow"]);
     const approved = await read();
     const selection = approved.desktop!.computer!;
@@ -534,7 +582,7 @@ it("offers a versioned recovery command from a disposable CLI", async () => {
 
 it("revokes the previous approval even after restoring manual provider settings", async () => {
   await fixture(active, async ({ attempt, read, check, restore }) => {
-    check.mockResolvedValueOnce();
+    check.mockResolvedValueOnce(checked);
     await attempt(["test"]);
     const selection = (await read()).desktop!.computer!;
     await restore(active);
@@ -557,7 +605,7 @@ it.each([
         options: expect.arrayContaining([expect.objectContaining({ value: "off" })]),
       });
       expect((await attempt(["skip"])).select).not.toHaveBeenCalledWith(off);
-      check.mockResolvedValueOnce();
+      check.mockResolvedValueOnce(checked);
       await attempt(["allow"]);
       const approved = await read();
       const selection = approved.desktop!.computer!;
@@ -580,7 +628,7 @@ it.each([
 
 it.each(["cancel", "revoke"])("rejects a queued desktop approval on %s", async (phase) => {
   await fixture({}, async ({ attempt, check, read }) => {
-    check.mockResolvedValue();
+    check.mockResolvedValue(checked);
     const work = new AsyncWorkScope();
     let revoked = false;
     const write = machineState.writeConfigMachineStateAsync;
@@ -631,7 +679,7 @@ it.each(["off", "test"])(
   "cannot restore access after cancellation just after publishing %s",
   async (choice) => {
     await fixture(active, async ({ attempt, read, check, restore }) => {
-      check.mockResolvedValue();
+      check.mockResolvedValue(checked);
       if (choice === "off") {
         await attempt(["test"]);
       }
@@ -663,7 +711,7 @@ it.each(["off", "test"])(
 
 it("does not regrant a cleared approval when publication is cancelled", async () => {
   await fixture(active, async ({ attempt, read, check }) => {
-    check.mockResolvedValueOnce();
+    check.mockResolvedValueOnce(checked);
     await attempt(["test"]);
     const approved = await read();
     const work = new AsyncWorkScope();
@@ -694,7 +742,7 @@ it("does not regrant a cleared approval when publication is cancelled", async ()
 
 it("refuses to publish Off if local revocation fails and allows a retry", async () => {
   await fixture(active, async ({ attempt, read, check, restore }) => {
-    check.mockResolvedValueOnce();
+    check.mockResolvedValueOnce(checked);
     await attempt(["test"]);
     const approved = await read();
     const { db } = openOpenClawStateDatabase();
@@ -718,7 +766,7 @@ it("refuses to publish Off if local revocation fails and allows a retry", async 
 
 it("can finish a previously interrupted Off without a desktop check", async () => {
   await fixture(active, async ({ attempt, read, check, restore }) => {
-    check.mockResolvedValueOnce();
+    check.mockResolvedValueOnce(checked);
     await attempt(["test"]);
     const approved = await read();
     const off = { ...approved, desktop: { computer: "off" } };
@@ -746,7 +794,7 @@ it("can finish a previously interrupted Off without a desktop check", async () =
 
 it("does not clear a newer approval from a stale Off retry", async () => {
   await fixture(active, async ({ attempt, read, check, restore }) => {
-    check.mockResolvedValue();
+    check.mockResolvedValue(checked);
     await attempt(["test"]);
     const off = { ...active, desktop: { computer: "off" } };
     await restore(off);
@@ -778,10 +826,13 @@ it("explains that a running Gateway needs a restart when reload is off", async (
 
 it("keeps the winning approval when two Configure checks finish together", async () => {
   await fixture(active, async ({ attempt, read, check }) => {
-    const both = Promise.withResolvers<void>();
+    const both = Promise.withResolvers<typeof checked>();
     check
       .mockImplementationOnce(() => both.promise)
-      .mockImplementationOnce(async () => both.resolve());
+      .mockImplementationOnce(async () => {
+        both.resolve(checked);
+        return checked;
+      });
     const results = await Promise.allSettled([attempt(["test"]), attempt(["test"])]);
     expect(results.map((result) => result.status).toSorted()).toEqual(["fulfilled", "rejected"]);
     expect(await hasComputerConsent((await read()).desktop!.computer!)).toBe(true);
@@ -790,7 +841,7 @@ it("keeps the winning approval when two Configure checks finish together", async
 
 it.each(["conflict", "cancel"])("preserves the prior approval on save %s", async (failure) => {
   await fixture(active, async ({ attempt, read, check, restore }) => {
-    check.mockResolvedValue();
+    check.mockResolvedValue(checked);
     await attempt(["test"]);
     const approved = await read();
     const selection = approved.desktop!.computer!;
@@ -846,6 +897,7 @@ it.each(["checking", "saving"])(
           work.beginClose(stop);
           signal.throwIfAborted();
         }
+        return checked;
       });
       await expect(work.run(() => attempt(["allow"]))).rejects.toThrow("CLI stopping (SIGINT)");
       expect(check).toHaveBeenCalledOnce();
@@ -923,6 +975,7 @@ it("refuses incomplete proof and a revoked hosted wizard", async () => {
     check.mockImplementationOnce(async ({ signal }) => {
       expect(signal).toBe(controller.signal);
       controller.abort(new Error("access lost"));
+      return checked;
     });
     await expect(
       attempt(["allow"], {

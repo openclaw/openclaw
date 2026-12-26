@@ -44,6 +44,7 @@ export async function checkNativeGatewayDesktop(options: {
       throw new Error("DESKTOP_CHECK_FAILED:provider");
     }
     options.assertCurrent();
+    return capabilities;
   } finally {
     await child.close();
   }

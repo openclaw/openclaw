@@ -247,7 +247,12 @@ describe("runConfigureWizard", () => {
       });
       using binding = vi.spyOn(consent, "computerBinding").mockResolvedValue("fixture");
       using approved = vi.spyOn(consent, "hasComputerConsent").mockResolvedValue(true);
-      using check = vi.spyOn(computer, "checkNativeGatewayDesktop").mockResolvedValue();
+      const { computerCapabilities } = await import("../gateway/desktop/computer.test-support.js");
+      using check = vi
+        .spyOn(computer, "checkNativeGatewayDesktop")
+        .mockResolvedValue(
+          computerCapabilities({ id: "cua-computer", label: "Test", generation: "checked" }),
+        );
       mocks.createClackPrompter().select.mockResolvedValueOnce("test");
       await configureCommandFromSectionsArg(changed ? ["memory", "desktop"] : ["desktop"]);
       expect(authority).toHaveBeenCalledOnce();
