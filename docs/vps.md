@@ -24,6 +24,7 @@ Run the OpenClaw Gateway on any Linux server or cloud VPS.
   <Card title="Hostinger" href="/install/hostinger">VPS with one-click setup</Card>
   <Card title="Northflank" href="/install/northflank">One-click, browser setup</Card>
   <Card title="Oracle Cloud" href="/install/oracle">Always Free ARM tier</Card>
+  <Card title="PlayNHost" href="/install/playnhost">Managed, chat from Telegram or Discord</Card>
   <Card title="Railway" href="/install/railway">One-click, browser setup</Card>
   <Card title="Render" href="/install/render">Managed web service</Card>
   <Card title="Raspberry Pi" href="/install/raspberry-pi">ARM self-hosted</Card>
