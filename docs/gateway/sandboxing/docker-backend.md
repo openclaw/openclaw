@@ -144,6 +144,8 @@ connection, or recreate the sandbox while its daemon is reachable.
 
 ### Sandboxed browser
 
+Model setup checks with tools disabled keep the workspace sandbox and skip browser provisioning.
+
 The browser runs in its own container and starts when the browser tool needs it. These keys
 are under `agents.defaults.sandbox.browser`:
 
