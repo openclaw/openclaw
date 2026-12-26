@@ -2879,6 +2879,68 @@ it.skipIf(!connection).each(["directory sync", "active lease"] as const)(
     }),
 );
 
+it.skipIf(!connection).each(["staged", "marker-only"] as const)(
+  "directs interrupted legacy retirement to local sync recovery (%s)",
+  (phase) =>
+    withSeededAgent(async (seeded) => {
+      const { state, config, client, agentPath, namespaces } = seeded;
+      await state.writeConfig({
+        database: {
+          ...config.database,
+          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
+        },
+      });
+      const old = await legacyAgentCapture(seeded, "2000-01-01T00:00:00.000Z");
+      const keep = await captureDoctorServer({ anchorPath: agentPath, namespaces });
+      const staged = expectedRetirementPath(old.directory, old.schema);
+      const sync = durability.syncDirectory;
+      const runtime = createTestRuntime();
+      {
+        using failure = vi.spyOn(durability, "syncDirectory").mockImplementation(async (dir) => {
+          if (
+            dir === path.dirname(old.directory) &&
+            !(await present(old.directory)) &&
+            (await present(staged)) === (phase === "staged")
+          ) {
+            if (phase === "staged") {
+              throw Object.assign(new Error("private filesystem detail"), { code: "EIO" });
+            }
+            return { status: "unsupported", code: "ENOTSUP" } as const;
+          }
+          return sync(dir);
+        });
+        const result = await backupPostgresCleanupCommand(
+          runtime,
+          { remove: [old.id], yes: true, json: phase === "marker-only" },
+          state.env,
+        );
+        expect(failure).toHaveBeenCalledWith(path.dirname(old.directory));
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+        expect(result.removedBytes).toBe(0);
+        expect(await present(old.directory)).toBe(false);
+        expect(await present(staged)).toBe(phase === "staged");
+        expect(await schemaExists(client, old.schema)).toBe(true);
+        expect(result.error).toContain(phase === "staged" ? "EIO" : "ENOTSUP");
+        const outcome = result.copies.find((copy) => copy.captureId === old.id);
+        expect(outcome).toMatchObject({
+          status: "pending",
+          reason: "directory-sync-unavailable",
+          nextStep: expect.stringContaining("openclaw doctor --fix"),
+        });
+        expect(outcome?.nextStep).toContain("directory synchronization");
+        expect(JSON.stringify(result)).not.toMatch(
+          /standby|replication|private filesystem detail/i,
+        );
+        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("openclaw doctor --fix"));
+      }
+      const retry = await captureDoctorServer({ anchorPath: agentPath, namespaces });
+      expect(retry.cleanupWarnings).toEqual([]);
+      expect(await schemaExists(client, old.schema)).toBe(false);
+      expect(await schemaExists(client, keep.schema)).toBe(true);
+      expect(await schemaExists(client, seeded.namespace)).toBe(true);
+    }),
+);
+
 it.skipIf(!connection)(
   "reports the required track_counts setting for blocked legacy PostgreSQL copies",
   (context) =>

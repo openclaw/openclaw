@@ -385,6 +385,12 @@ async function removeSelected(
           if (await fs.lstat(copy.directory).catch(ignoreMissingPath)) {
             continue;
           }
+          if (copy.reason === "directory-sync-unavailable") {
+            copy.status = "pending";
+            copy.nextStep =
+              "Restore directory synchronization, then run standalone openclaw doctor --fix.";
+            continue;
+          }
           if (
             await fs.lstat(copy.directory + ".retiring-" + copy.schema).catch(ignoreMissingPath)
           ) {
@@ -397,11 +403,13 @@ async function removeSelected(
           copy.reason = "path-unreadable";
         }
         copy.status = "unconfirmed";
-        if (copy.reason !== "path-unreadable") {
+        const standby = copy.reason === "standby";
+        if (!standby && copy.reason !== "path-unreadable") {
           copy.reason = "retirement-unconfirmed";
         }
-        copy.nextStep =
-          "After replication recovers, check the schema and run openclaw doctor --fix for any remaining marker.";
+        copy.nextStep = standby
+          ? "After replication recovers, check the schema and run openclaw doctor --fix for any remaining marker."
+          : "Check the schema and run standalone openclaw doctor --fix for any remaining marker.";
       }
     }
   }

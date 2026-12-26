@@ -314,7 +314,10 @@ export async function syncPostgresCaptureParent(parent: string) {
   const outcome = await syncDirectory(parent);
   if (outcome.status !== "synced") {
     const code = outcome.code ? ` (${outcome.code})` : "";
-    throw new Error(`PostgreSQL capture retirement requires directory synchronization${code}.`);
+    throw Object.assign(
+      new Error(`PostgreSQL capture retirement requires directory synchronization${code}.`),
+      { code: outcome.code },
+    );
   }
 }
 
@@ -672,6 +675,21 @@ export async function pruneOrphanedPostgresCaptures(
     commitAbort?: AbortController;
   } = {},
 ) {
+  const syncParent = async (parent: string) => {
+    try {
+      await syncPostgresCaptureParent(parent);
+    } catch (error) {
+      if (!params.legacySelection) {
+        throw error;
+      }
+      const refusal = new PostgresRetirementDeferredError("directory-sync-unavailable");
+      const code = extractErrorCode(error);
+      if (typeof code === "string" && /^E[A-Z0-9]{1,15}$/.test(code)) {
+        refusal.message += " (" + code + ")";
+      }
+      throw refusal;
+    }
+  };
   let manualOnly = params.manualOnly;
   let hasControl: boolean | undefined;
   const checkCapacity = async () => {
@@ -805,11 +823,7 @@ export async function pruneOrphanedPostgresCaptures(
         const parent = path.dirname(directory);
         if (selected) {
           if (params.legacySelection) {
-            try {
-              await syncPostgresCaptureParent(parent);
-            } catch {
-              throw new PostgresRetirementDeferredError("directory-sync-unavailable");
-            }
+            await syncParent(parent);
             await assertRetirementEntries(directory, true);
             if (await fs.lstat(retired).catch(ignoreMissingPath)) {
               throw new Error("A staged retirement already exists for this PostgreSQL capture.");
@@ -840,7 +854,7 @@ export async function pruneOrphanedPostgresCaptures(
             captureFingerprint = await fingerprintPostgresDatabase({ client, anchor });
             await verifyPostgresCaptureOnConnection(client, manifest, config, params.signal);
           }
-          await syncPostgresCaptureParent(parent);
+          await syncParent(parent);
           if (capture.retiring !== true || synchronousStandby) {
             const retirementNote =
               capture.retiring === true
@@ -902,7 +916,7 @@ export async function pruneOrphanedPostgresCaptures(
             await assertCurrent();
             await fs.rmdir(retired);
           }
-          await syncPostgresCaptureParent(parent);
+          await syncParent(parent);
         });
         dropped.push(schema);
         if (automatic) {
