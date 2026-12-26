@@ -702,6 +702,79 @@ describe("forkSessionEntryFromParent", () => {
   );
 });
 
+it.each([undefined, "another-parent"])(
+  "prepares a populated thread without overwriting its transcript (parent: %s)",
+  async (parentSession) => {
+    const root = sessionDirs.make();
+    const storePath = path.join(root, "sessions.json");
+    const parentSessionKey = "agent:main:mattermost:channel:dev";
+    const scope = { agentId: "main", sessionKey: `${parentSessionKey}:thread:post`, storePath };
+    const child = { sessionId: "posted-thread", updatedAt: 2 };
+    const target = { ...scope, sessionId: child.sessionId };
+    await replaceSessionEntry(
+      { ...scope, sessionKey: parentSessionKey },
+      {
+        sessionId: "channel",
+        updatedAt: 1,
+      },
+    );
+    await replaceSessionEntry(scope, child);
+    const timestamp = "2026-12-08T00:00:00.000Z";
+    await replaceTranscriptEvents(
+      { ...target, sessionKey: parentSessionKey, sessionId: "channel" },
+      [
+        { type: "session", id: "channel", version: 3, cwd: root, timestamp },
+        {
+          type: "message",
+          id: "q",
+          parentId: null,
+          timestamp,
+          message: { role: "user", content: "Channel" },
+        },
+      ],
+    );
+    await replaceTranscriptEvents(target, [
+      { type: "session", id: child.sessionId, version: 3, cwd: root, timestamp, parentSession },
+      {
+        type: "message",
+        id: "post",
+        parentId: null,
+        timestamp,
+        message: { role: "assistant", content: "Thread starter" },
+      },
+    ]);
+    const before = await loadTranscriptEvents(target);
+    expect(before).toHaveLength(2);
+    const prepared = prepareReplySessionParentFork({
+      ...scope,
+      parentSessionKey,
+      sessionEntry: child,
+      alreadyForked: false,
+      readEntry: (sessionKey) => loadSessionEntry({ ...scope, sessionKey }),
+      warn: () => {},
+    });
+    if (parentSession) {
+      await expect(prepared).rejects.toThrow(
+        "Parent fork target already contains another transcript",
+      );
+      expect(await loadTranscriptEvents(target)).toEqual(before);
+      return;
+    }
+    const entry = await prepared;
+    expect(entry).toEqual({ ...child, forkedFromParent: true });
+    await replaceSessionEntry(scope, entry);
+    await appendTranscriptMessage(target, {
+      eventId: "reply",
+      parentId: "post",
+      message: { role: "user", content: "Reply", timestamp: Date.now() },
+    });
+    expect(await loadTranscriptEvents(target)).toEqual([
+      ...before,
+      expect.objectContaining({ id: "reply", parentId: "post" }),
+    ]);
+  },
+);
+
 it("reuses the recorded thread window and its committed fork on retry", async () => {
   const root = sessionDirs.make();
   const storePath = path.join(root, "sessions.json");
