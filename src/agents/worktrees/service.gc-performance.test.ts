@@ -871,6 +871,9 @@ describe("worktree Git maintenance", () => {
       expect(writes()).toBe(1);
       expect(await packNames(repo)).toEqual(original);
 
+      // Test fold deferral and retry independently of the per-pass retirement budget.
+      using retirementClock = vi.spyOn(performance, "now");
+      retirementClock.mockReturnValue(0);
       const other = await addPackGroup(repo, ["other-a", "other-b"], !promisor);
       objects.push(...other.objects);
       clock.mockReturnValue(now + WORKTREE_GC_INTERVAL_MS);
