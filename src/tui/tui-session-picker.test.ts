@@ -62,6 +62,17 @@ describe("buildSessionChoices", () => {
 });
 
 describe("resolveResumeSession", () => {
+  it("requires a literal match when the query contains only fuzzy separators", () => {
+    const session = { key: "agent:main:alpha" };
+    expect(resolveResumeSession([session], "/")).toEqual({ kind: "none" });
+    expect(resolveResumeSession([session], "/ / ")).toEqual({ kind: "none" });
+    expect(resolveResumeSession([{ ...session, label: "dev/ops" }], "/")).toMatchObject({
+      kind: "match",
+      session: { value: session.key },
+    });
+    expect(resolveResumeSession([session], "al/pha").kind).toBe("match");
+  });
+
   it.each(["Café", "한국어"])("matches canonically equivalent titles for %s", (title) => {
     for (const [stored, query] of [
       [title.normalize("NFD"), title],
