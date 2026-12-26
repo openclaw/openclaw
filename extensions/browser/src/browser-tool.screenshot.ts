@@ -144,8 +144,9 @@ export async function executeScreenshotAction({
     imageSanitization,
   });
   const image = imageResult.content.find((block) => block.type === "image");
+  const captured = result.viewport ? undefined : result.capturedSize;
   const shown =
-    result.viewport && image?.type === "image"
+    (result.viewport || captured) && image?.type === "image"
       ? await getImageMetadata(Buffer.from(image.data, "base64"))
       : null;
   if (
@@ -158,6 +159,15 @@ export async function executeScreenshotAction({
     imageResult.content.push({
       type: "text",
       text: `[This image shows the ${width}x${height} viewport at ${shown.width}x${shown.height}. clickCoords takes viewport coordinates: multiply image x by ${factor(width, shown.width)} and image y by ${factor(height, shown.height)}.]`,
+    });
+  } else if (
+    captured &&
+    shown &&
+    (shown.width < captured.width || shown.height < captured.height)
+  ) {
+    imageResult.content.push({
+      type: "text",
+      text: `[This image was downscaled from the ${captured.width}x${captured.height} capture to ${shown.width}x${shown.height} to fit image limits; small text may be unreadable.]`,
     });
   }
   return imageResult;
