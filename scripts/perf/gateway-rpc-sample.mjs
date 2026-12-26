@@ -27,6 +27,25 @@ function stackCounts({ nodes, samples }, frames) {
   return { samples: samples.length, hits };
 }
 
+function reportFailure(phase, error) {
+  const message = error instanceof Error ? error.message : "";
+  let cause = error instanceof Error ? error.constructor.name : "unknown error";
+  if (message.includes("protocol.generated")) {
+    cause = "Missing Gateway validators. Run pnpm gateway:validators:gen";
+  } else if (error?.path === "dist" || message.startsWith("Build the Gateway first")) {
+    cause = "Build the Gateway first";
+  } else if (error?.code && /^(?:ERR_[A-Z_]+|ENOENT|EACCES|EADDRINUSE)$/.test(error.code)) {
+    cause = error.code;
+  }
+  const location =
+    error instanceof Error &&
+    error.stack?.match(/[/\\]scripts[/\\]perf[/\\]([\w-]+\.mjs:\d+:\d+)/)?.[1];
+  if (location) {
+    cause += ` at ${location}`;
+  }
+  process.send({ failure: `Gateway ${phase} failed: ${cause}` }, () => process.exit(1));
+}
+
 async function serve({ start, frames, instrument }) {
   const {
     OPENCLAW_PROFILE: profile,
@@ -92,7 +111,8 @@ async function serve({ start, frames, instrument }) {
     process.send("ok");
   }
   process.on("message", (mode) => {
-    void handleMessage(mode).catch(() => process.exit(1));
+    const phase = typeof mode === "string" ? `sampling (${mode})` : "sampling";
+    void handleMessage(mode).catch(reportFailure.bind(null, phase));
   });
   process.send("ready");
 }
@@ -151,6 +171,7 @@ async function clientRun(root, probe) {
   });
   const closed = once(child, "close");
   let client;
+  let exitCode, signal;
   try {
     process.env = env;
     async function send(cmd) {
@@ -164,6 +185,9 @@ async function clientRun(root, probe) {
           throw new Error("Gateway exited before sample completed");
         }),
       ]);
+      if (value?.failure) {
+        throw new Error(value.failure);
+      }
       return value;
     }
     assert.equal(await send(), "ready");
@@ -206,16 +230,19 @@ async function clientRun(root, probe) {
     }
     const timeout = setTimeout(() => child.kill("SIGKILL"), 25000);
     try {
-      assert.equal((await closed)[0], 0);
+      [exitCode, signal] = await closed;
     } finally {
       clearTimeout(timeout);
     }
+  }
+  if (exitCode !== 0) {
+    throw new Error(`Gateway cleanup failed (${signal ?? exitCode})`);
   }
 }
 
 export async function measureGatewayRpc(probe) {
   if (process.send && process.argv[2] === "--foreground-probe") {
-    await serve(probe);
+    await serve(probe).catch(reportFailure.bind(null, "startup"));
     return;
   }
   const originalEnv = process.env;
