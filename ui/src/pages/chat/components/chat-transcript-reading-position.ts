@@ -16,7 +16,10 @@ type ReadingPositionHost = {
   readonly layout: TranscriptLayoutOwner;
   readonly offsetState: TranscriptOffsetState;
   readonly renderer: Pick<ChatTranscriptRenderer, "columnElement" | "queueAfterCommit">;
-  readonly messageElements: { readonly elements: ReadonlyMap<string, HTMLElement> };
+  readonly messageElements: {
+    readonly elements: ReadonlyMap<string, HTMLElement>;
+    readonly workingIndicators: ReadonlySet<HTMLElement>;
+  };
   readonly initialRange: {
     readonly pending: boolean;
     readonly rowIndexes: ReadonlyMap<string, number>;
@@ -52,6 +55,17 @@ const inFlow = (row: Element | null | undefined): row is HTMLElement =>
 
 const painted = (row: Element | null | undefined): row is HTMLElement =>
   row instanceof HTMLElement && row.isConnected && row.style.opacity !== "0";
+
+// Matches the rule in chat/layout.css that holds the indicator still while the column moves.
+const HELD_INDICATOR = ".chat-virtual-row[data-streaming-row] .chat-agent-run-body > :last-child";
+
+function contentAbove(indicator: HTMLElement): HTMLElement | undefined {
+  let element = indicator.previousElementSibling;
+  while (element instanceof HTMLElement && !element.offsetHeight) {
+    element = element.previousElementSibling;
+  }
+  return element instanceof HTMLElement ? element : undefined;
+}
 
 function hasLateContent(element: Element): boolean {
   for (const child of element.children) {
@@ -213,6 +227,7 @@ export class TranscriptReadingPosition {
       (command ? automaticEnd : this.host.followsEnd);
     let resized = false;
     let streaming = false;
+    const appeared = this.trackContent();
     for (const entry of entries) {
       const row = entry.target;
       const box = entry.borderBoxSize?.[0];
@@ -250,7 +265,7 @@ export class TranscriptReadingPosition {
         const before = element.scrollTop;
         this.scrollTo("end");
         if (streaming) {
-          this.easeGrowth(element.scrollTop - before);
+          this.easeGrowth(element.scrollTop - before, appeared);
         }
       }
     }
@@ -258,8 +273,23 @@ export class TranscriptReadingPosition {
   };
 
   private growth?: Animation;
+  private reveals: Animation[] = [];
+  private readonly tails = new WeakMap<HTMLElement, HTMLElement | undefined>();
 
-  private easeGrowth(delta: number): void {
+  private trackContent(): ReadonlySet<HTMLElement> {
+    const appeared = new Set<HTMLElement>();
+    for (const indicator of this.host.messageElements.workingIndicators) {
+      const previous = this.tails.get(indicator);
+      const current = contentAbove(indicator);
+      this.tails.set(indicator, current);
+      if (current && previous?.isConnected && previous !== current) {
+        appeared.add(current);
+      }
+    }
+    return appeared;
+  }
+
+  private easeGrowth(delta: number, appeared: ReadonlySet<Element>): void {
     const column = this.host.renderer.columnElement;
     if (
       !column ||
@@ -273,11 +303,39 @@ export class TranscriptReadingPosition {
       this.growth?.playState === "running"
         ? Number.parseFloat(getComputedStyle(column).top) || 0
         : 0;
-    this.growth?.cancel();
-    this.growth = column.animate(
-      [{ top: `${Math.min(120, remaining + delta * 0.85)}px` }, { top: "0px" }],
-      { duration: 116, easing: "cubic-bezier(0.24, 0.48, 0.36, 1)" },
+    this.cancelGrowth();
+    let offset = Math.min(120, remaining + delta * 0.85);
+    const timing = { duration: 116, easing: "cubic-bezier(0.24, 0.48, 0.36, 1)" };
+    const revealed: HTMLElement[] = [];
+    for (const indicator of this.host.messageElements.workingIndicators) {
+      const row = indicator.closest(".chat-virtual-row");
+      if (!row || !indicator.matches(HELD_INDICATOR)) {
+        continue;
+      }
+      // Held indicators stay inside their row. New content slides out from under them; anything
+      // already visible moves only within the free space above its indicator.
+      const above = this.tails.get(indicator);
+      const added = above !== undefined && appeared.has(above);
+      const edge = above
+        ? above.getBoundingClientRect()[added ? "top" : "bottom"]
+        : row.getBoundingClientRect().top;
+      offset = Math.min(offset, Math.max(0, indicator.getBoundingClientRect().top - edge));
+      if (added) {
+        revealed.push(above);
+      }
+    }
+    this.reveals = revealed.map((element) =>
+      element.animate({ clipPath: [`inset(0 0 ${offset}px)`, "inset(0 0 0px)"] }, timing),
     );
+    this.growth = column.animate({ "--chat-follow-offset": [`${offset}px`, "0px"] }, timing);
+  }
+
+  private cancelGrowth(): void {
+    this.growth?.cancel();
+    for (const reveal of this.reveals) {
+      reveal.cancel();
+    }
+    this.reveals = [];
   }
 
   private overscrolled(): boolean {
@@ -408,7 +466,7 @@ export class TranscriptReadingPosition {
 
   release(preserveEnd = false): void {
     if (!preserveEnd) {
-      this.growth?.cancel();
+      this.cancelGrowth();
     }
     if (this.anchor) {
       this.anchor.pinned = false;
@@ -652,7 +710,7 @@ export class TranscriptReadingPosition {
   }
 
   reset(): void {
-    this.growth?.cancel();
+    this.cancelGrowth();
     this.growth = undefined;
     this.settle(true);
     this.shiftVirtual(-this.host.layout.rowShift);

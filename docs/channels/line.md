@@ -114,7 +114,8 @@ When the bot joins an allowed group or multi-person room, it posts one introduct
 
 ## Message behavior
 
-- Text is chunked at 5000 characters. Markdown is stripped; code blocks and tables become Flex cards when possible.
+- Text messages split at 5,000 UTF-16 code units by default. Set `channels.line.textChunkLimit` to an integer of at least 2 so a character that needs a surrogate pair, such as 😀, fits in one message. An account’s `channels.line.accounts.<accountId>.textChunkLimit` overrides the channel setting. Values above 5,000 still split at 5,000.
+- Markdown is stripped; code blocks and tables become Flex cards when possible.
 - A push combines up to five message objects per request. A card, caption, and image passed to LINE together count as one monthly message per recipient, not three. Parts the Gateway hands off separately count separately. [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
 - If an attachment cannot be prepared, OpenClaw sends the usable parts. If LINE definitively rejects rich content with HTTP 400, OpenClaw tries the remaining text and quick replies without the rich content, then stops. It reports partial delivery if anything was sent. It does not resend accepted batches or start a text fallback when delivery is uncertain.
 - If a reply-token request may already have reached LINE, OpenClaw does not push the same batch. It can still send text and quick replies that were never attempted; if those arrive, it reports partial delivery.
@@ -251,7 +252,7 @@ Media URLs must be public HTTPS, at most 2000 characters. Private-network hosts 
 - **Videos**: require `channelData.line.previewImageUrl`.
 - **Audio**: duration defaults to 60 seconds unless `channelData.line.durationMs` is set.
 
-Without `mediaKind`, the type is inferred from the URL suffix: JPEG/PNG, MP4, MP3/M4A. Suffixless URLs are sent as images. Other suffixes, and MP4 without a preview, are sent as text links.
+Without `mediaKind`, the type is inferred from the URL suffix: JPEG/PNG, MP4, MP3/M4A. Suffixless URLs are sent as images. Other suffixes, and MP4 without a preview, are sent as text links. If an attachment URL exceeds the configured text limit, LINE shows an **Open attachment** button instead. URLs too long for a LINE URI action (over 1,000 characters) stay intact in one text message. If LINE definitively rejects the button on push, text recovery also keeps the attachment link intact. This exception applies only to validated attachment URLs, not links typed in a message.
 
 To send local files, set `gateway.publicOrigin` to the Gateway's public HTTPS origin and forward `/line/media/` to the Gateway, which must be running. Anyone holding a file's secret URL can fetch it for 10 minutes. At most 64 files and 64 MiB are held at once; beyond that a send fails.
 
