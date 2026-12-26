@@ -18,6 +18,7 @@ import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-error.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import { prepareAutomationSystemEvents } from "../infra/system-events.js";
 import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
+import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveHookExternalContentSource } from "../security/external-content-source.js";
 import { isCronWithinActiveHours } from "./active-hours.js";
@@ -200,7 +201,8 @@ export async function runCronSessionTurn(
             route &&
             current.resolvedDelivery.channel === route.channel &&
             current.resolvedDelivery.to === route.to &&
-            current.resolvedDelivery.accountId === route.accountId &&
+            (current.resolvedDelivery.accountId ?? DEFAULT_ACCOUNT_ID) ===
+              (route.accountId ?? DEFAULT_ACCOUNT_ID) &&
             sameDeliveryThread(current.resolvedDelivery, route.threadId);
         if (!current.deliveryRequested || !sameRoute) {
           throw new Error(
@@ -277,6 +279,8 @@ export async function runCronSessionTurn(
       abortSignal: params.abortSignal,
       scheduledAutomation: {
         job,
+        // Inherited routes stay unpinned so outbound picks the channel's configured default.
+        deliveryAccountId: delivery && route ? (route.accountId ?? DEFAULT_ACCOUNT_ID) : undefined,
         readOwnerReadOnly:
           policy?.mode === "account"
             ? async () => {

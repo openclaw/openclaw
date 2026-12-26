@@ -87,6 +87,7 @@ import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shar
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import * as agentExecution from "./agent-runner-execution.js";
 import { admitReplyTurn, runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
+import * as replyRouting from "./route-reply.js";
 import * as eventContext from "./session-event-context.js";
 import {
   captureSessionEventTargetForHost,
@@ -118,6 +119,7 @@ function runScheduledEvent(
   job: CronStoredJob,
   text: string,
   occurrence = TEST_SCHEDULED_TURN.occurrence,
+  deliveryContext?: Parameters<typeof runGatewayCronSessionEvent>[0]["deliveryContext"],
 ) {
   return runGatewayCronSessionEvent(
     {
@@ -125,6 +127,7 @@ function runScheduledEvent(
       occurrence,
       job,
       text,
+      deliveryContext,
       deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
       abortSignal: signal,
     },
@@ -984,6 +987,171 @@ it.for([
     );
   },
 );
+
+it("keeps an accountless group route in scheduled context and sends through default", async ({
+  signal,
+}) => {
+  await withOpenClawTestState(
+    { label: "automation-accountless-group", env: { OPENCLAW_TEST_FAST: "0" } },
+    async (state) => {
+      await configureEventState(state, completionConfig(state.workspaceDir));
+      const registry = captureActivePluginRegistrySnapshot();
+      const current = expectDefined(registry.activeRegistry, "active plugin registry");
+      const sendText = vi
+        .fn<NonNullable<ChannelOutboundAdapter["sendText"]>>()
+        .mockResolvedValue({ channel: "telegram", messageId: "automation-group-message" });
+      const channels = createTestRegistry([
+        {
+          pluginId: "telegram",
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({ id: "telegram" }),
+            messaging: {
+              normalizeTarget: (raw) => raw,
+              targetResolver: { looksLikeId: (raw) => raw === "-100001" },
+            },
+            outbound: { deliveryMode: "direct", sendText },
+          } satisfies ChannelPlugin,
+        },
+      ]);
+      setActivePluginRegistry({
+        ...current,
+        channels: [
+          ...current.channels.filter((entry) => entry.plugin.id !== "telegram"),
+          ...channels.channels,
+        ],
+        channelSetups: [
+          ...current.channelSetups.filter((entry) => entry.plugin.id !== "telegram"),
+          ...channels.channelSetups,
+        ],
+      });
+      const scope = { agentId: "main", sessionKey: "agent:main:automation-group" };
+      const sessionId = "automation-group-session";
+      const route = { channel: "telegram", to: "-100001" };
+      await replaceSessionEntry(scope, {
+        sessionId,
+        lifecycleRevision: "original",
+        permissionMode: "full",
+        chatType: "group",
+        delivery: normalizeSessionDeliveryState({ context: route }),
+        updatedAt: Date.now(),
+      });
+      const job = {
+        ...makeCronJob({
+          id: "accountless-group-job",
+          agentId: scope.agentId,
+          sessionTarget: `session:${scope.sessionKey}`,
+          delivery: { mode: "announce", ...route },
+          payload: { kind: "agentTurn", message: request, includeReasoning: true },
+        }),
+        sourceConversation: { ...scope, sessionId, lifecycleRevision: "original" },
+      };
+      using contextSpy = vi.spyOn(eventContext, "buildSessionEventContext");
+      using deliverySpy = vi.spyOn(replyRouting, "routePreparedReply");
+      model.mockReset().mockImplementation(async (params) => {
+        await admitModelTurn(params);
+        const tool = createCronTool({
+          config: params.config,
+          runId: expectDefined(params.runId, "automation run id"),
+          agentId: params.agentId,
+          agentSessionKey: params.sessionKey,
+          selfRemoveOnlyJobId: job.id,
+        });
+        await tool.execute("result", { action: "record_result", outcome: "progress", summary });
+        return { payloads: [{ text: summary }], meta: { durationMs: 1 } };
+      });
+      try {
+        await runScheduledEvent(state, signal, job, request);
+        expect(contextSpy.mock.results.map(({ value }) => value.ChatType)).toEqual(["group"]);
+        expect(deliverySpy.mock.calls.map(([sent]) => sent.accountId)).toEqual(["default"]);
+        expect(sendText.mock.calls.map(([sent]) => [sent.accountId, sent.text])).toEqual([
+          ["default", summary],
+        ]);
+      } finally {
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    },
+  );
+});
+
+it("sends an inherited main-session route through the configured default account", async ({
+  signal,
+}) => {
+  await withOpenClawTestState(
+    { label: "automation-inherited-route", env: { OPENCLAW_TEST_FAST: "0" } },
+    async (state) => {
+      await configureEventState(state, completionConfig(state.workspaceDir));
+      const registry = captureActivePluginRegistrySnapshot();
+      const current = expectDefined(registry.activeRegistry, "active plugin registry");
+      const sendText = vi
+        .fn<NonNullable<ChannelOutboundAdapter["sendText"]>>()
+        .mockResolvedValue({ channel: "telegram", messageId: "automation-inherited-message" });
+      const channels = createTestRegistry([
+        {
+          pluginId: "telegram",
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({
+              id: "telegram",
+              config: { listAccountIds: () => ["work"], resolveAccount: () => ({}) },
+            }),
+            messaging: {
+              normalizeTarget: (raw) => raw,
+              targetResolver: { looksLikeId: (raw) => raw === "-100001" },
+            },
+            outbound: { deliveryMode: "direct", sendText },
+          } satisfies ChannelPlugin,
+        },
+      ]);
+      setActivePluginRegistry({
+        ...current,
+        channels: [
+          ...current.channels.filter((entry) => entry.plugin.id !== "telegram"),
+          ...channels.channels,
+        ],
+        channelSetups: [
+          ...current.channelSetups.filter((entry) => entry.plugin.id !== "telegram"),
+          ...channels.channelSetups,
+        ],
+      });
+      const scope = { agentId: "main", sessionKey: "agent:main:main" };
+      const sessionId = "automation-inherited-session";
+      const route = { channel: "telegram", to: "-100001" };
+      await replaceSessionEntry(scope, {
+        sessionId,
+        lifecycleRevision: "original",
+        permissionMode: "full",
+        chatType: "group",
+        delivery: normalizeSessionDeliveryState({ context: route }),
+        updatedAt: Date.now(),
+      });
+      const job = makeCronJob({
+        id: "inherited-route-job",
+        agentId: scope.agentId,
+        sessionTarget: "main",
+        payload: { kind: "systemEvent", text: request },
+      });
+      using deliverySpy = vi.spyOn(replyRouting, "routePreparedReply");
+      model.mockReset().mockImplementation(async (params) => {
+        await admitModelTurn(params);
+        return { payloads: [{ text: summary }], meta: { durationMs: 1 } };
+      });
+      try {
+        await runScheduledEvent(state, signal, job, request, undefined, route);
+        expect(deliverySpy.mock.calls.map(([sent]) => sent.accountId)).toEqual([undefined]);
+        expect(sendText.mock.calls.map(([sent]) => [sent.accountId, sent.text])).toEqual([
+          ["work", summary],
+        ]);
+      } finally {
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    },
+  );
+});
 
 it.for([
   { label: "announces", meta: { durationMs: 1 }, sent: ["Workspace conflict"] },

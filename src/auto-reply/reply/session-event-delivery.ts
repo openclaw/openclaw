@@ -127,7 +127,13 @@ export function createSessionEventReplyDelivery(params: {
       ) {
         return;
       }
-      const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
+      const deliverReply = await prepareSessionEventDelivery(
+        {
+          ...route,
+          accountId: route.accountId ?? params.options.scheduledAutomation?.deliveryAccountId,
+        },
+        params.assertCurrent,
+      );
       state.deliveryAttempted = true;
       if (job?.payload.kind === "agentTurn") {
         const { resolveStaleCronDeliveryError } =

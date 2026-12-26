@@ -181,6 +181,8 @@ export type ScheduledSessionAutomation = {
   readOwnerReadOnly?: () => Promise<boolean>;
   ownerReadOnly?: true;
   job: CronStoredJob;
+  /** Send-only account for a route Cron resolved; the shared route also feeds model context. */
+  deliveryAccountId?: string;
   occurrence: import("../../cron/scheduled-occurrence.js").ScheduledOccurrence;
   modelFallbackPolicy?: {
     useSubagentFallbacks: boolean;
