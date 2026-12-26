@@ -43,11 +43,14 @@ export const hasStartedFastModeAnswers = () => startedUnsupported.length > 0;
 export async function whenFastModeAnswersLoaded(
   alreadyRead?: LearnedFastModeUnsupported,
 ): Promise<void> {
-  if (learnedUnsupported === alreadyRead) {
-    return;
-  }
-  if (hasStartedFastModeAnswers() || learnedUnsupported?.live()) {
-    await learnedUnsupported?.ready();
+  const installed = learnedUnsupported;
+  if (
+    installed &&
+    installed !== alreadyRead &&
+    (hasStartedFastModeAnswers() || installed.live()) &&
+    !(await installed.ready())
+  ) {
+    await whenFastModeAnswersLoaded(installed);
   }
 }
 

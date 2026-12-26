@@ -159,7 +159,7 @@ it("broadcasts a catalog change that names no agent to every agent", async () =>
   mocks.registerModelListener.mockImplementation(registerPreparedModelRuntimePublicationListener);
   const broadcast = vi.fn();
   await attachLifecycle({ broadcast });
-  notifyFastModeSupportChanged();
+  notifyFastModeSupportChanged("anthropic");
   expectMetadataBroadcast(broadcast, {
     modelCatalogChanged: true,
     authChanged: false,

@@ -4,6 +4,7 @@ import type { OpenClawPluginApi, ProviderPlugin } from "openclaw/plugin-sdk/plug
 import {
   createTestPluginApi,
   createTestPluginServiceScheduler,
+  createTestGatewayScheduler,
 } from "openclaw/plugin-sdk/plugin-test-api";
 import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-model-shared";
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
@@ -67,7 +68,8 @@ function register(
       },
     };
   });
-  const scheduler = createTestPluginServiceScheduler();
+  const clock = createTestGatewayScheduler("fake-timers");
+  const scheduler = createTestPluginServiceScheduler(clock);
   const runServices = async (step: "start" | "stop", notifyFastModeSupportChanged?: () => void) => {
     if (step === "stop") {
       await scheduler.stop();
@@ -93,6 +95,7 @@ function register(
     stopServices: (notify?: () => void) => runServices("stop", notify),
     openStore: openKeyedStoreV2,
     readStore,
+    nextWakeAtMs: () => clock.nextWakeAtMs,
     warn,
     retire: () => {
       retired = true;
@@ -410,9 +413,8 @@ it.each(["a request", "the service"])(
     expect(notify).toHaveBeenCalledOnce();
     expect(modelList(live.provider, models)).toEqual([false, true]);
 
-    live.readStore.mockClear();
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(live.readStore).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(live.nextWakeAtMs()).toBeNull();
     await live.stopServices(notify);
   },
 );
@@ -430,4 +432,37 @@ it("ends the retry of a failed read before the service stops", async () => {
   await live.stopServices();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(live.readStore).toHaveBeenCalledTimes(2);
+});
+
+it("stops without waiting for a pending store read or warning about it", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const { promise: holdRead, reject: abortRead } = Promise.withResolvers<void>();
+  const live = register([], { registerPlugin, holdRead });
+  await live.startServices();
+  await vi.waitFor(() => expect(live.readStore).toHaveBeenCalledOnce());
+
+  await live.stopServices();
+  abortRead(new Error("aborted"));
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  expect(live.warn).not.toHaveBeenCalled();
+});
+
+it("reads the replacement's store when the running service stops during a request's read", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const { promise: holdRead, reject: abortRead } = Promise.withResolvers<void>();
+  const retiring = register([], { registerPlugin, holdRead });
+  const replacement = register(["claude-opus-5-5"], { registerPlugin });
+  await retiring.startServices();
+  const request = send(retiring.provider, "claude-opus-5-5");
+  await vi.waitFor(() => expect(retiring.readStore).toHaveBeenCalledOnce());
+
+  await retiring.stopServices();
+  await replacement.startServices();
+  abortRead(new Error("aborted"));
+  expect(await request).not.toHaveProperty("speed");
+  expect(retiring.warn).not.toHaveBeenCalled();
 });

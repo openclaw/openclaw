@@ -333,8 +333,8 @@ Bundled and official plugins can export these from `provider-policy-api`. Contex
 The Gateway keeps each `resolveFastModeSupport` answer. When one changes, for example after stored
 answers finish loading or the vendor refuses a model, a service of the same plugin calls
 `ctx.notifyFastModeSupportChanged?.()`. The member is present only when the plugin registers a
-provider with that hook. The call carries no data: the Gateway asks the hooks again, drops its shared
-model lists, and tells every connected client to read its list again. Call it only for a real change.
+provider with that hook. The call carries no data: the Gateway asks only that plugin's hooks again, drops its
+shared model lists, and tells every connected client to read its list again. Call it only for a real change.
 It does nothing once the service has stopped.
 
 </Accordion>

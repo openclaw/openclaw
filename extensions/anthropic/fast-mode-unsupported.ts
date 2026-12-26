@@ -25,6 +25,7 @@ export function createFastModeUnsupportedModels(params: {
   answers: FastModeUnsupportedAnswers;
   openStore: () => FastModeUnsupportedStore;
   warn: (message: string) => void;
+  stopped?: () => boolean;
 }) {
   const { known, unsaved, saving, changed } = params.answers;
   const publish = () => changed.forEach((notify) => notify());
@@ -70,11 +71,11 @@ export function createFastModeUnsupportedModels(params: {
           return true;
         },
         (error: unknown) => {
-          if (!readFailed) {
+          loaded = undefined;
+          if (!readFailed && !params.stopped?.()) {
+            readFailed = true;
             warn(error);
           }
-          readFailed = true;
-          loaded = undefined;
           return false;
         },
       ));

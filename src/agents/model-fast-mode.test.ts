@@ -226,7 +226,7 @@ describe("speed policy context preparation", () => {
       cfg,
       agentId: "main",
       catalog: [entry],
-      metadataSnapshot: metadata([]),
+      metadataSnapshot: metadata(["fixture"]),
     });
     const selectedRoute = {
       api: "openai-completions" as const,
@@ -273,7 +273,10 @@ describe("speed policy context preparation", () => {
     expect(extra).toHaveBeenCalledTimes(4);
     expect(capabilities).toHaveBeenCalledTimes(4);
     expect(kind === "fast" ? fast : tiers).toHaveBeenCalledTimes(4);
-    notifyFastModeSupportChanged();
+    notifyFastModeSupportChanged("other");
+    read("api_key", "openclaw");
+    expect(fast).toHaveBeenCalledTimes(kind === "fast" ? 4 : 0);
+    notifyFastModeSupportChanged("fixture");
     read("api_key", "openclaw");
     read("api_key", "openclaw");
     expect(fast).toHaveBeenCalledTimes(kind === "fast" ? 5 : 0);

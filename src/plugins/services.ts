@@ -562,7 +562,7 @@ async function startPreparedPluginServices({
       ) && {
         notifyFastModeSupportChanged: () => {
           if (lease.isActive()) {
-            notifyFastModeSupportChanged();
+            notifyFastModeSupportChanged(entry.pluginId);
           }
         },
       }),

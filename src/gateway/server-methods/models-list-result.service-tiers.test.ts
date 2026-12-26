@@ -578,9 +578,9 @@ it("publishes a settled Fast answer from an already prepared catalog", async () 
 
   expect(support()).toEqual([undefined, undefined]);
   answers.set(ids[0]!, true).set(ids[1]!, true);
-  notifyFastModeSupportChanged();
+  notifyFastModeSupportChanged(provider);
   expect(support()).toEqual([true, true]);
   answers.set(ids[1]!, false);
-  notifyFastModeSupportChanged();
+  notifyFastModeSupportChanged(provider);
   expect(support()).toEqual([true, false]);
 });

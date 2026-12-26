@@ -33,6 +33,7 @@ import {
   supportsClaudeNativeMaxEffort,
   supportsClaudeNativeXhighEffort,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { waitForAbortSignal } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createClaudeCodeVersionRequirement } from "./claude-code-version-requirement.js";
 import { buildAnthropicCliBackend } from "./cli-backend.js";
@@ -585,11 +586,13 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
     warn: (message) => api.logger.warn?.(message),
   });
   api.registerCliBackend(buildAnthropicCliBackend(version));
+  let serviceSignal: AbortSignal | undefined;
   const fastModeUnsupported = createFastModeUnsupportedModels({
     answers: fastModeUnsupportedAnswers,
     openStore: () =>
       api.runtime.state.openKeyedStoreV2({ namespace: "fast-mode-unsupported", maxEntries: 256 }),
     warn: (message) => api.logger.warn?.(message),
+    stopped: () => serviceSignal?.aborted === true,
   });
   setLearnedFastModeUnsupported(fastModeUnsupported);
   const waitForAnswers = async () => {
@@ -605,6 +608,7 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
     apiVersion: 2,
     id: "anthropic-fast-mode-answers",
     start: (ctx) => {
+      serviceSignal = ctx.scheduler.signal;
       startLearnedFastModeUnsupported(fastModeUnsupported);
       if (ctx.notifyFastModeSupportChanged) {
         fastModeUnsupportedAnswers.changed.add(ctx.notifyFastModeSupportChanged);
@@ -616,11 +620,11 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
         id: "load",
         delayMs: 0,
         everyMs: 30_000,
-        run: async () => {
-          if (await fastModeUnsupported.ready()) {
-            loading.cancel();
-          }
-        },
+        run: () =>
+          waitForAbortSignal(
+            ctx.scheduler.signal,
+            fastModeUnsupported.ready().then((readable) => readable && loading.cancel()),
+          ),
       });
     },
     stop: (ctx) => {
