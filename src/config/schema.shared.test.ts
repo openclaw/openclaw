@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { lookupConfigSchema } from "./schema.lookup.js";
 import { findWildcardHintMatch, schemaHasChildren } from "./schema.shared.js";
 
 describe("schema.shared", () => {
@@ -60,4 +61,46 @@ describe("schema.shared", () => {
       }),
     ).toBe(true);
   });
+});
+
+it("enumerates hints once per lookup and preserves child precedence", () => {
+  let reads = 0;
+  const uiHints = new Proxy(
+    { "group.*": { label: "default" }, "group.name": { label: "specific" } },
+    {
+      ownKeys(target) {
+        reads++;
+        return Reflect.ownKeys(target);
+      },
+    },
+  );
+  const response = {
+    version: "test",
+    generatedAt: "test",
+    schema: { properties: { group: { properties: { name: {}, size: {} } } } },
+    uiHints,
+  };
+  const labels = () =>
+    lookupConfigSchema(response, "group")?.children.map((child) => child.hint?.label);
+  expect(labels()).toEqual(["specific", "default"]);
+  expect(reads).toBe(1);
+  uiHints["group.name"] = { label: "updated" };
+  expect(labels()).toEqual(["updated", "default"]);
+  expect(reads).toBe(2);
+});
+
+it("reads current leaf hints without preparing a child lookup", () => {
+  const hints = { "group.flag": { label: "first" } };
+  const response = {
+    version: "test",
+    generatedAt: "test",
+    schema: { properties: { group: { properties: { flag: { type: "boolean" } } } } },
+    uiHints: hints,
+  };
+  expect(lookupConfigSchema(response, "group.flag")).toMatchObject({
+    hint: { label: "first" },
+    children: [],
+  });
+  hints["group.flag"] = { label: "second" };
+  expect(lookupConfigSchema(response, "group.flag")?.hint?.label).toBe("second");
 });

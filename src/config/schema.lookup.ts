@@ -1,7 +1,7 @@
 import type { ConfigSchemaLookupResult as ProtocolConfigSchemaLookupResult } from "../../packages/gateway-protocol/src/schema/config.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
-import type { ConfigUiHints } from "./schema.hints.js";
+import type { ConfigUiHint } from "./schema.hints.js";
 import {
   asSchemaObject,
   findWildcardHintMatch,
@@ -509,10 +509,22 @@ export function isConfigSchemaPureRecordPath(
   );
 }
 
+function createHintPathSplitter() {
+  const parts = new Map<string, string[]>();
+  return (path: string) => {
+    let parsed = parts.get(path);
+    if (!parsed) {
+      parsed = splitLookupPath(path);
+      parts.set(path, parsed);
+    }
+    return parsed;
+  };
+}
+
 function buildLookupChildren(
   schema: JsonSchemaObject,
   path: string,
-  uiHints: ConfigUiHints,
+  hintEntries: [string, ConfigUiHint][],
   splitPath: (path: string) => string[],
   resolveReloadMetadata?: ConfigSchemaReloadMetadataResolver,
 ): ConfigSchemaLookupChild[] {
@@ -521,7 +533,11 @@ function buildLookupChildren(
 
   const pushChild = (key: string, childSchema: JsonSchemaObject, isRequired: boolean) => {
     const childPath = path ? `${path}.${key}` : key;
-    const resolvedHint = findWildcardHintMatch({ uiHints, path: childPath, splitPath });
+    const resolvedHint = findWildcardHintMatch({
+      uiHints: hintEntries,
+      path: childPath,
+      splitPath,
+    });
     const reloadMetadata = resolveReloadMetadata?.(childPath);
     children.push({
       key,
@@ -572,19 +588,10 @@ export function lookupConfigSchema(
     return null;
   }
 
-  const hintParts = new Map<string, string[]>();
-  const splitHintPath = schemaHasChildren(current)
-    ? (hintPath: string): string[] => {
-        let cachedParts = hintParts.get(hintPath);
-        if (!cachedParts) {
-          cachedParts = splitLookupPath(hintPath);
-          hintParts.set(hintPath, cachedParts);
-        }
-        return cachedParts;
-      }
-    : splitLookupPath;
+  const hintEntries = schemaHasChildren(current) ? Object.entries(response.uiHints) : undefined;
+  const splitHintPath = hintEntries ? createHintPathSplitter() : splitLookupPath;
   const resolvedHint = findWildcardHintMatch({
-    uiHints: response.uiHints,
+    uiHints: hintEntries ?? response.uiHints,
     path: normalizedPath,
     splitPath: splitHintPath,
   });
@@ -595,12 +602,14 @@ export function lookupConfigSchema(
     reloadKind: reloadMetadata?.kind,
     hint: resolvedHint?.hint,
     hintPath: resolvedHint?.path,
-    children: buildLookupChildren(
-      current,
-      wantsRoot ? "" : normalizedPath,
-      response.uiHints,
-      splitHintPath,
-      resolveReloadMetadata,
-    ),
+    children: hintEntries
+      ? buildLookupChildren(
+          current,
+          wantsRoot ? "" : normalizedPath,
+          hintEntries,
+          splitHintPath,
+          resolveReloadMetadata,
+        )
+      : [],
   };
 }
