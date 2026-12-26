@@ -601,13 +601,8 @@ function sample() {
   const now = performance.now();
   const due = Array.from(owner.watches).filter((watch) => watch.due <= now + 999);
   const { budget, total, watches } = owner;
-  if (
-    owner.recheckDue !== undefined &&
-    owner.recheckDue <= now &&
-    budget &&
-    nearBudget(total, budget)
-  ) {
-    owner.recheckDue = now + quietIntervalMs;
+  if (owner.recheckDue !== undefined && owner.recheckDue <= now) {
+    owner.recheckDue = undefined;
     for (const watch of watches) {
       watch.recheck = true;
     }

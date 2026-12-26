@@ -290,6 +290,26 @@ it("rechecks understated RSS even when every command changes during sustained pr
   expect(small.onLimit).not.toHaveBeenCalled();
 });
 
+it("does not skip an overdue check when pressure comes from a new command each tick", async () => {
+  procfs.readFile.mockImplementation(async (file) => {
+    if (file.startsWith("/proc/100/")) {
+      return file.endsWith("/status") ? "VmRSS: 1 kB\n" : "rollup\nPss: 1 kB\n";
+    }
+    return file.endsWith("/status") ? "VmRSS: 127 kB\n" : "rollup\nPss: 129 kB\n";
+  });
+  const quiet = watch(100);
+  for (let pid = 200; pid < 205; pid++) {
+    const transient = watch(pid);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(transient.onLimit).not.toHaveBeenCalled();
+    transient.stop();
+  }
+  const replacement = watch(205);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(replacement.onLimit).toHaveBeenCalledOnce();
+  expect(quiet.onLimit).not.toHaveBeenCalled();
+});
+
 it("does not lose a confirmed charge while a peer's proportional read is pending", async () => {
   const slow = createDeferred<string>();
   procfs.readFile.mockImplementation(async (file) => {
