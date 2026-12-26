@@ -18,7 +18,10 @@ import {
   type ModelCatalogDecisionParams,
 } from "../../agents/model-catalog-decisions.js";
 import { createModelPickerRecommendationRank } from "../../agents/model-catalog-order.js";
-import { prepareModelCatalogView } from "../../agents/model-catalog-view.js";
+import {
+  createModelCatalogView,
+  prepareModelCatalogView,
+} from "../../agents/model-catalog-view.js";
 import {
   resolveLogicalModelCatalogEntryState,
   prepareLogicalVisibleModelCatalog,
@@ -489,6 +492,18 @@ export async function prepareModelsListResult({
                 projectWorkerPlacementAgentRuntime(selectedRuntime),
               )
             : projectWorkerPlacementAgentRuntime(selectedRuntime);
+          const thinkingSelection =
+            runtimeChoice === undefined && evaluation.routeResolution === null
+              ? thinkingRouteView.selectRuntimeEntry({
+                  entry,
+                  runtimeId: selectedRuntime.id,
+                })
+              : undefined;
+          const selectedThinkingEntry =
+            thinkingSelection && thinkingSelection.variants.length > 0
+              ? thinkingSelection.entry
+              : entry;
+          const useSelectedThinkingEntry = selectedThinkingEntry !== entry;
           const thinkingProfile =
             typeof publicEntry.reasoning !== "boolean"
               ? undefined
@@ -498,10 +513,10 @@ export async function prepareModelsListResult({
                   provider: entry.provider,
                   model: entry.id,
                   agentRuntime: selectedRuntime.id,
-                  modelCatalog,
+                  modelCatalog: useSelectedThinkingEntry ? [selectedThinkingEntry] : modelCatalog,
                   // The selected variant carries its own route metadata and prepared policy.
                   // Looking up the policy provider by name can select a different model's row.
-                  catalogResolver: () => entry,
+                  catalogResolver: () => selectedThinkingEntry,
                   configuredReasoning: publicEntry.configuredReasoning ?? publicEntry.reasoning,
                 });
           const fastModeState = resolveFastModeState({
@@ -661,6 +676,12 @@ export async function prepareModelsListResult({
       };
     };
 
+    const thinkingRouteView = createModelCatalogView({
+      cfg,
+      catalog: [],
+      routeVariants,
+      keyOf: createModelCatalogIdentityKeyResolver(),
+    });
     if (view === "provider-config") {
       const sourceConfig = getRuntimeConfigSourceSnapshot() ?? cfg;
       const inventorySnapshot = {

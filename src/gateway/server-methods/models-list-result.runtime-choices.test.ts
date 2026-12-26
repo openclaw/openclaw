@@ -806,3 +806,34 @@ it.each([
     );
   },
 );
+
+it("advertises the selected native route's thinking levels on the default row", async () => {
+  await withModelsListState(
+    async (state) => {
+      const provider = "acp-antigravity";
+      const nativeRuntime = "acp-antigravity";
+      const cfg = pickerConfig(state.workspaceDir, `${provider}/model`, nativeRuntime, []);
+      const logical = modelEntry(provider, {
+        reasoning: true,
+        compat: { supportedReasoningEfforts: ["low", "medium", "high", "xhigh"] },
+      });
+      const native: ModelCatalogEntry = {
+        ...logical,
+        nativeRuntime,
+        compat: { thinkingLevels: ["low", "medium", "high", "xhigh"] },
+      };
+      const { params } = preparePicker(
+        cfg,
+        { entries: [logical], routeVariants: [logical, native] },
+        { pluginRegistry: registryFor(nativeRuntime) },
+        provider,
+      );
+      const row = (await prepareModelsListResult(params))
+        .read()
+        .models.find((entry) => entry.id === "model");
+      expect(row).toMatchObject({ agentRuntime: { id: nativeRuntime } });
+      expect(row?.thinkingLevels?.map(({ id }) => id)).toEqual(["low", "medium", "high", "xhigh"]);
+    },
+    { agentEnv: "main" },
+  );
+});
