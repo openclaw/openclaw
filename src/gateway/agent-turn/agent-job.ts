@@ -88,7 +88,9 @@ const agentJobState = resolveGlobalSingleton<AgentJobState>(
     for (const waiter of waiters) {
       waiter(true);
     }
-    const resumeWaiters = Array.from(state.resumeWaiters.values()).flatMap((set) => [...set]);
+    const resumeWaiters = Array.from(state.resumeWaiters.values()).flatMap((set) =>
+      Array.from(set),
+    );
     state.resumeWaiters.clear();
     for (const waiter of resumeWaiters) {
       waiter();

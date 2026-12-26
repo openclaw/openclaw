@@ -270,7 +270,10 @@ export function createYieldFollower(params: {
         void (async () => {
           let run: Record<string, unknown> | undefined = probe;
           let resumedOnce = false;
-          while (run && !outcome) {
+          for (;;) {
+            if (!run || outcome) {
+              break;
+            }
             const runId = String(run.runId);
             if (run.status === "timeout" && run.endedAt === undefined) {
               run = await readResumed(RESUME_WAIT_SLICE_MS);
