@@ -19,6 +19,7 @@ export type ParentForkEntryPatch = {
 };
 export type ParentForkTailOptions = {
   forkFrom?: "last-completed";
+  fromContext?: boolean;
   maxTokens?: number;
   checkSelectedHistory?: boolean;
 };

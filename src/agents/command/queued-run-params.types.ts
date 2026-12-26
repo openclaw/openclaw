@@ -59,6 +59,7 @@ export type QueuedAgentRunParams = {
   extraSystemPromptTurnContext?: { start: number; text: string };
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
+  typedInChatWindow?: true;
   suppressNextUserMessagePersistence?: boolean;
   toolBindings?: Readonly<Record<string, unknown>>;
   conversationRoutePeerId?: string;

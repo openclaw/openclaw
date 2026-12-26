@@ -60,6 +60,10 @@ function resolveParentForkStorePath(
   );
 }
 
+function usesOnlyModelContext(config: OpenClawConfig | undefined): boolean {
+  return (config?.plugins?.slots?.contextEngine ?? "legacy") === "legacy";
+}
+
 export async function resolveParentForkDecision(
   params: ParentForkDecisionParams,
 ): Promise<SessionParentForkDecision> {
@@ -69,7 +73,12 @@ export async function resolveParentForkDecision(
     parentSessionKey: params.parentSessionKey,
     storePath: resolveParentForkStorePath(params),
   });
-  return (await decideParentForkFromTail(planned)) ?? resolveSessionParentForkDecision(planned);
+  return (
+    (await decideParentForkFromTail({
+      ...planned,
+      fromContext: usesOnlyModelContext(params.config),
+    })) ?? resolveSessionParentForkDecision(planned)
+  );
 }
 
 function resolveParentForkParams(params: ForkSessionFromParentParams) {
@@ -90,7 +99,10 @@ function resolveParentForkParams(params: ForkSessionFromParentParams) {
 export async function forkSessionFromParent(
   params: ForkSessionFromParentParams,
 ): Promise<{ sessionId: string; sessionFile: string } | null> {
-  const fork = await forkSessionFromParentTranscript(resolveParentForkParams(params));
+  const fork = await forkSessionFromParentTranscript({
+    ...resolveParentForkParams(params),
+    contextOnly: usesOnlyModelContext(params.config),
+  });
   return fork.status === "created" ? fork.transcript : null;
 }
 
@@ -145,7 +157,7 @@ export async function forkSessionEntryFromParent(
     {
       agentId: params.agentId,
       commitGuard: params.commitGuard,
-      contextOnly: (params.config?.plugins?.slots?.contextEngine ?? "legacy") === "legacy",
+      contextOnly: usesOnlyModelContext(params.config),
       fallbackEntry: params.fallbackEntry,
       parentTarget: normalizeForkTarget(params.parentSessionKey, params.parentStoreKeys),
       sessionTarget: normalizeForkTarget(params.sessionKey, params.sessionStoreKeys),
