@@ -68,8 +68,11 @@ export function hasExactUserMessageExcerpt(text: string, excerpt: string): boole
     return false;
   }
   for (let at = text.indexOf(excerpt); at >= 0; at = text.indexOf(excerpt, at + 1)) {
-    const dropsSign = /^\d/u.test(excerpt) && /[-+−]/u.test(text[at - 1] ?? "");
-    if (!dropsSign && !splitsNumber(text, at, at + excerpt.length)) {
+    const prefix = text[at - 1] ?? "";
+    const cutsNumberPrefix =
+      (/^\d/u.test(excerpt) && /[-+−.]/u.test(prefix)) ||
+      (/^\.\d/u.test(excerpt) && /[-+−]/u.test(prefix));
+    if (!cutsNumberPrefix && !splitsNumber(text, at, at + excerpt.length)) {
       return true;
     }
   }

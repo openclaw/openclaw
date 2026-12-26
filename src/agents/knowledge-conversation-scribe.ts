@@ -1,7 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
+import { isGatewayToolAllowedWithoutAction } from "./gateway-tool-policy.js";
 import { conversationReadActivity, scribeStatusLine } from "./knowledge-scribe-scope.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { hasExactUserMessageExcerpt, isQuotableUserMessage } from "./tools/user-message-excerpt.js";
@@ -711,7 +713,9 @@ export class ConversationScribeWork {
 
 export function createConversationScribeToolBindings(
   getWork: () => ConversationScribeWork | undefined,
+  config?: OpenClawConfig,
 ) {
+  const gatewayRetirementAllowed = isGatewayToolAllowedWithoutAction("knowledge_supersede", config);
   return {
     knowledge_conversation_recover_boundary: (key: string, offset: number) =>
       getWork()?.recoverBoundary(key, offset),
@@ -766,6 +770,9 @@ export function createConversationScribeToolBindings(
               saveOnlyRetirement,
             { cause: error },
           );
+        }
+        if (!gatewayRetirementAllowed) {
+          throw new Error("Gateway tool policy denies knowledge_supersede. " + saveOnlyRetirement);
         }
       }
       return observed;

@@ -238,7 +238,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     attempt.completionCheck.conversationScribe ??= conversationScribe;
   }
   const conversationScribeToolBindings = conversationScribe
-    ? createConversationScribeToolBindings(() => conversationScribe)
+    ? createConversationScribeToolBindings(() => conversationScribe, config)
     : undefined;
   const hostSandboxEnabled = attempt.sandbox?.enabled === true;
   const requiredWorkspace = captureRequiredWorkspaceToolFloor(attempt, params.pluginId, config);

@@ -1875,9 +1875,9 @@ it("does not resume accepted retirement under a new run that denies supersession
     closeAdmissions();
     clearRuntimeConfigSnapshot();
   });
-  const open = async (name: string, deny: string[]) => {
+  const open = async (name: string, tools: NonNullable<OpenClawConfig["tools"]>) => {
     const base = {
-      config: { ...config, tools: { deny } },
+      config: { ...config, tools },
       workspaceDir: f.f.stateRoot,
       cwd: f.f.stateRoot,
     };
@@ -1894,16 +1894,28 @@ it("does not resume accepted retirement under a new run that denies supersession
       sessionKey: attempt.sessionKey,
     });
   };
-  const restricted = await open("recovery-without-retirement", ["knowledge_supersede"]);
-  expect(restricted.some((tool) => tool.name === "knowledge_supersede")).toBe(false);
-  const resume = restricted.find((tool) => tool.name === "knowledge_resume")!;
-  await expect(resume.execute("resume-denied", { requestId })).rejects.toThrow(
-    /supersede|retirement/i,
-  );
-  expect(
-    (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
-  ).toBe("accepted");
-  const permitted = await open("recovery-with-retirement", []);
+  const resumes: AnyAgentTool[] = [];
+  const restrictions = [
+    { name: "conversation", tools: { deny: ["knowledge_supersede"] } },
+    { name: "gateway", tools: { gatewayPolicy: { allow: ["knowledge_resume"] } } },
+  ] satisfies { name: string; tools: NonNullable<OpenClawConfig["tools"]> }[];
+  for (const restriction of restrictions) {
+    const restricted = await open("recovery-without-" + restriction.name, restriction.tools);
+    expect(restricted.some((tool) => tool.name === "knowledge_supersede")).toBe(false);
+    const resume = restricted.find((tool) => tool.name === "knowledge_resume")!;
+    const denied = await resume.execute("resume-denied", { requestId }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(
+      (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
+    ).toBe("accepted");
+    expect(String(denied)).toMatch(/supersede|retirement/i);
+    resumes.push(resume);
+  }
+  const permitted = await open("recovery-with-retirement", {
+    gatewayPolicy: { allow: ["knowledge_resume", "knowledge_supersede"] },
+  });
   const result = await permitted
     .find((tool) => tool.name === "knowledge_resume")!
     .execute("resume-allowed", { requestId });
@@ -1911,7 +1923,11 @@ it("does not resume accepted retirement under a new run that denies supersession
     (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
   ).toBe("published");
   expect((await f.detail(saved.items[0].id)).lifecycle).toBe("superseded");
-  expect((await resume.execute("resume-published", { requestId })).details).toEqual(result.details);
+  for (const resume of resumes) {
+    expect((await resume.execute("resume-published", { requestId })).details).toEqual(
+      result.details,
+    );
+  }
 });
 
 it("persists observed listing activity through the plugin-harness tool surface", async () => {
@@ -2024,8 +2040,13 @@ it("persists observed listing activity through the plugin-harness tool surface",
   expect(
     captureUserMessageExcerptResolver([{ ...msgs[0]!, role: "user" }])(lesson.excerpt),
   ).toBeUndefined();
-  const open = async (runId: string, extra?: Record<string, unknown>, deny: string[] = []) => {
-    const runBase = { ...base, config: { ...config, tools: { deny } } };
+  const open = async (
+    runId: string,
+    extra?: Record<string, unknown>,
+    deny: string[] = [],
+    gatewayPolicy?: NonNullable<OpenClawConfig["tools"]>["gatewayPolicy"],
+  ) => {
+    const runBase = { ...base, config: { ...config, tools: { deny, gatewayPolicy } } };
     const { attempt } = await admittedAttempt(runId, {
       ...runBase,
       sessionKey: "agent:main:scribe",
@@ -2088,6 +2109,30 @@ it("persists observed listing activity through the plugin-harness tool surface",
   expect(
     await fin(restricted, [{ kind: "preference", text: preference, excerpt: preference }]),
   ).toMatchObject({ state: "published" });
+  src = "agent:main:gateway-restricted";
+  const gatewayAllow = [
+    "sessions_list",
+    "sessions_history",
+    "knowledge_plan_conversations",
+    "knowledge_finish_conversation",
+  ];
+  const gatewayRestricted = await open("codex-scribe-gateway-restricted", undefined, [], {
+    allow: gatewayAllow,
+  });
+  await plan(gatewayRestricted);
+  await hist(gatewayRestricted, { offset: 0, limit: msgs.length });
+  const gatewayError = await fin(gatewayRestricted, [lesson]).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  for (const copy of copies) {
+    expect((await f.detail(copy.id)).lifecycle).toBe("active");
+  }
+  expect(String(gatewayError)).toMatch(/Gateway.*knowledge_supersede/);
+  expect(await hits("glass")).toHaveLength(0);
+  expect(
+    await fin(gatewayRestricted, [{ kind: "preference", text: preference, excerpt: preference }]),
+  ).toMatchObject({ state: "published" });
   const originalMessages = msgs.splice(0);
   for (const origin of [
     "assistant",
@@ -2133,7 +2178,9 @@ it("persists observed listing activity through the plugin-harness tool surface",
   }
   msgs.splice(0, msgs.length, ...originalMessages);
   src = "agent:main:readable";
-  const s1 = await open("codex-scribe-1");
+  const s1 = await open("codex-scribe-1", undefined, [], {
+    allow: [...gatewayAllow, "knowledge_supersede"],
+  });
   expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
   for (const a of [
     { offset: 1, limit: 1 },

@@ -9,6 +9,7 @@ import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
 import { readAgentConfigEntry } from "./agent-scope-config.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
+import { isGatewayToolAllowedWithoutAction } from "./gateway-tool-policy.js";
 import { hasLanceDbImportSource } from "./knowledge-memory-scribe.js";
 import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { modelKey } from "./model-ref-shared.js";
@@ -134,6 +135,7 @@ export function resolveOpenClawPluginToolInputs(params: {
           : {}),
       }
     : options?.toolBindings;
+  const gatewayRetirementAllowed = isGatewayToolAllowedWithoutAction("knowledge_supersede", config);
   const hostToolBindings: NonNullable<OpenClawToolsOptions["toolBindings"]> = {
     ...toolBindings,
     knowledge_retirement_allowed: () => {
@@ -143,7 +145,7 @@ export function resolveOpenClawPluginToolInputs(params: {
       }
       try {
         assertAllowed("knowledge_supersede");
-        return true;
+        return gatewayRetirementAllowed;
       } catch (error) {
         if (
           error instanceof Error &&

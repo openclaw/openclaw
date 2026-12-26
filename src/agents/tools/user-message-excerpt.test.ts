@@ -4,13 +4,24 @@ import {
   hasExactUserMessageExcerpt,
 } from "./user-message-excerpt.js";
 
-it.each(["-", "+", "−"])("keeps the %s sign in exact Scribe correction evidence", (sign) => {
-  const signed = sign + "5 degrees";
-  const text = "Please correct the freezer setpoint from 10 degrees to " + signed + ".";
+it.each([
+  ["-5", "5"],
+  ["+5", "5"],
+  ["−5", "5"],
+  ["-.5", ".5"],
+  ["+.5", ".5"],
+  ["−.5", ".5"],
+  ["-.5", "5"],
+  ["+.5", "5"],
+  ["−.5", "5"],
+  [".5", "5"],
+])("preserves the numeric prefix in exact evidence (%s, %s)", (value, fragment) => {
+  const full = value + " degrees";
+  const text = "Please correct the freezer setpoint from 10 degrees to " + full + ".";
   const resolve = captureUserMessageExcerptResolver([
     { role: "user", content: text, timestamp: 0 },
   ]);
   expect(resolve("5 degrees")).toBe("5 degrees");
-  expect(hasExactUserMessageExcerpt(text, signed)).toBe(true);
-  expect(hasExactUserMessageExcerpt(text, "5 degrees")).toBe(false);
+  expect(hasExactUserMessageExcerpt(text, full)).toBe(true);
+  expect(hasExactUserMessageExcerpt(text, fragment + " degrees")).toBe(false);
 });
