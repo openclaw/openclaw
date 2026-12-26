@@ -53,8 +53,11 @@ extension EnvironmentValues {
 // Default value matches `EnvironmentKey` semantics: no wallpaper set.
 
 /// Wallpaper canvas: theme background, artwork, then a theme scrim so the
-/// transcript reads over the image. Reduce Transparency and increased contrast
-/// suppress the artwork, matching the Dashboard behavior.
+/// transcript reads over the image. The web contract governs the artwork:
+/// zero visibility suppresses it, and its opacity scales with the saved
+/// slider so the visibility setting controls the complete image. Reduce
+/// Transparency and increased contrast suppress the artwork, matching the
+/// Dashboard behavior.
 struct ChatWallpaperBackgroundView: View {
     let wallpaper: OpenClawChatWallpaper
 
@@ -71,13 +74,14 @@ struct ChatWallpaperBackgroundView: View {
     }
 
     var body: some View {
-        if self.suppressesArtwork {
+        if self.suppressesArtwork || self.wallpaper.visibility <= 0 {
             OpenClawChatTheme.background
         } else {
             GeometryReader { proxy in
                 ZStack {
                     OpenClawChatTheme.background
                     self.artwork
+                        .opacity(self.wallpaper.visibility)
                         .frame(width: proxy.size.width, height: proxy.size.height)
                     self.scrim
                         .frame(width: proxy.size.width, height: proxy.size.height)

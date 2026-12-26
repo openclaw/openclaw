@@ -101,6 +101,37 @@ actor IOSSourceResourceLoader {
 
     static let maximumPluginIconBytes = 512 * 1024
 
+    /// The Gateway serves stored wallpapers at most this large
+    /// (`USER_BACKGROUND_MAX_OUTPUT_BYTES` in `background-preferences.ts`).
+    static let maximumProfileWallpaperBytes = 2 * 1024 * 1024
+
+    /// A profile's private wallpaper from the Control UI image mount, read on
+    /// the same accepted bearer, pinned TLS, ingress credentials, and Gateway
+    /// authorization header as the avatars and plugin icons above.
+    func profileWallpaper(assetId: String, ifCurrentRoute route: GatewayNodeSessionRoute) async -> Data? {
+        await self.wallpaper(assetId: assetId, route: route)
+    }
+
+    private func wallpaper(assetId: String, route: GatewayNodeSessionRoute) async -> Data? {
+        guard let connection = await connectionProvider(), !assetId.isEmpty, assetId != ".", assetId != "..",
+              let id = assetId.addingPercentEncoding(
+                  withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))),
+              let url = AuthenticatedControlUI.pageURL(
+                  config: connection.config,
+                  path: "__openclaw__/users/background/" + id,
+                  queryItems: []),
+              let (data, response) = try? await request(
+                  url: url,
+                  maximumBytes: Self.maximumProfileWallpaperBytes,
+                  connection: connection,
+                  route: route),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              response.mimeType?.lowercased().hasPrefix("image/") == true,
+              !data.isEmpty
+        else { return nil }
+        return data
+    }
+
     /// A user's upload from the route the Control UI reads it from, with the same accepted socket
     /// bearer and pinned TLS as the avatars above: the thumbnail, or the original for the viewer.
     func loadInboundImage(
