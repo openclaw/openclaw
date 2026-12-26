@@ -342,6 +342,19 @@ it("clears the interruption when the preparation is already gone", async () => {
   expect(attempt).toHaveBeenLastCalledWith(false);
   expect(document.body.textContent).not.toContain("Cancel setup in the original tab");
 });
+it("keeps the failed sign-in message while the upgrade can still be cancelled", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  vi.mocked(account.signInWithOpenClawId).mockRejectedValueOnce(new Error("Unavailable"));
+  const { request } = open(upgrade("preparing"), upgrade("switching"));
+  request.mockResolvedValueOnce(upgrade("preparing"));
+  await click("Sign in to cancel");
+  await shows("Sign-in with OpenClaw ID didn’t finish");
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(request).toHaveBeenCalledTimes(1);
+  await shows("Sign-in with OpenClaw ID didn’t finish");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Switching remote access");
+});
 it("explains a refused cancellation and follows the Gateway into switching", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const { request, h } = open(upgrade("preparing"), upgrade("switching"));
@@ -1033,6 +1046,21 @@ it.each([
   await vi.advanceTimersByTimeAsync(2_000);
   await shows("isn’t ready yet");
   await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
+
+it("restores the full 90 seconds when Refresh is pressed partway through", async () => {
+  useWaitTimers();
+  const failed: OpenClawIdStatusResult = { ...active, status: { state: "failed" } };
+  const { request } = open(failed);
+  request.mockResolvedValue(failed);
+  await shows("isn’t ready yet");
+  await vi.advanceTimersByTimeAsync(60_000);
+  await click("Refresh");
+  await shows("isn’t ready yet");
+  await vi.advanceTimersByTimeAsync(80_000);
+  request.mockImplementation(async (method) => (method === "openclawId.status" ? active : null));
+  await vi.advanceTimersByTimeAsync(4_000);
   await shows("Remote access is ready");
 });
 

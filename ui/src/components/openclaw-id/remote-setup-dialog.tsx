@@ -322,7 +322,7 @@ export function showRemoteSetupDialog(options: Options) {
       let cancelling = false;
       let waitLeft = PROGRESS_WAIT_MS;
       let waitStarted: number | undefined;
-      let cancelRefused = false;
+      let cancelFailed = false;
       let checking = false;
       let actions = 0;
       let lastProgress = "";
@@ -340,6 +340,12 @@ export function showRemoteSetupDialog(options: Options) {
           }
         );
       });
+      const startWait = () => {
+        waitLeft = PROGRESS_WAIT_MS;
+        waitStarted = undefined;
+        setWaitOver(false);
+        setStalled(false);
+      };
       const guard = () => {
         if (!current()) {
           throw new Error("Disconnected");
@@ -381,7 +387,7 @@ export function showRemoteSetupDialog(options: Options) {
             }
             await reconcile(latest, false);
             if (current() && isPreparation(latest)) {
-              cancelRefused = true;
+              cancelFailed = true;
               setStalled(true);
               setMessage(
                 t(
@@ -534,7 +540,7 @@ export function showRemoteSetupDialog(options: Options) {
         running = true;
         actions++;
         checking = false;
-        cancelRefused = false;
+        cancelFailed = false;
         setBusy(true);
         if (step() !== "failed") {
           setMessage("");
@@ -659,9 +665,7 @@ export function showRemoteSetupDialog(options: Options) {
           : { action: "setup_resume", bindingDigest: pending?.bindingDigest };
         guard();
         switching = true;
-        waitLeft = PROGRESS_WAIT_MS;
-        setWaitOver(false);
-        setStalled(false);
+        startWait();
         setStep("progress");
         setPrepared(undefined);
         setApproval(undefined);
@@ -818,6 +822,7 @@ export function showRemoteSetupDialog(options: Options) {
           }
         } catch (error) {
           if (current() && (canRecover() || step() === "expired")) {
+            cancelFailed = canRecover();
             setMessage(t("openclawId.error_signIn"));
             return;
           }
@@ -903,10 +908,8 @@ export function showRemoteSetupDialog(options: Options) {
             }
             return;
           case "progress":
-            waitLeft = PROGRESS_WAIT_MS;
-            setWaitOver(false);
+            startWait();
             lastProgress = "";
-            setStalled(false);
             recheck = true;
             return;
           case "people":
@@ -971,7 +974,7 @@ export function showRemoteSetupDialog(options: Options) {
         if (stalled() && (!result || progressKey(result.next) === lastProgress)) {
           return;
         }
-        if (cancelRefused && result && isPreparation(result.next)) {
+        if (cancelFailed && result && isPreparation(result.next)) {
           lastProgress = progressKey(result.next);
           setStatus(result.next);
           return;
