@@ -346,7 +346,15 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         reason: params.reason,
         owner: this,
         isOwnerClosing: () => this.closing || this.closed,
-        syncManager: (manager, syncParams) => manager.syncBackground(syncParams),
+        syncManager: async (manager, syncParams) => {
+          if (this.fallbackFrom) {
+            await manager.withManagerOperation(async () => {
+              await manager.ensureProviderInitialized();
+              await manager.adoptPublishedFallbackProviderIfMatched();
+            });
+          }
+          await manager.syncBackground(syncParams);
+        },
         abortManager: (manager) => manager.beginClosing(),
         takeDirtyGeneration: () => this.takeSearchMaintenanceRequest(),
         restoreDirtyGeneration: (generation) => this.adoptReindexRetryState(generation),
