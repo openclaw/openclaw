@@ -35,6 +35,7 @@ function showPreview() {
   document.documentElement.setAttribute("data-openclaw-boot-chat", "");
   const composer = document.body.appendChild(document.createElement("textarea"));
   composer.id = "openclaw-boot-composer";
+  composer.setAttribute("data-submit-queued", "");
   adoptBootComposer(true);
   const harness = createGatewayHarness(accountClient("account-a"), false);
   const scope = resolveChatSnapshotScopeKey({
@@ -63,12 +64,17 @@ function showPreview() {
     { wrapper: createSolidApplicationContextProvider(context).wrapper },
   );
   const preview = () => view.container.querySelector("[data-saved-chat-preview]");
-  return { harness, scope, preview, composer, view };
+  const settled = () =>
+    waitForSolid(() => {
+      expect(preview()).not.toBeNull();
+      expect(composer.hasAttribute("data-submit-queued")).toBe(false);
+    });
+  return { harness, scope, preview, composer, view, settled };
 }
 
 it("removes the preview for good once the Gateway refuses the sign-in", async () => {
-  const { harness, preview } = showPreview();
-  await waitForSolid(() => expect(preview()).not.toBeNull());
+  const { harness, preview, settled } = showPreview();
+  await settled();
   harness.update({ lastError: "unauthorized", lastErrorAuthReason: "token_mismatch" });
   await waitForSolid(() => expect(preview()).toBeNull());
   harness.update({ lastError: null, lastErrorAuthReason: null });
@@ -76,8 +82,8 @@ it("removes the preview for good once the Gateway refuses the sign-in", async ()
 });
 
 it("removes the preview and the text typed under it when another account signs in", async () => {
-  const { harness, preview, composer, view } = showPreview();
-  await waitForSolid(() => expect(preview()).not.toBeNull());
+  const { harness, preview, composer, view, settled } = showPreview();
+  await settled();
   composer.value = "A reply to the saved chat";
   harness.update({ client: accountClient("account-b"), phase: "connected" });
   await waitForSolid(() => expect(preview()).toBeNull());
@@ -86,16 +92,16 @@ it("removes the preview and the text typed under it when another account signs i
 });
 
 it("keeps the text typed under the preview for the same account's chat", async () => {
-  const { preview, composer, view } = showPreview();
-  await waitForSolid(() => expect(preview()).not.toBeNull());
+  const { composer, view, settled } = showPreview();
+  await settled();
   composer.value = "A reply to the saved chat";
   view.unmount();
   expect(takeBootComposer()?.text).toBe("A reply to the saved chat");
 });
 
 it("removes the preview and the text typed under it when that account's saved chats are cleared", async () => {
-  const { scope, preview, composer, view } = showPreview();
-  await waitForSolid(() => expect(preview()).not.toBeNull());
+  const { scope, preview, composer, view, settled } = showPreview();
+  await settled();
   composer.value = "A reply to the saved chat";
   await clearStoredChatSnapshots(`${scope}\u0000`);
   await waitForSolid(() => expect(preview()).toBeNull());
