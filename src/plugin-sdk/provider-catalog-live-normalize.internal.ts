@@ -813,7 +813,7 @@ function buildOpenAICompatibleLiveModel(
       configured?.maxTokens ??
       (configured ? asPositiveSafeInteger(fallback.maxTokens) : undefined) ??
       (metadataPolicy === "account" ? Math.min(maxTokens, contextWindow) : maxTokens),
-    ...(maxTokensDefaulted ? { maxTokensDefaulted: true } : {}),
+    maxTokensDefaulted,
   };
   if (configured) {
     const { maxTokensDefaulted: _defaultedMaxTokens, ...configuredMetadata } = configured;

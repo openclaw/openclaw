@@ -293,7 +293,8 @@ describe("ModelRegistry generated catalog description", () => {
         cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 },
         contextWindow: 1_048_576,
         contextTokens: 983_040,
-        maxTokens: 65_536,
+        maxTokens: 32_768,
+        maxTokensDefaulted: true,
         compat: {
           ...(catalogCompat ? { supportsReasoningEffort: true } : { supportsTemperature: false }),
           supportedReasoningEfforts: efforts ?? ["low", "medium", "high"],

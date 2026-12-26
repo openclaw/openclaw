@@ -231,6 +231,8 @@ export function readGeneratedPluginModelCatalogProviders<
       api?: string;
       baseUrl?: string;
       cost?: unknown;
+      maxTokens?: number;
+      maxTokensDefaulted?: boolean;
       input?: readonly string[];
       inference?: { chat?: boolean; audioInput?: boolean };
       compat?: ModelCompatConfig;
@@ -324,6 +326,8 @@ export function readGeneratedPluginModelCatalogProviders<
         return {
           ...discovered,
           ...metadata,
+          maxTokens: model.maxTokens ?? metadata.maxTokens,
+          maxTokensDefaulted: model.maxTokens !== undefined ? model.maxTokensDefaulted : false,
           ...(input ? { input } : {}),
           ...(model.compat?.supportedReasoningEfforts !== undefined
             ? {
