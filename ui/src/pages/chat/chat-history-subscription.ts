@@ -194,6 +194,10 @@ async function synchronizeSelectedSessionMessageSubscription(
   }
   const sessions = state.sessions;
   let retryDeadline = monotonicDeadlineAfter(CHAT_HISTORY_RETRY_WINDOW_MS);
+  const adoptHistory = (sentAt: number) => {
+    retryDeadline = sentAt + CHAT_HISTORY_RETRY_WINDOW_MS;
+    return retryDeadline;
+  };
   const previousRequestedKey = normalizeNullableString(
     state.chatSessionMessageSubscriptionRequestedKey,
   );
@@ -319,10 +323,7 @@ async function synchronizeSelectedSessionMessageSubscription(
             ? {
                 beforeHello: opts?.beforeHello || undefined,
                 deadline: state.connected ? retryDeadline : undefined,
-                adoptHistory: (sentAt) => {
-                  retryDeadline = sentAt + CHAT_HISTORY_RETRY_WINDOW_MS;
-                  return retryDeadline;
-                },
+                adoptHistory,
               }
             : undefined,
         );

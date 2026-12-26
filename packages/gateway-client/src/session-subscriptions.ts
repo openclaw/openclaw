@@ -150,8 +150,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const narration = waiter.mode === "narration";
     const includeApprovals = waiter.includeApprovals === true;
     const includeLiveToolOutput = waiter.includeLiveToolOutput === true;
-    const deadline = waiter.opening?.deadline;
+    const { opening } = waiter;
     const waitForOwner = (work: Promise<unknown>) => {
+      const deadline = opening?.deadline;
       const settled = work.catch(() => undefined);
       return deadline === undefined
         ? settled
@@ -190,7 +191,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
           key: normalizedKey,
           requestedKeys: new Set([normalizedKey]),
           agentId,
-          scopeAgentId: normalizedAgentScope(agentId),
+          scopeAgentId,
           ownerAgentId: null,
           ready: Promise.resolve({ key: normalizedKey }),
           approvalRequest: null,
@@ -207,22 +208,18 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         needsAdmission = true;
         break;
       }
-      if (
-        waiter.opening &&
-        existing.admission === "uncertain" &&
-        !existing.handles.size &&
-        !existing.pending.size
-      ) {
+      const retryAdmission = existing.admission === "uncertain" && !existing.pending.size;
+      if (opening && retryAdmission && !existing.handles.size) {
         existing.release = null;
       }
       const replay = existing.approvalRequest;
       const separate =
-        waiter.opening ||
+        opening ||
         (includeApprovals && replay && [...replay.waiters].some((owner) => owner.opening));
       const blocking = existing.release ?? (separate && (replay?.ready ?? existing.wireRequest));
       if (!blocking) {
         entry = existing;
-        if (entry.admission === "uncertain" && !entry.pending.size) {
+        if (retryAdmission) {
           needsAdmission = true;
           entry.plainFallback = null;
         }
@@ -275,13 +272,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       });
       return subscription;
     } catch (error) {
-      if (
-        waiter.opening &&
-        error instanceof GatewayProtocolRequestTimeoutError &&
-        error.requestSent
-      ) {
+      if (opening && error instanceof GatewayProtocolRequestTimeoutError && error.requestSent) {
         entry.admission = "uncertain";
-        if (!waiter.opening.cleanupByCaller) {
+        if (!opening.cleanupByCaller) {
           entry.cleanupRequired ??= retainFailedCleanup ?? null;
         }
       }
@@ -289,7 +282,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     } finally {
       entry.pending.delete(waiter);
       if (signal?.aborted && entry.admission === "active" && !this.#retired) {
-        await this.#cleanup(entry, retainFailedCleanup, Boolean(waiter.opening));
+        await this.#cleanup(entry, retainFailedCleanup, Boolean(opening));
       } else if (!entry.pending.size && entry.cleanupRequired !== undefined) {
         void this.#cleanup(entry, entry.cleanupRequired ?? undefined).catch(() => undefined);
       } else if (
@@ -588,18 +581,19 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     recovery = false,
   ) {
     const agentId = entry.key === "global" ? (entry.ownerAgentId ?? entry.agentId) : entry.agentId;
-    const history = subscription?.historyOwner;
-    const opening = history?.opening;
-    const remaining =
-      opening?.deadline === undefined ? Infinity : opening.deadline - performance.now();
-    if (remaining <= 0) {
-      openingTimeout();
+    const owner = subscription?.historyOwner;
+    const initialHistory = owner?.initialHistory;
+    const opening = owner?.opening;
+    let timeoutMs = opening?.timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
+    if (opening?.deadline !== undefined) {
+      const remaining = opening.deadline - performance.now();
+      if (remaining <= 0) {
+        openingTimeout();
+      }
+      timeoutMs = Math.min(timeoutMs, remaining);
     }
-    const timeoutMs = Math.min(remaining, opening?.timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
     const bounded =
-      opening &&
-      Number.isFinite(timeoutMs) &&
-      (history.initialHistory || history.includeLiveToolOutput);
+      opening && Number.isFinite(timeoutMs) && (initialHistory || owner.includeLiveToolOutput);
     return this.#client.request<
       SessionMessageSubscriptionResponse & {
         agentId?: string | null;
@@ -614,18 +608,16 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         mode: subscription?.mode,
         includeApprovals: subscription?.includeApprovals || undefined,
         includeLiveToolOutput: subscription?.includeLiveToolOutput || undefined,
-        initialHistory: history?.initialHistory,
+        initialHistory,
       },
       {
-        timeoutMs: bounded
-          ? history.initialHistory
+        timeoutMs: !bounded
+          ? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS
+          : initialHistory
             ? timeoutMs
-            : Math.min(timeoutMs, DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS)
-          : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+            : Math.min(timeoutMs, DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
         ...(bounded || recovery ? { background: true, onSent: opening?.onSent } : {}),
-        ...(history?.initialHistory
-          ? { initialHistoryResponseWindow: bounded ? "afterHello" : true }
-          : {}),
+        ...(initialHistory ? { initialHistoryResponseWindow: bounded ? "afterHello" : true } : {}),
       },
     );
   }

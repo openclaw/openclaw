@@ -2,7 +2,6 @@ import type {
   GatewaySessionMessageSubscription,
   GatewaySessionMessageSubscriptionOptions,
 } from "@openclaw/gateway-client/browser";
-import { canSubscribeSessionApprovals } from "../app/session-approval-access.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import {
   GatewayBrowserClient,
@@ -151,7 +150,7 @@ export class EarlyGateway {
             },
             retainFailedCleanup: (retry) =>
               pending.retainFailedCleanup?.(retry) ?? (() => undefined),
-            includeApprovals: canSubscribeSessionApprovals(hello, this.client.instanceId),
+            includeApprovals: runtime.canSubscribeSessionApprovals(hello, this.client.instanceId),
           });
       })
       .then((subscription) => {
@@ -228,8 +227,6 @@ export class EarlyGateway {
         return null;
       }
       pending.retainFailedCleanup = options.retainFailedCleanup;
-      const historyMatches =
-        JSON.stringify(options.initialHistory) === JSON.stringify(this.history);
       if (this.owner) {
         this.draining = this.deliverEvents();
       }
@@ -261,7 +258,7 @@ export class EarlyGateway {
         }
         return upgraded;
       }
-      if (!historyMatches) {
+      if (JSON.stringify(options.initialHistory) !== JSON.stringify(this.history)) {
         delete subscription.initialHistory;
       }
       return subscription;
