@@ -62,11 +62,6 @@ class MainActivity : AppCompatActivity() {
 
     setContent {
       var activeViewModel by remember { mutableStateOf<MainViewModel?>(null) }
-      // Last open chat, saved across process death. Restored below, before
-      // activateViewModel routes the launch intent, so a tapped notification or a
-      // shared text is handled in (or overrides) the restored chat instead of the
-      // shell switching chats afterwards and overruling it. The gateway id guards
-      // against applying one gateway's session key to another.
       var lastChatGatewayId by rememberSaveable { mutableStateOf<String?>(null) }
       var lastChatSessionKey by rememberSaveable { mutableStateOf<String?>(null) }
       var lastChatOwnerAgentId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -78,9 +73,11 @@ class MainActivity : AppCompatActivity() {
         }
         val readyViewModel = viewModel
         screenshotScene?.let(readyViewModel::enterScreenshotFixtureMode)
-        lastChatSessionKey
-          ?.takeIf { lastChatGatewayId == readyViewModel.activeGatewayStableId.value }
-          ?.let { readyViewModel.switchChatSession(it, lastChatOwnerAgentId) }
+        val restoredGatewayId = lastChatGatewayId
+        val restoredSessionKey = lastChatSessionKey
+        if (restoredGatewayId != null && restoredSessionKey != null) {
+          readyViewModel.restoreChatSession(restoredGatewayId, restoredSessionKey, lastChatOwnerAgentId)
+        }
         activateViewModel(readyViewModel)
         activeViewModel = readyViewModel
       }
@@ -96,8 +93,6 @@ class MainActivity : AppCompatActivity() {
         val chatGatewayId by currentViewModel.activeGatewayStableId.collectAsState()
         val chatSessionKey by currentViewModel.chatSessionKey.collectAsState()
         val chatOwnerAgentId by currentViewModel.chatSessionOwnerAgentId.collectAsState()
-        // Keep the saved selection current (including switching back to "main")
-        // for the next process death.
         LaunchedEffect(chatGatewayId, chatSessionKey, chatOwnerAgentId) {
           lastChatGatewayId = chatGatewayId
           lastChatSessionKey = chatSessionKey
