@@ -44,6 +44,9 @@ import { projectChatFields } from "./chat-field-projection.ts";
 import { retryChatHistoryRead } from "./chat-history-retry.ts";
 import type { ChatHistoryResult, ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
+import { displayChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
+import { shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import { flushChatQueueAfterIdleSessionReconciliation } from "./chat-queue-reconnect.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { flushChatQueueForEvent } from "./chat-send-actions.ts";
@@ -55,6 +58,7 @@ import {
 } from "./chat-session.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
+import { selectChatInputDisplay } from "./history-merge.ts";
 import {
   chatFailureRunId,
   reconcileChatRunFromCurrentSessionRow,
@@ -93,7 +97,7 @@ type ChatMetadataBinding = {
   catalogRequest?: { controller: AbortController; promise: Promise<boolean> };
   isCurrent: () => boolean;
   unsubscribe: () => void;
-  skillWatch?: { stop: () => void; check: (retry?: boolean) => void };
+  skillWatch?: { stop: () => void; stopQueue: () => void; check: (retry?: boolean) => void };
 };
 const metadataBindings = new WeakMap<ChatPageHost, ChatMetadataBinding>();
 
@@ -111,6 +115,7 @@ export function disposeChatMetadataBinding(host: ChatPageHost): void {
   metadataBindings.delete(host);
   binding?.unsubscribe();
   binding?.skillWatch?.stop();
+  binding?.skillWatch?.stopQueue();
   binding?.catalogRequest?.controller.abort();
   binding?.workerProfileRequest?.controller.abort();
 }
@@ -268,6 +273,7 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
         }
         if (update.type === "result" || (update.type === "loading" && update.startup)) {
           binding.skillWatch?.stop();
+          binding.skillWatch?.stopQueue();
           binding.skillWatch = undefined;
         }
         const invalidated = update.type === "invalidated";
@@ -729,64 +735,97 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     ) {
       return;
     }
-    let scanned: unknown[] | undefined;
+    let scanned: unknown[] = [];
     let pending = false;
+    let historyReferenced = false;
+    const hasSkill = (message: unknown) =>
+      isRealUserInput(message, "transcript") &&
+      skillReferenceCandidates(extractTextCached(message)).length;
     const isCurrent = () =>
       binding.isCurrent() &&
       (deferred ? binding.skillWatch?.check === check : publication.isCurrent());
-    const request = async () => {
+    const request = async (retry?: boolean) => {
       const reply = pendingReconnectReply(binding.client);
-      if ((reply && !(await reply)) || !isCurrent()) {
-        scanned = undefined;
+      if (reply) {
+        pending = true;
+        const ready = await reply;
+        pending = false;
+        if (!ready) {
+          return;
+        }
+      }
+      if (!isCurrent()) {
         return;
       }
-      if (deferred && scanned !== host.chatMessages) {
-        return;
+      if (deferred) {
+        if (host.chatMetadataIsPresented?.() === false || readChatSessionCatalog(host)?.commands) {
+          return;
+        }
+        const { chatMessages, chatQueue } = host;
+        const next: unknown[] = [chatMessages];
+        const inputs = displayChatPendingInputs(getChatPendingInputs(host)) ?? [];
+        if (inputs.length || chatQueue.length) {
+          const { pendingInputs, queue } = selectChatInputDisplay(chatMessages, chatQueue, inputs);
+          for (const input of pendingInputs) {
+            if (
+              (input.state === "queued" ||
+                (input.state === "cancelled" && input.endCause !== "revoked")) &&
+              hasSkill(input.message)
+            ) {
+              next.push(input.message);
+            }
+          }
+          for (const item of queue) {
+            if (
+              shouldRenderQueuedSendInThread(item) &&
+              skillReferenceCandidates(item.text).length
+            ) {
+              next.push(item.text);
+            }
+          }
+        }
+        if (
+          !retry &&
+          next.length === scanned.length &&
+          !next.some((value, index) => scanned[index] !== value)
+        ) {
+          return;
+        }
+        if (scanned[0] !== chatMessages) {
+          historyReferenced = chatMessages.some(hasSkill);
+        }
+        scanned = next;
+        if (!historyReferenced && next.length === 1) {
+          return;
+        }
       }
-      if (
-        deferred &&
-        (host.chatMetadataIsPresented?.() === false || readChatSessionCatalog(host)?.commands)
-      ) {
-        scanned = undefined;
-        return;
-      }
+      pending = true;
       const refresh = loadChatMetadataRefresh(binding.client, binding.scope, {
         kind: "metadata",
         revalidateMetadata: isCurrent,
       });
-      await (deferred ? refresh.commandsSettled : refresh.completed);
-    };
-    const settle = () => {
+      if (!deferred) {
+        return refresh.completed;
+      }
+      await refresh.commandsSettled;
       pending = false;
-      if (scanned && scanned !== host.chatMessages) {
-        check();
-      }
+      check();
     };
-    let referenced = false;
-    const check = (retry = false) => {
-      const messages = host.chatMessages;
-      if (pending || !isCurrent() || host.chatMetadataIsPresented?.() === false) {
-        return;
-      }
-      if (scanned !== messages) {
-        scanned = messages;
-        referenced = messages.some(
-          (message) =>
-            isRealUserInput(message, "transcript") &&
-            skillReferenceCandidates(extractTextCached(message)).length,
-        );
-      } else if (!retry) {
-        return;
-      }
-      if (referenced) {
-        pending = true;
-        void request().then(settle, settle);
+    const check = (retry?: boolean) => {
+      if (!pending) {
+        void request(retry).catch(() => {
+          pending = false;
+        });
       }
     };
     if (!deferred) {
       return request();
     }
-    binding.skillWatch = { check, stop: chatRunPresentation(host).subscribeNonText(check) };
+    binding.skillWatch = {
+      check,
+      stop: chatRunPresentation(host).subscribeNonText(check),
+      stopQueue: subscribeChatOutboxQueue(host, check),
+    };
     check();
   };
   const refreshedSessions = host.sessions;
@@ -800,13 +839,13 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     resolveAgentIdForSession(host) === refreshedAgentId;
   const previousSessionsResult = host.sessionsResult;
   const historyLoad =
-    refreshOptions?.historyLoad ??
+    refreshOptions.historyLoad ??
     loadChatHistory(host, {
-      deferBranches: refreshOptions?.deferBranches === true,
-      startup: refreshOptions?.startup === true,
+      deferBranches: refreshOptions.deferBranches === true,
+      startup: refreshOptions.startup === true,
     });
   const historyRefresh = historyLoad.finally(() => {
-    if (refreshOptions?.scheduleScroll !== false) {
+    if (refreshOptions.scheduleScroll !== false) {
       scheduleChatScroll(host);
     }
   });
@@ -897,12 +936,11 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     }
   });
   const startupMetadataRefresh =
-    refreshOptions.startup === true
-      ? historyLoad.then(
-          (history) => onStartupMetadata(history?.metadata),
-          () => onStartupMetadata(undefined),
-        )
-      : Promise.resolve();
+    binding &&
+    historyLoad.then(
+      (history) => onStartupMetadata(history?.metadata),
+      () => onStartupMetadata(undefined),
+    );
   flushChatQueueAfterIdleSessionReconciliation(
     host,
     refreshedSessionKey,
@@ -913,10 +951,8 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
   );
   void Promise.allSettled([sessionsRefresh, startupMetadataRefresh]);
 
-  const sessionKey = host.sessionKey;
-  const connectionIsCurrent = captureChatConnectionOwner(host);
   scheduleChatMetadataRefresh(() => {
-    if (!connectionIsCurrent() || host.sessionKey !== sessionKey) {
+    if (!refreshConnectionIsCurrent() || host.sessionKey !== refreshedSessionKey) {
       return;
     }
     void Promise.allSettled([

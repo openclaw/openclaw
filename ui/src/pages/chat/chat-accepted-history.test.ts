@@ -18,8 +18,10 @@ import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
+import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { createTestChatPane, nativeHistoryMessage } from "./chat-pane-history.test-support.ts";
 import { makeChatPageHost } from "./chat-pending-inputs.test-support.ts";
+import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { reconnectChatRunId } from "./chat-queue-reconnect.ts";
 import { reconcileRetainedReconnectReply } from "./chat-reconnect-reply-render.ts";
 import { readRetainedReconnectReply } from "./chat-reconnect-reply.ts";
@@ -32,6 +34,8 @@ import {
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
 import { emitGatewayEvent } from "./chat-state.test-support.ts";
+import { groupsOf, messagesOf } from "./chat-thread-fixtures.test-support.ts";
+import { buildItems } from "./chat-thread.test-support.ts";
 import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
@@ -359,6 +363,134 @@ it("settles changed skill rows before model discovery finishes", async () => {
     retireChatMetadataRequests(state);
   }
 });
+
+it.each(["startup", "late", "retry", "removed", "local", "excluded"] as const)(
+  "tracks visible pending skill references independently of history (%s)",
+  async (mode) => {
+    const hello = gatewayHelloForMethods([
+      "chat.startup",
+      "chat.metadata",
+      "commands.list",
+      "models.list",
+    ]);
+    hello.features = { ...hello.features, capabilities: ["chat-startup-commands-on-demand"] };
+    const text = "Review $agent_transcript now";
+    const input = (id: string, content = text) => ({
+      id,
+      runId: id,
+      acceptedAt: 100,
+      state: "queued" as const,
+      message: { role: "user", content, timestamp: 100 },
+    });
+    const items =
+      mode === "excluded"
+        ? [
+            input("duplicate"),
+            { ...input("hidden"), message: { role: "user", content: text, display: false } },
+            { ...input("composer"), queued: true },
+            { ...input("retired"), state: "interrupted" },
+            { ...input("revoked"), state: "cancelled", endCause: "revoked" },
+            input("literal", "Escape \\$agent_transcript and `$agent_transcript`"),
+          ]
+        : mode === "local" || mode === "late"
+          ? []
+          : [input("first")];
+    const first = createDeferred<unknown>();
+    const metadata = vi.fn().mockResolvedValue({
+      commands: [
+        {
+          name: "agent_transcript",
+          description: "Review",
+          scope: "text",
+          source: "skill",
+          skillDisplayName: "Agent Transcript",
+          skillReferenceable: true,
+          acceptsArgs: false,
+        },
+      ],
+    });
+    if (mode === "retry") {
+      metadata.mockReturnValueOnce(first.promise);
+    }
+    const host = makeChatPageHost({
+      sessionKey: "agent:main:active",
+      hello,
+      requestHandlers: {
+        "chat.startup": {
+          messages:
+            mode === "excluded"
+              ? [
+                  {
+                    role: "user",
+                    content: "Committed instead",
+                    __openclaw: { id: "duplicate", seq: 1 },
+                  },
+                ]
+              : [],
+          pendingInputs: { items, total: items.length },
+          metadata: { swarmEnabled: false },
+        },
+        "chat.metadata": metadata,
+      },
+    });
+    const client = host.client!;
+    const currentHello = vi.spyOn(client, "hello", "get").mockReturnValue(hello);
+    const release = mode === "removed" ? holdReconnectReply(client) : undefined;
+    onTestFinished(() => {
+      release?.();
+      first.resolve({ commands: [] });
+      currentHello.mockRestore();
+      retireChatMetadataRequests(host);
+    });
+    await refreshPageChat(host, { startup: true, awaitHistory: true, deferBranches: true });
+    await vi.dynamicImportSettled();
+    const history = host.chatMessages;
+    expect(history).toHaveLength(mode === "excluded" ? 1 : 0);
+    expect(getChatPendingInputs(host)?.page.items).toHaveLength(items.length);
+    if (mode === "retry" || mode === "late") {
+      expect(metadata).toHaveBeenCalledTimes(mode === "retry" ? 1 : 0);
+      applyChatPendingInputs(host, { items: [input("replacement")], total: 1 });
+      if (mode === "retry") {
+        first.reject(new Error("Metadata unavailable"));
+      }
+    } else if (mode === "removed") {
+      applyChatPendingInputs(host, { items: [], total: 0 });
+      release?.();
+    } else if (mode === "local" || mode === "excluded") {
+      replaceChatOutboxQueue(host, [
+        {
+          id: "local",
+          text,
+          createdAt: 100,
+          sendAttempts: mode === "local" ? 1 : 0,
+          sendState: "sending",
+        },
+      ]);
+    }
+    await vi.dynamicImportSettled();
+    expect(host.chatMessages).toBe(history);
+    expect(requestCalls(host.request, "commands.list")).toHaveLength(0);
+    if (mode === "removed" || mode === "excluded") {
+      expect(metadata).not.toHaveBeenCalled();
+      return;
+    }
+    const reads = mode === "retry" ? 2 : 1;
+    expect(metadata).toHaveBeenCalledTimes(reads);
+    for (const searchQuery of [text, "Review Agent Transcript now"]) {
+      const thread = buildItems({
+        messages: history,
+        queue: host.chatQueue,
+        pendingInputs: getChatPendingInputs(host)?.page.items,
+        skillCommands: readChatSessionCommands(host),
+        searchOpen: true,
+        searchQuery,
+      });
+      expect(messagesOf(groupsOf(thread)).map(extractText)).toEqual([text]);
+    }
+    expect(metadata).toHaveBeenCalledTimes(reads);
+    expect(requestCalls(host.request, "models.list")).toHaveLength(1);
+  },
+);
 
 it.each(["sessions_create", "sessions_spawn", "hidden"] as const)(
   "loads scoped labels for visible parent-agent prompts only (%s)",
