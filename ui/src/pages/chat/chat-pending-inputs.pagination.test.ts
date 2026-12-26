@@ -502,7 +502,7 @@ describe("server-owned pending input pagination", () => {
     const first = queuedInput("z-first", 1000, "pending:z-first", "run-A");
     const second = queuedInput("a-second", 1000, "pending:a-second", "run-B");
     const earlier = { items: [first], total: 2, queuedCount: 2 };
-    const started = createDeferred<void>();
+    const started = createDeferred();
     const stale = createDeferred<ChatPendingInputsPage>();
     const pendingPage = vi
       .fn()
