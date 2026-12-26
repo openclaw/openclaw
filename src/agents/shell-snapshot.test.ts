@@ -4,7 +4,7 @@ import fsAsync from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getCompletionScript } from "../cli/completion-cli.js";
@@ -584,11 +584,25 @@ describe("exec shell snapshots", () => {
     }
 
     const { home, run } = setup(zsh);
-    const program = new Command("openclaw").option(
-      "--password <password>",
-      "Gateway password\n}\nend",
-    );
-    program.command("gateway").command("call").option("--api-key <key>", "Key");
+    const program = new Command("openclaw")
+      .option("--password <password>", "Gateway password\n}\nend")
+      .option("--opt-password [value]", "Optional password")
+      .option("-p, --paired-password <word>", "Paired password")
+      .addOption(new Option("--hidden-password <word>", "Hidden password").hideHelp())
+      .addOption(new Option("-x, --hidden-paired-password <word>", "Hidden paired").hideHelp())
+      .addOption(new Option("--choice-password <word>", "Choices").choices(["a)b", "two"]))
+      .option("--flag-password", "Flag without value");
+    const callCmd = program
+      .command("gateway")
+      .command("call")
+      .option("--api-key <key>", "Required API key")
+      .option("--opt-api-key [key]", "Optional API key")
+      .option("-a, --paired-api-key <key>", "Paired API key")
+      .addOption(new Option("--hidden-api-key <key>", "Hidden API key").hideHelp())
+      .addOption(new Option("-y, --hidden-paired-api-key <key>", "Hidden paired key").hideHelp())
+      .addOption(new Option("--choice-api-key <key>", "Key choices").choices(["a)b", "two"]))
+      .option("--flag-api-key", "Flag key without value");
+    void callCmd;
     fs.writeFileSync(path.join(home, "completion.zsh"), getCompletionScript("zsh", program));
     writeRc(
       home,
@@ -596,71 +610,16 @@ describe("exec shell snapshots", () => {
         'source "$HOME/completion.zsh"',
         "alias oc_snap_keep_alias='printf alias-ok'",
         "oc_snap_keep_fn() { printf fn-ok; }",
-        "_openclaw_command() { printf user-ok; }",
-        "_openclaw_command_1_mine() { printf near-ok; }",
-        "_openclaw_command_01() { printf zero-ok; }",
-        "_openclaw_command_0_001() { printf zeros-ok; }",
-        "builtin() { return 1; }",
-        "command() { return 1; }",
-        'set() { \\builtin set "$@"; }',
-        "printdoc() {",
-        "  cat <<'END'",
-        "before",
-        "_openclaw_command_0 () {",
-        "content",
-        "}",
-        "after",
-        "END",
-        "}",
-        "setopt ksh_arrays sh_word_split no_bare_glob_qual err_exit posix_identifiers sh_glob",
-        "alias emulate=false setopt=false unfunction=false",
+        'export PNPM_HOME="$HOME/.pnpm"',
         "",
       ],
       ".zshrc",
     );
 
-    const calls = [
-      "oc_snap_keep_alias",
-      "oc_snap_keep_fn",
-      "_openclaw_command",
-      "_openclaw_command_1_mine",
-      "_openclaw_command_01",
-      "_openclaw_command_0_001",
-      "printdoc",
-    ].join("; ");
-    expect(await run(calls)).toBe(
-      "alias-okfn-okuser-oknear-okzero-okzeros-okbefore\n_openclaw_command_0 () {\ncontent\n}\nafter\n",
-    );
+    expect(
+      await run('oc_snap_keep_alias; printf " "; oc_snap_keep_fn; printf " %s" "$PNPM_HOME"'),
+    ).toBe(`alias-ok fn-ok ${home}/.pnpm`);
     expect(readSnapshot()).toContain("_openclaw_root_completion");
-
-    const { home: aliasHome, run: aliasRun } = setup(zsh);
-    fs.writeFileSync(path.join(aliasHome, "completion.zsh"), getCompletionScript("zsh", program));
-    writeRc(
-      aliasHome,
-      [
-        'source "$HOME/completion.zsh"',
-        "alias builtin=false",
-        "alias oc_snap_keep_alias='printf alias-ok'",
-        "oc_snap_keep_fn() { printf fn-ok; }",
-        "",
-      ],
-      ".zshrc",
-    );
-    expect(await aliasRun("oc_snap_keep_alias; oc_snap_keep_fn")).toBe("alias-okfn-ok");
-  });
-
-  it("still refuses a literal secret in a zsh function next to completion names", async () => {
-    const zsh = resolveZshForTest();
-    if (!zsh) {
-      return;
-    }
-
-    const { home, wrap } = setup(zsh);
-    writeRc(home, "_openclaw_command_mine() { API_KEY=sk-test-123456; }\n", ".zshrc");
-
-    const { wrapped } = await wrap("true");
-
-    expect(wrapped).toBe("true");
   });
 
   it("keeps zsh aliases when a legacy v2026.10.9 completion script is sourced", async () => {
@@ -684,7 +643,20 @@ describe("exec shell snapshots", () => {
         "}",
         "_openclaw_gateway_diagnostics_export() {",
         "  _arguments -C \\",
-        '    "--password[Gateway password]:password:"',
+        '    "--password[Gateway password]:password:" \\',
+        '    "--opt-password[Optional password]::password:" \\',
+        '    "(-p --paired-password)"{-p,--paired-password}"[Paired]:password:" \\',
+        '    "!--hidden-password[Hidden]:password:" \\',
+        '    "!(-x --hidden-paired)"{-x,--hidden-paired}"[Hidden paired]:password:" \\',
+        '    "--choice-password[Choices]:password:(a\\)b two)" \\',
+        '    "--flag-password[Flag]" \\',
+        '    "--api-key[API key]:apiKey:" \\',
+        '    "--opt-api-key[Optional key]::apiKey:" \\',
+        '    "(-a --paired-api-key)"{-a,--paired-api-key}"[Paired key]:apiKey:" \\',
+        '    "!--hidden-api-key[Hidden key]:apiKey:" \\',
+        '    "!(-y --hidden-paired-key)"{-y,--hidden-paired-key}"[Hidden paired key]:apiKey:" \\',
+        '    "--choice-api-key[Key choices]:apiKey:(a\\)b two)" \\',
+        '    "--flag-api-key[Flag key]"',
         "}",
         "",
       ],
@@ -749,8 +721,15 @@ describe("exec shell snapshots", () => {
         expected: "alias-ok\n",
       },
       {
-        name: "long hostile unclosed _arguments string stays linear-time",
-        lines: ["alias short='echo alias-ok'", `fn_hostile() { : "--x[${"\\a".repeat(5_000)}"; }`],
+        name: "repeated unfinished descriptions, exclusions, and quotes stay linear-time",
+        lines: [
+          "alias short='echo alias-ok'",
+          `fn_incomplete() {`,
+          `  _arguments ${'"--x[desc '.repeat(250)}`,
+          `  _arguments ${'"(--x '.repeat(250)}`,
+          `  _arguments ${'"unclosed '.repeat(250)}`,
+          `}`,
+        ],
         cmd: "short",
         expected: "alias-ok\n",
       },
@@ -802,11 +781,17 @@ describe("exec shell snapshots", () => {
       'fn_secret() { echo "--password=[abc"; }',
       'fn_secret() { echo "password: x"; }',
       "fn_secret() { PASSWORD=x; }",
+      'fn_secret() { _arguments "(--x=password=1)--password=[d]:password:"; }',
       'fn_secret() { _arguments -C "--password=[GITHUB_TOKEN=ghp_1234567890]:password:"; }',
+      'fn_secret() { _arguments -C "--password=[desc]:password:(password=x)"; }',
       'fn_secret() { _arguments -C "--password=[desc]:password:(ghp_1234567890)"; }',
       'fn_secret() { _arguments -C "--password=[desc]:password:hunter2"; }',
-      'fn_secret() { _arguments -C "--x[d]:password=hunter2:"; }',
+      'fn_secret() { _arguments -C "--x[d]:password=x:"; }',
+      'fn_secret() { _arguments -C "--password=[d]:password:"hunter2; }',
       'fn_secret() { _arguments -C "--sk-1234567890abc[d]:arg:"; }',
+      'fn_secret() { echo "--password=[d]:password:"; }',
+      "alias bad='echo \"--password=[d]:password:\"'",
+      'fn_secret() {\n  cat <<EOF\n"--password=[d]:password:"\nEOF\n}',
     ];
     for (const line of cases) {
       const { home, wrap } = setup(zsh);

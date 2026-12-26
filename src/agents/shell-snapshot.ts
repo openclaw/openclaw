@@ -46,23 +46,107 @@ const SECRET_SHELL_STATE_PATTERNS = [
   /\b(ghp_|github_pat_|sk-[A-Za-z0-9]|xox[baprs]-|ya29\.|AIza[0-9A-Za-z_-]|AKIA[0-9A-Z]{16})/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ] as const;
-const ZSH_ARGUMENTS_OPTION_SPEC_PATTERN =
-  /(^|(?<=\s))(["'])((?:![^+*]|\*|\+)?(?:\([^)]*\))?)(-[A-Za-z0-9_.-]+)(=?\[(?:\\.|[^\]\\])*\]:)([A-Za-z0-9_-]+)(:(?:\([^)]*\))?\2)(?=\s|$|;)/g;
+const ZSH_SINGLE_OPTION_SPEC_RE =
+  /^([!*+]?(?:\([^)]*\))?)(--?[A-Za-z0-9_.-]+)(=?\[(?:\\.|[^\]\\])*\])(:{1,2})([A-Za-z0-9_-]+)(:(?:\((?:\\.|[^)\\])*\))?)$/;
+const ZSH_PAIRED_OPTION_SPEC_RE =
+  /^([!*+]?\([^)]*\))\{(--?[A-Za-z0-9_.-]+=?),(--?[A-Za-z0-9_.-]+=?)\}(\[(?:\\.|[^\]\\])*\])(:{1,2})([A-Za-z0-9_-]+)(:(?:\((?:\\.|[^)\\])*\))?)$/;
+
+function readZshWord(text: string, start: number): { end: number; joined: string } | null {
+  let i = start;
+  let joined = "";
+  while (i < text.length && !" \t\n;&|".includes(text[i]!)) {
+    const c = text[i]!;
+    if (c === "'") {
+      const close = text.indexOf("'", i + 1);
+      if (close === -1) {
+        return null;
+      }
+      joined += text.slice(i + 1, close);
+      i = close + 1;
+    } else if (c === '"') {
+      i++;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === "\\" && i + 1 < text.length) {
+          const next = text[i + 1]!;
+          if (next !== "\n") {
+            joined +=
+              next === '"' || next === "\\" || next === "$" || next === "`" ? next : `\\${next}`;
+          }
+          i += 2;
+        } else {
+          joined += text[i++];
+        }
+      }
+      if (i >= text.length) {
+        return null;
+      }
+      i++;
+    } else if (c === "\\" && i + 1 < text.length) {
+      if (text[i + 1] !== "\n") {
+        joined += text[i + 1];
+      }
+      i += 2;
+    } else {
+      joined += c;
+      i++;
+    }
+  }
+  return { end: i, joined };
+}
 
 function neutralizeZshArgumentsOptionLabels(shellState: string): string {
-  return shellState.replace(
-    ZSH_ARGUMENTS_OPTION_SPEC_PATTERN,
-    (
-      _match,
-      leading: string,
-      quote: string,
-      prefix: string,
-      _opt: string,
-      desc: string,
-      _label: string,
-      tail: string,
-    ) => `${leading}${quote}${prefix}opt${desc}arg${tail}`,
-  );
+  const out: string[] = [];
+  let i = 0;
+  while (i < shellState.length) {
+    const lineEnd = shellState.indexOf("\n", i);
+    const endOfLine = lineEnd === -1 ? shellState.length : lineEnd + 1;
+    let wsEnd = i;
+    while (wsEnd < endOfLine && (shellState[wsEnd] === " " || shellState[wsEnd] === "\t")) {
+      wsEnd++;
+    }
+    if (
+      !shellState.startsWith("_arguments", wsEnd) ||
+      (shellState[wsEnd + 10] !== " " && shellState[wsEnd + 10] !== "\t")
+    ) {
+      out.push(shellState.slice(i, endOfLine));
+      i = endOfLine;
+      continue;
+    }
+    out.push(shellState.slice(i, wsEnd + 10));
+    i = wsEnd + 10;
+    while (i < shellState.length) {
+      while (i < shellState.length) {
+        if (shellState[i] === " " || shellState[i] === "\t") {
+          out.push(shellState[i++]!);
+        } else if (shellState[i] === "\\" && shellState[i + 1] === "\n") {
+          out.push("\\\n");
+          i += 2;
+        } else {
+          break;
+        }
+      }
+      const ch = shellState[i];
+      if (i >= shellState.length || ch === "\n" || ch === ";" || ch === "&" || ch === "|") {
+        break;
+      }
+      const word = readZshWord(shellState, i);
+      if (!word) {
+        out.push(shellState.slice(i));
+        return out.join("");
+      }
+      const m1 = ZSH_SINGLE_OPTION_SPEC_RE.exec(word.joined);
+      const m2 = m1 ? null : ZSH_PAIRED_OPTION_SPEC_RE.exec(word.joined);
+      out.push(
+        m1
+          ? `${m1[1]}opt${m1[3]}${m1[4]}arg${m1[6]}`
+          : m2
+            ? `${m2[1]}{opt,opt2}${m2[4]}${m2[5]}arg${m2[7]}`
+            : shellState.slice(i, word.end),
+      );
+      i = word.end;
+    }
+  }
+  return out.join("");
 }
 
 type ShellSnapshotWrapOptions = {
