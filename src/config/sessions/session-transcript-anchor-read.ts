@@ -29,6 +29,8 @@ import {
 
 type AnchorScope = SessionTranscriptReadScope & { sessionKey: string };
 
+const MAX_ANCHOR_READ_ATTEMPTS = 4;
+
 export async function readSessionTranscriptAnchorsAsync(
   scope: AnchorScope,
   selection: SessionTranscriptAnchorSelection,
@@ -172,10 +174,10 @@ export async function readSessionTranscriptAnchorsFromSource(
     return facts;
   }
   const options = toDatabaseOptions(resolved);
-  const read = async () => {
+  const readOnce = async () => {
     const native = onRead ? getOpenClawAgentDatabaseIfOpen(options) : undefined;
     if (native?.db.isTransaction) {
-      return { anchors: [] };
+      return { facts: { anchors: [] }, overlapped: false };
     }
     const revision = native && readSqliteNativeMutationRevision(native.db);
     const facts = await reader.readAnchors(
@@ -188,17 +190,26 @@ export async function readSessionTranscriptAnchorsFromSource(
       signal,
     );
     assertCurrent();
-    if (
-      onRead &&
-      getOpenClawAgentDatabaseIfOpen(options) === native &&
-      (!native ||
-        (!native.db.isTransaction &&
-          revision !== undefined &&
-          readSqliteNativeMutationRevision(native.db) === revision))
-    ) {
+    if (!onRead || getOpenClawAgentDatabaseIfOpen(options) !== native) {
+      return { facts, overlapped: false };
+    }
+    const unchanged =
+      !native ||
+      (!native.db.isTransaction &&
+        revision !== undefined &&
+        readSqliteNativeMutationRevision(native.db) === revision);
+    if (unchanged) {
       onRead(facts);
     }
-    return facts;
+    return { facts, overlapped: !unchanged && revision !== undefined };
+  };
+  const read = async () => {
+    for (let attempt = 1; ; attempt++) {
+      const { facts, overlapped } = await readOnce();
+      if (!overlapped || attempt === MAX_ANCHOR_READ_ATTEMPTS) {
+        return facts;
+      }
+    }
   };
   try {
     if (onRead) {
