@@ -44,9 +44,11 @@ If you use Memory Core, open **Settings → Memory → Overview** and select
 **Switch to Knowledge**. This changes memory search for all agents and
 leaves your other memory settings alone. Knowledge doesn't support automatic
 recall from past private chats through **Remember across conversations**.
+Past chats aren't imported. Agents can still find them by their words, except
+chats idle for more than 30 days.
 
-The guided switch keeps Memory Core on if changes require a restart
-or an agent's memory includes non-text files. It imports notes from the same folders
+The guided switch keeps Memory Core on if changes require a restart, an agent
+can't read a configured extra path, or an agent's memory includes non-text files. It imports notes from the same folders
 as Memory Core, including configured extra paths, even when memory search is off.
 File exclusions still apply. Profile instructions in `USER.md` still load separately at the start of a session.
 

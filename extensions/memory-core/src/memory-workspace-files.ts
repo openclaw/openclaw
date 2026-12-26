@@ -95,20 +95,12 @@ export function importCanReadExtraFolders(
   workspaceDir: string,
   extraPaths: Parameters<typeof listMemoryFiles>[1],
 ): boolean {
-  const defaults = config.agents?.defaults?.sandbox;
-  const readable = [workspaceDir];
-  if ((agent?.tools?.fs?.workspaceOnly ?? config.tools?.fs?.workspaceOnly) !== true) {
-    if ((agent?.sandbox?.mode ?? defaults?.mode) !== "all") {
-      return true;
-    }
-    for (const bind of [
-      ...(defaults?.docker?.binds ?? []),
-      ...(agent?.sandbox?.docker?.binds ?? []),
-    ]) {
-      readable.push(bind.split(":", 1)[0]!);
-    }
-  }
-  return normalizeExtraMemoryPathEntries(workspaceDir, extraPaths).every((entry) =>
-    readable.some((root) => isPathInside(root, entry.path)),
+  const workspaceOnly = agent?.tools?.fs?.workspaceOnly ?? config.tools?.fs?.workspaceOnly;
+  const sandboxed = (agent?.sandbox?.mode ?? config.agents?.defaults?.sandbox?.mode) === "all";
+  return (
+    (workspaceOnly !== true && !sandboxed) ||
+    normalizeExtraMemoryPathEntries(workspaceDir, extraPaths).every((entry) =>
+      isPathInside(workspaceDir, entry.path),
+    )
   );
 }

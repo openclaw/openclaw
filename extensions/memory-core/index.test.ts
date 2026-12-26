@@ -364,7 +364,7 @@ describe("memory-core plugin runtime registration", () => {
     expect(ownerTool.parameters).toHaveProperty("properties.senderScope.default", "sender");
   });
 
-  it.each<{ access: string; switched: boolean; limits: OpenClawConfig }>([
+  it.each<{ access: string; switched: boolean; folder?: string; limits: OpenClawConfig }>([
     { access: "full file access", switched: true, limits: {} },
     {
       access: "workspace-only file access",
@@ -372,22 +372,27 @@ describe("memory-core plugin runtime registration", () => {
       limits: { tools: { fs: { workspaceOnly: true } } },
     },
     {
-      access: "a sandbox without the folder",
+      access: "workspace-only file access and the folder inside its workspace",
+      switched: true,
+      folder: "notes",
+      limits: { tools: { fs: { workspaceOnly: true } } },
+    },
+    {
+      access: "its own full file access over a workspace-only default",
+      switched: true,
+      limits: {
+        tools: { fs: { workspaceOnly: true } },
+        agents: { entries: { main: { tools: { fs: { workspaceOnly: false } } } } },
+      },
+    },
+    {
+      access: "a sandbox",
       switched: false,
       limits: { agents: { defaults: { sandbox: { mode: "all" } } } },
     },
-    {
-      access: "the folder mounted in its sandbox",
-      switched: true,
-      limits: {
-        agents: {
-          defaults: { sandbox: { mode: "all", docker: { binds: ["/shared:/shared:ro"] } } },
-        },
-      },
-    },
   ])(
     "uses saved settings for an agent that searches past chats and an extra folder with $access",
-    async ({ switched, limits }) => {
+    async ({ switched, folder = "/shared/openclaw-missing-notes", limits }) => {
       const workspace = tempDirs.make("openclaw-knowledge-switch-");
       const saved: OpenClawConfig = {
         ...limits,
@@ -395,7 +400,7 @@ describe("memory-core plugin runtime registration", () => {
           search: {
             sources: ["memory", "sessions"],
             experimental: { sessionMemory: true },
-            extraPaths: ["/shared/openclaw-missing-notes"],
+            extraPaths: [folder],
           },
         },
       };
