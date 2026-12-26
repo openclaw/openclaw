@@ -76,6 +76,33 @@ The browser source is declared in `package.json` under `openclaw.controlUi`. Plu
 
 See [Feature plugins](/plugins/feature-plugins) for approval, activation, and reload.
 
+### Choose how to install a local plugin
+
+A `.tgz` file can be an npm package or a self-contained plugin artifact.
+
+- **Install it yourself.** Use [`openclaw plugins install`](/cli/plugins/install) for a local
+  path or supported archive. For an npm tarball, use `npm-pack:<path.tgz>`.
+  Review the source, dependencies, and capabilities first.
+- **Ask the system agent to activate it.** Use `openclaw plugins pack` to bundle
+  the dependencies into one compiled backend entry. In direct chat, approve the exact
+  archive and its capabilities. [Delegated requests](/gateway/permission-modes#delegated-setup-and-repair)
+  follow session policy.
+
+A matching SHA-256 digest identifies the bytes. It does not make an npm package
+eligible for activation. Artifact review rejects declared runtime or optional
+dependencies, package scripts, `node_modules`, and peers other than `openclaw`.
+
+From the built plugin directory, choose an unused output path:
+
+```bash
+openclaw plugins pack --out ./review.tgz --json
+```
+
+Check the receipt's `pluginId`, absolute `path`, and `sha256`. Give the system
+agent the `activation` object from that receipt. OpenClaw retains the reviewed
+bytes for installation. If you rebuild the plugin, submit the new receipt for
+review. After installation, check runtime and Control UI activation separately.
+
 ### Provider scaffold
 
 ```bash
