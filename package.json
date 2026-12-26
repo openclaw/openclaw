@@ -2486,7 +2486,6 @@
   },
   "bundleDependencies": [
     "@homebridge/ciao",
-    "acorn",
     "chrome-devtools-mcp",
     "playwright-core"
   ],
@@ -2519,7 +2518,7 @@
     "@silvia-odwyer/photon-node": "0.3.4",
     "@trycua/cua-driver": "0.37.0",
     "@types/pg": "8.23.1",
-    "acorn": "8.19.0",
+    "acorn": "8.19.2",
     "agentprofiles": "0.2.0",
     "chalk": "6.0.1",
     "chrome-devtools-mcp": "1.12.0",

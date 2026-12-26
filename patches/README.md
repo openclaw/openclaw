@@ -19,40 +19,6 @@ The patch SHA-256 is
 | `output/lib/zod/lib/index.mjs` | `c520fe1f39ce21e24425fdfc49ab7905e23a2be049450eb549649ef87faabe75` |
 | `output/lib/zod/lib/index.cjs` | `a7ad12c2c2f0cf5b5435d7b4232f4c78adc19812ec9c4ddada333518e06cd92a` |
 
-`acorn@8.19.0` has an approved optional-member token-context patch. Keywords
-and contextual names (`of` and generator `yield`) after `?.` end a property
-access, just as after `.`, so a following slash remains division. Both published
-module formats are regenerated from upstream commit
-`0e0ece7cc7202624d4aca531be4b515b0114b5d0`. In `acorn/src/tokencontext.js`,
-extend the keyword property's `tt.dot` condition to `tt.questionDot`, and exclude
-`tt.questionDot` alongside `tt.dot` in `tt.name.updateContext`. In
-`acorn/src/expression.js`, keep `parseIdentNode` from popping a `class`/`function`
-context after either member operator, since neither now pushes one. Run upstream's
-`npm run build:main` with its locked Rollup 4.60.1 and
-`@rollup/plugin-buble@1.0.3`, copy the two generated runtime files into a
-`pnpm patch acorn@8.19.0` edit directory, then use `pnpm patch-commit`.
-The unmodified build reproduces the published runtime hashes below exactly.
-
-The published integrity is
-`sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==`;
-the patch SHA-256 is
-`2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a`.
-
-| Target | Published SHA-256 | Patched SHA-256 |
-| --- | --- | --- |
-| `dist/acorn.js` | `b95392d79457d0357555c5ed3e56302d074b92dff119bcf3b44179500b10e9df` | `31913109325741386772ce3470877ba1ecc3d0ffb95211e34cab7c9a504c8543` |
-| `dist/acorn.mjs` | `76254fc76529713b4dfd2532972d17a991ffd9aafeebb1f977445b5506b9fb0b` | `d6ec452ae1a66ac40815ddf44bb88d0c46389c14cc0d48766772f0f058a02451` |
-
-The root package bundles Acorn so npm installations retain the patched runtime.
-Codex explicitly bundles only Acorn while retaining its native-heavy full-closure
-opt-out; the shared npm/ClawHub packaging owner preserves that selected patch.
-Remove this patch, its registration, Acorn bundle entries, and exact-version guard when
-an upstream release passes `src/agents/code-mode-engine-parity.test.ts` and the
-existing syntax/module-access controls without the patch. Upstream commit
-`e4516ce0f49aea06b98ae1a551644119958ed4e1` still has both ordinary-dot-only guards.
-Acorn's contribution policy excludes AI-written code; do not submit this patch
-upstream as a generated contribution.
-
 `chrome-devtools-mcp@1.12.0` has an approved exact-version snapshot-identity patch, backported from [ChromeDevTools/chrome-devtools-mcp#2788](https://github.com/ChromeDevTools/chrome-devtools-mcp/pull/2788) at `06c8d4bc44f68bde8bd3fcd97dcc47375df81fe9` and forward-ported onto tag commit `af2834411a564d366f9cab63efb046d9084f4dba`. Stable IDs include the frame's captured CDP session and document generation; ambiguous IDs stay capture-local, and stale lazy handles cannot resolve into a replacement renderer. Frame-local lookup and retained extra handles preserve actions and labeled screenshots. The 1.12.0 CSS-style lookup resolves the same guarded handle and stays within its captured renderer, failing closed when the embedded DevTools target cannot represent a cross-renderer frame. Version 1.12.0 already exports its bundled `CdpFrame`, so the snapshot repair changes only the snapshot owner and its DOM-result caller. Original license notices remain intact, with modifications recorded in `build/src/OPENCLAW_PATCH_NOTICE.md`.
 
 The published integrity is `sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN17vUC4KWk/ImUYR9DE4s+7r4r0ySV4xr2OkTa7ZMA==`; the patch SHA-256 is `f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44`.
