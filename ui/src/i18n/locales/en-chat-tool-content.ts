@@ -5,6 +5,13 @@ import { en } from "./en.ts";
 const enChatToolContent = {
   chat: {
     toolCards: {
+      toolInput: "Tool input",
+      rawDetails: "Raw details",
+      executionDetails: "Execution details",
+      ran: "Ran",
+      openFile: "Open file",
+      openSubagent: "Open subagent session",
+      noResult: "No result available.",
       previewMore: "Expand for more output",
       previewCaptured: "View captured beginning",
       previewTruncated: "Captured output is truncated",

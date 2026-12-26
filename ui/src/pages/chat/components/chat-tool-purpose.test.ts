@@ -83,7 +83,7 @@ it.each([
   [{ ok: true, messageId: "unknown", repliedTo: "parent-guid" }, "Reply to message"],
   [{ ok: true, messageId: "ok", repliedTo: "parent-guid" }, "Reply to message"],
   [{ ok: true, dryRun: true, channel: "imessage", action: "reply" }, "Reply to message"],
-  [{ status: "suppressed", reason: "poll_vote_echo" }, "Reply to message"],
+  [{ status: "suppressed", reason: "poll_vote_echo" }, "Message not sent"],
   [{ error: "iMessage action timed out after 5000ms" }, "Reply to message"],
   [undefined, "Reply to message"],
 ] as const)(
@@ -563,7 +563,7 @@ it("uses names already available to chat rows without exposing unresolved routin
     ["sessions_history", { sessionKey: key }, "Read chat Research", "Read chat"],
     [
       "sessions_send",
-      { sessionKey: key },
+      { sessionKey: key, label: "Stale" },
       "Delivery unconfirmed · Research",
       "Delivery unconfirmed",
     ],
@@ -587,10 +587,14 @@ it.each([
   [undefined, "Delivery unconfirmed · Release review"],
   [{ status: "other" }, "Delivery unconfirmed · Release review"],
   [{ status: "accepted", targetDisposition: "queued" }, "Sent message to Release review"],
+  [
+    { status: "accepted", replyWait: { status: "unavailable" } },
+    "Sent · reply unavailable · Release review",
+  ],
   [{ status: "queued", runStarted: false }, "Queued message to Release review"],
   [
     { status: "started", retained: { acceptance: "not_accepted" } },
-    "Message to Release review deferred",
+    "Message deferred · Release review",
   ],
   [{ status: "ok", reply: "Received" }, "Sent message to Release review"],
   [{ status: "no_reply" }, "Sent message to Release review"],
@@ -616,7 +620,7 @@ it.each([
   ],
   [{ name: "sessions_list", args: { limit: 200 }, isError: true }, "List chats"],
   [{ name: "sessions_send", args: { sessionKey: "unknown" }, live: true }, "Sending message"],
-  [{ name: "sessions_send", isError: true, details: { status: "ok" } }, "Send message"],
+  [{ name: "sessions_send", isError: true, details: { status: "ok" } }, "Delivery unconfirmed"],
   [
     {
       name: "sessions_send",
@@ -624,7 +628,7 @@ it.each([
       isError: true,
       details: { status: "timeout", error: "agent run timed out", sentBeforeError: true },
     },
-    "Sent to Review · reply timed out",
+    "Sent · reply timed out · Review",
   ],
   [
     {
@@ -638,7 +642,20 @@ it.each([
     },
     "Delivery unconfirmed",
   ],
-  [{ name: "sessions_send", isError: true, details: { status: "timeout" } }, "Send message"],
+  [
+    { name: "sessions_send", isError: true, details: { status: "timeout" } },
+    "Delivery unconfirmed",
+  ],
+  [
+    {
+      name: "dispatch_action",
+      args: { id: "sessions_send", args: { label: "Review" } },
+      isError: true,
+      details: { status: "timed_out" },
+      outputText: JSON.stringify({ status: "timeout", sentBeforeError: true }),
+    },
+    "Sent · reply timed out · Review",
+  ],
   [
     {
       name: "tool_call",
@@ -664,19 +681,36 @@ it.each([
 
 it.each([
   ["conversations_send", { details: { status: "sent" } }, "Sent to conversation"],
+  [
+    "conversations_send",
+    { details: { ok: true, deliveryStatus: "sent", middlewareWarning: "post-processing failed" } },
+    "Sent to conversation",
+  ],
   ["conversations_send", { outputText: '{"status":"queued"}' }, "Message queued"],
   ["conversations_send", { details: { status: "suppressed" } }, "Message not sent"],
   ["conversations_send", { details: { status: "unknown" } }, "Delivery unconfirmed"],
   ["conversations_send", {}, "Delivery unconfirmed"],
+  [
+    "conversations_turn",
+    { isError: true, outputText: "Connection closed." },
+    "Delivery unconfirmed",
+  ],
   ["conversations_turn", { live: true, completed: false }, "Sending and waiting for a reply"],
   ["conversations_turn", { details: { status: "replied" } }, "Sent · reply received"],
   ["conversations_turn", { details: { status: "timeout" } }, "Sent · reply timed out"],
   [
     "conversations_turn",
-    { details: { status: "sent", error: "No reply correlation" } },
-    "Sent to conversation",
+    { isError: true, details: { status: "timeout" } },
+    "Sent · reply timed out",
   ],
-  ["conversations_turn", { details: { status: "queued" } }, "Message queued"],
+  [
+    "conversations_turn",
+    { isError: true, details: { status: "sent", error: "No reply correlation" } },
+    "Sent · reply unavailable",
+  ],
+  ["conversations_turn", { details: { status: "sent" } }, "Sent · reply unavailable"],
+  ["conversations_turn", { isError: true, details: { status: "queued" } }, "Message queued"],
+  ["conversations_turn", { isError: true, details: { status: "unknown" } }, "Delivery unconfirmed"],
 ] as const)(
   "shows the conversation delivery receipt for %s: %j",
   async (name, result, expected) => {
@@ -685,6 +719,7 @@ it.each([
       { expanded: false, runActive: true },
     );
     expect(text(container, ".chat-tool-disclosure__content")).toBe(expected);
+    expect(container.querySelector(".chat-tool-failure")).toBeNull();
   },
 );
 

@@ -1,4 +1,6 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayClient } from "../../gateway/server-methods/types.js";
 import type { PreparedSessionMutationFacts } from "../../gateway/session-sharing-policy.js";
@@ -55,6 +57,12 @@ const input = {
   targetAgentId: "main",
   targetSessionKey: "agent:main:worker",
 };
+const sendParams = {
+  agentId: "main",
+  message: "followup",
+  sourceReplyDeliveryMode: "message_tool_only",
+  inputProvenance: { kind: "inter_session", sourceSessionKey: input.requesterSessionKey },
+} as const;
 const facts = new Map<string, PreparedSessionMutationFacts>();
 const active: FollowupRequest[] = [];
 const storageOwner = { agentId: "main", storePath: "/synthetic/agent.sqlite" };
@@ -163,18 +171,13 @@ describe("followup retained session authorization", () => {
         runId,
         sessionKey: input.targetSessionKey,
         sessionStoreTarget: storageTarget(input.targetSessionKey),
-        sendParams: {
-          agentId: "main",
-          message: "followup",
-          sourceReplyDeliveryMode: "message_tool_only",
-          inputProvenance: { kind: "inter_session", sourceSessionKey: input.requesterSessionKey },
-        },
+        sendParams,
       },
       replyContext,
     );
     expect(result.start).toMatchObject({
       ok: false,
-      result: { details: { sentBeforeError: true } },
+      result: { details: { sentBeforeError: true, targetDisposition: "queued" } },
     });
     expect(callGateway).toHaveBeenCalledTimes(1);
     expect(startSessionsSendReplyFlow).toHaveBeenCalledTimes(1);
@@ -190,6 +193,35 @@ describe("followup retained session authorization", () => {
     expect(close).not.toHaveBeenCalled();
     expect(completion.accepted).toBe(true);
     completion.assertExecutionCurrent(input.runId);
+  });
+
+  it("keeps the dispatched run ID when the Cron parent does not acknowledge a send", async () => {
+    const parent = "agent:main:cron:monthly";
+    let dispatched: unknown;
+    const start = await sendDelivery.startSessionsSendAgentRun({
+      cfg: mocks.config(),
+      callGateway: async ({ method, params }) => {
+        dispatched = asOptionalRecord(params)?.idempotencyKey;
+        throw new GatewayProtocolRequestTimeoutError({
+          method,
+          timeoutMs: 10_000,
+          requestSent: true,
+        });
+      },
+      runId: input.runId,
+      sessionKey: parent + ":run:stranded",
+      fallbackSessionKey: parent,
+      sessionStoreTarget: storageTarget(parent),
+      sendParams,
+    });
+    expect(dispatched).toEqual(expect.any(String));
+    expect(dispatched).not.toBe(input.runId);
+    expect(start).toMatchObject({
+      ok: false,
+      result: {
+        details: { status: "error", sentBeforeError: true, runId: dispatched, sessionKey: parent },
+      },
+    });
   });
 
   it("drops dispatch inputs when the retained child admission closes", async () => {
@@ -214,12 +246,7 @@ describe("followup retained session authorization", () => {
           runId: input.runId,
           sessionKey: input.targetSessionKey,
           sessionStoreTarget: storageTarget(input.targetSessionKey),
-          sendParams: {
-            agentId: "main",
-            message: "followup",
-            inputProvenance: { kind: "inter_session", sourceSessionKey: input.requesterSessionKey },
-            sourceReplyDeliveryMode: "message_tool_only",
-          },
+          sendParams,
         };
         await dispatchSessionsSendFollowup(
           params,

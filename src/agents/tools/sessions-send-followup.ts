@@ -54,6 +54,7 @@ export async function startSessionsSendFollowup(
           result: jsonResult({
             ...start.result.details,
             sentBeforeError: true,
+            targetDisposition: "queued",
           }),
         },
         completion,
@@ -276,6 +277,7 @@ export async function dispatchSessionsSendFollowup(
           status: "error",
           error: formatErrorMessage(failure),
           sentBeforeError: true,
+          ...(start.ok ? { targetDisposition: start.targetDisposition } : {}),
           sessionKey: replyContext.displayKey,
         }),
       },

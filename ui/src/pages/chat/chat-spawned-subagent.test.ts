@@ -7,7 +7,10 @@ import type { ToolCard } from "../../lib/chat/chat-types.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
-import { ownSessionLaunchCalls, resolveSpawnedSubagent } from "./chat-spawned-subagent.ts";
+import {
+  resolveSessionLaunchPresentation,
+  resolveSpawnedSubagent,
+} from "./chat-spawned-subagent.ts";
 import { indexRecordedSubagentStopNames } from "./chat-subagent-history.ts";
 import { openAIModel } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
@@ -23,7 +26,7 @@ import {
   createToolResultMessage,
 } from "./components/chat-message.test-support.ts";
 import { ChatToolCard } from "./components/chat-tool-cards.solid.tsx";
-import { resolveToolOperationLabel } from "./components/chat-tool-operation-copy.ts";
+import { resolveToolOperation } from "./components/chat-tool-operation-copy.ts";
 import { settleToolBridges } from "./components/chat-tool-render.test-support.ts";
 import {
   installTranscriptDomMocks,
@@ -141,10 +144,8 @@ describe("a launched subagent", () => {
     const answered = launch({ callId: "answered", outputText: accepted(opened.key) });
     for (const card of [asked, answered]) {
       expect(resolveSpawnedSubagent(card, [story, opened])).toBeNull();
+      expect(resolveSessionLaunchPresentation(card)?.kind).toBe("chat");
     }
-    expect(ownSessionLaunchCalls([asked, answered, launch(), { ...asked, name: "exec" }])).toEqual(
-      new Set(["asked", "answered"]),
-    );
     const coder = child("coder", { key: "agent:main:acp:coder" });
     const acp = { label, task: "Write it.", runtime: "acp" };
     expect(resolveSpawnedSubagent(launch({ args: acp }), [coder])).toEqual({ label });
@@ -271,8 +272,8 @@ describe("a launched subagent", () => {
     };
     expect(
       selectActivityHeadline([item], {
-        preparedByCard: new Map([[card, item]]),
-        label: resolveToolOperationLabel,
+        cards: new Map([[item, card]]),
+        operation: resolveToolOperation,
       }),
     ).toMatchObject({
       title: `Subagent start not confirmed ${label}`,
@@ -281,8 +282,8 @@ describe("a launched subagent", () => {
     const opened = launch({ args: { ...(card.args as object), visible: true } });
     expect(
       selectActivityHeadline([item], {
-        preparedByCard: new Map([[opened, item]]),
-        label: resolveToolOperationLabel,
+        cards: new Map([[item, opened]]),
+        operation: resolveToolOperation,
       }),
     ).toMatchObject({
       title: `Child chat creation outcome unknown ${label}`,
@@ -311,7 +312,7 @@ describe("a launched subagent", () => {
       };
       return selectActivityHeadline(
         [item],
-        { preparedByCard: new Map([[card, item]]), label: resolveToolOperationLabel },
+        { cards: new Map([[item, card]]), operation: resolveToolOperation },
         rows,
       )?.title;
     };

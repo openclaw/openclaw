@@ -3,6 +3,7 @@ import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/r
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { automationCreationFromToolDetails } from "../chat/automation-job-result.js";
+import { readBroadcastTargets } from "../chat/message-delivery-receipt.js";
 import {
   boundedJsonUtf8Bytes,
   firstEnumerableOwnKeys,
@@ -15,6 +16,7 @@ import {
   truncateToolResultMessage,
 } from "./embedded-agent-runner/tool-result-truncation.js";
 import type { AgentMessage } from "./runtime/index.js";
+import { isToolCallDispatcherName, stripOpenClawMcpToolPrefix } from "./tool-display-call.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
 
 export function resolveMaxToolResultChars(opts?: { maxToolResultChars?: number }): number {
@@ -209,6 +211,24 @@ function sanitizeToolResultDetailsForPersistence(details: unknown, toolName: str
     maxChars: MAX_PERSISTED_DETAIL_STRING_CHARS,
   });
   copyPersistedResultStateFields(out, src, MAX_PERSISTED_DETAIL_STRING_CHARS);
+  const dispatched = isToolCallDispatcherName(toolName)
+    ? asOptionalObjectRecord(src.tool)?.name
+    : undefined;
+  const receipt = dispatched
+    ? asOptionalObjectRecord(asOptionalObjectRecord(src.result)?.details)
+    : src;
+  const broadcastTargets =
+    receipt && (dispatched ?? stripOpenClawMcpToolPrefix(toolName)) === "message"
+      ? readBroadcastTargets(receipt)
+      : undefined;
+  if (broadcastTargets) {
+    Object.assign(
+      out,
+      dispatched
+        ? { tool: { name: dispatched }, result: { details: { broadcastTargets } } }
+        : { broadcastTargets },
+    );
+  }
   if (typeof src.tail === "string") {
     out.tail = truncatePersistedDetailString(src.tail, MAX_PERSISTED_DETAIL_STRING_CHARS);
   }

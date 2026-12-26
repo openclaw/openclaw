@@ -39,9 +39,8 @@ function toolResult(id: string, text: string, offset: number, extra = {}) {
 async function expectCollapsed(work: Locator) {
   const summary = work.locator(":scope > .chat-activity-group__summary");
   expect(await summary.getAttribute("aria-expanded")).toBe("false");
-  expect(await summary.locator(".chat-activity-group__label").textContent()).toBe(
-    "Read files, commands",
-  );
+  expect(await summary.locator(".chat-activity-group__label").textContent()).toBe("Read files");
+  expect(await summary.textContent()).toContain("Command failed");
   expect(await summary.textContent()).not.toContain("Some actions failed");
   expect(await summary.textContent()).not.toContain("/workspace/README.md");
   expect(await work.textContent()).not.toContain("gh: command not found");

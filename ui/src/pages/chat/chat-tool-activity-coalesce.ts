@@ -151,11 +151,7 @@ function readProjections(item: MessageItem, index: number): Projection[] {
         normalizeOptionalString(raw.runId) ??
         readSessionMessageIdentity(message)?.runId ??
         normalizeOptionalString(message.runId),
-      name:
-        normalizeOptionalString(raw.name) ??
-        normalizeOptionalString(message.toolName) ??
-        normalizeOptionalString(message.tool_name) ??
-        "tool",
+      name: card?.name ?? "tool",
       rank: call
         ? live
           ? 1

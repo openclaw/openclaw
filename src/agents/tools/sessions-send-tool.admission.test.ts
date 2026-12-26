@@ -2,6 +2,7 @@ import { validateAgentParams, formatValidationErrors } from "@openclaw/gateway-p
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
@@ -451,6 +452,7 @@ describe("sessions_send dispatch admission", () => {
         expect(details).toMatchObject({
           runId,
           status: "error",
+          sentBeforeError: true,
           error: expect.stringContaining("the message may have been accepted"),
         });
         expect(details).toEqual(
@@ -465,6 +467,40 @@ describe("sessions_send dispatch admission", () => {
       }
     },
   );
+
+  it("retains the recipient run when the reply outlives the tool deadline", async () => {
+    const waiting = createDeferredCore();
+    const release = createDeferredCore();
+    const callGateway = mockGateway(async ({ method }) => {
+      if (method === "agent") {
+        return { runId: "recipient-run", status: "accepted" };
+      }
+      if (method === "agent.wait") {
+        waiting.resolve();
+        await release.promise;
+        return { status: "ok", terminalReply: { disposition: "empty" } };
+      }
+      throw new Error(`Unexpected request ${method}`);
+    }, true);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const tool = createTool({ callGateway });
+      const result = execute(tool, "reply-deadline", { timeoutSeconds: 1 });
+      await assertPendingAtGate(waiting.promise, result, "Recipient reply");
+      await vi.advanceTimersByTimeAsync(31_000);
+      const { details } = await result;
+      expect(Value.Check(tool.outputSchema!, details)).toBe(true);
+      expect(details).toMatchObject({
+        runId: "recipient-run",
+        status: "timeout",
+        sentBeforeError: true,
+        sessionKey: targetSessionKey,
+      });
+    } finally {
+      release.resolve();
+      vi.useRealTimers();
+    }
+  });
 
   it("applies peer preferences to new notifications without revoking accepted events", async () => {
     const callGateway = vi.fn();
@@ -890,6 +926,27 @@ describe("sessions_send dispatch admission", () => {
     }
   });
 
+  it("keeps the accepted send when the recipient fails before replying", async () => {
+    const callGateway = mockGateway(async (request) => {
+      if (request.method === "agent") {
+        return { status: "accepted", runId };
+      }
+      if (request.method === "agent.wait") {
+        return { status: "error", runId, error: "Recipient failed", endedAt: Date.now() };
+      }
+      return unexpectedRequest(request);
+    }, true);
+    const tool = createTool({ callGateway });
+    const result = await execute(tool, "recipient-error", { timeoutSeconds: 1 });
+    expect(result.details).toMatchObject({
+      status: "error",
+      runId,
+      targetDisposition: "queued",
+      sentBeforeError: true,
+    });
+    expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
+  });
+
   it("preserves the accepted receipt when the caller is revoked during dispatch", async () => {
     const controller = new AbortController();
     const callGateway = mockAgentGateway(async () => {
@@ -909,26 +966,25 @@ describe("sessions_send dispatch admission", () => {
     expect(requestParams(callGateway, "agent.wait")).toHaveLength(0);
   });
 
-  it.each(["rejected", "revoked", "pending"] as const)(
+  it.each(["rejected", "revoked", "pending", "unsent", "dispatched"] as const)(
     "does not start A2A when admission is %s",
     async (admission) => {
       const controller = new AbortController();
       const rejection = "Task admission failed before dispatch";
-      const callGateway = mockGateway(async (request) => {
-        switch (request.method) {
-          case "agent":
-            if (admission !== "pending") {
-              if (admission === "revoked") {
-                controller.abort(new Error(rejection));
-              }
-              throw new Error(rejection);
-            }
-            return { runId, status: "in_flight", admissionPending: true };
-          case "agent.wait":
-            return { status: "timeout" };
-          default:
-            return unexpectedRequest(request);
+      const callGateway = mockAgentGateway(async ({ method }) => {
+        if (admission === "pending") {
+          return { runId, status: "in_flight", admissionPending: true };
         }
+        if (admission === "unsent" || admission === "dispatched") {
+          throw new GatewayProtocolRequestTimeoutError(
+            { method, timeoutMs: 10_000, requestSent: admission === "dispatched" },
+            "Gateway timed out",
+          );
+        }
+        if (admission === "revoked") {
+          controller.abort(new Error(rejection));
+        }
+        throw new Error(rejection);
       }, true);
       const result = await execute(
         createTool({ callGateway, signal: controller.signal }),
@@ -938,18 +994,18 @@ describe("sessions_send dispatch admission", () => {
         status: "error",
         runId,
         sessionKey: targetSessionKey,
-        error:
-          admission !== "pending"
-            ? rejection
-            : expect.stringMatching(/admission|unconfirmed|pending/i),
       });
-      if (admission === "pending") {
+      if (admission === "pending" || admission === "dispatched") {
         expect.soft(result.details).toMatchObject({
           sentBeforeError: true,
           error: expect.stringMatching(/(?:inspect|check).*before.*retry/i),
         });
       } else {
+        expect
+          .soft(result.details)
+          .toMatchObject({ error: admission === "unsent" ? "Gateway timed out" : rejection });
         expect.soft(result.details).not.toHaveProperty("sentBeforeError");
+        expect.soft(result.details).toMatchObject({ targetDisposition: "not_accepted" });
       }
       expect.soft(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       expect.soft(requestParams(callGateway, "agent")).toHaveLength(1);

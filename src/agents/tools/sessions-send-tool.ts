@@ -19,7 +19,7 @@ import {
   PLACED_SESSIONS_SEND_DESCRIPTION,
 } from "./sessions-placement-tool-contract.js";
 import { executeSessionsSend } from "./sessions-send-executor.js";
-import { sendFailure } from "./sessions-send-helpers.js";
+import { unconfirmedSessionSend } from "./sessions-send-helpers.js";
 import { createSelfHeldSendRetainer } from "./sessions-send-self-hold.js";
 import { withSessionsSendRequesterSource } from "./sessions-send-session-source.js";
 import {
@@ -96,11 +96,21 @@ async function executeSessionsSendWithDeadline(
     },
   };
   const admissionComplete = createDeferredCore();
+  let accepted: { runId: string; sessionKey: string } | undefined;
   let unreadSteerKey: string | undefined;
   const timeout = () => {
-    const error =
-      "sessions_send timed out; the message may have been accepted. Inspect the target before retrying.";
+    const error = accepted
+      ? "The message was accepted, but the reply timed out."
+      : "sessions_send timed out; the message may have been accepted. Inspect the target before retrying.";
     controller.abort(new Error(error));
+    if (accepted) {
+      return jsonResult({
+        ...accepted,
+        status: "timeout" as const,
+        sentBeforeError: true as const,
+        error,
+      });
+    }
     if (unreadSteerKey !== undefined) {
       return jsonResult({
         runId,
@@ -112,7 +122,7 @@ async function executeSessionsSendWithDeadline(
       });
     }
     const target = readSessionsSendTarget(params);
-    return sendFailure("error", error, target.ok ? target.sessionKeyParam : undefined, runId);
+    return unconfirmedSessionSend(runId, error, target.ok ? target.sessionKeyParam : undefined);
   };
   const deadlineAtMs = Date.now() + timeoutMs;
   const releaseDeadline = registerDiagnosticToolExecutionDeadline(deadlineAtMs);
@@ -130,7 +140,10 @@ async function executeSessionsSendWithDeadline(
                   params,
                   mode,
                   timeoutSeconds,
-                  onAdmissionComplete: admissionComplete.resolve,
+                  onAccepted(receipt) {
+                    accepted = receipt;
+                    admissionComplete.resolve();
+                  },
                   onSteerPending: (sessionKey) => {
                     unreadSteerKey = sessionKey;
                   },

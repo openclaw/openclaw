@@ -178,6 +178,37 @@ describe("chat disclosure activation", () => {
     }
   });
 
+  it("keeps the first outcome and disclosure visible beside a long title", () => {
+    container = document.body.appendChild(document.createElement("div"));
+    container.style.width = "240px";
+    const view = mountView(
+      () => (
+        <button class="chat-inline-disclosure chat-activity-group__summary">
+          <ChatActivityHeadline
+            activity={undefined}
+            summary={{
+              label: "Search the web for " + "a long query ".repeat(10),
+              issue: "Blocked",
+            }}
+          />
+          <span class="chat-tool-row__chevron">›</span>
+        </button>
+      ),
+      { container },
+    );
+    try {
+      const button = container.querySelector("button")!;
+      expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth);
+      expect(
+        button.querySelector(".chat-activity-group__label")!.getBoundingClientRect().width,
+      ).toBeGreaterThan(0);
+      const status = view.getByText(/^· Blocked/);
+      expect(status.scrollWidth).toBeLessThanOrEqual(status.clientWidth);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it("dims live operation text until hover or keyboard focus without a tooltip", async () => {
     container = document.body.appendChild(document.createElement("div"));
     const view = mountView(
@@ -191,7 +222,7 @@ describe("chat disclosure activation", () => {
                 title: "Find available tools",
                 status: "completed",
               }}
-              summary="5 other operations"
+              summary={{ label: "Checked chats" }}
             />
           </button>
         </ContentPresentation>

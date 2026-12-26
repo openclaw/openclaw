@@ -1,5 +1,6 @@
 import { Value } from "typebox/value";
 import { expect, it, type Mock } from "vitest";
+import { GatewayProtocolRequestTimeoutError } from "../../packages/gateway-client/src/protocol-request.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { readInProcessSubagentResume } from "../gateway/in-process-subagent-resume.js";
 import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
@@ -52,6 +53,8 @@ export function registerSessionsSendResumeTests({
 
   it.each([
     ["explicit resume", { mode: "resume" }, true],
+    ["unconfirmed resume", { mode: "resume" }, true],
+    ["resume timeout", { mode: "resume" }, true],
     ["newer completed sibling", {}, true],
     ["explicit separate followup", { mode: "followup" }, false],
     ["unrelated caller", {}, false],
@@ -103,10 +106,17 @@ export function registerSessionsSendResumeTests({
     }
     callGatewayMock.mockImplementation(async ({ method }) => {
       if (method === "agent") {
+        if (scenario === "resume timeout") {
+          throw new GatewayProtocolRequestTimeoutError({
+            method,
+            timeoutMs: 10_000,
+            requestSent: true,
+          });
+        }
         return {
           status: "accepted",
           runId: "tool-resume-successor",
-          ...(resumes ? { taskRunId: previousRunId } : {}),
+          ...(resumes && scenario !== "unconfirmed resume" ? { taskRunId: previousRunId } : {}),
         };
       }
       return method === "agent.wait"
@@ -118,6 +128,15 @@ export function registerSessionsSendResumeTests({
       const result = await withGatewayToolCallerIdentity(caller("parent-turn"), () =>
         tool.execute("resume", { sessionKey: targetKey, message: "Continue", ...options }),
       );
+      expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
+      if (scenario === "unconfirmed resume" || scenario === "resume timeout") {
+        expect(result.details).toMatchObject({
+          status: "error",
+          sentBeforeError: true,
+          sessionKey: targetKey,
+        });
+        return;
+      }
       expect(result.details).toEqual({
         runId: "tool-resume-successor",
         sessionKey: targetKey,
@@ -134,7 +153,6 @@ export function registerSessionsSendResumeTests({
               delivery: { status: "skipped" },
             }),
       });
-      expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
       const callsFor = (method: string) =>
         callGatewayMock.mock.calls.filter(([request]) => request.method === method);
       expect(callsFor("agent")).toHaveLength(1);
