@@ -1,7 +1,7 @@
 import { X509Certificate } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { expect, it, onTestFailed } from "vitest";
 import type { MentionsListResult } from "../../packages/gateway-protocol/src/index.js";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
@@ -183,26 +183,32 @@ function test(
 
 test("delivers a committed human mention once through authenticated chat.send", async (fixture) => {
   const { cleanup, signal } = fixture;
+  const phases = new Set<string>(["gateway-start"]);
+  onTestFailed(() => console.error("[committed-mention-phase]", [...phases].join(" -> ")));
   const releaseProvider = createDeferred();
   const { alice, bob, bobClient, sender, target, inboxChanged } = await startMentionGateway({
     label: "committed-mention",
     cleanup,
     handleProvider: async (_body, reply) => {
+      phases.add("provider-entered");
       await releaseProvider.promise;
       reply("Acknowledged.");
     },
   });
+  phases.add("gateway-ready");
   cleanup.defer(() => releaseProvider.resolve());
   const seed = await sender.request<{ messageSeq?: number }>("chat.send", {
     sessionKey: target,
     message: "Start this conversation.",
     idempotencyKey: "mention-seed",
   });
+  phases.add("seed-accepted");
   expect(seed.messageSeq).toBeGreaterThan(0);
   const lookup = await sender.request<{ users: { profileId: string }[] }>("users.mentionable", {
     sessionKey: target,
     query: "Bob",
   });
+  phases.add("lookup-returned");
   expect(lookup.users.map((profile) => profile.profileId)).toContain(bob.id);
   const request = {
     sessionKey: target,
@@ -212,9 +218,13 @@ test("delivers a committed human mention once through authenticated chat.send", 
     mentions: [{ profileId: bob.id, start: 0, end: 4 }],
   };
   const accepted = await sender.request<{ runId: string }>("chat.send", request);
+  phases.add("followup-accepted");
   releaseProvider.resolve();
+  phases.add("provider-released");
   await withinTest(inboxChanged.promise, signal);
+  phases.add("mentions-changed");
   const inbox = await bobClient.request<MentionsListResult>("mentions.list", {});
+  phases.add("inbox-returned");
   expect(inbox.items).toHaveLength(1);
   expect(inbox.items[0]).toMatchObject({
     sessionKey: target,
@@ -224,17 +234,22 @@ test("delivers a committed human mention once through authenticated chat.send", 
   });
   const sessionTitle = "Renamed after mention";
   await sender.request("sessions.patch", { key: target, label: sessionTitle });
+  phases.add("renamed");
   const replay = await sender.request<{ runId: string }>("chat.send", request);
+  phases.add("replay-returned");
   expect(replay.runId).toBe(accepted.runId);
   expect((await bobClient.request<MentionsListResult>("mentions.list", {})).items).toEqual([
     { ...inbox.items[0], sessionTitle },
   ]);
+  phases.add("replay-inbox-verified");
   expect(await sender.request("agent.wait", { runId: "mention-seed" }, { signal })).toMatchObject({
     status: "ok",
   });
+  phases.add("agent-wait-verified");
   const history = await sender.request<{
     messages: Array<{ role: string; content: unknown; __openclaw?: { seq?: number } }>;
   }>("chat.history", { sessionKey: target });
+  phases.add("history-returned");
   const users = history.messages.filter((message) => message.role === "user");
   expect(users.map((m) => extractTextFromChatContent(m.content))).toEqual([
     "Start this conversation.",
@@ -245,6 +260,7 @@ test("delivers a committed human mention once through authenticated chat.send", 
     { idempotencyKey: "mention-original:user", __openclaw: { id: inbox.items[0]?.messageId } },
   ]);
   expect(users[1]?.["__openclaw"]?.seq).toBeGreaterThan(0);
+  phases.add("body-complete");
 });
 
 test("records a message addressed to people without an agent turn", async ({ cleanup, signal }) => {
