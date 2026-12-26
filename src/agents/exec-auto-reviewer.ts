@@ -16,13 +16,20 @@ import type { Model } from "../llm/types.js";
 import { escapeModelSpecialTokensInJson } from "../security/external-content.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
-import { resolveAmbientOwnerAgentId } from "./agent-scope-config.js";
+import { assertOperatorModelAllowed } from "./admitted-run-context.js";
+import { resolveAmbientOwnerAgentId, resolveNativeModelPrimary } from "./agent-scope-config.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
+import { resolveRunEntryCliRuntime } from "./embedded-agent-runner/run-entry-runtime.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
+import { resolveIndependentFallbackRoutes } from "./model-fallback-routes.js";
+import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
 import type {
   acquireSimpleCompletionModelForAgent as prepareModel,
   completeWithPreparedSimpleCompletionModel as complete,
 } from "./simple-completion-runtime.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { coerceToolModelConfig } from "./tools/model-config.helpers.js";
 
 const DEFAULT_EXEC_REVIEWER_SYSTEM_PROMPT = `You are OpenClaw's exec safety reviewer. You review exactly one pending shell command before it runs on the user's behalf and return one JSON object and no other text.
@@ -297,6 +304,65 @@ async function raceWithReviewerTimeout<T>(
   }
 }
 
+/** Try the native primary, then usable fallbacks. Without a native primary, try the catalog last. */
+async function acquireDefaultReviewer(
+  acquire: typeof prepareModel,
+  request: Parameters<typeof prepareModel>[0],
+): ReturnType<typeof prepareModel> {
+  const { cfg, agentId } = request;
+  const raw = resolveNativeModelPrimary(cfg, agentId);
+  const hasPrimary =
+    raw &&
+    resolveModelRefWithConfiguredAliases({
+      cfg,
+      agentId,
+      raw: splitTrailingAuthProfile(raw).model,
+      defaultProvider: DEFAULT_PROVIDER,
+    });
+  const primary = hasPrimary ? await acquire(request) : undefined;
+  if (primary) {
+    if (!("error" in primary)) {
+      return primary;
+    }
+    const { selection, auth, cause } = primary;
+    const isCli =
+      selection &&
+      resolveRunEntryCliRuntime({
+        config: cfg,
+        agentId,
+        provider: selection.provider,
+        model: selection.modelId,
+        authProfileId: selection.profileId,
+      }).useCliExecution;
+    // A known provider model with a credential problem still asks a person.
+    if ((auth || cause) && !isCli) {
+      return primary;
+    }
+  }
+  const authority = getGatewayToolCallerIdentity()?.operatorAuthority;
+  const guarded: typeof request = {
+    ...request,
+    assertSelectionAllowed: ({ provider, modelId }) =>
+      assertOperatorModelAllowed(authority, { provider, model: modelId }),
+  };
+  for (const route of resolveIndependentFallbackRoutes({ cfg, agentId })) {
+    request.signal?.throwIfAborted();
+    const profile = route.configuredFallbackProfileId;
+    const modelRef = `${route.provider}/${route.model}${profile ? `@${profile}` : ""}`;
+    // Some providers throw while preparing credentials; the next fallback may still work.
+    const fallback = await acquire({
+      ...guarded,
+      modelRef,
+      bindAuthOwner: Boolean(profile),
+    }).catch(() => undefined);
+    if (fallback && !("error" in fallback)) {
+      return fallback;
+    }
+  }
+  request.signal?.throwIfAborted();
+  return primary ?? (await acquire(guarded));
+}
+
 export function createModelExecAutoReviewer(params: {
   cfg?: OpenClawConfig;
   agentId?: string;
@@ -350,14 +416,18 @@ export function createModelExecAutoReviewer(params: {
         try {
           const runtime = await import("./simple-completion-runtime.js");
           signal.throwIfAborted();
+          const acquire = runtime.acquireSimpleCompletionModelForAgent;
+          const request: Parameters<typeof prepareModel>[0] = {
+            cfg,
+            agentId,
+            modelRef,
+            allowMissingApiKeyModes: ["aws-sdk"],
+            signal,
+          };
           acquired = await work.track(() =>
-            runtime.acquireSimpleCompletionModelForAgent({
-              cfg,
-              agentId,
-              modelRef,
-              allowMissingApiKeyModes: ["aws-sdk"],
-              signal,
-            }),
+            modelRef || "kind" in input
+              ? acquire(request)
+              : acquireDefaultReviewer(acquire, request),
           );
           preparedResult.resolve({
             prepared: acquired,

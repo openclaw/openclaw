@@ -7,8 +7,13 @@ import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { input, preparedModel, response } from "./exec-auto-review.test-support.js";
 import { createModelExecAutoReviewer as createProductionReviewer } from "./exec-auto-reviewer.js";
 import * as completionRuntime from "./simple-completion-runtime.js";
+import { completionConfig, completionModelDefinition } from "./simple-completion.test-support.js";
+import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 function withCompletion(
   prepare: (...args: never[]) => Promise<unknown>,
@@ -220,7 +225,11 @@ describe("createModelExecAutoReviewer", () => {
       );
       const reviewerModel = { primary: "openrouter/anthropic/claude-sonnet-4-6" };
       const reviewer = withCompletion(prepare, complete, {
-        cfg: {},
+        cfg: {
+          agents: {
+            defaults: { model: { primary: "acp-worker/chat", fallbacks: ["fixture/other"] } },
+          },
+        },
         agentId: "ops",
         reviewer: { model: reviewerModel, thinking, fastMode },
       });
@@ -361,12 +370,75 @@ describe("createModelExecAutoReviewer", () => {
     },
   );
 
-  it("cancels pending model preparation with the execution", async () => {
+  const keyless = "anthropic/claude-sonnet-4-6";
+  it.each([
+    { name: "ACP agent", primary: "acp-worker/chat", acp: true },
+    { name: "shared native primary", primary: "acp-worker/chat", acp: true, shared: true },
+    { name: "missing primary" },
+    { name: "unreadable primary", primary: "fixture/@work" },
+    { name: "catalog model as last resort", primary: "acp-worker/chat", acp: true, catalog: true },
+    { name: "CLI primary", primary: "claude-cli/default" },
+    { name: "CLI runtime without credentials", primary: keyless, cli: true },
+    { name: "missing credentials", primary: keyless, ask: true },
+    { name: "provider primary", primary: "fixture/other" },
+  ])("selects the reviewer for $name", async ({ primary, acp, shared, catalog, cli, ask }) => {
+    vi.stubEnv("ANTHROPIC_API_KEY", undefined);
+    vi.stubEnv("ANTHROPIC_OAUTH_TOKEN", undefined);
+    const cfg = completionConfig("fixture", {
+      api: "openai-completions",
+      apiKey: "fixture-only",
+      baseUrl: "https://example.test",
+      models: [completionModelDefinition({ id: "other" }), completionModelDefinition()],
+    });
+    const model = { primary, fallbacks: [catalog ? "missing/chat" : "fixture/fixture-model"] };
+    cfg.agents = {
+      defaults: {
+        model: shared ? "fixture/other" : undefined,
+        models: cli ? { [keyless]: { agentRuntime: { id: "claude-cli" } } } : undefined,
+      },
+      entries: { main: { runtime: acp ? { type: "acp" } : undefined, model } },
+    };
+    const text = JSON.stringify({ decision: "allow", risk: "low", rationale: "listing" });
+    const complete = vi
+      .spyOn(completionRuntime, "completeWithPreparedSimpleCompletionModel")
+      .mockResolvedValue(makeAgentAssistantMessage({ content: [{ type: "text", text }] }));
+    const reviewer = createProductionReviewer({ cfg, agentId: "main" });
+    expect((await reviewer(input)).decision).toBe(ask ? "ask" : "allow-once");
+    expect(complete.mock.calls.map(([call]) => call.model.id)).toEqual(
+      ask ? [] : [shared || catalog || primary === "fixture/other" ? "other" : "fixture-model"],
+    );
+  });
+
+  it("tries the next fallback when preparing one throws", async () => {
+    const prepare = vi
+      .fn(async (_request: { modelRef?: string; bindAuthOwner?: boolean }) => preparedModel())
+      .mockRejectedValueOnce(new Error("token exchange failed"));
+    const model = { fallbacks: ["fixture/broken", "fixture/usable@fixture:default"] };
+    const reviewer = withCompletion(
+      prepare,
+      vi.fn(async () => response()),
+      { cfg: { agents: { defaults: { model } } } },
+    );
+
+    await expect(reviewer(input)).resolves.toMatchObject({ decision: "allow-once" });
+    expect(prepare.mock.calls.map(([request]) => request.modelRef)).toEqual(model.fallbacks);
+    expect(prepare.mock.calls.map(([request]) => request.bindAuthOwner)).toEqual([false, true]);
+  });
+
+  it.each([
+    { outcome: "fallback rejects", rejects: true },
+    { outcome: "fallback returns an error" },
+    { outcome: "primary returns an error", primary: "fixture/primary" },
+  ])("stops when cancelled $outcome", async ({ primary, rejects }) => {
     const controller = new AbortController();
     const pending = createDeferred<{ error: string }>();
     const parent = new AsyncWorkScope();
-    const prepare = vi.fn(() => pending.promise);
-    const reviewer = withCompletion(prepare, undefined, { cfg: {}, signal: controller.signal });
+    const prepare = vi.fn((_request: { modelRef?: string }) => pending.promise);
+    const model = { primary, fallbacks: ["fixture/pending", "fixture/unused"] };
+    const reviewer = withCompletion(prepare, undefined, {
+      cfg: { agents: { defaults: { model } } },
+      signal: controller.signal,
+    });
 
     try {
       const result = parent.track(() => reviewer(input));
@@ -375,9 +447,15 @@ describe("createModelExecAutoReviewer", () => {
 
       await expect(result).rejects.toThrow("execution cancelled during reviewer preparation");
     } finally {
-      pending.resolve({ error: "fixture preparation finished" });
+      if (rejects) {
+        pending.reject(controller.signal.reason);
+      } else {
+        pending.resolve({ error: "fixture preparation finished" });
+      }
       await parent.drain();
     }
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(prepare.mock.calls[0]?.[0].modelRef).toBe(primary ? undefined : "fixture/pending");
   });
 
   it("caps oversized reviewer timeouts before scheduling timers", async () => {
