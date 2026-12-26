@@ -57,7 +57,11 @@ const executionLineageHandoffs = resolveGlobalMap<string, ExecutionLineageHandof
   (handoffs) => handoffs.clear(),
 );
 
-function sameOperationalRunInstance(
+/**
+ * Compares the two identity fields together. This is the single owner of that compare;
+ * callers hold the whole operational run instance rather than re-deriving its parts.
+ */
+export function sameOperationalRunInstance(
   left: Readonly<{ instanceId: string; runId: string }>,
   right: Readonly<{ instanceId: string; runId: string }>,
 ): boolean {

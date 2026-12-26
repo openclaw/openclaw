@@ -11,7 +11,10 @@ import {
   claimAgentRunDelegatedAuthority,
   clearAgentRunContext,
   getAgentRunContext,
+  isAgentRunApprovalAuthorityToolCancelled,
   registerAgentRunDelegatedAuthorityClosedHandler,
+  releaseAgentRunApprovalAuthorityCancellation,
+  retainAgentRunApprovalAuthorityCancellation,
   releaseAgentRunContext,
   releaseAgentRunDelegatedAuthority,
   sweepStaleRunContexts,
@@ -149,6 +152,38 @@ test.each(["release", "abort"])(
     expect(() => claimAgentRunApprovalAuthority(worker, [])).toThrow("The approval scope ended.");
   },
 );
+
+test("explicitly retained tool cancellation survives lease closure and unrelated claims until released", () => {
+  const parent = claimAuthority("retain-instance", "retain-run");
+  const tool = new AbortController();
+  const scope = claimAgentRunApprovalAuthority(parent, [tool.signal]);
+  const copied = structuredClone(scope);
+  expect(retainAgentRunApprovalAuthorityCancellation(scope)).toBe(true);
+  expect(retainAgentRunApprovalAuthorityCancellation(scope)).toBe(false);
+  tool.abort();
+  releaseAgentRunDelegatedAuthority(parent);
+  for (let index = 0; index < 300; index += 1) {
+    const other = new AbortController();
+    const unrelated = claimAgentRunApprovalAuthority(claimAuthority(`unrelated-${index}`), [
+      other.signal,
+    ]);
+    other.abort();
+    releaseAgentRunApprovalAuthorityCancellation(unrelated);
+  }
+  expect(isAgentRunApprovalAuthorityToolCancelled(copied)).toBe(true);
+  releaseAgentRunApprovalAuthorityCancellation(copied);
+  expect(isAgentRunApprovalAuthorityToolCancelled(copied)).toBe(false);
+});
+
+test("unretained approval claims do not keep tool cancellation signals after their lease closes", () => {
+  const parent = claimAuthority("unretained-instance", "unretained-run");
+  const tool = new AbortController();
+  const scope = claimAgentRunApprovalAuthority(parent, [tool.signal]);
+  tool.abort();
+  releaseAgentRunDelegatedAuthority(parent);
+  expect(isAgentRunApprovalAuthorityToolCancelled(scope)).toBe(false);
+  expect(retainAgentRunApprovalAuthorityCancellation(scope)).toBe(false);
+});
 
 test("stale projection sweeping cannot retire a live delegated authority claim", () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(100);
