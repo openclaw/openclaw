@@ -4,7 +4,10 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { MessageChannel } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import type { OpenClawAgentDatabaseWriteAdmission } from "../../state/openclaw-agent-db.js";
+import {
+  settleOpenClawAgentDatabaseWorkerClose,
+  type OpenClawAgentDatabaseWriteAdmission,
+} from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseByPath } from "../../state/openclaw-state-db-cache.js";
 import { forceFullGc } from "../../test-utils/retention.js";
 import {
@@ -62,7 +65,7 @@ vi.mock("../../state/openclaw-agent-db.js", () => {
   const database = { db: { isOpen: true, isTransaction: false } };
   return {
     borrowOpenClawAgentDatabase: () => ({ release() {} }),
-    settleOpenClawAgentDatabaseWorkerClose: () => ({ errors: [], settled: true }),
+    settleOpenClawAgentDatabaseWorkerClose: vi.fn(() => ({ errors: [], settled: true })),
     withOpenClawAgentDatabaseAdmission: <T>(
       _options: unknown,
       withAdmission: OpenClawAgentDatabaseWriteAdmission,
@@ -126,6 +129,10 @@ it("uses a passive checkpoint when a cold worker releases shared state", async (
     );
     parent.postMessage({ type: "mutate", coordination }, []);
     await running;
+    expect(settleOpenClawAgentDatabaseWorkerClose).toHaveBeenCalledExactlyOnceWith(
+      databaseOptions.path,
+      { skipCheckpoint: true },
+    );
     expect(closeOpenClawStateDatabaseByPath).toHaveBeenCalledExactlyOnceWith(
       coordination.databasePath,
       { checkpointMode: "PASSIVE" },
