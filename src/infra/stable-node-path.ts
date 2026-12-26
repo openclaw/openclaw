@@ -3,23 +3,15 @@ import fs from "node:fs/promises";
 import { stableHomebrewNodePathCandidates } from "@openclaw/normalization-core/stable-node-path";
 import { pathExists } from "./fs-safe.js";
 
-/**
- * Version-manager shells expose a per-shell link to the running Node, such as
- * fnm's `<localappdata>/fnm_multishells/<pid>_<stamp>/node.exe`. The link exists
- * while the installing shell lives and disappears when it exits, so a service
- * recorded with that path fails to launch afterwards. Resolve the link to the
- * installation it points at, which is what survives the shell.
- */
-async function canonicalNodePath(nodePath: string): Promise<string> {
-  try {
-    return await fs.realpath(nodePath);
-  } catch {
-    return nodePath;
-  }
+export async function resolveFnmShellNodePath(nodePath: string): Promise<string> {
+  const portable = nodePath.replaceAll("\\", "/");
+  return /(?:^|\/)fnm_multishells\/[^/]+\/(?:bin\/)?node(?:\.exe)?$/iu.test(portable)
+    ? fs.realpath(nodePath)
+    : nodePath;
 }
 
 export async function resolveStableNodePath(nodePath: string): Promise<string> {
-  const canonicalPath = await canonicalNodePath(nodePath);
+  const canonicalPath = await resolveFnmShellNodePath(nodePath);
   for (const candidate of stableHomebrewNodePathCandidates(canonicalPath)) {
     if (await pathExists(candidate)) {
       return candidate;

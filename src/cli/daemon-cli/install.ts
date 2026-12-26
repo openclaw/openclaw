@@ -78,7 +78,6 @@ import {
   normalizeEnvVarKey,
 } from "../../infra/host-env-security.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
-import { resolveStableNodePath } from "../../infra/stable-node-path.js";
 import { parseTcpPort, parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { isWSL } from "../../infra/wsl.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -466,11 +465,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       : undefined;
   if (recordedRuntime?.status === "supported" && opts.runtime === undefined) {
     runtime = recordedRuntime.runtime;
-    // A recorded shell-scoped link still works now but vanishes with its shell.
-    runtimePath =
-      recordedRuntime.runtime === "node"
-        ? await resolveStableNodePath(recordedRuntime.path)
-        : recordedRuntime.path;
+    runtimePath = recordedRuntime.path;
   }
   if (recordedRuntime?.runtime === "node") {
     if (recordedRuntime.status !== "probe-failed" && recordedRuntime.capabilityError) {

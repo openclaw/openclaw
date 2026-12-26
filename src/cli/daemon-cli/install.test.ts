@@ -329,6 +329,45 @@ describe("runDaemonInstall", () => {
         ...options,
       });
 
+    it.each([false, true])(
+      "retains the probed fnm selection across a switch (pinned=%s)",
+      async (pinned) => {
+        const current = recoveryFixture();
+        const next = recoveryFixture();
+        const shell = path.join(
+          tempDirs.make("openclaw-restore-node-"),
+          "fnm_multishells",
+          "4242_1764918000000",
+        );
+        fs.mkdirSync(path.dirname(shell));
+        const link = (file: string) =>
+          fs.symlinkSync(
+            path.dirname(file),
+            shell,
+            process.platform === "win32" ? "junction" : "dir",
+          );
+        link(current.executable);
+        const executable = path.join(shell, path.basename(current.executable));
+        const selected = pinned ? executable : fs.realpathSync(current.executable);
+        runExecMock.mockImplementationOnce(async () => {
+          fs.unlinkSync(shell);
+          link(next.executable);
+          return nodeProbeOutput("26.12.1");
+        });
+
+        await restore({ ...current, executable }, pinned ? { runtimePath: executable } : {});
+
+        expect(actionState.failed).toEqual([]);
+        expect(runExecMock.mock.calls[0]?.[0]).toBe(selected);
+        expect(fs.realpathSync(executable)).toBe(fs.realpathSync(next.executable));
+        expect(readFirstInstallPlanArg()).toMatchObject({
+          serviceCli: { executable: selected, entrypoint: current.entrypoint },
+          runtimePath: selected,
+          pinnedRuntimePath: pinned ? executable : undefined,
+        });
+      },
+    );
+
     it.each<[string, Partial<DaemonInstallOptions>, string]>([
       ["missing fence", { expectedRuntimePin: undefined }, "requires --expected-runtime-pin"],
       ["missing runtime", { runtime: undefined }, "requires an explicit --runtime"],
@@ -754,25 +793,6 @@ describe("runDaemonInstall", () => {
     expect(resolveNodeStartupTlsEnvironmentMock.mock.calls[0]?.[0]).toMatchObject({
       execPath: serviceNode,
     });
-  });
-
-  it("records the resolved installation for a recorded shell-scoped Node link", async () => {
-    const root = tempDirs.make("openclaw-shell-node-");
-    const installation = path.join(root, "fnm", "node-versions", "v26.12.1", "installation");
-    fs.mkdirSync(installation, { recursive: true });
-    const nodeName = process.platform === "win32" ? "node.exe" : "node";
-    fs.writeFileSync(path.join(installation, nodeName), "");
-    const shellScoped = path.join(root, "fnm_multishells", "4242_1764918000000");
-    fs.mkdirSync(path.dirname(shellScoped), { recursive: true });
-    // A version-manager shell keeps one link per shell beside the selected installation.
-    fs.symlinkSync(installation, shellScoped, process.platform === "win32" ? "junction" : "dir");
-    const shellNode = path.join(shellScoped, nodeName);
-    loadedService({ programArguments: [shellNode, "dist/entry.js"], environment: {} });
-
-    await expectReinstall({ force: true });
-
-    // The service must record what survives the shell, not the link that vanishes with it.
-    expect(readFirstInstallPlanArg().runtimePath).toBe(fs.realpathSync(shellNode));
   });
 
   it("leaves an nvm service with its own CA installed", async () => {

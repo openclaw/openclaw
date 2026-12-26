@@ -45,7 +45,15 @@ describe("resolveStableNodePath", () => {
         process.platform === "win32" ? "junction" : "dir",
       );
 
-      await expect(resolveStableNodePath(shellNode)).resolves.toBe(installedNode);
+      const current = path.join(prefix, "current");
+      await fs.symlink(installation, current, process.platform === "win32" ? "junction" : "dir");
+      const alias = path.join(current, "node.exe");
+
+      await expect(resolveStableNodePath(shellNode)).resolves.toBe(
+        await fs.realpath(installedNode),
+      );
+      await expect(resolveStableNodePath(alias)).resolves.toBe(alias);
+      expect(resolveLaunchableNodePath(shellNode)).toBe(shellNode);
     });
   });
 

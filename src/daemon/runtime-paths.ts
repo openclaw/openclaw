@@ -19,7 +19,7 @@ import {
 } from "../infra/runtime-guard.js";
 import { prepareRuntimeProcessScriptInvocation } from "../infra/runtime-process-url.js";
 import { isSqliteWalResetSafeVersion } from "../infra/sqlite-runtime-version.js";
-import { resolveStableNodePath } from "../infra/stable-node-path.js";
+import { resolveFnmShellNodePath, resolveStableNodePath } from "../infra/stable-node-path.js";
 import { getWindowsProgramFilesRoots } from "../infra/windows-install-roots.js";
 import { runExec } from "../process/exec.js";
 import { matchesVersionManagerPath } from "../shared/version-manager-path.js";
@@ -270,6 +270,25 @@ export function resolveNodeRuntimeInfo(
   return resolveRuntimeInfo(nodePath, "node", env, timeoutMs);
 }
 
+async function resolveImplicitNodeInfo(
+  nodePath: string,
+  env: Record<string, string | undefined>,
+): Promise<SystemNodeInfo> {
+  let executable: string;
+  try {
+    executable = await resolveFnmShellNodePath(nodePath);
+  } catch (cause) {
+    return {
+      status: "probe-failed",
+      path: nodePath,
+      error: new Error(`Cannot resolve the Node executable at ${nodePath}: ${String(cause)}`, {
+        cause,
+      }),
+    };
+  }
+  return { ...(await resolveNodeRuntimeInfo(executable, env)), path: executable };
+}
+
 export async function resolveRecordedDaemonRuntime(
   runtimePath: string | undefined,
   env: Record<string, string | undefined>,
@@ -286,6 +305,9 @@ export async function resolveRecordedDaemonRuntime(
         : undefined;
   if (!runtime) {
     return undefined;
+  }
+  if (runtime === "node") {
+    return { ...(await resolveImplicitNodeInfo(runtimePath, env)), runtime };
   }
   const info = await resolveRuntimeInfo(runtimePath, runtime, env);
   return { ...info, runtime, path: runtimePath };
@@ -413,13 +435,13 @@ export async function resolvePreferredNodePath(
   const platform = params.platform ?? process.platform;
   const currentExecPath = params.execPath ?? process.execPath;
   const currentNode = isNodeRuntime(currentExecPath)
-    ? await resolveRuntimeInfo(currentExecPath, "node", env)
+    ? await resolveImplicitNodeInfo(currentExecPath, env)
     : null;
   if (
     currentNode?.status === "supported" &&
     (params.preferCurrentExecPath || !isVersionManagedNodePath(currentExecPath, platform))
   ) {
-    return resolveStableNodePath(currentExecPath);
+    return resolveStableNodePath(currentNode.path);
   }
 
   const systemNode = await resolveSystemNodeInfo(params);
@@ -427,7 +449,7 @@ export async function resolvePreferredNodePath(
     return systemNode.path;
   }
   if (currentNode?.status === "supported") {
-    return resolveStableNodePath(currentExecPath);
+    return resolveStableNodePath(currentNode.path);
   }
   if (currentNode?.status === "probe-failed") {
     throw currentNode.error;
@@ -479,14 +501,7 @@ export async function resolvePreferredBunPath(
   return undefined;
 }
 
-export async function resolvePinnedDaemonRuntimePath(
-  input: string | undefined,
-  runtime: GatewayDaemonRuntime,
-  env: Record<string, string | undefined>,
-): Promise<string | undefined> {
-  if (input === undefined) {
-    return undefined;
-  }
+export function normalizeDaemonRuntimePath(input: string): string {
   const value = input.trim();
   const paths = getPathModule(process.platform);
   if (
@@ -498,7 +513,18 @@ export async function resolvePinnedDaemonRuntimePath(
   ) {
     throw new Error("--runtime-path must be an absolute executable path.");
   }
-  const runtimePath = paths.normalize(value);
+  return paths.normalize(value);
+}
+
+export async function resolvePinnedDaemonRuntimePath(
+  input: string | undefined,
+  runtime: GatewayDaemonRuntime,
+  env: Record<string, string | undefined>,
+): Promise<string | undefined> {
+  if (input === undefined) {
+    return undefined;
+  }
+  const runtimePath = normalizeDaemonRuntimePath(input);
   const standaloneRoot = resolveStandaloneSidecarRoot(runtimePath);
   const matchesRuntime =
     runtime === "standalone"
