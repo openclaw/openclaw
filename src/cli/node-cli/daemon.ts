@@ -1,4 +1,5 @@
 import path from "node:path";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isStandaloneRuntimeExecutable } from "../../../cli-invocation.mjs";
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
 import { resolveRetainedNodeExtraCaCerts } from "../../bootstrap/node-startup-env.js";
@@ -102,6 +103,17 @@ function renderNodeServiceStartHints(): string[] {
     systemdServiceName: resolveNodeSystemdServiceName(process.env.OPENCLAW_PROFILE),
     windowsTaskName: resolveNodeWindowsTaskName(process.env.OPENCLAW_PROFILE),
   });
+}
+
+function targetsInstalledGateway(args: readonly string[], host: string, port: number) {
+  const start = args.findIndex((arg, index) => arg === "node" && args[index + 1] === "run") + 2;
+  return (
+    start > 1 &&
+    args[start] === "--host" &&
+    args[start + 1] === host &&
+    args[start + 2] === "--port" &&
+    args[start + 3] === String(port)
+  );
 }
 
 function formatNodeStateSelectors(
@@ -420,6 +432,15 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       delete environment.OPENCLAW_GATEWAY_TOKEN;
       delete environment.OPENCLAW_GATEWAY_PASSWORD;
     }
+  }
+  if (
+    process.env.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS === undefined &&
+    existingManagedCommand &&
+    targetsInstalledGateway(existingManagedCommand.programArguments, host, port)
+  ) {
+    environment.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS = normalizeOptionalString(
+      existingManagedCommand.environment?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS,
+    );
   }
   if (cloudflareAccess && existingManagedCommand) {
     retainNodeHostCloudflareAccessEnv({

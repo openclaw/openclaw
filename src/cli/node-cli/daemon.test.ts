@@ -351,6 +351,34 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
+    [undefined, "1", "saved-gateway.local", "1"],
+    ["", "1", "saved-gateway.local", undefined],
+    [undefined, "1", "old-gateway.internal", undefined],
+    [undefined, undefined, "saved-gateway.local", undefined],
+  ])(
+    "keeps the private plaintext Gateway opt-in (shell %s, installed %s for %s)",
+    async (shell, installed, installedHost, expected) => {
+      vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", shell);
+      mocks.service.isLoaded.mockResolvedValue(true);
+      mocks.service.readCommand.mockResolvedValue({
+        programArguments: [
+          NODE_RUNTIME_PATH,
+          "/opt/openclaw/dist/index.js",
+          "node",
+          "run",
+          "--host",
+          installedHost,
+          "--port",
+          "18789",
+        ],
+        environment: installed ? { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: installed } : {},
+      });
+      await runNodeDaemonInstall({ force: true });
+      expect(installedPlan().environment?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS).toBe(expected);
+    },
+  );
+
+  it.each([
     ["keeps a wrapper", "wrapper", {}],
     ["keeps a wrapper under an explicit runtime", "wrapper", { runtime: "node" as const }],
     ["does not save a standalone build", "standalone", {}],

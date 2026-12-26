@@ -160,7 +160,9 @@ Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` together before you run 
 A plaintext `ws://` Gateway is accepted on loopback, private IP addresses, `.local`, and Tailnet
 `*.ts.net` hosts. For another trusted private DNS name, set `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1` in
 the environment. Otherwise use `wss://`, an SSH tunnel, or Tailscale. `openclaw node install` saves
-this variable for the service.
+this variable for the service and keeps it on later reinstalls to the same Gateway host and port. A
+node pointed at a different Gateway must set it again. To remove it, reinstall with it set to an
+empty value.
 
 ## Service (background)
 
