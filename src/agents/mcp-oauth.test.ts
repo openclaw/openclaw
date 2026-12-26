@@ -794,15 +794,38 @@ describe("MCP OAuth provider", () => {
   );
 
   itWithHome("requests offline access in the Google sign-in URL", async () => {
-    const issuer = "https://accounts.google.com";
-    const config = registeredClient("app", issuer);
-    await withMcpOAuthProviderForTest(
-      { identity: REMOTE_IDENTITY, config, allowAuthorizationRedirect: true },
-      async (provider) => provider.redirectToAuthorization(new URL("/o/oauth2/v2/auth", issuer)),
-    );
-    const url = (await readStore()).lastAuthorizationUrl;
-    assert(url);
-    expect(new URL(url).searchParams.get("access_type")).toBe("offline");
+    const signInUrl = async (issuer: string, prompt?: string) => {
+      const requested = new URL("/o/oauth2/v2/auth?scope=drive.readonly", issuer);
+      if (prompt) {
+        requested.searchParams.set("prompt", prompt);
+      }
+      await withMcpOAuthProviderForTest(
+        {
+          identity: REMOTE_IDENTITY,
+          config: registeredClient("app", issuer),
+          allowAuthorizationRedirect: true,
+        },
+        async (provider) => provider.redirectToAuthorization(new URL(requested)),
+      );
+      const saved = (await readStore()).lastAuthorizationUrl;
+      assert(saved);
+      return { requested, saved: new URL(saved) };
+    };
+    for (const [prompt, expected] of [
+      [undefined, "consent"],
+      ["consent", "consent"],
+      ["select_account", "select_account consent"],
+    ]) {
+      const { saved } = await signInUrl("https://accounts.google.com", prompt);
+      expect(Object.fromEntries(saved.searchParams)).toEqual({
+        scope: "drive.readonly",
+        access_type: "offline",
+        prompt: expected,
+      });
+      expect(saved.searchParams.getAll("prompt")).toHaveLength(1);
+    }
+    const { requested, saved } = await signInUrl("https://issuer.example");
+    expect(saved.href).toBe(requested.href);
   });
 
   itWithHome("does not retry a pre-registered client on another loopback host", async () => {

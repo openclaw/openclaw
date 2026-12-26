@@ -365,7 +365,10 @@ export async function createMcpOAuthClientProvider(params: {
     async redirectToAuthorization(authorizationUrl) {
       assertAuthorizationRedirectAllowed();
       if (configuredClient?.issuer === "https://accounts.google.com") {
+        const prompts = new Set(authorizationUrl.searchParams.get("prompt")?.split(" "));
+        prompts.add("consent");
         authorizationUrl.searchParams.set("access_type", "offline");
+        authorizationUrl.searchParams.set("prompt", [...prompts].join(" "));
       }
       if (
         authorizationUrl.href.length > MAX_AUTHORIZATION_URL_LENGTH ||

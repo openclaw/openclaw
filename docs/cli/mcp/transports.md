@@ -205,7 +205,7 @@ sign-in record. This works only for the shared sign-in, and you cannot combine i
 `oauth.authProfileId` or `oauth.clientMetadataUrl`. Set it on a remote server in
 `mcp.servers`; stdio and node-hosted servers reject it.
 
-For a pre-registered Google client, OpenClaw adds `access_type=offline` at sign-in so Google can issue a refresh token. [Google's offline access documentation](https://developers.google.com/identity/protocols/oauth2/web-server#offline) (checked December 3, 2026).
+For a pre-registered Google client, OpenClaw adds `access_type=offline` and `prompt=consent` at sign-in so Google can issue a new refresh token each time, including after `mcp logout`. Google shows its consent screen at every sign-in. [Google's offline access documentation](https://developers.google.com/identity/protocols/oauth2/web-server#offline) (checked December 26, 2026).
 
 ### Separate accounts for each person
 
