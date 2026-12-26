@@ -84,6 +84,14 @@ In the Control UI, **Automations** groups jobs under **Active**, **Paused**, **H
 
 In the Automations editor, **Prompt preview** renders the draft's Markdown. New automations start active. Under **Advanced**, turn off **Turn on after creating** to save a paused draft, or **Delete after it runs** to keep a one-time automation after it succeeds.
 
+### Run independently of chats
+
+For a new time-based automation, choose **Runs in → Its own session** and turn on **Run independently of chats**. Select **Don’t send**, a webhook, or an external destination with a fixed sending account.
+
+For an existing automation, sign in as its owner, open it in **Automations**, and choose **More actions → Make standalone**. Review the prompt or script, file paths, and delivery before confirming. Save any other edits separately.
+
+The automation uses your account and the agent’s workspace instead of the chat’s context and permissions. Archiving the chat no longer pauses it. Its schedule, history, and delivery stay the same. If it was paused, turn it on when ready. See [standalone requirements](/cli/cron#run-independently-of-a-conversation).
+
 ### Conversational management
 
 Ask the agent to list, inspect, update, run, or remove automations. What it can change depends on who is asking:

@@ -350,6 +350,7 @@ export async function persistUpdatedJob(params: {
     canReceiveDeferredSessionEvents(previousJob) || canReceiveDeferredSessionEvents(nextJob);
   const discardAll =
     disabling ||
+    (jobMutation.kind === "update" && jobMutation.options.makeStandalone) ||
     ownerChanged ||
     (!wasEnabled && isJobEnabled(nextJob) && (!touchesReceiver || !resumesRepeating));
   const noticeContextChanged =

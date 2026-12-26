@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { CronJob } from "../api/types.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { installMockGateway, waitForConfirmModal } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { cronListResponseFixture } from "../test-helpers/cron.ts";
 import { pickerValue as readPickerValue } from "../test-helpers/select-picker-e2e.ts";
@@ -15,6 +15,7 @@ import {
   cronRuns,
   cronSidebarFeatureMethods,
   editAutomation,
+  openAutomation,
   openAutomationActivity,
 } from "./cron-fixtures.test-support.ts";
 import { captureUiProof } from "./session-management.test-support.ts";
@@ -47,6 +48,80 @@ function cronResponses(jobs: CronJob[], snapshotRevision: string, enabled = true
 }
 
 suite.define(() => {
+  it("only detaches a linked job after confirming its saved revision", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const job = gardenJob({
+        sessionKey: "agent:main:dashboard:garden",
+        canMakeStandalone: true,
+        delivery: { mode: "none" },
+      });
+      const saved = gardenJob({ configRevision: "detached", delivery: { mode: "none" } });
+      const gateway = await installMockGateway(page, {
+        featureMethods: cronSidebarFeatureMethods,
+        methodResponses: { ...cronResponses([job], "linked"), "cron.update": saved },
+      });
+      await page.goto(suite.server.baseUrl + "automations");
+      await openAutomation(page, job.id);
+      const more = page
+        .locator(".cron-page")
+        .getByRole("button", { name: "More actions for Garden keyboard task" });
+      const action = page.getByRole("menuitem", { name: "Make standalone" });
+      await more.click();
+      await action.click();
+      const modal = await waitForConfirmModal(page);
+      await modal.getByRole("button", { name: "Cancel" }).click();
+      await modal.waitFor({ state: "detached" });
+      expect(await gateway.getRequests("cron.update")).toHaveLength(0);
+      await more.click();
+      await action.click();
+      const confirm = await waitForConfirmModal(page);
+      await gateway.setMethodResponse("cron.get", saved);
+      await gateway.setMethodResponse("cron.list", cronResponses([saved], "detached")["cron.list"]);
+      await confirm.getByRole("button", { name: "Make standalone" }).click();
+      expect((await gateway.waitForRequest("cron.update")).params).toEqual({
+        id: job.id,
+        expectedConfigRevision: "garden-revision",
+        patch: {},
+        standalone: true,
+      });
+      await page
+        .getByText("This automation now runs independently of the chat.", { exact: true })
+        .first()
+        .waitFor();
+      await more.click();
+      await page.getByRole("menuitem", { name: "Clone" }).waitFor();
+      expect(await action.count()).toBe(0);
+    });
+  });
+
+  it("opts into standalone creation without a report chat or session key", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        featureMethods: cronSidebarFeatureMethods,
+        methodResponses: {
+          ...cronResponses([gardenJob()], "initial"),
+          "cron.add": { id: "new-garden" },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "automations");
+      await page.locator('[data-test-id="cron-new-task"]').click();
+      await page.locator("#cron-payload-text").fill(gardenMessage);
+      const toggle = page
+        .locator(".settings-row--toggle")
+        .filter({ hasText: "Run independently of chats" });
+      expect(await toggle.locator("input").isChecked()).toBe(false);
+      await toggle.click();
+      await page.locator('[data-test-id="cron-submit"]').click();
+      const { params } = await gateway.waitForRequest("cron.add");
+      expect(params).toMatchObject({
+        standalone: true,
+        sessionTarget: "isolated",
+        delivery: { mode: "none" },
+      });
+      expect(params).not.toHaveProperty("sessionKey");
+    });
+  });
+
   it("shows a held conversation name without describing it or changing the saved target", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const key = "agent:main:dashboard:synthetic-garden-planning";

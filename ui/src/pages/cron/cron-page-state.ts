@@ -7,6 +7,7 @@ import { routeIdFromPath } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { confirmCronJobRemoval } from "../../components/confirm-cron-job-removal.ts";
+import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { watchAgentScope } from "../../lib/agents/index.ts";
 import { createChannelCapability } from "../../lib/channels/index.ts";
@@ -17,7 +18,7 @@ import {
   canManageCronJob,
   canAcceptCronTransfer,
   isSharedCronOwnerConnection,
-  retireSharedTransferAccess,
+  retireCronViewerActions,
   canExecuteCronJob,
 } from "../../lib/cron/human-owner.ts";
 import {
@@ -29,6 +30,7 @@ import {
   invalidateCronRefresh,
   isCronMutationBlocked,
   loadCronJobsPage,
+  makeCronStandalone,
   removeCronJob,
   runCronJob,
   startCronClone,
@@ -50,7 +52,7 @@ import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
-import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { rememberSectionLocation } from "../../lib/section-navigation.ts";
@@ -212,7 +214,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
         invalidateCronMutation(cron);
         sharedOwner = undefined;
         const retireViewer = (job: CronJob) => ({
-          ...retireSharedTransferAccess(job),
+          ...retireCronViewerActions(job),
           canManage: undefined,
         });
         cron.cronJobs = cron.cronJobs.map(retireViewer);
@@ -837,6 +839,36 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onRun: (job: CronJob) => runCronAdminTask(job, (cronState) => runCronJob(cronState, job.id)),
     onApplyReviewOffer: (job: CronJob, offer: CronReviewOffer) =>
       runCronAdminTask(job, (cronState) => applyCronReviewOffer(cronState, job, offer)),
+    onMakeStandalone: async (job: CronJob) => {
+      const view = presentation.capture();
+      const scope = gateway.capture();
+      if (!scope || !job.canMakeStandalone || !job.configRevision) {
+        return;
+      }
+      const confirmed = await showConfirmDialog({
+        title: t("cron.actions.standaloneTitle", { name: job.displayName ?? job.name }),
+        message: t("cron.actions.standaloneMessage"),
+        details: t("cron.actions.standaloneDetails"),
+        confirmLabel: t("cron.actions.makeStandalone"),
+      });
+      if (
+        !confirmed ||
+        !presentation.isCurrent(view) ||
+        !gateway.isCurrent(scope) ||
+        !cron.cronEditingJob?.canMakeStandalone ||
+        cron.cronEditingJob.id !== job.id ||
+        cron.cronEditingJob.configRevision !== job.configRevision ||
+        cron.cronFormEdited ||
+        !readingHistory()
+      ) {
+        return;
+      }
+      const selected = cron.cronEditingJob;
+      const saved = await presentation.runTask((current) => makeCronStandalone(current, selected));
+      if (saved && presentation.isCurrent(view) && cron.cronEditingJob?.id === job.id) {
+        showToast({ severity: "success", message: t("cron.actions.standaloneSaved") });
+      }
+    },
     onRemove: (job: CronJob) => {
       const view = presentation.capture();
       return removeJob(job).catch((error: unknown) => presentation.reportError(view, error));

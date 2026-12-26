@@ -717,6 +717,109 @@ describe("Gateway automation policy", () => {
   );
 });
 
+it("creates and detaches standalone automations only under the signed-in owner’s authority", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const cfg = rolePolicyConfig();
+      const scopes: GatewayOperatorRoleDefinition["scopes"] = [
+        "operator.read",
+        "operator.write",
+        "operator.admin",
+      ];
+      expectDefined(cfg.gateway?.roles?.definitions?.write, "owner role").scopes = scopes;
+      setRuntimeConfigSnapshot(cfg);
+      const { cron, context, scheduler, readJobs } = createPolicyFixture(
+        state.path("cron", "jobs.json"),
+      );
+      const device = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
+      try {
+        const signedIn = async (label: string) => {
+          const profileId = expectDefined(
+            roleClient("write", label).authenticatedUserProfile,
+            "owner",
+          ).profileId;
+          const { client } = await recoveryFixture(state.stateDir, profileId, {
+            config: cfg,
+            context,
+            tokenlessDevice: true,
+            scopes,
+          });
+          client.internal = { ...client.internal, operatorAccessAuthority: null };
+          return { client, profileId };
+        };
+        const { client: other } = await signedIn("standalone-other");
+        const { client, profileId } = await signedIn("standalone-owner");
+        const rpc = (method: string, params: Record<string, unknown>, caller = client) =>
+          dispatchGatewayRequestInProcess<{ id: string; configRevision: string }>(method, params, {
+            context,
+            client: caller,
+            hasCurrentClientAuthority: device.isCurrent,
+          });
+        const created = await rpc("cron.add", { ...jobInput, standalone: true });
+        expect(await cron.readJob(created.id)).toMatchObject({
+          ownerProfileId: profileId,
+          operatorSource: { source: { kind: "gateway", snapshot: { profileId } } },
+        });
+        await expect(
+          rpc("cron.add", { ...jobInput, standalone: true, sessionKey: "agent:main:setup" }),
+        ).rejects.toThrow(/without a conversation/);
+        const parent = { sessionKey: "agent:main:setup", sessionId: "removed-setup" };
+        const linked = await cron.add(
+          {
+            ...jobInput,
+            sessionKey: parent.sessionKey,
+            sessionTarget: "current",
+            owner: { agentId: "main", sessionKey: parent.sessionKey },
+          },
+          {
+            createdActor: { type: "human", source: "profile", id: profileId },
+            sourceConversation: parent,
+          },
+        );
+        const { id } = linked;
+        const view = await rpc("cron.get", { id });
+        expect(view).toMatchObject({ canMakeStandalone: true });
+        expect(view).not.toHaveProperty("sourceConversation");
+        await expect(rpc("cron.get", { id }, other)).resolves.not.toHaveProperty(
+          "canMakeStandalone",
+        );
+        const { configRevision } = view;
+        const detach = { id, standalone: true, patch: {}, expectedConfigRevision: configRevision };
+        const before = await readJobs();
+        await expect(rpc("cron.update", detach, other)).rejects.toThrow(/owner/);
+        await expect(rpc("cron.update", { ...detach, patch: { enabled: true } })).rejects.toThrow(
+          /separately/,
+        );
+        await expect(
+          rpc("cron.update", { ...detach, expectedConfigRevision: "stale" }),
+        ).rejects.toThrow(/no longer matches the loaded version/);
+        expect(await readJobs()).toEqual(before);
+        await expect(rpc("cron.update", detach)).resolves.toMatchObject({
+          id,
+          enabled: false,
+          sessionTarget: "isolated",
+          schedule: jobInput.schedule,
+          delivery: jobInput.delivery,
+        });
+        const stored = (await readJobs()).jobs.find((job) => job.id === id);
+        expect(stored).toMatchObject({
+          originalConversation: parent,
+          ownerProfileId: profileId,
+          operatorSource: { source: { kind: "gateway", snapshot: { profileId } } },
+        });
+        expect(stored?.sourceConversation).toBeUndefined();
+        expect(stored?.sessionKey).toBeUndefined();
+        await expect(rpc("cron.get", { id })).resolves.not.toHaveProperty("canMakeStandalone");
+      } finally {
+        device.release();
+        cron.stop();
+        await scheduler.stop();
+      }
+    },
+  );
+});
+
 it("refuses enabled host command creation for a sandbox-required role without saving a job", async () => {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },

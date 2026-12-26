@@ -40,10 +40,11 @@ export async function isSharedCronOwnerConnection(client: GatewayBrowserClient) 
   );
 }
 
-export function retireSharedTransferAccess(job: CronJob): CronJob {
-  return job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID && job.canAcceptTransfer !== false
-    ? { ...job, canAcceptTransfer: false }
-    : job;
+export function retireCronViewerActions(job: CronJob): CronJob {
+  if (job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID && job.canAcceptTransfer !== false) {
+    return { ...job, canAcceptTransfer: false, canMakeStandalone: undefined };
+  }
+  return job.canMakeStandalone ? { ...job, canMakeStandalone: undefined } : job;
 }
 
 export function canAcceptCronTransfer(

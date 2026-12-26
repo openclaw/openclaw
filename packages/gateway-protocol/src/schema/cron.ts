@@ -557,6 +557,7 @@ const CronJobResultSchema = closedObject({
 
 export const CronJobSchema = closedObject({
   ...CronJobResultSchema.properties,
+  canMakeStandalone: Type.Optional(Type.Literal(true)),
   canAcceptTransfer: Type.Optional(Type.Boolean()),
   transferBlockedBySuspension: Type.Optional(Type.Literal(true)),
 });
@@ -618,6 +619,7 @@ export const CronScratchSetResultSchema = Type.Union([
 ]);
 
 export const CronAddParamsSchema = closedObject({
+  standalone: Type.Optional(Type.Literal(true)),
   name: NonEmptyString,
   activationPending: Type.Optional(Type.Literal(true)),
   declarationKey: Type.Optional(CronDeclarationKeySchema),
@@ -683,6 +685,7 @@ const CronJobPatchSchema = closedObject({
 });
 
 export const CronUpdateParamsSchema = cronIdOrJobIdParams({
+  standalone: Type.Optional(Type.Literal(true)),
   patch: CronJobPatchSchema,
   expectedConfigRevision: Type.Optional(CronConfigRevisionSchema),
 });

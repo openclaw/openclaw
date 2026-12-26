@@ -604,8 +604,20 @@ export function registerCronEditCommand(cron: Command) {
             patch.failureAlert = failureAlert;
           }
 
+          if (opts.standalone) {
+            if (Object.keys(patch).length) {
+              throw new CronCliError("Use --standalone by itself. Save other edits separately.");
+            }
+            await readExistingCronJob();
+            if (!expectedConfigRevision) {
+              throw new CronCliError(
+                "The Gateway did not return a job revision. Update the Gateway first.",
+              );
+            }
+          }
           const { warning, ...res } = await callGatewayFromCli("cron.update", opts, {
             id,
+            ...(opts.standalone ? { standalone: true } : {}),
             patch,
             ...(expectedConfigRevision !== undefined ? { expectedConfigRevision } : {}),
           });

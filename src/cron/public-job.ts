@@ -12,6 +12,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     ownerTransferPending: _ownerTransferPending,
     useTransferredOwnerAccount: _useTransferredOwnerAccount,
     sourceConversation: _sourceConversation,
+    originalConversation: _originalConversation,
     streamSandbox: _streamSandbox,
     streamOperatorSource: _streamOperatorSource,
     skillLibrarySelections: _skillLibrarySelections,

@@ -100,7 +100,7 @@ export function ScheduleControls(props: CronProps & { phoneLayout: boolean }) {
       <ScheduleSentence
         {...props}
         frequency={frequency()}
-        canChooseEvent={canChooseEvent()}
+        canChooseEvent={!form().standalone && canChooseEvent()}
         onFrequencyPreference={preferFrequency}
         phoneLayout={props.phoneLayout}
       />

@@ -97,6 +97,16 @@ export function JobMenu(props: CronJobActionProps & { job: CronJob }) {
           class: "cron-job-menu__item",
           disabled: props.busy || !(props.canCreate ?? props.canManage),
         },
+        ...(props.job.canMakeStandalone && props.job.configRevision && props.onMakeStandalone
+          ? [
+              {
+                id: "standalone",
+                label: t("cron.actions.makeStandalone"),
+                class: "cron-job-menu__item",
+                disabled: props.busy || !props.connected || !props.canManage,
+              },
+            ]
+          : []),
         {
           id: "remove",
           label: t("cron.actions.remove"),
@@ -115,6 +125,9 @@ export function JobMenu(props: CronJobActionProps & { job: CronJob }) {
               return;
             }
             props.onClone(props.job);
+            break;
+          case "standalone":
+            void props.onMakeStandalone?.(props.job);
             break;
           case "remove":
             void props.onRemove(props.job);
