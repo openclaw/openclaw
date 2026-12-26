@@ -1,0 +1,289 @@
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resolveAgentDir } from "../agents/agent-scope.js";
+import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
+import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
+
+const WINDOW = 200_000;
+const BELOW_EARLY_MARK = 120_000;
+const ABOVE_EARLY_MARK = 150_000;
+const ABOVE_TRIGGER = 172_000;
+const SUMMARY_REQUEST = "Write the context checkpoint for this session now.";
+const NOTES_REQUEST = "Pre-compaction memory flush";
+const CHECKPOINT = CHECKPOINT_SECTIONS.map((title) => `## ${title}\n- carried-by-checkpoint`).join(
+  "\n\n",
+);
+
+type RequestKind = "answer" | "notes" | "summary";
+const requests: RequestKind[] = [];
+const answers: string[] = [];
+const held: Array<() => void> = [];
+let measured = 1_000;
+let plugins: "memory" | undefined;
+let summaries: "hold" | "write" | "fail" = "hold";
+
+const write = (response: ServerResponse, text: string, promptTokens: number) => {
+  const send = (type: string, data: object = {}) =>
+    response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  send("message_start", {
+    message: {
+      id: `msg_${randomUUID()}`,
+      type: "message",
+      role: "assistant",
+      model: "background-model",
+      content: [],
+      usage: {
+        input_tokens: 10,
+        cache_read_input_tokens: promptTokens - 110,
+        cache_creation_input_tokens: 100,
+        cache_creation: { ephemeral_5m_input_tokens: 100, ephemeral_1h_input_tokens: 0 },
+        output_tokens: 0,
+      },
+    },
+  });
+  send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+  send("content_block_delta", { index: 0, delta: { type: "text_delta", text } });
+  send("content_block_stop", { index: 0 });
+  send("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 20 } });
+  send("message_stop");
+  response.end();
+};
+
+const chat = createChatFixture("background-compaction", {
+  configure: (config, model) => ({
+    ...config,
+    agents: {
+      ...config.agents,
+      defaults: {
+        ...config.agents?.defaults,
+        models: { [model.modelRef]: { params: { cacheRetention: "short", transport: "sse" } } },
+      },
+    },
+    ...(plugins === "memory"
+      ? {
+          plugins: {
+            allow: ["memory-core"],
+            load: { paths: [path.resolve("extensions/memory-core")] },
+            slots: { memory: "memory-core" },
+            entries: { "memory-core": { enabled: true } },
+          },
+        }
+      : {}),
+    models: {
+      mode: "replace",
+      providers: {
+        [model.providerId]: {
+          ...model.config,
+          api: "anthropic-messages",
+          baseUrl: String(model.config.baseUrl).replace(/\/v1\/?$/u, ""),
+          models: [
+            {
+              id: model.modelId,
+              name: model.modelId,
+              api: "anthropic-messages",
+              reasoning: false,
+              input: ["text"],
+              contextWindow: WINDOW,
+              maxTokens: 4_096,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            },
+          ],
+        },
+      },
+    },
+  }),
+  respond: async (body, _sessionId, response) => {
+    if (body.includes(SUMMARY_REQUEST)) {
+      requests.push("summary");
+      if (summaries === "fail") {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            type: "error",
+            error: { type: "invalid_request_error", message: "summary refused" },
+          }),
+        );
+        return undefined;
+      }
+      const size = measured;
+      const finish = () => write(response, CHECKPOINT, size);
+      if (summaries === "write") {
+        finish();
+      } else {
+        held.push(finish);
+      }
+      return undefined;
+    }
+    if (body.includes(NOTES_REQUEST)) {
+      requests.push("notes");
+      write(response, "NO_REPLY", 1_000);
+      return undefined;
+    }
+    requests.push("answer");
+    answers.push(body);
+    write(response, "Short answer.", measured);
+    return undefined;
+  },
+});
+
+const stored = (sessionKey: string) =>
+  loadSessionEntry({
+    agentId: "main",
+    sessionKey,
+    storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+  });
+const compactions = (sessionKey: string) => stored(sessionKey)?.compactionCount ?? 0;
+const send = (sessionKey: string, text: string, size: number) => {
+  measured = size;
+  return sendChatAndWait(chat.client, sessionKey, `${text} ${"detail ".repeat(1_200)}`);
+};
+const fill = async (sessionKey: string, size: number) => {
+  await send(sessionKey, "First question", 1_000);
+  await send(sessionKey, "Second question", 1_000);
+  requests.length = 0;
+  await send(sessionKey, "Third question", size);
+};
+const until = (check: () => void) => vi.waitFor(check, { timeout: 20_000, interval: 20 });
+const settled = () => until(() => expect(promptCacheKeepWarmState.early.size).toBe(0));
+
+beforeEach(async () => {
+  summaries = "hold";
+  plugins = undefined;
+  requests.length = 0;
+  answers.length = 0;
+  held.length = 0;
+}, 120_000);
+afterEach(async () => {
+  for (const finish of held.splice(0)) {
+    finish();
+  }
+  await chat.close();
+}, 120_000);
+
+const start = async (selected?: typeof plugins) => {
+  plugins = selected;
+  await chat.start();
+  const agentDir = resolveAgentDir({}, "main");
+  await fs.mkdir(agentDir, { recursive: true });
+  await fs.writeFile(
+    path.join(agentDir, "settings.json"),
+    JSON.stringify({ compaction: { keepRecentTokens: 1_000 } }),
+  );
+};
+
+it("answers during the summary and applies it when the chat reaches the trigger", async () => {
+  await start();
+  const key = "agent:main:continues";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
+
+  await send(key, "Asked during the summary", ABOVE_EARLY_MARK);
+  expect(requests).toEqual(["answer", "summary", "answer"]);
+  expect(answers.at(-1)).toContain("First question");
+
+  held.shift()?.();
+  await settled();
+  expect(stored(key)?.idleSummary).toBeDefined();
+  await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
+  expect(answers.at(-1)).not.toContain("carried-by-checkpoint");
+  expect(compactions(key)).toBe(0);
+
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["answer", "summary", "answer", "answer", "answer"]);
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(answers.at(-1)).not.toContain("First question");
+  expect(answers.at(-1)).toContain("Asked during the summary");
+  expect(answers.at(-1)).toContain("Asked with the summary ready");
+  expect(compactions(key)).toBe(1);
+  await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+  expect(chat.errors).toEqual([]);
+}, 180_000);
+
+it("waits for the running summary instead of writing a second one", async () => {
+  await start();
+  const key = "agent:main:waits";
+  await fill(key, ABOVE_TRIGGER);
+  await until(() => expect(held).toHaveLength(1));
+  const next = send(key, "Asked at the trigger", 5_000);
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  expect(requests).toEqual(["answer", "summary"]);
+  held.shift()?.();
+  await next;
+  expect(requests).toEqual(["answer", "summary", "answer"]);
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("summarizes in front of the request when the early summary failed", async () => {
+  await start();
+  const key = "agent:main:failed";
+  summaries = "fail";
+  await fill(key, ABOVE_TRIGGER);
+  await until(() => expect(requests).toContain("summary"));
+  await settled();
+  summaries = "write";
+  requests.length = 0;
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["summary", "answer"]);
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("applies a summary that was ready before a restart", async () => {
+  await start();
+  const key = "agent:main:restarted";
+  summaries = "write";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await chat.restart();
+  promptCacheKeepWarmState.held.clear();
+  requests.length = 0;
+  await send(key, "Asked after the restart", ABOVE_TRIGGER);
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["answer", "answer"]);
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("writes no summary while the chat is far from the trigger", async () => {
+  await start();
+  const key = "agent:main:small";
+  await fill(key, BELOW_EARLY_MARK);
+  await send(key, "Next question", BELOW_EARLY_MARK);
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  expect(requests).toEqual(["answer", "answer"]);
+}, 180_000);
+
+it("drops the summary when the chat starts over", async () => {
+  await start();
+  const key = "agent:main:reset";
+  summaries = "write";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await chat.client.request("sessions.reset", { key });
+  await send(key, "A new start", ABOVE_TRIGGER);
+  expect(answers.at(-1)).not.toContain("carried-by-checkpoint");
+  expect(answers.at(-1)).not.toContain("First question");
+}, 180_000);
+
+it("saves notes after the reply so the request at the trigger waits for nothing", async () => {
+  await start("memory");
+  const key = "agent:main:notes";
+  summaries = "write";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(requests.toSorted()).toEqual(["answer", "notes", "summary"]));
+  await settled();
+  await until(() => expect(stored(key)?.memoryFlushCompactionCount).toBe(0));
+  await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
+  requests.length = 0;
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["answer"]);
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(compactions(key)).toBe(1);
+}, 180_000);

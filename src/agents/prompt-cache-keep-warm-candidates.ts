@@ -34,6 +34,13 @@ export type PromptCacheIdleCompaction = {
   row?: { agentId: string; sessionKey: string; storePath: string };
 };
 
+/** A summary being written in the background while its chat continues. */
+export type EarlySummary = {
+  sessionId: string;
+  route: { provider: string; model: string };
+  done: Promise<void>;
+};
+
 type PreparedSlot = {
   target: SessionTranscriptTargetBinding;
   databasePath?: string;
@@ -164,6 +171,7 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     candidates: new Map<string, PromptCacheKeepWarmCandidate>(),
     providerBackoffUntil: new Map<string, number>(),
     held: new HeldIdleCompactions(),
+    early: new Map<string, EarlySummary>(),
     notedSkips: new Map<string, string>(),
     recovered: false,
   }),

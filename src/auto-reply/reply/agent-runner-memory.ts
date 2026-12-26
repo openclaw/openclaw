@@ -8,6 +8,10 @@ import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded
 import { combineMemoryCheckpointSignal } from "../../agents/embedded-agent-runner/run/memory-checkpoint.js";
 import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
 import {
+  isIdleSummaryDisabled,
+  resolveEarlySummaryLead,
+} from "../../agents/prompt-cache-idle-compaction.js";
+import {
   resolveCompatibleAgentRuntimeForProvider,
   resolveSessionRuntimeOverrideForProvider,
 } from "../../agents/session-runtime-compat.js";
@@ -139,7 +143,14 @@ export async function runMemoryFlushIfNeeded(
     resolveCompactionThreshold({
       contextWindowTokens,
       reserveTokensFloor: memoryFlushPlan.reserveTokensFloor,
-    }) - Math.max(0, Math.floor(memoryFlushPlan.softThresholdTokens)),
+    }) -
+      Math.max(
+        0,
+        Math.floor(memoryFlushPlan.softThresholdTokens),
+        params.beforeEarlySummary && !isIdleSummaryDisabled(params.cfg)
+          ? resolveEarlySummaryLead(contextWindowTokens)
+          : 0,
+      ),
   );
 
   const shouldReadTranscript = shouldEstimatePreflightTranscript(

@@ -6,6 +6,7 @@ import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runt
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
@@ -18,6 +19,7 @@ import {
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import {
+  coversCompactionTrigger,
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
   readsForeignIdleSummary,
@@ -334,7 +336,33 @@ export function createRequestBoundaryCompaction(params: {
       await finishCompaction(compacted, idle);
       return undefined;
     };
+    const runBoundaryMemoryCheckpoint = () => {
+      const checkpoint = params.beforeBoundaryCompaction;
+      return runCompactionMemoryCheckpoint({
+        ...(checkpoint
+          ? { checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint()) }
+          : {}),
+        assertActive,
+      });
+    };
     const manager = params.session.sessionManager;
+    const atTrigger = conservativeInputTokens >= softTriggerTokens;
+    const early = idleKey ? promptCacheKeepWarmState.early.get(idleKey) : undefined;
+    if (
+      early &&
+      atTrigger &&
+      early.sessionId === manager.getSessionId() &&
+      early.route.provider === model.provider &&
+      early.route.model === model.id
+    ) {
+      const waitedFrom = Date.now();
+      await racePromiseWithAbortSignal(early.done, requestOptions.signal);
+      assertActive();
+      log.info("Waited for the early compaction summary", {
+        sessionKey,
+        waitMs: Date.now() - waitedFrom,
+      });
+    }
     const idle = idleKey
       ? promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget())
       : undefined;
@@ -350,12 +378,13 @@ export function createRequestBoundaryCompaction(params: {
             : undefined;
         });
       let source: Awaited<ReturnType<typeof resolveIdleCompactionSource>>;
-      const matchesHistory = () =>
+      const matchesHistory = (laterReplies = true) =>
         matchesIdleCompactionHistory(
           idle,
           source,
           manager,
           manager[sessionManagerReadTranscriptBranch](),
+          laterReplies,
         );
       const discard = () => {
         promptCacheKeepWarmState.held.discard(idleKey, idle);
@@ -411,16 +440,20 @@ export function createRequestBoundaryCompaction(params: {
       const otherModel = model.provider !== idle.route.provider || model.id !== idle.route.model;
       const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
       // The summary is plain text: any auth profile on the same model can apply it.
-      const ineligible =
-        otherModel ||
-        disabled ||
-        historyGuard.shouldCompact ||
-        params.isToolBoundarySafe?.() !== true;
-      if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {
+      const ineligible = otherModel || disabled || historyGuard.shouldCompact;
+      const boundarySafe = params.isToolBoundarySafe?.() === true;
+      const covers = coversCompactionTrigger(idle, softTriggerTokens);
+      const mayApply =
+        !ineligible && boundarySafe && (Date.now() > idle.expiresAt || (atTrigger && covers));
+      if (mayApply && !idle.applicationAttempted) {
         await readSourceAndCheckRequest();
+      } else if (!ineligible) {
+        source = await resolveIdleCompactionSource(idle, manager, requestOptions.signal);
+        assertActive();
       }
       const stale = ineligible || !matchesHistory();
-      if (stale || Date.now() <= idle.expiresAt) {
+      const applies = mayApply && !stale && ((atTrigger && covers) || matchesHistory(false));
+      if (!applies) {
         checkRequest();
         // Another model's summary stays for its switch view unless settings turned idle
         // summaries off.
@@ -429,7 +462,7 @@ export function createRequestBoundaryCompaction(params: {
           !disabled &&
           (await readsForeignIdleSummary(idle, manager, requestOptions.signal));
         assertActive();
-        if (!readable) {
+        if (!readable && (stale || !covers)) {
           discard();
           const reason = historyGuard.shouldCompact
             ? "history guard requires compaction"
@@ -439,6 +472,9 @@ export function createRequestBoundaryCompaction(params: {
           log.debug(`Discarded the idle summary for ${sessionKey}: ${reason}`);
         }
       } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
+        if (atTrigger) {
+          await runBoundaryMemoryCheckpoint();
+        }
         idle.applicationAttempted = true;
         await compact(undefined, { precomputed: idle });
         await reconcile();
@@ -540,15 +576,7 @@ export function createRequestBoundaryCompaction(params: {
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
-    const memoryCheckpoint = params.beforeBoundaryCompaction;
-    await runCompactionMemoryCheckpoint({
-      ...(memoryCheckpoint
-        ? {
-            checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => memoryCheckpoint()),
-          }
-        : {}),
-      assertActive,
-    });
+    await runBoundaryMemoryCheckpoint();
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;

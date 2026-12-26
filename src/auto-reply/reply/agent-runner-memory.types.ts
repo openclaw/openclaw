@@ -16,6 +16,8 @@ export type MemoryFlushResult = {
 export type MemoryFlushRunParams = {
   recoveryContextTokenBudget?: number;
   compactionPending?: true;
+  /** Saves notes from the size at which the early compaction summary starts. */
+  beforeEarlySummary?: boolean;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   cfg: OpenClawConfig;
   followupRun: FollowupRun;

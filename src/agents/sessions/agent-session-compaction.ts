@@ -717,6 +717,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             idleSource,
             this.sessionManager,
             this.sessionManager[sessionManagerReadTranscriptBranch](),
+            true,
           ))
       ) {
         return undefined;
