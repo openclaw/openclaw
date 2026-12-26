@@ -6,6 +6,7 @@ export class TranscriptSearchState {
   private readonly listeners = createChangeListeners();
   resumeEarlierHistory?: () => Promise<void>;
   private focusPending = false;
+  inputMounted = false;
   private restoreFocus: (() => void) | undefined;
 
   get snapshot(): Readonly<TranscriptSearchQuery & { open: boolean }> {
@@ -16,6 +17,7 @@ export class TranscriptSearchState {
 
   reset(): void {
     this.focusPending = false;
+    this.inputMounted = false;
     this.restoreFocus = undefined;
     this.publish(false);
   }
@@ -43,6 +45,7 @@ export class TranscriptSearchState {
   }
 
   focusInput(element: HTMLInputElement): void {
+    this.inputMounted = true;
     if (!this.focusPending) {
       return;
     }
