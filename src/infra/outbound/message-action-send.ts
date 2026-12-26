@@ -712,6 +712,7 @@ export async function executeMessageSend(
     delivery?.status === "settled" &&
     !delivery.partialDelivery
   ) {
+    const authorization = input.messageActionAuthorization;
     try {
       await mirrorDeliveredSourceReplyToTranscript({
         action,
@@ -720,10 +721,12 @@ export async function executeMessageSend(
         cfg,
         accountId,
         agentId,
-        currentAccountId: input.messageActionAuthorization?.requesterAccountId,
+        currentAccountId: authorization?.requesterAccountId,
         sessionKey: input.sourceReplySessionKey,
         sessionId: input.sessionId,
-        toolContext: input.messageActionAuthorization?.toolContext,
+        toolContext: authorization?.toolContext,
+        runConversation: authorization?.runConversation,
+        deliveredSessionKey: sessionRoute?.sessionKey,
         idempotencyKey: ctx.idempotencyKey,
         sourceReplyFinal: input.sourceReplyFinal,
         toolCallId: input.sourceReplyToolCallId,

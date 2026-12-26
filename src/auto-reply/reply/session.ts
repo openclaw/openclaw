@@ -654,6 +654,9 @@ async function initSessionStateAttemptLocked(
     usageFamilyKey,
     usageFamilySessionIds,
     delivery,
+    ...(keepDeliveryRoute && deliverySource?.inboundDeliveryContext !== undefined
+      ? { inboundDeliveryContext: deliverySource.inboundDeliveryContext }
+      : {}),
     groupActivation: entry?.groupActivation,
     groupActivationNeedsSystemIntro: entry?.groupActivationNeedsSystemIntro,
   };

@@ -16,10 +16,12 @@ import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins
 import { resolveChannelThreadAddressing } from "../../channels/thread-addressing.js";
 import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
 import { appendAssistantMessageToSessionTranscript } from "../../config/sessions.js";
+import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { getOwnedSessionTranscriptWriterFence } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { MessageActionRunConversation } from "../../gateway/message-action-turn-capability.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
-import { normalizeAccountId } from "../../routing/session-key.js";
+import { normalizeAccountId, toAgentStoreSessionKey } from "../../routing/session-key.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
@@ -43,6 +45,8 @@ type SourceReplyTranscriptMirrorParams = {
   sessionId?: string;
   agentId?: string;
   toolContext?: InternalChannelThreadingToolContext;
+  runConversation?: MessageActionRunConversation;
+  deliveredSessionKey?: string;
   idempotencyKey?: string;
   sourceReplyFinal?: boolean;
   toolCallId?: string;
@@ -433,10 +437,46 @@ function isDeliveredCurrentSourceReplyAction(params: SourceReplyTranscriptMirror
   return Boolean(repliedToMessageId && currentMessageId && repliedToMessageId === currentMessageId);
 }
 
-function resolveSourceReplyTranscriptMirror(
+function canonicalizeMirrorSessionKey(
+  cfg: OpenClawConfig,
+  agentId: string,
+  requestKey: string,
+): string {
+  const aliased = canonicalizeMainSessionAlias({ cfg, agentId, sessionKey: requestKey });
+  return aliased === "global"
+    ? "global"
+    : toAgentStoreSessionKey({ agentId, requestKey: aliased, mainKey: cfg.session?.mainKey });
+}
+
+function resolveRunConversationMirrorParams(
   params: SourceReplyTranscriptMirrorParams,
+): SourceReplyTranscriptMirrorParams {
+  if (params.toolContext || !params.runConversation) {
+    return params;
+  }
+  const sourceKey = normalizeOptionalString(params.sessionKey);
+  const deliveredKey = normalizeOptionalString(params.deliveredSessionKey);
+  if (!sourceKey || !deliveredKey || !params.agentId) {
+    return params;
+  }
+  if (
+    canonicalizeMirrorSessionKey(params.cfg, params.agentId, sourceKey) !==
+    canonicalizeMirrorSessionKey(params.cfg, params.agentId, deliveredKey)
+  ) {
+    return params;
+  }
+  return {
+    ...params,
+    currentAccountId: params.runConversation.accountId,
+    toolContext: params.runConversation.toolContext,
+  };
+}
+
+function resolveSourceReplyTranscriptMirror(
+  rawParams: SourceReplyTranscriptMirrorParams,
   deliveryFact: ReturnType<typeof projectPluginMessageDeliveryFact>,
 ): MirrorableSourceReplyTranscriptParams | undefined {
+  const params = resolveRunConversationMirrorParams(rawParams);
   if (
     (deliveryFact && (deliveryFact.status !== "settled" || deliveryFact.partialDelivery)) ||
     !matchesDeliveredSourceTargets(params, deliveryFact)

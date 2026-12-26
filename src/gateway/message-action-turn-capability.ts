@@ -55,7 +55,13 @@ export type DashboardMessageReadAdmission = Readonly<{
   assertCurrent: () => void;
 }>;
 
+export type MessageActionRunConversation = {
+  accountId?: string;
+  toolContext: InternalChannelThreadingToolContext;
+};
+
 export type MessageActionAuthorization = {
+  runConversation?: MessageActionRunConversation;
   channelReadSource?: Required<
     Pick<
       AgentRuntimeMessageActionContextBase,
@@ -168,6 +174,15 @@ function copyToolContext(
   };
 }
 
+function copyRunConversation(
+  runConversation: MessageActionRunConversation | undefined,
+): MessageActionRunConversation | undefined {
+  const toolContext = copyToolContext(runConversation?.toolContext);
+  return toolContext
+    ? { accountId: normalizeOptionalString(runConversation?.accountId), toolContext }
+    : undefined;
+}
+
 type MessageActionTurnInput = {
   agentId: string;
   runId: string;
@@ -203,6 +218,7 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
     requesterSenderUsername: normalizeOptionalString(params.requesterSenderUsername),
     requesterSenderE164: normalizeOptionalString(params.requesterSenderE164),
     toolContext: copyToolContext(params.toolContext),
+    runConversation: copyRunConversation(params.runConversation),
   };
   const assertActive = () => {
     if (capabilitiesByToken.get(token) !== capability) {
@@ -381,6 +397,7 @@ export function resolveMessageActionTurnAuthorization(
     ? {
         ...copyMessageActionTurnContext(capability),
         channelReadSource: capability.channelReadSource,
+        runConversation: copyRunConversation(capability.runConversation),
         scheduled: capability.scheduled,
         deliveryAttempt: capability.deliveryAttempt,
         assertDashboardReadCurrent: capability.assertDashboardReadCurrent,

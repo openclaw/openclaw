@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   ErrorCodes,
   GatewayErrorDetailCodes,
@@ -33,6 +33,10 @@ import {
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bindInProcessSessionDeliveryGeneration } from "../in-process-session-delivery.js";
+import {
+  mintMessageActionTurnCapability,
+  revokeMessageActionTurnCapability,
+} from "../message-action-turn-capability.js";
 import { gatewayWithRole } from "../operator-role.test-support.js";
 import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../server-constants.js";
 import { startGatewayMaintenanceTimers } from "../server-maintenance.js";
@@ -954,6 +958,65 @@ describe("gateway send conversation ownership", () => {
       skipQueue: true,
     });
   });
+
+  it.each([
+    { name: "the chat it reports to", to: "chat-123", saved: 1 },
+    { name: "another chat", to: "chat-456", saved: 0 },
+    { name: "that chat from another account", to: "chat-123", accountId: "other", saved: 0 },
+    {
+      name: "another session's chat when running in a different session",
+      to: "chat-123",
+      runSessionKey: "agent:main:cron:daily-brief",
+      saved: 0,
+    },
+  ])(
+    "saves a scheduled job's send to $name $saved times",
+    async ({ to, accountId, runSessionKey, saved }) => {
+      registerMessageActionPlugin();
+      mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
+        jsonResult({ ok: true, messageId: "tg-job" }),
+      );
+      const sessionKey = runSessionKey ?? "agent:main:telegram:resolved";
+      const turnCapability = mintMessageActionTurnCapability({
+        agentId: "main",
+        runId: "message-action-test-run",
+        sessionKey,
+        sourceReplySessionKey: sessionKey,
+        runConversation: {
+          accountId: accountId ?? "default",
+          toolContext: {
+            currentChannelProvider: "telegram",
+            currentChannelId: "chat-123",
+            currentChatType: "direct",
+          },
+        },
+      });
+      onTestFinished(() => {
+        revokeMessageActionTurnCapability(turnCapability);
+      });
+
+      const { respond } = await runMessageActionRequest(
+        {
+          channel: "telegram",
+          accountId: "default",
+          params: { to, message: "job answer" },
+          sessionKey,
+        },
+        messageActionClientForTests(sessionKey, {
+          messageActionContext: { expiresAtMs: Date.now() + 60_000, turnCapability },
+        }),
+      );
+
+      expect(firstRespondCall(respond)[0]).toBe(true);
+      expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledTimes(saved);
+      if (saved === 1) {
+        expectCall(mocks.appendAssistantMessageToSessionTranscript, {
+          sessionKey,
+          text: "job answer",
+        });
+      }
+    },
+  );
 
   it("uses a distinct transcript receipt key after progress with the same send key", async () => {
     mocks.dispatchChannelMessageAction
