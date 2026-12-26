@@ -37,7 +37,10 @@ export type SessionEntryReplacementCommit = {
   labelOwnerKeys: string[];
   includeLabelOwners?: string;
   labelClaim?: { sessionKey: string; label: string };
-  preparedTranscript?: SessionLifecycleCreation["preparedTranscript"];
+  preparedTranscript?: Omit<
+    NonNullable<SessionLifecycleCreation["preparedTranscript"]>,
+    "events"
+  > & { encodedBlocks: readonly Uint8Array[] };
   validationKeys: string[];
   skipChangedExactRows?: true;
   replacements: SqliteSessionEntryReplacement[];

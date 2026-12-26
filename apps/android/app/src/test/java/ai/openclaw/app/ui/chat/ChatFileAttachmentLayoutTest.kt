@@ -432,7 +432,7 @@ private class FileAttachmentGateway : AutoCloseable {
   override fun close() = runBlocking { server.close() }
 }
 
-private fun syntheticPdf(): ByteArray {
+internal fun syntheticPdf(): ByteArray {
   val text = "BT /F1 14 Tf 36 100 Td (Release checks passed.) Tj ET\n"
   val objects =
     listOf(

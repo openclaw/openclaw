@@ -603,11 +603,11 @@ export function publishSharedTranscript(
 export function appendCreatedTranscriptInTransaction(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
-  events: readonly TranscriptEvent[],
+  events: Iterable<TranscriptEvent>,
   sharedFork?: SessionSharedForkIntent,
 ): void {
   if (sharedFork) {
-    commitSharedSessionFork(database, scope, events, sharedFork);
+    commitSharedSessionFork(database, scope, [...events], sharedFork);
   } else {
     appendTranscriptEventsInTransaction(database, scope, events);
   }

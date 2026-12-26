@@ -43,6 +43,13 @@ type ScribeSession = {
   status?: string;
 };
 
+export const supportsLearning = (job: ScribeJob) =>
+  job.declarationKey === "knowledge:scribe:conversations" &&
+  (job.sessionTarget === "current" || job.sessionTarget === "isolated") &&
+  job.schedule.kind === "cron" &&
+  !job.trigger &&
+  !job.pacing;
+
 export type ScribeJob = {
   id: string;
   declarationKey?: string;
@@ -695,7 +702,12 @@ export async function loadScribes(
         );
       }
       if (job?.payload?.message !== undefined) {
-        snapshot.runMessage = checkRunMessage(scribe.id, job.payload.message, job.schedule);
+        snapshot.runMessage = checkRunMessage(
+          scribe.id,
+          job.payload.message,
+          job.schedule,
+          snapshot.status !== "missing" && supportsLearning(job),
+        );
       }
       return snapshot;
     }),

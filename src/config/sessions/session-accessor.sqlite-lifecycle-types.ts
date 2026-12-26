@@ -155,7 +155,7 @@ export type SessionEntryLifecycleMutationParams = {
   activeSessionKey?: string;
   maintenanceOverride?: Partial<ResolvedSessionMaintenanceConfig>;
   skipMaintenance?: boolean;
-  captureArtifactCleanupError?: boolean;
+  captureArtifactCleanupError?: boolean | "publication";
   allowCanonicalRepair?: boolean;
   afterUpsertsInTransaction?: (database: OpenClawAgentDatabase) => void;
   creation?: SessionLifecycleCreation;
@@ -362,6 +362,8 @@ export type SessionEntryMaintenancePlan = SessionEntryMaintenanceCounts & {
   stateDeletePlans: SessionStateDeletePlan[];
 };
 export type SessionEntryMaintenanceResult = SessionEntryMaintenanceCounts & {
+  maintenanceError?: Error;
+  archivePublicationError?: Error;
   archivedTranscripts: SessionLifecycleArchivedTranscript[];
 };
 export type LifecycleArtifactCleanupPlan = {

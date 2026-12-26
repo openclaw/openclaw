@@ -210,6 +210,9 @@ public struct OpenClawChatView: View {
             isOnScreen: self.isOnScreen,
             speech: self.speech))
         .modifier(ChatTranscriptRoom.Provider())
+        #if os(iOS)
+        .modifier(ChatBlockReaderPresenter())
+        #endif
         #if !os(iOS)
         .onChange(of: self.showsTurnRecap ? self.turnRecapObservation : nil, initial: true) { _, observation in
             if let observation { self.updateTurnRecap(observation) }
@@ -969,6 +972,8 @@ extension OpenClawChatView {
         let ungroupedLiveCell = cells.last.flatMap { cell in
             cell.id == .live && cell.group.runID == nil ? cell : nil
         }
+        let latestReply = cells.last { $0.part?.boundaryID == nil }?.id
+        let previousReply = cells.last { $0.id != .live && $0.part?.boundaryID == nil }?.id
         let shown = self.viewModel.showsLatestRowsOnly ? cells.latest(filling: ChatLaunchRows.height) : cells[...]
         ForEach(shown.dropLast(ungroupedLiveCell == nil ? 0 : 1)) { cell in
             ChatDeferredContent {
@@ -976,6 +981,13 @@ extension OpenClawChatView {
                     ChatTranscriptCell(
                         chat: self, cell: cell, spacing: spacing, transcript: transcript, inputs: inputs)
                         .environment(\.openClawQueueContinues, queueContinues.contains(cell.id))
+                        .environment(
+                            \.openClawChatBlockReply,
+                            .init(
+                                row: cell.id,
+                                run: ChatReadingRowKey(cell).answerRun,
+                                isLatest: cell.id == latestReply,
+                                previous: cell.id == .live ? previousReply : nil))
                     if let answers = questions[cell.position] {
                         OpenClawQuestionCards(viewModel: self.viewModel, cards: answers)
                             .padding(.vertical, Layout.messageSpacing / 2)
@@ -986,6 +998,7 @@ extension OpenClawChatView {
         if let ungroupedLiveCell {
             ChatTranscriptCell(
                 chat: self, cell: ungroupedLiveCell, spacing: spacing, transcript: transcript, inputs: inputs)
+                .environment(\.openClawChatBlockReply, .init(row: .live, isLatest: true, previous: previousReply))
         }
         let trailing = questions[nil] ?? []
         #else
@@ -1134,6 +1147,9 @@ extension OpenClawChatView {
                     metadata: message.presentationOwnsFooter ? metadata[message.id] : nil,
                     inputs: inputs,
                     showsActions: desktopActionGroup == nil)
+                    #if os(iOS)
+                        .environment(\.openClawChatBlockReply, .init(row: .row(message.id)))
+                    #endif
             }
         }
     }

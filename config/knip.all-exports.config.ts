@@ -240,6 +240,10 @@ const workspaces = Object.fromEntries(
             ]
           : [
               TEST_ENTRY_GLOB,
+              // The Browser MCP jobs launch this file by path with host string compilation disabled.
+              ...(workspace === "extensions/browser"
+                ? ["src/browser/playwright-callbacks.test-support.ts!"]
+                : []),
               // Realtime codec tests spawn these fixtures by basename.
               ...(workspace === "extensions/openai"
                 ? [

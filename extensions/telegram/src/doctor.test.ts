@@ -523,14 +523,16 @@ describe("telegram doctor", () => {
 
   it.each([
     ["111", ["111"]],
+    [111, ["111"]],
+    [-1001234567890, -1001234567890],
     [" tg:111 ", ["111"]],
     ["111,222", "111,222"],
     ["-1001234567890", "-1001234567890"],
     ["*", "*"],
     ["alice", "alice"],
     ["@testuser", "@testuser"],
-  ])("changes text to a list only for one valid sender: %s", async (text, expected) => {
-    const lists = { allowFrom: text, groupAllowFrom: text };
+  ])("changes a single value to a list only for one valid sender: %j", async (value, expected) => {
+    const lists = { allowFrom: value, groupAllowFrom: value };
     const cfg = telegramConfig({ ...lists, accounts: { work: lists } } as never);
 
     const result = await repairConfig(cfg);
