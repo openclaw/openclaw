@@ -314,10 +314,15 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       }
       return entry;
     };
+    const cleanupOnlyFiles: string[] = [];
     const allFiles = targetArchiveFiles
-      ? Array.from(targetArchiveFiles).filter((file) =>
-          isMemorySessionCorpusIndexable(corpusEntryForPath(file)),
-        )
+      ? Array.from(targetArchiveFiles).filter((file) => {
+          if (isMemorySessionCorpusIndexable(corpusEntryForPath(file))) {
+            return true;
+          }
+          cleanupOnlyFiles.push(file);
+          return false;
+        })
       : corpusEntries.map((entry) => entry.sessionFile);
     const files = rebuild
       ? allFiles.filter((file) => !rebuild.completedSessionFiles.has(file))
@@ -334,6 +339,9 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       sessionPathForFile: (file) => this.sessionPathForCorpusEntry(corpusEntryForPath(file)),
     });
     const { activePaths, existingRows, indexAll } = sessionPlan;
+    const pendingFullCleanup = Boolean(
+      activePaths && existingRows?.some((row) => !activePaths.has(row.path)),
+    );
     const sourceRows = new Map(
       (
         existingRows ??
@@ -363,8 +371,8 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     const yieldAfterSessionFile = createSourceSyncYield(files.length);
     const deleteStaleRows = () =>
       this.deleteStaleSourceFiles("sessions", existingRows ?? [], activePaths);
-    const deleteTargetArchiveStaleRows = async () => {
-      if (!targetArchiveFiles) {
+    const deleteTargetArchiveStaleRows = async (targetFiles: readonly string[]) => {
+      if (targetFiles.length === 0) {
         return;
       }
       const activeCorpusPaths = new Set(
@@ -372,7 +380,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           .filter((entry) => entry.transcriptSource === "sqlite")
           .map((entry) => this.sessionPathForCorpusEntry(entry)),
       );
-      const stalePaths = Array.from(targetArchiveFiles)
+      const stalePaths = targetFiles
         .flatMap((file) => this.sessionArchiveCleanupPaths(corpusEntryForPath(file)))
         .filter((pathname) => !activeCorpusPaths.has(pathname));
       const existingSessionHashes = new Map(
@@ -390,6 +398,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         }
       }
     };
+    await deleteTargetArchiveStaleRows(cleanupOnlyFiles);
     const resolveSessionIndexEntry = async (
       absPath: string,
       entry: SessionEntrySummary | null,
@@ -498,6 +507,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       this.deferSessionIndexFiles(
         items.filter((item) => item.source === "sessions").map((item) => item.entry.absPath),
         corpusEntries,
+        pendingFullCleanup,
       );
     };
 
@@ -525,7 +535,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       for (let start = 0; start < files.length; start += groupSize) {
         if (this.shouldYieldSessionIndexing()) {
           deferItems(pendingIndexItems);
-          this.deferSessionIndexFiles(files.slice(start), corpusEntries);
+          this.deferSessionIndexFiles(files.slice(start), corpusEntries, pendingFullCleanup);
           return;
         }
         const fileBatch = files.slice(start, start + groupSize);
@@ -538,7 +548,11 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         );
         if (pendingIndexItems.length >= groupSize) {
           if (await flushPendingIndexItems()) {
-            this.deferSessionIndexFiles(files.slice(start + groupSize), corpusEntries);
+            this.deferSessionIndexFiles(
+              files.slice(start + groupSize),
+              corpusEntries,
+              pendingFullCleanup,
+            );
             return;
           }
         }
@@ -549,7 +563,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       }
     }
 
-    await deleteTargetArchiveStaleRows();
+    await deleteTargetArchiveStaleRows(targetArchiveFiles ? allFiles : []);
     await deleteStaleRows();
   }
 }

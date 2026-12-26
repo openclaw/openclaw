@@ -433,14 +433,19 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   protected deferSessionIndexFiles(
     files: string[],
     corpusEntries: readonly SessionTranscriptCorpusEntry[] = [],
+    pendingFullCleanup = false,
   ): void {
     if (this.reindexProgress?.yielded) {
       this.sessionFullSyncPending = true;
       this.sessionPendingSince ??= performance.now();
       return;
     }
+    this.sessionFullSyncPending ||= pendingFullCleanup;
     const entriesByFile = new Map(corpusEntries.map((entry) => [entry.sessionFile, entry]));
     for (const file of files) {
+      if (pendingFullCleanup) {
+        this.sessionPendingFiles.add(file);
+      }
       const entry = entriesByFile.get(file);
       if (entry?.transcriptSource === "sqlite") {
         const target = {
