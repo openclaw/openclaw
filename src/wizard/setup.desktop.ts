@@ -422,7 +422,7 @@ export async function setupGatewayDesktop(params: {
     if (!failure && binding && checked) {
       if (!(await gatewayAllowsComputer(current, checked))) {
         await prompter.note(
-          "No supported computer action matches the agent’s Gateway policy. Review tools.gatewayPolicy in your config. No new OpenClaw approval was saved. Any OS permissions you granted still apply.",
+          terminalText`No supported computer action is available for the selected agent to start. Ask the Gateway administrator to review permitted actions in tools.gatewayPolicy. Retry with ${resume}. No new OpenClaw approval was saved. Any OS permissions you granted still apply.`,
           title,
         );
         return config;

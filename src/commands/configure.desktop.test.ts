@@ -198,6 +198,20 @@ it("requires a first computer action before proof and after provider discovery",
     expect(check).toHaveBeenCalledTimes(2);
     expect(await read()).toMatchObject({ ...supported, ...active });
     expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(true);
+
+    const approved = await read();
+    const restricted = { ...approved, tools: unsupported.tools };
+    await restore(restricted);
+    vi.stubEnv("OPENCLAW_PROFILE", "example");
+    const retest = await attempt(["test"]);
+    expect(await read()).toEqual(restricted);
+    expect(await hasComputerConsent(approved.desktop!.computer!, resolveConfigPath())).toBe(true);
+    expect(retest.note).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /selected agent.*Gateway administrator.*tools[.]gatewayPolicy.*--profile example configure --section desktop/,
+      ),
+      expect.any(String),
+    );
   });
 });
 
