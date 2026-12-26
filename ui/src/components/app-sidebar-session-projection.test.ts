@@ -425,6 +425,23 @@ describe("pages of cached rows", () => {
     expect(live({ connectionIdentity: {} })).toEqual(keys.slice(0, 15));
   });
 
+  it.each([
+    { loadedOn: 0, opened: 0, expected: ["new", ...keys.slice(0, 14)] },
+    { loadedOn: 30, opened: 30, expected: ["new", ...keys.slice(0, 13), keys[30]] },
+    { loadedOn: 30, opened: 0, expected: ["new", ...keys.slice(0, 15), keys[30]] },
+  ])(
+    "take a newer live chat in without growing unless a chat was visited ($loadedOn, then $opened)",
+    ({ loadedOn, opened, expected }) => {
+      project([], { connectionIdentity: null });
+      cached(keys[loadedOn]!);
+      cached(keys[opened]!);
+      const route = { ...NO_SIDEBAR_ROUTE_SELECTION, activeKey: keys[opened]! };
+      expect(
+        project([sessionRow("new"), ...rows], { route }).visibleRows.map(({ key }) => key),
+      ).toEqual(expected);
+    },
+  );
+
   it("go on in a headerless Other that ignores a saved collapse", () => {
     const collapsedSections = new Set(["ungrouped"]);
     for (const index of [0, 30, 0]) {
