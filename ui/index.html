@@ -115,7 +115,8 @@
           if (!s) s = readSettings(bootScope);
           if (
             bootRoute === "chat" &&
-            localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope)
+            (localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope) ||
+              localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope + "#token"))
           ) {
             root.setAttribute("data-openclaw-warm-frame", "holding");
             var warmDeadline = performance.now() + 450;
