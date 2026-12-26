@@ -26,6 +26,7 @@ import type { SessionEntry } from "../../../config/sessions/types.js";
 import { ensureContextEnginesInitialized } from "../../../context-engine/init.js";
 import { resolveContextEngine } from "../../../context-engine/registry.js";
 import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { forceKillSession } from "../../../gateway/session-force-kill.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
@@ -2431,6 +2432,33 @@ describe("killSubagentRunAdmin", () => {
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
     await reset(run.requesterStorePath!);
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+  });
+
+  it("force-kill leaves results recorded in an earlier store alone", async () => {
+    const owner = runOwner("agent:main:force-kill-requester");
+    const { run, storePath } = await storedRun("force-kill-current-store", {
+      ...owner,
+      ...pendingCompletion(Date.now() - 1_000),
+    });
+    publishSystemEventStoreResolver(() => run.requesterStorePath ?? storePath);
+    onTestFinished(() => publishSystemEventStoreResolver(undefined));
+    const earlierStore = await addRun(
+      runFixture("force-kill-earlier-store", {
+        ...owner,
+        ...pendingCompletion(Date.now() - 1_000),
+        requesterStorePath: "/other/store.sqlite",
+      }),
+    );
+
+    const { cleanup } = forceKillSession({
+      cfg: cfgWithSessionStore(storePath),
+      sessionKey: owner.controllerSessionKey,
+      agentId: "main",
+    });
+    await cleanup;
+
+    expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+    expect(subagentRuns.get(earlierStore.runId)?.delivery?.status).toBe("pending");
   });
 
   it("retires a completed child’s pending delivery only when requested", async () => {

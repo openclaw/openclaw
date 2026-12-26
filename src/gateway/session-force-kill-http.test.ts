@@ -55,14 +55,17 @@ beforeEach(() => {
   resolvedAuth = { mode: "token", token: TEST_GATEWAY_TOKEN, allowTailscale: false };
   authMock.mockReset().mockResolvedValue({ ok: true, method: "token" });
   forceKillMock.mockReset().mockReturnValue({
-    found: true,
-    sessionKey: "agent:main:stuck",
-    subagentsSignalled: 0,
-    turnsAborted: 1,
-    turnsFinishing: 0,
-    queuedCancelled: 0,
-    resultsHeld: 0,
-    failures: [],
+    cleanup: Promise.resolve(),
+    receipt: {
+      found: true,
+      sessionKey: "agent:main:stuck",
+      subagentsSignalled: 0,
+      turnsAborted: 1,
+      turnsFinishing: 0,
+      queuedCancelled: 0,
+      resultsPending: 0,
+      failures: [],
+    },
   });
 });
 
@@ -109,7 +112,10 @@ it.each([
 
 it("reports a session that is not running", async () => {
   authMock.mockResolvedValueOnce({ ok: true, method: "trusted-proxy" });
-  forceKillMock.mockReturnValueOnce({ found: false, sessionKey: "agent:main:stuck" });
+  forceKillMock.mockReturnValueOnce({
+    receipt: { found: false, sessionKey: "agent:main:stuck" },
+    cleanup: Promise.resolve(),
+  });
 
   const response = await post({ "x-openclaw-scopes": "operator.admin" });
 

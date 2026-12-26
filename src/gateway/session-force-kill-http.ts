@@ -71,7 +71,11 @@ export async function handleSessionForceKillHttpRequest(
     sendInvalidRequest(res, requestedAgent.error.message);
     return true;
   }
-  const result = forceKillSession({ cfg, sessionKey, agentId: requestedAgent.agentId });
+  const { receipt: result } = forceKillSession({
+    cfg,
+    sessionKey,
+    agentId: requestedAgent.agentId,
+  });
   if (!result.found) {
     sendJson(res, 404, {
       ok: false,

@@ -461,9 +461,9 @@ Stop, the cleanup tells the agent on its next turn how many subagents were stopp
 | `--json`                         | Print the raw RPC payload.                               |
 
 Force-kill requires `operator.admin`. The command exits non-zero when the session isn't
-running on that Gateway. A turn that is already saving its result can't be ended; it
-is counted in `turnsFinishing`, and the session takes new messages once that save
-finishes. If it stays stuck, restart the Gateway.
+running on that Gateway. A turn that is already finishing can't be ended; it is
+counted in `turnsFinishing`, and the session takes new messages once it finishes. If it
+stays stuck, restart the Gateway.
 
 ### Force-kill without the CLI
 
@@ -488,7 +488,7 @@ Both return:
   "turnsAborted": 202,
   "turnsFinishing": 0,
   "queuedCancelled": 0,
-  "resultsHeld": 180,
+  "resultsPending": 181,
   "failures": []
 }
 ```

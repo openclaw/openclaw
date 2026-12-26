@@ -25,7 +25,7 @@ export const sessionForceKillHandlers: GatewayRequestHandlers = {
       return;
     }
     requestAuthority.assertCurrent();
-    const result = forceKillSession({
+    const { receipt: result } = forceKillSession({
       cfg,
       sessionKey: params.key,
       agentId: requestedAgent.agentId,

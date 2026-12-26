@@ -2,12 +2,12 @@ import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { formatCliJsonFailure, rethrowExpectedCliError } from "../cli/failure-output.js";
 import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
-import type { SessionForceKillResult } from "../gateway/session-force-kill.js";
+import type { SessionForceKillReceipt } from "../gateway/session-force-kill.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 
-type ForceKillResponse = Extract<SessionForceKillResult, { found: true }> & { ok: true };
+type ForceKillResponse = Extract<SessionForceKillReceipt, { found: true }> & { ok: true };
 
 export async function sessionsForceKillCommand(
   opts: {
@@ -66,10 +66,10 @@ export async function sessionsForceKillCommand(
     [
       `Force-killed session ${sanitizeTerminalText(result.sessionKey)}.`,
       `Turns ended: ${result.turnsAborted}. Queued messages dropped: ${result.queuedCancelled}. Subagents told to stop: ${result.subagentsSignalled}.`,
-      `Subagent results kept out of the chat: ${result.resultsHeld}.`,
+      `Finished subagent results not yet in the chat: ${result.resultsPending}. Cleanup drops them in the background.`,
       ...(result.turnsFinishing > 0
         ? [
-            "A turn was already saving its result and could not be ended. The session takes new messages once that save finishes. If it stays stuck, restart the Gateway.",
+            "A turn could not be ended because it is already finishing. The session takes new messages once it finishes. If it stays stuck, restart the Gateway.",
           ]
         : []),
       ...(result.failures.length
