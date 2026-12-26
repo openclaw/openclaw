@@ -40,9 +40,9 @@ import {
 } from "./command-registration-policy.js";
 import { resolveCliStartupPolicy as resolveCliStartupPolicyForArgv } from "./command-startup-policy.js";
 import {
-  isCliContainerDispatchActive,
   maybeRunCliInContainer,
   parseCliContainerArgs,
+  resolveActiveCliContainerTarget,
 } from "./container-target.js";
 import { tryRunGatewayServiceUpdateCapabilityProbe } from "./daemon-cli/update-capability.js";
 import { withCliFailureContext } from "./failure-context.js";
@@ -609,7 +609,9 @@ export async function runCli(
   if (await tryRunUpdateAdmissionBeforeStartup(originalInvocation)) {
     return;
   }
-  if (isCliContainerDispatchActive(originalArgv)) {
+  const activeContainer = resolveActiveCliContainerTarget(originalArgv);
+  const containerDispatchActive = activeContainer.ok && activeContainer.container !== null;
+  if (containerDispatchActive) {
     dropInvalidCliProfileEnv();
   }
   const builtInMachineOutput = resolveBuiltInMachineOutput(originalInvocation);
@@ -628,6 +630,7 @@ export async function runCli(
                     ...options,
                     runtimeRecoveryEnv,
                     builtInMachineOutput,
+                    containerDispatchActive,
                     harnessCleanup,
                     resumeCapture,
                     serviceInstallation,
@@ -694,6 +697,7 @@ async function runCliWithPreparedOutputMode(
   options: {
     additionalStartupTrace?: ReturnType<typeof createGatewayDispatchStartupTrace>;
     builtInMachineOutput: boolean;
+    containerDispatchActive: boolean;
     harnessCleanup?: CliHarnessCleanup;
     resumeCapture?: () => void;
     onGatewayResourcesSettled: (outcome: "drained" | "retained") => void;
@@ -726,7 +730,7 @@ async function runCliWithPreparedOutputMode(
   } else if (
     isGatewayRunInvocationArgv(originalArgv) &&
     !originalInvocation.hasHelpOrVersion &&
-    !isCliContainerDispatchActive(originalArgv)
+    !options.containerDispatchActive
   ) {
     const isDevReset =
       !earlyProfile.profile && resolveGatewayRunPreBootstrapOptions(originalArgv)?.reset;
@@ -742,6 +746,7 @@ async function runCliWithPreparedOutputMode(
     return;
   }
   if (earlyProfile.ok && earlyProfile.profile) {
+    dropInvalidCliProfileEnv();
     applyCliProfileEnv({ profile: earlyProfile.profile });
   }
   if (!parsedContainer.ok) {

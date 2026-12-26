@@ -127,13 +127,15 @@ export function dropInvalidCliProfileEnv(env: NodeJS.ProcessEnv = process.env): 
 }
 
 export function resolveCliProfileEnvError(env: NodeJS.ProcessEnv = process.env): string | null {
-  return normalizeOptionalString(env.OPENCLAW_STATE_DIR) ||
-    normalizeOptionalString(env.OPENCLAW_WORKSPACE_DIR)
+  return normalizeOptionalString(env.OPENCLAW_WORKSPACE_DIR)
     ? null
     : resolveGatewayProfileEnvError(env);
 }
 
 export function resolveGatewayProfileEnvError(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (normalizeOptionalString(env.OPENCLAW_STATE_DIR)) {
+    return null;
+  }
   const profile = readInvalidProfileEnv(env);
   return profile
     ? `Invalid OPENCLAW_PROFILE ${JSON.stringify(profile)} (use up to 64 letters, numbers, "_" or "-", starting with a letter or number). Correct or unset it.`

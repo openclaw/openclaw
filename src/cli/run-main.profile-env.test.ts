@@ -135,18 +135,17 @@ describe("runCli environment and passive startup", () => {
 
   it.each([
     [["gateway", "run"], undefined],
-    [["gateway", "run"], "/custom"],
     [["--profile", "work", "gateway"], undefined],
-    [["--profile", "work", "gateway"], "/custom"],
     [["gateway", "--dev", "--reset"], undefined],
-    [["--profile", "work", "gateway", "--dev", "--reset"], "/custom"],
+    [["gateway", "run"], "workspace-only"],
   ])(
-    "ends a launcher Gateway start once for an invalid OPENCLAW_PROFILE: %j (state dir: %s)",
-    async (args, stateDir) => {
+    "ends a launcher Gateway start once for an invalid OPENCLAW_PROFILE: %j (override: %s)",
+    async (args, override) => {
       setTestEnvValue("OPENCLAW_PROFILE", "my profile");
+      deleteTestEnvValue("OPENCLAW_STATE_DIR");
       deleteTestEnvValue("OPENCLAW_WORKSPACE_DIR");
-      if (stateDir) {
-        setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
+      if (override === "workspace-only") {
+        setTestEnvValue("OPENCLAW_WORKSPACE_DIR", tempDirs.make("cli-ws-only-"));
       }
       const originalExitCode = process.exitCode;
       let suppressedDuringError = false;
@@ -165,6 +164,26 @@ describe("runCli environment and passive startup", () => {
       );
       expect(suppressedDuringError).toBe(true);
       expect(startup.route).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [["gateway", "run"], false],
+    [["--profile", "work", "gateway"], true],
+    [["--profile", "work", "gateway", "--dev", "--reset"], true],
+  ])(
+    "preserves Gateway starts with an explicit OPENCLAW_STATE_DIR despite an invalid OPENCLAW_PROFILE: %j",
+    async (args, replacesProfile) => {
+      setTestEnvValue("OPENCLAW_PROFILE", "my profile");
+      deleteTestEnvValue("OPENCLAW_WORKSPACE_DIR");
+      const stateDir = tempDirs.make("cli-explicit-state-");
+      setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
+      startup.selectGatewayRunEnvironment.mockRejectedValueOnce(new Error("state dir admission"));
+      await expect(runCli(["node", "openclaw", ...args])).rejects.toThrow("state dir admission");
+      expect(startup.reportLauncherUsageError).not.toHaveBeenCalled();
+      expect(startup.selectGatewayRunEnvironment).toHaveBeenCalledOnce();
+      expect(process.env.OPENCLAW_STATE_DIR).toBe(stateDir);
+      expect(process.env.OPENCLAW_PROFILE).toBe(replacesProfile ? "work" : "my profile");
     },
   );
 

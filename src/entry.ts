@@ -11,8 +11,8 @@ import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
 import { normalizeRootHelpTargetArgv, resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { hasFlag, isRootHelpInvocation, normalizeRootNoColorArgv } from "./cli/argv.js";
 import {
-  isCliContainerDispatchActive,
   parseCliContainerArgs,
+  resolveActiveCliContainerTarget,
   resolveCliContainerTarget,
 } from "./cli/container-target.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
@@ -404,7 +404,8 @@ export async function runMainOrRootHelp(
         requestExitAfterOneShotOutput(defaultRuntime, exitCode);
         return;
       }
-      const containerDispatchActive = isCliContainerDispatchActive(argv);
+      const activeContainer = resolveActiveCliContainerTarget(argv);
+      const containerDispatchActive = activeContainer.ok && activeContainer.container !== null;
       const profileEnvError = containerDispatchActive ? null : resolveCliProfileEnvError();
       let helpArgv = argv;
       if (containerDispatchActive || profileEnvError) {

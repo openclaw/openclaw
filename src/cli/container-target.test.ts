@@ -1,9 +1,9 @@
 import type { SpawnSyncOptions } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  isCliContainerDispatchActive,
   maybeRunCliInContainer,
   parseCliContainerArgs,
+  resolveActiveCliContainerTarget,
 } from "./container-target.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
@@ -130,16 +130,40 @@ describe("parseCliContainerArgs", () => {
   });
 });
 
-describe("isCliContainerDispatchActive", () => {
+describe("resolveActiveCliContainerTarget", () => {
   it.each([
-    [["--container", "demo", "gateway", "run"], {}, true],
-    [["gateway", "run"], { OPENCLAW_CONTAINER: "demo" }, true],
-    [["gateway", "run"], { OPENCLAW_CONTAINER: "   " }, false],
-    [["--container", "demo", "gateway", "run"], { OPENCLAW_CLI_CONTAINER_BYPASS: "1" }, false],
-    [["--container"], { OPENCLAW_CONTAINER: "demo" }, false],
-    [["status"], {}, false],
-  ] as const)("returns %s for %j with %j", (args, env, expected) => {
-    expect(isCliContainerDispatchActive(["node", "openclaw", ...args], env)).toBe(expected);
+    [
+      ["--container", "demo", "gateway", "run"],
+      {},
+      { ok: true, container: "demo", argv: ["node", "openclaw", "gateway", "run"] },
+    ],
+    [
+      ["gateway", "run"],
+      { OPENCLAW_CONTAINER: "demo" },
+      { ok: true, container: "demo", argv: ["node", "openclaw", "gateway", "run"] },
+    ],
+    [
+      ["gateway", "run"],
+      { OPENCLAW_CONTAINER: "   " },
+      { ok: true, container: null, argv: ["node", "openclaw", "gateway", "run"] },
+    ],
+    [
+      ["--container", "demo", "gateway", "run"],
+      { OPENCLAW_CLI_CONTAINER_BYPASS: "1" },
+      {
+        ok: true,
+        container: null,
+        argv: ["node", "openclaw", "--container", "demo", "gateway", "run"],
+      },
+    ],
+    [
+      ["--container"],
+      { OPENCLAW_CONTAINER: "demo" },
+      { ok: false, error: "--container requires a value" },
+    ],
+    [["status"], {}, { ok: true, container: null, argv: ["node", "openclaw", "status"] }],
+  ] as const)("resolves %j with %j", (args, env, expected) => {
+    expect(resolveActiveCliContainerTarget(["node", "openclaw", ...args], env)).toEqual(expected);
   });
 });
 
