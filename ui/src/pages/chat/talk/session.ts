@@ -416,10 +416,10 @@ export class RealtimeTalkSession {
     }
   }
 
-  markConsultsStopped(sessionKey: string): void {
-    if (!this.closed && sessionKey === this.sessionKey) {
-      this.transport?.markConsultsStopped?.();
-    }
+  markConsultsStopped(sessionKey: string, runId: string | null): (() => void) | undefined {
+    return !this.closed && sessionKey === this.sessionKey
+      ? this.transport?.markConsultsStopped?.(runId)
+      : undefined;
   }
 
   getVoiceSessionId(): string | undefined {

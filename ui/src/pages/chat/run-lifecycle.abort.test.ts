@@ -114,20 +114,34 @@ describe("handleAbortChat", () => {
     expect(host.chatReplyTarget).toBeNull();
   });
 
-  it("marks the Talk call's pending lookups as stopped before the abort reaches the Gateway", async () => {
-    const order: string[] = [];
-    const request = vi.fn(async (method: string) => {
-      order.push(method);
-      return { status: "aborted" };
-    });
-    const markConsultsStopped = vi.fn((sessionKey: string) => order.push(`talk:${sessionKey}`));
-    const host = makeAbortHost({
-      client: createTestGatewayClient(request),
-      realtimeTalk: { snapshot: { realtimeTalkSession: { markConsultsStopped } } },
-    });
-    await handleAbortChat(host, { preserveDraft: true, scope: "session" });
-    expect(order).toEqual(["talk:agent:main", "sessions.abort"]);
-  });
+  it.each([
+    { response: { ok: true, abortedRunId: "run-1", status: "aborted" }, unmarked: false },
+    { response: { ok: true, abortedRunId: null, status: "no-active-run" }, unmarked: true },
+  ])(
+    "marks the Talk call's lookups before Stop is sent and unmarks them=$unmarked after it",
+    async ({ response, unmarked }) => {
+      const order: string[] = [];
+      const request = vi.fn(async (method: string) => {
+        order.push(method);
+        return response;
+      });
+      const unmark = vi.fn(() => order.push("unmark"));
+      const markConsultsStopped = vi.fn((sessionKey: string, runId: string | null) => {
+        order.push(`mark:${sessionKey}:${runId}`);
+        return unmark;
+      });
+      const host = makeAbortHost({
+        client: createTestGatewayClient(request),
+        realtimeTalk: { snapshot: { realtimeTalkSession: { markConsultsStopped } } },
+      });
+      await handleAbortChat(host, { preserveDraft: true, scope: "session" });
+      expect(order).toEqual([
+        "mark:agent:main:null",
+        "sessions.abort",
+        ...(unmarked ? ["unmark"] : []),
+      ]);
+    },
+  );
 
   it("refreshes an exact Stop when no active run remains", async () => {
     const request = vi.fn(async () => ({ ok: true, aborted: false, runIds: [] }));

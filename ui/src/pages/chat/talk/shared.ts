@@ -86,7 +86,7 @@ export type RealtimeTalkTransport = {
   start(): Promise<RealtimeTalkTransportStartResult>;
   activate?: () => void;
   stop(options?: RealtimeVoiceCloseOptions & { emitClosed?: boolean }): void | Promise<void>;
-  markConsultsStopped?: () => void;
+  markConsultsStopped?: (runId: string | null) => () => void;
   setVideoEnabled?: (enabled: boolean) => Promise<void>;
   switchCamera?: (videoDeviceId: string | undefined) => Promise<void>;
 };
@@ -353,6 +353,7 @@ export async function submitRealtimeTalkConsult(params: {
   callId: string;
   relaySessionId?: string;
   submitAbortResult?: boolean;
+  onRun?: (runId: string) => void;
   isStopped?: () => boolean;
   signal?: AbortSignal;
   detachSignal?: AbortSignal;
@@ -423,6 +424,7 @@ export async function submitRealtimeTalkConsult(params: {
       args,
       ...(params.relaySessionId ? { relaySessionId: params.relaySessionId } : {}),
     });
+    params.onRun?.(run.runId);
     ctx.callbacks.onConsultRun?.({ runId: run.runId, sessionKey: ctx.sessionKey });
     if (params.signal?.aborted) {
       abortRun();
