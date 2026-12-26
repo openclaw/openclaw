@@ -4,7 +4,6 @@ import {
   hasOutboundReplyContent,
   isFastModeAutoProgressPayload,
 } from "openclaw/plugin-sdk/reply-payload";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAskUserPromptPending } from "../../agents/tools/ask-user-tool.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
@@ -548,7 +547,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     const sourceReplyDelivered = state.getDispatchReplyOperation()?.sourceReplyDelivered === true;
     const visibleReplyDelivered = state.getObservedReplyDelivery() || sourceReplyDelivered;
     if (
-      (!ownsFailure && !didDeliverVisiblePartialReply && !visibleReplyDelivered) ||
+      (!ownsFailure && !didDeliverVisiblePartialReply && !sourceReplyDelivered) ||
       isDispatchOperationAborted()
     ) {
       throw error;
@@ -568,26 +567,26 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
       failureKind: diagnosticErrorFailureKind(error),
       httpStatus: diagnosticHttpStatusCode(error),
     });
-    if (sourceReplyDelivered) {
+    if (sourceReplyDelivered && !didDeliverVisiblePartialReply) {
       await state.markObservedReplyDelivery().catch((err: unknown) => {
         logVerbose(`observed reply delivery callback failed: ${formatErrorMessage(err)}`);
       });
     }
     failDispatchReplyOperation(error, "failed");
-    if (visibleReplyDelivered) {
+    const completion = state.replyOperationRunState.replyCompletion;
+    if (
+      !didDeliverVisiblePartialReply &&
+      (visibleReplyDelivered ||
+        !isRequiredReplyExpectation(completion?.expectation) ||
+        completion?.outcome === "blocked" ||
+        state.suppressDelivery)
+    ) {
       return undefined;
     }
-    if (didDeliverVisiblePartialReply) {
-      return buildTerminalAgentRunFailureReplyPayload({
-        replyExpectation: state.replyOperationRunState.replyCompletion?.expectation ?? "required",
-        visibleReplyDelivered: true,
-      });
-    }
-    return isRequiredReplyExpectation(state.replyOperationRunState.replyCompletion?.expectation) &&
-      state.replyOperationRunState.replyCompletion?.outcome !== "blocked" &&
-      !state.suppressDelivery
-      ? { text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT, isError: true }
-      : undefined;
+    return buildTerminalAgentRunFailureReplyPayload({
+      replyExpectation: completion?.expectation ?? "required",
+      visibleReplyDelivered: didDeliverVisiblePartialReply,
+    });
   });
   try {
     if (isDispatchOperationAborted()) {

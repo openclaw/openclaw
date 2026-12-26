@@ -296,6 +296,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
   it.each([
     { delivery: "tool", mode: "automatic", fails: true },
     { delivery: "tool", mode: "message_tool_only", fails: true },
+    { delivery: "partial+tool", mode: "automatic", fails: true },
     { delivery: "none", mode: "automatic", fails: true },
     { delivery: "tool", mode: "message_tool_only", fails: false },
     { delivery: "text", mode: "automatic", fails: false },
@@ -306,8 +307,10 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       const params = createVisibleDispatchParams(
         async (_ctx, options) => {
           await options?.turnAdoptionLifecycle?.onAdopted();
-          if (delivery === "tool") {
-            // The transport has settled the source send, before dispatch observes completion.
+          if (delivery === "partial+tool") {
+            await options?.onPartialReply?.({ text: "partial" });
+          }
+          if (delivery === "tool" || delivery === "partial+tool") {
             options?.replyOperation?.markSourceReplyDelivered();
           }
           options?.onAgentRunTerminalOutcome?.("completed");
@@ -322,6 +325,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
           replyOptions: {
             ...adoptedOptions(),
             onObservedReplyDelivery,
+            onPartialReply: vi.fn(),
             sourceReplyDeliveryMode: mode,
           },
         },
@@ -343,6 +347,9 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
               })
             : { text: "direct answer" },
         );
+        if (delivery === "partial+tool") {
+          expect(onObservedReplyDelivery).not.toHaveBeenCalled();
+        }
       }
       const warnings = await resolverWarnings();
       expect(warnings).toHaveLength(fails ? 1 : 0);
@@ -387,6 +394,20 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       expect(warnings[0]).not.toContain(secret);
     },
   );
+
+  it("rethrows an error before the run when only a reset hook message was delivered", async () => {
+    const resolverError = new Error("session preparation failed");
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      await options?.onObservedReplyDelivery?.();
+      throw resolverError;
+    };
+
+    await expect(
+      dispatchReplyFromConfig(
+        createVisibleDispatchParams(replyResolver, { replyOptions: adoptedOptions() }),
+      ),
+    ).rejects.toBe(resolverError);
+  });
 
   it("rethrows post-run dispatch errors after a completed run with no visible reply", async () => {
     const resolverError = new Error("final delivery failed after completion");

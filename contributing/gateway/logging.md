@@ -141,7 +141,8 @@ When reply dispatch recovers from a resolver exception, the Gateway logs a
 includes the redacted cause in `error.message`, the run ID as supplied (if
 present), whether a completed reply was delivered, the error category and, when
 recognized, the failure kind or HTTP status. A confirmed final reply gets no
-duplicate failure notice. A reply cut off mid-response still gets a notice.
+duplicate failure notice unless part of a streamed reply was also visible.
+A reply cut off mid-response still gets a notice.
 
 The terminal `message.dispatch.completed` and `message.processed` diagnostics
 retain the failure outcome, identifiers, and timing. At the default `info` file
