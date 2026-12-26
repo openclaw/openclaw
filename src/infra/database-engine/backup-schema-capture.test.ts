@@ -3150,6 +3150,123 @@ it.skipIf(!connection).each(["running", "failed", "rolled-back", "succeeded"] as
     }),
 );
 
+it.skipIf(!connection).each(["before-cleanup", "between-stores"] as const)(
+  "reports interrupted state restores without losing capture outcomes (%s)",
+  (interruption) =>
+    withSeededAgent(async (seeded) => {
+      const { state, client, config, agentPath, namespaces } = seeded;
+      await state.writeConfig({
+        database: {
+          ...config.database,
+          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
+        },
+      });
+      const otherPath = path.join(state.agentDir("other"), "openclaw-agent.sqlite");
+      await fs.mkdir(path.dirname(otherPath), { recursive: true });
+      const other = await databaseBackup.clonePostgresUpgrade(agentPath, otherPath, config);
+      namespaces.add(other.namespace);
+      registerOpenClawAgentDatabase({
+        agentId: "other",
+        path: otherPath,
+        env: state.env,
+        schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+      });
+      await closeOpenClawStateDatabaseAsync();
+      const selected = [];
+      const kept = [];
+      for (const file of [agentPath, otherPath]) {
+        selected.push(
+          await legacyAgentCapture(
+            { client, namespaces, agentPath: file },
+            "2000-01-01T00:00:00.000Z",
+          ),
+        );
+        kept.push(await captureDoctorServer({ anchorPath: file, namespaces }));
+      }
+      const ids = selected.map((copy) => copy.id);
+      const preview = await backupPostgresCleanupCommand(
+        createTestRuntime(),
+        { dryRun: true, remove: ids },
+        state.env,
+      );
+      expect(preview.copies.filter((copy) => copy.status === "candidate")).toHaveLength(2);
+      const statePath = state.statePath("state", "openclaw.sqlite");
+      const original = await fs.readFile(statePath);
+      const retained = path.join(path.dirname(statePath), ".openclaw-restore-interrupted");
+      const displaced = path.join(retained, "displaced");
+      const interruptPublication = async () => {
+        await closeOpenClawStateDatabaseAsync();
+        await fs.mkdir(retained);
+        await fs.rename(statePath, displaced);
+        await fs.copyFile(displaced, statePath);
+      };
+      if (interruption === "before-cleanup") {
+        await interruptPublication();
+      }
+      const prune = databaseBackup.prunePostgresSchemaCaptures;
+      const completed: string[] = [];
+      using retirement = vi
+        .spyOn(databaseBackup, "prunePostgresSchemaCaptures")
+        .mockImplementation(async (...args) => {
+          const result = await prune(...args);
+          completed.push(...(args[1].legacySelection?.keys() ?? []));
+          await interruptPublication();
+          return result;
+        });
+      const runtime = createTestRuntime();
+      const result = await backupPostgresCleanupCommand(
+        runtime,
+        { yes: true, remove: ids, json: true },
+        state.env,
+      );
+      const expectedRemoved = interruption === "between-stores" ? 1 : 0;
+      expect(retirement).toHaveBeenCalledTimes(expectedRemoved);
+      expect(result.complete).toBe(false);
+      expect(result.error).toContain("Keep that directory");
+      expect(result.error).toContain("#interrupted-state-restore");
+      expect(result.copies.filter((copy) => copy.status === "removed")).toHaveLength(
+        expectedRemoved,
+      );
+      const untouched = selected.filter((copy) => !completed.includes(copy.directory));
+      expect(
+        result.copies
+          .filter((copy) => copy.status === "not-attempted")
+          .map((copy) => copy.captureId)
+          .toSorted(),
+      ).toEqual(untouched.map((copy) => copy.id).toSorted());
+      for (const copy of untouched) {
+        expect(result.copies.find((item) => item.captureId === copy.id)).toMatchObject({
+          status: "not-attempted",
+          reason: "interrupted-state-restore",
+          nextStep: result.error,
+        });
+        expect(await present(copy.directory)).toBe(true);
+        expect(await schemaExists(client, copy.schema)).toBe(true);
+      }
+      const removedBytes = preview.copies.reduce(
+        (sum, copy) =>
+          sum + (copy.directory && completed.includes(copy.directory) ? (copy.bytes ?? 0) : 0),
+        0,
+      );
+      expect(result.removedBytes).toBe(removedBytes);
+      expect(
+        result.copies
+          .filter((copy) => copy.status === "removed")
+          .reduce((sum, copy) => sum + (copy.bytes ?? 0), 0),
+      ).toBe(removedBytes);
+      expect(await fs.readFile(displaced)).toEqual(original);
+      expect(await fs.readFile(statePath)).toEqual(original);
+      for (const copy of kept) {
+        expect(await present(copy.directory)).toBe(true);
+        expect(await schemaExists(client, copy.schema)).toBe(true);
+      }
+      expect(runtime.log).toHaveBeenCalledWith(
+        expect.stringContaining("interrupted-state-restore"),
+      );
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+    }),
+);
+
 it.skipIf(!connection)(
   "previews legacy PostgreSQL copies and retires only confirmed, verified IDs",
   () =>

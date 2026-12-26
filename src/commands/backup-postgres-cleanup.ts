@@ -31,6 +31,7 @@ import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js"
 import { getUpdateRunHistoryStatusAsync } from "../infra/update-run-reader.js";
 import {
   assertUpdateRecoveryAdmission,
+  InterruptedStateRestoreError,
   readUpdateRecoveryAdmissionFactsAsync,
 } from "../infra/update-run-recovery-admission.js";
 import { isUpdateRecoveryPending } from "../infra/update-run-recovery-schema.js";
@@ -174,10 +175,17 @@ async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
 type StoreInventory = Awaited<ReturnType<typeof readStores>>;
 
 async function recoveryBlock(env: NodeJS.ProcessEnv): Promise<RecoveryBlock | undefined> {
-  await assertUpdateRecoveryAdmission({ env });
+  try {
+    await assertUpdateRecoveryAdmission({ env });
+  } catch (error) {
+    if (!(error instanceof InterruptedStateRestoreError)) {
+      throw error;
+    }
+    return { reason: "interrupted-state-restore", nextStep: sanitizeTerminalText(error.message) };
+  }
   const facts = await readUpdateRecoveryAdmissionFactsAsync({ env });
   if (!facts) {
-    return "unreadable-update-history";
+    return updateHistoryBlock("unreadable-update-history");
   }
   const { activeRun, lastRun } = await getUpdateRunHistoryStatusAsync({ env }, { current: true });
   if (
@@ -186,14 +194,14 @@ async function recoveryBlock(env: NodeJS.ProcessEnv): Promise<RecoveryBlock | un
     lastRun?.finishedAtMs === null ||
     isUpdateDoctorLintPass(env)
   ) {
-    return "update-or-recovery-pending";
+    return updateHistoryBlock("update-or-recovery-pending");
   }
   if (
     lastRun?.status === "failed" ||
     lastRun?.status === "rolled-back" ||
     (lastRun?.status === "succeeded" && !isUpdateRunVerificationConfirmed(lastRun.verification))
   ) {
-    return "unverified-update";
+    return updateHistoryBlock("unverified-update");
   }
   return undefined;
 }
@@ -337,17 +345,23 @@ const recoveryAdvice = {
     "Restore access to the update history and run openclaw update status before previewing again with --dry-run.",
 };
 
-type RecoveryBlock = keyof typeof recoveryAdvice;
+type RecoveryBlock = {
+  reason: keyof typeof recoveryAdvice | "interrupted-state-restore";
+  nextStep: string;
+};
+
+function updateHistoryBlock(reason: keyof typeof recoveryAdvice): RecoveryBlock {
+  return { reason, nextStep: recoveryAdvice[reason] };
+}
 
 type ReportCopy = Omit<Copy, "store" | "directory" | "schema"> &
   Partial<Pick<Copy, "store" | "directory" | "schema">>;
 
-function blockedUpdateOutcome(captureId: string, reason: RecoveryBlock): ReportCopy {
+function blockedRecoveryOutcome(captureId: string, block: RecoveryBlock): ReportCopy {
   return {
     captureId,
     status: "not-attempted",
-    reason,
-    nextStep: recoveryAdvice[reason],
+    ...block,
   };
 }
 
@@ -383,11 +397,11 @@ async function removeSelected(
       if (block) {
         for (const copy of selected) {
           if (copy.status === "not-attempted") {
-            copy.reason = block;
-            copy.nextStep = recoveryAdvice[block];
+            copy.reason = block.reason;
+            copy.nextStep = block.nextStep;
           }
         }
-        return recoveryAdvice[block];
+        return block.nextStep;
       }
       const assertCurrent = async () => {
         authority.assertCurrent();
@@ -545,21 +559,26 @@ export async function backupPostgresCleanupCommand(
       authority?.assertCurrent();
       const block = selection.postgres?.serverRecoveryCaptures
         ? await recoveryBlock(env)
-        : "server-captures-disabled";
-      if (authority && block && block !== "server-captures-disabled") {
+        : undefined;
+      if (authority && block) {
         return {
           stateDir,
           excludedStores: [],
           dryRun: false,
           complete: false,
-          error: recoveryAdvice[block],
+          error: block.nextStep,
           reclaimableBytes: 0,
           removedBytes: 0,
-          copies: Array.from(ids, (id) => blockedUpdateOutcome(id, block)),
+          copies: Array.from(ids, (id) => blockedRecoveryOutcome(id, block)),
         };
       }
       const scope = await readStores(config, env);
-      const copies = await inventory(config, scope, block, signal);
+      const copies = await inventory(
+        config,
+        scope,
+        selection.postgres?.serverRecoveryCaptures ? block?.reason : "server-captures-disabled",
+        signal,
+      );
       const selected = copies.filter((copy) => ids.has(copy.captureId));
       let refusal: string | undefined;
       for (const id of ids) {
