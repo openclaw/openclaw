@@ -377,7 +377,7 @@ export async function startChatRealtimeSession(
   state.realtimeTalk.update({
     realtimeTalkSession: session,
   });
-  state.beginTalkStop = (key) => session.beginStop(key);
+  state.beginTalkStop = (key, runId) => session.beginStop(key, runId);
   try {
     await session.start();
     return state.realtimeTalk.snapshot.realtimeTalkSession === session ? session : undefined;
