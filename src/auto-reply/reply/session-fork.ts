@@ -48,6 +48,7 @@ type ForkSessionEntryFromParentParams = Omit<ForkSessionFromParentParams, "paren
     };
     parentStoreKeys?: readonly string[];
     sessionStoreKeys?: readonly string[];
+    signal?: AbortSignal;
   };
 
 function resolveParentForkStorePath(
@@ -140,9 +141,11 @@ export async function forkSessionEntryFromParent(
     {
       agentId: params.agentId,
       commitGuard: params.commitGuard,
+      contextOnly: (params.config?.plugins?.slots?.contextEngine ?? "legacy") === "legacy",
       fallbackEntry: params.fallbackEntry,
       parentTarget: normalizeForkTarget(params.parentSessionKey, params.parentStoreKeys),
       sessionTarget: normalizeForkTarget(params.sessionKey, params.sessionStoreKeys),
+      signal: params.signal,
       storePath,
     },
     params.entryPatch,

@@ -376,11 +376,12 @@ export function createGatewayReloadHandlers(
         !reloadPlanNeedsRecovery(remainingPlan) &&
         !(err instanceof PluginRuntimeApplicationError && err.details.runtimeRestorationFailed)
       ) {
+        const { metadata: _metadata, ...pluginLifecycle } = plan.pluginLifecycle;
         throw new PluginRuntimeApplicationError(
           `Plugin runtime application failed during ${surface}: ${formatErrorMessage(err)}`,
           {
-            ...plan.pluginLifecycle,
-            pluginIds: [...plan.pluginLifecycle.pluginIds],
+            ...pluginLifecycle,
+            pluginIds: [...pluginLifecycle.pluginIds],
             generation: getPluginRuntimeGeneration(),
             phase: runtimeCommitted ? "activate" : "prepare",
             committed: runtimeCommitted,
