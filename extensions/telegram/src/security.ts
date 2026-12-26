@@ -1,9 +1,5 @@
 import { createScopedDmSecurityResolver } from "openclaw/plugin-sdk/channel-config-helpers";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
-import {
-  createAllowlistProviderRouteAllowlistWarningCollector,
-  createConditionalWarningCollector,
-} from "openclaw/plugin-sdk/channel-policy";
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveDefaultTelegramAccountId } from "./account-selection.js";
 import type { ResolvedTelegramAccount } from "./accounts.js";
@@ -12,7 +8,7 @@ import {
   resolveTelegramDirectToolPolicy,
   resolveTelegramScopedGroupConfig,
 } from "./group-config-helpers.js";
-import { collectTelegramSecurityAuditFindings } from "./security-audit.js";
+import { telegramSecurityReporting } from "./security-reporting.js";
 
 const resolveTelegramDmPolicy = createScopedDmSecurityResolver<ResolvedTelegramAccount>({
   channelKey: "telegram",
@@ -20,33 +16,6 @@ const resolveTelegramDmPolicy = createScopedDmSecurityResolver<ResolvedTelegramA
   resolveAllowFrom: (account) => account.config.allowFrom,
   policyPathSuffix: "dmPolicy",
   normalizeEntry: (raw) => raw.replace(/^(telegram|tg):/i, ""),
-});
-
-const collectTelegramSecurityWarnings =
-  createAllowlistProviderRouteAllowlistWarningCollector<ResolvedTelegramAccount>({
-    providerConfigPresent: (cfg) => cfg.channels?.telegram !== undefined,
-    resolveGroupPolicy: (account) => account.config.groupPolicy,
-    resolveRouteAllowlistConfigured: (account) =>
-      Boolean(account.config.groups) && Object.keys(account.config.groups ?? {}).length > 0,
-    restrictSenders: {
-      surface: "Telegram groups",
-      openScope: "any member in allowed groups",
-      groupPolicyPath: "channels.telegram.groupPolicy",
-      groupAllowFromPath: "channels.telegram.groupAllowFrom",
-    },
-    noRouteAllowlist: {
-      surface: "Telegram groups",
-      routeAllowlistPath: "channels.telegram.groups",
-      routeScope: "group",
-      groupPolicyPath: "channels.telegram.groupPolicy",
-      groupAllowFromPath: "channels.telegram.groupAllowFrom",
-    },
-  });
-const collectTelegramOpenGroupFindings = createConditionalWarningCollector.findings({
-  collectWarnings: collectTelegramSecurityWarnings,
-  checkId: "channels.telegram.groups.open",
-  severity: "warn",
-  title: "Telegram security warning",
 });
 
 export const telegramSecurityAdapter = {
@@ -64,6 +33,5 @@ export const telegramSecurityAdapter = {
     resolveDmRoute: (ctx) =>
       resolveTelegramSecurityDmRoute(resolveDefaultTelegramAccountId(ctx.cfg), ctx),
   },
-  collectWarnings: collectTelegramOpenGroupFindings,
-  collectAuditFindings: collectTelegramSecurityAuditFindings,
+  ...telegramSecurityReporting,
 } satisfies NonNullable<ChannelPlugin<ResolvedTelegramAccount>["security"]>;
