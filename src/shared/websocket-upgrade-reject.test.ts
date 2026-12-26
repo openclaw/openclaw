@@ -9,6 +9,7 @@ import {
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import {
+  observeWebSocketUpgrade,
   rejectWebSocketUpgrade,
   type WebSocketUpgradeRejection,
 } from "../shared/websocket-upgrade-reject.js";
@@ -109,7 +110,11 @@ describe("rejectWebSocketUpgrade", () => {
       reason: "WebSocket Required",
       headers: { Upgrade: "websocket", "Retry-After": "1" },
     };
+    const finish = vi.fn();
+    const complete = observeWebSocketUpgrade(socket, finish);
     rejectWebSocketUpgrade(socket, rejection);
+    complete();
+    expect(finish).not.toHaveBeenCalled();
     expect(response).toBe(
       "HTTP/1.1 426 WebSocket Required\r\nConnection: close\r\n" +
         "Upgrade: websocket\r\nRetry-After: 1\r\n\r\n",
@@ -117,6 +122,7 @@ describe("rejectWebSocketUpgrade", () => {
     expect(socket.destroyed).toBe(false);
     flush();
     await closed;
+    expect(finish.mock.calls).toEqual([[426, false]]);
     expect(socket.destroyed).toBe(true);
   });
 

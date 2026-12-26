@@ -8,14 +8,40 @@ export type WebSocketUpgradeRejection = {
   headers?: Record<string, string>;
 };
 
-const upgradeStatus = new WeakMap<Pick<Duplex, "end" | "destroy">, number>();
+type UpgradeObserver = {
+  rejection?: number;
+  finish: (status: number | undefined, failed: boolean) => void;
+};
+const upgrades = new WeakMap<Pick<Duplex, "end" | "destroy">, UpgradeObserver>();
 
-export function markWebSocketUpgradeAccepted(socket: Duplex) {
-  upgradeStatus.set(socket, 101);
+export function observeWebSocketUpgrade(
+  socket: Duplex & { readonly bytesWritten?: number },
+  finish: UpgradeObserver["finish"],
+) {
+  const before = socket.bytesWritten;
+  const observer: UpgradeObserver = {
+    finish(status, failed) {
+      if (upgrades.delete(socket)) {
+        socket.off("close", onClose);
+        finish(status, failed);
+      }
+    },
+  };
+  const onClose = () => observer.finish(observer.rejection, true);
+  upgrades.set(socket, observer);
+  socket.once("close", onClose);
+  return () => {
+    if (!observer.rejection) {
+      observer.finish(
+        undefined,
+        (socket.destroyed || socket.writableEnded) && socket.bytesWritten === before,
+      );
+    }
+  };
 }
 
-export function getWebSocketUpgradeStatus(socket: Duplex): number | undefined {
-  return upgradeStatus.get(socket);
+export function markWebSocketUpgradeAccepted(socket: Duplex) {
+  upgrades.get(socket)?.finish(101, false);
 }
 
 export function rejectWebSocketUpgrade(
@@ -35,9 +61,15 @@ export function rejectWebSocketUpgrade(
     "",
     params.body?.text ?? "",
   ].join("\r\n");
+  const observer = upgrades.get(socket);
+  if (observer) {
+    observer.rejection = params.status;
+  }
   try {
-    socket.end(response, () => socket.destroy());
-    upgradeStatus.set(socket, params.status);
+    socket.end(response, () => {
+      observer?.finish(params.status, false);
+      socket.destroy();
+    });
   } catch (error) {
     socket.destroy();
     throw error;

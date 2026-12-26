@@ -2,6 +2,7 @@ import { createServer as createHttpServer, type Server as HttpServer } from "nod
 import { createServer as createHttpsServer } from "node:https";
 import { runHttpConnectionRequest } from "../infra/http-request-lifecycle.js";
 import { createGatewayHttpRequestHandler } from "./server-http-request.js";
+import { runWithGatewayHttpTrace } from "./server-http-trace.js";
 import type { GatewayHttpRequestHandler, GatewayHttpServerOptions } from "./server-http.types.js";
 
 const requestHandlers = new WeakMap<HttpServer, GatewayHttpRequestHandler>();
@@ -27,9 +28,10 @@ export function createGatewayHttpServer(opts: GatewayHttpServerOptions): HttpSer
   server.on("connect", (req, socket) => {
     void runHttpConnectionRequest(
       req,
-      async () => {
-        socket.destroy();
-      },
+      () =>
+        runWithGatewayHttpTrace(req, "upgrade", async () => {
+          socket.destroy();
+        }),
       "upgrade",
     );
   });

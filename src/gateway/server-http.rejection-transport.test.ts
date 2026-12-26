@@ -272,6 +272,37 @@ it("continues a traceparent for one HTTP request or upgrade without reusing the 
   expect(end).toHaveBeenLastCalledWith(undefined, true);
 });
 
+it("traces a refused CONNECT without accepting a tunnel", async () => {
+  await using fixture = await startServer({ handleHooksRequest: async () => false });
+  const { startGatewayHttpSpan, end } = observeHttpSpans(fixture);
+  const { socket, response } = fixture.capture();
+  socket.write("CONNECT example.test:443 HTTP/1.1\r\nHost: example.test\r\n\r\n");
+  expect(await response).toBe("");
+  expect(startGatewayHttpSpan).toHaveBeenCalledWith(expect.any(Object), "CONNECT", "http");
+  expect(end.mock.calls).toEqual([[undefined, true]]);
+});
+
+it("does not count a previous response as an upgrade handshake", async () => {
+  await using fixture = await startServer({ handleHooksRequest: reply("first") });
+  const { end } = observeHttpSpans(fixture);
+  fixture.upgrade({
+    shouldEnforcePluginGatewayAuth: () => false,
+    handlePluginUpgrade: async (_req, socket) => {
+      socket.end();
+      return true;
+    },
+  });
+  const { socket, response } = fixture.capture();
+  socket.write("GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  await once(socket, "data");
+  socket.write(websocketRequest);
+  expect(await response).toContain("first");
+  expect(end.mock.calls).toEqual([
+    [200, false],
+    [undefined, true],
+  ]);
+});
+
 it("contains browser socket errors while plugin upgrade routing is pending", async () => {
   const routing = createDeferredCore<Duplex>();
   const releaseRouting = createDeferredCore();

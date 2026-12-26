@@ -7,7 +7,7 @@ import {
 } from "../infra/diagnostic-trace-context.js";
 import { startDiagnosticGatewayHttpSpan } from "../infra/diagnostic-trace-propagation.js";
 import { observeHttpResponseCompletion } from "../infra/http-request-lifecycle.js";
-import { getWebSocketUpgradeStatus } from "../shared/websocket-upgrade-reject.js";
+import { observeWebSocketUpgrade } from "../shared/websocket-upgrade-reject.js";
 
 export async function runWithGatewayHttpTrace(
   req: IncomingMessage,
@@ -25,21 +25,15 @@ export async function runWithGatewayHttpTrace(
   if (!finish) {
     return runWithDiagnosticTraceContext(trace, run);
   }
-  const close = res === "upgrade" ? undefined : observeHttpResponseCompletion(res, finish);
+  const complete =
+    res === "upgrade"
+      ? observeWebSocketUpgrade(req.socket, finish)
+      : observeHttpResponseCompletion(res, finish);
   try {
     await runWithDiagnosticTraceContext(trace, run);
   } finally {
-    if (res === "upgrade") {
-      const socket = req.socket;
-      const status = getWebSocketUpgradeStatus(socket);
-      finish(
-        status,
-        status === undefined &&
-          (socket.destroyed || socket.writableEnded) &&
-          socket.bytesWritten === 0,
-      );
-    } else if (res.destroyed || req.socket.destroyed || res.writableFinished) {
-      close?.();
+    if (res === "upgrade" || res.destroyed || req.socket?.destroyed || res.writableFinished) {
+      complete();
     }
   }
 }
