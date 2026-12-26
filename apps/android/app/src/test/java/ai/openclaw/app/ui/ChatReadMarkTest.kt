@@ -12,16 +12,21 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
@@ -34,6 +39,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -138,6 +144,25 @@ class ChatReadMarkTest {
     )
 
   @Test
+  fun answerBehindAHeldSidebarIsReadWhenItCloses() =
+    verifyReadOnReturn(
+      leave = {
+        composeRule.onRoot().performTouchInput {
+          down(Offset(4f, centerY))
+          moveBy(Offset(60f, 0f))
+          moveBy(Offset(60f, 0f))
+        }
+        composeRule.waitForIdle()
+      },
+      comeBack = {
+        composeRule.onRoot().performTouchInput {
+          moveBy(Offset(-120f, 0f))
+          up()
+        }
+      },
+    )
+
+  @Test
   fun answerBehindTheSearchScreenIsReadWhenItCloses() =
     verifyReadOnReturn(
       leave = {
@@ -164,6 +189,30 @@ class ChatReadMarkTest {
 
   @Test
   fun previousReminderStaysWhileANewChatOpens() = verifyUntouchedByNewChat(markedUnreadAt = 100)
+
+  @Test
+  fun previousAnswerStaysUnreadWhenNewChatIsTappedTwice() {
+    startNewChatFromOverview()
+    open(HomeDestination.Connect)
+    composeRule.onNodeWithText("New chat").performClick()
+    composeRule.waitForIdle()
+    assertNothingMarkedRead()
+  }
+
+  @Test
+  fun previousAnswerStaysUnreadWhileACatalogChatOpens() {
+    select(CHAT)
+    open(HomeDestination.Connect)
+    publishUnread(CHAT)
+    chatOpens = CompletableDeferred()
+    model.requestHomeDestination(HomeDestination.Chat)
+    model.createSessionCatalogEntry("codex")
+    composeRule.waitForIdle()
+    assertNothingMarkedRead()
+    chatOpens.complete(Unit)
+    awaitSelected(NEW_CHAT)
+    assertNothingMarkedRead()
+  }
 
   @Test
   fun previousAnswerIsReadWhenTheNewChatFails() {
@@ -196,16 +245,17 @@ class ChatReadMarkTest {
 
   @Test
   fun notificationOfAnotherChatLeavesThePreviousAnswerUnread() {
-    select(CHAT)
-    leaveApp()
-    publishUnread(CHAT)
-    publishUnread(OTHER_CHAT)
-    val target = ConversationNotificationTarget(gateway.endpoint.stableId, "main", OTHER_CHAT, "run")
-    composeRule.activity.lifecycle.addObserver(
-      LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_START) model.openConversationNotification(target) },
-    )
-    returnToApp()
+    openNotificationWhileItsChatWaits(gateway.endpoint.stableId)
     awaitMarkedRead(OTHER_CHAT)
+  }
+
+  @Test
+  fun notificationOfAnUnavailableGatewayLeavesThePreviousAnswerUnread() {
+    openNotificationWhileItsChatWaits("manual|gone.example|443")
+    composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.onAllNodesWithText("Gateways").fetchSemanticsNodes().isNotEmpty() }
+    assertNothingMarkedRead()
+    open(HomeDestination.Chat)
+    awaitMarkedRead(CHAT)
   }
 
   @Test
@@ -236,6 +286,36 @@ class ChatReadMarkTest {
     assertNothingMarkedRead()
     chatOpens.complete(Unit)
     awaitMarkedRead(BETA_CHAT)
+  }
+
+  @Test
+  fun chatPickedWhileAnAgentOpensIsReadOnScreen() {
+    chatOpens = CompletableDeferred()
+    model.selectChatAgent("beta")
+    select(OTHER_CHAT)
+    publishUnread(OTHER_CHAT)
+    awaitMarkedRead(OTHER_CHAT)
+  }
+
+  @Test
+  fun chatPickedAgainWhileItsAgentOpensIsReadOnScreen() {
+    chatOpens = CompletableDeferred()
+    model.selectChatAgent("beta")
+    val mainChat = runtime.chat.sessionKey.value
+    select(mainChat)
+    publishUnread(mainChat)
+    awaitMarkedRead(mainChat)
+  }
+
+  @Test
+  fun chatOfTheAgentPickedLastIsReadOnScreen() {
+    select(CHAT)
+    chatOpens = CompletableDeferred()
+    model.selectChatAgent("beta")
+    model.selectChatAgent("main")
+    awaitSelected(CHAT)
+    publishUnread(CHAT)
+    awaitMarkedRead(CHAT)
   }
 
   @Test
@@ -297,6 +377,22 @@ class ChatReadMarkTest {
     assertNothingMarkedRead()
   }
 
+  private fun openNotificationWhileItsChatWaits(gatewayStableId: String) {
+    select(CHAT)
+    leaveApp()
+    publishUnread(CHAT)
+    publishUnread(OTHER_CHAT)
+    val target = ConversationNotificationTarget(gatewayStableId, "main", OTHER_CHAT, "run")
+    composeRule.activity.lifecycle.addObserver(
+      LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_START) model.openConversationNotification(target) },
+    )
+    val gatewayOperations = ReflectionHelpers.getField<Mutex>(model, "gatewayConfigOperationMutex")
+    check(gatewayOperations.tryLock())
+    returnToApp()
+    assertNothingMarkedRead()
+    gatewayOperations.unlock()
+  }
+
   private fun dropConnection() {
     gateway.requests
       .last { it.method == "sessions.list" }
@@ -331,7 +427,7 @@ class ChatReadMarkTest {
   }
 
   private fun awaitSelected(key: String) {
-    composeRule.waitUntil(timeoutMillis = 5_000) { runtime.chat.sessionKey.value == key && !runtime.chat.historyLoading.value }
+    composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { runtime.chat.sessionKey.value == key && !runtime.chat.historyLoading.value } }
   }
 
   private fun publishUnread(

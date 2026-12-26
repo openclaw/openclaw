@@ -149,6 +149,7 @@ fun ShellScreen(
       val permanentSidebar = sidebarPanes != null
       // Mode changes discard modal operations and their drag state, not the two content slots.
       val sidebarDrawerState = key(permanentSidebar) { rememberDrawerState(initialValue = DrawerValue.Closed) }
+      var chatCovered by remember(sidebarDrawerState) { mutableStateOf(false) }
       var sidebarRowDragging by remember(sidebarDrawerState) { mutableStateOf(false) }
       val drawerScope = key(sidebarDrawerState) { rememberCoroutineScope() }
       val openSidebar: () -> Unit = {
@@ -200,7 +201,7 @@ fun ShellScreen(
         conversationScreenWasActive = conversationScreenActive
       }
 
-      val chatVisible = nav.activeTab == Tab.Chat && !commandOpen && (permanentSidebar || !sidebarDrawerState.isOpen)
+      val chatVisible = nav.activeTab == Tab.Chat && !commandOpen && !chatCovered
       val visibilityScope = rememberCoroutineScope()
       LifecycleStartEffect(viewModel, runtimeInitialized, chatVisible) {
         val shown =
@@ -269,6 +270,7 @@ fun ShellScreen(
           drawerState = sidebarDrawerState,
           sidebarPanes = sidebarPanes,
           sidebarBand = foldBounds.sidebarBand,
+          onDrawerShownChange = { chatCovered = it },
           gesturesEnabled = !sidebarRowDragging,
           drawerContent = {
             OpenClawSidebar(

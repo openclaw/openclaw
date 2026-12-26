@@ -58,6 +58,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -970,7 +971,7 @@ class ChatController internal constructor(
   }
 
   private var chatVisible = false
-  private val chatOpenings = mutableSetOf<Job>()
+  private var chatOpening: Job? = null
 
   // One acknowledgement per unread episode: the pending flag clears when the
   // server-confirmed read (unread=false) arrives, so fresh activity on the open
@@ -2508,7 +2509,7 @@ class ChatController internal constructor(
 
   /** Starts a fresh chat for the active gateway session key. */
   fun startNewChat(worktree: Boolean = false) {
-    trackChatOpening(scope.launch { startNewChatAwait(worktree = worktree) })
+    scope.launch(start = CoroutineStart.UNDISPATCHED) { startNewChatAwait(worktree = worktree) }
   }
 
   /** Starts a fresh chat and returns whether the gateway created the session. */
@@ -2538,6 +2539,7 @@ class ChatController internal constructor(
     if (!_isCreatingSession.compareAndSet(false, true)) {
       return false
     }
+    trackChatOpening(createContext.job)
     val lease = captureRequestLease(createGatewayScope)
 
     // History refreshes do not cancel New. Selection, known parent identity,
@@ -3203,7 +3205,10 @@ class ChatController internal constructor(
     val owner = normalizeSessionSelectionOwner(key, ownerAgentId)
     val generation =
       synchronized(gatewayScopeApplyLock) {
-        if (rememberSelection) rememberSelectedChatSession(key, owner)
+        if (rememberSelection) {
+          chatOpening = null
+          rememberSelectedChatSession(key, owner)
+        }
         if (key == _sessionKey.value && owner == _sessionOwnerAgentId.value) {
           unreadActivationObserved = false
           null
@@ -3230,9 +3235,9 @@ class ChatController internal constructor(
   }
 
   internal fun trackChatOpening(opening: Job) {
-    synchronized(gatewayScopeApplyLock) { chatOpenings += opening }
+    synchronized(gatewayScopeApplyLock) { chatOpening = opening }
     opening.invokeOnCompletion {
-      synchronized(gatewayScopeApplyLock) { chatOpenings -= opening }
+      synchronized(gatewayScopeApplyLock) { if (chatOpening === opening) chatOpening = null }
       acknowledgeSelectedSession()
     }
   }
@@ -9271,7 +9276,7 @@ class ChatController internal constructor(
       }
       val markedUnreadAt = entry.markedUnreadAt
       if (markedUnreadAt != null && markedUnreadAt != unreadActivationMarkedUnreadAt) return
-      if (entry.unread != true || !connected || unreadPatchRequested || !chatVisible || chatOpenings.isNotEmpty()) return
+      if (entry.unread != true || !connected || unreadPatchRequested || !chatVisible || chatOpening != null) return
       unreadPatchRequested = true
     }
     // Native app and Gateway releases can skew. Only current Gateways accept

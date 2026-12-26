@@ -81,6 +81,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -1106,7 +1108,15 @@ class MainViewModel internal constructor(
   fun setVoiceScreenActive(active: Boolean): Unit = ensureRuntime().setVoiceScreenActive(active)
 
   internal fun setChatVisible(visible: Boolean) {
-    runtimeRef.value?.chat?.setChatVisible(visible)
+    val leavingChat = _requestedHomeDestination.value.let { it == HomeDestination.Connect || it == HomeDestination.Settings }
+    runtimeRef.value?.chat?.setChatVisible(visible && !leavingChat)
+  }
+
+  private fun trackChatOpening(opening: Job) {
+    viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+      val runtime = runtimeRef.filterNotNull().first()
+      runtime.chat.trackChatOpening(opening)
+    }
   }
 
   /** Routes assistant intents into chat, either as a draft or queued auto-send prompt. */
@@ -1214,7 +1224,7 @@ class MainViewModel internal constructor(
           return@launchGatewayConnectionOperation
         }
       }
-    }
+    }.also(::trackChatOpening)
   }
 
   internal fun consumeChatDraft(
@@ -1539,6 +1549,7 @@ class MainViewModel internal constructor(
       Toast.makeText(nodeApp, nativeString("Gateway unavailable"), Toast.LENGTH_LONG).show()
       requestedSettingsRouteState.value = SettingsRoute.Gateway
       _requestedHomeDestination.value = HomeDestination.Settings
+      setChatVisible(false)
     }
 
   fun setGatewayConnectionEnabled(
@@ -1565,7 +1576,7 @@ class MainViewModel internal constructor(
   private fun launchGatewayConnectionOperation(
     quickSwitch: Boolean = false,
     action: suspend (NodeRuntime, NodeRuntime.GatewayConnectionOperation) -> Unit,
-  ) {
+  ): Job {
     val createIntent = {
       val processIntent = resumeNodeServiceForConnection()
       val sequence = gatewayConfigOperationSeq.incrementAndGet()
@@ -1574,8 +1585,8 @@ class MainViewModel internal constructor(
     }
     // Preserve resume-before-startup for existing callers; a rejected quick switch has no service intent.
     val existingCallerIntent = if (quickSwitch) null else createIntent()
-    // Publish owner-held admission before dispatch: returning Unit never means the handoff completed.
-    viewModelScope.launch(Dispatchers.Default, start = if (quickSwitch) CoroutineStart.UNDISPATCHED else CoroutineStart.DEFAULT) {
+    // Publish owner-held admission before dispatch: returning never means the handoff completed.
+    return viewModelScope.launch(Dispatchers.Default, start = if (quickSwitch) CoroutineStart.UNDISPATCHED else CoroutineStart.DEFAULT) {
       val runtime = ensureRuntime()
       val operation =
         if (quickSwitch) {
@@ -1923,8 +1934,7 @@ class MainViewModel internal constructor(
   }
 
   fun createSessionCatalogEntry(catalogId: String) {
-    val opening = viewModelScope.launch { ensureRuntime().createSessionCatalogEntry(catalogId) }
-    runtimeRef.value?.chat?.trackChatOpening(opening)
+    viewModelScope.launch { ensureRuntime().createSessionCatalogEntry(catalogId) }
   }
 
   fun setSidebarPageOrder(pageIds: List<String>): Unit = prefs.setSidebarPageOrder(pageIds)

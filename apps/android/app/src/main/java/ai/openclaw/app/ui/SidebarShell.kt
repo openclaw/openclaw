@@ -22,7 +22,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Constraints
@@ -85,6 +87,7 @@ internal fun SidebarNavigationShell(
   sidebarPanes: SidebarPaneBounds? = null,
   sidebarBand: IntRect? = null,
   gesturesEnabled: Boolean = true,
+  onDrawerShownChange: (Boolean) -> Unit = {},
   drawerContent: @Composable () -> Unit,
   content: @Composable () -> Unit,
 ) {
@@ -133,6 +136,7 @@ internal fun SidebarNavigationShell(
                 // Consume only the stationary band's vertical displacement. Recalculating
                 // insets on the sliding sheet turns its offset into changing content padding.
                 .consumeWindowInsets(bandInsets)
+                .onGloballyPositioned { onDrawerShownChange(!it.boundsInWindow().isEmpty) }
                 .testTag("sidebar-drawer"),
           ) {
             // The closed empty sheet retains real measured anchors in permanent mode.
