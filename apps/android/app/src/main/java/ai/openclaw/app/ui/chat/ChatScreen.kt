@@ -10,7 +10,6 @@ import ai.openclaw.app.NodeApp
 import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.R
-import ai.openclaw.app.SHARED_AUDIO_DOCUMENT_MIME_TYPES
 import ai.openclaw.app.SessionCatalog
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatCommandEntry
@@ -438,6 +437,7 @@ internal fun ChatScreen(
   val thinkingLevel by viewModel.chatThinkingLevel.collectAsState()
   val thinkingLevelSelection by viewModel.chatThinkingLevelSelection.collectAsState()
   val streamingAssistant by viewModel.chatStreamingAssistant.collectAsState()
+  val refreshingReplies by viewModel.chatRefreshingReplies.collectAsState()
   val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
   val approvalInbox by viewModel.execApprovalInbox.collectAsState()
@@ -826,6 +826,7 @@ internal fun ChatScreen(
   fun importPickedMedia(
     lease: ChatComposerMediaLease,
     uris: List<android.net.Uri>,
+    maxAttempts: Int = uris.size,
   ) {
     if (uris.isEmpty()) {
       composerState.cancelMediaAcquisition(lease.authorizationId)
@@ -833,27 +834,14 @@ internal fun ChatScreen(
     }
     val importOwner =
       if (shouldMigrateComposerDraft(lease.owner, currentPickerOwner, currentPickerMainSessionKey)) currentPickerOwner else lease.owner
-    viewModel.importChatComposerAttachments(
-      owner = importOwner,
-      mediaAuthorizationId = lease.authorizationId,
-      mainSessionKey = currentPickerMainSessionKey,
-      expectedCount = uris.size,
-    ) {
-      uris.take(CHAT_COMPOSER_MAX_ATTACHMENTS).mapNotNull { uri ->
-        try {
-          loadPickedMediaOrDocumentAttachment(resolver, uri)
-        } catch (err: CancellationException) {
-          throw err
-        } catch (_: Exception) {
-          null
-        }
-      }
+    viewModel.importChatComposerAttachments(importOwner, lease.authorizationId, currentPickerMainSessionKey, uris, maxAttempts) { uri ->
+      loadPickedMediaOrDocumentAttachment(resolver, uri)
     }
   }
   val pickImages =
     rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(CHAT_COMPOSER_MAX_ATTACHMENTS)) { uris ->
       val lease = imagePickerOwnerCheckpoint.consume() ?: return@rememberLauncherForActivityResult
-      importPickedMedia(lease, uris)
+      importPickedMedia(lease, uris, maxAttempts = CHAT_COMPOSER_MAX_ATTACHMENTS)
     }
   val pickMediaOrDocument =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -894,36 +882,24 @@ internal fun ChatScreen(
   }
 
   val shareImportNotice =
-    when (attachmentNotices[composerOwner]) {
-      ChatComposerAttachmentNotice.Attachment -> {
-        NativeText.Resource(source = "Could not stage an attachment for sending.", formatArgs = emptyList())
+    attachmentNotices[composerOwner]?.let(::attachmentOmissionGuidance) ?: when {
+      sendMessageTooLong -> {
+        joinedNativeText(
+          separator = " ",
+          parts =
+            listOf(
+              chatOutboxQueueFailureText(),
+              verbatimText("${inputDrafts[composerOwner].length}/$CHAT_COMPOSER_MAX_SEND_CHARS"),
+            ),
+        )
       }
 
-      ChatComposerAttachmentNotice.Image -> {
-        nativeText("Some shared images were omitted or could not be added.")
+      sendCheckpointFull -> {
+        chatOutboxQueueFailureText()
       }
 
-      null -> {
-        when {
-          sendMessageTooLong -> {
-            joinedNativeText(
-              separator = " ",
-              parts =
-                listOf(
-                  chatOutboxQueueFailureText(),
-                  verbatimText("${inputDrafts[composerOwner].length}/$CHAT_COMPOSER_MAX_SEND_CHARS"),
-                ),
-            )
-          }
-
-          sendCheckpointFull -> {
-            chatOutboxQueueFailureText()
-          }
-
-          else -> {
-            null
-          }
-        }
+      else -> {
+        null
       }
     }
 
@@ -972,10 +948,12 @@ internal fun ChatScreen(
       // have been merged together, and disposal before this point leaves the head for retry.
       inputDrafts[ownerSnapshot] =
         mergeSharedChatText(sharedText = staged.text, currentInput = inputDrafts[ownerSnapshot])
-      val admissionOmissions = composerState.addAttachments(ownerSnapshot, staged.attachments)
-      composerState.reportAttachmentOmission(
+      composerState.addAttachments(
         ownerSnapshot,
-        staged.failedAttachmentCount + staged.droppedAttachmentCount + admissionOmissions,
+        staged.attachments,
+        omittedBeforeAdmission = staged.failedAttachmentCount + staged.droppedAttachmentCount,
+        unsupportedCount = staged.unsupportedAttachmentCount,
+        unreadableMetadataCount = staged.unreadableMetadataCount,
       )
       viewModel.acknowledgeChatShareDraft(share.id, ownerSnapshot)
     }
@@ -1155,6 +1133,7 @@ internal fun ChatScreen(
     pendingToolCalls = pendingToolCalls,
     questions = sessionQuestions,
     streamingAssistant = streamingAssistant,
+    refreshingReplies = refreshingReplies,
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
     outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings },
@@ -1423,7 +1402,7 @@ internal fun ChatScreen(
           }
         },
         onPickFile = {
-          pickAttachment(filePickerOwnerCheckpoint) { pickMediaOrDocument.launch(SHARED_AUDIO_DOCUMENT_MIME_TYPES) }
+          pickAttachment(filePickerOwnerCheckpoint) { pickMediaOrDocument.launch(arrayOf("*/*")) }
         },
         onLocation = { location ->
           if (attachmentPicker.admit(opening)) {
@@ -1930,6 +1909,7 @@ private fun ChatMessageList(
   pendingToolCalls: List<ChatPendingToolCall>,
   questions: List<ChatQuestionPrompt>,
   streamingAssistant: ChatController.StreamingAssistant?,
+  refreshingReplies: List<ChatController.ReplyRefresh>,
   healthOk: Boolean,
   gatewayOffline: Boolean,
   outboxItems: List<ChatOutboxItem>,
@@ -1962,8 +1942,14 @@ private fun ChatMessageList(
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
-  val streamingAssistantText = streamingAssistant?.text
+  val readerKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|")
   val history = remember(messages, sessionKey, mainSessionKey) { prepareChatHistory(messages, sessionKey, mainSessionKey) }
+  val anchors = rememberChatReaderAnchors(readerKey)
+  val reply =
+    key(fullMessageOwner, selectionGeneration) {
+      anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, refreshingReplies)
+    }
+  val streamingAssistantText = reply?.text
   val indicatorVisible = activeRunCount > 0
   val workingRunTracker = remember(sessionKey) { ChatWorkingRunTracker(sessionKey) }
   val workingRun =
@@ -2003,7 +1989,8 @@ private fun ChatMessageList(
     }
   val readerScroll =
     rememberChatReaderScrollController(
-      sessionKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|"),
+      sessionKey = readerKey,
+      anchors = anchors,
       timeline = timeline,
       historyLoading = historyLoading,
       localSendAdmission = localSendAdmission,
@@ -2047,7 +2034,7 @@ private fun ChatMessageList(
         ) { visibleContent, disclosure ->
           val codeReaderFor =
             key(fullMessageOwner, selectionGeneration, sessionKey) {
-              rememberChatCodeReaderForRow(messages, streamingAssistant, fullMessageOwner, activeRunCount, visibleContent)
+              rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
             }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             LazyColumn(
@@ -3875,6 +3862,28 @@ private fun ChatComposer(
       }
     }
   }
+}
+
+private fun attachmentOmissionGuidance(reasons: Set<ChatComposerAttachmentNotice>): NativeText {
+  val parts =
+    buildList {
+      if (ChatComposerAttachmentNotice.UnsupportedType in reasons) {
+        add(nativeText("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file."))
+      }
+      if (ChatComposerAttachmentNotice.UnreadableMetadata in reasons) {
+        add(nativeText("Could not read the file name to determine its type. Select the file again."))
+      }
+      if (ChatComposerAttachmentNotice.Attachment in reasons || ChatComposerAttachmentNotice.Image in reasons) {
+        add(
+          when {
+            isNotEmpty() -> nativeText("Other files could not be added. Check file size limits and try adding them one at a time.")
+            ChatComposerAttachmentNotice.Attachment in reasons -> nativeText("Could not stage an attachment for sending.")
+            else -> nativeText("Some shared images were omitted or could not be added.")
+          },
+        )
+      }
+    }
+  return joinedNativeText(separator = " ", parts = parts)
 }
 
 @Composable

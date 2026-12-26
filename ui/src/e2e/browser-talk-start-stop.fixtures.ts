@@ -1,6 +1,15 @@
 import path from "node:path";
 import type { Page } from "playwright";
 
+export const FAKE_MEDIA_LAUNCH_OPTIONS = {
+  args: [
+    "--use-fake-device-for-media-stream",
+    "--use-fake-ui-for-media-stream",
+    // Keep the Web Audio clock running when the host has no working output device.
+    "--disable-audio-output",
+  ],
+};
+
 export const TALK_READY_HISTORY_MESSAGE = {
   role: "assistant",
   content: "Talk history is ready.",

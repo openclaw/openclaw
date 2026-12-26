@@ -86,7 +86,7 @@ openclaw gateway call node.list --params "{}"
 **Settings → Gateway** lists every paired Gateway. The checkmark marks the focused Gateway; the bolt control on another row keeps its operator session connected too. Only the focused Gateway gets the node session and device commands.
 
 - Credentials, TLS trust, cached chats, and queued messages are stored per Gateway. Swipe a Gateway to **Forget** it and remove all of these.
-- The sidebar footer's Gateway button opens **Add Gateway** or a quick picker. Drafts do not move between Gateways.
+- The sidebar's top-right Gateway button opens **Add Gateway** or a quick picker. Drafts do not move between Gateways.
 - Demo and screenshot mode hide saved Gateways. Scan a QR code or paste a setup code to connect a real Gateway.
 
 ## Discovery paths
@@ -138,7 +138,7 @@ Select a session to chat by text or voice. Tap its title for **Dashboard**.
 - **Message actions**: hold for **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
 - **Reasoning and tools**: reasoning appears only with `/reasoning on` and **Settings → Chat → Show reasoning & tool activity** enabled. **Interrupted** marks a stopped reply. **Output truncated** means the session catalog supplied only part of an imported message.
 - **Link icons**: the Gateway fetches site icons, not the phone. Set `gateway.controlUi.automaticallyFetchFavicons` to `false` to keep the plain link icon.
-- **Diagrams**: fenced `mermaid` blocks render as zoomable diagrams. Local source builds generate the renderer during `pnpm ios:gen`; run `pnpm install` from the repository root first.
+- **Code and diagrams**: tap a long code block or large `mermaid` diagram to open it. Diagrams zoom, and JSON has a tree view.
 
 ### Attachments
 
