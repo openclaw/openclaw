@@ -57,6 +57,57 @@ suite.define(() => {
     });
   });
 
+  it("shows a delayed failure after Escape and refreshes the rail on a Chat agent switch", async () => {
+    await suite.withPage({ viewport: { width: 1180, height: 820 } }, async ({ page }) => {
+      const agents = ["main", "writer"];
+      const gateway = await installMockGateway(page, {
+        methodResponses: {
+          "agents.list": {
+            defaultId: "main",
+            mainKey: "main",
+            scope: "agent",
+            agents: agents.map((id) => ({ id, name: id })),
+          },
+          "cron.list": cronListResponseFixture([
+            ...agents.map((agentId) => ({
+              match: { agentId },
+              response: cronJobsListResponse([
+                sidebarCronJob({ id: agentId + "-job", agentId, name: "Digest" }),
+              ]),
+            })),
+            { response: cronJobsListResponse() },
+          ]),
+        },
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const inbox = page.locator(".sidebar-issues-button");
+      const panel = page.locator("#sidebar-issues-panel");
+      const dot = page.locator(".sidebar-rail .sidebar-automations__failed");
+      await inbox.waitFor();
+      const main = { agentId: "main" };
+      const writer = { agentId: "writer" };
+      expect(await gateway.deferNext("cron.list", main)).toBe(0);
+      await inbox.click();
+      await gateway.waitForRequest("cron.list", { match: main });
+      await panel.waitFor();
+      await page.keyboard.press("Escape");
+      await panel.waitFor({ state: "detached" });
+      expect(await dot.count()).toBe(0);
+      await gateway.resolveDeferred("cron.list");
+      await dot.waitFor();
+      expect(await gateway.deferNext("cron.list", writer)).toBe(0);
+      await page.getByRole("button", { name: /Switch agent/ }).click();
+      await page.locator('.sidebar-agent-menu [data-value="agent:writer"]').click();
+      await gateway.waitForRequest("cron.list", { match: writer });
+      await dot.waitFor({ state: "detached" });
+      await gateway.resolveDeferred("cron.list");
+      await dot.waitFor();
+      expect(await panel.count()).toBe(0);
+      expect(await gateway.getRequests("cron.list", main)).toHaveLength(1);
+      expect(await gateway.getRequests("cron.list", writer)).toHaveLength(1);
+    });
+  });
+
   it("scopes the automation indicator and keeps it through Inbox dismissal", async () => {
     await runSidebarAttentionScopeFlow({
       get artifactDir() {

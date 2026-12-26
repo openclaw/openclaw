@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
+import { createAgentSelectionCapability } from "../app/agent-selection.ts";
 import { createConnectionBootstrapCoordinator } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
@@ -448,6 +449,90 @@ describe("sidebar attention source publication", () => {
     harness.emitEvent("cron", { action: "finished" });
     harness.update({ phase: "reconnecting", client: mockClient(async () => ({})) });
     expect(store.hasFailedAutomation).toBe(false);
+  });
+
+  it("keeps requested automation reads scoped when switching agents with Inbox closed", async () => {
+    vi.useFakeTimers();
+    const writer = pending(cronPage());
+    const scopes: unknown[] = [];
+    const request = inventoryRequest((params) => {
+      const agentId = isRecord(params) && params.agentId;
+      scopes.push(agentId);
+      return agentId === "main" ? cronPage("main-job") : writer.promise;
+    });
+    const harness = gateway(request, true);
+    const selection = createAgentSelectionCapability(harness.gateway, {
+      state: { agentsList: null },
+      subscribe: () => () => undefined,
+    });
+    pendingCleanup.push(() => selection.dispose());
+    store = createStore(harness.gateway, undefined, selection);
+    store.activate(SidebarAttentionStoreOwner, false);
+    selection.set("writer");
+    selection.set("main");
+    expect(scopes).toEqual([]);
+    const close = store.observeAutomations();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.hasFailedAutomation).toBe(true);
+    close?.();
+    selection.set("writer");
+    expect(store.hasFailedAutomation).toBe(false);
+    expect(scopes).toEqual(["main", "writer"]);
+    writer.resolve(cronPage("writer-job", "ok"));
+    await vi.advanceTimersByTimeAsync(0);
+    const finish = (job: ReturnType<typeof eventJob>) =>
+      harness.emitEvent("cron", { action: "finished", jobId: job.id, job });
+    finish(eventJob({ id: "main-job" }));
+    expect(store.hasFailedAutomation).toBe(false);
+    finish(eventJob({ id: "writer-job", agentId: "writer" }));
+    expect(store.hasFailedAutomation).toBe(true);
+    harness.update({ selfUser: { id: "bob", name: "Bob" } });
+    selection.set("main");
+    harness.emitEvent("cron.inventory.changed", {});
+    await vi.advanceTimersByTimeAsync(50);
+    expect(store.hasFailedAutomation).toBe(false);
+    expect(scopes).toEqual(["main", "writer"]);
+  });
+
+  it("retries a first automation read that fails after Inbox closes", async () => {
+    vi.useFakeTimers();
+    const first = pending(cronPage());
+    let reads = 0;
+    const request = inventoryRequest(() => (++reads === 1 ? first.promise : cronPage("incident")));
+    const harness = gateway(request, true);
+    store = createStore(harness.gateway);
+    store.activate(SidebarAttentionStoreOwner, false);
+    await vi.advanceTimersByTimeAsync(0);
+    const close = store.observeAutomations();
+    expectCalls(request, 1);
+    close?.();
+    const settled = deferred();
+    const stop = store.subscribe(() => settled.resolve());
+    first.reject(new Error("temporarily unavailable"));
+    await settled.promise;
+    stop();
+    await vi.advanceTimersByTimeAsync(59_999);
+    expectCalls(request, 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expectCalls(request, 2);
+    expect(store.hasFailedAutomation).toBe(true);
+  });
+
+  it("retires closed Inbox interest when the client changes during a restart", async () => {
+    vi.useFakeTimers();
+    const request = inventoryRequest(() => cronPage("old-job"));
+    const harness = gateway(request, true);
+    store = createStore(harness.gateway);
+    store.activate(SidebarAttentionStoreOwner, false);
+    const close = store.observeAutomations();
+    await vi.advanceTimersByTimeAsync(0);
+    close?.();
+    expect(store.hasFailedAutomation).toBe(true);
+    harness.update({ client: mockClient(request), restartPending: true });
+    expect(store.hasFailedAutomation).toBe(false);
+    harness.update({ restartPending: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expectCalls(request, 1);
   });
 
   it("retains cron inventory without reviving stale auth when returning to an agent", async () => {

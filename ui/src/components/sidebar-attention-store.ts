@@ -136,7 +136,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #loadGeneration = 0;
   #cronRefresh: { generation: number; requested: boolean } | null = null;
   #cronRefreshNeeded = false;
-  #cronInventoryLoaded = false;
+  #cronInventoryRequested = false;
   #automationObservers: number;
   #cronRetryAt?: number;
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
@@ -267,14 +267,11 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     }
     return () => {
       this.#automationObservers -= 1;
-      if (!this.#needsAutomationInventory()) {
-        this.#cronRetryAt = undefined;
-      }
     };
   }
 
   #needsAutomationInventory(): boolean {
-    return this.#automationObservers > 0 || this.#cronInventoryLoaded;
+    return this.#automationObservers > 0 || this.#cronInventoryRequested;
   }
 
   get hasFailedAutomation(): boolean {
@@ -311,7 +308,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   #clearCronJobs(): void {
-    this.#cronInventoryLoaded = false;
     this.#healthyCronJobIds.clear();
     this.#failedCronJobIds.clear();
     this.#automationOffers.clear();
@@ -320,6 +316,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #clearHealth(): void {
     this.#openClawIdReadGeneration += 1;
     this.#healthAttention = null;
+    this.#cronInventoryRequested = false;
+    this.#cronRefreshNeeded = false;
     this.#clearCronJobs();
     this.#cronRetryAt = undefined;
     this.#modelAuthStatus = null;
@@ -618,6 +616,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
               break;
             }
             refresh.requested = false;
+            this.#cronInventoryRequested = true;
             const inventory = await readCompactCronInventory(
               client,
               { agentId: agentScope.scopeId ?? undefined },
@@ -625,11 +624,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             ).catch(() => null);
             if (current()) {
               this.#cronRefreshNeeded = !inventory || !canRefreshCron();
-              this.#cronRetryAt =
-                inventory || !this.#needsAutomationInventory() ? undefined : Date.now() + 60_000;
+              this.#cronRetryAt = inventory ? undefined : Date.now() + 60_000;
               if (inventory && !this.#cronRefreshNeeded) {
                 this.#clearCronJobs();
-                this.#cronInventoryLoaded = true;
                 if (inventory.jobs.some((job) => !job.enabled)) {
                   this.#requestAutomationRecovery(true);
                 }
@@ -877,6 +874,14 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.onChange();
       return;
     }
+    const owner = this.#owner();
+    const ownerChanged =
+      identityChanged ||
+      (this.#loadedOwner !== null && !this.#ownerEquals(owner, this.#loadedOwner));
+    if (ownerChanged) {
+      this.#clearHealth();
+      this.onChange();
+    }
     if (!isGatewayAvailable(snapshot)) {
       this.#loadGeneration += 1;
       this.loadedClient = null;
@@ -886,15 +891,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     if (dismissalKeyChanged || snapshot.client !== this.loadedClient) {
       void this.#importCronDismissals();
     }
-    const owner = this.#owner();
     const agentScope = this.sources.agentSelection.state;
-    const ownerChanged =
-      identityChanged ||
-      (this.#loadedOwner !== null && !this.#ownerEquals(owner, this.#loadedOwner));
-    if (ownerChanged) {
-      this.#clearHealth();
-      this.onChange();
-    }
     if (
       !ownerChanged &&
       snapshot.client === this.loadedClient &&
