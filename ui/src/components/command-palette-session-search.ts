@@ -125,7 +125,7 @@ export async function searchPaletteWords(
 type SessionItem = CommandPaletteItem & {
   titleMatch?: boolean;
   session: GatewaySessionRow;
-  messagesOnly?: boolean;
+  hiddenInAll?: boolean;
 };
 
 function sessionItem(
@@ -134,7 +134,7 @@ function sessionItem(
   messageHit?: SessionItem["messageHit"],
 ): SessionItem {
   return {
-    id: `session-${session.key}`,
+    id: `${category === "archived" ? "archive" : "session"}-${session.key}`,
     label: resolveSessionDisplayName(session.key, session),
     icon: "messageSquare",
     category,
@@ -148,7 +148,10 @@ function sessionItem(
 }
 
 function normalizeMessage(text: string) {
-  return normalizeSessionSearchText(text)
+  return (
+    normalizeSessionSearchLiteral(text).match(/[\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{Co}\p{M}]*/gu) ?? []
+  )
+    .join(" ")
     .normalize("NFD")
     .replace(/(\p{Script=Latin})\p{M}+/gu, "$1");
 }
@@ -373,10 +376,13 @@ export function buildCommandPaletteSessionItems(params: {
     params.search,
     ARCHIVED_SESSION_RESULT_LIMIT,
   );
-  const shown = new Set(archived.map((item) => item.id));
-  for (const item of excerpts) {
-    item.messagesOnly = shown.has(item.id) || shown.size >= ARCHIVED_SESSION_RESULT_LIMIT;
-    shown.add(item.id);
+  const selected = excerpts.find((item) => item.id === params.activeId);
+  const shown = new Set(selected ? [selected.action] : []);
+  for (const item of [...archived, ...excerpts]) {
+    if (item !== selected) {
+      item.hiddenInAll = shown.has(item.action) || shown.size >= ARCHIVED_SESSION_RESULT_LIMIT;
+      shown.add(item.action);
+    }
   }
   return [
     ...chats,

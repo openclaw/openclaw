@@ -622,7 +622,7 @@ describe("CommandPalette search", () => {
       const roster = session(a);
       roster.sessions.push(...session(b).sessions);
       const first = transcriptResult(roster, "The menu at the corner cafe.");
-      const second = transcriptResult(session(b), "Read the café menu.").results[0]!;
+      const second = transcriptResult(session(b), "Café ☕ menu").results[0]!;
       return {
         ...first,
         results: [
@@ -728,17 +728,24 @@ describe("CommandPalette search", () => {
     expect(queryAll(".cmd-palette__item-title")[0]?.textContent).toBe("Pets");
   });
 
-  it.each(["success", "failure"] as const)(
+  it.each(["success", "failure", "late title"] as const)(
     "keeps live results and the keyboard choice when archived search ends with %s",
     async (outcome) => {
       const archived = createDeferred<ReturnType<typeof createSessionResult>>();
       const message = createSessionResult("agent:main:message", "Older conversation");
+      const late = outcome === "late title";
       const { gateway } = createGateway(true, {
         methods: ["sessions.search"],
-        request: async (method) =>
-          method === "sessions.search"
+        request: (method, params) => {
+          if (method !== "sessions.search") {
+            return { models: [] };
+          }
+          const archive =
+            isRecord(params) && isRecord(params.scope) && params.scope.archived === true;
+          return archive === late
             ? transcriptResult(message, "Needle in a message")
-            : { models: [] },
+            : { results: [], sessions: [] };
+        },
       });
       const context = createContext(gateway);
       context.sessions.list = vi.fn(async (options) =>
@@ -754,7 +761,9 @@ describe("CommandPalette search", () => {
         await palette.updateComplete;
         expectActive(palette, findPaletteOption(palette, "Older conversation")!);
       } finally {
-        if (outcome === "success") {
+        if (late) {
+          archived.resolve(createSessionResult("agent:main:message", "Archived needle"));
+        } else if (outcome === "success") {
           archived.resolve(createSessionResult("agent:main:archive", "Archived needle"));
         } else {
           archived.reject(new Error("Archive lookup unavailable"));

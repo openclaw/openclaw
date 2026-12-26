@@ -504,9 +504,17 @@ suite.define(() => {
             const metadata = queryLists.filter((entry) => entry.params.archived === undefined);
             const archived = queryLists.filter((entry) => entry.params.archived === true);
             const visibleResults = await results.getByRole("option").count();
-            queryCount += 1 + extraSearches;
+            queryCount += 2 + extraSearches;
             await capture(filename, palette, [input, visibleResults === 0 ? emptyState : results]);
-            expect(searches).toHaveLength(1 + extraSearches);
+            expect(searches).toHaveLength(2 + extraSearches);
+            expect(searches.at(-1)).toMatchObject({
+              params: { query, limit: 25, scope: { ...scope, archived: true } },
+              ok: true,
+              resultCount: 0,
+            });
+            for (const retry of searches.slice(1, -1)) {
+              expect(retry.params.scope).toEqual(scope);
+            }
             const response = searches[0]!;
             expect(response.params).toEqual({ query, limit: 25, scope });
             expect(response.ok).toBe(true);
@@ -603,11 +611,13 @@ suite.define(() => {
 
           await input.fill("communicatoin");
           await results.getByRole("option").filter({ hasText: targetLabel }).waitFor();
-          queryCount += 2;
+          await expect.poll(() => results.getAttribute("aria-busy")).toBe("false");
+          queryCount += 3;
           await input.fill("starlmap observatory");
           const split = results.getByRole("option").filter({ hasText: untitledMatch });
           await expect.poll(() => split.getAttribute("href")).toContain("message=");
-          queryCount += 3;
+          await expect.poll(() => results.getAttribute("aria-busy")).toBe("false");
+          queryCount += 4;
 
           const common = await search(commonQuery, 25, "01-common-limited-search.png");
           expect(common.truncated).toBe(true);
