@@ -254,9 +254,11 @@ function createDiscordForkPlugin(): ChannelPlugin {
 }
 
 it.each([
-  ["forks under a sandboxed writer role", ["operator.write"], "required"],
-  ["refuses a read-only role", ["operator.read"], undefined],
-] as const)("linked Discord operator /fork %s", async (_label, scopes, sandbox) => {
+  ["forks for a sandboxed writer", ["operator.write"], "write", "other", "required"],
+  ["refuses a read-only role", ["operator.read"], "write", "other", undefined],
+  ["refuses a writer who can only view this chat", ["operator.write"], "view", "other", undefined],
+  ["forks for the chat's owner", ["operator.write"], "none", "self", undefined],
+] as const)("linked Discord operator /fork %s", async (label, scopes, others, creator, sandbox) => {
   const records: SessionBindingRecord[] = [];
   await withTestChannelRegistry(createDiscordForkPlugin(), () =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -296,7 +298,16 @@ it.each([
       const sessionKey = "agent:main:discord:channel:maintainers";
       await upsertSessionEntryCore(
         { agentId: "main", sessionKey, storePath },
-        { sessionId: "discord-parent", updatedAt: 1, ...(sandbox ? { sandbox } : {}) },
+        {
+          sessionId: "discord-parent",
+          updatedAt: 1,
+          createdActor: {
+            type: "human",
+            source: "profile",
+            id: fixture.admins[creator === "self" ? 0 : 1]!.profile.id,
+          },
+          ...(sandbox ? { sandbox } : {}),
+        },
       );
       await appendTranscriptMessage(
         { sessionKey, sessionId: "discord-parent" },
@@ -310,7 +321,7 @@ it.each([
             admin: {
               scopes: [...scopes],
               agents: ["main"],
-              sessions: { others: "write" },
+              sessions: { others },
               ...(sandbox ? { sandbox } : {}),
             },
           },
@@ -345,7 +356,7 @@ it.each([
         { inheritRequestScope: false },
       );
       const text = replies.map((reply) => reply.text).join("\n");
-      if (!sandbox) {
+      if (label.startsWith("refuses")) {
         expect(text).toMatch(/^OpenClaw did not fork this conversation\. Your role/);
         expect(records).toEqual([]);
         expect(
