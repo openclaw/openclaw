@@ -341,6 +341,23 @@ it.each([
   },
 );
 
+it("resumes cheap reads after the same processes release shared pages", async () => {
+  let rss = 80;
+  const reads = procfs.readFile.mockImplementation(async (file) =>
+    file.endsWith("/status")
+      ? `VmRSS: ${rss} kB\n`
+      : `rollup\nRss: ${rss} kB\nPss: 24 kB\nSwap: 0 kB\nSwapPss: 0 kB\n`,
+  );
+  watch(100);
+  watch(200);
+  await vi.advanceTimersByTimeAsync(2000);
+  rss = 24;
+  await vi.advanceTimersByTimeAsync(5000);
+  reads.mockClear();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(reads.mock.calls).toEqual([["/proc/100/status"], ["/proc/200/status"]]);
+});
+
 it("keeps peers on status reads and forgets overcount when the shared tree changes", async () => {
   const files = {
     "/proc/100/status": "VmRSS: 80 kB\n",

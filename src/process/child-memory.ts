@@ -10,6 +10,8 @@ import { readSmallKernelFile, supportsKernelReadBuffer } from "./small-kernel-fi
 
 const rssField = Buffer.from("\nVmRSS:");
 const swapField = Buffer.from("\nVmSwap:");
+const rollupRssField = Buffer.from("\nRss:");
+const rollupSwapField = Buffer.from("\nSwap:");
 const pssField = Buffer.from("\nPss:");
 const swapPssField = Buffer.from("\nSwapPss:");
 const quietIntervalMs = 5000;
@@ -74,7 +76,11 @@ function resolveHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
   };
 }
 
-type SampledMemory = HostExecMemoryUsage & { exact?: boolean };
+type SampledMemory = HostExecMemoryUsage & {
+  exact?: boolean;
+  rssBytes?: number;
+  totalSwapBytes?: number;
+};
 type Census = {
   memory: (pid: number) => Promise<SampledMemory>;
   children: (pid: number) => Promise<number[]>;
@@ -154,6 +160,10 @@ function createCensus(): { regular: Census; exact: Census } {
         return {
           memoryBytes: readStatusNumber(rollup, pssField) * 1024,
           swapBytes: readStatusNumber(rollup, swapPssField) * 1024,
+          rssBytes: rollup.includes(rollupRssField)
+            ? readStatusNumber(rollup, rollupRssField) * 1024
+            : undefined,
+          totalSwapBytes: readStatusNumber(rollup, rollupSwapField) * 1024,
           exact: true,
         };
       }
@@ -340,13 +350,23 @@ function replaceSnapshot(watch: Watch, snapshot: Snapshot, rootPid?: number): bo
   const { usage } = watch;
   usage.memoryBytes = snapshot.extra.memoryBytes;
   usage.swapBytes = snapshot.extra.swapBytes;
+  let rssBytes: number | undefined = watch.overcount ? 0 : undefined;
+  let totalSwapBytes = 0;
   let newDescendant = false;
   for (const [pid, charge] of snapshot.pids) {
     const oldCharge = previous.pids.get(pid);
     newDescendant ||= !oldCharge && pid !== rootPid;
     usage.memoryBytes += charge.memoryBytes;
     usage.swapBytes += charge.swapBytes;
+    if (rssBytes !== undefined) {
+      rssBytes = charge.rssBytes === undefined ? undefined : rssBytes + charge.rssBytes;
+      totalSwapBytes += charge.totalSwapBytes ?? 0;
+    }
     updatePidCharge(watch, pid, oldCharge, charge);
+  }
+  if (watch.overcount && rssBytes !== undefined) {
+    watch.overcount.memoryBytes = Math.max(0, rssBytes - usage.memoryBytes);
+    watch.overcount.swapBytes = Math.max(0, totalSwapBytes - usage.swapBytes);
   }
   watch.snapshot = snapshot;
   return newDescendant;
