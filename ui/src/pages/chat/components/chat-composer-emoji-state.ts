@@ -62,12 +62,14 @@ export function createComposerEmojiMenu() {
   }
 
   function dismiss(target: HTMLTextAreaElement | null) {
-    const start = state.target?.session ? state.target.start : undefined;
+    if (engine) {
+      textarea = null;
+      engine.dismiss(target);
+      return;
+    }
     close();
     setState((draft) => {
-      draft.dismissed = target
-        ? { value: target.value, caret: target.selectionStart, start }
-        : null;
+      draft.dismissed = target ? { value: target.value, caret: target.selectionStart } : null;
     });
   }
 

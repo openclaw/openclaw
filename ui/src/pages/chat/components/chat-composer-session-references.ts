@@ -8,7 +8,7 @@ import { filterVisibleSessionRows } from "../../../lib/sessions/navigation.ts";
 import { SESSION_SEARCH_SCOPE } from "../../../lib/sessions/session-requests.ts";
 
 const SESSION_TOKEN =
-  /(?:^|[\s([{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\]][^\n#\]]{0,63})?(?<![.,;:!?)}])$/u;
+  /(?:^|[\s([{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\].,;:!?)}](?:(?![.,;:!?)}]+(?:\s|$))[^\n#\]]){0,63})?(?<!\s)$/u;
 const RESULT_LIMIT = 12;
 const CANDIDATE_LIMIT = 25;
 const SEARCH_DELAY_MS = 150;
@@ -35,6 +35,10 @@ export function findSessionTarget(value: string, caret: number) {
   return findMarkdownCodeRegions(value).some((code) => start >= code.start && start < code.end)
     ? null
     : { start, end: caret, query, session: true };
+}
+
+function uniqueRows(rows: readonly GatewaySessionRow[]) {
+  return [...new Map(rows.map((row) => [row.key, row])).values()];
 }
 
 export function createSessionReferences(
@@ -78,21 +82,14 @@ export function createSessionReferences(
       if (!active || (query && !search)) {
         return [];
       }
-      const rows = new Map(
-        [...(active.application.sessions.state.result?.sessions ?? []), ...found].map((row) => [
-          row.key,
-          row,
-        ]),
-      );
-      const items = present(
-        active,
-        filterVisibleSessionRows([...rows.values()], { agentId: "", defaultAgentId: "" }).filter(
-          (row) =>
-            [resolveSessionDisplayName(row.key, row), row.label, row.subject].some((title) =>
-              normalizeSessionSearchText(title).includes(search),
-            ),
+      const loaded = active.application.sessions.state.result?.sessions ?? [];
+      const matches = filterVisibleSessionRows(uniqueRows([...found, ...loaded]), {
+        agentId: "",
+        defaultAgentId: "",
+      }).filter((row) =>
+        [resolveSessionDisplayName(row.key, row), row.label, row.subject].some((title) =>
+          normalizeSessionSearchText(title).includes(search),
         ),
-        search,
       );
       if (search) {
         const requested = revision;
@@ -108,13 +105,13 @@ export function createSessionReferences(
               if (!result || revision !== requested) {
                 return;
               }
-              found = [...found, ...result.sessions];
-              publish(present(active, result.sessions, search));
+              found = result.sessions;
+              publish(present(active, uniqueRows([...found, ...matches]), search));
             })
             .catch(() => undefined);
         }, SEARCH_DELAY_MS);
       }
-      return items;
+      return present(active, matches, search);
     },
     reset() {
       cancel();

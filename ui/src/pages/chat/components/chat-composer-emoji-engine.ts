@@ -16,6 +16,10 @@ import {
   type SessionReferenceSource,
 } from "./chat-composer-session-references.ts";
 
+function sameToken(a: ComposerSuggestionTarget | null, b: ComposerSuggestionTarget | null) {
+  return a?.start === b?.start && a?.query === b?.query && a?.session === b?.session;
+}
+
 export function createComposerEmojiEngine(
   state: EmojiMenuState,
   setState: StoreSetter<EmojiMenuState>,
@@ -25,8 +29,14 @@ export function createComposerEmojiEngine(
   const resolver = new emoji.EmojiTargetResolver();
   const sessions = createSessionReferences(sessionSource, (items) => {
     setState((draft) => {
-      const listed = new Set(draft.items.map((item) => item.id));
-      draft.items.push(...items.filter((item) => !listed.has(item.id)));
+      const chosen = draft.index && draft.items[draft.index]?.id;
+      draft.items = items;
+      draft.index = chosen
+        ? Math.max(
+            0,
+            items.findIndex((item) => item.id === chosen),
+          )
+        : 0;
     });
   });
   let inserting = false;
@@ -89,14 +99,14 @@ export function createComposerEmojiEngine(
     setState(reset);
   }
 
+  function dismissDraft(draft: EmojiMenuState, target: HTMLTextAreaElement | null) {
+    const start = draft.target?.session ? draft.target.start : undefined;
+    reset(draft);
+    draft.dismissed = target ? { value: target.value, caret: target.selectionStart, start } : null;
+  }
+
   function dismiss(target: HTMLTextAreaElement | null) {
-    const start = state.target?.session ? state.target.start : undefined;
-    close();
-    setState((draft) => {
-      draft.dismissed = target
-        ? { value: target.value, caret: target.selectionStart, start }
-        : null;
-    });
+    setState((draft) => dismissDraft(draft, target));
   }
 
   function update(target: HTMLTextAreaElement, enabled = true) {
@@ -118,14 +128,10 @@ export function createComposerEmojiEngine(
       if (next?.session && next.start === draft.dismissed?.start) {
         return;
       }
-      if (draft.dismissed?.start !== undefined) {
+      if (draft.dismissed?.start !== undefined && target.value[draft.dismissed.start] !== "#") {
         draft.dismissed = null;
       }
-      if (
-        next?.start === draft.target?.start &&
-        next?.query === draft.target?.query &&
-        next?.end === draft.target?.end
-      ) {
+      if (sameToken(next, draft.target) && next?.end === draft.target?.end) {
         if (next) {
           updatePresentation(target, next.start);
         }
@@ -209,12 +215,7 @@ export function createComposerEmojiEngine(
   function selection(target: HTMLTextAreaElement, draft: EmojiMenuState, index = draft.index) {
     const token = find(target.value, target.selectionStart);
     const replacement = draft.items[index]?.replacement;
-    return token &&
-      replacement &&
-      token.start === draft.target?.start &&
-      token.query === draft.target.query
-      ? { token, replacement }
-      : null;
+    return token && replacement && sameToken(token, draft.target) ? { token, replacement } : null;
   }
 
   function select(target: HTMLTextAreaElement, index: number) {
@@ -259,11 +260,7 @@ export function createComposerEmojiEngine(
         count: draft.items.length,
         index: draft.index,
         consumeEmpty: false,
-        close: () => {
-          const start = draft.target?.start;
-          reset(draft);
-          draft.dismissed = { value: target.value, caret: target.selectionStart, start };
-        },
+        close: () => dismissDraft(draft, target),
         move: (index) => {
           draft.index = index;
           return paneDomId(paneId, `emoji-option-${index}`);

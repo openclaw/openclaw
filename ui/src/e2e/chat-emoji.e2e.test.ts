@@ -158,7 +158,7 @@ suite.define(() => {
       await composer.pressSequentially("see #rel");
       await menu.waitFor({ state: "visible" });
       await composer.press("Escape");
-      await composer.pressSequentially("e");
+      await composer.pressSequentially("e, then");
       await polledCount(menu).toBe(0);
       await composer.fill("");
       await composer.pressSequentially("see #rel");
