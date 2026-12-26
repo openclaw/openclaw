@@ -5879,10 +5879,9 @@ esac
       const summary = readFileSync(summaryPath, "utf8");
       expect(summary).toContain("### Pending publications");
       expect(summary).toContain("### Failed publications");
-      expect(summary).toContain(
-        "bun '<PINNED_CLAWHUB_CHECKOUT>/packages/clawhub/src/cli.ts' --no-input package recover 'attempt_recover' --manual-override-reason '<EDIT_RECOVERY_REASON>' --wait --wait-timeout 1800 --json",
-      );
-      expect(summary).not.toContain("package recover 'attempt_blocked'");
+      expect(summary).toContain("attempt_recover");
+      expect(summary).toContain("pnpm release:clawhub-recovery");
+      expect(summary).not.toContain("package recover");
       expect(summary).toContain("new version or ask the ClawHub operator to discard");
       expect(summary).toContain("Locate the bound attempt");
       expect(result.stdout.match(/::warning::/gu)).toHaveLength(4);
