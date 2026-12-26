@@ -126,7 +126,8 @@ it("posts a plain notice in an unopened main chat without starting a turn", asyn
   await resolver.enqueueSessionEvent(NOTICE, {
     agentId: "main",
     jobId: job.id,
-    createIfMissing: true,
+    sessionKey: "agent:main:main",
+    skipRepairAfterPost: true,
     plainOnly: true,
   });
   expect(await shownNoticeRoles("agent:main:main")).toEqual(["assistant"]);

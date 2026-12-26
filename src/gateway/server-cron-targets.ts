@@ -1038,7 +1038,10 @@ export function createGatewayCronTargetResolver(
       if (
         jobId !== undefined &&
         expectedTarget &&
-        (expectedTarget.sessionId || (plainOnly && eventOpts.createIfMissing))
+        (expectedTarget.sessionId ||
+          (plainOnly &&
+            skipRepairAfterPost &&
+            sessionKey === resolveAgentMainSessionKey({ cfg: getRuntimeConfig(), agentId })))
       ) {
         const { storePath } = expectedTarget;
         if (

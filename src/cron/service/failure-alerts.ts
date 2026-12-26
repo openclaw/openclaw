@@ -1004,16 +1004,19 @@ function maybeEmitFailureAlert(
   const signInFailure = isSignInFailure(params.errorReason);
   const authRunEnded = terminal && params.job.schedule.kind === "at" && signInFailure;
   const alertConfig = params.alertConfig;
+  const savedSubscription = params.job.inferenceBinding?.authRequirement === "subscription";
+  const missingSubscription =
+    savedSubscription && readOperatorRefusalCause(params.error) === "automation-account-missing";
   const plainSessionNotice =
-    params.job.inferenceBinding?.authRequirement === "subscription" &&
+    savedSubscription &&
     (signInFailure ||
-      readOperatorRefusalCause(params.error) === "automation-account-missing" ||
+      missingSubscription ||
       Boolean(params.error && classifyOAuthRefreshFailure(params.error)));
   const sessionNotice = plainSessionNotice ? { plainSessionNotice: true as const } : {};
   if (!alertConfig) {
     if (
       params.status === "error" &&
-      signInFailure &&
+      (signInFailure || missingSubscription) &&
       (terminal || isJobEnabled(params.job)) &&
       params.job.failureAlert !== false &&
       resolveCronFailureAlertDefaults(
@@ -1042,10 +1045,14 @@ function maybeEmitFailureAlert(
         ...sessionNotice,
         skipRepairAfterPost: true,
         job: cronNotificationJob(params.job),
-        text: (params.terminalAuthRecovery !== undefined || params.errorReason === "auth_permanent"
+        text: (missingSubscription ||
+        params.terminalAuthRecovery !== undefined ||
+        params.errorReason === "auth_permanent"
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
-              ...cronFailureDetailLines("auth_permanent"),
+              ...(missingSubscription
+                ? [operatorRefusalGuidance("automation-account-missing")]
+                : cronFailureDetailLines("auth_permanent")),
               ...(authRunEnded ? [ONE_TIME_RUN_ENDED] : []),
               ...(accessHint ? [accessHint] : []),
             ]
