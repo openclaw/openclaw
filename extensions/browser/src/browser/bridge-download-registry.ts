@@ -15,7 +15,7 @@ export function resolveBridgeDownloadReader(cdpUrl: string): BridgeDownloadReade
     return undefined;
   }
   return async (browserPath) => {
-    for (const reader of [...(readersByCdpUrl.get(cdpUrl) ?? [])].reverse()) {
+    for (const reader of [...(readersByCdpUrl.get(cdpUrl) ?? [])].toReversed()) {
       const bytes = await reader(browserPath);
       if (bytes) {
         return bytes;
