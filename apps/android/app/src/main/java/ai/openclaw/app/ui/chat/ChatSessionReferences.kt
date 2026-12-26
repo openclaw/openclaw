@@ -28,7 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.net.URLEncoder
 
-private val sessionReferenceToken = Regex("""(?:^|[\s(\[{])#(?!\d+(?:\s|\z))([^\s#\]][^\n#\]]{0,63})?\z""")
+private val sessionReferenceToken = Regex("""(?:^|[\s(\[{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\]][^\n#\]]{0,63})?(?<![.,;:!?)}])\z""")
 private val markdownPunctuation = Regex("""[!-/:-@\[-`{-~]""")
 
 internal fun sessionReferenceQuery(input: String): String? {
@@ -67,7 +67,10 @@ internal fun SessionReferencePanel(
       val entries = if (search.loading) sessions.filter { title(it).contains(search.query, ignoreCase = true) } else search.entries
       resolveSessionBrowserEntries(entries, currentSessionKey, SessionFilter.Recent, recentFirst = true)
         .filter { it.key != currentSessionKey }
-        .take(6)
+        .sortedWith(
+          compareByDescending<ChatSessionEntry> { title(it).equals(search.query, ignoreCase = true) }
+            .thenByDescending { it.lastActivityAt ?: it.updatedAtMs ?: 0L },
+        ).take(12)
     }
   if (matches.isEmpty()) return
   ClawPanel(modifier = modifier, contentPadding = PaddingValues(0.dp)) {
