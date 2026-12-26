@@ -751,7 +751,9 @@ export function resolvePluginHarnessToolPolicies(
   const helperLimitsFollowConversation =
     policy.requesterPolicySource === "completion-handoff" &&
     (policy.inheritedToolPolicyScope === "conversation" ||
-      (policy.inheritedToolPolicyScope === "restricted-conversation" && currentRestricted));
+      (policy.inheritedToolPolicyScope === "restricted-conversation" && currentRestricted)) &&
+    (isToolAllowedByPolicies("web_search", [{ deny: policy.inheritedToolPolicy?.deny }]) ||
+      !isToolAllowedByPolicies("web_search", [...profilePolicies, ...currentPolicies]));
   const nativeSurfacePolicy = helperLimitsFollowConversation
     ? {
         ...policy,

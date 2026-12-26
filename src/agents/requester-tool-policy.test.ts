@@ -275,6 +275,25 @@ describe("resolveRequesterToolPolicies", () => {
       restricted: true,
     },
     {
+      name: "a web search deny the chat has since lifted",
+      owner: true,
+      marker: "conversation" as const,
+      deny: ["web_search"],
+      scope: "turn",
+      restricted: false,
+    },
+    {
+      name: "a chat-turn helper after the room added an exec deny",
+      owner: false,
+      marker: "conversation" as const,
+      parent: "agent:main:telegram:group:dev",
+      tools: { profile: "coding" as const },
+      channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
+      allow: [...CODEX_NATIVE, "sessions_spawn"],
+      scope: "turn",
+      restricted: true,
+    },
+    {
       name: "a sender rule",
       owner: false,
       marker: "conversation" as const,
@@ -285,7 +304,8 @@ describe("resolveRequesterToolPolicies", () => {
     },
   ])("classifies a completion that returns $name", async (test) => {
     const { owner, marker, source, tools, allow, deny = [], scope, restricted } = test;
-    const parent = "agent:main:main";
+    const parent = ("parent" in test && test.parent) || "agent:main:main";
+    const channels = "channels" in test ? test.channels : undefined;
     const child = "agent:main:subagent:helper-limits";
     await writeChild(child, {
       spawnedBy: parent,
@@ -295,7 +315,7 @@ describe("resolveRequesterToolPolicies", () => {
       inheritedToolPolicyScope: marker,
     });
     const params = {
-      config: config({ tools }),
+      config: config({ tools, channels }),
       agentId: "main",
       sessionKey: parent,
       preparedSessionEntry: null,
@@ -316,7 +336,9 @@ describe("resolveRequesterToolPolicies", () => {
       expect(isToolAllowedByPolicies(name, completion.runtimePolicies), name).toBe(false);
     }
     if (allow) {
-      expect(isToolAllowedByPolicies("browser", completion.runtimePolicies)).toBe(false);
+      expect(isToolAllowedByPolicies("sessions_create", completion.runtimePolicies)).toBe(false);
+    }
+    if (allow && scope === "conversation") {
       const webSearch = resolveWebSearchToolPolicy({
         ...params,
         preparedRequesterPolicy: completion.requesterPolicy,

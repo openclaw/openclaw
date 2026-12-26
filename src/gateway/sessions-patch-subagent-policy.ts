@@ -62,6 +62,7 @@ export function applySessionsPatchSubagentPolicy(params: {
     const raw = patch[field];
     if (raw !== undefined) {
       delete next.delegatedToolPolicy;
+      delete next.inheritedToolPolicyScope;
     }
     if (raw === null) {
       delete next[field];

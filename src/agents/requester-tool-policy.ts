@@ -533,7 +533,15 @@ export function resolveRequesterToolPolicies(
       inheritedToolPolicySource: senderRestricted
         ? "sender"
         : delegatedPolicy.inheritedToolPolicySource,
-      ...(!senderRestricted && delegatedPolicy.inheritedToolPolicyScope
+      ...(!senderRestricted &&
+      delegatedPolicy.inheritedToolPolicyScope &&
+      !toolPolicyRestrictsTools(
+        resolveRequesterConversationToolPolicy({
+          ...params,
+          conversationScope:
+            params.conversationScope ?? readScheduledOwnerConversationScope(params),
+        }),
+      )
         ? { inheritedToolPolicyScope: delegatedPolicy.inheritedToolPolicyScope }
         : {}),
     };
