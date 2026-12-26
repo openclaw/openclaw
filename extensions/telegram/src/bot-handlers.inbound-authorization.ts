@@ -14,6 +14,7 @@ import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runti
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveTelegramDmAllow } from "./access-groups.js";
 import { resolveTelegramAccount } from "./accounts.js";
+import { withTelegramApiErrorLogging } from "./api-logging.js";
 import {
   normalizeDmAllowFromWithStore,
   resolveTelegramEffectiveDmPolicy,
@@ -23,6 +24,7 @@ import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import type { TelegramChannelIngressResolver } from "./bot-message-context.types.js";
 import { resolveTelegramMessageTurnSettings } from "./bot-message.js";
 import {
+  buildTelegramThreadParams,
   resolveTelegramGroupAllowFromContext,
   resolveTelegramMessageThreadSpec,
   type TelegramThreadSpec,
@@ -151,7 +153,7 @@ export function createTelegramHandlerAuthorization({
       telegramCfg: authorizationTelegramCfg,
       opts,
     });
-    const commandAuthorizedByConfig = params.msg
+    const nativeCommandAccess = params.msg
       ? await resolveTelegramNativeCommandAdmission({
           msg: params.msg,
           nativeCommandNames,
@@ -163,7 +165,8 @@ export function createTelegramHandlerAuthorization({
           chatId: params.chatId,
           senderId: params.senderId ?? "",
         })
-      : false;
+      : undefined;
+    const commandAuthorizedByConfig = nativeCommandAccess?.authorizedByConfig ?? false;
     const groupAllowContext = await resolveTelegramGroupAllowFromContext({
       cfg: authorizationCfg,
       chatId: params.chatId,
@@ -186,6 +189,7 @@ export function createTelegramHandlerAuthorization({
     return {
       cfg: authorizationCfg,
       commandAuthorizedByConfig,
+      nativeCommandAccess,
       allowFrom: authorizationSettings.allowFrom,
       telegramCfg: authorizationTelegramCfg,
       dmPolicy: effectiveDmPolicy,
@@ -342,6 +346,10 @@ export function createTelegramHandlerAuthorization({
       telegramCfg: authorizationTelegramCfg,
     } = context;
     const effectiveDmAllow = await resolveEventDmAllow(context, params.senderId);
+    const refuseOwnerCommand =
+      params.isGroup &&
+      context.nativeCommandAccess?.senderIsOwner === true &&
+      !context.nativeCommandAccess.authorized;
 
     if (params.requireConfiguredGroup && (!groupConfig || groupConfig.enabled === false)) {
       logVerbose(`Blocked telegram channel ${params.chatId} (channel disabled)`);
@@ -355,11 +363,24 @@ export function createTelegramHandlerAuthorization({
           chatId: params.chatId,
           chatTitle: params.msg.chat.title,
           senderId: params.senderId,
-          commandAuthorized: context.commandAuthorizedByConfig,
+          commandAuthorized: context.commandAuthorizedByConfig || refuseOwnerCommand,
         },
         context,
       )
     ) {
+      return { allowed: false };
+    }
+
+    if (refuseOwnerCommand) {
+      await withTelegramApiErrorLogging({
+        operation: "sendMessage",
+        fn: () =>
+          bot.api.sendMessage(
+            params.chatId,
+            "You are not authorized to use this command.",
+            buildTelegramThreadParams(context.threadSpec) ?? {},
+          ),
+      });
       return { allowed: false };
     }
 
@@ -447,6 +468,7 @@ type TelegramEventAuthorizationContext = Awaited<
   ReturnType<typeof resolveTelegramGroupAllowFromContext>
 > & {
   commandAuthorizedByConfig: boolean;
+  nativeCommandAccess?: Awaited<ReturnType<typeof resolveTelegramNativeCommandAdmission>>;
   cfg: OpenClawConfig;
   telegramCfg: TelegramAccountConfig;
   allowFrom?: Array<string | number>;

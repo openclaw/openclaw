@@ -178,7 +178,10 @@ it.each([
   ["included topic sender", "topic-included", "command", "menu", "/think"],
   ["excluded topic owner", "topic-excluded", "owner", "no-menu", "/status"],
   ["direct sender scope", "scoped-direct", "command", "no-menu", "/status"],
-  ["restricted owner", "group", "restricted", "silent", "/status"],
+  ["restricted owner fork", "group", "restricted", "refusal", "/fork"],
+  ["restricted owner status", "group", "restricted", "refusal", "/status"],
+  ["restricted owner excluded topic", "topic-excluded", "restricted", "silent", "/fork"],
+  ["restricted owner disabled topic", "disabled-topic", "restricted", "silent", "/fork"],
 ] as const)("%s", async (_name, scope, grant, outcome, command) => {
   const direct = scope === "dm" || scope === "scoped-direct";
   const owner = { ownerAllowFrom: [`telegram:${from.id}`] };
@@ -232,6 +235,14 @@ it.each([
     expect(apiCalls.mock.calls).toContainEqual(pairing);
   } else if (outcome === "silent") {
     expect(apiPayloads("sendMessage")).toEqual([]);
+  } else if (outcome === "refusal") {
+    expect(apiPayloads("sendMessage")).toEqual([
+      expect.objectContaining({
+        chat_id: groupChat.id,
+        message_thread_id: 99,
+        text: "You are not authorized to use this command.",
+      }),
+    ]);
   } else {
     const menu = [
       "sendMessage",
