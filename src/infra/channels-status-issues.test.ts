@@ -74,7 +74,7 @@ it("reports stopped configured accounts without treating unknown runtime state a
   ).toEqual([
     issue(
       "Channel is enabled and configured, but its runtime is not running.",
-      "restart the channel or gateway",
+      "see https://docs.openclaw.ai/cli/channels#per-account-recovery-non-destructive to restart the channel, or restart the gateway",
       "stopped",
     ),
   ]);

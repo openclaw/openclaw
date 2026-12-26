@@ -87,7 +87,9 @@ export function collectChannelStatusIssues(
         message,
         fix: blocked
           ? "resolve the reported channel error, then restart the channel"
-          : "restart the channel or gateway",
+          : health.reason === "not-running"
+            ? "see https://docs.openclaw.ai/cli/channels#per-account-recovery-non-destructive to restart the channel, or restart the gateway"
+            : "restart the channel or gateway",
       });
     }
     const collect = plugin.status?.collectStatusIssues;
