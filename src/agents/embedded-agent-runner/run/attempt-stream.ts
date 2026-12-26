@@ -436,12 +436,20 @@ export function installEmbeddedAttemptStreamGuards(
     },
     suppressPluginHooks: attempt.operation === "settled-tool-finalization",
   });
-  const compactedPrefixLength = ({ messages }: Parameters<StreamFn>[1]) => {
+  const { pendingToolSurface, toolSurface } = input.prepared.sessionRuntime.sessionPromptState;
+  const savedTools = pendingToolSurface ? undefined : toolSurface?.tools;
+  const savedToolNames = savedTools && new Set(savedTools.map(({ name }) => name));
+  const toolsSavedAt = sessionManager
+    .getBranch()
+    .findLast(
+      (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
+    )?.timestamp;
+  const outdatedPrefixLength = ({ messages }: Parameters<StreamFn>[1]) => {
     const summary = session.messages.findLast(({ role }) => role === "compactionSummary");
-    const compactedAt = summary && new Date(summary.timestamp).getTime();
-    return compactedAt === undefined
-      ? 0
-      : messages.findLastIndex(({ timestamp }) => timestamp <= compactedAt) + 1;
+    const changedAt = Math.max(
+      ...[summary?.timestamp, toolsSavedAt].map((time) => new Date(time ?? 0).getTime()),
+    );
+    return messages.findLastIndex(({ timestamp }) => timestamp <= changedAt) + 1;
   };
   const historyKey = attempt.sandboxSessionKey ?? attempt.sessionKey;
   const replaysWholeHistory =
@@ -501,6 +509,8 @@ export function installEmbeddedAttemptStreamGuards(
         (request.prefixUnchanged ||
           (replaysWholeHistory &&
             request.requestGapMs === undefined &&
+            savedToolNames !== undefined &&
+            (context.tools ?? []).every(({ name }) => savedToolNames.has(name)) &&
             !mayHoldPartialMeasurement(
               sessionManager.buildSessionContext().messages,
               `${model.provider}/${model.id}`,
@@ -509,7 +519,7 @@ export function installEmbeddedAttemptStreamGuards(
           ? resolvePersistedRequestAnchor(
               context.messages,
               model,
-              request.prefixUnchanged ? request.minimumAnchorIndex : compactedPrefixLength(context),
+              request.prefixUnchanged ? request.minimumAnchorIndex : outdatedPrefixLength(context),
             )
           : undefined);
       const accountingStartedAt = measurePrepWait ? Date.now() : undefined;

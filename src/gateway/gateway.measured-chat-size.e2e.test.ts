@@ -271,12 +271,12 @@ it.each([
 );
 
 it("measures the chat again when a restart brings older messages back", async () => {
+  await start();
   const sessionKey = "agent:main:telegram:direct:1001";
   const channelEnv = ["OPENCLAW_SKIP_CHANNELS", "OPENCLAW_SKIP_PROVIDERS"];
   const env = captureEnv(channelEnv);
   onTestFinished(() => env.restore());
   channelEnv.forEach((name) => setTestEnvValue(name, "0"));
-  await start();
   await chat.restart({ channels: { telegram: { enabled: false, dmHistoryLimit: 1 } } });
   measured = 5_000;
   await send(sessionKey, "First");
