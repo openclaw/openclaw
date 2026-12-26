@@ -570,6 +570,7 @@ export function prepareTalkRealtimeRelayAgentControl(
     const result = await controlTalkAgentRun({
       sessionKey: canonicalKey,
       runTarget,
+      fromChatWindow: true,
       getToolAuthorityOverlayAsync: () => {
         if (!session.getToolAuthorityOverlay) {
           throw new Error("Relay steering caller authority is unavailable");
