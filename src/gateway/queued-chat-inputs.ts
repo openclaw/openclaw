@@ -37,7 +37,7 @@ import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
-import { isBrowserCopilotClient } from "../utils/message-channel.js";
+import { INTERNAL_MESSAGE_CHANNEL, isBrowserCopilotClient } from "../utils/message-channel.js";
 import { UNDELIVERED_SEND_NOTICE_SOURCE } from "./chat-display-projection.sanitize.js";
 import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
@@ -453,10 +453,12 @@ export async function continueSessionQueuedInputs(
         throw new Error("Queued input has no original operator source; submit a new request.");
       }
       // A person's message never waits for older command results: each of those can take a turn.
+      const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
+      const agentRequest = "agentRequest" in source ? source.agentRequest : undefined;
       admitted = await restoreGatewayQueuedOperatorRecovery({
         agentId: target.agentId,
         context,
-        source: decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json)),
+        source,
         assertCurrent,
       });
       const { authority } = admitted;
@@ -470,6 +472,17 @@ export async function continueSessionQueuedInputs(
         operatorRunAuthority: authority,
         scopes: [...authority.scopes],
       });
+      const agentReplay = agentRequest && {
+        ...agentRequest,
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
+        sessionId: target.sessionId,
+        expectedExistingSessionId: target.sessionId,
+        // Keeps the replay in the session, whatever chat it used last.
+        replyChannel: INTERNAL_MESSAGE_CHANNEL,
+        idempotencyKey: row.run_id,
+        message: extractTextFromChatContent(message.content, { normalizeText: (text) => text }),
+      };
       let execution: Promise<void> | undefined;
       try {
         dispatchAttempted = true;
@@ -482,6 +495,7 @@ export async function continueSessionQueuedInputs(
               message,
               requestHash: row.request_hash,
             },
+            recoverQueuedInput: agentRequest && row,
             onAdmitted: () => {
               awaitingAdmission = false;
             },
@@ -497,8 +511,8 @@ export async function continueSessionQueuedInputs(
           },
           () =>
             dispatchGatewayRequestInProcess(
-              "chat.send",
-              {
+              agentReplay ? "agent" : "chat.send",
+              agentReplay ?? {
                 agentId: target.agentId,
                 sessionKey: target.sessionKey,
                 sessionId: target.sessionId,

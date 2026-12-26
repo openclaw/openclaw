@@ -46,22 +46,49 @@ import {
 } from "../../sessions/user-turn-transcript.js";
 import type { SubagentCompletion } from "../../shared/subagent-completion.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
+import { isAgentSessionResetCommand } from "../agent-command-policy.js";
 import {
   INLINE_IMAGE_DURABLE_OMISSION_MARKER,
   persistInboundImagesForTranscript,
   type ChatImageContent,
   type OffloadedRef,
 } from "../chat-attachments.js";
+import { decodeQueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
 import { captureOrdinaryOperatorRecoverySource } from "../operator-run-recovery-source.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
+import { isAttendedSessionCreator } from "../server-methods/gateway-personal-caller.js";
 import { resolveGatewayInputParticipant } from "../session-input-participant.js";
 import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { formatForLog } from "../ws-log.js";
 import type { RequesterSettleWakeReplay } from "./internal-facade.types.js";
 import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.js";
+
+function captureQueuedAgentSource(params: Parameters<typeof prepareAgentRunUserTurn>[0]) {
+  if (
+    params.inputProvenance ||
+    // Text left after a reset would be read as a second reset.
+    isAgentSessionResetCommand(params.effectiveTranscriptInputText) ||
+    !params.resolvedSessionKey ||
+    !isAttendedSessionCreator(params.client) ||
+    restartResumeSkipReason(params.resolvedSessionKey, params.sessionEntry)
+  ) {
+    return undefined;
+  }
+  const source = captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority);
+  if (source?.kind !== "gateway" && source?.kind !== "local-owner") {
+    return undefined;
+  }
+  const { message: _message, ...agentRequest } = params.request;
+  try {
+    return decodeQueuedOperatorRecoverySource({ ...source, agentRequest });
+  } catch {
+    return undefined;
+  }
+}
 
 export type PreparedAgentRunUserTurn = {
   privateCompletion?: true;
@@ -415,7 +442,8 @@ export async function prepareAgentRunUserTurn(params: {
             completionTarget?.sessionEntry &&
             !restartResumeSkipReason(completionTarget.sessionKey, completionTarget.sessionEntry)
               ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
-              : undefined,
+              : captureQueuedAgentSource(params),
+          recoverQueuedInput: readQueuedChatInputAdmission(params.runId)?.recoverQueuedInput,
           retryCancelled: trackRequesterCompletion,
           storageTarget: params.freshChildStorePath
             ? {

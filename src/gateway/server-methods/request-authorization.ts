@@ -160,14 +160,11 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     if (getGatewayToolCallerIdentity()?.operationalRunInstance) {
       return null;
     }
-    return !(
-      params.method === "chat.send" &&
-      readQueuedChatInputAdmission(
-        readSessionSharingStringParam(params.requestParams, "idempotencyKey") ?? "",
-      )
-    )
-      ? unavailableDuringStartup()
-      : null;
+    const queued = readQueuedChatInputAdmission(
+      readSessionSharingStringParam(params.requestParams, "idempotencyKey") ?? "",
+    );
+    const method = queued?.recoverQueuedInput ? "agent" : "chat.send";
+    return !queued || params.method !== method ? unavailableDuringStartup() : null;
   };
   let assertChatRoutingCurrent: (() => void) | undefined;
   while (true) {
