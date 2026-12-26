@@ -182,6 +182,7 @@ function ChatComposerView(input: ChatViewInput) {
               onOpen: destinations.onOpenGoal,
               value: goal,
               goalRunState: input.props.selectedSession?.goalRunState,
+              goalContext: input.props,
               pending: input.props.goalPending,
             }
           : undefined,

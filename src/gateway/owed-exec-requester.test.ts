@@ -1,18 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { setTimeout as sleep } from "node:timers/promises";
+import { assert, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
+import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "../agents/bash-process-durable-notify.js";
 import { addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
-import type { ParticipationCeiling } from "../agents/participation-ceiling.js";
+import type { BoundParticipationCeiling } from "../agents/participation-ceiling.js";
 import { seedSubagentRunForReadTest } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
+import { createSessionEventReplyDelivery } from "../auto-reply/reply/session-event-delivery.js";
 import * as handoff from "../auto-reply/reply/session-event-handoff.js";
-import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
+import {
+  readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetProducingRunModel,
+  readSessionEventTargetRuntimePolicySessionKey,
+} from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   loadTranscriptEvents,
@@ -27,25 +35,48 @@ import {
   addSessionMember,
   setSessionMemberAccess,
 } from "../config/sessions/session-sharing-store.js";
+import * as sessionSources from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
-import { readExecRequestOwners } from "../infra/exec-request-context.js";
+import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import {
+  createExecRequestOwner,
+  readExecRequestOwners,
+  withExecRequestOwners,
+} from "../infra/exec-request-context.js";
 import * as bootLifecycle from "../infra/gateway-boot-lifecycle.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
-import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import type { PluginGatewayAccessPolicy } from "../plugins/gateway-access-policy.types.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  stageActivePluginRegistry,
+} from "../plugins/runtime.js";
+import {
+  bindGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
-import { owe, withhold } from "../sessions/owed.js";
+import * as owedResults from "../sessions/owed.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import * as wakeOwner from "../sessions/wake.js";
+import { exactToolGrant } from "../shared/tool-grant.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
+import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
+import { publishCanonicalUserChannelPolicy } from "../state/user-channel-identity-operations.js";
+import * as userProfiles from "../state/user-profile-list.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../state/user-profile-writes.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { captureAgentTurnPrincipal } from "./agent-turn/principal.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { prepareChannelOperatorAuthority } from "./channel-operator-authority.js";
 import { decideChannelOwnerPrincipal, readCommandSenderAdmission } from "./operator-admission.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
@@ -58,6 +89,10 @@ import {
   type QueuedOperatorRecoverySource,
 } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import {
+  restoreGatewayQueuedOperatorRecovery,
+  restoreScheduledAutomationOperator,
+} from "./operator-run-recovery.js";
 import {
   pairedOperator,
   recoveryFixture,
@@ -102,13 +137,27 @@ const woken = (
 };
 
 /** Runs the real wake owner, but stops each turn before a model would run. */
-async function wakesDuring(run: () => Promise<unknown>) {
-  using turns = vi.spyOn(handoff, "enqueueSessionEventForHost").mockImplementation(() => ({
-    id: "stopped-turn",
-    cancel: () => false,
-    accepted: Promise.resolve({ ok: true }),
-    settled: Promise.resolve({ status: "cancelled", executionStarted: false, delivered: false }),
-  }));
+async function wakesDuring(
+  run: () => Promise<unknown>,
+  duringTurn?: (
+    target: Parameters<typeof handoff.enqueueSessionEventForHost>[1]["expectedTarget"],
+  ) => void,
+) {
+  using turns = vi
+    .spyOn(handoff, "enqueueSessionEventForHost")
+    .mockImplementation((_text, { expectedTarget }) => {
+      duringTurn?.(expectedTarget);
+      return {
+        id: "stopped-turn",
+        cancel: () => false,
+        accepted: Promise.resolve({ ok: true }),
+        settled: Promise.resolve({
+          status: "cancelled",
+          executionStarted: false,
+          delivered: false,
+        }),
+      };
+    });
   using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
   await run();
   await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
@@ -186,7 +235,7 @@ describe("restored process exit after a restart", () => {
         addedBy: creator.id,
         access: "send",
       });
-      const ceiling: ParticipationCeiling = {
+      const ceiling: BoundParticipationCeiling = {
         kind: "send",
         profileId: requester.id,
         sessionKey: exec.target.sessionKey,
@@ -216,6 +265,35 @@ describe("restored process exit after a restart", () => {
         () => {},
       );
       admitted.release();
+      const principal = captureAgentTurnPrincipal(exec.client);
+      assert.isDefined(principal);
+      const signedIn = await prepareGatewayOperatorRunAuthority({
+        client: principal,
+        context: exec.context,
+        sourceAuthority: null,
+      });
+      assert.isDefined(signedIn);
+      const held = createAdmittedRunOperatorAuthority({
+        ...signedIn.authority,
+        participationCeiling: ceiling,
+      });
+      const live = await execNotify.captureOwedRequesterTarget(
+        chatRef(exec.target),
+        source,
+        exec.context,
+        () => {},
+        held,
+      );
+      const { device, deviceScopeCeiling, gatewayAccessGrant, originStartGrant, scopes } = held;
+      expect(readSessionEventTargetOperatorAuthority(live.target)).toMatchObject({
+        participationCeiling: ceiling,
+        device,
+        deviceScopeCeiling,
+        gatewayAccessGrant,
+        originStartGrant,
+        scopes,
+      });
+      live.release();
       expect(await exitAfterRestart(exec, source)).toEqual([
         { profileId: requester.id, owner: false },
       ]);
@@ -242,7 +320,7 @@ describe("restored process exit after a restart", () => {
         cleanup: "keep",
         pauseReason: "sessions_yield",
       });
-      await owe({
+      await owedResults.owe({
         id: "exec:child-exit",
         to: chatRef(child),
         kind: "exec",
@@ -260,7 +338,7 @@ describe("restored process exit after a restart", () => {
       expect(turns).toHaveBeenCalledTimes(1);
       const saved = turns.mock.calls[0]![0];
       expect(saved.owed.originFacts).toHaveProperty("sourceRunId", "launch-A");
-      const childAdmission = await saved.admit();
+      const childAdmission = await saved.admit((_requester, check) => check());
       const childAuthority = readSessionEventTargetOperatorAuthority(childAdmission.target);
       expect(childAuthority?.participationCeiling).toEqual(ceiling);
       const admittedCompletion = await admitReplyTurn({
@@ -289,16 +367,22 @@ describe("restored process exit after a restart", () => {
         execNotify.captureOwedRequesterTarget(chatRef(unrelated), source, exec.context, () => {}),
       ).rejects.toThrow();
       await setSessionMemberAccess(exec.target, { identityId: requester.id, access: "read" });
-      for (const destination of [exec.target, child]) {
+      for (const [destination, permission] of [
+        [exec.target, undefined],
+        [exec.target, held],
+        [child, undefined],
+      ] as const) {
         await expect(
           execNotify.captureOwedRequesterTarget(
             chatRef(destination),
             source,
             exec.context,
             () => {},
+            permission,
           ),
         ).rejects.toThrow();
       }
+      signedIn.release();
     }));
 
   it("admits recovered exec work only in a target allowed by the requester's sandbox policy", () =>
@@ -420,7 +504,7 @@ describe("configured channel owner's saved work after a restart", () => {
     const source = captureQueuedOperatorRecoverySource(authority);
     expect(source).toEqual({ kind: "channel-owner", sender: owner });
     const oweExec = (id: string, operatorSource?: QueuedOperatorRecoverySource) =>
-      owe({
+      owedResults.owe({
         id,
         to: chatRef(exec.target),
         kind: "exec",
@@ -482,7 +566,7 @@ describe("configured channel owner's saved work after a restart", () => {
         .mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError());
       const wakes = await wakesDuring(async () => {
         await scan(exec);
-        await withhold(
+        await owedResults.withhold(
           { id: "exec:withdrawn", to: chatRef(exec.target), kind: "exec", text: "" },
           "user-stop",
         );
@@ -686,7 +770,7 @@ describe("configured channel owner's saved work after a restart", () => {
           updatedAt: Date.now(),
           lifecycleRevision: `waiting-lifecycle-${index}`,
         });
-        await owe({
+        await owedResults.owe({
           id: `exec:${index}`,
           to: chatRef(target),
           kind: "exec",
@@ -766,7 +850,7 @@ describe("configured channel owner's saved work after a restart", () => {
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const { exec, source } = await ownerFixture(stateDir);
       for (const sourceRunId of ["stopped-run", "kept-run"]) {
-        await owe({
+        await owedResults.owe({
           id: `exec:${sourceRunId}`,
           to: chatRef(exec.target),
           kind: "exec",
@@ -881,3 +965,1003 @@ it("recovers a local owner's process output only while local ownership remains c
     exec.setConfig({ gateway: { auth: { mode: "token", token: "synthetic-test-token" } } });
     expect(await exitAfterRestart(exec, source)).toEqual([]);
   }));
+
+describe("a running command's result", () => {
+  type Role = Parameters<typeof gatewayWithRole>[1];
+  const role = (scopes: Role["scopes"], more: Partial<Role> = {}): OpenClawConfig => ({
+    gateway: gatewayWithRole("member", {
+      scopes,
+      agents: "*",
+      sessions: { others: "none" },
+      ...more,
+    }),
+  });
+
+  const group = { channel: "discord", to: "channel:group" };
+  const runModel = { provider: "test-provider", model: "run-override" };
+
+  /** Why a signed-in person's permission could not be saved for a restart. */
+  const heldSources = [
+    "saved",
+    "unauthenticated",
+    "no-auth-method",
+    "no-grant",
+    "device-no-token",
+    "shared-auth-no-generation",
+    "remote-ingress-no-source",
+    "decode-failed",
+  ] as const;
+  type HeldSource = (typeof heldSources)[number];
+  const remoteSignIn: NonNullable<OpenClawConfig["gateway"]>["auth"] = {
+    mode: "trusted-proxy",
+    trustedProxy: {
+      userHeader: "cf-access-authenticated-user-email",
+      requiredHeaders: ["cf-access-jwt-assertion"],
+    },
+  };
+
+  async function signedInAuthority(
+    exec: RecoveryFixture,
+    source: HeldSource,
+    signal?: AbortSignal,
+  ) {
+    const { client } = exec;
+    const { profileId } = exec.sourceAuthority;
+    const internal = (client.internal ??= {});
+    if (source === "unauthenticated") {
+      internal.authenticatedOperator = undefined;
+    } else if (source === "no-auth-method") {
+      client.authPolicy = undefined;
+    } else if (source === "device-no-token") {
+      internal.operatorDeviceTokenIdentity = undefined;
+    } else if (source === "shared-auth-no-generation") {
+      client.usesSharedGatewayAuth = true;
+    } else if (source === "decode-failed") {
+      assert.isDefined(client.authPolicy);
+      client.authPolicy = { ...client.authPolicy, verifiedIdentity: "x".repeat(200_000) };
+    } else if (source === "remote-ingress-no-source") {
+      client.authPolicy = captureGatewayAuthPolicy(exec.context.getRuntimeConfig(), {
+        role: "operator",
+        authMethod: "remote-ingress",
+      });
+      internal.remoteIngressPrincipal = {
+        bindingId: "fixture",
+        pluginId: "fixture",
+        audienceId: "audience",
+        principal: { kind: "person", profileId },
+        authenticatedUserProfile: {
+          profileId,
+          displayName: null,
+          avatarRevision: "0",
+          hasAvatar: false,
+          updatedAt: 1,
+        },
+        preparedSessionProfile: { profileId, role: "member", aliases: new Set() },
+        operatorRoleActor: { kind: "operator", profileId },
+        scopes: ["operator.write"],
+        signal: new AbortController().signal,
+        assertCurrent() {},
+      };
+    }
+    let online = true;
+    const principal = captureAgentTurnPrincipal(client);
+    assert.isDefined(principal);
+    const admitted = await prepareGatewayOperatorRunAuthority({
+      client: principal,
+      context: exec.context,
+      hasCurrentClientAuthority: () => online,
+      ...(signal && { invocationAuthority: { signal, assertCurrent() {} } }),
+      ...(source === "no-grant" ? {} : { sourceAuthority: null }),
+    });
+    assert.isDefined(admitted);
+    online = false;
+    expect(captureQueuedOperatorRecoverySource(admitted.authority)).toMatchObject(
+      source === "saved" ? { kind: "gateway" } : { kind: "unavailable", reason: source },
+    );
+    return admitted;
+  }
+
+  /** Runs with one access policy plugin that decides who gets in. */
+  async function withAccessPolicy(
+    authorize: PluginGatewayAccessPolicy["authorize"],
+    run: (role: Partial<Role>) => Promise<void>,
+  ) {
+    const pluginId = "linked-access";
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(createPluginRecord({ id: pluginId }));
+    registry.gatewayAccessPolicies.push({ pluginId, source: "fixture", policy: { authorize } });
+    const previous = captureActivePluginRegistrySnapshot();
+    stageActivePluginRegistry(registry, null, "default");
+    try {
+      await run({ accessPolicyPlugin: pluginId });
+    } finally {
+      restoreActivePluginRegistrySnapshot(previous);
+    }
+  }
+  const granted = (grantId?: string) => ({
+    grantId,
+    signal: new AbortController().signal,
+    assertCurrent() {},
+  });
+
+  async function runningExec(
+    stateDir: string,
+    options: {
+      requester: boolean;
+      publicReply?: true;
+      /** One command per linked chat sender; a sender named twice starts two in one turn. */
+      linked?: string[];
+      reset?: false;
+      role?: Partial<Role>;
+      sandbox?: boolean;
+      /** The command finishes outside a Gateway request, like a background MCP job. */
+      detached?: true;
+      /** A scheduled run started the command, in its own chat or in the main chat. */
+      job?: "own chat" | "main chat";
+      /** Their sign-in can't be saved. Their message waited in a busy chat, or the sign-in ended. */
+      unsavedSignIn?: "waited" | "ended";
+      scopes?: Role["scopes"];
+      /** A person signed in to the Gateway starts this many commands, then goes offline. */
+      held?: { commands?: number; source: HeldSource; signal?: AbortSignal };
+    },
+  ) {
+    const configure = (...definition: Parameters<typeof role>): OpenClawConfig => {
+      const { gateway } = role(...definition);
+      return options.held?.source === "remote-ingress-no-source"
+        ? { gateway: { ...gateway, auth: remoteSignIn } }
+        : { gateway };
+    };
+    const allowed = options.scopes ?? ["operator.write"];
+    const config = configure(allowed, options.role);
+    setRuntimeConfigSnapshot(config);
+    const requester = ensureProfileForEmail("running-exec@example.test");
+    setUserProfileRole(requester.id, "member");
+    const exec = await recoveryFixture(stateDir, requester.id, {
+      config,
+      device: pairedOperator(),
+      scopes: allowed,
+      ...(options.sandbox ? { sandbox: "required" as const } : {}),
+      ...(options.job === "own chat"
+        ? { sessionKey: "agent:main:cron:nightly:run:nightly-run" }
+        : {}),
+    });
+    const { agentId, sessionKey, sessionId } = exec.target;
+    const runId = "nightly-run";
+    const claim = options.job
+      ? claimAgentRunContext(
+          runId,
+          {
+            agentId,
+            sessionKey,
+            sessionId,
+            cronRunsByJobId: new Map([["nightly", { nextCheckEnabled: false }]]),
+          },
+          { trackOwner: true },
+        )
+      : undefined;
+    const authorities = new Map([[undefined as string | undefined, exec.sourceAuthority]]);
+    if (options.job) {
+      const { authority } = await restoreScheduledAutomationOperator({
+        source: captureQueuedOperatorRecoverySource(exec.sourceAuthority),
+        agentId,
+        context: exec.context,
+        assertCurrent() {},
+      });
+      authorities.set(undefined, authority);
+    }
+    let endSignIn = () => {};
+    if (options.unsavedSignIn) {
+      assert.isDefined(exec.client.internal);
+      exec.client.internal.operatorDeviceTokenIdentity = undefined;
+      const sent = await prepareGatewayOperatorRunAuthority({
+        client: exec.client,
+        context: exec.context,
+        sourceAuthority: null,
+      });
+      assert.isDefined(sent);
+      const source = captureQueuedOperatorRecoverySource(sent.authority);
+      expect(source).toEqual({ kind: "unavailable", reason: "device-no-token" });
+      if (options.unsavedSignIn === "waited") {
+        const { authority } = await restoreGatewayQueuedOperatorRecovery({
+          source,
+          liveAuthority: sent.authority,
+          agentId,
+          context: exec.context,
+          assertCurrent() {},
+        });
+        authorities.set(undefined, authority);
+      } else {
+        authorities.set(undefined, sent.authority);
+        endSignIn = sent.release;
+      }
+    }
+    let endTurn = () => {};
+    if (options.held) {
+      const admitted = await signedInAuthority(exec, options.held.source, options.held.signal);
+      authorities.set(undefined, admitted.authority);
+      endTurn = admitted.release;
+    }
+    for (const [index, senderId] of [...new Set(options.linked)].entries()) {
+      const sender = { channelId: "discord", accountId: "default", senderId };
+      const person = index ? ensureProfileForEmail(`${senderId}@example.test`) : requester;
+      setUserProfileRole(person.id, "member");
+      linkUserChannelIdentity(person.id, sender);
+      await publishCanonicalUserChannelPolicy(config.gateway, undefined);
+      const link = await prepareChannelOperatorAuthority(config, sender);
+      assert(link.state === "linked");
+      authorities.set(
+        senderId,
+        captureChannelOperatorRunAuthority({
+          ...link.operatorProfile,
+          recoveryReference: link.recoveryReference,
+          getRuntimeConfig: () => config,
+        }),
+      );
+    }
+    const start = async (senderId?: string) => {
+      const process = withExecRequestOwners(
+        createProcessSessionFixture({ id: randomUUID(), backgrounded: true }),
+        options.job ? [createExecRequestOwner({ agentId, sessionKey, runId })] : undefined,
+      );
+      Object.assign(process, {
+        agentId,
+        sessionKey,
+        notifyOnExit: true,
+        notifyOnExitEmptySuccess: true,
+        exited: true,
+        exitCode: 0,
+        notifySessionTarget: await withGatewayToolCallerIdentity(
+          {
+            agentId,
+            sessionKey,
+            sessionEventDelivery: options.publicReply ? undefined : false,
+            sessionEventModel: runModel,
+          },
+          () =>
+            handoff.captureSessionEventTargetForHost(agentId, sessionKey, {
+              operatorAuthority: options.requester ? authorities.get(senderId) : undefined,
+              runtimePolicySessionKey: "agent:main:sandboxed-policy",
+              producerPolicy: { toolsAllow: exactToolGrant(["read"]) },
+            }),
+        ),
+      });
+      if (options.detached) {
+        assert.isDefined(process.notifySessionTarget);
+        bindGatewayContextResolver(process.notifySessionTarget, exec.context.resolveGatewayContext);
+      }
+      addSession(process);
+      return process;
+    };
+    const processes: Awaited<ReturnType<typeof start>>[] = [];
+    const starters = Array.from({ length: options.held?.commands ?? 1 }, () => undefined);
+    for (const senderId of options.linked ?? starters) {
+      processes.push(await start(senderId));
+    }
+    endSignIn();
+    if (options.reset !== false) {
+      await patchSessionEntryCore(exec.target, () => ({ lifecycleRevision: "automatic-reset" }), {
+        skipMaintenance: true,
+      });
+    }
+    const notify = () => {
+      const finished = () =>
+        Promise.all(
+          processes
+            .splice(0)
+            .map((process) => execNotify.maybeNotifyOnExit(process, "completed", false)),
+        );
+      return options.detached
+        ? finished()
+        : withPluginRuntimeGatewayContextResolver(exec.context.resolveGatewayContext, finished);
+    };
+    return {
+      context: exec.context,
+      target: exec.target,
+      requester,
+      notify,
+      stop: () => captureExecRequestCancellation({ agentId, sessionKey, runId }).cancel(),
+      endRun: () => {
+        if (claim) {
+          releaseAgentRunContext(runId, claim);
+        }
+      },
+      setRole: async (scopes: Role["scopes"], more: Partial<Role> = options.role ?? {}) => {
+        const next = configure(scopes, more);
+        exec.setConfig(next);
+        setRuntimeConfigSnapshot(next);
+        await publishCanonicalUserChannelPolicy(next.gateway, undefined);
+      },
+      /** Starts one more command from the turn that has this permission. */
+      startFrom: async (authority: typeof exec.sourceAuthority) => {
+        authorities.set(undefined, authority);
+        processes.push(await start());
+      },
+      finish: async (duringTurn?: Parameters<typeof wakesDuring>[1]) => {
+        try {
+          return await wakesDuring(notify, duringTurn);
+        } finally {
+          endTurn();
+        }
+      },
+    };
+  }
+
+  it("is held back when its requester lost access before an automatic reset was checked", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const exec = await runningExec(stateDir, { requester: true });
+      await exec.setRole(["operator.read"]);
+      expect(await exec.finish()).toEqual([]);
+      const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
+      expect(row).toMatchObject({ state: "cancelled", endCause: "revoked" });
+    }));
+
+  it.each([
+    { requester: true, name: "keeps the limits of the run that started it" },
+    { requester: false, name: "arrives without a saved requester" },
+  ])("$name after an automatic reset", ({ requester }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const exec = await runningExec(stateDir, { requester });
+      const [wake, ...others] = await exec.finish();
+      expect(others).toEqual([]);
+      const target = wake?.target;
+      assert.isDefined(target);
+      expect(target.toolsAllow).toEqual(exactToolGrant(["read"]));
+      expect(readSessionEventTargetRuntimePolicySessionKey(target)).toBe(
+        "agent:main:sandboxed-policy",
+      );
+      expect(readSessionEventTargetProducingRunModel(target)).toEqual(runModel);
+    }),
+  );
+
+  describe("started by a scheduled run", () => {
+    const manageOnly: Role["scopes"] = ["operator.read", "operator.cron"];
+    const unavailable = () => {
+      throw new GatewayOperatorAccessUnavailableError();
+    };
+    const firstRow = async (target: RecoveryFixture["target"]) =>
+      (await pendingInputs.listSessionPendingInputs(target)).items[0];
+
+    /** The command finished, in the run's own chat by default. Its turns are counted, not run. */
+    async function withFinishedCommand(
+      options: {
+        saved?: boolean;
+        scopes?: Role["scopes"];
+        job?: "own chat" | "main chat";
+        /** A signed-in person started the command in that chat, not the job. */
+        held?: { source: HeldSource };
+      },
+      run: (command: {
+        exec: Awaited<ReturnType<typeof runningExec>>;
+        authorize: ReturnType<typeof vi.fn<PluginGatewayAccessPolicy["authorize"]>>;
+        turns: () => number;
+      }) => Promise<void>,
+    ) {
+      await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const authorize = vi.fn<PluginGatewayAccessPolicy["authorize"]>(() =>
+          granted(randomUUID()),
+        );
+        await withAccessPolicy(authorize, async (accessRole) => {
+          const { saved = true, scopes, job = "own chat", held } = options;
+          const exec = await runningExec(stateDir, {
+            requester: true,
+            reset: false,
+            job,
+            held,
+            role: accessRole,
+            scopes,
+          });
+          using store = vi.spyOn(owedResults, "owe");
+          if (!saved) {
+            store.mockRejectedValue(new Error("database is locked"));
+          }
+          using turns = vi.spyOn(handoff, "enqueueSessionEventForHost").mockImplementation(() => ({
+            id: "finished-turn",
+            cancel: () => false,
+            accepted: Promise.resolve({ ok: true }),
+            settled: Promise.resolve({
+              status: "completed",
+              executionStarted: true,
+              delivered: true,
+            }),
+          }));
+          authorize.mockClear();
+          try {
+            await run({ exec, authorize, turns: () => turns.mock.calls.length });
+          } finally {
+            exec.endRun();
+          }
+        });
+      });
+    }
+    /** Longer than the wait between two attempts. */
+    const nextAttempt = () => sleep(1_300);
+
+    it.each([
+      { job: "own chat", scopes: manageOnly },
+      { job: "own chat", scopes: ["operator.write"] },
+      { job: "main chat", scopes: manageOnly },
+      { job: "main chat", scopes: ["operator.write"] },
+      { job: "main chat", scopes: manageOnly, ended: true },
+    ] as const)(
+      "arrives with only that run's rights ($job, $scopes, ended: $ended)",
+      ({ job, scopes, ...options }) =>
+        withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+          const exec = await runningExec(stateDir, {
+            requester: true,
+            reset: false,
+            job,
+            scopes: [...scopes],
+          });
+          await exec.setRole(["operator.admin"]);
+          if ("ended" in options) {
+            exec.endRun();
+          }
+          const [wake, ...others] = await exec.finish();
+          exec.endRun();
+          expect(others).toEqual([]);
+          const target = wake?.target;
+          assert.isDefined(target);
+          expect(readSessionEventTargetOperatorAuthority(target)?.scopes).toEqual(scopes);
+          expect(target.toolsAllow).toEqual(exactToolGrant(["read"]));
+          expect(readSessionEventTargetProducingRunModel(target)).toEqual(runModel);
+        }),
+    );
+
+    it.each([{ job: "own chat" }, { job: "main chat" }] as const)(
+      "is held back once its owner can no longer manage automations ($job)",
+      ({ job }) =>
+        withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+          const exec = await runningExec(stateDir, {
+            requester: true,
+            reset: false,
+            job,
+            scopes: manageOnly,
+          });
+          await exec.setRole(["operator.read"]);
+          expect(await exec.finish()).toEqual([]);
+          exec.endRun();
+          expect(await firstRow(exec.target)).toMatchObject({
+            state: "cancelled",
+            endCause: "revoked",
+          });
+        }),
+    );
+
+    it.each([
+      { saved: true },
+      { saved: false },
+      { saved: true, held: { source: "saved" } },
+      { saved: false, held: { source: "saved" } },
+      { saved: true, held: { source: "device-no-token" } },
+      { saved: false, held: { source: "device-no-token" } },
+    ] as const)(
+      "arrives once when permission can't be checked at first (saved: $saved, signed in: $held.source)",
+      (options) =>
+        withFinishedCommand(options, async ({ exec, authorize, turns }) => {
+          authorize.mockImplementationOnce(unavailable);
+          await exec.notify();
+          expect(turns()).toBe(0);
+          await vi.waitFor(() => expect(turns()).toBe(1), { timeout: 10_000 });
+          await nextAttempt();
+          expect(turns()).toBe(1);
+          expect(authorize).toHaveBeenCalledTimes(2);
+        }),
+    );
+
+    it.each([{ job: "own chat" }, { job: "main chat" }] as const)(
+      "arrives once when no Gateway was ready as the command ended ($job)",
+      (options) =>
+        withFinishedCommand(options, async ({ exec, turns }) => {
+          let ready = false;
+          exec.context.resolveGatewayContext = () => (ready ? exec.context : undefined);
+          await exec.notify();
+          expect(turns()).toBe(0);
+          ready = true;
+          await vi.waitFor(() => expect(turns()).toBe(1), { timeout: 10_000 });
+          await nextAttempt();
+          expect(turns()).toBe(1);
+        }),
+    );
+
+    it.each([
+      { name: "Stop", endCause: "user-stop", end: "stop" },
+      { name: "the end of the run", endCause: "failed", end: "endRun" },
+      { name: "a lost right to manage automations", endCause: "revoked", end: "demote" },
+    ] as const)("$name ends the wait for a check", ({ end, endCause }) =>
+      withFinishedCommand({ scopes: manageOnly }, async ({ exec, authorize, turns }) => {
+        authorize.mockImplementation(unavailable);
+        await exec.notify();
+        expect(await firstRow(exec.target)).toMatchObject({ state: "queued" });
+        if (end === "demote") {
+          await exec.setRole(["operator.read"]);
+          authorize.mockImplementation(() => granted(randomUUID()));
+        } else {
+          exec[end]();
+        }
+        await vi.waitFor(
+          async () =>
+            expect(await firstRow(exec.target)).toMatchObject({ state: "cancelled", endCause }),
+          { timeout: 10_000 },
+        );
+        const checks = authorize.mock.calls.length;
+        await nextAttempt();
+        expect(authorize).toHaveBeenCalledTimes(checks);
+        expect(turns()).toBe(0);
+      }),
+    );
+
+    it("does not arrive when Stop comes while it is being checked again", () =>
+      withFinishedCommand({}, async ({ exec, authorize, turns }) => {
+        authorize.mockImplementationOnce(unavailable).mockImplementationOnce(() => {
+          exec.stop();
+          return granted(randomUUID());
+        });
+        await exec.notify();
+        await vi.waitFor(
+          async () =>
+            expect(await firstRow(exec.target)).toMatchObject({
+              state: "cancelled",
+              endCause: "user-stop",
+            }),
+          { timeout: 10_000 },
+        );
+        expect(turns()).toBe(0);
+      }));
+  });
+
+  it.each([
+    { signIn: "waited", now: ["operator.write"], turns: 1 },
+    { signIn: "waited", now: ["operator.read"], turns: 0 },
+    { signIn: "ended", now: ["operator.write"], turns: 0 },
+  ] as const)(
+    "of a person whose sign-in can't be saved ($signIn, role now: $now, turns: $turns)",
+    ({ signIn, now, turns }) =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          reset: false,
+          unsavedSignIn: signIn,
+        });
+        await exec.setRole([...now]);
+        expect(await exec.finish()).toHaveLength(turns);
+        const { items } = await pendingInputs.listSessionPendingInputs(exec.target);
+        expect(items[0]).toMatchObject(turns ? {} : { state: "cancelled", endCause: "revoked" });
+      }),
+  );
+
+  describe("started by a linked chat sender", () => {
+    const rows = async (exec: { target: RecoveryFixture["target"] }) =>
+      (await pendingInputs.listSessionPendingInputs(exec.target)).items.map(
+        ({ state, endCause }) => ({ state, endCause }),
+      );
+    const authorityOf = (wake?: Awaited<ReturnType<typeof wakesDuring>>[number]) => {
+      assert.isDefined(wake?.target);
+      return readSessionEventTargetOperatorAuthority(wake.target);
+    };
+
+    it.each([
+      { reset: undefined },
+      { reset: false as const },
+      { reset: undefined, detached: true as const },
+      { reset: false as const, detached: true as const },
+    ])(
+      "arrives once while their role stays the same (reset: $reset, detached: $detached)",
+      ({ reset, detached }) =>
+        withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+          const exec = await runningExec(stateDir, {
+            requester: true,
+            linked: ["222"],
+            reset,
+            detached,
+          });
+          const [wake, ...others] = await exec.finish();
+          expect(others).toEqual([]);
+          expect(authorityOf(wake)).toMatchObject({
+            profileId: exec.requester.id,
+            scopes: ["operator.write"],
+          });
+        }),
+    );
+
+    it.each([
+      { reset: undefined, scope: "operator.sessions.write" as const },
+      { reset: undefined, scope: "operator.read" as const },
+      { reset: false as const, scope: "operator.sessions.write" as const },
+      { reset: false as const, scope: "operator.read" as const },
+    ])("is held back once their role is lowered to $scope (reset: $reset)", ({ reset, scope }) =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await runningExec(stateDir, { requester: true, linked: ["222"], reset });
+        await exec.setRole([scope]);
+        expect(await exec.finish()).toEqual([]);
+        expect(await rows(exec)).toEqual([{ state: "cancelled", endCause: "revoked" }]);
+      }),
+    );
+
+    it("stays saved while their rights cannot be checked", () =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const grantId = randomUUID();
+        const authorize = vi.fn(() => granted(grantId));
+        await withAccessPolicy(authorize, async (accessRole) => {
+          const exec = await runningExec(stateDir, {
+            requester: true,
+            linked: ["222"],
+            role: accessRole,
+          });
+          const saved: ReturnType<typeof rows>[] = [];
+          authorize.mockImplementationOnce(() => {
+            saved.push(rows(exec));
+            throw new GatewayOperatorAccessUnavailableError();
+          });
+          const [wake, ...others] = await exec.finish();
+          expect(await Promise.all(saved)).toEqual([[{ state: "queued", endCause: undefined }]]);
+          expect(others).toEqual([]);
+          expect(authorityOf(wake)?.scopes).toEqual(["operator.write"]);
+        });
+      }));
+
+    it.each([
+      { senders: ["222", "222"], turns: 1 },
+      { senders: ["222", "333"], turns: 2 },
+    ])("keeps each sender's own rights when $senders finish together", ({ senders, turns }) =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          linked: senders,
+          role: { sessions: { others: "write" } },
+        });
+        const wakes = await exec.finish();
+        const people = wakes.map((wake) => authorityOf(wake)?.profileId);
+        expect(new Set(people).size).toBe(turns);
+        expect(people).toContain(exec.requester.id);
+        expect(wakes.map(({ text }) => text.split("\n").length)).toEqual(
+          Array.from({ length: turns }, () => senders.length / turns),
+        );
+      }),
+    );
+
+    it.each([
+      { now: ["run-override", "other"], turns: 1 },
+      { now: ["other"], turns: 0 },
+    ])("never runs with a model that is no longer allowed (allowed: $now)", ({ now, turns }) =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const allow = (models: string[]) => ({
+          modelPolicy: { allow: models.map((model) => `test-provider/${model}`) },
+        });
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          linked: ["222"],
+          reset: false,
+          role: allow(["run-override", "other"]),
+        });
+        await exec.setRole(["operator.write"], allow(now));
+        const wakes = await exec.finish();
+        expect(wakes.map((wake) => authorityOf(wake)?.modelPolicy?.allows(runModel))).toEqual(
+          Array.from({ length: turns }, () => true),
+        );
+      }),
+    );
+
+    it.each([{ reset: undefined }, { reset: false as const }])(
+      "still arrives when their access policy gives no grant id (reset: $reset)",
+      ({ reset }) =>
+        withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+          await withAccessPolicy(
+            () => granted(),
+            async (accessRole) => {
+              const exec = await runningExec(stateDir, {
+                requester: true,
+                linked: ["222"],
+                reset,
+                role: accessRole,
+              });
+              const [wake, ...others] = await exec.finish();
+              expect(others).toEqual([]);
+              expect(authorityOf(wake)?.profileId).toBe(exec.requester.id);
+            },
+          );
+        }),
+    );
+
+    it("is held back once their saved permission is cleared", () =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const grantId = randomUUID();
+        await withAccessPolicy(
+          () => granted(grantId),
+          async (accessRole) => {
+            const exec = await runningExec(stateDir, {
+              requester: true,
+              linked: ["222"],
+              reset: false,
+              role: accessRole,
+            });
+            await exec.setRole(["operator.write"], {
+              ...accessRole,
+              sessions: { others: "write" },
+            });
+            expect(await exec.finish()).toEqual([]);
+            expect(await rows(exec)).toEqual([{ state: "cancelled", endCause: "revoked" }]);
+          },
+        );
+      }));
+  });
+
+  describe("started by a signed-in person who has gone offline", () => {
+    const authorityOf = (wake?: Awaited<ReturnType<typeof wakesDuring>>[number]) => {
+      assert.isDefined(wake?.target);
+      const authority = readSessionEventTargetOperatorAuthority(wake.target);
+      assert.isDefined(authority);
+      return authority;
+    };
+    const models = (...allow: string[]) => ({
+      modelPolicy: { allow: allow.map((model) => `test-provider/${model}`) },
+    });
+
+    it.each(heldSources)(
+      "arrives with the same rights, and so does the result of a command from its turn (%s)",
+      (source) =>
+        withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+          const exec = await runningExec(stateDir, {
+            requester: true,
+            reset: false,
+            held: { source },
+          });
+          let commandEnded: (() => void) | undefined;
+          const [wake, ...others] = await exec.finish((target) => {
+            commandEnded = authorityOf({ text: "", target }).retain?.();
+          });
+          expect(others).toEqual([]);
+          const authority = authorityOf(wake);
+          expect(authority).toMatchObject({
+            profileId: exec.requester.id,
+            scopes: ["operator.write"],
+          });
+          await exec.startFrom(authority);
+          const [next, ...more] = await exec.finish();
+          commandEnded?.();
+          expect(more).toEqual([]);
+          expect(authorityOf(next).scopes).toEqual(["operator.write"]);
+        }),
+    );
+
+    it("does not add checks or open admissions with every command started from its turn", () =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const permission = new AbortController();
+        let open = 0;
+        const prepareIdentity = userProfiles.prepareUserProfileIdentity;
+        using spies = new DisposableStack();
+        const identities = spies.use(vi.spyOn(userProfiles, "prepareUserProfileIdentity"));
+        identities.mockImplementation(async (...args) => {
+          const identity = await prepareIdentity(...args);
+          open += 1;
+          const release = vi.fn(() => {
+            if (release.mock.calls.length === 1) {
+              open -= 1;
+            }
+            identity.release();
+          });
+          return { ...identity, release };
+        });
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          reset: false,
+          held: { source: "saved", signal: permission.signal },
+        });
+        let checks = 0;
+        const compose = sessionSources.composeSessionSourceAssertion;
+        const assertions = spies.use(vi.spyOn(sessionSources, "composeSessionSourceAssertion"));
+        assertions.mockImplementation((sources, assertAll, options) =>
+          compose(
+            sources,
+            (assertSources) => {
+              checks += 1;
+              (assertAll ?? ((run) => run()))(assertSources);
+            },
+            options,
+          ),
+        );
+        const measured = new Map<number, { checks: number; open: number }>();
+        let commandEnded: (() => void) | undefined;
+        for (let commands = 1; commands <= 5; commands += 1) {
+          const previousEnded = commandEnded;
+          const [wake] = await exec.finish((target) => {
+            commandEnded = authorityOf({ text: "", target }).retain?.();
+          });
+          previousEnded?.();
+          const authority = authorityOf(wake);
+          if ([1, 2, 5].includes(commands)) {
+            checks = 0;
+            authority.retain?.()();
+            measured.set(commands, { checks, open });
+          }
+          await exec.startFrom(authority);
+        }
+        const first = measured.get(1);
+        expect(measured).toEqual(new Map([1, 2, 5].map((commands) => [commands, first])));
+        const last = authorityOf((await exec.finish())[0]);
+        permission.abort(new Error("Permission ended"));
+        expect(last.signal?.aborted).toBe(true);
+        expect(() => last.retain?.()).toThrow("Permission ended");
+        commandEnded?.();
+        expect(open).toBe(0);
+      }));
+
+    it.each(heldSources)("is held back once their role is read-only (%s)", (source) =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          reset: false,
+          held: { source },
+        });
+        await exec.setRole(["operator.read"]);
+        expect(await exec.finish()).toEqual([]);
+        const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
+        expect(row).toMatchObject({ state: "cancelled", endCause: "revoked" });
+      }),
+    );
+
+    type RoleChange = Required<
+      Pick<
+        Role,
+        "agents" | "sessions" | "sandbox" | "accessPrograms" | "projects" | "workerProfiles"
+      >
+    >;
+    const narrow: RoleChange = {
+      agents: ["main"],
+      sessions: { others: "none" },
+      sandbox: "required",
+      accessPrograms: { cyber: [] },
+      projects: ["first"],
+      workerProfiles: ["first"],
+    };
+    const wide: RoleChange = {
+      agents: ["main", "second"],
+      sessions: { others: "write" },
+      sandbox: "inherit",
+      accessPrograms: { cyber: ["daybreak_blue"] },
+      projects: ["first", "second"],
+      workerProfiles: ["first", "second"],
+    };
+
+    it.each([
+      ...(
+        ["agents", "sessions", "sandbox", "accessPrograms", "projects", "workerProfiles"] as const
+      ).map((field) => ({
+        change: `narrower ${field}`,
+        from: wide,
+        to: { ...wide, [field]: narrow[field] },
+      })),
+      { change: "wider role", from: narrow, to: wide },
+    ])("arrives under a $change", ({ from, to }) =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          reset: false,
+          held: { source: "saved" },
+          role: from,
+          sandbox: to.sandbox === "required",
+        });
+        await exec.setRole(["operator.write"], to);
+        const [wake] = await exec.finish();
+        const authority = authorityOf(wake);
+        expect(authority.readCurrentRoleFacts?.().policy).toMatchObject(to);
+        expect(authority.rolePolicy).toMatchObject({
+          agents: to.agents,
+          sessionAccessCap: to.sessions.others,
+          sandboxRequired: to.sandbox === "required",
+          accessPrograms: to.accessPrograms,
+        });
+      }),
+    );
+
+    it("is held back once their role requires a sandbox the chat doesn't have", () =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          reset: false,
+          held: { source: "saved" },
+        });
+        await exec.setRole(["operator.write"], { sandbox: "required" });
+        expect(await exec.finish()).toEqual([]);
+        const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
+        expect(row).toMatchObject({ state: "cancelled", endCause: "revoked" });
+      }));
+
+    it("never allows a model their role no longer has", () =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          reset: false,
+          held: { source: "saved" },
+          role: models("run-override", "other"),
+        });
+        await exec.setRole(["operator.write"], models("other"));
+        const [wake] = await exec.finish();
+        expect(authorityOf(wake).modelPolicy?.allows(runModel)).toBe(false);
+      }));
+
+    it("keeps the limits of the run that started it when their role gained rights", () =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          reset: false,
+          held: { source: "saved" },
+          role: models("run-override"),
+        });
+        await exec.setRole(["operator.admin"], models("run-override", "other"));
+        const [wake] = await exec.finish();
+        const authority = authorityOf(wake);
+        expect(authority.scopes).toEqual(["operator.write"]);
+        expect(authority.modelPolicy?.allows({ provider: "test-provider", model: "other" })).toBe(
+          false,
+        );
+        expect(wake?.target?.toolsAllow).toEqual(exactToolGrant(["read"]));
+        assert.isDefined(wake?.target);
+        expect(readSessionEventTargetProducingRunModel(wake.target)).toEqual(runModel);
+      }));
+
+    it("shares one check between two results, and waits while it is not possible", () =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const authorize = vi.fn(() => granted(randomUUID()));
+        await withAccessPolicy(authorize, async (accessRole) => {
+          const exec = await runningExec(stateDir, {
+            requester: true,
+            reset: false,
+            held: { commands: 2, source: "saved" },
+            role: accessRole,
+          });
+          const saved: Promise<unknown>[] = [];
+          authorize.mockClear();
+          authorize.mockImplementationOnce(() => {
+            saved.push(
+              pendingInputs
+                .listSessionPendingInputs(exec.target)
+                .then(({ items }) => items.map(({ state }) => state)),
+            );
+            throw new GatewayOperatorAccessUnavailableError();
+          });
+          const [wake, ...others] = await exec.finish();
+          expect(await Promise.all(saved)).toEqual([["queued", "queued"]]);
+          expect(others).toEqual([]);
+          expect(wake?.text.split("\n")).toHaveLength(2);
+          expect(authorize).toHaveBeenCalledTimes(2);
+        });
+      }));
+  });
+
+  it("runs with the lower rights its requester has now after an automatic reset", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const exec = await runningExec(stateDir, { requester: true });
+      await exec.setRole(["operator.sessions.write"]);
+      const [wake] = await exec.finish();
+      assert.isDefined(wake?.target);
+      expect(readSessionEventTargetOperatorAuthority(wake.target)).toMatchObject({
+        profileId: exec.requester.id,
+        scopes: ["operator.sessions.write"],
+      });
+    }));
+
+  it.each([
+    { name: "keeps a private reply out of the group", publicReply: undefined, route: undefined },
+    { name: "still answers the group", publicReply: true as const, route: group },
+  ])("$name after an automatic reset", ({ publicReply, route }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const exec = await runningExec(stateDir, { requester: true, publicReply });
+      const [wake] = await exec.finish();
+      assert.isDefined(wake?.target);
+      const { agentId, sessionKey } = exec.target;
+      const delivery = createSessionEventReplyDelivery({
+        options: { agentId, sessionKey, source: "exec" },
+        agentId,
+        sessionKey,
+        signal: new AbortController().signal,
+        target: () => wake.target,
+        route: () => group,
+        prepareCurrent: async () => {},
+        assertCurrent() {},
+        assertEffectCurrent() {},
+        sourceReplyDelivered: () => false,
+      });
+      expect(delivery.channelRoute).toEqual(route);
+    }),
+  );
+});

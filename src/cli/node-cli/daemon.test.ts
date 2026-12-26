@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
 import type { DaemonRuntimePinSnapshot } from "../../daemon/runtime-pin-types.js";
@@ -15,6 +17,8 @@ vi.mock("../../daemon/runtime-pin-state.js", async (importOriginal) => ({
   readDaemonRuntimePinForInstall: pinSnapshotMock,
 }));
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type {
   GatewayServiceCommandConfig,
@@ -130,6 +134,7 @@ vi.mock("../../daemon/systemd.js", async (importOriginal) => ({
 }));
 
 const installedCommand = () => installedPlan().programArguments;
+const launcherDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function installedPlan() {
   expect(mocks.service.install).toHaveBeenCalledOnce();
@@ -314,6 +319,7 @@ describe("runNodeDaemonInstall", () => {
     [undefined, "/managed/wrapper"],
     ["", "/managed/wrapper"],
     ["/invoked/wrapper", "/managed/wrapper"],
+    ["./relative/wrapper", undefined],
     [undefined, undefined],
   ])("selects wrapper %s with managed wrapper %s", async (wrapper, managed) => {
     vi.stubEnv("OPENCLAW_WRAPPER", wrapper);
@@ -339,6 +345,65 @@ describe("runNodeDaemonInstall", () => {
       );
     }
     expect(installedPlan().env.OPENCLAW_WRAPPER).toBe(selected);
+    expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(
+      selected ? path.resolve(selected) : undefined,
+    );
+  });
+
+  it.each([
+    ["keeps a wrapper", "wrapper", {}],
+    ["keeps a wrapper under an explicit runtime", "wrapper", { runtime: "node" as const }],
+    ["does not save a standalone build", "standalone", {}],
+    ["refuses a missing launcher", "missing", {}],
+    ["installs a chosen runtime over a missing launcher", "missing", { runtime: "node" as const }],
+    ["refuses an unidentified launcher", "bad-manifest", {}],
+    ["clears an unidentified launcher", "cleared", {}],
+    ["clears a wrapper named like a runtime", "cleared-node", {}],
+  ] as const)("%s from an earlier install", async (_case, kind, opts) => {
+    const dir = launcherDirs.make("openclaw-node-launcher-");
+    const launcher = path.join(dir, kind === "cleared-node" ? "node" : "openclaw");
+    if (kind === "standalone" || kind === "bad-manifest" || kind === "cleared") {
+      writeFileSync(
+        path.join(dir, "manifest.json"),
+        kind !== "standalone"
+          ? "{}"
+          : JSON.stringify({
+              schemaVersion: 1,
+              mode: "jit",
+              executable: { path: "openclaw" },
+              runtime: { path: "runtime" },
+              openclaw: { version: "2026.12.21" },
+              bun: { version: "1.4.4" },
+            }),
+      );
+    }
+    if (kind === "missing") {
+      vi.spyOn(fs, "stat").mockRejectedValueOnce(new Error("ENOENT"));
+    }
+    if (kind === "cleared" || kind === "cleared-node") {
+      vi.stubEnv("OPENCLAW_WRAPPER", "");
+    }
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [launcher, "node", "run", "--host", "gateway.local"],
+      environment: {},
+    });
+    await runNodeDaemonInstall({ force: true, ...opts });
+    if ((kind === "missing" && !("runtime" in opts)) || kind === "bad-manifest") {
+      expect(mocks.runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `starts through ${launcher}, which ${kind === "missing" ? "is no longer an executable file" : "could not be identified"}`,
+        ),
+      );
+      expect(mocks.service.install).not.toHaveBeenCalled();
+      return;
+    }
+    if (kind !== "standalone") {
+      expect(installedCommand()[0] === launcher).toBe(kind === "wrapper");
+    }
+    expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(
+      kind === "wrapper" ? launcher : undefined,
+    );
   });
 
   it.each([undefined, "fixture-secret"])(
@@ -474,6 +539,47 @@ describe("runNodeDaemonInstall", () => {
       ...env(expected),
       OPENCLAW_GATEWAY_TOKEN: undefined,
     });
+  });
+
+  it.each([
+    { name: "keeps the installed CA", expected: "/opt/installed.pem" },
+    { name: "prefers a CA from the shell", ca: "/opt/shell.pem", expected: "/opt/shell.pem" },
+    {
+      name: "drops the CA when the shell clears it",
+      ca: "",
+      expected: resolveNodeStartupTlsEnvironment({ env: {} }).NODE_EXTRA_CA_CERTS,
+    },
+    {
+      name: "keeps the installed CA over the bundle the CLI added for nvm",
+      ca: "/etc/ssl/certs/ca-certificates.crt",
+      ready: "1",
+      expected: "/opt/installed.pem",
+    },
+    {
+      name: "keeps the installed CA over a Gateway egress proxy CA",
+      ca: "/state/secret-egress-proxy/gateway-1/trust-bundle.pem",
+      expected: "/opt/installed.pem",
+    },
+    {
+      name: "keeps the installed CA in its environment file",
+      source: "file" as const,
+      expected: "/opt/installed.pem",
+    },
+  ])("on reinstall $name", async ({ ca, ready, source, expected }) => {
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: { NODE_EXTRA_CA_CERTS: "/opt/installed.pem" },
+      ...(source ? { environmentValueSources: { NODE_EXTRA_CA_CERTS: source } } : {}),
+    });
+
+    await withEnvAsync(
+      { NODE_EXTRA_CA_CERTS: ca, OPENCLAW_NODE_EXTRA_CA_CERTS_READY: ready, NVM_DIR: undefined },
+      () => runNodeDaemonInstall({ force: true }),
+    );
+
+    expect(installedPlan().environment?.NODE_EXTRA_CA_CERTS).toBe(expected);
+    expect(installedPlan().environmentValueSources?.NODE_EXTRA_CA_CERTS).toBe(source);
   });
 
   it.each<{

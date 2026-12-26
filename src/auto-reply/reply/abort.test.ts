@@ -330,6 +330,31 @@ describe("abort handling", () => {
     expect(formatAbortReplyText(await stop())).toBe("⚙️ Nothing was running.");
   });
 
+  it("acknowledges /stop once when it only drops a finished subagent's result", async () => {
+    const sessionKey = "telegram:finished-child";
+    const childKey = "agent:main:subagent:finished-child";
+    const { storePath, stop } = await storedSession(sessionKey, { [childKey]: childKey });
+    await addSubagentFixture({
+      runId: "finished-child-run",
+      childSessionKey: childKey,
+      childAgentId: "main",
+      sessionEntry: loadSessionEntry({ storePath, sessionKey: childKey }),
+      requesterSessionKey: sessionKey,
+      requesterDisplayKey: sessionKey,
+      task: "finished child",
+      cleanup: "keep",
+      expectsCompletionMessage: true,
+      createdAt: Date.now() - 2_000,
+      startedAt: Date.now() - 2_000,
+      endedAt: Date.now() - 1_000,
+      outcome: { status: "ok" },
+    });
+    const result = await stop();
+    expect(result.stoppedSubagents).toBe(0);
+    expect(formatAbortReplyText(result)).toBe("⚙️ Agent was aborted.");
+    expect(formatAbortReplyText(await stop())).toBe("⚙️ Nothing was running.");
+  });
+
   it("gives /stop the channel-user queue, child, and hook policy", async () => {
     const sessionKey = "telegram:bare-stop";
     const childKey = "agent:main:subagent:bare-stop-child";

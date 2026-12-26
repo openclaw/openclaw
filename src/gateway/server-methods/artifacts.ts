@@ -541,6 +541,10 @@ export const artifactsHandlers: GatewayRequestHandlers = {
     }
     if (found.value.download) {
       const assertArtifactCurrent = found.value.assertCurrent;
+      const hint =
+        artifact.messageSeq !== undefined
+          ? { messageSeq: artifact.messageSeq, title: artifact.title }
+          : undefined;
       const download = createArtifactDownload({
         client,
         prepared: found.value.download,
@@ -564,6 +568,7 @@ export const artifactsHandlers: GatewayRequestHandlers = {
             kind: "download-response",
             sessionKey: selected.sessionKey,
             response,
+            ...(hint ? { hint } : {}),
           });
           selected.assertCurrent();
           return current.response;
