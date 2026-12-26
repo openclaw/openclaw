@@ -455,11 +455,13 @@ export async function startOrResumeThread(
           );
         } catch (error) {
           throwIfAborted();
-          if (
-            !(error instanceof Error) ||
-            !(error.cause instanceof CodexAppServerRpcError) ||
-            error.cause.method !== "config/read"
-          ) {
+          const discoveryFailure =
+            error instanceof CodexAppServerRpcError && error.method === "plugin/installed";
+          const configFailure =
+            error instanceof Error &&
+            error.cause instanceof CodexAppServerRpcError &&
+            error.cause.method === "config/read";
+          if (!discoveryFailure && !configFailure) {
             throw error;
           }
           refreshedPluginThreadConfig = prebuiltPluginThreadConfig;
@@ -471,6 +473,8 @@ export async function startOrResumeThread(
         const unavailable = refreshedPluginThreadConfig.diagnostics.some(
           ({ code }) =>
             code === "plugin_config_timeout" ||
+            code === "plugin_detail_unavailable" ||
+            code === "plugin_search_failed" ||
             code === "account_app_inventory_unavailable" ||
             (needsPluginInventory &&
               (code === "app_inventory_missing" || code === "app_inventory_stale")),
