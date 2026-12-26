@@ -75,6 +75,7 @@ async function deliverPrimaryWebhook(
   assertRunCurrent?: () => Promise<void>,
   activeJobMarker?: CronActiveJobMarker,
   deliveryAttemptFence?: CronCompletionDeliveryFence,
+  effectsReported?: () => boolean,
 ): Promise<CronCoreRunOutcome> {
   const settle = (settledResult: CronCoreRunOutcome) => {
     progress.settledDeliveryResult ??= settledResult;
@@ -173,7 +174,13 @@ async function deliverPrimaryWebhook(
           : {}),
         status: result.status,
         ...(result.triggerEval ? { triggerFired: result.triggerEval.fired } : {}),
-        ...(result.status === "error" ? { failureGuidance: cronFailureGuidance(result) } : {}),
+        ...(result.status === "error"
+          ? {
+              failureGuidance: cronFailureGuidance(
+                effectsReported?.() ? { ...result, hadPotentialSideEffects: true } : result,
+              ),
+            }
+          : {}),
         error: result.error,
         summary: result.summary,
         result: result.result,
@@ -486,6 +493,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         assertRunCurrent,
         opts?.activeJobMarker,
         deliveryAttemptFence,
+        () => hadPotentialSideEffects,
       );
     });
     trackActiveCronTaskRunSettlement(
@@ -536,9 +544,6 @@ async function executeJobCoreWithTimeoutUnfinalized(
         result.deliveryState?.status === "not-delivered" &&
         !progress.webhookDelivery?.rejected
       ) {
-        if (hadPotentialSideEffects) {
-          result.hadPotentialSideEffects = true;
-        }
         const reportDeadline = setTimeout(() => {
           const error = new Error("cron timeout webhook delivery deadline exceeded");
           error.name = "TimeoutError";
@@ -554,6 +559,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
             undefined,
             opts?.activeJobMarker,
             timeoutReportFence,
+            () => hadPotentialSideEffects,
           );
         } finally {
           clearTimeout(reportDeadline);

@@ -1047,7 +1047,7 @@ function maybeEmitFailureAlert(
               ...(params.failureGuidance ? [params.failureGuidance] : []),
             ]
           : [
-              `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
+              `⚠️ Automation "${params.job.name || params.job.id}" ${params.failureGuidance ? "failed" : "could not run"}: no account is signed in for its model.`,
               terminal
                 ? params.failureGuidance
                   ? "This one-time run has ended."
