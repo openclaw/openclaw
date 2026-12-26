@@ -532,6 +532,13 @@ suite.define(() => {
           link.reconnect();
         }
       },
+      async ({ page, context }) => {
+        const video = page.video();
+        await suite.closeBrowserContext(context);
+        if (dir) {
+          await video?.saveAs(path.join(dir, "stop-reconnect.webm"));
+        }
+      },
     );
   }, 120_000);
 });
