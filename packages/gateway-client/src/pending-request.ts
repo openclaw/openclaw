@@ -279,12 +279,12 @@ export class GatewayPendingRequests {
       }
       if (!deferUntilHello || responseWindow === false) {
         armTimeout(pending.startedAtMs);
-      } else if (deferUntilHello === true) {
+      } else if (deferUntilHello === true && requestTimeoutMs !== undefined) {
         const waitMs =
           responseWindow === "afterHello"
             ? addSafeTimeoutDelayGraceMs(
                 this.opts.connectTimeoutMs ?? DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
-                requestTimeoutMs ?? 0,
+                requestTimeoutMs,
               )
             : typeof responseWindow === "object"
               ? responseWindow.beforeHelloMs

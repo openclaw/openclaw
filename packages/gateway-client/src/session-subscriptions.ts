@@ -41,7 +41,7 @@ export type GatewaySessionMessageSubscriptionOptions = {
   opening?: {
     timeoutMs?: number;
     deadline?: number;
-    onSent?: (sentAt: number) => number | void;
+    onSent?: (sentAt: number) => void;
     cleanupByCaller?: boolean;
     approvals?: Promise<boolean>;
   };
@@ -335,7 +335,11 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         !entry.handles.size &&
         !entry.release
       ) {
-        this.#entries.delete(entry);
+        if (entry.wireRequest) {
+          void this.#cleanup(entry, waiter.retainFailedCleanup).catch(() => undefined);
+        } else {
+          this.#entries.delete(entry);
+        }
       }
     }
   }
