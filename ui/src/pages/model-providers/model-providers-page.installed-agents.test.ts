@@ -480,6 +480,7 @@ it("signs an app's own CLI in from its row through the setup dialog", async () =
 });
 
 it("offers an optional app update and a separate refresh when models are unavailable", async () => {
+  const config = deferred<unknown>();
   const { context, request } = createAgentsHarness(async () => ({
     agents: [
       agent("antigravity", "Google Antigravity", {
@@ -489,19 +490,31 @@ it("offers an optional app update and a separate refresh when models are unavail
     ],
   }));
   handleRequests(request, {
+    "config.get": () => config.promise,
     "models.list": () => ({
       models: [],
       providerOutcomes: [{ provider: "acp-antigravity", status: "unavailable" }],
     }),
   });
+  const loading = context.runtimeConfig.ensureLoaded();
+  await waitForSolid(() => expect(context.runtimeConfig.state.configLoading).toBe(true));
   const page = appendPage(context);
-  await waitForProviders(page);
   await waitForSolid(() => {
     expect(agentRow(page, "antigravity")?.textContent).toContain(
       "OpenClaw couldn’t list models for Google Antigravity. Use the refresh button beside Installed agents to check again. Optional app update: run /opt/agy/agy update in a terminal on the computer running OpenClaw.",
     );
     expect(agentRow(page, "antigravity")?.textContent).not.toMatch(/sign.in/i);
   });
+  expect(context.runtimeConfig.state.configLoading).toBe(true);
+  expect(page.querySelector(".model-providers__provider-list")).toBeNull();
+  const refresh = refreshButton(page, ".model-providers__installed-agents");
+  expect(refresh.disabled).toBe(false);
+  const reads = requestCount(request, "models.list");
+  refresh.click();
+  await waitForSolid(() => expect(requestCount(request, "models.list")).toBeGreaterThan(reads));
+  config.resolve({ config: {}, hash: "empty", valid: true });
+  await loading;
+  await waitForProviders(page);
 });
 
 it("saves the enabled flag and keeps it over a list read that started earlier", async () => {

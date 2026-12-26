@@ -176,20 +176,6 @@ function renderProviderNoticeRow(text: string, detail?: string) {
   );
 }
 
-export function hasProviderDetails(
-  data: Pick<
-    ModelProvidersViewProps,
-    "cards" | "error" | "providerUsageFailed" | "providerUsageStalled"
-  >,
-): boolean {
-  return (
-    data.cards.length > 0 ||
-    Boolean(data.error) ||
-    data.providerUsageFailed ||
-    data.providerUsageStalled
-  );
-}
-
 export function ModelProviders(props: ModelProvidersViewProps) {
   const [manageRequest, setManageRequest] = createSignal<{ id: string }>();
   const connected = createMemo(() => {
@@ -210,21 +196,27 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     }
     return ids;
   });
-  const showProviderAccess = createMemo(() => !props.loading && hasProviderDetails(props));
   const providerSetUp = () => props.cards.some(isProviderUsable);
   // Keep section order stable while provider details reload.
-  const placement = createMemo<"new" | "saved" | "connected" | undefined>((previous) => {
-    if (props.providerDetailsReady === false || props.loading) {
-      return previous;
-    }
-    if (providerSetUp()) {
-      return "connected";
-    }
-    return props.renderCatalog &&
-      props.cards.some((card) => card.configKeys.length > 0 || card.profiles.length > 0)
-      ? "saved"
-      : "new";
-  });
+  const placement = createMemo<"pending" | "new" | "saved" | "connected" | undefined>(
+    (previous) => {
+      if (props.providerDetailsReady === false || props.loading) {
+        return previous;
+      }
+      if (providerSetUp()) {
+        return "connected";
+      }
+      if (props.renderCatalog) {
+        if (props.cards.some((card) => card.configKeys.length > 0 || card.profiles.length > 0)) {
+          return "saved";
+        }
+        if (props.initialConfigPending) {
+          return previous ?? "pending";
+        }
+      }
+      return "new";
+    },
+  );
   const needsProvider = () => placement() === "new" || placement() === "saved";
   const available = (model: { available?: boolean }) => model.available !== false;
   const savedDefaults = () => {
@@ -269,7 +261,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   const makeCatalog = (Catalog: NonNullable<ModelProvidersViewProps["renderCatalog"]>) => {
     return (
       <Catalog
-        presented={placement() !== undefined}
+        presented={placement() !== undefined && placement() !== "pending"}
         providers={props.catalogProviders}
         connected={connected()}
         first={needsProvider()}
@@ -300,19 +292,34 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       {(Catalog) => makeCatalog(Catalog)}
     </Show>
   );
+  const loading = () => (
+    <div class="model-providers__loading">
+      <SettingsLoadingSkeleton rows={2} />
+    </div>
+  );
   const catalog = () => (props.renderCatalog ? settingsCatalog : makeCatalog(ProviderCatalog));
   const providerDetails = () => (
     <>
       <Show when={props.loading && placement() === "connected"}>
         <SettingsLoadingSkeleton rows={2} />
       </Show>
-      <Show when={showProviderAccess()}>
+      <Show
+        when={
+          !props.loading &&
+          (props.cards.length > 0 ||
+            props.error ||
+            props.providerUsageFailed ||
+            props.providerUsageStalled)
+        }
+      >
         <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
           <ProviderAccess {...props} manageRequest={manageRequest()} />
         </div>
       </Show>
       {props.renderCatalog ? undefined : props.installedAgents}
-      {props.renderCatalog && placement() === "new" ? undefined : props.modelPull}
+      {props.renderCatalog && (placement() === "new" || placement() === "pending")
+        ? undefined
+        : props.modelPull}
       <Show when={hasDefaults() && defaultsBelow()}>{defaults()}</Show>
     </>
   );
@@ -329,18 +336,15 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         <Show when={hasDefaults() && (placement() === "connected" || savedDefaults())}>
           {defaults()}
         </Show>
-        <Show
-          when={placement() !== undefined}
-          fallback={
-            <div class="model-providers__loading">
-              <SettingsLoadingSkeleton rows={2} />
-            </div>
-          }
-        >
+        <Show when={placement() !== undefined} fallback={loading()}>
           {props.renderCatalog ? props.installedAgents : undefined}
           {props.renderCatalog && placement() === "new" ? props.modelPull : undefined}
           <For
-            each={placement() === "new" ? [catalog, providerDetails] : [providerDetails, catalog]}
+            each={
+              placement() === "new"
+                ? [catalog, providerDetails]
+                : [providerDetails, placement() === "pending" ? loading : catalog]
+            }
           >
             {(renderSection) => renderSection()}
           </For>

@@ -22,7 +22,6 @@ import { createModelProviders, type ModelProvidersOwner } from "./model-provider
 import { LocalCatalog, ProviderCatalog } from "./provider-catalog.tsx";
 import type { ModelProvidersRouteData } from "./route.ts";
 import {
-  hasProviderDetails,
   ModelProviders,
   renderModelProvidersPageShell as ModelProvidersPageShell,
 } from "./view.tsx";
@@ -46,7 +45,6 @@ export function ModelProvidersContent(props: {
     if (
       snapshot.props.connected &&
       !snapshot.props.loading &&
-      (props.firstRun || !snapshot.initialConfigPending || hasProviderDetails(snapshot.props)) &&
       props.controller.installedAgents.initialized
     ) {
       initialLoadComplete = true;
@@ -267,6 +265,7 @@ export function ModelProvidersContent(props: {
           defaultsSaved={props.controller.mutations.defaultsSaved()}
           logoutSaving={props.controller.logoutSaving()}
           providerDetailsReady={showProviderDetails()}
+          initialConfigPending={current().initialConfigPending}
           accountRecovery={<Recovery />}
           firstRunSetup={firstRunSetup}
           firstRunUnresolved={firstRunState().unresolved}
