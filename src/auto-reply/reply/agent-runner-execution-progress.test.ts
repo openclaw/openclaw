@@ -7,6 +7,7 @@ import {
 } from "../../logging/diagnostic-run-activity.js";
 import { markDiagnosticModelStartedForTest } from "../../logging/diagnostic-run-activity.test-support.js";
 import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../../shared/assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import type { PartialReplyPayload } from "../get-reply-options.types.js";
 import type { GetReplyOptions } from "../types.js";
 import {
@@ -482,8 +483,7 @@ describe("executeAgentTurn: lifecycle progress", () => {
   });
 
   it.each([false, true])("keeps the settled refusal warning (deferred=%s)", async (deferred) => {
-    const refusal =
-      "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+    const refusal = PROVIDER_REFUSAL_NOTICE;
     const settled = `${refusal} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
     state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
       await sendEvents(params, [
@@ -504,8 +504,7 @@ describe("executeAgentTurn: lifecycle progress", () => {
 
   it("preserves the selected fallback without a lifecycle callback", async () => {
     const text = "No tool ran for that call. Check the request and try again.";
-    const refusal =
-      "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+    const refusal = PROVIDER_REFUSAL_NOTICE;
     state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
       await sendEvents(params, [lifecycle({ phase: "start" })]);
       return {
