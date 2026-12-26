@@ -3611,7 +3611,7 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
 });
 
 describe("runAcpHarnessAttempt Antigravity backend errors", () => {
-  async function runBackendErrorTurn(flags: string[]) {
+  async function runBackendErrorTurn(flags: string[], agent?: string) {
     let outcome:
       | {
           result: Awaited<ReturnType<typeof runAttempt>>;
@@ -3627,6 +3627,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         makeInput({ modelId: "initial", timeoutMs: 20_000, onPartialReply, onAgentEvent }),
         runtime,
         [process.execPath, ownerAgentScript, directory, "--model-controls", ...flags],
+        agent,
       );
       const session = (await fs.readdir(directory)).find((name) => name.endsWith(".json"));
       outcome = {
@@ -3642,6 +3643,38 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     });
     return outcome!;
   }
+
+  const quota =
+    "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.";
+  const agy = ["--antigravity"];
+  it.each([
+    [agy, `\n${quota} Resets in 98h36m33s.\n`, 354_993_000],
+    [agy, `${quota} Resets in 40s.`, 40_000],
+    [agy, `Example:\n${quota} Resets in 7h17m47s.`, null],
+    [agy, "⚠ Usage limit reached. Please upgrade your Dropbox plan. Resets in 1h.", null],
+    [[...agy, "--tool-call"], `${quota} Resets in 40s.`, null],
+    [[], `${quota} Resets in 40s.`, null],
+  ] as const)("handles ACP quota notices: %j %s", async (flags, text, retryAfterMs) => {
+    const agent = flags.length ? "antigravity" : "opencode";
+    const args = [...flags, `--reply=${text}`];
+    const { result, history, shown } = await runBackendErrorTurn(args, agent);
+    expect(history).toHaveLength(1);
+    if (retryAfterMs === null) {
+      expect(result).toMatchObject({ terminal: { kind: "ok" }, assistantTexts: [text] });
+      return;
+    }
+    const headers = retryAfterMs > 0 ? { "retry-after-ms": String(retryAfterMs) } : undefined;
+    const error = {
+      status: 429,
+      code: "RESOURCE_EXHAUSTED",
+      headers,
+      message: expect.stringMatching(/subscription/i),
+    };
+    expect(result.terminal).toMatchObject({ kind: "failed", error });
+    expect(result.replayMetadata?.replaySafe).toBe(true);
+    expect(shown).toEqual([]);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
 
   it("continues the same chat once and keeps the error out of the reply", async () => {
     const { result, history, shown } = await runBackendErrorTurn([
