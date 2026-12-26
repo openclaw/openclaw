@@ -411,11 +411,10 @@ it.each([
   { limited: true, text: "ask bob\\@example.com about \\@notes.txt and \\@done.txt, a @ b" },
   { limited: false, text: "ask bob@example.com about @notes.txt and \\@done.txt, a @ b" },
 ])("sends prompt file references as text when tools are limited: $limited", async (row) => {
-  const context = buildPreparedCliRunContext({
-    output: "text",
-    provider: "google-gemini-cli",
-    ...(row.limited ? { cliToolAvailability: { native: [], openClaw: [] } } : {}),
-  });
+  const context = buildPreparedCliRunContext({ output: "text", provider: "google-gemini-cli" });
+  if (row.limited) {
+    context.params.cliToolAvailability = { native: [], openClaw: [] };
+  }
   context.params.prompt = "ask bob@example.com about @notes.txt and \\@done.txt, a @ b";
   context.preparedBackend.backend.imageArg = "@";
   context.params.images = [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }];
