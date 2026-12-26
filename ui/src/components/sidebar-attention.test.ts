@@ -653,6 +653,7 @@ describe("sidebar attention refresh ownership", () => {
             row.getAttribute("data-mention-id"),
           ),
         open: () => openPanel(mounted.element, mounted.trigger),
+        navigate: () => Object.assign(mounted.element, { activeRouteId: "cron" }),
         close: async () => {
           mounted.trigger.click();
           await waitForFast(() => expect(issues(mounted.element, "panel")).toBeNull());
@@ -721,6 +722,16 @@ describe("sidebar attention refresh ownership", () => {
     const laptop = await profile.device();
     await waitForFast(() => expect(laptop.waiting()).toBe(true));
     expect(laptop.count()).toBeNull();
+  });
+
+  it("records a visit when a route change closes Notifications", async () => {
+    const profile = seenProfile();
+    const desktop = await profile.device();
+    await waitForFast(() => expect(desktop.count()).toBe("1"));
+    await desktop.open();
+    desktop.navigate();
+    await waitForFast(() => expect(profile.storedIds()).toHaveLength(1));
+    expect(desktop.count()).toBeNull();
   });
 
   it("shows the reload snapshot's total until the snapshot carries a new count", async () => {
