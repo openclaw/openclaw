@@ -526,8 +526,8 @@ export function buildEmbeddedRunPayloads(params: {
   const hasAudioAsVoiceTag = replyItems.some((item) => item.audioAsVoice);
   return replyItems
     .map((item) => {
-      const assistantMessageIndex =
-        getReplyPayloadMetadata(item)?.assistantMessageIndex ?? params.assistantMessageIndex;
+      const metadata = getReplyPayloadMetadata(item);
+      const assistantMessageIndex = metadata?.assistantMessageIndex ?? params.assistantMessageIndex;
       const payload: ReplyPayload = copyReplyPayloadMetadata(item, {
         ...item,
         text: trimTextPreservingCode(item.text ?? "") || undefined,
@@ -542,6 +542,7 @@ export function buildEmbeddedRunPayloads(params: {
       if (
         !item.isError &&
         !item.isReasoning &&
+        !metadata?.hostNotice &&
         (assistantMessageIndex !== undefined || params.assistantTranscriptOwned === true)
       ) {
         setReplyPayloadMetadata(payload, {

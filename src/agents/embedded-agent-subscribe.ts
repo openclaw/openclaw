@@ -392,9 +392,11 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
 
   const interruptApprovalDelivery = (reason?: "abort") => {
     const pending = state.interruptApprovalDelivery(reason);
-    if (state.approvalDeliveryClosed === "abort") {
+    if (state.unsubscribed || state.approvalDeliveryClosed === "abort") {
       clearAssistantStream();
-      clearDeferredBlockReplies();
+      if (state.unconfirmedApproval) {
+        clearDeferredBlockReplies({ restoreToolMedia: true });
+      }
     }
     return pending;
   };
@@ -404,9 +406,8 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       return;
     }
     state.unsubscribed = true;
-    void state.interruptApprovalDelivery();
+    void interruptApprovalDelivery();
     removeSourceReplyTerminalHook();
-    clearAssistantStream();
     cleanupRunToolStartData(params.runId);
     if (!state.pendingEventChain) {
       toolMetaById.clear();

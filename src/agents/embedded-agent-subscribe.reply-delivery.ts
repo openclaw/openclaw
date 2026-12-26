@@ -549,7 +549,15 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       emitBlockReplySafely(payload, deferredToolMedia);
     }
   };
-  const clearDeferredBlockReplies = () => {
+  const clearDeferredBlockReplies = (options?: { restoreToolMedia: true }) => {
+    if (options?.restoreToolMedia) {
+      for (const payload of state.deferredBlockReplies.toReversed()) {
+        const media = deferredToolMediaReplies.get(payload);
+        if (media) {
+          restorePendingToolMediaReply(state, media.pendingToolMedia);
+        }
+      }
+    }
     state.deferredBlockReplies.length = 0;
   };
 

@@ -137,13 +137,15 @@ export function createToolFailureWarningPayload(params: {
           verboseLevel: params.verboseLevel,
           useMarkdown: params.useMarkdown,
         });
-  const text = approval ? (warning ? [warning, approval].join("\n") : "⚠️ " + approval) : warning;
-  return text
-    ? setReplyPayloadMetadata(
-        { text, isError: true },
-        { toolErrorWarning: { toolName: params.lastToolError.toolName } },
-      )
-    : undefined;
+  if (!warning) {
+    return approval
+      ? setReplyPayloadMetadata({ text: "⚠️ " + approval }, { hostNotice: true })
+      : undefined;
+  }
+  return setReplyPayloadMetadata(
+    { text: approval ? [warning, approval].join("\n") : warning, isError: true },
+    { toolErrorWarning: { toolName: params.lastToolError.toolName } },
+  );
 }
 
 function formatExecLikeFailureSubject(meta: string | undefined, markdown: boolean): string {

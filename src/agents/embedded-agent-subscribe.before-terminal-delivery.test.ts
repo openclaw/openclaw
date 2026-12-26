@@ -204,7 +204,7 @@ it.each(["suppress", "reject"] as const)(
     }
   },
 );
-it.each(["release", "unsubscribe"] as const)(
+it.each(["release", "abort", "unsubscribe"] as const)(
   "keeps deferred media under the terminal decision after approval interruption (%s)",
   async (action) => {
     const notice = createEnteredGate();
@@ -223,7 +223,7 @@ it.each(["release", "unsubscribe"] as const)(
     h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
     await notice.entered;
     h.end([reply]);
-    void h.subscription.interruptApprovalDelivery?.();
+    void h.subscription.interruptApprovalDelivery?.(action === "abort" ? "abort" : undefined);
     notice.release();
     const drain = h.drain();
     try {
@@ -246,6 +246,7 @@ it.each(["release", "unsubscribe"] as const)(
     } else {
       expectNoReplies(h);
       expect(flush).not.toHaveBeenCalledWith({ reason: "terminal" });
+      expectMediaState(h, generatedMedia, 0);
     }
   },
 );
