@@ -41,7 +41,12 @@ openclaw transcripts path <session> --dir
 
 `<session>` is the selector printed by `list`, such as `2026-05-22/standup`. A raw
 session ID also works when only one capture matches. `show` and `path` exit with
-status `1` when the session or its summary does not exist.
+status `1` when they cannot find the session.
+
+If the session has no notes, `show` and the default `path` exit with status `1`
+in text mode. Use [JSON output](#json-output) to check for missing notes in a
+script. Use `path --metadata`, `path --transcript`, or `path --dir` to export
+available artifacts before notes are ready.
 
 If names are too long for the file system, `openclaw doctor --fix` repairs their
 selectors.
@@ -74,7 +79,7 @@ meeting.
 - `list --json`: `sessionId`, `selector`, `date`, `title`, `startedAt`,
   `stoppedAt`, `source`, `path`, `summaryPath`, `hasSummary`.
 - `show --json`: session metadata, selector, directory, summary path, and summary
-  text.
+  text. When notes are missing, `summary` is `null`.
 - `path --json`: the path and whether the file exists. A summary has
   `exists: false` until notes are saved.
 
