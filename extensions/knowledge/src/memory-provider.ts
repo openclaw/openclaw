@@ -316,6 +316,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   request.query,
                   request.minScore ?? null,
                   request.sources ?? null,
+                  ...(request.lexicalOnly ? ["lexicalOnly"] : []),
                 ]),
               );
               let offset = 0,
@@ -353,6 +354,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   limit,
                 },
                 request.minScore,
+                request.lexicalOnly,
               );
               if (result.index.state !== "ready" || result.index.lag || !result.index.snapshot) {
                 throw new Error(result.index.message);

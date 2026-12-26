@@ -562,12 +562,13 @@ function semanticPage(
     scores.set(id, 1 / (61 + rank));
   }
   const lexicalIds = new Set(lexical);
+  const isComplete = (id: string) => lexicalIds.has(id) && complete.has(id);
   for (const [id, similarity] of related) {
     scores.set(id, (scores.get(id) ?? 0) + similarity);
   }
   const ids = [...scores.keys()].toSorted(
     (a, b) =>
-      Number(complete.has(b)) - Number(complete.has(a)) ||
+      Number(isComplete(b)) - Number(isComplete(a)) ||
       scores.get(b)! - scores.get(a)! ||
       (related.get(b) ?? 0) - (related.get(a) ?? 0),
   );

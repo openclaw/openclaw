@@ -858,6 +858,34 @@ it.each(["direct", "superseded"] as const)(
   },
 );
 
+it("keeps a strict keyword hit ahead of a semantic hit matching only the non-stopword", async () => {
+  const f = await fixture();
+  await f.put("strict_note", "Travel", "Where orchid");
+  await f.put("partial_note", "Orchid", "Plant");
+  const storage = new KnowledgeStorage(f.config, f.store);
+  const access = plainAccess();
+  const batch = { identity: "orchids", after: "", limit: 16, updates: [] };
+  const rows = await storage.semanticDocuments(batch, access);
+  const updates = rows.map(({ id, hash, revision }) => ({
+    id,
+    hash,
+    revision,
+    vector: new Float32Array(id === "partial_note" ? [1, 0] : [0, 1]),
+  }));
+  await storage.semanticDocuments({ ...batch, updates }, access);
+  const index = {
+    vault: f.config.vaultId,
+    identity: batch.identity,
+    minimum: 0.5,
+    vector: new Float32Array([1, 0]),
+  };
+  const query = { query: "where orchid", limit: 1 };
+  expect(ids(await storage.search(query, access, undefined, index))).toEqual(["strict_note"]);
+  expect(ids(await storage.search({ ...query, offset: 1 }, access, undefined, index))).toEqual([
+    "partial_note",
+  ]);
+});
+
 it("finds an inflected preference ahead of a partial title hit", async () => {
   const f = await fixture();
   await f.put("stay_note", "Trip", "Выбор жилья в Москве.");

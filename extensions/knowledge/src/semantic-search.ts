@@ -41,6 +41,8 @@ function normalize(values: number[], dimensions?: number) {
   return Float32Array.from(values, (value) => value / norm);
 }
 
+const DEFAULT_STARTUP_MS = 120_000;
+
 async function withEmbeddingDeadline<T>(
   budgetMs: number,
   parent: AbortSignal | undefined,
@@ -64,7 +66,7 @@ async function withEmbeddingDeadline<T>(
       return run(signal, (startupMs) => {
         const control = createMemorySearchDeadlineControl();
         let readiness =
-          startupMs && Number.isFinite(startupMs) && startupMs > 0 ? startupMs : 120_000;
+          startupMs && Number.isFinite(startupMs) && startupMs > 0 ? startupMs : DEFAULT_STARTUP_MS;
         unsubscribe = control.subscribe((action) => {
           clearTimeout(timer);
           const now = performance.now();
@@ -93,48 +95,59 @@ async function withProvider<T>(
   stores: Stores,
   policy: SemanticPolicy,
   access: VaultAccess,
-  signal: AbortSignal,
+  parent: AbortSignal | undefined,
   work: (
     provider: EmbeddingProvider,
     identity: string,
     runtime?: EmbeddingProviderRuntime,
   ) => Promise<T>,
 ) {
-  const { getEmbeddingProvider } = await import("openclaw/plugin-sdk/embedding-providers");
-  signal.throwIfAborted();
-  access.assertCurrent();
-  const config = stores.api.runtime.config.current({ clone: true });
-  const adapter = getEmbeddingProvider(policy.provider, config);
-  if (!adapter) {
-    throw new Error("Embedding provider unavailable.");
-  }
-  const { provider, runtime } = await adapter.create({
-    config,
-    provider: policy.provider,
-    model: policy.model,
-    ...(adapter.id === "local" ? { local: { modelPath: policy.model } } : {}),
-    acquireLocalService: (...args) => stores.api.runtime.llm.acquireLocalService(...args),
-  });
-  if (!provider) {
-    throw new Error("Embedding provider unavailable.");
-  }
+  // Adapters can start a managed service before returning a provider or its timeout hints.
+  const startup = new AbortController();
+  const signal = parent ? AbortSignal.any([parent, startup.signal]) : startup.signal;
+  const timer = setTimeout(() => startup.abort(), DEFAULT_STARTUP_MS);
   try {
-    signal.throwIfAborted();
-    access.assertCurrent();
-    provider.weightsChanged?.throwIfAborted();
-    const identity = digest(
-      JSON.stringify([
-        policy.provider,
-        policy.model,
-        provider.id,
-        provider.model,
-        provider.weightsSha256,
-        runtime?.cacheKeyData,
-      ]),
-    );
-    return await work(provider, identity, runtime);
+    return await racePromiseWithAbortSignal(async () => {
+      const { getEmbeddingProvider } = await import("openclaw/plugin-sdk/embedding-providers");
+      signal.throwIfAborted();
+      access.assertCurrent();
+      const config = stores.api.runtime.config.current({ clone: true });
+      const adapter = getEmbeddingProvider(policy.provider, config);
+      if (!adapter) {
+        throw new Error("Embedding provider unavailable.");
+      }
+      const { provider, runtime } = await adapter.create({
+        config,
+        provider: policy.provider,
+        model: policy.model,
+        ...(adapter.id === "local" ? { local: { modelPath: policy.model } } : {}),
+        acquireLocalService: (...args) => stores.api.runtime.llm.acquireLocalService(...args),
+      });
+      if (!provider) {
+        throw new Error("Embedding provider unavailable.");
+      }
+      clearTimeout(timer);
+      try {
+        signal.throwIfAborted();
+        access.assertCurrent();
+        provider.weightsChanged?.throwIfAborted();
+        const identity = digest(
+          JSON.stringify([
+            policy.provider,
+            policy.model,
+            provider.id,
+            provider.model,
+            provider.weightsSha256,
+            runtime?.cacheKeyData,
+          ]),
+        );
+        return await work(provider, identity, runtime);
+      } finally {
+        await provider.close?.();
+      }
+    }, signal);
   } finally {
-    await provider.close?.();
+    clearTimeout(timer);
   }
 }
 
@@ -242,6 +255,7 @@ export async function searchKnowledge(
   access: VaultAccess,
   { includeMatchOffset, ...input }: SearchInput & { includeMatchOffset?: boolean },
   minScore?: number,
+  lexicalOnly = false,
 ): Promise<SearchOutput> {
   if (!Check(SearchInput, input)) {
     throw new Error("Invalid keyword search input.");
@@ -257,6 +271,7 @@ export async function searchKnowledge(
   const policy = stores.policy.semanticSearch?.[runtime.vaultId];
   const words = parseKeywordQuery(input.query);
   if (
+    lexicalOnly ||
     !policy ||
     access.scope.visibility !== "private" ||
     !words ||
@@ -269,19 +284,24 @@ export async function searchKnowledge(
   }
   let semantic: SemanticQuery;
   try {
-    semantic = await withEmbeddingDeadline(3000, access.signal, (signal, options) =>
-      withProvider(stores, policy, access, signal, async (provider, identity, providerRuntime) => {
-        const vector = normalize(
-          await provider.embed(input.query, {
-            inputType: "query",
-            signal,
-            ...options(providerRuntime?.inlineQueryTimeoutMs),
-          }),
-          provider.dimensions,
-        );
-        provider.weightsChanged?.throwIfAborted();
-        return { vault: runtime.vaultId, identity, minimum: policy.minScore, vector };
-      }),
+    semantic = await withProvider(
+      stores,
+      policy,
+      access,
+      access.signal,
+      (provider, identity, providerRuntime) =>
+        withEmbeddingDeadline(3000, access.signal, async (signal, options) => {
+          const vector = normalize(
+            await provider.embed(input.query, {
+              inputType: "query",
+              signal,
+              ...options(providerRuntime?.inlineQueryTimeoutMs),
+            }),
+            provider.dimensions,
+          );
+          provider.weightsChanged?.throwIfAborted();
+          return { vault: runtime.vaultId, identity, minimum: policy.minScore, vector };
+        }),
     );
   } catch {
     access.signal?.throwIfAborted();

@@ -84,6 +84,12 @@ it("uses only the selected vault's provider for both search surfaces", async () 
     { timeout: 5000 },
   );
   const { provider } = await f.open();
+  const beforeLookup = calls.length;
+  expect((await provider.search({ query: question, lexicalOnly: true })).hits).toEqual([]);
+  expect((await provider.search({ query: "Reise", lexicalOnly: true })).hits[0]?.reference.id).toBe(
+    saved.id,
+  );
+  expect(calls).toHaveLength(beforeLookup);
   const shared = await provider.search({ query: question });
   expect(shared.hits[0].reference.id).toBe(saved.id);
   expect(shared.hits[0].excerpt).toContain("Semantic match");
@@ -147,6 +153,57 @@ it("passes the configured local model and host service to query and document emb
   await vi.waitFor(() => expect(indexed).toHaveBeenCalled());
   expect.soft(paths).toEqual([model, model]);
   expect(acquireLocalService).toHaveBeenCalledTimes(2);
+});
+
+it("bounds adapter startup separately and closes a provider created after cancellation", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Travel", "Bicycles in the cellar");
+  const previous = listRegisteredEmbeddingProviders();
+  afterTest(() => restoreRegisteredEmbeddingProviders(previous));
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const close = vi.fn();
+  const embed = vi.fn(async () => [1, 0]);
+  let cancelled = true;
+  registerEmbeddingProvider({
+    id: "slow-create",
+    create: async ({ model }) => {
+      if (cancelled) {
+        started.resolve();
+        await release.promise;
+      } else if (!embed.mock.calls.length) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 3500);
+        });
+      }
+      return {
+        provider: {
+          id: "slow-create",
+          model,
+          embed,
+          close,
+          embedBatch: async (inputs) => inputs.map(() => [1, 0]),
+        },
+      };
+    },
+  });
+  const spec = { provider: "slow-create", model: "fixture", minScore: 0.8 };
+  const service = createKnowledgeService({
+    ...f.api,
+    pluginConfig: { semanticSearch: { [f.vaultId]: spec } },
+  });
+  const controller = new AbortController();
+  const pending = service.grep({ query: "Travel" }, { ...f.tool, signal: controller.signal });
+  await started.promise;
+  controller.abort(new Error("cancel creation"));
+  await expect(pending).rejects.toThrow("cancel creation");
+  release.resolve();
+  await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(embed).not.toHaveBeenCalled();
+  cancelled = false;
+  expect((await service.grep({ query: "Travel" }, f.tool)).semantic).toBe("building");
+  expect(embed).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(3), { timeout: 5000 });
 });
 
 it("separates managed startup from inference and keeps cancellation live", async () => {
