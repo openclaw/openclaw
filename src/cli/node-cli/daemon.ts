@@ -1,7 +1,7 @@
 import path from "node:path";
 import { isStandaloneRuntimeExecutable } from "../../../cli-invocation.mjs";
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
-import { resolveRetainedNodeExtraCaCerts } from "../../bootstrap/node-startup-env.js";
+import { resolveRetainedNodeCaEnvironment } from "../../bootstrap/node-startup-env.js";
 import {
   resolveDaemonInstallPlanInputs,
   resolveDaemonRuntimeBinDir,
@@ -408,7 +408,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
-      NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(
+      ...resolveRetainedNodeCaEnvironment(
         omitProcessLocalServiceEnv(process.env),
         omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {}),
       ),
@@ -460,8 +460,14 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       installed: existingManagedCommand,
     });
   }
-  const installedCaSource =
-    existingManagedCommand?.environmentValueSources?.NODE_EXTRA_CA_CERTS ?? "inline";
+  const installedCaSources = (["NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA"] as const).flatMap(
+    (key) => {
+      const source = existingManagedCommand?.environmentValueSources?.[key] ?? "inline";
+      return source !== "inline" && environment[key] === existingManagedCommand?.environment?.[key]
+        ? [[key, source] as const]
+        : [];
+    },
+  );
   const updateSelectors =
     process.platform === "win32" ? [] : formatNodeStateSelectors(environment, shellState);
   const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
@@ -513,11 +519,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             workingDirectory,
             environment,
             environmentValueSources: {
-              ...(installedCaSource !== "inline" &&
-              environment.NODE_EXTRA_CA_CERTS ===
-                existingManagedCommand?.environment?.NODE_EXTRA_CA_CERTS
-                ? { NODE_EXTRA_CA_CERTS: installedCaSource }
-                : {}),
+              ...Object.fromEntries(installedCaSources),
               ...(retainsPrivateWs && installedPrivateWsSource !== "inline"
                 ? { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: installedPrivateWsSource }
                 : {}),

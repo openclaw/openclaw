@@ -1,5 +1,5 @@
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
-import { resolveRetainedNodeExtraCaCerts } from "../bootstrap/node-startup-env.js";
+import { resolveRetainedNodeCaEnvironment } from "../bootstrap/node-startup-env.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
 import { collectEnvSecretRefIds, resolveConfigSecretRef } from "../config/resolution-facts.js";
@@ -609,7 +609,7 @@ export async function buildGatewayInstallPlan(params: {
     params.existingEnvironment ?? {},
     platform,
   );
-  env.NODE_EXTRA_CA_CERTS = resolveRetainedNodeExtraCaCerts(env, existingEnvironment, platform);
+  Object.assign(env, resolveRetainedNodeCaEnvironment(env, existingEnvironment, platform));
   const wrapperInput = params.wrapperPath ?? env[OPENCLAW_WRAPPER_ENV_KEY];
   const generatedWrapperPath =
     platform === "win32"

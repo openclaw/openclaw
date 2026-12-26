@@ -21,17 +21,23 @@ type NodeStartupTlsEnvironment = {
   NODE_USE_SYSTEM_CA?: string;
 };
 
-export function resolveRetainedNodeExtraCaCerts(
+export function resolveRetainedNodeCaEnvironment(
   current: EnvMap,
   installed: EnvMap,
   platform: NodeJS.Platform = process.platform,
-): string | undefined {
-  const currentCa = resolveEnvironmentValue(current, "NODE_EXTRA_CA_CERTS", platform);
-  const installedCa = resolveEnvironmentValue(installed, "NODE_EXTRA_CA_CERTS", platform);
+): NodeStartupTlsEnvironment {
+  const read = (env: EnvMap, key: keyof NodeStartupTlsEnvironment) =>
+    resolveEnvironmentValue(env, key, platform);
+  const currentCa = read(current, "NODE_EXTRA_CA_CERTS");
+  const installedCa = read(installed, "NODE_EXTRA_CA_CERTS");
   const addedByCli =
     isTruthyEnvValue(current[OPENCLAW_NODE_EXTRA_CA_CERTS_READY]) &&
     LINUX_CA_BUNDLE_PATHS.some((bundle) => bundle === currentCa);
-  return addedByCli ? (installedCa ?? currentCa) : (currentCa ?? installedCa);
+  return {
+    NODE_EXTRA_CA_CERTS: addedByCli ? (installedCa ?? currentCa) : (currentCa ?? installedCa),
+    NODE_USE_SYSTEM_CA:
+      read(current, "NODE_USE_SYSTEM_CA") ?? read(installed, "NODE_USE_SYSTEM_CA"),
+  };
 }
 
 export function resolveNodeStartupTlsEnvironment(
