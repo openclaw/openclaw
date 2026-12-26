@@ -101,6 +101,27 @@ function capWikiValueWithHash(raw: string, maxBytes: number, fallback: string): 
   return `${truncated || fallback}-${suffix}`;
 }
 
+export function normalizeWikiLinkTarget(value: string, stripQuery = true): string {
+  const withoutFragment = value.trim().replace(/\\/g, "/").split("#")[0] ?? "";
+  const target = stripQuery ? (withoutFragment.split("?")[0] ?? "") : withoutFragment;
+  return target
+    .replace(/\.md$/i, "")
+    .replace(/^\.\/+/, "")
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "")
+    .trim();
+}
+
+export function wikiLinkLookupKeys(raw: string) {
+  const withoutFragment = raw.trim().replace(/\\/g, "/").split("#")[0] ?? "";
+  const withoutQuery = withoutFragment.split("?")[0] ?? "";
+  const explicit = withoutQuery.includes("/") || /\.md$/i.test(withoutQuery);
+  return {
+    path: explicit || !withoutFragment.includes("?") ? normalizeWikiLinkTarget(raw) : "",
+    alias: explicit ? "" : normalizeWikiLinkTarget(raw, false),
+  };
+}
+
 export function slugifyWikiSegment(raw: string): string {
   const slug = normalizeLowercaseStringOrEmpty(raw)
     .replace(/[^\p{L}\p{N}\p{M}]+/gu, "-")

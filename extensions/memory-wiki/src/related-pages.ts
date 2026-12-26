@@ -1,6 +1,11 @@
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { slugifyWikiSegment, type WikiPageSummary } from "./markdown.js";
+import {
+  normalizeWikiLinkTarget,
+  slugifyWikiSegment,
+  wikiLinkLookupKeys,
+  type WikiPageSummary,
+} from "./markdown.js";
 
 const MAX_RELATED_PAGES_PER_SECTION = 12;
 const MAX_SHARED_SOURCE_FANOUT = 24;
@@ -12,20 +17,8 @@ export type RelatedPageIndex = {
   sourceIdOccurrences: Map<string, number>;
   positionsByLinkTarget: Map<string, number[]>;
   positionsByAlias: Map<string, number[]>;
+  positionsByTitleSlug: Map<string, number[]>;
 };
-
-function normalizeComparableTarget(value: string): string {
-  return value
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/\.md$/i, "")
-    .replace(/^\.\/+/, "")
-    .replace(/\/+$/, "");
-}
-
-function normalizeAlias(value: string): string {
-  return normalizeLowercaseStringOrEmpty(normalizeComparableTarget(value));
-}
 
 function uniquePages(pages: WikiPageSummary[]): WikiPageSummary[] {
   const seen = new Set<string>();
@@ -56,6 +49,7 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   const positionsBySourceId = new Map<string, number[]>();
   const sourceIdOccurrences = new Map<string, number>();
   const positionsByLinkTarget = new Map<string, number[]>();
+  const positionsByTitleSlug = new Map<string, number[]>();
   const positionsByAlias = new Map<string, number[]>();
   candidatePages.forEach((candidate, position) => {
     if (candidate.id) {
@@ -66,10 +60,13 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
       sourceIdOccurrences.set(sourceId, (sourceIdOccurrences.get(sourceId) ?? 0) + 1);
     }
     for (const target of candidate.linkTargets) {
-      const key = normalizeComparableTarget(target.split("#")[0] ?? "");
-      pushPosition(positionsByLinkTarget, key, position);
-      if (!key.includes("/")) {
-        pushPosition(positionsByAlias, normalizeLowercaseStringOrEmpty(key), position);
+      const keys = wikiLinkLookupKeys(target);
+      if (keys.path) {
+        pushPosition(positionsByLinkTarget, keys.path, position);
+      }
+      if (keys.alias) {
+        pushPosition(positionsByAlias, normalizeLowercaseStringOrEmpty(keys.alias), position);
+        pushPosition(positionsByTitleSlug, slugifyWikiSegment(keys.alias), position);
       }
     }
   });
@@ -80,6 +77,7 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
     sourceIdOccurrences,
     positionsByLinkTarget,
     positionsByAlias,
+    positionsByTitleSlug,
   };
 }
 
@@ -108,15 +106,16 @@ export function selectRelatedPages(
       return sourcePage ? [sourcePage] : [];
     }),
   );
-  const { positionsByLinkTarget, positionsByAlias } = index;
+  const { positionsByLinkTarget, positionsByAlias, positionsByTitleSlug } = index;
+  const title = normalizeWikiLinkTarget(page.title, false);
   const backlinks = uniquePages(
     collectCandidatePositions([
       positionsBySourceId.get(page.id ?? ""),
-      positionsByLinkTarget.get(normalizeComparableTarget(page.relativePath)),
-      positionsByLinkTarget.get(normalizeComparableTarget(path.posix.basename(page.relativePath))),
-      positionsByAlias.get(normalizeAlias(page.title)),
-      positionsByAlias.get(slugifyWikiSegment(normalizeAlias(page.title))),
-      page.id ? positionsByAlias.get(normalizeAlias(page.id)) : undefined,
+      positionsByLinkTarget.get(normalizeWikiLinkTarget(page.relativePath)),
+      positionsByLinkTarget.get(normalizeWikiLinkTarget(path.posix.basename(page.relativePath))),
+      positionsByAlias.get(normalizeLowercaseStringOrEmpty(title)),
+      title ? positionsByTitleSlug.get(slugifyWikiSegment(title)) : undefined,
+      page.id ? positionsByAlias.get(normalizeLowercaseStringOrEmpty(page.id)) : undefined,
     ]).flatMap((position) => {
       const candidate = candidatePages[position]!;
       return candidate.relativePath === page.relativePath ? [] : [candidate];

@@ -161,6 +161,43 @@ describe("lintMemoryWikiVault", () => {
     ).toEqual(broken.map((target) => `Broken wikilink target \`${target}\`.`));
   });
 
+  it("keeps explicit filenames separate from title slugs", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/Plan.md", {
+      pageType: "entity",
+      id: "entity.schedule",
+      title: "Schedule",
+    });
+    await page("entities/task.md", { pageType: "entity", id: "entity.task", title: "Plan!" });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[Plan.md]]\n",
+    );
+    await lintMemoryWikiVault(config);
+    expect(await read("entities/Plan.md")).toContain("Indexer");
+    expect(await read("entities/task.md")).not.toContain("Indexer");
+  });
+
+  it.each([
+    ["Alpha Database", "ALPHA_DATABASE", true],
+    ["Release #1", "release-1", false],
+    ["Alpha Database", "Alpha-Database.md", false],
+  ] as const)("agrees with lint on the title slug for %s", async (title, link, valid) => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/milestone.md", { pageType: "entity", id: "entity.target", title });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      `# Indexer\n\n[[${link}]]\n`,
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(result, "sources/indexer.md").includes("broken-wikilink")).toBe(
+      !valid,
+    );
+    expect((await read("entities/milestone.md")).includes("Indexer")).toBe(valid);
+  });
+
   it("keeps path case significant for backlinks while matching titles without regard to case", async () => {
     const { config, page, read } = await createLintVault();
     await page("entities/Plan.md", {
