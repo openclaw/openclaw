@@ -442,6 +442,7 @@ export async function startGatewayPostAttachRuntime(params: {
       await runGatewayStartupObservers({
         registry: sidecarRegistry,
         signal,
+        trackDeferredSweep: params.trackStartupWork,
         resolveGatewayContext: params.resolveGatewayContext,
         startDurableProcesses: startDurableProcesses
           ? () => startDurableProcesses(signal)
