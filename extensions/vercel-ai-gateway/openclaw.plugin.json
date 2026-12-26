@@ -1,6 +1,7 @@
 {
   "id": "vercel-ai-gateway",
   "categories": ["models"],
+  "capabilityCatalogEntry": "./capability-catalog.ts",
   "homepage": "https://vercel.com/ai-gateway",
   "termsOfServiceUrl": "https://vercel.com/legal/ai-product-terms",
   "activation": {
@@ -17,6 +18,9 @@
       "hosts": ["ai-gateway.vercel.sh"]
     }
   ],
+  "contracts": {
+    "speechProviders": ["vercel-ai-gateway"]
+  },
   "modelCatalog": {
     "modelsDev": {
       "vercel-ai-gateway": "vercel"
