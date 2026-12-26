@@ -249,7 +249,7 @@ export class EmbeddedAgentSubscribeState {
       this.unconfirmedApproval = "current";
       this.approvalLifecycleWarningPending = true;
     }
-    if (scope === "abort" && (this.unconfirmedApproval || this.approvalLifecycleWarningPending)) {
+    if (scope === "abort" && this.unconfirmedApproval === "current") {
       this.approvalDeliveryClosed = "abort";
     } else if (scope !== "delivery") {
       this.approvalDeliveryClosed ??= "attempt";

@@ -404,6 +404,9 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     }
     state.unsubscribed = true;
     void interruptApprovalDelivery();
+    if (state.waitingForTerminal && state.unconfirmedApproval === "current") {
+      releaseDeferredReplies();
+    }
     removeSourceReplyTerminalHook();
     cleanupRunToolStartData(params.runId);
     state.liveEditDiffStateById.clear();

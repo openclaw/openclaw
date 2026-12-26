@@ -266,6 +266,77 @@ it.each(["release", "abort", "unsubscribe", "abort after deadline", "abort after
   },
 );
 
+it("returns staged media when unsubscribe discards a terminal queued behind approval", async () => {
+  const notice = createEnteredGate();
+  const decide = vi.fn();
+  const h = setup({ internalEvents, onToolResult: notice.hold, onBeforeTerminalDelivery: decide });
+  const reply = answer("Completed track.");
+  h.message(reply, false);
+  await h.drain();
+  expectMediaState(h, null, 0);
+  h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+  await notice.entered;
+  h.end([reply]);
+  h.subscription.unsubscribe();
+  notice.release();
+  await h.drain();
+  expect(decide).not.toHaveBeenCalled();
+  expectNoReplies(h);
+  expectMediaState(h, generatedMedia, 0);
+});
+
+it.each([false, true])(
+  "keeps continuation delivery independent of earlier approval status (expired: %s)",
+  async (expired) => {
+    const notice = createEnteredGate();
+    const decision = createEnteredGate();
+    let first = true;
+    const h = setup({
+      onToolResult: notice.hold,
+      onBeforeTerminalDelivery: async () => {
+        if (first) {
+          first = false;
+          return { continueCurrentTurn: true };
+        }
+        await decision.hold();
+        return undefined;
+      },
+    });
+    if (expired) {
+      h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+      await notice.entered;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const drain = h.finish();
+        await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
+        await drain;
+      } finally {
+        vi.useRealTimers();
+        notice.release();
+      }
+    } else {
+      await h.finish();
+    }
+    h.emit({ type: "agent_start" });
+    const reply = answer("Answer from the continuation.");
+    h.message(reply, false);
+    const drain = h.finish([reply]);
+    try {
+      await decision.waitForEntry(drain, "Missing continuation decision");
+      expectNoReplies(h);
+      void h.subscription.interruptApprovalDelivery?.("abort");
+    } finally {
+      decision.release();
+      await drain;
+    }
+    expect(visibleTexts(h.replies())).toEqual(["Answer from the continuation."]);
+    h.subscription.unsubscribe();
+    expect(h.subscription.getLastToolError()?.errorCode).toBe(
+      expired ? "approval_delivery_unconfirmed" : undefined,
+    );
+  },
+);
+
 it.each(["release", "suppress"])(
   "restores ordinary deferred media only after the terminal decision at unsubscribe (%s)",
   async (action) => {
