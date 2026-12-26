@@ -35,14 +35,18 @@ export type TurnFactsParams = Omit<ExecutionHostRuntimeFactsParams, "includeEmpt
 
 export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<string | undefined> {
   const campaign = getUpdateSchedule()?.campaign;
-  if (!params.sessionKey || !campaign || (campaign.holdUntilMs ?? 0) > Date.now()) {
+  const proxyActive = isSecretEgressProxyActive();
+  if (
+    !params.sessionKey ||
+    (!proxyActive && (!campaign || (campaign.holdUntilMs ?? 0) > Date.now()))
+  ) {
     return undefined;
   }
   const { capabilityToolNames: tools, bashElevated: elevated } = params;
   const prefix = ["", "gateway_", "sandbox_"].find(
     (p) => tools.has(`${p}exec`) && tools.has(`${p}process`),
   );
-  if (prefix === undefined || isSecretEgressProxyActive()) {
+  if (prefix === undefined) {
     return undefined;
   }
   const { resolveExecElevatedMode } = await import("./bash-tools.exec-target.js");
@@ -53,6 +57,9 @@ export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<st
   });
   if (exec.effectiveHost !== "gateway") {
     return undefined;
+  }
+  if (proxyActive) {
+    return `For this turn only: the secret egress proxy is active. Background commands started with \`${prefix}exec\` will not survive a Gateway restart.`;
   }
   const { canStartDurableExecProcess } = await import("./bash-process-durable.js");
   return (await canStartDurableExecProcess(params))
