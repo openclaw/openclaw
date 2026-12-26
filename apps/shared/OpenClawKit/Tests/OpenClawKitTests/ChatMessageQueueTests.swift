@@ -445,8 +445,10 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messages.map(\.id) == gatewayOrder.map(\.id))
     }
 
-    @Test(arguments: [false, true])
-    func `a collect turn that takes two waiting messages lets both go`(rowFirst: Bool) async throws {
+    enum MergedRow: CaseIterable { case withReceipts, beforeReceipts, offPage }
+
+    @Test(arguments: MergedRow.allCases)
+    func `a collect turn that takes two waiting messages lets both go`(row: MergedRow) async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
@@ -470,6 +472,12 @@ struct ChatMessageQueueViewModelTests {
         await model.outboxFlushTask?.value
         await model.outboxConfirmationTask?.value
         #expect(await store.loadCommands().map(\.status) == [.awaitingConfirmation, .awaitingConfirmation])
+        let otherTransport = OutboxTestTransport(healthy: true)
+        await otherTransport.state.update { $0.staleHistoryRows = [] }
+        let other = await makeOutboxViewModel(transport: otherTransport, outbox: store)
+        defer { other.detachTransport() }
+        other.load()
+        try await waitForOutboxState { other.outboxStatesByMessageID.count == 2 }
 
         let history = Data(#"""
         {"sessionKey":"agent:main:main","messages":[
@@ -480,7 +488,7 @@ struct ChatMessageQueueViewModelTests {
          "inputConsumptions":[{"runId":"first","consumedByEventId":"batch"},
            {"runId":"second","consumedByEventId":"batch"}]}
         """#.utf8)
-        if rowFirst {
+        if row == .beforeReceipts {
             let merged = Data(#"""
             {"sessionKey":"agent:main:main","deltaCursor":"tip","messages":[
               {"role":"user","content":[{"type":"text","text":"Add a day trip\n\nUnder 600 euros"}],"timestamp":3,
@@ -491,7 +499,14 @@ struct ChatMessageQueueViewModelTests {
             #expect(model.messages.contains { $0.transcriptMessageID == "batch" })
             #expect(await store.loadCommands().count == 2)
         }
-        let receipts = rowFirst ? Data(#"""
+        let laterPage = Data(#"""
+        {"sessionKey":"agent:main:main","hasMore":true,"olderCursor":"older","messages":[
+          {"role":"assistant","content":[{"type":"text","text":"Staying under works."}],"timestamp":9,
+           "__openclaw":{"id":"later"}}],
+         "inputConsumptions":[{"runId":"first","consumedByEventId":"batch"},
+           {"runId":"second","consumedByEventId":"batch"}]}
+        """#.utf8)
+        let receipts = row == .offPage ? laterPage : row == .beforeReceipts ? Data(#"""
         {"sessionKey":"agent:main:main","kind":"delta","deltaCursor":"tip","messages":[],
          "inputConsumptions":[{"runId":"first","consumedByEventId":"batch"},
            {"runId":"second","consumedByEventId":"batch"}]}
@@ -502,7 +517,10 @@ struct ChatMessageQueueViewModelTests {
         try await waitForOutboxState { model.outboxStatesByMessageID.isEmpty }
         #expect(model.messageQueue.held.isEmpty)
         #expect(await store.loadCommands().isEmpty)
-        #expect(model.messages.filter { $0.role == "user" }.map(\.transcriptMessageID) == ["batch"])
+        #expect(model.messages.filter { $0.role == "user" }.map(\.transcriptMessageID) ==
+            (row == .offPage ? [] : ["batch"]))
+        try await waitForOutboxState { other.outboxStatesByMessageID.isEmpty }
+        #expect(other.messages.filter { $0.role == "user" }.isEmpty)
     }
 
     @Test func `a send behind a running reply waits above the composer until that reply ends`() async throws {

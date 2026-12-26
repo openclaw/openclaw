@@ -925,8 +925,13 @@ extension OpenClawChatViewModel {
             }) {
                 await self.persistCanonicalOutboxEvidence(canonicalMessage, for: command)
             } else if let event = consumedEventIDs[command.id] {
-                // A collect turn carries this send inside another row, already on screen or in this page.
-                guard (messages + self.messages).contains(where: { $0.transcriptMessageID == event }) else { continue }
+                // A collect turn carries this send inside another row, which may be off the loaded pages.
+                let isMerged = consumedEventIDs.values.count(where: { $0 == event }) > 1
+                guard isMerged || (messages + self.messages).contains(where: { $0.transcriptMessageID == event })
+                else { continue }
+                // Every view drops its own bubble; a send already seen in history keeps its row.
+                _ = await outbox.confirmCancellation(id: command.id, attemptVersion: command.attemptVersion)
+                continue
             } else if !self.canonicalOutboxMessageKeys.contains(Self.outboxUserIdempotencyKey(command.id)) {
                 _ = await outbox.confirmCancellation(id: command.id, attemptVersion: command.attemptVersion)
                 continue
@@ -934,12 +939,6 @@ extension OpenClawChatViewModel {
             let result = await outbox.confirmCommand(id: command.id, attemptVersion: command.attemptVersion)
             if result == .updated || result == .confirmed {
                 self.clearOutboxState(forCommandID: command.id)
-                if consumedEventIDs[command.id] != nil {
-                    // Matched by the send's key, so it goes whichever confirmation observer cleared the mapping.
-                    let key = Self.outboxUserIdempotencyKey(command.id)
-                    let kept = self.messages.filter { $0.idempotencyKey != key || $0.transcriptMessageID != nil }
-                    if kept.count != self.messages.count { self.replaceMessages(kept) }
-                }
             }
         }
     }
