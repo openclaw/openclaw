@@ -67,6 +67,7 @@ export type ToolResultPromptProjectionState = CacheTtlProjectionInput & {
 
 type EmbeddedSessionPromptState = {
   activeAttempts: number;
+  detached?: true;
   usageRanking?: {
     routeKey: string;
     historyId: string | null;
@@ -791,6 +792,23 @@ export function readSessionSentTools(
   return pin?.tools.map(refusePinnedTool);
 }
 
+export function detachSessionPromptState(
+  state: EmbeddedSessionPromptState,
+  entries: readonly SessionEntry[],
+  pinnedSurfaces: readonly string[],
+): EmbeddedSessionPromptState {
+  const marker = entries.findLast(
+    (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
+  );
+  const data = marker?.type === "custom" && isRecord(marker.data) ? marker.data : undefined;
+  const surface = parseSystemPromptRouteKey(
+    state.systemPrompt?.routeKey ?? data?.routeKey,
+  )?.surface;
+  return typeof surface === "string" && pinnedSurfaces.includes(surface.split(":", 1)[0]!)
+    ? { activeAttempts: 0, toolResults: state.toolResults, detached: true }
+    : state;
+}
+
 export function beginSessionSystemPrompt(state: EmbeddedSessionPromptState): void {
   state.pendingSystemPrompt = undefined;
   state.historyBoundary = undefined;
@@ -895,10 +913,16 @@ export function composeSessionPermissionNotice(
 export function prepareSessionSystemPrompt(
   params: SessionPromptSeriesInput & { systemPrompt: string; permissionNotice?: string },
 ) {
-  const { series, historyId, restart, seriesStatus } = resolveSessionSystemPromptSeries(params);
+  const resolved = resolveSessionSystemPromptSeries(params);
+  const { series, historyId } = resolved;
   const permissionNotice =
-    params.permissionNotice ?? (restart ? undefined : series?.permissionNotice);
+    params.permissionNotice ?? (resolved.restart ? undefined : series?.permissionNotice);
   const systemPrompt = composeSessionPermissionNotice(params.systemPrompt, permissionNotice);
+  const changedDetachedPrompt = Boolean(
+    params.state.detached && !resolved.restart && series?.renderedPrefix !== systemPrompt,
+  );
+  const restart = resolved.restart || changedDetachedPrompt;
+  const seriesStatus = changedDetachedPrompt ? "restarted:route:surface" : resolved.seriesStatus;
   const renderedPrefix =
     series?.renderedPrefix === systemPrompt
       ? series.renderedPrefix
@@ -978,7 +1002,9 @@ export async function retireSessionSystemPrompt(
   state.systemPrompt = undefined;
   state.pendingSystemPrompt = undefined;
   state.systemPromptRouteKey = routeKey;
-  await appendEntry("openclaw.system-prompt", { restart: true, routeKey });
+  if (!state.detached) {
+    await appendEntry("openclaw.system-prompt", { restart: true, routeKey });
+  }
 }
 
 export async function persistSessionSystemPrompt(
@@ -996,16 +1022,17 @@ export async function persistSessionSystemPrompt(
       ? candidate
       : undefined;
   if (
-    state.pendingToolSurface ||
-    snapshot.restart ||
-    !previous ||
-    snapshot.prefix !== previous.prefix ||
-    snapshot.renderedPrefix !== previous.renderedPrefix ||
-    snapshot.routeKey !== previous.routeKey ||
-    snapshot.historyId !== previous.historyId ||
-    snapshot.boundaryCount !== previous.boundaryCount ||
-    snapshot.permissionNotice !== previous.permissionNotice ||
-    snapshot.usageRanking !== previous.usageRanking
+    !state.detached &&
+    (state.pendingToolSurface ||
+      snapshot.restart ||
+      !previous ||
+      snapshot.prefix !== previous.prefix ||
+      snapshot.renderedPrefix !== previous.renderedPrefix ||
+      snapshot.routeKey !== previous.routeKey ||
+      snapshot.historyId !== previous.historyId ||
+      snapshot.boundaryCount !== previous.boundaryCount ||
+      snapshot.permissionNotice !== previous.permissionNotice ||
+      snapshot.usageRanking !== previous.usageRanking)
   ) {
     try {
       await appendEntry(

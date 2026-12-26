@@ -37,6 +37,7 @@ import {
   retainEmbeddedSessionPromptState,
   beginSessionSystemPrompt,
   buildSystemPromptRouteKey,
+  detachSessionPromptState,
   hasSessionToolPin,
   prepareSessionSystemPrompt,
   prepareSessionToolUsageRanking,
@@ -278,7 +279,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     }
     const promptStateLease = retainEmbeddedSessionPromptState(attempt.sessionId);
     resources.promptStateLease = promptStateLease;
-    const sessionPromptState = promptStateLease.state;
+    const sessionPromptState =
+      toolSurface === "exact-grant"
+        ? detachSessionPromptState(
+            promptStateLease.state,
+            prepared.sessionManager[sessionManagerReadPromptHistory]().entries,
+            ["code-mode", toolSearchConfig.mode],
+          )
+        : promptStateLease.state;
     const rankingStartedAt = Date.now();
     await prepareUsageRanking(prepared.sessionManager, sessionPromptState);
     input.setup.recordPrepWait?.("history.usage-ranking", rankingStartedAt);

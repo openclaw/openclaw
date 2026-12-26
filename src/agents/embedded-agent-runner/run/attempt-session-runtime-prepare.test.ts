@@ -561,6 +561,57 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(await turn([read])).toEqual({ series: "pinned", listed: ["read"] });
   });
 
+  it.each(["code-mode", "search"] as const)(
+    "keeps the %s chat's prompt, tools and updates after a run with an exact grant",
+    async (surface) => {
+      const fixture = createHistoryFixture([]);
+      const { input, agentState, entries } = fixture;
+      const [exec, notify] = [createStubTool("exec"), createStubTool("notify")];
+      input.toolBase.toolSearchConfig = resolveToolSearchConfig({
+        tools: { toolSearch: { enabled: true, mode: "tools" } },
+      });
+      const turn = async (kind: "chat" | "alert", current: string) => {
+        const chat = kind === "chat";
+        input.toolBase.codeModeControlsEnabledForRun = chat && surface === "code-mode";
+        input.toolBase.toolSearchControlsEnabledForRun = chat && surface === "search";
+        input.toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls = !chat;
+        const runtime = await fixture.prepare();
+        const prompt = await runtime.prepareSystemPromptUpdate!(current, true);
+        prompt.commit?.();
+        const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+        const listed = (pinTools([chat ? exec : notify]) as AnyAgentTool[]).map(({ name }) => name);
+        await fixture.persist(runtime);
+        return { runtime, series: runtime.state.systemPromptSeries, prompt, listed };
+      };
+      await turn("chat", "## Policy\nA");
+      const { update } = (await turn("chat", "## Policy\nB")).prompt;
+      const sent = expectDefined(update, "policy update");
+      fixture.recordUpdate(sent);
+      agentState.messages.push(sent);
+      const saved = structuredClone(entries);
+
+      const alert = await turn("alert", "## Policy\nC");
+      expect(alert).toMatchObject({ prompt: { systemPrompt: "## Policy\nC" }, listed: ["notify"] });
+      expect(agentState.messages).toEqual([]);
+      const changed = await alert.runtime.prepareSystemPromptUpdate!("## Policy\nD", true);
+      changed.commit?.();
+      await fixture.persist(alert.runtime);
+      expect(changed.systemPrompt).toBe("## Policy\nD");
+      expect(changed.update).toBeUndefined();
+      expect(entries).toEqual(saved);
+
+      agentState.messages = [sent];
+      const next = await turn("chat", "## Policy\nC");
+      expect(next).toMatchObject({
+        series: "pinned",
+        prompt: { systemPrompt: "## Policy\nA" },
+        listed: ["exec"],
+      });
+      expect(next.prompt.update?.content).toContain("## Policy\nC");
+      expect(agentState.messages).toEqual([sent]);
+    },
+  );
+
   it.each(["direct", "search", "code-mode"] as const)(
     "keeps a signed-in listing but refuses account calls on a requesterless %s continuation",
     async (surface) => {
