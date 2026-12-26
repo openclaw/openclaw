@@ -864,10 +864,15 @@ describe("standing approvals saved by the latest stable release", () => {
     const { job, config } = stableRows[kind];
     await mintGrant({ databaseOptions, jobConfigRevision: seedCronJob(databaseOptions) });
     writeStoredJob(databaseOptions, kind, job);
-    openOpenClawStateDatabase(databaseOptions)
-      .db.prepare("UPDATE operator_approval_standing_grants SET job_config_revision = ?")
-      .run(config);
-    return { databaseOptions, revision: loadedRevision(databaseOptions) };
+    const { db } = openOpenClawStateDatabase(databaseOptions);
+    db.prepare("UPDATE operator_approval_standing_grants SET job_config_revision = ?").run(config);
+    const revision = loadedRevision(databaseOptions);
+    db.prepare("UPDATE cron_run_receipts SET config_revision = ?").run(revision);
+    receipts.set(databaseOptions, {
+      ...receipts.get(databaseOptions)!,
+      configRevision: revision,
+    });
+    return { databaseOptions, revision };
   }
 
   function loadedRevision(databaseOptions: OpenClawStateDatabaseOptions) {
