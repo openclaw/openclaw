@@ -1,7 +1,10 @@
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { OpenClawPluginApi, ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
-import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import {
+  createTestPluginApi,
+  createTestPluginServiceScheduler,
+} from "openclaw/plugin-sdk/plugin-test-api";
 import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-model-shared";
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { makeModel } from "./model-contract-cases.test-support.js";
@@ -64,12 +67,15 @@ function register(
       },
     };
   });
-  const runServices = (step: "start" | "stop", notifyFastModeSupportChanged?: () => void) =>
-    Promise.all(
-      registerService.mock.calls.map(([service]) =>
-        service[step]?.({ notifyFastModeSupportChanged } as never),
-      ),
-    );
+  const scheduler = createTestPluginServiceScheduler();
+  const runServices = async (step: "start" | "stop", notifyFastModeSupportChanged?: () => void) => {
+    if (step === "stop") {
+      await scheduler.stop();
+    }
+    for (const [service] of registerService.mock.calls) {
+      await service[step]?.({ notifyFastModeSupportChanged, scheduler } as never);
+    }
+  };
   (options.registerPlugin ?? registerAnthropicPlugin)(
     createTestPluginApi({
       id: "anthropic",
@@ -367,6 +373,17 @@ it("reads the store once for each request and stays quiet after retiring without
   expect(retired.warn).not.toHaveBeenCalled();
 });
 
+it("reads the installed store without a service when the serving one cannot be read", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const serving = register([], { registerPlugin, failReads: true });
+  const installed = register(["claude-opus-5-5"], { registerPlugin });
+
+  expect(await send(serving.provider, "claude-opus-5-5")).not.toHaveProperty("speed");
+  expect(serving.readStore).toHaveBeenCalledOnce();
+  expect(installed.readStore).toHaveBeenCalledOnce();
+});
+
 it.each(["a request", "the service"])(
   "keeps Fast support unknown after a failed read until %s reads the store again",
   async (reader) => {
@@ -393,7 +410,24 @@ it.each(["a request", "the service"])(
     expect(notify).toHaveBeenCalledOnce();
     expect(modelList(live.provider, models)).toEqual([false, true]);
 
+    live.readStore.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(live.readStore).not.toHaveBeenCalled();
     await live.stopServices(notify);
-    expect(vi.getTimerCount()).toBe(0);
   },
 );
+
+it("ends the retry of a failed read before the service stops", async () => {
+  vi.resetModules();
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const live = register([], { registerPlugin, failReads: true });
+  await live.startServices();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(live.readStore).toHaveBeenCalledTimes(2);
+
+  await live.stopServices();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(live.readStore).toHaveBeenCalledTimes(2);
+});

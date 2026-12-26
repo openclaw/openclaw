@@ -574,7 +574,6 @@ export function buildAnthropicProvider(): ProviderPlugin {
   };
 }
 
-const FAST_MODE_ANSWERS_RETRY_MS = 30_000;
 const fastModeUnsupportedAnswers = createFastModeUnsupportedAnswers();
 
 export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
@@ -594,30 +593,18 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
   });
   setLearnedFastModeUnsupported(fastModeUnsupported);
   const waitForAnswers = async () => {
-    if (!hasStartedFastModeAnswers() && fastModeUnsupported.live()) {
-      const readable = await fastModeUnsupported.ready();
-      if (fastModeUnsupported.live()) {
-        if (readable) {
-          setLearnedFastModeUnsupported(fastModeUnsupported);
-        }
-        return;
-      }
+    const serving =
+      !hasStartedFastModeAnswers() && fastModeUnsupported.live() ? fastModeUnsupported : undefined;
+    if ((await serving?.ready()) && serving?.live()) {
+      setLearnedFastModeUnsupported(serving);
+      return;
     }
-    await whenFastModeAnswersLoaded();
-  };
-  let retry: ReturnType<typeof setTimeout> | undefined;
-  let currentRun: object | undefined;
-  const loadInBackground = async (run: object) => {
-    if (!(await fastModeUnsupported.ready()) && run === currentRun) {
-      retry = setTimeout(() => void loadInBackground(run), FAST_MODE_ANSWERS_RETRY_MS);
-      retry.unref?.();
-    }
+    await whenFastModeAnswersLoaded(serving);
   };
   api.registerService({
     apiVersion: 2,
     id: "anthropic-fast-mode-answers",
     start: (ctx) => {
-      currentRun = {};
       startLearnedFastModeUnsupported(fastModeUnsupported);
       if (ctx.notifyFastModeSupportChanged) {
         fastModeUnsupportedAnswers.changed.add(ctx.notifyFastModeSupportChanged);
@@ -625,11 +612,18 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
           ctx.notifyFastModeSupportChanged();
         }
       }
-      void loadInBackground(currentRun);
+      const loading = ctx.scheduler.schedule({
+        id: "load",
+        delayMs: 0,
+        everyMs: 30_000,
+        run: async () => {
+          if (await fastModeUnsupported.ready()) {
+            loading.cancel();
+          }
+        },
+      });
     },
     stop: (ctx) => {
-      currentRun = undefined;
-      clearTimeout(retry);
       stopLearnedFastModeUnsupported(fastModeUnsupported);
       if (ctx.notifyFastModeSupportChanged) {
         fastModeUnsupportedAnswers.changed.delete(ctx.notifyFastModeSupportChanged);

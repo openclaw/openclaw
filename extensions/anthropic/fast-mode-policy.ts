@@ -40,7 +40,12 @@ export function stopLearnedFastModeUnsupported(models: LearnedFastModeUnsupporte
 
 export const hasStartedFastModeAnswers = () => startedUnsupported.length > 0;
 
-export async function whenFastModeAnswersLoaded(): Promise<void> {
+export async function whenFastModeAnswersLoaded(
+  alreadyRead?: LearnedFastModeUnsupported,
+): Promise<void> {
+  if (learnedUnsupported === alreadyRead) {
+    return;
+  }
   if (hasStartedFastModeAnswers() || learnedUnsupported?.live()) {
     await learnedUnsupported?.ready();
   }
