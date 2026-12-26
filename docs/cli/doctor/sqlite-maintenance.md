@@ -85,9 +85,11 @@ Doctor leaves the folder in place, and reports why, when a setting,
 `OPENCLAW_AGENT_DIR`, or `PI_CODING_AGENT_DIR` points into `agent/` or
 `sessions/`, when another agent registered the same file or another database
 there is registered, when the file is hard linked, when the folder or either
-directory is a symbolic link, when an agent workspace inside `agents/` contains
+directory or the database file is a symbolic link, when memory search indexes a
+folder that contains them, when an agent workspace inside `agents/` contains
 the folder, when the database records a different owner or cannot be read, when
-an interrupted move does not match the database recorded in `archive.json`, or
+an interrupted move does not match the database recorded in `archive.json`
+(delete that file to archive the database that is there now), or
 when the folder belongs to a deleted agent. The `main` folder
 is never archived.
 

@@ -86,10 +86,11 @@ const archiveOf = (stateDir: string, version: number) =>
 function recordMove(stateDir: string, former: string) {
   const target = archiveOf(stateDir, 1);
   const sha256 = createHash("sha256").update(fs.readFileSync(former)).digest("hex");
+  const file = String(fs.statSync(former, { bigint: true }).ino);
   fs.mkdirSync(target, { recursive: true });
   fs.writeFileSync(
     path.join(target, "archive.json"),
-    JSON.stringify({ agentId: "scribe", from: former, sha256, state: "moving" }),
+    JSON.stringify({ agentId: "scribe", from: former, sha256, file, state: "moving" }),
   );
   return target;
 }
@@ -282,6 +283,40 @@ it("retries a move that failed before the database left its folder", async () =>
       sha256: createHash("sha256").update(fs.readFileSync(moved)).digest("hex"),
       state: "archived",
     });
+  });
+});
+
+it("leaves a different database that appeared before the move", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    recordMove(stateDir, former);
+    fs.renameSync(former, `${former}.original`);
+    seedClaim({ databaseAgentId: "scribe", databasePath: former, key: "agent:scribe:other" });
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("not the database recorded");
+    expect(fs.existsSync(former)).toBe(true);
+    expect(registeredPaths()).toContain(former);
+  });
+});
+
+it("leaves a folder that memory search indexes as a whole", async () => {
+  await withFormerStore(async ({ former }) => {
+    const cfg = config({ scribe: {} });
+    cfg.memory = { search: { extraPaths: [path.dirname(path.dirname(former))] } };
+    await archive(cfg);
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+it("leaves a database that is a symbolic link", async () => {
+  await withFormerStore(async ({ former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const retained = path.join(path.dirname(path.dirname(former)), "retained.sqlite");
+    fs.renameSync(former, retained);
+    fs.symlinkSync("../retained.sqlite", former);
+    await archive(config({ scribe: {} }));
+    expect(fs.lstatSync(former).isSymbolicLink()).toBe(true);
+    expect(registeredPaths()).toContain(former);
   });
 });
 

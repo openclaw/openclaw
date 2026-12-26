@@ -5,6 +5,7 @@ import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { listAgentIds } from "../agents/agent-roster.js";
 import { resolveAgentRunCwd, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { resolveAgentAvatar } from "../agents/identity-avatar.js";
+import { resolveMemorySearchSourceConfig } from "../agents/memory-search.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -33,9 +34,10 @@ type Manifest = {
   agentId: string;
   from: string;
   sha256?: string;
+  file?: string;
   state: "moving" | "archived";
 };
-type Candidate = FormerDatabase & { interrupted?: string; sha256?: string };
+type Candidate = FormerDatabase & { interrupted?: string; sha256?: string; file?: string };
 
 const formerName = (databasePath: string) =>
   path.basename(path.dirname(path.dirname(databasePath)));
@@ -90,6 +92,7 @@ function findInterrupted(env: NodeJS.ProcessEnv): Candidate[] {
               path: manifest.from,
               interrupted: target,
               sha256: manifest.sha256,
+              file: manifest.file,
             },
           ]
         : [];
@@ -166,6 +169,9 @@ function findHolder(
   if ([agentRoot, ...owned].some(isLink)) {
     return "its folder is a symbolic link";
   }
+  if (isLink(candidate.path)) {
+    return "the database file is a symbolic link";
+  }
   if (fs.existsSync(candidate.path) && fs.statSync(candidate.path).nlink > 1) {
     return "the database file is hard linked";
   }
@@ -213,6 +219,18 @@ function findHolder(
   if (enclosing) {
     return `the workspace ${enclosing} contains it`;
   }
+  const indexed = agentIds
+    .flatMap((agentId) => {
+      const workspace = resolveAgentWorkspaceDir(cfg, agentId, env);
+      return resolveMemorySearchSourceConfig(cfg, agentId).extraPaths.map((entry) => {
+        const value = typeof entry === "string" ? entry : entry.path;
+        return value.startsWith("~") ? resolveUserPath(value, env) : path.resolve(workspace, value);
+      });
+    })
+    .find((root) => owned.some((directory) => isPathInside(identity(root), identity(directory))));
+  if (indexed) {
+    return `memory search indexes ${indexed}`;
+  }
   const setting = configured.find(uses);
   if (setting) {
     return `a setting uses ${setting}`;
@@ -252,10 +270,18 @@ function findOwnerProblem(candidate: Candidate, env: NodeJS.ProcessEnv): string 
     if (!read.found || !read.value?.agentId) {
       return "its owner could not be read";
     }
-    const moved = candidate.interrupted && movedDatabase(candidate.interrupted);
-    return moved && fs.existsSync(moved) && hashFile(moved) !== candidate.sha256
-      ? "the archived database is not the one recorded for this move"
-      : undefined;
+    if (!candidate.interrupted) {
+      return undefined;
+    }
+    const moved = movedDatabase(candidate.interrupted);
+    if (fs.existsSync(moved)) {
+      return hashFile(moved) === candidate.sha256
+        ? undefined
+        : "the archived database is not the one recorded for this move";
+    }
+    return fileIdentity(candidate.path) === candidate.file
+      ? undefined
+      : `it is not the database recorded in ${path.join(candidate.interrupted, MANIFEST_NAME)}; delete that file to archive it`;
   } catch (error) {
     return formatErrorMessage(error);
   }
@@ -290,6 +316,11 @@ function checkpoint(databasePath: string): void {
   } finally {
     database.close();
   }
+}
+
+// Survives writes to the same database, unlike its content hash.
+function fileIdentity(pathname: string): string {
+  return String(fs.statSync(pathname, { bigint: true }).ino);
 }
 
 function hashFile(pathname: string): string {
@@ -402,6 +433,7 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
         agentId: candidate.agentId,
         from: candidate.path,
         sha256: resumed ? candidate.sha256 : hashFile(candidate.path),
+        file: resumed ? candidate.file : fileIdentity(candidate.path),
       };
       const target = candidate.interrupted ?? createArchiveVersion(env, candidate);
       if (!resumed) {
