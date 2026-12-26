@@ -59,6 +59,7 @@ it("keeps indexed notes in scope when one configured folder cannot be listed", a
   expect(inScope("notes/one.md")).toBe(true);
   expect(inScope("removed/one.md")).toBe(false);
 
-  listFiles.mockRejectedValue(Object.assign(new Error("permission denied"), { code: "EACCES" }));
-  await expect(scope(["notes"])).rejects.toThrow("permission denied");
+  const original = Object.assign(new Error("permission denied"), { code: "EACCES" });
+  listFiles.mockRejectedValueOnce(original).mockRejectedValue(new Error("memory dir unreadable"));
+  await expect(scope(["notes"])).rejects.toBe(original);
 });

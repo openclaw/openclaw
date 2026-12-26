@@ -31,10 +31,18 @@ export async function createMemoryScopeMatcher(params: {
       throw error;
     }
     const folders = await Promise.allSettled(settings.extraPaths.map((entry) => list([entry])));
-    listed = [
-      ...(await list([])),
-      ...folders.flatMap((folder) => (folder.status === "fulfilled" ? folder.value : [])),
-    ];
+    const readable = folders.flatMap((folder) =>
+      folder.status === "fulfilled" ? [folder.value] : [],
+    );
+    if (readable.length) {
+      listed = readable.flat();
+    } else {
+      try {
+        listed = await list([]);
+      } catch {
+        throw error;
+      }
+    }
   }
   const indexable = new Set(
     listed.map((file) => key(path.relative(workspaceDir, file).replace(/\\/g, "/"))),
