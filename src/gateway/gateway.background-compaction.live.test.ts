@@ -7,6 +7,7 @@ import { isLiveTestEnabled, logLiveProgress } from "../agents/live-test-helpers.
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 
 const apiKey = process.env.OPENAI_API_KEY?.trim();
@@ -19,7 +20,7 @@ const TURN_TIMEOUT_MS = 240_000;
 const SUMMARY_REQUEST = "Write the context checkpoint for this session now.";
 
 type Sent = {
-  kind: "answer" | "summary";
+  kind: "answer" | "summary" | "ping";
   model: string;
   startedAt: number;
   endedAt?: number;
@@ -36,7 +37,12 @@ let workspace = "";
 const chat = createChatFixture("background-compaction-live", {
   onEvent: (event) => {
     const payload = event.payload as { runId?: string; state?: string } | undefined;
-    if (event.event === "chat" && payload?.runId && !firstText.has(payload.runId)) {
+    if (
+      event.event === "chat" &&
+      payload?.runId &&
+      (payload.state === "delta" || payload.state === "final") &&
+      !firstText.has(payload.runId)
+    ) {
       firstText.set(payload.runId, Date.now());
     }
   },
@@ -98,6 +104,7 @@ const readUsage = async (response: Response, record: Sent) => {
     };
   }
 };
+const recorded = new WeakSet<Request>();
 const observe = () => {
   const host = getAiTransportHost();
   configureAiTransportHost({
@@ -105,13 +112,19 @@ const observe = () => {
     buildModelFetch: (...args) => {
       const fetchModel = host.buildModelFetch(...args) ?? globalThis.fetch;
       return async (input, init) => {
+        if (input instanceof Request && recorded.has(input)) {
+          return fetchModel(input, init);
+        }
         const request = new Request(input, init);
+        recorded.add(request);
         const body = await request.clone().text();
         const parsed = JSON.parse(body) as { model: string; input?: unknown[] };
         const record: Sent = {
-          kind: JSON.stringify(parsed.input?.slice(-2) ?? "").includes(SUMMARY_REQUEST)
-            ? "summary"
-            : "answer",
+          kind: body.includes('"prewarm"')
+            ? "ping"
+            : JSON.stringify(parsed.input?.slice(-2) ?? "").includes(SUMMARY_REQUEST)
+              ? "summary"
+              : "answer",
           model: parsed.model,
           startedAt: Date.now(),
           prefix: JSON.stringify(parsed.input?.slice(0, 4) ?? ""),
@@ -152,11 +165,24 @@ const compactions = (sessionKey: string) => stored(sessionKey)?.compactionCount 
 const early = () => promptCacheKeepWarmState.early;
 const until = (check: () => void, timeout = 180_000) =>
   vi.waitFor(check, { timeout, interval: 100 });
-const ready = (key: string) =>
-  until(() => {
-    expect(early().size).toBe(0);
-    expect(stored(key)?.idleSummary).toBeDefined();
-  });
+const ready = async (key: string) => {
+  const underPressure = isMemoryPressureHigh();
+  try {
+    await until(() => {
+      expect(early().size).toBe(0);
+      expect(stored(key)?.idleSummary).toBeDefined();
+    });
+  } catch (error) {
+    report("no summary", {
+      key,
+      underPressure,
+      paused: [...promptCacheKeepWarmState.providerBackoffUntil.keys()],
+      size: size(key),
+      summaries: sent.filter(({ kind }) => kind === "summary"),
+    });
+    throw error;
+  }
+};
 
 async function say(sessionKey: string, message: string) {
   const from = sent.length;
@@ -175,22 +201,43 @@ const reply = async (sessionKey: string) => {
   const history = await chat.client.request<{
     messages: Array<{ role?: string; content?: unknown }>;
   }>("chat.history", { sessionKey, limit: 4 });
-  return JSON.stringify(history.messages.findLast((message) => message.role === "assistant"));
+  const content = history.messages.findLast((message) => message.role === "assistant")?.content;
+  return Array.isArray(content)
+    ? content.map((block: { text?: string }) => block.text ?? "").join("")
+    : String(content);
 };
 const report = (name: string, value: object) =>
   logLiveProgress(`BGC ${JSON.stringify({ model: MODEL, background, name, ...value })}`);
 
 const OLD_FACT = "HX-4471-QUARTZ";
+const BURIED = [
+  ["the insurance policy number", "PL-90817"],
+  ["the alarm company", "Falkenrath"],
+  ["the freight lift inspector", "Oduya"],
+  ["the paint colour of the east gate", "teal"],
+  ["the maximum load of the mezzanine", "640 kg"],
+  ["the vet of the warehouse cat", "Dr. Lindqvist"],
+] as const;
+const FACTS_QUESTION = `For each item give the value from our conversation, or "unknown": ${BURIED.map(([name]) => name).join("; ")}. Do not use tools.`;
+const recalled = (answer: string) => BURIED.filter(([, value]) => answer.includes(value)).length;
+let fact = 0;
+const withFact = (lines: number) => {
+  const [name, value] = BURIED[fact % BURIED.length]!;
+  const extra = BURIED[(fact + 1) % BURIED.length]!;
+  fact += 2;
+  return `${inventory(Math.ceil(lines / 3))}\nImportant, remember this: ${name} is ${value}.\n${inventory(Math.ceil(lines / 3))}\nImportant, remember this: ${extra[0]} is ${extra[1]}.\n${inventory(Math.ceil(lines / 3))}`;
+};
 const fill = async (key: string, target: number) => {
+  fact = 0;
   await say(
     key,
-    `The archive door code is ${OLD_FACT}. Keep it for later. More inventory follows; answer every inventory message only with OK.\n${inventory(500)}`,
+    `The archive door code is ${OLD_FACT}. Keep it for later. More inventory follows; answer every inventory message only with OK.\n${withFact(500)}`,
   );
   while (size(key) < target) {
     const missing = target - size(key);
     await say(
       key,
-      `Inventory. Answer only with OK.\n${inventory(Math.min(500, Math.ceil(missing / 24) + 10))}`,
+      `Inventory. Answer only with OK.\n${withFact(Math.min(500, Math.ceil(missing / 24) + 10))}`,
     );
   }
 };
@@ -208,6 +255,7 @@ const start = async (withBackground: boolean) => {
 
 describeLive("background compaction with a real model", () => {
   afterEach(async () => {
+    promptCacheKeepWarmState.providerBackoffUntil.clear();
     await chat.close();
     sent.length = 0;
     firstText.clear();
@@ -239,6 +287,14 @@ describeLive("background compaction with a real model", () => {
         "What is the archive door code, who is the night guard, and where is the spare key? Answer in one line.",
       );
       report("swap", { ...swap, reply: await reply(key) });
+      const facts = await say(key, FACTS_QUESTION);
+      const factsAnswer = await reply(key);
+      report("facts", {
+        ...facts,
+        recalled: recalled(factsAnswer),
+        of: BURIED.length,
+        reply: factsAnswer,
+      });
       const after = await say(key, "Repeat the door code only.");
       report("after", { ...after, reply: await reply(key) });
       expect(compactions(key)).toBe(1);
@@ -258,7 +314,11 @@ describeLive("background compaction with a real model", () => {
     await until(() => expect(early().size).toBe(1), 20_000);
     await chat.restart();
     observe();
-    report("restart while writing", { held: Boolean(stored(key)?.idleSummary) });
+    report("restart while writing", {
+      held: Boolean(stored(key)?.idleSummary),
+      paused: [...promptCacheKeepWarmState.providerBackoffUntil.keys()],
+    });
+    expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
     await say(key, "The night guard is called Oswin. Answer only with OK.");
     await ready(key);
     promptCacheKeepWarmState.held.clear();
@@ -289,7 +349,7 @@ describeLive("background compaction with a real model", () => {
       for (const [index, word] of words.entries()) {
         await fs.writeFile(
           path.join(workspace, `part-${index + 1}.txt`),
-          `${inventory(130)}\nCode word ${index + 1}: ${word}\n`,
+          `${inventory(220)}\nCode word ${index + 1}: ${word}\n`,
         );
       }
       const work = await say(
@@ -354,4 +414,37 @@ describeLive("background compaction with a real model", () => {
     report("after stop", { ...afterStop, reply: await reply(stopped) });
     expect(await reply(stopped)).toContain(OLD_FACT);
   }, 1_500_000);
+
+  it.runIf(process.env.OPENCLAW_LIVE_BACKGROUND_IDLE === "1")(
+    "keeps the cache warm beside a ready summary and applies it after a long break",
+    async () => {
+      await start(true);
+      const key = "agent:main:idle";
+      const minute = 60_000;
+      await fill(key, 71_000);
+      await ready(key);
+      const settledAt = Date.now();
+      const pings = () => sent.filter(({ kind }) => kind === "ping");
+      const waitUntil = (minutes: number) =>
+        new Promise((resolve) => setTimeout(resolve, settledAt + minutes * minute - Date.now()));
+      await waitUntil(33);
+      report("first break", { pings: pings().map(({ usage, status }) => ({ usage, status })) });
+      expect(pings()).toHaveLength(1);
+      const warm = await say(key, "Still there? Answer only with OK.");
+      report("warm return", { ...warm, held: Boolean(stored(key)?.idleSummary) });
+      expect(warm.compactions).toBe(0);
+      expect(stored(key)?.idleSummary).toBeDefined();
+      const returnedAt = Date.now();
+      await new Promise((resolve) => setTimeout(resolve, returnedAt + 96 * minute - Date.now()));
+      report("long break", {
+        pings: pings().map(({ usage, status }) => ({ usage, status })),
+        summaries: sent.filter(({ kind }) => kind === "summary").length,
+        held: Boolean(stored(key)?.idleSummary),
+      });
+      const cold = await say(key, "What is the archive door code? Answer in one line.");
+      report("cold return", { ...cold, reply: await reply(key) });
+      expect(await reply(key)).toContain(OLD_FACT);
+    },
+    160 * 60_000,
+  );
 });

@@ -2971,7 +2971,7 @@ describe("idle summary held by keep-warm", () => {
       const assembled = JSON.stringify(first.onModelRequest.mock.calls[0]?.[1].messages);
       expect(assembled).toContain(original);
       expect(assembled).not.toContain(later);
-      expect(heldFor(manager)).toBeUndefined();
+      expect(heldFor(manager)).toBeDefined();
       expect(requests).toHaveLength(0);
       expect(first.onCompacted).toHaveBeenCalledOnce();
       const resumed = await fixture({
@@ -3441,22 +3441,18 @@ describe("idle summary held by keep-warm", () => {
       expect(ordinaryRequestMessages()).toContain("what is the codeword?");
       expect(lookup).not.toHaveBeenCalled();
       expect(compactionEntries(reopened)).toHaveLength(0);
-      expect(heldFor(manager)).toBeUndefined();
+      expect(heldFor(manager) !== undefined).toBe(change === "warm");
     },
   );
 
   it.each([
-    ["a reply after the summarized one", "reply"],
-    ["a model change", "model_change"],
     ["kept history off the branch", "kept"],
     ["keep-warm was turned off", "off"],
     ["the original generation was replaced", "generation"],
     ["another session reused the key", "sessionId"],
     ["another store reused the key", "storePath"],
-    ["an unsafe tool boundary", "unsafe"],
   ] as const)("discards a held summary after %s", async (_name, change) => {
     const f = await idleSession({
-      toolSafe: change !== "unsafe",
       ...(change === "kept" ? { firstKeptEntryId: "missing" } : {}),
       ...(change === "off"
         ? {
@@ -3466,14 +3462,7 @@ describe("idle summary held by keep-warm", () => {
           }
         : {}),
     });
-    if (change === "reply") {
-      await f.manager.appendMessageAsync({ role: "user", content: "and now?", timestamp: 20 });
-      await f.manager.appendMessageAsync(
-        createAssistant(model, [{ type: "text", text: "still copper" }], "stop", 30),
-      );
-    } else if (change === "model_change") {
-      await f.manager.appendModelChange(model.provider, "claude-other");
-    } else if (change === "sessionId" || change === "storePath" || change === "generation") {
+    if (change === "sessionId" || change === "storePath" || change === "generation") {
       const held = heldFor(f.manager)!;
       held.source = { ...held.source, [change]: "other" };
     }
@@ -3481,6 +3470,27 @@ describe("idle summary held by keep-warm", () => {
     expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(f.manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
     expect(heldFor(f.manager)).toBeUndefined();
+  });
+
+  it.each([
+    ["a reply after the summarized one", "reply"],
+    ["a model change", "model_change"],
+    ["an unsafe tool boundary", "unsafe"],
+  ] as const)("keeps a held summary for the trigger after %s", async (_name, change) => {
+    const f = await idleSession({ toolSafe: change !== "unsafe" });
+    if (change === "reply") {
+      await f.manager.appendMessageAsync({ role: "user", content: "and now?", timestamp: 20 });
+      await f.manager.appendMessageAsync(
+        createAssistant(model, [{ type: "text", text: "still copper" }], "stop", 30),
+      );
+    } else if (change === "model_change") {
+      await f.manager.appendModelChange(model.provider, "claude-other");
+    }
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    await f.submit("what is the codeword?");
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(heldFor(f.manager)).toBe(held);
   });
 
   it("keeps another model's held summary for its switch view and never commits it", async () => {
@@ -3491,7 +3501,6 @@ describe("idle summary held by keep-warm", () => {
     expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(compactionEntries(f.manager)).toHaveLength(0);
     expect(heldFor(f.manager)).toBe(held);
-    // Back on its own route after another reply, the commit check refuses it as before.
     held.route.model = model.id;
     await f.manager.appendMessageAsync(
       createAssistant(model, [{ type: "text", text: "copper" }], "stop", 40),
@@ -3499,7 +3508,7 @@ describe("idle summary held by keep-warm", () => {
     const back = await fixture({ history: f.manager, config: idleOn });
     await back.submit("and now?");
     expect(compactionEntries(f.manager)).toHaveLength(0);
-    expect(heldFor(f.manager)).toBeUndefined();
+    expect(heldFor(f.manager)).toBe(held);
   });
 
   it.each([

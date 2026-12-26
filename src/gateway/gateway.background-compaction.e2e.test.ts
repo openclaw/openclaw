@@ -8,6 +8,7 @@ import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candi
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import * as hostMemory from "../infra/host-memory.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 
 const WINDOW = 200_000;
@@ -251,6 +252,14 @@ it("applies a summary that was ready before a restart", async () => {
   expect(requests).toEqual(["answer", "answer"]);
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("writes the summary while the host is short of memory", async () => {
+  using _pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
+  await start();
+  const key = "agent:main:pressure";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
 }, 180_000);
 
 it("writes no summary while the chat is far from the trigger", async () => {
