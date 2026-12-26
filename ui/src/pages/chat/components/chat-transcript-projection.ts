@@ -212,7 +212,7 @@ export function projectChatTranscript(
     session: props.transcriptMetadata ?? activeSession,
   };
   const transcriptChain = projectTranscriptChain(chatItems, transcriptChainOptions);
-  const { collapsedItems, transcriptItems, continuations } = transcriptChain;
+  const { transcriptItems, continuations } = transcriptChain;
   if (state.observedWorkRun?.sessionKey !== props.sessionKey) {
     state.observedWorkRun = undefined;
   }
@@ -757,16 +757,27 @@ export function projectChatTranscript(
     searchOpen: search.open,
     renderRows: (header: TranscriptHeader | null = null) => {
       transcript.layout.ready = !props.loading;
+      const announcementChain = searchFiltering
+        ? projectTranscriptChain(snapshot.unfilteredItems, {
+            ...transcriptChainOptions,
+            searchActive: false,
+            session: activeSession,
+          })
+        : transcriptChain;
       return transcript.render(
         transcriptRows,
         renderRow,
         {
           reply: latestTranscriptAnnouncement(
-            collapsedItems,
-            liveItem,
+            announcementChain.collapsedItems,
+            searchFiltering ? undefined : liveItem,
             activeSession?.createdSurface === "side-chat",
+            (streamPart) => {
+              const current = live().part;
+              return current?.key === streamPart.key ? current.text : streamPart.text;
+            },
           ),
-          fallback: transcriptChain.fallback,
+          fallback: announcementChain.fallback,
           attempt:
             attempting && fallbackModel && props.runId
               ? { runId: props.runId, model: fallbackModel, text: attempting }

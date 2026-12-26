@@ -20,21 +20,21 @@ export function createTranscriptStreamSource(
     () => {
       const currentInput = { ...input };
       const items = buildCachedChatItems(currentInput);
-      const threadMediaMessages = projectThreadMediaMessages(
-        searchFiltering
-          ? buildCachedChatItems(
-              {
-                ...currentInput,
-                searchOpen: false,
-                searchQuery: undefined,
-                messageRecovery: undefined,
-              },
-              "unfiltered",
-            )
-          : items,
-      );
+      const unfilteredItems = searchFiltering
+        ? buildCachedChatItems(
+            {
+              ...currentInput,
+              searchOpen: false,
+              searchQuery: undefined,
+              messageRecovery: undefined,
+            },
+            "unfiltered",
+          )
+        : items;
+      const threadMediaMessages = projectThreadMediaMessages(unfilteredItems);
       return {
         items,
+        unfilteredItems,
         generation: getChatItemsGeneration(items),
         threadMediaMessages,
       };
@@ -43,7 +43,9 @@ export function createTranscriptStreamSource(
   );
   const snapshot = createMemo(source, {
     equals: (previous, next) =>
-      previous.items === next.items && previous.generation === next.generation,
+      previous.items === next.items &&
+      previous.unfilteredItems === next.unfilteredItems &&
+      previous.generation === next.generation,
   })();
   const liveIndex = findLiveStreamIndex(snapshot.items);
   const live = createMemo(() => {
