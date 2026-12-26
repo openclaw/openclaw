@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/stencil-provider",
-  "version": "2026.12.19",
+  "version": "2026.12.20",
   "description": "OpenClaw omp pass (Stencil Cloud) provider plugin.",
   "repository": {
     "type": "git",
@@ -21,10 +21,10 @@
       "minHostVersion": ">=2026.12.16"
     },
     "compat": {
-      "pluginApi": ">=2026.12.19"
+      "pluginApi": ">=2026.12.20"
     },
     "build": {
-      "openclawVersion": "2026.12.19",
+      "openclawVersion": "2026.12.20",
       "bundledDist": false
     },
     "release": {

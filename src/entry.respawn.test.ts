@@ -139,7 +139,15 @@ it.each([
 });
 
 it.each([
-  ["injects a discovered CA for whitespace", "linux", " ", "/etc/ca.pem", "/etc/ca.pem", "1"],
+  [
+    "injects a discovered CA for whitespace as the caller's value",
+    "linux",
+    " ",
+    "/etc/ca.pem",
+    "/etc/ca.pem",
+    undefined,
+  ],
+  ["injects a discovered CA when unset", "linux", undefined, "/etc/ca.pem", "/etc/ca.pem", "1"],
   ["drops whitespace on Windows", "win32", " ", undefined, undefined, undefined],
 ] as const)("%s", (_label, platform, inherited, discovered, expected, expectedReady) => {
   const respawnPlan = requirePlan({

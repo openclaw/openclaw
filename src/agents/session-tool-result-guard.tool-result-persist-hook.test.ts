@@ -488,16 +488,16 @@ describe("guardSessionManager transcript visibility", () => {
       assistantText("The next user answer remains visible", 7),
     );
     const messages = SessionManager.open(target).buildSessionContext().messages;
-    expect(messages).toHaveLength(7);
+    expect(messages).toHaveLength(6);
     expect(messages.map((message) => Reflect.get(message, "display") === false)).toEqual([
       true,
       false,
       false,
       true,
       false,
-      true,
       false,
     ]);
+    expect(JSON.stringify(messages)).not.toContain("I sent the reviewed outcome to the requester");
     expect(messages[0]).toMatchObject({
       content: "Worker finished the reproduction",
       provenance: childProvenance,
@@ -528,13 +528,11 @@ describe("guardSessionManager transcript visibility", () => {
       );
 
       const messages = SessionManager.open(target).buildSessionContext().messages;
-      expect(messages.map((message) => Reflect.get(message, "display") === false)).toEqual([
-        true,
-        true,
-        false,
-        false,
-        true,
-      ]);
+      expect(messages.map((message) => Reflect.get(message, "display") === false)).toEqual(
+        "privateCompletion" in hiddenOptions
+          ? [true, false, false]
+          : [true, true, false, false, true],
+      );
       expect(updates.map(({ message }) => Reflect.get(message!, "display") === false)).toEqual([
         true,
         true,

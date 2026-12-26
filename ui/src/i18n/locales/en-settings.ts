@@ -202,7 +202,6 @@ const enSettings = {
       empty: "No skills found.",
       missing: "Missing: {items}",
       reason: "Reason: {items}",
-      learnedAlwaysOn: "Learned skill — archive in Workshop to hide",
       updateError: "Couldn’t confirm the reset to default skills.",
     },
     channels: {
@@ -2626,9 +2625,10 @@ const enSettings = {
 
 export const registerSettingsEnglish = Object.assign(
   () => {
-    const { overview, ...agents } = enSettings.agents;
+    const { overview, skillsPanel, ...agents } = enSettings.agents;
     Object.assign(en.agents, agents);
     Object.assign(en.agents.overview, overview);
+    Object.assign(en.agents.skillsPanel, skillsPanel);
     Object.assign(en.channels, enSettings.channels);
     Object.assign(en.agentTools, enSettings.agentTools);
     Object.assign(en.talkPage, enSettings.talkPage);
