@@ -222,20 +222,24 @@ function paths(from, to, validate = true) {
   return validate ? changed.map(safePath) : changed;
 }
 
-function tree(commit) {
-  return new Map(
-    decoder
-      .decode(git(["ls-tree", "-r", "-z", commit]))
-      .split("\0")
-      .filter(Boolean)
-      .map((line) => {
-        const match = /^([0-7]{6}) (?:blob|commit) ([a-f0-9]{40})\t([\s\S]+)$/u.exec(line);
-        if (!match) {
-          throw new Error("Invalid baseline tree entry.");
-        }
-        return [match[3], { mode: match[1], oid: match[2] }];
-      }),
-  );
+function tree(commit, selection) {
+  const entries = new Map();
+  const listing = decoder.decode(git(["ls-tree", "-r", "-z", commit]));
+  for (const line of listing.split("\0")) {
+    if (!line) {
+      continue;
+    }
+    const match = /^([0-7]{6}) (?:blob|commit) ([a-f0-9]{40})\t([\s\S]+)$/u.exec(line);
+    if (!match) {
+      throw new Error("Invalid baseline tree entry.");
+    }
+    const path = match[3];
+    selection?.allPaths.add(path);
+    if (!selection || selection.changed.has(path)) {
+      entries.set(path, { mode: match[1], oid: match[2] });
+    }
+  }
+  return entries;
 }
 
 const same = (left, right) => left?.mode === right?.mode && left?.oid === right?.oid;
@@ -400,20 +404,21 @@ async function materialize(source, baseline, resolutions, manifestPath) {
   if (!changed.length) {
     throw new Error("Baseline refresh has no product delta.");
   }
-  const [baseTree, sourceTree, baselineTree] = [forkBase, source, baseline].map(tree);
-  const allPaths = new Set([...baseTree.keys(), ...sourceTree.keys(), ...baselineTree.keys()]);
+  const selection = { changed: new Set(changed), allPaths: new Set() };
+  const trees = [forkBase, source, baseline].map((commit) => tree(commit, selection));
+  const [baseTree, sourceTree, baselineTree] = trees;
   const overlaps = new Set();
-  for (const path of allPaths) {
+  for (const path of selection.allPaths) {
     for (let end = path.indexOf("/"); end !== -1; end = path.indexOf("/", end + 1)) {
       const ancestor = path.slice(0, end);
-      if (allPaths.has(ancestor)) {
+      if (selection.allPaths.has(ancestor)) {
         overlaps.add(ancestor);
         overlaps.add(path);
       }
     }
   }
   for (const path of changed) {
-    for (const entries of [baseTree, sourceTree, baselineTree]) {
+    for (const entries of trees) {
       const value = entries.get(path);
       if (value && !modes.has(value.mode)) {
         throw new Error(`Unsupported product mode at ${path}.`);
@@ -522,7 +527,7 @@ async function materialize(source, baseline, resolutions, manifestPath) {
     // Git consumes these records in order, including deletion before replacement.
     await gitWithInput(["update-index", "-z", "--index-info"], indexUpdates.join(""), { env });
     const resultTree = decoder.decode(indexGit(["write-tree"])).trim();
-    if (paths(baseline, resultTree).some((path) => !changed.includes(path))) {
+    if (paths(baseline, resultTree).some((path) => !selection.changed.has(path))) {
       throw new Error(
         "Baseline materialization changed an entry outside the complete product delta.",
       );
