@@ -19,8 +19,7 @@ import {
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { chatHistoryRequestParams, subscriptionParams } from "./chat-history-request-params.ts";
-import { captureChatHistoryRun } from "./chat-history-request.ts";
+import { captureChatHistoryRun, chatHistoryRequestParams } from "./chat-history-request.ts";
 import {
   CHAT_HISTORY_RETRY_WINDOW_MS,
   formatChatHistoryLoadError,
@@ -201,28 +200,18 @@ async function synchronizeSelectedSessionMessageSubscription(
   const previousSubscription = state.chatSessionMessageSubscription ?? null;
   const previousCanonicalKey = normalizeNullableString(previousSubscription?.key);
   const previousSelectedKey = previousRequestedKey ?? previousCanonicalKey;
-  const outputInterestChanged =
-    previousSubscription !== null &&
-    (previousSubscription.includeLiveToolOutput === true) !== includeLiveToolOutput;
-  const selectedAgentChanged =
-    nextSubscriptionAgentId !== null &&
-    previousSelectedKey === nextKey &&
-    (previousSubscription?.agentId ?? null) !== nextSubscriptionAgentId;
-  if (selectedAgentChanged) {
-    state.chatSessionApprovalQueue = [];
-  }
   const paneRequests = chatHistoryRequests(state);
   const generation = ++paneRequests.subscriptionGeneration;
-  const selectedKeyChanged = previousSelectedKey !== null && previousSelectedKey !== nextKey;
-  const replaceSubscription = opts?.force === true || selectedKeyChanged || selectedAgentChanged;
-  const shouldUnsubscribePrevious = previousSubscription !== null && replaceSubscription;
-  const retainPreviousUntilAdmitted =
-    shouldUnsubscribePrevious && !selectedKeyChanged && !selectedAgentChanged;
-  const shouldSubscribe =
-    replaceSubscription ||
-    outputInterestChanged ||
-    previousCanonicalKey === null ||
-    previousRequestedKey === null;
+  const releaseBeforeAdmission =
+    previousSubscription !== null &&
+    previousSelectedKey !== null &&
+    (previousSelectedKey !== nextKey ||
+      (nextSubscriptionAgentId !== null &&
+        previousSubscription.agentId !== nextSubscriptionAgentId));
+  const renew =
+    opts?.force === true ||
+    (previousSubscription !== null &&
+      (previousSubscription.includeLiveToolOutput === true) !== includeLiveToolOutput);
   const isCurrent = () =>
     !signal.aborted &&
     state.sessions === sessions &&
@@ -240,6 +229,22 @@ async function synchronizeSelectedSessionMessageSubscription(
       setChatHistoryLoad(state, { phase: "idle" });
     }
   };
+  if (
+    previousSubscription &&
+    previousCanonicalKey &&
+    previousRequestedKey &&
+    !releaseBeforeAdmission &&
+    !renew
+  ) {
+    if (
+      isCurrent() &&
+      areUiSessionKeysEquivalent(previousSubscription.key, nextKey) &&
+      (previousSubscription.agentId ?? null) === nextSubscriptionAgentId
+    ) {
+      clearRecoveredError();
+    }
+    return isCurrent();
+  }
   const publishError = (error: unknown) => {
     const message = isChatSubscriptionTargetChanged(error)
       ? t("chat.historySessionChanged")
@@ -282,7 +287,7 @@ async function synchronizeSelectedSessionMessageSubscription(
         const requestAgentId = isUiSelectedGlobalSessionKey(state, nextKey)
           ? resolveUiSelectedSessionAgentId(state)
           : undefined;
-        const requested = opts?.initialHistory
+        const params = opts?.initialHistory
           ? chatHistoryRequestParams(
               "chat.startup",
               nextKey,
@@ -293,7 +298,6 @@ async function synchronizeSelectedSessionMessageSubscription(
               shouldRequestCompactOpening(state),
             )
           : undefined;
-        const params = requested && subscriptionParams(requested);
         admit();
         const historyVersion =
           paneRequests.historyVersion +
@@ -316,9 +320,9 @@ async function synchronizeSelectedSessionMessageSubscription(
           },
           opts?.beforeHello ? { beforeHello: true } : undefined,
         );
-        if (requested && observation && subscribed.initialHistory) {
+        if (params && observation && subscribed.initialHistory) {
           initialHistoryReceipt = {
-            paramsKey: JSON.stringify(requested),
+            paramsKey: JSON.stringify(params),
             result: subscribed.initialHistory,
             observation,
             owner: state,
@@ -351,17 +355,6 @@ async function synchronizeSelectedSessionMessageSubscription(
     }
     return null;
   };
-  if (!shouldSubscribe) {
-    if (
-      isCurrent() &&
-      previousSubscription &&
-      areUiSessionKeysEquivalent(previousSubscription.key, nextKey) &&
-      (previousSubscription.agentId ?? null) === nextSubscriptionAgentId
-    ) {
-      clearRecoveredError();
-    }
-    return isCurrent() && previousSubscription !== null;
-  }
   const approvalReplayOwner: NonNullable<typeof paneRequests.pendingApprovalReplay> = {
     generation,
     events: new Map(),
@@ -369,12 +362,16 @@ async function synchronizeSelectedSessionMessageSubscription(
   paneRequests.pendingApprovalReplay = approvalReplayOwner;
   state.chatSessionApprovalQueue = [];
   let upgradingApprovals = false;
+  const finishApprovalReplay = () => {
+    if (paneRequests.pendingApprovalReplay === approvalReplayOwner) {
+      paneRequests.pendingApprovalReplay = undefined;
+    }
+  };
   const releasePrevious = () => {
     if (previousSubscription) {
       void sessions.unsubscribeMessages(previousSubscription).catch(warnSubscriptionRelease);
     }
   };
-  const releaseBeforeAdmission = shouldUnsubscribePrevious && !retainPreviousUntilAdmitted;
   try {
     if (releaseBeforeAdmission) {
       releasePrevious();
@@ -416,7 +413,7 @@ async function synchronizeSelectedSessionMessageSubscription(
       }
     };
     adoptSubscription(subscribed);
-    if (!releaseBeforeAdmission && (retainPreviousUntilAdmitted || outputInterestChanged)) {
+    if (!releaseBeforeAdmission && renew) {
       releasePrevious();
     }
     if (initialHistoryReceipt) {
@@ -447,11 +444,7 @@ async function synchronizeSelectedSessionMessageSubscription(
             publishError(error);
           }
         })
-        .finally(() => {
-          if (paneRequests.pendingApprovalReplay === approvalReplayOwner) {
-            paneRequests.pendingApprovalReplay = undefined;
-          }
-        });
+        .finally(finishApprovalReplay);
     }
     clearRecoveredError();
     return true;
@@ -464,8 +457,8 @@ async function synchronizeSelectedSessionMessageSubscription(
     if (paneRequests.openingSubscription?.isCurrent === isCurrent) {
       delete paneRequests.openingSubscription;
     }
-    if (!upgradingApprovals && paneRequests.pendingApprovalReplay === approvalReplayOwner) {
-      paneRequests.pendingApprovalReplay = undefined;
+    if (!upgradingApprovals) {
+      finishApprovalReplay();
     }
   }
 }

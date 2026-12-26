@@ -253,7 +253,7 @@ it("counts accepted event bytes per socket with bounded names and live operator 
     unsubscribe = subscribe();
     vi.advanceTimersByTime(30_000);
     const { broadcast } = createBroadcaster({ clients: first.clients });
-    broadcast("tick", { text: "é🦞" });
+    broadcast("tick", { text: "é🦞" }, { dropIfSlow: true });
     handlers[0]!.send({
       type: "event",
       event: "private-dynamic-name",
@@ -690,10 +690,10 @@ it("hands scoped publications to the socket in order while their admission is cu
       participationApprovalRecipient: () => admitted,
     });
   };
-  broadcast("tick", {});
+  broadcast("tick", {}, { dropIfSlow: true });
   publish();
-  broadcastToConnIds("tick", {}, target);
-  broadcast("tick", {}, { sessionKeys: [key] });
+  broadcastToConnIds("tick", {}, target, { dropIfSlow: true });
+  broadcast("tick", {}, { sessionKeys: [key], dropIfSlow: true });
   admitted = false;
   publish();
   await yieldImmediate();
@@ -729,6 +729,29 @@ it("submits a routine held settings reply without arming a close deadline", asyn
   socket.bufferedAmount = 0;
   vi.advanceTimersByTime(8);
   expect(socket.send).toHaveBeenCalledTimes(2);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it("delivers maintenance ticks directly with a full background queue", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  socket.send.mockClear();
+  const lost = vi.fn();
+  const { broadcast } = createBroadcaster({ clients, onSessionDeliveryLost: lost });
+  for (let index = 0; index < 2048; index++) {
+    handler.send(responseFrame, undefined, "health");
+  }
+  const queuedBytes = client.socket.background!.bytes;
+  expect(queuedBytes).toBeGreaterThan(0);
+  broadcast("tick", { ts: 1 });
+  broadcast("chat", { state: "final" });
+  expect(socket.close).not.toHaveBeenCalled();
+  expect(lost).not.toHaveBeenCalled();
+  expect(client.socket.background!.bytes).toBe(queuedBytes);
+  expect(socket.send.mock.calls.map(([data]) => JSON.parse(String(data)))).toMatchObject([
+    { event: "tick", seq: 1, payload: { ts: 1 } },
+    { event: "chat", seq: 2 },
+  ]);
   socket.emit("close", 1000, Buffer.alloc(0));
 });
 
@@ -879,7 +902,7 @@ it("only defers plain health replies and unscoped notices behind direct traffic"
     "sessions.messages.unsubscribe",
     "health.ping.extra",
   ];
-  broadcast("tick", {});
+  broadcast("tick", {}, { dropIfSlow: true });
   reply("health");
   reply("health", "chat.abort");
   for (const method of direct) {
@@ -1158,6 +1181,31 @@ it("pauses background traffic under socket pressure and settles it on disconnect
   expect(done).toHaveBeenLastCalledWith(expect.any(Error));
 });
 
+it("lets one queued health reply progress under sustained pressure without exceeding capacity", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  socket.send.mockClear();
+  socket.bufferedAmount = 128 * 1024;
+  const sent = () => socket.send.mock.calls.map(([data]) => JSON.parse(String(data)).id);
+  for (const id of ["first", "second"]) {
+    handler.send({ ...responseFrame, id }, undefined, "health");
+  }
+  vi.advanceTimersByTime(32);
+  handler.send({ ...responseFrame, id: "live" }, undefined, "chat.send");
+  expect(sent()).toEqual(["live"]);
+  vi.advanceTimersByTime(96);
+  expect(sent()).toEqual(["live", "first"]);
+  socket.bufferedAmount = MAX_BUFFERED_BYTES;
+  vi.advanceTimersByTime(256);
+  expect(sent()).toEqual(["live", "first"]);
+  socket.bufferedAmount = 128 * 1024;
+  vi.advanceTimersByTime(128);
+  expect(sent()).toEqual(["live", "first", "second"]);
+  expect(client.socket.background!.bytes).toBe(0);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
 it("submits a held response before a real policy close even if the socket never drains", async () => {
   const handler = await connectWs();
   const client = registerClient(handler, socket, { connect: readableOperator });
@@ -1240,10 +1288,10 @@ it.each([false, true])(
       }
     });
     const { broadcast } = createBroadcaster({ clients: liveClients });
-    broadcast("tick", { value: 1 });
-    broadcast("tick", { value: 2 });
+    broadcast("tick", { value: 1 }, { dropIfSlow: true });
+    broadcast("tick", { value: 2 }, { dropIfSlow: true });
     handler.send({ type: "res", id: "between", ok: true }, undefined, "health");
-    broadcast("tick", { value: 3 });
+    broadcast("tick", { value: 3 }, { dropIfSlow: true });
     expect([...liveClients][0]!.socket.bufferedAmount).toBeGreaterThan(0);
     await complete.promise;
     const expected = [

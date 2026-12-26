@@ -17,6 +17,7 @@ import {
   type GatewayClientName,
   type GatewayConnectAuthSelection,
   type GatewayProtocolRequestTiming,
+  type GatewaySessionMessageSubscriptionOptions,
   type EventFrame,
   type HelloOk,
 } from "@openclaw/gateway-client/browser";
@@ -95,12 +96,24 @@ type GatewayBrowserConnectOptions = {
 export const CONTROL_UI_OPERATOR_ROLE = "operator";
 
 export type ConnectPlan = {
+  subscriptionTail: boolean;
   generation: number;
   params: ConnectParams;
   explicitGatewayToken?: string;
   selectedAuth: GatewayConnectAuthSelection;
   deviceIdentity: Awaited<ReturnType<typeof loadOrCreateDeviceIdentity>> | null;
 };
+
+const CHAT_SUBSCRIPTION_TAIL = "chat-subscription-tail-v1";
+
+export function subscriptionHistoryFor(
+  client: Pick<ConnectPlan, "subscriptionTail">,
+  history: GatewaySessionMessageSubscriptionOptions["initialHistory"],
+) {
+  return history?.maxBytes === 256 * 1024 && history.cursor === undefined && client.subscriptionTail
+    ? { ...history, maxBytes: 6_144 }
+    : history;
+}
 
 function browserDeviceFamily(): string | undefined {
   if (navigator.platform !== "MacIntel") {
@@ -274,6 +287,7 @@ export async function buildBrowserGatewayConnectPlan({
     webClient && typeof window !== "undefined" && !isNativeEmbedHost() && !isNativeWebChromeHost();
   return {
     generation,
+    subscriptionTail: !nativeAuth && serverCapabilities.includes(CHAT_SUBSCRIPTION_TAIL),
     params: {
       minProtocol: MIN_CLIENT_PROTOCOL_VERSION,
       maxProtocol: PROTOCOL_VERSION,
@@ -306,7 +320,7 @@ export async function buildBrowserGatewayConnectPlan({
           ...(webClient ? ["compact-tool-events", "google-live-interactions-webrtc"] : []),
           "chat-only-assistant-text",
           "chat-queue-status",
-          ...(!nativeAuth ? ["chat-history-compact-delta-v1", "chat-subscription-tail-v1"] : []),
+          ...(!nativeAuth ? ["chat-history-compact-delta-v1", CHAT_SUBSCRIPTION_TAIL] : []),
           "hello-health-on-demand",
           "health-summary",
           "hello-presence-self",

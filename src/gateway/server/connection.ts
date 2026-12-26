@@ -3,6 +3,7 @@ import type { IncomingMessage } from "node:http";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolvePreauthHandshakeTimeoutMs } from "../../../packages/gateway-client/src/timeouts.js";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { GATEWAY_STARTUP_PENDING_CLOSE_CAUSE } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { getRuntimeConfig } from "../../config/io.js";
@@ -379,6 +380,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
           GATEWAY_SERVER_CAPS.CHAT_CURSOR_SUBSCRIBE_PIPELINE,
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+          GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL,
         ],
       },
     });

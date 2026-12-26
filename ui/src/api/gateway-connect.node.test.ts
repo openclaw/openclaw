@@ -449,6 +449,70 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     },
   );
 
+  it.each([false, true])(
+    "negotiates the initial history page per socket (native: %s)",
+    async (native) => {
+      const { acquireSessionMessages, resetGatewaySessionMessageSubscriptionCoordinator } =
+        await import("../lib/sessions/session-message-subscriptions.runtime.ts");
+      client = createClient(
+        native
+          ? {
+              nativeConnectAuth: async ({ nonce, signedAt }) => ({
+                client: { id: "openclaw-macos", mode: "ui", platform: "darwin", version: "test" },
+                scopes: ["operator.read"],
+                auth: { deviceToken: "synthetic-token" },
+                device: { id: "native", publicKey: "test", signature: "test", nonce, signedAt },
+              }),
+            }
+          : {},
+      );
+      client.start();
+      for (const supported of [true, false]) {
+        const ws = getLatestWebSocket();
+        ws.emitOpen();
+        ws.emitConnectChallenge({
+          nonce: "history",
+          ts: Date.now(),
+          capabilities: supported
+            ? [GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL]
+            : ["chat-cursor-subscribe-pipeline-v1"],
+        });
+        await client.connectSent;
+        const connectFrame = JSON.parse(ws.sent[0]!);
+        expect(connectFrame.params.caps.includes(GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL)).toBe(
+          !native,
+        );
+        await acceptConnect({ ws, connectFrame }, { role: "operator", scopes: ["operator.read"] });
+        for (const maxBytes of [256 * 1024, 4096]) {
+          const key = "agent:main:history-" + maxBytes;
+          const pending = acquireSessionMessages(client, key, {
+            initialHistory: { limit: 8, maxBytes },
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          const frame = JSON.parse(ws.sent.at(-1)!);
+          expect(frame).toMatchObject({
+            method: "sessions.messages.subscribe",
+            params: {
+              key,
+              initialHistory: {
+                maxBytes: supported && !native ? Math.min(maxBytes, 6_144) : maxBytes,
+              },
+            },
+          });
+          ws.emitMessage(gatewaySuccessFrame(frame.id, { key }));
+          await pending;
+        }
+        expect(ws.sent).toHaveLength(3);
+        resetGatewaySessionMessageSubscriptionCoordinator(client);
+        if (supported) {
+          ws.emitClose(1006, "replacement");
+          expect(client.subscriptionTail).toBe(false);
+          await vi.advanceTimersByTimeAsync(2_000);
+        }
+      }
+    },
+  );
+
   it("requests full control ui operator scopes with explicit shared auth", async () => {
     client = createClient({
       url: "ws://127.0.0.1:18789",

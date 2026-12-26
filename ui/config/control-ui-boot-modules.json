@@ -1500,6 +1500,7 @@
   "ui/src/lib/sessions/github-publication-owner.ts",
   "ui/src/lib/sessions/session-archive-reason.ts",
   "ui/src/lib/sessions/session-create-params.ts",
+  "ui/src/lib/sessions/session-message-subscriptions.runtime.ts",
   "ui/src/lib/sessions/session-split-host.ts",
   "ui/src/lib/sessions/swarm-roster.ts",
   "ui/src/lib/sessions/unread.ts",

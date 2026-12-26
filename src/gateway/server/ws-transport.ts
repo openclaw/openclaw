@@ -114,21 +114,22 @@ export function createGatewayWebSocketTransport(
           }
           headers.set(payload, header);
         }
+        const settled = transport.background?.observeWrite(complete) ?? complete;
         if (!nativeWritev && !batch) {
           stream.write(
             Buffer.concat([header, ...segments], header.length + bytes),
             "utf8",
-            complete,
+            settled,
           );
           return bytes;
         }
         stream.cork();
-        stream.write(header, undefined, segments.length === 0 ? complete : undefined);
+        stream.write(header, undefined, segments.length === 0 ? settled : undefined);
         for (let index = 0; index < segments.length; index++) {
           stream.write(
             segments[index]!,
             undefined,
-            index === segments.length - 1 ? complete : undefined,
+            index === segments.length - 1 ? settled : undefined,
           );
         }
         stream.uncork();
@@ -137,7 +138,7 @@ export function createGatewayWebSocketTransport(
       socket.send(
         encoded instanceof SerializedGatewayFrame ? encoded.toBuffer() : encoded,
         { binary: false, compress: compression === undefined },
-        done,
+        transport.background?.observeWrite(done) ?? done,
       );
       return undefined;
     },

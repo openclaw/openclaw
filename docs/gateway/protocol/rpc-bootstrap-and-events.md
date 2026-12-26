@@ -119,15 +119,24 @@ its revision for those clients. Session-only viewers receive both inline.
 Both paths keep available session details, including the required worker profile.
 
 `initialHistory.maxBytes` limits the message page, not the entire response.
-The Control UI requests 6 KiB on first open and keeps its usual page budget
-when catching up from a saved cursor. Use [history cursors](/gateway/protocol/rpc-session-control#chat-history)
-for older rows and `chat.message.get` to read an oversized row in full.
+On first open, the browser Control UI requests a 6 KiB page only when the
+Gateway offers `chat-subscription-tail-v1` in `connect.challenge` and the
+browser advertises it in `connect`. Without that exchange, with native
+authentication, or when resuming from a cursor, it keeps the usual 256 KiB page.
+
+For a client advertising `chat-subscription-tail-v1` without a cursor, the
+Gateway allows up to 256 KiB for an active reply in addition to the page,
+within the Gateway's history limit. Unsaved text can then appear while a tool
+is running.
+Use [history cursors](/gateway/protocol/rpc-session-control#chat-history) for
+older rows and `chat.message.get` to read an oversized row in full.
 
 For browser Control UI operators, `chat-subscription-tail-v1` also enables
 connection-wide scheduling, even without an `initialHistory` request. Only
 plain `health` replies (no parameters or an empty object) and untargeted,
-unscoped `tick`, `gateway.suspension` and ordinary `shutdown` notices can wait
-in the background queue. All other replies, including `chat.send`, `chat.abort`,
+unscoped suspension, ordinary shutdown and explicitly droppable tick notices
+can wait in the background queue. Regular `tick` events go directly to the
+socket. All other replies, including `chat.send`, `chat.abort`,
 `chat.message.get`, `health.ping` and parameterized `health`, can pass that queue.
 On delegated connections, all `health` replies bypass the queue.
 Match replies by request ID. This does not change permissions or interrupt

@@ -44,7 +44,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("keeps the initial transcript and buffered streaming final exactly once in the real pane", async () => {
+it("keeps the initial transcript and buffered streaming final exactly once in the real pane", () =>
+  verifyEarlyHistory(false));
+
+it("adopts the negotiated subscription tail and buffered final without a fallback read", () =>
+  verifyEarlyHistory(true));
+
+async function verifyEarlyHistory(tail: boolean) {
   const key = "agent:main:current";
   const runId = "boot-stream-run";
   const row = {
@@ -98,7 +104,11 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     });
   });
   socket.emitOpen();
-  socket.emitConnectChallenge({ nonce: "boot-pane", ts: 1_800_000_000_000 });
+  socket.emitConnectChallenge({
+    nonce: "boot-pane",
+    ts: 1_800_000_000_000,
+    capabilities: tail ? ["chat-subscription-tail-v1"] : [],
+  });
   await vi.advanceTimersByTimeAsync(0);
 
   const payload = { sessionKey: key, runId };
@@ -163,5 +173,8 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
       ([, params]) => (params as { initialHistory?: unknown }).initialHistory !== undefined,
     ),
   ).toHaveLength(1);
+  expect(requestCalls(request, "sessions.messages.subscribe")[0]?.[1]).toMatchObject({
+    initialHistory: { maxBytes: tail ? 6_144 : 256 * 1024 },
+  });
   expect(wsInstances).toHaveLength(1);
-});
+}

@@ -9,10 +9,12 @@ type Write = {
 const MAX_QUEUE_FRAMES = 2048;
 const MAX_BATCH_BYTES = 64 * 1024;
 const MAX_BATCH_FRAMES = 16;
+const MAX_STALLED_DRAINS = 16;
 
 export function createOperatorWriteQueue(buffered: () => number, terminate: () => void) {
   const pending = new Set<Write>();
   let bytes = 0;
+  let pressure: { peak: number; drains: number; progressed: boolean } | undefined;
   let stopped = false;
   let notice: Write | undefined;
   let closing: { close: () => void; deadline: NodeJS.Timeout } | undefined;
@@ -29,13 +31,24 @@ export function createOperatorWriteQueue(buffered: () => number, terminate: () =
     let remaining = MAX_BATCH_BYTES;
     let count = Math.min(pending.size, MAX_BATCH_FRAMES);
     for (const item of pending) {
-      if (
-        !count-- ||
-        (remaining < MAX_BATCH_BYTES && item.bytes > remaining) ||
-        buffered() >= MAX_BATCH_BYTES
-      ) {
+      if (!count-- || (remaining < MAX_BATCH_BYTES && item.bytes > remaining)) {
         break;
       }
+      const backlog = buffered();
+      if (backlog >= MAX_BATCH_BYTES) {
+        pressure ??= { peak: backlog, drains: 0, progressed: false };
+        pressure.peak = Math.max(pressure.peak, backlog);
+        if (
+          closing ||
+          ++pressure.drains < MAX_STALLED_DRAINS ||
+          (!pressure.progressed && backlog === pressure.peak) ||
+          backlog + bytes > MAX_BUFFERED_BYTES
+        ) {
+          break;
+        }
+        count = 0;
+      }
+      pressure = undefined;
       pending.delete(item);
       if (item === notice) {
         notice = undefined;
@@ -61,6 +74,18 @@ export function createOperatorWriteQueue(buffered: () => number, terminate: () =
   return {
     get bytes() {
       return bytes;
+    },
+    observeWrite<T extends Error | null>(done: ((error?: T) => void) | undefined) {
+      const waiting = pressure;
+      if (!waiting || waiting.progressed) {
+        return done;
+      }
+      return (error?: T) => {
+        if (!error) {
+          waiting.progressed = true;
+        }
+        done?.(error);
+      };
     },
     get draining() {
       return closing !== undefined;
@@ -96,6 +121,7 @@ export function createOperatorWriteQueue(buffered: () => number, terminate: () =
         return;
       }
       stopped = true;
+      pressure = undefined;
       clearTimeout(closing?.deadline);
       closing = undefined;
       notice = undefined;

@@ -331,7 +331,7 @@ export function createGatewayBroadcaster(params: {
       !live &&
       !agentId &&
       sessionKeys.length === 0 &&
-      (event === "tick" ||
+      ((event === "tick" && opts?.dropIfSlow) ||
         event === "gateway.suspension" ||
         (event === "shutdown" && !isUpdateShutdown));
     let sessionReadContext: boolean | undefined;

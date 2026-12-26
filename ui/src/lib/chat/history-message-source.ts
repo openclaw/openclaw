@@ -1,4 +1,7 @@
-import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
+import {
+  readSessionMessageIdentity,
+  readSessionMessageSequence,
+} from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 
 export function readChatThreadMessageIdentity(message: unknown) {
@@ -50,19 +53,17 @@ export function oldestNativeHistoryMessage(messages: unknown[]): unknown {
 }
 
 export function nativeHistoryMessageSourceIdentity(message: unknown): string | null {
-  const record = asNullableRecord(message);
-  const metadata = asNullableRecord(record?.["__openclaw"]);
-  const seq = metadata?.seq;
   const identity = readSessionMessageIdentity(message);
-  if (identity?.isImported && identity.externalSource) {
-    return `import:${identity.externalSource}`;
+  const imported = identity?.externalSource;
+  if (imported) {
+    return `import:${imported}`;
   }
   const id = nativeHistoryMessageSourceId(message);
-  return id
-    ? `id:${id}`
-    : typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0
-      ? `seq:${seq}`
-      : null;
+  if (id) {
+    return `id:${id}`;
+  }
+  const seq = identity ? identity.sequence : readSessionMessageSequence(message);
+  return seq ? `seq:${seq}` : null;
 }
 
 export function nativeHistoryMessageIdentity(message: unknown): string | null {
@@ -70,13 +71,11 @@ export function nativeHistoryMessageIdentity(message: unknown): string | null {
   if (!sourceIdentity) {
     return null;
   }
-  const record = asNullableRecord(message);
-  const metadata = asNullableRecord(record?.["__openclaw"]);
-  const { recordTimestampMs: _recordTimestampMs, ...projectionMetadata } = metadata ?? {};
-  const projection = { ...record };
-  delete projection.openclawResponsesInputReplay;
-  if (metadata) {
-    projection["__openclaw"] = projectionMetadata;
+  const { openclawResponsesInputReplay: _replay, ...projection } = asNullableRecord(message) ?? {};
+  const metadata = asNullableRecord(projection["__openclaw"]);
+  if (metadata?.recordTimestampMs !== undefined) {
+    const { recordTimestampMs: _timestamp, ...fields } = metadata;
+    projection["__openclaw"] = fields;
   }
   return `${sourceIdentity}:${JSON.stringify(projection)}`;
 }

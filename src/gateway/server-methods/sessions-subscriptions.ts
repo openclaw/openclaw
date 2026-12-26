@@ -182,17 +182,15 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
                 "commands.list",
                 client?.connect.scopes ?? [],
               ).allowed;
+              const tail = hasGatewayClientCap(
+                client?.connect.caps,
+                GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL,
+              );
               await handleChatHistoryRequest({
                 ...options,
                 method: "chat.startup",
-                subscriptionCommands: !canLoadCommands
-                  ? "inline"
-                  : hasGatewayClientCap(
-                        client?.connect.caps,
-                        GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL,
-                      )
-                    ? "on-demand"
-                    : undefined,
+                coldSubscriptionTail: tail && historyParams.cursor === undefined,
+                subscriptionCommands: !canLoadCommands ? "inline" : tail ? "on-demand" : undefined,
                 params: historyParams,
                 req: { ...options.req, method: "chat.startup", params: historyParams },
                 respond: (ok, payload, error) => {

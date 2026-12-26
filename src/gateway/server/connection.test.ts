@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
 import { expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/version.js";
 import { GatewayConnectionWork } from "../server-connection-work.js";
@@ -87,6 +88,7 @@ it("publishes capabilities and retires a non-WebSocket transport before session 
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
           GATEWAY_SERVER_CAPS.CHAT_CURSOR_SUBSCRIBE_PIPELINE,
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+          GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL,
         ],
       },
     });

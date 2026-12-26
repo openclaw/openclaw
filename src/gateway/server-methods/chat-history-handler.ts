@@ -82,6 +82,8 @@ import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-po
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 
+const SUBSCRIPTION_TAIL_LIVE_BYTES = 256 * 1024;
+
 export async function handleChatHistoryRequest({
   params,
   respond,
@@ -94,11 +96,13 @@ export async function handleChatHistoryRequest({
   acceptsSerializedJson,
   acceptsDeflatedSegments,
   subscriptionCommands,
+  coldSubscriptionTail,
   req,
 }: Omit<GatewayRequestHandlerOptions, "params"> & {
   params: ChatHistoryParams;
   method: ChatHistoryMethod;
   subscriptionCommands?: "inline" | "on-demand";
+  coldSubscriptionTail?: boolean;
   retainedTranscript?: {
     sessionId: string;
     requireCurrentSession?: boolean;
@@ -204,7 +208,8 @@ export async function handleChatHistoryRequest({
       allowPluginNormalization: false,
     });
     const max = limit ?? 200;
-    const maxHistoryBytes = Math.min(maxBytes ?? Infinity, getMaxChatHistoryMessagesBytes());
+    const serverMaxBytes = getMaxChatHistoryMessagesBytes();
+    const maxHistoryBytes = Math.min(maxBytes ?? Infinity, serverMaxBytes);
     const maxResponseBytes = Math.min(maxBytes ?? 512 * 1024, maxHistoryBytes);
     const effectiveMaxChars = resolveEffectiveChatHistoryMaxChars(maxChars);
     const projectMentions = createChannelMentionProjector(context, client, canonicalKey);
@@ -588,7 +593,12 @@ export async function handleChatHistoryRequest({
         messages,
         messagesBytes,
         encodeSnapshot: encodeResponse,
-        maxBytes: maxResponseBytes,
+        maxBytes: coldSubscriptionTail
+          ? Math.min(
+              serverMaxBytes,
+              Math.max(maxResponseBytes, messagesBytes + SUBSCRIPTION_TAIL_LIVE_BYTES),
+            )
+          : maxResponseBytes,
         preambleSource,
         onPreambleBudgetMiss: (bytes, source) => {
           if (

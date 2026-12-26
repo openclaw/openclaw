@@ -1,19 +1,15 @@
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 
-export function subscriptionParams(request: ReturnType<typeof chatHistoryRequestParams>) {
-  return request.cursor === undefined ? { ...request, maxBytes: 6_144 } : request;
-}
-
 export function subscriptionHistory(request: ReturnType<typeof chatHistoryRequestParams>) {
-  const { sessionKey: _key, agentId: _agent, ...history } = subscriptionParams(request);
+  const { sessionKey: _key, agentId: _agent, ...history } = request;
   return history;
 }
 
 const maxPageBytes = 256 * 1024;
+const standardToolResultMaxChars = 2_000;
 export const historyPages = {
   compact: { toolResultMaxChars: 512, maxBytes: maxPageBytes },
-  opening: { toolResultMaxChars: 2_000, maxBytes: maxPageBytes },
-  older: { toolResultMaxChars: 2_000, maxBytes: 3 * 1024 * 1024 },
+  older: { toolResultMaxChars: standardToolResultMaxChars, maxBytes: 3 * 1024 * 1024 },
 } as const;
 
 export function chatHistoryRequestParams(
@@ -40,17 +36,16 @@ export function chatHistoryRequestParams(
         }
       : {};
   const compactPage = compactOpening && cursor === undefined;
-  const { toolResultMaxChars, maxBytes } = compactPage
-    ? historyPages.compact
-    : historyPages.opening;
   return {
     sessionKey,
-    toolResultMaxChars,
+    toolResultMaxChars: compactPage
+      ? historyPages.compact.toolResultMaxChars
+      : standardToolResultMaxChars,
     knownState,
     ...(requestAgentId ? { agentId: requestAgentId } : {}),
     ...(cursor !== undefined ? { cursor } : {}),
     limit: compactPage ? 8 : 80,
-    maxBytes,
+    maxBytes: maxPageBytes,
     ...(inputRunIds.length ? { inputRunIds } : {}),
   };
 }

@@ -110,6 +110,7 @@ export class GatewayBrowserClient {
   #inboundSilenceProbe: SilenceProbe | null = null;
   #deviceTokenRetry: "pending" | "spent" | undefined;
   #roleRefreshScopes?: string[];
+  #subscriptionTail = false;
   readonly #remoteIngress = isRemoteControlUiIngress();
   #localConnectError: GatewayRequestError | null = null;
   // Close/stop advances this generation before another socket can make stale hello work look active.
@@ -293,8 +294,9 @@ export class GatewayBrowserClient {
       },
       onRequestTiming: (timing) => this.#opts.onRequestTiming?.(timing),
       traceRequest: traceGatewayRequest,
-      onTiming: ({ phase }) => {
+      onTiming: ({ phase, plan }) => {
         if (phase === "request-sent") {
+          this.#subscriptionTail = plan?.subscriptionTail ?? false;
           this.#connectDispatch.resolve(true);
         }
       },
@@ -367,8 +369,13 @@ export class GatewayBrowserClient {
   }
 
   #retireConnectDispatch() {
+    this.#subscriptionTail = false;
     this.#connectDispatch.resolve(false);
     this.#connectDispatch = Promise.withResolvers<boolean>();
+  }
+
+  get subscriptionTail() {
+    return this.#subscriptionTail;
   }
 
   get connectSent(): Promise<boolean> {

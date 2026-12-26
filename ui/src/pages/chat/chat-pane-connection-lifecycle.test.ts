@@ -98,7 +98,7 @@ function approvalReply(key: string) {
   };
 }
 
-function openingPane(approvals = false) {
+function openingPane(approvals = false, subscriptionTail = true) {
   let connectSent = createDeferred<boolean>();
   let generation = 0;
   const requested = createDeferred();
@@ -125,6 +125,7 @@ function openingPane(approvals = false) {
     },
   });
   Object.defineProperties(fixture.client, {
+    subscriptionTail: { value: subscriptionTail },
     connectSent: { configurable: true, get: () => connectSent.promise },
     connectionGeneration: { configurable: true, get: () => generation },
   });
@@ -637,6 +638,21 @@ describe("chat pane connection lifecycle", () => {
       ],
     ]);
     expect(state.chatMessages).toEqual([saved, missed]);
+  });
+
+  it("keeps the original cold pane budget without negotiated tail support", async () => {
+    const h = openingPane(false, false);
+    h.dispatchConnect();
+    await h.requested;
+    const [call] = requestCalls(h.request, "sessions.messages.subscribe");
+    expect(call?.[1]).toMatchObject({ initialHistory: { maxBytes: 256 * 1024 } });
+    h.pane.applyGatewaySnapshot(h.connected);
+    h.subscription.resolve({
+      key: h.state.sessionKey,
+      initialHistory: { ok: true, payload: h.history },
+    });
+    await chatHistoryRequests(h.state).subscriptionReady;
+    expect(requestCalls(h.request, "sessions.messages.subscribe")).toHaveLength(1);
   });
 
   it("uses a snapshot hydrated during connect preparation for the pipelined delta", async () => {

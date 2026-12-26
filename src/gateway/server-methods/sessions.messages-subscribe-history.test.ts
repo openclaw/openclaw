@@ -14,15 +14,19 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { registerChatAbortController } from "../chat-abort.js";
+import * as historyBudget from "../chat-history-budget.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
-import { SerializedJsonArray } from "../serialized-json.js";
+import { serializeGatewayFrame, SerializedJsonArray } from "../serialized-json.js";
 import { createSessionMessageSubscriberRegistry } from "../server-chat-state.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
+import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { seedHistoryTranscript } from "./chat-history-fixture.test-support.js";
 import { requestHistory } from "./chat-history-fixtures.test-support.js";
 import * as historyPages from "./chat-history-pages.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
+import { captureRpcTargetForTest } from "./rpc-source-fixtures.test-support.js";
 import { disposeSessionReadContexts } from "./sessions-read-cache.test-support.js";
 import { sessionSubscriptionHandlers } from "./sessions-subscriptions.js";
 import { prepareSubscriptionFixture } from "./sessions.messages-subscribe-wait.test-support.js";
@@ -271,6 +275,208 @@ it.each([
         expect(asOptionalRecord(rows[0])?.session !== undefined).toBe(!compact);
         expect(subscribers.getApprovals(scope.sessionKey).has(client.connId)).toBe(true);
       } finally {
+        subscribers.unsubscribeAll(client.connId);
+        await disposeSessionReadContexts();
+      }
+    });
+  },
+);
+
+it.each([
+  { scope: "operator.read", savedBytes: 0 },
+  { scope: "operator.sessions.read", savedBytes: 5_500 },
+])(
+  "keeps an unsaved tool-paused reply on a cold subscription for $scope",
+  async ({ scope: readScope, savedBytes }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { cfg, client, subscribers } = await prepareSubscriptionFixture(
+        state,
+        "live-tail",
+        readScope,
+      );
+      cfg.agents = { entries: { main: {} } };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      client.connect.scopes = [readScope];
+      client.connect.caps = [GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL];
+      const scope = { agentId: "main", sessionKey: "agent:main:live-tail", sessionId: "live-tail" };
+      await upsertSessionEntryCore(scope, {
+        sessionId: scope.sessionId,
+        updatedAt: 1,
+        visibility: "shared",
+        createdActor: { type: "human", source: "profile", id: "history-owner" },
+      });
+      const prompt = "P".repeat(savedBytes);
+      await seedHistoryTranscript(
+        scope,
+        savedBytes ? [["question", { role: "user", content: prompt }]] : [],
+      );
+      const context = await createHistoryReadContext({
+        getRuntimeConfig: () => cfg,
+        subscribeSessionMessageEvents: subscribers.subscribe,
+        readChatStartupProjection: async () => ({
+          commandsRevision: "current",
+          metadata: { commands: [{ name: "fixture" }], swarmEnabled: false },
+        }),
+      });
+      prepareGatewayRecipientProfile(client);
+      const initial = await requestHistory(
+        "chat.startup",
+        { sessionKey: scope.sessionKey, maxBytes: 6144 },
+        context,
+        client,
+      );
+      expect(initial.mock.calls[0]?.[0], JSON.stringify(initial.mock.calls[0]?.[2])).toBe(true);
+      const runId = "live-reply";
+      const registration = registerChatAbortController({
+        ...scope,
+        target: captureRpcTargetForTest(scope),
+        runId,
+        timeoutMs: 60_000,
+      });
+      assert(registration.entry);
+      const release = await claimRpcSourceForTest(registration.entry);
+      try {
+        const text = "Orchard notes. ".repeat(500);
+        expect(Buffer.byteLength(text)).toBe(7_500);
+        context.chatRunState.updateBuffer(runId, { itemId: "answer", text });
+        context.chatRunState.recordProgressEvent(runId, {
+          runId,
+          seq: 1,
+          ts: Date.now(),
+          stream: "tool",
+          data: {
+            phase: "start",
+            name: "Read",
+            toolCallId: "read-notes",
+            textLengthBeforeTool: text.length,
+          },
+        });
+        const subscribe = async (maxBytes: number, cursor?: string) => {
+          const respond = vi.fn<RespondFn>();
+          await handleGatewayRequest({
+            req: {
+              type: "req",
+              id: "live-tail",
+              method: "sessions.messages.subscribe",
+              params: {
+                key: scope.sessionKey,
+                subscriptionId: "foreground",
+                initialHistory: { limit: 80, maxBytes, knownState: {}, cursor },
+              },
+            },
+            client,
+            context,
+            respond,
+            isWebchatConnect: () => false,
+            extraHandlers: sessionSubscriptionHandlers,
+            acceptsSerializedJson: true,
+          });
+          expect(respond).toHaveBeenCalledOnce();
+          const [reply] = respond.mock.calls;
+          assert(reply);
+          const [ok, payload, error] = reply;
+          expect(ok, JSON.stringify(error)).toBe(true);
+          const wire = serializeGatewayFrame({
+            type: "res",
+            id: "live-tail",
+            ok,
+            payload,
+            error,
+          }).toString();
+          const frame = asOptionalRecord(JSON.parse(wire));
+          const initialHistory = asOptionalRecord(asOptionalRecord(frame?.payload)?.initialHistory);
+          expect(initialHistory?.ok, JSON.stringify(initialHistory?.error)).toBe(true);
+          const page = asOptionalRecord(initialHistory?.payload);
+          assert(page);
+          return page;
+        };
+        const ordinary = await requestHistory(
+          "chat.startup",
+          { sessionKey: scope.sessionKey, maxBytes: 256 * 1024 },
+          context,
+          client,
+        );
+        expect(ordinary.mock.calls[0]?.[0], JSON.stringify(ordinary.mock.calls[0]?.[2])).toBe(true);
+        expect(
+          asOptionalRecord(asOptionalRecord(ordinary.mock.calls[0]?.[1])?.inFlightRun)?.text,
+        ).toBe(text);
+        const page = await subscribe(6_144);
+        const inline = readScope === "operator.sessions.read";
+        expect(asOptionalRecord(page.metadata)?.commands).toEqual(
+          inline ? [{ name: "fixture" }] : undefined,
+        );
+        expect(asOptionalRecord(page.stateRevision)?.commands).toBe(inline ? "current" : undefined);
+        expect(page.messages).toEqual(
+          savedBytes ? [expect.objectContaining({ role: "user", content: prompt })] : [],
+        );
+        expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThanOrEqual(6_144);
+        const snapshot = asOptionalRecord(page.inFlightRun);
+        expect(snapshot).toMatchObject({
+          runId,
+          events: [
+            expect.objectContaining({
+              stream: "tool",
+              data: expect.objectContaining({
+                phase: "start",
+                toolCallId: "read-notes",
+                textLengthBeforeTool: text.length,
+              }),
+            }),
+          ],
+        });
+        expect(snapshot).not.toHaveProperty("textFromMessage");
+        if (savedBytes) {
+          assert(typeof page.deltaCursor === "string");
+          const warm = await subscribe(6_144, page.deltaCursor);
+          expect(warm).toMatchObject({
+            kind: "delta",
+            messages: [],
+            inFlightRun: { runId, text: "" },
+          });
+          for (const method of ["chat.history", "chat.startup"]) {
+            const direct = await requestHistory(
+              method,
+              { sessionKey: scope.sessionKey, maxBytes: 6_144 },
+              context,
+              client,
+            );
+            expect(direct.mock.calls[0]?.[1]).toMatchObject({ inFlightRun: { runId, text: "" } });
+          }
+          const setText = (next: string) =>
+            context.chatRunState.updateBuffer(runId, { itemId: "answer", text: next });
+          const large = "L".repeat(260_000);
+          setText(large);
+          const independent = await subscribe(6_144);
+          expect(asOptionalRecord(independent.inFlightRun)?.text).toBe(large);
+          expect(independent.messages).toEqual(page.messages);
+          setText("L".repeat(262_144));
+          const bounded = await subscribe(6_144);
+          expect(asOptionalRecord(bounded.inFlightRun)?.text).toBe("");
+          setText(text);
+          const ceiling = vi
+            .spyOn(historyBudget, "getMaxChatHistoryMessagesBytes")
+            .mockReturnValue(8_000);
+          try {
+            const limited = await subscribe(6_144);
+            expect(limited.messages).toEqual(page.messages);
+            expect(asOptionalRecord(limited.inFlightRun)?.text).toBe("");
+            expect(
+              Buffer.byteLength(JSON.stringify(limited.messages)) +
+                Buffer.byteLength(JSON.stringify(limited.inFlightRun)),
+            ).toBeLessThanOrEqual(8_000);
+          } finally {
+            ceiling.mockRestore();
+          }
+          client.connect.caps = [];
+          expect((await subscribe(6_144)).inFlightRun).toMatchObject({ runId, text: "" });
+        }
+        expect(snapshot?.text).toHaveLength(7_500);
+        expect(snapshot?.text).toBe(text);
+      } finally {
+        release();
+        registration.cleanup();
+        context.chatRunState.clearRun(runId);
         subscribers.unsubscribeAll(client.connId);
         await disposeSessionReadContexts();
       }

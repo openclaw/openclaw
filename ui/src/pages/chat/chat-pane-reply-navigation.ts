@@ -17,7 +17,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
   replyNavigationId: string | null = null;
   protected replyMessageRevision = 0;
   private replyMessageSource: unknown[] | undefined;
-  private replyMessages?: Map<string, { message?: unknown; status?: "missing" | "oversized" }>;
+  private replyMessages?: Map<string, Record<string, unknown>>;
 
   protected abstract loadOlderMessagesForNavigation(): Promise<boolean>;
 
@@ -41,26 +41,29 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
           continue;
         }
         const target = normalizeMessage(message).replyTarget;
-        if (target?.kind !== "id") {
-          continue;
+        if (target?.kind === "id") {
+          this.replyMessages.set(target.id, result);
         }
-        this.replyMessages.set(
-          target.id,
-          result.ok && result.message
-            ? { message: result.message }
-            : { status: result.unavailableReason === "oversized" ? "oversized" : "missing" },
-        );
       }
     }
     return this.replyMessages.get(messageId);
   }
 
-  protected readonly readReplyMessage = (messageId: string): unknown =>
-    this.currentReplyMessage(messageId)?.message;
+  protected readonly readReplyMessage = (messageId: string): unknown => {
+    const cached = this.currentReplyMessage(messageId);
+    return cached?.ok && cached.message ? cached.message : undefined;
+  };
 
   protected readonly replyMessageStatus = (messageId: string): ReplyMessageStatus | undefined => {
     const cached = this.currentReplyMessage(messageId);
-    return cached?.message ? undefined : (cached?.status ?? "pending");
+    if (!cached) {
+      return "pending";
+    }
+    return cached.ok && cached.message
+      ? undefined
+      : cached.unavailableReason === "oversized"
+        ? "oversized"
+        : "missing";
   };
 
   protected currentReplyNavigationId(sessionKey: string): string | null {
