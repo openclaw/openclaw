@@ -64,6 +64,10 @@ const installRunEmbeddedMocks = () => {
       };
     },
   });
+  // mock-isolation: the fetch stub fails every request, which the outage check reads as offline.
+  vi.doMock("../infra/net/network-offline.js", () => ({
+    isNetworkOffline: vi.fn(async () => false),
+  }));
   vi.doMock("./embedded-agent-runner/compact.js", () => ({
     compactEmbeddedAgentSessionDirect: vi.fn(async () => {
       throw new Error("compact should not run in auth profile rotation tests");
