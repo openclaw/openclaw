@@ -105,7 +105,6 @@ type SaveResponseMediaOptions = {
 };
 
 type SaveRemoteMediaOptions = FetchMediaOptions & {
-  /** @remarks Called on non-empty response body reads, not on completion or publication. */
   onBodyProgress?: () => void;
   assertCurrent?: () => void;
   fallbackContentType?: string;

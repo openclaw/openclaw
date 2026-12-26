@@ -88,6 +88,32 @@ export function resolveTelegramRequestTimeoutMs(
   );
 }
 
+export type TelegramGetFileHeartbeat = { heartbeat: () => void; intervalMs: number };
+const getFileHeartbeat = new AsyncLocalStorage<TelegramGetFileHeartbeat>();
+
+export function withTelegramGetFileHeartbeat<T>(
+  renewal: TelegramGetFileHeartbeat | undefined,
+  run: () => T,
+): T {
+  return renewal ? getFileHeartbeat.run(renewal, run) : run();
+}
+
+export function startTelegramGetFileHeartbeat(signal: AbortSignal) {
+  const renewal = getFileHeartbeat.getStore();
+  if (!renewal || !(renewal.intervalMs > 0)) {
+    return undefined;
+  }
+  renewal.heartbeat();
+  const timer = setInterval(renewal.heartbeat, renewal.intervalMs);
+  timer.unref?.();
+  const stop = () => clearInterval(timer);
+  signal.addEventListener("abort", stop, { once: true });
+  return () => {
+    signal.removeEventListener("abort", stop);
+    stop();
+  };
+}
+
 const telegramUploadBytesByFile = new WeakMap<object, number>();
 const telegramUploadBytesStore = new AsyncLocalStorage<number>();
 

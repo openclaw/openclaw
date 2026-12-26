@@ -15,6 +15,7 @@ import {
 import {
   getTelegramUploadBytes,
   resolveTelegramRequestTimeoutMs,
+  startTelegramGetFileHeartbeat,
   TelegramLocalGetFileDeadlineError,
 } from "./request-timeouts.js";
 
@@ -123,7 +124,9 @@ export function createTelegramClientFetch(params: {
         }, requestTimeoutMs);
         requestTimeout.unref?.();
       }
+      let stopHeartbeat: (() => void) | undefined;
       const releaseRequest = async () => {
+        stopHeartbeat?.();
         if (requestTimeout) {
           clearTimeout(requestTimeout);
         }
@@ -136,6 +139,9 @@ export function createTelegramClientFetch(params: {
         const request = () => {
           assertTelegramRequestAuthority(assertCurrent);
           controller.signal.throwIfAborted();
+          if (method === "getfile" && params.localBotApi) {
+            stopHeartbeat = startTelegramGetFileHeartbeat(controller.signal);
+          }
           return callFetch(input, {
             ...(isRawSourceFetch ? withoutTelegramRequestAuthority(init) : init),
             signal: controller.signal,

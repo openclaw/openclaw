@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { telegramBotInfoForTest } from "../bot.create-telegram-bot.test-support.js";
+import { asTelegramClientFetch, createTelegramClientFetch } from "../client-fetch.js";
 import { useTelegramHttpFixture } from "../send.telegram-http.test-support.js";
 import { resolveMedia } from "./delivery.resolve-media.js";
 import type { TelegramContext } from "./types.js";
@@ -375,6 +376,17 @@ describe("Telegram media acquisition through grammY and the media store", () => 
       const start = Date.now();
       let now = start;
       vi.spyOn(Date, "now").mockImplementation(() => now);
+      api = new Bot(fixture.cfg.channels.telegram.botToken, {
+        client: {
+          apiRoot: fixture.cfg.channels.telegram.apiRoot,
+          fetch: asTelegramClientFetch(
+            createTelegramClientFetch({
+              fetchImpl: asTelegramClientFetch(fetch),
+              localBotApi: trusted,
+            }),
+          ),
+        },
+      }).api;
       const beats: number[] = [];
       const sourceFetch = async () => {
         let offset = 0;

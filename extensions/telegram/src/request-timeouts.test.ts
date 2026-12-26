@@ -1,9 +1,9 @@
-// Telegram tests cover request timeouts plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import { asTelegramClientFetch, createTelegramClientFetch } from "./client-fetch.js";
 import {
   resolveTelegramRequestTimeoutMs,
   TelegramLocalGetFileDeadlineError,
+  withTelegramGetFileHeartbeat,
 } from "./request-timeouts.js";
 
 const MIB = 1024 * 1024;
@@ -38,7 +38,7 @@ describe("getFile transport deadline", () => {
     { mode: "stalled local", localBotApi: true, replyAt: undefined, settlesAt: 150_000 },
     { mode: "public", localBotApi: false, replyAt: 129_000, settlesAt: 30_000 },
   ])("settles a $mode request at $settlesAt ms", async ({ localBotApi, replyAt, settlesAt }) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     const result = { ok: true, result: { file_path: "/synthetic/video.mp4" } };
     const fetchImpl: typeof fetch = (_, init) =>
       new Promise((resolve, reject) => {
@@ -65,7 +65,10 @@ describe("getFile transport deadline", () => {
       });
       const api = localBotApi ? "http://127.0.0.1:8081" : "https://api.telegram.org";
       const settled = vi.fn();
-      const outcome = client(`${api}/bot123:fixture/getFile`).then(
+      const heartbeat = vi.fn();
+      const outcome = withTelegramGetFileHeartbeat({ heartbeat, intervalMs: 20_000 }, () =>
+        client(`${api}/bot123:fixture/getFile`),
+      ).then(
         async (response) => settled(await response.json()),
         (error: unknown) => settled(error),
       );
@@ -73,6 +76,10 @@ describe("getFile transport deadline", () => {
       expect(settled).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       await outcome;
+      const expectedBeats = localBotApi ? Math.ceil(settlesAt / 20_000) : 0;
+      expect(heartbeat).toHaveBeenCalledTimes(expectedBeats);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(heartbeat).toHaveBeenCalledTimes(expectedBeats);
       if (localBotApi && replyAt === undefined) {
         expect(settled.mock.calls[0]?.[0]).toBeInstanceOf(TelegramLocalGetFileDeadlineError);
       }

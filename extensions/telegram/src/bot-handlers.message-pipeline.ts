@@ -158,8 +158,6 @@ export function createTelegramMessagePipeline({
     mediaRuntimeOptions.apiRoot,
     mediaRuntimeOptions.trustedLocalFileRoots,
   );
-  // Buffered media outlives the original async context. Bind cancellation and
-  // liveness to the same group of claims for the lifetime of this batch.
   const resolveMediaRuntime = (
     participants: readonly TelegramSpooledReplayDeferredParticipant[] = [],
     explicitSignal?: AbortSignal,

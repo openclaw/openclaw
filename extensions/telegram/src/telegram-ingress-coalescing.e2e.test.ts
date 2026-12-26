@@ -146,12 +146,8 @@ const {
   expectOnlyPending,
   useIngressTimers,
 } = await import("./telegram-ingress-coalescing-fixture.test-support.js");
-const {
-  captureNextDownstreamTurn,
-  awaitSingleDownstreamTurn,
-  holdFirstDownstreamTurn,
-  holdDownstreamLane,
-} = createDownstreamTurnFixture(downstreamTurns);
+const { captureNextDownstreamTurn, holdFirstDownstreamTurn, holdDownstreamLane } =
+  createDownstreamTurnFixture(downstreamTurns);
 
 describe("Telegram durable ingress coalescing", () => {
   const originalStateDir = process.env.OPENCLAW_STATE_DIR;
@@ -571,7 +567,6 @@ describe("Telegram durable ingress coalescing", () => {
     ]);
   });
 
-  // Incident 2026-11-17: getFile never answered while getMe and sends still worked.
   function createHangingGetFileTransport() {
     const firstGetFile = createDeferred<number>();
     const getFileCalls: string[] = [];
@@ -675,7 +670,6 @@ describe("Telegram durable ingress coalescing", () => {
       expect(getFileCalls).toHaveLength(1);
       await advanceInsideWatchdog(130_000, signal);
       expect(getFileCalls).toHaveLength(3);
-      // Fake time controls the download budget. Durable admission uses real storage.
       await withinTest(dispatched, signal);
       await withinTest(monitor.waitForDeferredClaims(), signal);
       monitor.requestDrain();
@@ -723,8 +717,6 @@ describe("Telegram durable ingress coalescing", () => {
         await withinTest(monitor.admit(update), signal);
         await withinTest(monitor.waitForIdle(), signal);
       }
-      // Complete album adoption before advancing its quiet window. The media
-      // deadline must expire while the independent watchdog is still pending.
       await vi.advanceTimersByTimeAsync(40);
       const startedAt = await withinTest(firstGetFile, signal);
       expect(getFileCalls).toHaveLength(1);
@@ -739,6 +731,67 @@ describe("Telegram durable ingress coalescing", () => {
         "[media unavailable: 4 of 4 attachments could not be downloaded]",
       );
       await tombstones(911, 912, 913, 914);
+    } finally {
+      await monitor.stop();
+    }
+  });
+
+  it("lets the ingress watchdog cancel a local getFile flood wait before retry", async ({
+    signal,
+  }) => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+    const firstLookup = createDeferred<void>();
+    let lookups = 0;
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (!url.pathname.endsWith("/getFile")) {
+        return Response.json({ ok: true, result: true });
+      }
+      lookups += 1;
+      firstLookup.resolve();
+      return Response.json(
+        {
+          ok: false,
+          error_code: 429,
+          description: "Too Many Requests: retry after 90",
+          parameters: { retry_after: 90 },
+        },
+        { status: 429 },
+      );
+    };
+    const { monitor } = await createMonitor({
+      localFileRoot: stateDir,
+      adoptionStallTimeoutMs: 60_000,
+      pollIntervalMs: 180_000,
+      onRuntimeError: vi.fn(),
+      telegramTransport: { fetch: fetchImpl, sourceFetch: fetchImpl, close: async () => {} },
+    });
+    const queue = openTelegramIngressQueue({ stateDir });
+    monitor.start();
+    try {
+      await withinTest(monitor.admit(videoUpdate(951, "rate limited video")), signal);
+      await withinTest(firstLookup.promise, signal);
+      await vi.advanceTimersByTimeAsync(60_001);
+      await withinTest(
+        vi.waitFor(
+          () =>
+            expectOnlyPending(queue, [
+              {
+                id: telegramQueueEventId(951),
+                attempts: 1,
+                lastError: expect.stringContaining("handler-timeout"),
+              },
+            ]),
+          { timeout: 5_000 },
+        ),
+        signal,
+      );
+      await monitor.pause();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(lookups).toBe(1);
+      expect(downstreamTurns).not.toHaveBeenCalled();
     } finally {
       await monitor.stop();
     }
@@ -1637,11 +1690,12 @@ describe("Telegram durable ingress coalescing", () => {
     expect(saveRemoteMedia).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1_000);
 
-    const turn = await awaitSingleDownstreamTurn();
-    expect(turn.Body).toContain("First note");
-    expect(turn.media).toMatchObject([{ path: "/tmp/photo-1.jpg", kind: "image" }]);
     await monitor.waitForDeferredClaims();
+    expect(runtimeErrors).toEqual([]);
     expect(downstreamTurns).toHaveBeenCalledOnce();
+    const turn = downstreamTurns.mock.calls[0]?.[0];
+    expect(turn?.Body).toContain("First note");
+    expect(turn?.media).toMatchObject([{ path: "/tmp/photo-1.jpg", kind: "image" }]);
     await tombstones(301, 302);
 
     await monitor.stop();

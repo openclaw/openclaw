@@ -25,6 +25,10 @@ import {
   isRetryableTelegramApiError,
   readTelegramRetryAfterMs,
 } from "../network-errors.js";
+import {
+  type TelegramGetFileHeartbeat,
+  withTelegramGetFileHeartbeat,
+} from "../request-timeouts.js";
 import { cacheSticker, getCachedSticker } from "../sticker-cache.js";
 import { resolveTelegramPrimaryMedia } from "./helpers.js";
 import type { TelegramContext } from "./types.js";
@@ -107,27 +111,15 @@ async function resolveTelegramFileWithRetry(
   ctx: Pick<TelegramContext, "getFile">,
   signal: AbortSignal,
   localBotApi: boolean,
-  localBackendHeartbeat?: { heartbeat: () => void; intervalMs: number },
+  localBackendHeartbeat?: TelegramGetFileHeartbeat,
 ): Promise<{ file_path?: string }> {
   const getFileSignal = signal as Parameters<TelegramContext["getFile"]>[0];
-  const requestFile = async () => {
-    if (!localBackendHeartbeat || !(localBackendHeartbeat.intervalMs > 0)) {
-      return ctx.getFile(getFileSignal);
-    }
-    const { heartbeat, intervalMs } = localBackendHeartbeat;
-    heartbeat();
-    const timer = setInterval(heartbeat, intervalMs);
-    timer.unref?.();
-    try {
-      return await ctx.getFile(getFileSignal);
-    } finally {
-      clearInterval(timer);
-    }
-  };
   try {
     for (let attempt = 1; ; attempt += 1) {
       try {
-        return await requestFile();
+        return await withTelegramGetFileHeartbeat(localBackendHeartbeat, () =>
+          ctx.getFile(getFileSignal),
+        );
       } catch (err) {
         if (
           (localBotApi && hasTelegramLocalGetFileDeadline(err)) ||
@@ -246,7 +238,7 @@ export async function resolveMedia(params: {
   dangerouslyAllowPrivateNetwork?: boolean;
   abortSignal?: AbortSignal;
   budget: AbortSignal;
-  localBackendHeartbeat?: { heartbeat: () => void; intervalMs: number };
+  localBackendHeartbeat?: TelegramGetFileHeartbeat;
 }): Promise<(TelegramResolvedMedia & { path: string; fileName?: string }) | null> {
   const { ctx, ...downloadOptions } = params;
   const msg = ctx.message;
@@ -344,8 +336,6 @@ export async function resolveMedia(params: {
     // The alternative-IP route pins api.telegram.org; the media guard rejects it for any
     // other apiRoot host, so a custom Bot API server downloads over the other routes only.
     const downloadHost = new URL(url).hostname;
-    // A relative path switches from getFile to HTTP. Renew the claim only on
-    // actual body progress, keeping the idle timeout and batch budget intact.
     let lastProgressAt: number | undefined;
     return await saveRemoteMedia({
       url,
