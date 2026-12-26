@@ -166,6 +166,7 @@ suite.define(() => {
       await composer.press("Enter");
       const linked = `see [Release checklist](/chat?session=${key}) `;
       await expect.poll(() => composer.inputValue()).toBe(linked);
+      await page.locator(".chat-composer-editor").first().waitFor();
       await page.keyboard.press("ControlOrMeta+z");
       await expect.poll(() => composer.inputValue()).toBe("see #rel");
     });

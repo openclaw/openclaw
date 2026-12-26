@@ -257,7 +257,7 @@ function precedesSelection(before: string, after: string) {
   ) {
     end -= 1;
   }
-  const token = Math.max(before.lastIndexOf("@", start), before.lastIndexOf("$", start));
+  const token = Math.max(...["@", "$", "#"].map((trigger) => before.lastIndexOf(trigger, start)));
   return end === start || (token >= 0 && !before.slice(token, end).includes("\n"));
 }
 
