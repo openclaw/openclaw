@@ -243,7 +243,8 @@ export function createSessionTranscriptActiveContextReader(
         });
     const requiresFullFork =
       forkFrom !== undefined &&
-      ((options.carryCustomEntries && projection.hasUnindexedPrefix) ||
+      ((options.carryCustomEntries &&
+        (projection.hasUnindexedPrefix || projection.state.leafEventId === null)) ||
         hasForkRowsStoredBeforeParents(projection));
     const fence =
       (forkFrom === "last-completed" && !requiresFullFork

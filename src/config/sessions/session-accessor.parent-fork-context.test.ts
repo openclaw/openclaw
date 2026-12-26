@@ -465,6 +465,28 @@ it("copies a chat that was never compacted exactly as before", async () => {
   expect(recent).toEqual(full);
 });
 
+it("keeps the start of a new branch that the parent selected for its next message", async () => {
+  const { thread, parent } = await fork(
+    [],
+    [
+      {
+        type: "leaf",
+        id: "l",
+        parentId: "last",
+        targetId: "last",
+        appendParentId: null,
+        timestamp,
+      },
+    ],
+  );
+  const { storePath } = parent;
+  const events = loadTranscriptEventsFromDatabase(
+    openOpenClawAgentDatabase({ agentId: "main", path: storePath }),
+    thread.sessionId,
+  );
+  expect(events.at(-1)).toMatchObject({ type: "leaf", targetId: "last", appendParentId: null });
+});
+
 it("copies the whole chat for a plugin context engine", async () => {
   const plugins = { slots: { contextEngine: "history-engine" } };
   const { full, recent } = await fork([], [], true, [], { plugins });
