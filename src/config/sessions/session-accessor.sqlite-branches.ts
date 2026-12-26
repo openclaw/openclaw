@@ -165,7 +165,7 @@ export function cacheSessionBranchSummaries(
   sessionKey: string,
   writeToken: string | undefined,
   snapshot: SessionBranchSummarySnapshot,
-  startChatToken: string | undefined,
+  startChatToken?: string,
 ): void {
   if (writeToken === undefined) {
     return;
@@ -185,7 +185,11 @@ export function cacheSessionBranchSummaries(
     {
       ...snapshot,
       writeToken,
-      scopedWriteToken: scopedWriteToken === startChatToken ? scopedWriteToken : undefined,
+      scopedWriteToken:
+        readSqliteDatabaseWriteTokenForPath(databasePath) === writeToken ||
+        scopedWriteToken === startChatToken
+          ? scopedWriteToken
+          : undefined,
     },
     branchSize.approximateBytes,
   );

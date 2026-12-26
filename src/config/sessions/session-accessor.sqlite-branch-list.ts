@@ -26,7 +26,7 @@ type BranchRead = {
 };
 
 const branchReads = new Map<string, Set<BranchRead>>();
-let abandonedRead: BranchRead | undefined; // At most one scan per process outlives its callers.
+let abandonedRead: BranchRead | undefined;
 
 function startBranchRead(
   key: string,
@@ -138,13 +138,14 @@ export async function listSessionBranches(
     if (writeToken !== undefined && cached?.writeToken === writeToken) {
       return { status: "ok", branches: cached.branches };
     }
-    const chatToken = branchWriteToken(database.path, sourceKey, params.sessionId);
     const key = JSON.stringify([database.path, sourceKey]);
     const load = async () => {
       const read = () =>
         readSharedBranches(
           key,
-          chatToken,
+          params.sessionId
+            ? branchWriteToken(database.path, sourceKey, params.sessionId)
+            : writeToken,
           {
             database,
             sessionKey: sourceKey,

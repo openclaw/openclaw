@@ -599,7 +599,7 @@ export type SessionBranchListResult =
 export type SessionBranchListParams = Pick<
   SessionMessageCutMutationParams,
   "agentId" | "env" | "sessionKey" | "sessionStoreKey" | "storePath"
-> & { sessionId: string; signal?: AbortSignal };
+> & { sessionId?: string; signal?: AbortSignal };
 
 export type SessionBranchSwitchMutationResult =
   | {

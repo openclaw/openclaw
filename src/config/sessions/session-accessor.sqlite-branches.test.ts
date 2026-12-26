@@ -509,7 +509,7 @@ describe("SQLite session branches", () => {
     const newer = await startHeld();
     await older.finish();
     await newer.leave();
-    await createSiblingSession(chat); // writes another chat while this one is scanned
+    await createSiblingSession(chat);
     const joined = list();
     await newer.finish();
     expectActiveBranch(await joined, "second", "second");
