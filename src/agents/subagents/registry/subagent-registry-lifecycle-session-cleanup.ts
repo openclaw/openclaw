@@ -194,7 +194,10 @@ export function createSubagentChildSessionCleanup(
           let cleanupDispatched = false;
           const sessionCleanup = await deleteSubagentSessionForCleanup({
             callGateway: params.callGateway,
-            gatewayBinding: { resolveGatewayContext: getGatewayContextResolver(entry) },
+            gatewayBinding: {
+              resolveGatewayContext:
+                getGatewayContextResolver(entry) ?? getGatewayContextResolver(params.runs),
+            },
             isCurrent: deletionCurrent,
             prepareCurrent: prepareDeletion,
             onDispatch: () => selected.clearUndispatchedMarker(),

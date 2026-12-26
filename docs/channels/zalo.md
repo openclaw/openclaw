@@ -68,7 +68,7 @@ For several bots, add more entries under `channels.zalo.accounts.<id>`, each wit
   - `openclaw pairing list zalo`
   - `openclaw pairing approve zalo <CODE>`
   - Details: [Pairing](/channels/pairing)
-- `channels.zalo.allowFrom` accepts numeric Zalo user IDs (no username lookup). `open` requires `"*"`.
+- `channels.zalo.allowFrom` accepts numeric Zalo user IDs (no username lookup). `open` admits everyone only with `"*"`.
 
 ### Groups
 

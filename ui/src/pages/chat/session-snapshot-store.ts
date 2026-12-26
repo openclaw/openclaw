@@ -557,6 +557,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
 
   forgetScope(prefix: string): void {
     for (const key of new Set([
+      ...(this.warmed ? [this.warmed.sessionKey] : []),
       ...this.readScopes.keys(),
       ...this.pending.keys(),
       ...this.hydratedSnapshots.keys(),
