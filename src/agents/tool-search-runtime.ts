@@ -41,7 +41,7 @@ import {
 import { readGatewaySubagentNotice } from "./subagents/registry/subagent-pending-notice.js";
 import { bindJoinedCollectorInvocation } from "./subagents/swarm/swarm-collector-capability.js";
 import { markToolContractFailure } from "./tool-contract-error.js";
-import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { markToolExecutionRefused, readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import {
   isTrustedToolExecutionPreflightError,
   protectNetworkToolExecutionError,
@@ -655,6 +655,17 @@ export class ToolSearchRuntime {
         if (guestBefore !== undefined) {
           setMcpCodeModeGuestResult(candidate, guestAfter ? guestAfter.value : guestBefore);
         }
+      }
+      if (
+        entry.name === "skills_read" &&
+        entry.source === "openclaw" &&
+        refusal?.kind === "blocked"
+      ) {
+        const approvedText = collectTextContentBlocks(candidate.content).join("\n").trim();
+        candidate = markToolExecutionRefused(candidate, {
+          kind: "blocked",
+          reason: approvedText || "The skill read was denied by tool policy.",
+        });
       }
       const snapshot =
         candidate === acceptedSnapshot
