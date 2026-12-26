@@ -11,8 +11,10 @@ import { hasNodeErrorCode } from "openclaw/plugin-sdk/path-existence-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   captureMirrorBaseline,
+  containsMirrorExcludedPath,
   createMirrorShadowMatcher,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+  isMirrorExcludedPath,
   isMirrorWorkdir,
   replaceDirectoryContents,
   stageDirectoryContents,
@@ -547,4 +549,36 @@ it.each([
   await expectFiles(target, files);
   await expectPathMissing(path.join(target, "escaped-link"));
   await expectPathMissing(path.join(target, "nested", "escaped-dir"));
+});
+
+describe("mirror path exclusions", () => {
+  it("matches root hooks, root git-hooks and .git at any depth", async () => {
+    await writeFiles(source, {
+      ".git/config": "host",
+      "nested-repo/.git/config": "host",
+      "hooks/pre-commit": "host",
+      "git-hooks/pre-commit": "host",
+      "nested/hooks/allowed.txt": "allowed",
+      "nested/git-hooks/allowed.txt": "allowed",
+      "allowed.txt": "allowed",
+    });
+    await expect(isMirrorExcludedPath(source, ".git/config")).resolves.toBe(true);
+    await expect(isMirrorExcludedPath(source, "nested-repo/.git/config")).resolves.toBe(true);
+    await expect(isMirrorExcludedPath(source, "hooks")).resolves.toBe(true);
+    await expect(isMirrorExcludedPath(source, "git-hooks/pre-commit")).resolves.toBe(true);
+    await expect(isMirrorExcludedPath(source, "nested/hooks/allowed.txt")).resolves.toBe(false);
+    await expect(isMirrorExcludedPath(source, "nested/git-hooks/allowed.txt")).resolves.toBe(false);
+    await expect(isMirrorExcludedPath(source, "allowed.txt")).resolves.toBe(false);
+    await expect(isMirrorExcludedPath(source, "../allowed.txt")).resolves.toBe(true);
+  });
+
+  it("detects excluded descendants for recursive mutation checks", async () => {
+    await writeFiles(source, {
+      "repo/src/file.txt": "ok",
+      "repo/sub/.git/config": "host",
+    });
+    await expect(containsMirrorExcludedPath(source, "repo")).resolves.toBe(true);
+    await expect(containsMirrorExcludedPath(source, "repo/src")).resolves.toBe(false);
+    await expect(containsMirrorExcludedPath(source, "missing")).resolves.toBe(false);
+  });
 });

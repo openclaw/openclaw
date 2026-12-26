@@ -316,3 +316,84 @@ it.each([
     await expectDirectory(agent, { "note.txt": false });
   }
 });
+
+const hostOnlyPaths = [
+  ".git/config",
+  "nested-repo/.git/config",
+  "hooks/pre-commit",
+  "git-hooks/pre-commit",
+] as const;
+
+it.each(hostOnlyPaths)("rejects file-tool reads of host-only mirror path %s", async (filePath) => {
+  await seedLocal(filePath, "host-only");
+  await expect(bridge.readFile({ filePath })).rejects.toThrow(/host-only/);
+  await expect(bridge.stat({ filePath })).rejects.toThrow(/host-only/);
+  await expect(bridge.readDirectory({ filePath: path.posix.dirname(filePath) })).rejects.toThrow(
+    /host-only/,
+  );
+});
+
+it.each(hostOnlyPaths)(
+  "rejects file-tool mutations of host-only mirror path %s without syncing",
+  async (filePath) => {
+    await seedLocal(filePath, "host-only");
+    await expect(write(filePath, "changed")).rejects.toThrow(/host-only/);
+    await expect(create(filePath, "new")).rejects.toThrow(/host-only/);
+    await expect(bridge.mkdirp({ filePath: path.posix.dirname(filePath) })).rejects.toThrow(
+      /host-only/,
+    );
+    await expect(rename(filePath, "moved")).rejects.toThrow(/host-only/);
+    await expect(bridge.remove({ filePath })).rejects.toThrow(/host-only/);
+    expect(await readLocal(filePath)).toBe("host-only");
+    expect(backend.syncLocalPathToRemote).not.toHaveBeenCalled();
+    expect(backend.mkdirpRemotePath).not.toHaveBeenCalled();
+    expect(backend.renameRemotePath).not.toHaveBeenCalled();
+    expect(backend.removeRemotePath).not.toHaveBeenCalled();
+  },
+);
+
+it("does not create host-only paths or upload them", async () => {
+  await expect(write(".git/config", "evil", true)).rejects.toThrow(/host-only/);
+  await expect(write("hooks/pre-commit", "evil", true)).rejects.toThrow(/host-only/);
+  await expectPathMissing(local(".git/config"));
+  await expectPathMissing(local("hooks/pre-commit"));
+  expect(backend.syncLocalPathToRemote).not.toHaveBeenCalled();
+});
+
+it("omits host-only entries from listings but keeps nested hooks and ordinary files", async () => {
+  await seedLocal(".git/config", "host");
+  await seedLocal("hooks/pre-commit", "host");
+  await seedLocal("git-hooks/pre-commit", "host");
+  await seedLocal("nested-repo/.git/config", "host");
+  await seedLocal("nested/hooks/allowed.txt", "allowed");
+  await seedLocal("allowed.txt", "allowed");
+  await expectDirectory(".", { "allowed.txt": false, nested: true, "nested-repo": true });
+  await expectDirectory("nested", { hooks: true });
+  await expectDirectory("nested/hooks", { "allowed.txt": false });
+  await expectRead("nested/hooks/allowed.txt", "allowed");
+});
+
+it("rejects recursive removal of a directory that contains host-only metadata", async () => {
+  await seedLocal("repo/.git/config", "host");
+  await seedLocal("repo/keep.txt", "keep");
+  await expect(bridge.remove({ filePath: "repo", recursive: true })).rejects.toThrow(/host-only/);
+  expect(await readLocal("repo/.git/config")).toBe("host");
+  expect(await readLocal("repo/keep.txt")).toBe("keep");
+  expect(backend.removeRemotePath).not.toHaveBeenCalled();
+});
+
+it("rejects renaming a directory that contains host-only metadata", async () => {
+  await seedLocal("repo/.git/config", "host");
+  await seedLocal("repo/keep.txt", "keep");
+  await expect(rename("repo", "moved")).rejects.toThrow(/host-only/);
+  expect(await readLocal("repo/.git/config")).toBe("host");
+  expect(backend.renameRemotePath).not.toHaveBeenCalled();
+});
+
+it("rejects renaming onto a directory that contains host-only metadata", async () => {
+  await seedLocal("source.txt", "source");
+  await seedLocal("dest/.git/config", "host");
+  await expect(rename("source.txt", "dest")).rejects.toThrow(/host-only/);
+  expect(await readLocal("dest/.git/config")).toBe("host");
+  expect(backend.renameRemotePath).not.toHaveBeenCalled();
+});

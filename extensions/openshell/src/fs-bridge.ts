@@ -18,6 +18,7 @@ import {
 } from "openclaw/plugin-sdk/sandbox";
 import { extractErrorCode, FsSafeError } from "openclaw/plugin-sdk/security-runtime";
 import type { OpenShellFsBridgeContext, OpenShellMirrorBackend } from "./backend.types.js";
+import { containsMirrorExcludedPath, isMirrorExcludedPath } from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
   resolveOpenShellWorkspaceRoot,
@@ -52,6 +53,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {
     const target = this.resolveTarget(params);
+    await this.assertNotMirrorExcluded(target, "read files");
     const hostPath = target.hostPath;
     try {
       const root = await fsRoot(target.mountHostRoot);
@@ -73,12 +75,18 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     params: Parameters<NonNullable<SandboxFsBridge["readDirectory"]>>[0],
   ): Promise<DirectoryEntry[]> {
     const target = this.resolveTarget(params);
+    await this.assertNotMirrorExcluded(target, "list directories");
     const hostPath = target.hostPath;
     const root = await fsRoot(target.mountHostRoot);
     const entries: DirectoryEntry[] = [];
+    const baseRelative = this.mirrorRelativePath(target);
     for await (const { name, isDirectory } of root.entries(relativeToRoot(target, hostPath), {
       order: "sorted",
     })) {
+      const childRelative = baseRelative ? `${baseRelative}/${name}` : name;
+      if (await isMirrorExcludedPath(target.mountHostRoot, childRelative)) {
+        continue;
+      }
       entries.push({ name, isDirectory });
     }
     return entries;
@@ -99,6 +107,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     method: "write" | "create",
   ): Promise<"created" | "exists"> {
     const target = this.resolveTarget(params);
+    await this.assertNotMirrorExcluded(
+      target,
+      method === "create" ? "create files" : "write files",
+    );
     const hostPath = target.hostPath;
     this.ensureWritable(target, method === "create" ? "create files" : "write files");
     const buffer = Buffer.isBuffer(params.data)
@@ -122,6 +134,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async mkdirp(params: { filePath: string; cwd?: string; signal?: AbortSignal }): Promise<void> {
     const target = this.resolveTarget(params);
+    await this.assertNotMirrorExcluded(target, "create directories");
     this.ensureWritable(target, "create directories");
     await assertLocalPathSafety({
       target,
@@ -136,6 +149,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async remove(params: Parameters<SandboxFsBridge["remove"]>[0]): Promise<void> {
     const target = this.resolveTarget(params);
+    await this.assertNotMirrorExcluded(target, "remove files", params.recursive === true);
     this.ensureWritable(target, "remove files", params.recursive);
     await assertLocalPathSafety({
       target,
@@ -155,6 +169,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async rename(params: Parameters<SandboxFsBridge["rename"]>[0]): Promise<void> {
     const { from, to } = this.resolveRenameTargets(params);
+    await this.assertNotMirrorExcluded(from, "rename files", true);
+    await this.assertNotMirrorExcluded(to, "rename files", true);
     await assertLocalPathSafety({
       target: from,
       allowFinalSymlinkForUnlink: true,
@@ -177,6 +193,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async stat(params: Parameters<SandboxFsBridge["stat"]>[0]): Promise<SandboxFsStat | null> {
     const target = this.resolveTarget(params);
+    await this.assertNotMirrorExcluded(target, "inspect files");
     const hostPath = target.hostPath;
     const stats = await lstatIfExists(hostPath, "ENOENT");
     if (!stats) {
@@ -191,6 +208,26 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       size: stats.size,
       mtimeMs: stats.mtimeMs,
     };
+  }
+
+  private mirrorRelativePath(target: ResolvedMountPath): string {
+    return path.relative(target.mountHostRoot, target.hostPath).split(path.sep).join("/");
+  }
+
+  private async assertNotMirrorExcluded(
+    target: ResolvedMountPath,
+    action: string,
+    includeDescendants = false,
+  ): Promise<void> {
+    const relativePath = this.mirrorRelativePath(target);
+    if (
+      (await isMirrorExcludedPath(target.mountHostRoot, relativePath)) ||
+      (includeDescendants && (await containsMirrorExcludedPath(target.mountHostRoot, relativePath)))
+    ) {
+      throw new Error(
+        `Sandbox path is host-only in OpenShell mirror mode; cannot ${action}: ${target.containerPath}`,
+      );
+    }
   }
 
   private ensureWritable(target: ResolvedMountPath, action: string, includeDescendants = false) {

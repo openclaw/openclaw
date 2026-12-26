@@ -87,6 +87,85 @@ export async function isMirrorWorkdir(
   return true;
 }
 
+export async function isMirrorExcludedPath(
+  hostRoot: string,
+  relativePath: string,
+): Promise<boolean> {
+  const parts = toMirrorRelativePathParts(relativePath);
+  if (!parts) {
+    return true;
+  }
+  for (const [index, part] of parts.entries()) {
+    if (
+      await createExcludeMatcher(
+        hostRoot,
+        parts.slice(0, index).join("/"),
+        index === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS,
+      )(part)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function containsMirrorExcludedPath(
+  hostRoot: string,
+  relativePath: string,
+): Promise<boolean> {
+  const parts = toMirrorRelativePathParts(relativePath);
+  if (!parts) {
+    return true;
+  }
+  if (await isMirrorExcludedPath(hostRoot, relativePath)) {
+    return true;
+  }
+  const hostPath = parts.length === 0 ? hostRoot : path.join(hostRoot, ...parts);
+  const stats = await lstatIfExists(hostPath, "ENOENT");
+  if (!stats?.isDirectory()) {
+    return false;
+  }
+  return await directoryContainsMirrorExcludedPath(hostRoot, parts);
+}
+
+function toMirrorRelativePathParts(relativePath: string): string[] | null {
+  const normalized = relativePath.replace(/\\/g, "/");
+  const parts = normalized.split("/").filter((part) => part !== "" && part !== ".");
+  return parts.includes("..") ? null : parts;
+}
+
+async function directoryContainsMirrorExcludedPath(
+  hostRoot: string,
+  parts: string[],
+): Promise<boolean> {
+  const isExcluded = createExcludeMatcher(
+    hostRoot,
+    parts.join("/"),
+    parts.length === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS,
+  );
+  const directory = parts.length === 0 ? hostRoot : path.join(hostRoot, ...parts);
+  let names: string[];
+  try {
+    names = await fs.readdir(directory);
+  } catch (error) {
+    if (hasNodeErrorCode(error, "ENOENT")) {
+      return false;
+    }
+    throw error;
+  }
+  for (const name of names) {
+    if (await isExcluded(name)) {
+      return true;
+    }
+    const childParts = [...parts, name];
+    const child = await lstatIfExists(path.join(hostRoot, ...childParts), "ENOENT");
+    if (child?.isDirectory() && (await directoryContainsMirrorExcludedPath(hostRoot, childParts))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const runLimitedFs = pLimit(COPY_TREE_FS_CONCURRENCY);
 
 async function regularFileSignature(file: string, mode: number): Promise<string> {
