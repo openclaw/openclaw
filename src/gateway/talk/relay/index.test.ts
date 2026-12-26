@@ -3603,6 +3603,32 @@ describe("talk realtime gateway relay", () => {
     expect(results).toHaveLength(spoken);
   });
 
+  it.each([
+    { label: "after reconnecting", reset: false, spoken: 1 },
+    { label: "never once its chat is reset", reset: true, spoken: 0 },
+  ])(
+    "handles a late result that waits for the voice to reconnect: $label",
+    async ({ reset, spoken }) => {
+      const sendUserMessage = vi.fn();
+      const { captured, bridge, ...fixture } = await createRunRelay({ sendUserMessage });
+      relaySessions.get(fixture.session.relaySessionId)?.outputOwnership.orderSpeech();
+      askForTests(captured.request);
+      await fixture.submit({ error: "OpenClaw tool call timed out" });
+      bridge.isConnected.mockReturnValue(false);
+      commitAnswer("run-1", "42 tests passed");
+      if (reset) {
+        resetChat("agent:main:main");
+      }
+      bridge.isConnected.mockReturnValue(true);
+      captured.request?.onReady?.();
+      await nextEventLoopTurn();
+      const results = sendUserMessage.mock.calls.filter(([text]) =>
+        text.includes("42 tests passed"),
+      );
+      expect(results).toHaveLength(spoken);
+    },
+  );
+
   it("says so when work past the voice time limit ends without an answer", async () => {
     const sendUserMessage = vi.fn();
     const { captured, ...fixture } = await createRunRelay({ sendUserMessage });

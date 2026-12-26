@@ -35,6 +35,7 @@ export class RelayLateResults {
   private waiting: string[] = [];
   private speaking = false;
   private stopped = false;
+  private generation = 0;
   private readonly unsubscribe = onInternalSessionTranscriptUpdate((update) =>
     this.observe(update),
   );
@@ -73,6 +74,7 @@ export class RelayLateResults {
   }
 
   discard(): void {
+    this.generation += 1;
     this.runs.clear();
     this.waiting = [];
     this.speaking = false;
@@ -83,6 +85,7 @@ export class RelayLateResults {
   }
 
   private discardOwed(): void {
+    this.generation += 1;
     this.waiting = [];
     for (const [runId, run] of this.runs) {
       if (run.answered || run.late || run.reply) {
@@ -216,8 +219,10 @@ export class RelayLateResults {
     try {
       session.runAuthority?.assertCurrent();
       session.sessionTarget.assertCurrent(session.context.getRuntimeConfig());
-      session.outputOwnership.speak(() =>
-        session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text)),
+      const generation = this.generation;
+      session.outputOwnership.speak(
+        () => session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text)),
+        () => this.generation === generation,
       );
       return true;
     } catch (error) {
