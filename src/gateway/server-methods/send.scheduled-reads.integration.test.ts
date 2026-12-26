@@ -43,7 +43,7 @@ import {
 } from "../message-action-turn-capability.js";
 import { decideTurnGrant } from "../operator-admission.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
-import { createGatewayChatCronCreatorAuthority } from "./cron-creator-authority-admission.js";
+import { createGatewayChatCronCreatorAuthority } from "./chat-cron-creator-authority.js";
 import { resolveAgentRuntimeMessageActionAuthorization } from "./message-action-context.js";
 import {
   createAgentRuntimeGatewayClientForTests,

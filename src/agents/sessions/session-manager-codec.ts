@@ -105,7 +105,7 @@ export function prepareSessionManagerBoundedIndexes(
   readBranch: () => readonly SessionEntry[],
   byId: ReadonlyMap<string, SessionEntry>,
 ) {
-  const boundedFirstKeptById = new Map<string, string>();
+  const boundedFirstKeptById = new Map<string, { entryId: string; truncated: boolean }>();
   for (const [boundaryId, range] of bounded.firstKeptRanges) {
     let firstKeptEntryId = boundaryId;
     for (let index = range.startIndex; index < range.endIndex; index++) {
@@ -115,7 +115,10 @@ export function prepareSessionManagerBoundedIndexes(
         break;
       }
     }
-    boundedFirstKeptById.set(boundaryId, firstKeptEntryId);
+    boundedFirstKeptById.set(boundaryId, {
+      entryId: firstKeptEntryId,
+      truncated: range.truncated === true,
+    });
   }
   const cacheTtlProjectionPrefixes = bindCacheTtlProjectionPrefixes(bounded, {
     getBranch: readBranch,
@@ -338,6 +341,7 @@ export function projectSessionModelContextEntries(
 export function reuseResidentSessionEntryStrings(
   entries: readonly FileEntry[],
   residentEntries: ReadonlyMap<string, SessionEntry>,
+  pending?: PendingWritableTranscriptEntries,
 ): void {
   const samePayload = <T>(left: T, right: unknown): right is T => {
     if (Object.is(left, right)) {
@@ -382,6 +386,10 @@ export function reuseResidentSessionEntryStrings(
     const residentMessage: unknown = Object.getOwnPropertyDescriptor(resident, "message")?.value;
     if (entry.message === residentMessage) {
       continue;
+    }
+    if (Object.isFrozen(entry.message) && pending?.has(entry)) {
+      // The message is replaced below, so its decoded source is unused and would stay in memory.
+      pending.set(entry, undefined);
     }
     if (
       isOwnedTranscriptPayload(entry.message) &&

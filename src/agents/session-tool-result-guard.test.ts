@@ -516,7 +516,7 @@ describe("installSessionToolResultGuard", () => {
 
   it("drops complete echoed recovery replies before persistence while preserving fragment quotes", () => {
     const injected =
-      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
+      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
     const echoed = `> "${injected}"`;
     const diagnosticWithFragments =
       'Diagnostics quoted "Give results, not progress" and "Give results, not progress" before reporting: Disk has 12 GB free.';

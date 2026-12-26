@@ -455,6 +455,13 @@ export function recordOperationTimingEvent(
               "Successful chat history requests by request shape and response outcome.",
               historyLabels,
             );
+            if (history.resetReason) {
+              store.counter(
+                "openclaw_chat_history_resets_total",
+                "Successful chat history replies that made the client reload, by request shape and reason.",
+                { shape: history.shape, reason: history.resetReason },
+              );
+            }
           }
           if (evt.responseBytes !== undefined) {
             store.counter(

@@ -10,34 +10,21 @@ title: "Nodes"
 doc-schema-version: 1
 ---
 
-A **node** is a companion device (macOS/iOS/watchOS/Android/headless) that connects to the Gateway with `role: "node"` and exposes a command surface (e.g. `camera.*`, `device.*`, `notifications.*`, `system.*`) via `node.invoke`. Most nodes use the Gateway WebSocket on the operator port; the optional direct Apple Watch node uses signed HTTPS polling on that same port. Protocol details: [Gateway protocol](/gateway/protocol).
+A **node** is a companion device (macOS, iOS, watchOS, Android, or headless) that connects to the Gateway with `role: "node"`. It offers commands such as `camera.*`, `device.*`, `notifications.*`, and `system.*`. Protocol details: [Gateway protocol](/gateway/protocol).
 
-macOS can also run in **node mode**: the menu bar app connects to the Gateway as
-one node and adds native widget-panel, camera, screen, notification, and
-computer-control commands to the `openclaw node run` command surface. Do not
-start a second CLI node on that Mac; the app already runs one. The app's
-**Instances** UI shows devices by hardware name; see
-[Device model database](/reference/device-models).
+The macOS app can also act as a node and adds the widget panel, camera, screen, notifications, and computer control. Do not start a second CLI node on that Mac.
 
-Nodes are **peripherals**, not gateways: they don't run the gateway service, and channel messages (Telegram, WhatsApp, etc.) land on the gateway, not on nodes.
+Nodes do not run the Gateway. Channel messages (Telegram, WhatsApp, etc.) arrive at the Gateway, not at nodes.
 
-Troubleshooting runbook: [/nodes/troubleshooting](/nodes/troubleshooting)
+For problems, see [Node troubleshooting](/nodes/troubleshooting).
 
 ## Disable paired nodes
 
-Set `OPENCLAW_DISABLE_NODES=1` in the Gateway environment to refuse node connections,
-including Watch polling, and disable node commands and node-backed previews. This
-boolean defaults to `false`. Restart to apply the change. To restore nodes, unset
-it and restart. Reloading configuration does not change this setting.
+Set `OPENCLAW_DISABLE_NODES=1` in the Gateway environment and restart. The Gateway then refuses node connections, including Apple Watch, and turns off node commands and previews that use nodes. To restore nodes, unset it and restart. The default is `false`.
 
-Local chat, terminal, Gateway Systems history, paired device records, and Gateway-host
-[Portals](/gateway/portals) remain available. Session previews (`portal.session.*`)
-require both nodes and Portals. Clients and plugins may still display unavailable controls.
+Local chat, the terminal, paired device records, and [Portals](/gateway/portals) on the Gateway host keep working. Session previews need nodes.
 
-The Gateway pauses node-backed worker reservations and won't wake suspended workers.
-Unused reserves still retire when demand expires or you reduce capacity. You can
-suspend or release workers. Disabling nodes doesn't stop running workers or end
-provider billing.
+Disabling nodes does not stop running cloud workers or their billing. You can still suspend or release them.
 
 ## Node pages
 

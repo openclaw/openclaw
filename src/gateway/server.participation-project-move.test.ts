@@ -320,7 +320,7 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
             .filter((message) => message.role === "assistant")
             .flatMap((message) => message.content ?? [])
             .flatMap((block) => (block.type === "text" && block.text ? [block.text] : []));
-        await sender.request(
+        const { runId } = await sender.request<{ runId: string }>(
           "chat.send",
           { ...target, message: prompt, idempotencyKey: `project-notice-${outcome}` },
           { signal },
@@ -350,8 +350,10 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
         }
         expect(continuation).toHaveBeenCalledTimes(1);
         const [resumeText, resume] = continuation.mock.calls[0]!;
+        expect(runId).toBeTruthy();
         expect(resume).toMatchObject({
           source: "tool_handoff",
+          sourceRunId: runId,
           sessionKey,
           replyExpectation: "optional",
         });

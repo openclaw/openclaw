@@ -8,9 +8,12 @@ import {
   decideBrowserPairRequest,
 } from "../infra/device-pairing-browser-code.js";
 import { withDevicePairingLock } from "../infra/device-pairing-lock.js";
+import { ensureDeviceToken } from "../infra/device-pairing-tokens.js";
 import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
 import { buildBrowserPairPayload, type BrowserPairAction } from "../shared/browser-pair.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
+import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { CONTROL_UI_OPERATOR_SCOPES } from "./control-ui-bootstrap-contract.js";
 import { loadDeviceIdentity } from "./device-authz.test-helpers.js";
 import {
@@ -150,6 +153,30 @@ function readFinalEffect(requestId: string) {
       .prepare(`SELECT count(*) AS total FROM device_pairing_pending WHERE device_id = ${device}`)
       .get(requestId),
   }));
+}
+
+async function bindToSignIn(browser: Browser, authMethod: "trusted-proxy" | "tailscale") {
+  const deviceId = browser.identity.deviceId;
+  const scopes = [...CONTROL_UI_OPERATOR_SCOPES];
+  const user = `${authMethod}@example.com`;
+  const profile = await ensureCanonicalUserProfileForEmail(user);
+  await ensureDeviceToken({
+    deviceId,
+    role: "operator",
+    scopes,
+    person: {
+      profileId: profile.id,
+      deviceScopes: scopes,
+      authPolicy: captureGatewayAuthPolicy(getRuntimeConfig(), {
+        role: "operator",
+        authMethod,
+        verifiedIdentity: user,
+      }),
+    },
+  });
+  const bound = await getPairedDevice(deviceId);
+  expect(bound?.tokens?.operator?.person?.authPolicy.authMethod).toBe(authMethod);
+  return bound;
 }
 
 const untouched = { request: { status: "pending" }, paired: { total: 0 }, pending: { total: 0 } };
@@ -399,6 +426,40 @@ describe("browser device-code pairing", () => {
     expect(refused.error?.message).toContain(`openclaw devices remove ${deviceId}`);
     expect(await getPairedDevice(deviceId)).toEqual(reduced);
     expect(readFinalEffect(requestId).request).toEqual({ status: "pending" });
+  });
+
+  it("refuses to re-pair a trusted-proxy-bound browser by code until it is removed", async () => {
+    const browser = newBrowser();
+    await approveAndCollect(browser);
+    const deviceId = browser.identity.deviceId;
+    const bound = await bindToSignIn(browser, "trusted-proxy");
+
+    const { requestId, code } = await start(browser);
+    const refused = await decide(code, requestId);
+    expect(refused.ok).toBe(false);
+    expect(refused.error?.message).toContain("If you know the proxy address");
+    expect(refused.error?.message).toContain(
+      `administrator access instead, run \`openclaw devices remove ${deviceId}\`, then pair again.`,
+    );
+    expect(await getPairedDevice(deviceId)).toEqual(bound);
+    expect(readFinalEffect(requestId).request).toEqual({ status: "pending" });
+
+    await rpcReq(adminSocket, "device.pair.remove", { deviceId });
+    expect((await decide(code, requestId)).ok).toBe(true);
+    const collected = await collect(browser, requestId);
+    expect((await connectBrowser(browser, collected.body.deviceToken as string)).ok).toBe(true);
+    expect((await getPairedDevice(deviceId))?.tokens?.operator?.person).toBeUndefined();
+  });
+
+  it("re-pairs a tailscale-bound browser by code and keeps its binding", async () => {
+    const browser = newBrowser();
+    await approveAndCollect(browser);
+    await bindToSignIn(browser, "tailscale");
+
+    const deviceToken = await approveAndCollect(browser);
+    expect((await connectBrowser(browser, deviceToken)).ok).toBe(true);
+    const repaired = await getPairedDevice(browser.identity.deviceId);
+    expect(repaired?.tokens?.operator?.person?.authPolicy.authMethod).toBe("tailscale");
   });
 
   it("refuses a browser without its key and a page from another site", async () => {

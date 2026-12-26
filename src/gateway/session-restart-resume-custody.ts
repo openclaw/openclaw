@@ -7,7 +7,10 @@ import {
   restoreSavedChildStatuses,
 } from "../agents/subagents/completion/subagent-completion-admission.store.js";
 import { subagentLateExecCompletionRunId } from "../agents/subagents/registry/subagent-controller-inputs.js";
-import { hasConsumedRequesterInput } from "../agents/subagents/registry/subagent-delivery-state.js";
+import {
+  disarmDiscardedRun,
+  hasConsumedRequesterInput,
+} from "../agents/subagents/registry/subagent-delivery-state.js";
 import { matchesCorrectionRequester } from "../agents/subagents/registry/subagent-late-exec-completion.js";
 import {
   getCurrentSubagentRunOwner,
@@ -19,11 +22,13 @@ import { hasRequesterWakeForRun } from "../agents/subagents/registry/subagent-re
 import { resumeSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import {
+  createRequesterSettleWakeRunIdResolver,
   isRequesterSettleWakeForRun,
   owesRequesterCompletion,
 } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 import {
   copySubagentRunRuntimeOwner,
+  getSubagentRunRuntimeKey,
   isSameSubagentRunOwner,
 } from "../agents/subagents/registry/subagent-run-generation.js";
 import {
@@ -44,6 +49,7 @@ import {
   acquireTranscriptLease,
   type TranscriptLease,
 } from "../config/sessions/transcript-lease.js";
+import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import {
@@ -128,7 +134,7 @@ export async function prepareRestartCompletionCustody(
     }
   };
   assertCurrent();
-  const entriesByKey = new Map(entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
+  const entriesByKey = new Map(entries.map((summary) => [summary.sessionKey, summary]));
   const recovered: SubagentRunRecord[] = [];
   let settledWithoutNotice = 0;
   for (const { sessionKey, entry } of entries) {
@@ -157,20 +163,70 @@ export async function prepareRestartCompletionCustody(
       `Restart completion recovery settled ${settledWithoutNotice} refused results older than 7 days without a chat notice; their results remain in the subagent run records.`,
     );
   }
-  const recoveredByRunId = new Map<string, SubagentRunRecord[]>();
+  const recoveredByRuntimeKey = new Map<object, SubagentRunRecord[]>();
   for (const owner of recovered) {
-    const alias = owner.collect ? owner.swarmRunId : undefined;
-    for (const runId of alias !== undefined && alias !== owner.runId
-      ? [owner.runId, alias]
-      : [owner.runId]) {
-      const owners = recoveredByRunId.get(runId);
-      if (owners) {
-        owners.push(owner);
-      } else {
-        recoveredByRunId.set(runId, [owner]);
-      }
+    const key = getSubagentRunRuntimeKey(owner);
+    const owners = recoveredByRuntimeKey.get(key);
+    if (owners) {
+      owners.push(owner);
+    } else {
+      recoveredByRuntimeKey.set(key, [owner]);
     }
   }
+  let recoveredWakes:
+    | {
+        revision: number;
+        sessionKey: string;
+        agentId: string;
+        runsById: ReadonlyMap<string, SubagentRunRecord>;
+        findByRunId: (runId: string) => Iterable<SubagentRunRecord>;
+      }
+    | undefined;
+  const readRecoveredWakes = (sessionKey: string, agentId: string) => {
+    const revision = subagentRuns.mutationRevision;
+    if (
+      recoveredWakes?.revision === revision &&
+      recoveredWakes.sessionKey === sessionKey &&
+      recoveredWakes.agentId === agentId
+    ) {
+      return recoveredWakes;
+    }
+    const runs = getSubagentRunsForRequesterSession(sessionKey);
+    const runsById = new Map(runs.map((run) => [run.runId, run]));
+    const resolveRunId = createRequesterSettleWakeRunIdResolver({
+      requesterSessionKey: sessionKey,
+      requesterAgentId: agentId,
+      runsById,
+    });
+    const candidates = runs.filter(
+      (entry) =>
+        entry.requesterSettleWake?.batchRunIds?.length &&
+        recoveredByRuntimeKey.has(getSubagentRunRuntimeKey(entry)),
+    );
+    const byRunId = new Map<string, SubagentRunRecord[]>();
+    let resolved = 0;
+    const findByRunId = function* (runId: string) {
+      for (let index = 0; ; index++) {
+        let wake = byRunId.get(runId)?.[index];
+        while (!wake && resolved < candidates.length) {
+          const entry = candidates[resolved++]!;
+          const entryRunId = resolveRunId(entry);
+          if (entryRunId !== undefined) {
+            const wakes = byRunId.get(entryRunId) ?? [];
+            wakes.push(entry);
+            byRunId.set(entryRunId, wakes);
+          }
+          wake = byRunId.get(runId)?.[index];
+        }
+        if (!wake) {
+          return;
+        }
+        yield wake;
+      }
+    };
+    recoveredWakes = { revision, sessionKey, agentId, runsById, findByRunId };
+    return recoveredWakes;
+  };
   return {
     assertCurrent,
     ownsInput: (row, agentId, yieldedRunId) => {
@@ -187,7 +243,12 @@ export async function prepareRestartCompletionCustody(
       const parent = entriesByKey.get(row.session_key);
       const sourceSessionKey = message.provenance.sourceSessionKey;
       if (
-        parent?.sessionId === row.session_id &&
+        parent &&
+        matchesSessionTranscriptRef(
+          { sessionKey: parent.sessionKey, sessionId: parent.entry.sessionId },
+          row.session_key,
+          row.session_id,
+        ) &&
         (!yieldedRunId || matchesPersistedClientRunId(yieldedRunId, row.run_id))
       ) {
         for (const entry of runs) {
@@ -198,14 +259,14 @@ export async function prepareRestartCompletionCustody(
             entry.requesterAgentId === agentId &&
             entry.requesterOperatorSource !== undefined &&
             entry.childSessionKey === sourceSessionKey &&
-            matchesCorrectionRequester(entry, parent, target.storePath)
+            matchesCorrectionRequester(entry, parent.entry, target.storePath)
           ) {
             return true;
           }
         }
       }
-      let runsById: Map<string, SubagentRunRecord> | undefined;
-      for (const entry of runs) {
+      const { runsById, findByRunId } = readRecoveredWakes(row.session_key, agentId);
+      for (const entry of findByRunId(row.run_id)) {
         const wake = entry.requesterSettleWake;
         if (
           !wake?.batchRunIds?.length ||
@@ -215,29 +276,14 @@ export async function prepareRestartCompletionCustody(
         ) {
           continue;
         }
-        const matchesOwner = (owner: SubagentRunRecord) => isSameSubagentRunOwner(entry, owner);
-        const alias = entry.collect ? entry.swarmRunId : undefined;
-        if (
-          !recoveredByRunId.get(entry.runId)?.some(matchesOwner) &&
-          (alias === undefined ||
-            alias === entry.runId ||
-            !recoveredByRunId.get(alias)?.some(matchesOwner))
-        ) {
+        const owners = recoveredByRuntimeKey.get(getSubagentRunRuntimeKey(entry));
+        if (!owners?.some((owner) => isSameSubagentRunOwner(entry, owner))) {
           continue;
         }
-        runsById ??= new Map(Array.from(runs, (run) => [run.runId, run]));
-        const batch = runsById;
         if (
           wake.batchRunIds.some(
-            (runId) => batch.get(runId)?.childSessionKey === sourceSessionKey,
-          ) &&
-          isRequesterSettleWakeForRun({
-            entry,
-            runId: row.run_id,
-            requesterSessionKey: row.session_key,
-            requesterAgentId: agentId,
-            runsById,
-          })
+            (runId) => runsById.get(runId)?.childSessionKey === sourceSessionKey,
+          )
         ) {
           return true;
         }
@@ -529,10 +575,9 @@ async function settleRefusedRestartCompletions(params: {
         if (!current || !isSameSubagentRunOwner(current, child)) {
           continue;
         }
-        postimages.set(current.runId, {
+        const next: SubagentRunRecord = {
           ...current,
           suppressCompletionDelivery: true,
-          requesterSettleWake: undefined,
           delivery: {
             ...current.delivery,
             status: "discarded",
@@ -541,7 +586,9 @@ async function settleRefusedRestartCompletions(params: {
             nextAttemptAt: undefined,
             lastError: notice,
           },
-        });
+        };
+        disarmDiscardedRun(next);
+        postimages.set(next.runId, next);
       }
       return { value: undefined, postimages };
     },

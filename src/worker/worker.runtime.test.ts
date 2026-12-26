@@ -66,6 +66,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { runExec } from "../process/exec.js";
+import { closeAgentAndStateDatabasesForTest } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import * as workerTranscriptRuntime from "./embedded-agent-transcript.runtime.js";
 import { parseWorkerLaunchDescriptor, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
@@ -175,7 +176,7 @@ const TOOL_PLANS = {
 };
 const TEXT_PLANS = {
   "settled-echo":
-    "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.",
+    "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.",
   "read-echo":
     "Your turn ended before completing the task. Continue from the current transcript, using tools for any remaining work, then produce the final reply. Do not repeat completed tool calls or restart from scratch.",
   text: "worker reply",
@@ -905,6 +906,7 @@ afterEach(async () => {
   for (const gateway of gateways.splice(0)) {
     await gateway.stop();
   }
+  await closeAgentAndStateDatabasesForTest();
   for (const tempDir of tempDirs.splice(0)) {
     await rm(tempDir, { recursive: true, force: true });
   }

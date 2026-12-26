@@ -117,17 +117,18 @@ export function createCanonicalMemberProfiles(
           await migrateSharedOpenClawIdMemberSources(input, assertCurrent);
         }
         let lostAccess: string | undefined;
+        let lowered = false;
         let changedProfile: string | undefined;
         const isMember = (members: AuthorityState["members"]) =>
           target.openclawIdAccountIds?.some((id) => Object.hasOwn(members, id)) ?? false;
+        const transition = {
+          before: isMember(membership.before),
+          after: isMember(membership.after),
+        };
         return {
           assignment: { accountId, profileId: profile.id, role, onlyIfUnassigned },
           assertCurrent,
           onRoleCommitted: (change) => {
-            const transition = {
-              before: isMember(membership.before),
-              after: isMember(membership.after),
-            };
             const enforced = (openclawIdMember: boolean) =>
               isOperatorRoleEnforcedFor(config, { profileId: change.profileId, openclawIdMember });
             if (
@@ -137,6 +138,7 @@ export function createCanonicalMemberProfiles(
               changedProfile = change.profileId;
             }
             if (roleChangeLosesAccess(config, change, target, transition)) {
+              lowered = true;
               lostAccess = change.profileId;
             }
           },
@@ -144,12 +146,22 @@ export function createCanonicalMemberProfiles(
             if (recoveredCommit) {
               changedProfile = profile.id;
               lostAccess = profile.id;
+              lowered = roleChangeLosesAccess(
+                config,
+                { profileId: profile.id, previousRole: target.role, role },
+                target,
+                transition,
+              );
             }
             if (changedProfile) {
               invalidateOperatorRolePolicy(changedProfile, { roleOnly: true });
             }
             if (lostAccess) {
-              await onAccessReduced?.(lostAccess);
+              const { stopAutomationsFor } = await import("../chat-abort-stop-work.js");
+              await Promise.all([
+                lowered && stopAutomationsFor(lostAccess),
+                onAccessReduced?.(lostAccess),
+              ]);
             }
           },
         };

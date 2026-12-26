@@ -35,21 +35,24 @@ export function definedSessionRowFields<T extends Partial<GatewaySessionRow>>(
   fields: T,
   freeze?: { previous: Readonly<GatewaySessionRow> | undefined },
 ): T {
-  const row = {};
-  const descriptor: PropertyDescriptor = {
-    value: undefined,
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  };
+  const row: Record<string, unknown> = {};
   for (const field of Object.keys(fields)) {
     const value = Reflect.get(fields, field);
     if (value !== undefined) {
-      descriptor.value =
+      const next =
         freeze && value && typeof value === "object"
           ? freezeRowField(value, freeze.previous, field)
           : value;
-      Object.defineProperty(row, field, descriptor);
+      if (field === "__proto__") {
+        Object.defineProperty(row, field, {
+          value: next,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      } else {
+        row[field] = next;
+      }
     }
   }
   // SAFETY: Omitting undefined optional facts preserves every retained field's type.

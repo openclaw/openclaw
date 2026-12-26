@@ -2,12 +2,10 @@ import { runWithCronCreatorAuthorityCapability } from "../../agents/cron-creator
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { isGatewayUiAdmin } from "../operator-scopes.js";
+import { createGatewayChatCronCreatorAuthority } from "./chat-cron-creator-authority.js";
 import type { ChatSendExternalAuthorityAdmission } from "./chat-send-external-authority-contract.js";
 import { handleChatSend } from "./chat-send-handler.js";
-import {
-  isDirectGatewayChatUserTurn,
-  createGatewayChatCronCreatorAuthority,
-} from "./cron-creator-authority-admission.js";
+import { isDirectGatewayChatUserTurn } from "./cron-creator-authority-admission.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 const externalAuthorityAdmission: ChatSendExternalAuthorityAdmission = {

@@ -157,6 +157,7 @@ export function registerAgentRunContext(
   existing.preserveSessionActivity ??= context.preserveSessionActivity;
   for (const key of [
     "isControlUiVisible",
+    "webchatCompactionNotices",
     "projectSessionActive",
     "projectSessionLifecycle",
     "projectSessionMessages",

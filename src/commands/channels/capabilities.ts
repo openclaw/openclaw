@@ -20,7 +20,10 @@ import type {
 import { resolveCommandConfigWithSecrets } from "../../cli/command-config-resolution.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { getChannelsCommandSecretTargetIds } from "../../cli/command-secret-targets.js";
-import { formatUnknownChannelMessage } from "../../cli/error-format.js";
+import {
+  formatChannelPluginNotInstalledMessage,
+  formatUnknownChannelMessage,
+} from "../../cli/error-format.js";
 import { ExpectedCliError } from "../../cli/expected-cli-error.js";
 import { parseTimeoutMsWithFallback } from "../../cli/parse-timeout.js";
 import { getCliPluginInvocationResources } from "../../cli/runtime-cleanup-scope.js";
@@ -157,19 +160,19 @@ export async function channelsCapabilitiesCommand(
   if (!configSnapshot) {
     return;
   }
-  let cfg = await resolveCapabilitiesRuntimeConfig(configSnapshot.config, runtime);
   const timeoutMs = Math.min(
     parseTimeoutMsWithFallback(opts.timeout, 10_000, { invalidType: "error" }),
     CHANNEL_CAPABILITIES_TIMEOUT_MAX_MS,
   );
   const rawTarget = normalizeOptionalString(opts.target) ?? "";
 
-  if ((!rawChannel || rawChannel === "all") && (opts.account || rawTarget)) {
-    const option = opts.account ? "--account" : "--target";
+  if (!canInstall && (opts.account || rawTarget || opts.agent !== undefined)) {
+    const option = opts.account ? "--account" : rawTarget ? "--target" : "--agent";
     const message = `${option} requires a specific --channel. Run ${formatCliCommand("openclaw channels list")} to choose one.`;
     throw new ExpectedCliError({ message, humanOutput: danger(message), machineOutput: message });
   }
 
+  let cfg = await resolveCapabilitiesRuntimeConfig(configSnapshot.config, runtime);
   const plugins = await listReadOnlyChannelPluginsForConfigAsync(cfg, {
     includeSetupFallbackPlugins: true,
   });
@@ -181,7 +184,12 @@ export async function channelsCapabilitiesCommand(
       agentId: opts.agent,
       rawChannel,
       allowInstall: true,
+      json: opts.json === true,
     });
+    if (resolved.catalogEntry && !resolved.plugin) {
+      const message = formatChannelPluginNotInstalledMessage({ id: resolved.catalogEntry.id });
+      throw new ExpectedCliError({ message, humanOutput: danger(message), machineOutput: message });
+    }
     if (resolved.configChanged) {
       await persistChannelPluginConfig({
         cfg: resolved.cfg,
@@ -349,9 +357,10 @@ export async function channelsCapabilitiesCommand(
       const enabledLabel = report.enabled === false ? "disabled" : "enabled";
       lines.push(`Status: ${configuredLabel}, ${enabledLabel}`);
     }
-    const formattedProbeLines = report.plugin.status?.formatCapabilitiesProbe?.({
-      probe: report.probe,
-    });
+    const formattedProbeLines =
+      report.configured && report.enabled
+        ? report.plugin.status?.formatCapabilitiesProbe?.({ probe: report.probe })
+        : undefined;
     const probeLines = formattedProbeLines?.length
       ? formattedProbeLines
       : formatGenericProbeLines(report.probe);

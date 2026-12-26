@@ -74,6 +74,11 @@
       "import": "./dist/json-schema-validator.mjs",
       "default": "./dist/json-schema-validator.mjs"
     },
+    "./markdown-escape": {
+      "types": "./dist/markdown-escape.d.mts",
+      "import": "./dist/markdown-escape.mjs",
+      "default": "./dist/markdown-escape.mjs"
+    },
     "./markdown-plain-text": {
       "types": "./dist/markdown-plain-text.d.mts",
       "import": "./dist/markdown-plain-text.mjs",

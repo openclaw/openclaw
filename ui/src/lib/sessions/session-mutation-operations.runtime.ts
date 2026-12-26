@@ -117,6 +117,8 @@ function createRootPreviews(host: SessionMutationsHost, placement: SessionPlacem
     },
   });
   return {
+    /** Every fact preview() reads besides the row. */
+    facts: () => [...pending].map(([identity, entry]) => `root\0${identity}\0${entry.sessionId}`),
     preview(row: import("../../api/types.ts").GatewaySessionRow) {
       if (!pending.size) {
         return false;

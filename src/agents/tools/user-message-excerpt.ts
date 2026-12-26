@@ -2,31 +2,68 @@ import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { hasRuntimeContextMarker } from "../../llm/types.js";
 import { isOriginalVisibleUserInput } from "../../sessions/session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { resolveRequesterPrincipalKey } from "../requester-origin.js";
 
 export type UserExcerptSource =
   | AgentMessage
   | { transcriptMessage: AgentMessage; timestampedExcerpt?: string };
 
+function readMessage(source: UserExcerptSource): AgentMessage {
+  return "role" in source ? source : source.transcriptMessage;
+}
+
+function isQuotableUserMessage(message: AgentMessage): message is PersistedUserTurnMessage {
+  if (
+    message.role !== "user" ||
+    message.synthetic ||
+    hasRuntimeContextMarker(message) ||
+    !isOriginalVisibleUserInput(message)
+  ) {
+    return false;
+  }
+  const user: PersistedUserTurnMessage = message;
+  const metadata = user["__openclaw"];
+  return !(
+    metadata?.widgetPrompt ||
+    (metadata?.mirrorOrigin &&
+      user.provenance?.kind !== "external_user" &&
+      typeof metadata.upstreamUserText !== "string")
+  );
+}
+
+function readAuthorKey(message: PersistedUserTurnMessage): unknown {
+  const metadata = message["__openclaw"];
+  return (
+    resolveRequesterPrincipalKey({ requesterOrigin: metadata?.requesterOrigin }) ??
+    metadata?.senderId
+  );
+}
+
+export function selectLatestAuthorMessages(sources: readonly UserExcerptSource[]) {
+  const authored = sources.flatMap((source) => {
+    const message = readMessage(source);
+    return isQuotableUserMessage(message) ? [{ source, author: readAuthorKey(message) }] : [];
+  });
+  const latest = authored.at(-1);
+  return authored
+    .flatMap(({ source, author }) => (author === latest?.author ? [source] : []))
+    .toReversed();
+}
+
+// A quote that starts or ends inside a number would change the amount the person wrote.
+function splitsNumber(text: string, start: number, end: number): boolean {
+  return [start, end].some(
+    (at) =>
+      /\d\p{P}?$/u.test(text.slice(Math.max(0, at - 2), at)) &&
+      /^\p{P}?\d/u.test(text.slice(at, at + 2)),
+  );
+}
+
 export function captureUserMessageExcerptResolver(messages: readonly UserExcerptSource[]) {
   const timestamped = new Map<string, string>();
   const passages = messages.flatMap((source) => {
-    const message = "role" in source ? source : source.transcriptMessage;
-    if (
-      message.role !== "user" ||
-      message.synthetic ||
-      hasRuntimeContextMarker(message) ||
-      !isOriginalVisibleUserInput(message)
-    ) {
-      return [];
-    }
-    const user: PersistedUserTurnMessage = message;
-    const metadata = user["__openclaw"];
-    if (
-      metadata?.widgetPrompt ||
-      (metadata?.mirrorOrigin &&
-        user.provenance?.kind !== "external_user" &&
-        typeof metadata.upstreamUserText !== "string")
-    ) {
+    const message = readMessage(source);
+    if (!isQuotableUserMessage(message)) {
       return [];
     }
     const texts =
@@ -42,40 +79,52 @@ export function captureUserMessageExcerptResolver(messages: readonly UserExcerpt
     if (!excerpt.trim()) {
       return undefined;
     }
-    if (passages.some((text) => text.includes(excerpt))) {
-      return excerpt;
+    for (const passage of passages) {
+      for (let at = passage.indexOf(excerpt); at >= 0; at = passage.indexOf(excerpt, at + 1)) {
+        if (!splitsNumber(passage, at, at + excerpt.length)) {
+          return excerpt;
+        }
+      }
     }
     const original = timestamped.get(excerpt);
     if (original !== undefined) {
       return original;
     }
-    const separators = /[\p{P}\s]+/gu;
+    const separators = /(?:\s|(?<!\d)\p{P}|\p{P}(?!\d))+/gu;
     const needle = excerpt.replace(separators, "");
     if (!needle) {
       return undefined;
     }
     for (const passage of passages) {
-      let start = passage.replace(separators, "").indexOf(needle);
-      if (start < 0) {
+      const plain = passage.replace(separators, "");
+      if (!plain.includes(needle)) {
         continue;
       }
-      let end = start + needle.length;
+      const positions: number[] = [];
+      let next = 0;
       for (const gap of passage.matchAll(separators)) {
-        if (gap.index >= end) {
-          break;
+        while (next < gap.index) {
+          positions.push(next++);
         }
-        if (gap.index <= start) {
-          start += gap[0].length;
+        next += gap[0].length;
+      }
+      while (next < passage.length) {
+        positions.push(next++);
+      }
+      for (let at = plain.indexOf(needle); at >= 0; at = plain.indexOf(needle, at + 1)) {
+        let start = positions[at]!;
+        let end = positions[at + needle.length - 1]! + 1;
+        if (splitsNumber(passage, start, end)) {
+          continue;
         }
-        end += gap[0].length;
+        if (/^\p{P}/u.test(excerpt.trimStart())) {
+          start -= passage.slice(0, start).match(/\p{P}+$/u)?.[0].length ?? 0;
+        }
+        if (/\p{P}$/u.test(excerpt.trimEnd())) {
+          end += passage.slice(end).match(/^\p{P}+/u)?.[0].length ?? 0;
+        }
+        return passage.slice(start, end);
       }
-      if (/^\p{P}/u.test(excerpt.trimStart())) {
-        start -= passage.slice(0, start).match(/\p{P}+$/u)?.[0].length ?? 0;
-      }
-      if (/\p{P}$/u.test(excerpt.trimEnd())) {
-        end += passage.slice(end).match(/^\p{P}+/u)?.[0].length ?? 0;
-      }
-      return passage.slice(start, end);
     }
     return undefined;
   };

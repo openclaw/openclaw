@@ -41,7 +41,9 @@ export function resolveComposerSkills(
       enabled:
         skill.missingDeps || skill.blocked
           ? false
-          : (readOwnEntry(toolOverrides?.skills, skill.key) ?? skill.baseEnabled),
+          : skill.learned
+            ? skill.baseEnabled
+            : (readOwnEntry(toolOverrides?.skills, skill.key) ?? skill.baseEnabled),
     })) ?? null
   );
 }
@@ -103,6 +105,7 @@ export class ComposerSkillCatalog {
                 baseEnabled,
                 ...(missingDeps ? { missingDeps: true } : {}),
                 ...(blocked ? { blocked: true } : {}),
+                ...(skill.source === "openclaw-workshop" ? { learned: true } : {}),
               };
             })
             .toSorted((left, right) => left.name.localeCompare(right.name)) ?? null;

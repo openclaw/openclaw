@@ -548,6 +548,7 @@ export async function runWorkerEmbeddedTurn(
 
         replaySafeToolNames = collectReplaySafeToolNames(tools);
         toolSurfaceRuntime = createPreparedAgentHarnessToolSurfaceRuntime({
+          subagentResultSource: "gateway",
           agentId: params.agentId,
           sessionId: params.sessionId,
           sessionKey: params.sessionKey,

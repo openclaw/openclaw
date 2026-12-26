@@ -112,6 +112,7 @@ export async function runCodexSettledTurnFinalization(
   const preparedTerminalReply = prepareAgentRunTerminalReply({ rawText: text });
   const assistant = projectAgentHarnessTranscriptMessageForDisplay({
     hidden: attempt.privateCompletion === true || attempt.trigger === "memory",
+    privateCompletion: attempt.privateCompletion,
     inputProvenance: attempt.inputProvenance,
     message: createAttributedCodexAssistantMessage(attribution, text, {
       tokenUsage: bounded.usage,

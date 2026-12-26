@@ -21,6 +21,7 @@ import { withEnvAsync } from "../../test-utils/env.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
 import {
+  allowFileNameSearchToFinish,
   assistantToolCall,
   TEXT_PREVIEW_FIXTURES,
   useSqliteSession,
@@ -144,7 +145,7 @@ describe("sessions.files RPC handlers", () => {
     writeWorkspace("src/unique.txt", "visible");
     writeWorkspace("src/original.txt", "linked");
     fs.linkSync(workspacePath("src/original.txt"), workspacePath("ui/hardlink.txt"));
-    await filesystemWorker.resolveFilesystemPathPair([workspaceRoot, workspaceRoot]);
+    using _ = allowFileNameSearchToFinish();
     const paths = [
       "unique.txt",
       "missing.txt",
@@ -293,7 +294,7 @@ describe("sessions.files RPC handlers", () => {
   });
 
   it("stops the bare-name search when authority changes after the first directory read", async () => {
-    await filesystemWorker.resolveFilesystemPathPair([workspaceRoot, workspaceRoot]);
+    using _ = allowFileNameSearchToFinish();
     const run = filesystemWorker.runFsSafeFilesystemTask;
     let directories = 0;
     using worker = vi.spyOn(filesystemWorker, "runFsSafeFilesystemTask");

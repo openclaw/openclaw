@@ -167,7 +167,7 @@ it.each<[Partial<EmbeddedRunAttemptResult>, string]>([
 });
 
 const settledInstruction =
-  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
 
 it("strips complete recovery echoes before empty-answer handling", async () => {
   for (const echoed of [settledInstruction, `> "${settledInstruction}"`]) {
@@ -205,7 +205,7 @@ it("rejects only complete echoes of the injected nudge or its appended notice", 
   const toolFailureNotice =
     "Report unresolved tool failures and avoid claiming success for the work they block. If a retry confirms success, report that result.";
   const required =
-    "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
+    "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
   const readOnly =
     "Your turn ended before completing the task. Continue from the current transcript, using tools for any remaining work, then produce the final reply. Do not repeat completed tool calls or restart from scratch.";
   for (const [base, notice] of [

@@ -103,6 +103,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
   let lastAssistantReasoningText: string | undefined;
   let usage: AssistantUsageSnapshot | undefined;
   const usageByApiCallId = new Map<string, AssistantUsageSnapshot>();
+  const assistantApiCallIds = new Set<string>();
   const handledAssistantEventIds = new Set<string>();
   const projectedAssistantMessageIdsWithoutApiCall = new Set<string>();
   let pendingAssistantProjection: AssistantProjectionGroup | undefined;
@@ -519,7 +520,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
         startedCount,
         streamError,
         toolMetas: [...toolMetas],
-        usage,
+        usage: aggregateUsage(),
       };
     },
     buildAssistantMessage(
@@ -583,6 +584,28 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     },
   };
 
+  function aggregateUsage(): AssistantUsageSnapshot | undefined {
+    const calls = [...usageByApiCallId.values()];
+    if (calls.length === 0) {
+      return assistantApiCallIds.size > 0
+        ? { ...usage, usageReport: { state: "unavailable" } }
+        : usage;
+    }
+    const result: AssistantUsageSnapshot = {};
+    for (const field of ["input", "output", "cacheRead", "cacheWrite", "total"] as const) {
+      if (calls.some((call) => call[field] !== undefined)) {
+        result[field] = calls.reduce((total, call) => total + (call[field] ?? 0), 0);
+      }
+    }
+    if (
+      calls.some((call) => call.input === undefined || call.output === undefined) ||
+      [...assistantApiCallIds].some((id) => !usageByApiCallId.has(id))
+    ) {
+      result.usageReport = { state: "unavailable" };
+    }
+    return result;
+  }
+
   function handleAssistantMessage(
     event: Extract<SessionEvent, { type: "assistant.message" }>,
   ): void {
@@ -618,6 +641,9 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       ...(transcriptReasoningText ? { transcriptReasoningText } : {}),
     };
     const apiCallId = readNonEmptyString(event.data.apiCallId);
+    if (apiCallId) {
+      assistantApiCallIds.add(apiCallId);
+    }
     if (!apiCallId) {
       if (projectedAssistantMessageIdsWithoutApiCall.has(event.data.messageId)) {
         options.transcriptProjection?.journal.markReplayIncomplete();

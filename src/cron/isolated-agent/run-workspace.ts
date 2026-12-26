@@ -30,11 +30,13 @@ export async function prepareCronSessionWorkspace(params: {
   agentId: string;
   agentCfg: AgentDefaultsConfig;
   sessionKey: string;
+  runSessionKey: string;
   cronSession: MutableCronSession;
   defaultWorkspaceDir: string;
   sessionPreparationEffect: SessionEffectRef;
   isFastTestEnv: boolean;
   childParent?: ScheduledOccurrence["childParent"];
+  admitRequester: () => Promise<void>;
 }) {
   const { sessionKey } = params;
   const abortSignal = params.input.abortSignal ?? params.input.signal;
@@ -54,10 +56,13 @@ export async function prepareCronSessionWorkspace(params: {
     admissionSource: params.input.admissionSource,
     ownerSessionKey: params.input.job.owner?.sessionKey,
     sessionKey: params.sessionKey,
+    runSessionKey: params.runSessionKey,
     entry: params.cronSession.initialSessionEntry,
     defaultWorkspaceDir: params.defaultWorkspaceDir,
     parentBinding: params.childParent?.binding,
     assertCurrent,
+    admitRequester: params.admitRequester,
+    signal: abortSignal,
   });
   try {
     const provisioning = await (
@@ -93,12 +98,20 @@ async function resolveCronSessionWorkspace(params: {
   admissionSource: RunCronAgentTurnParams["admissionSource"];
   ownerSessionKey?: string;
   sessionKey: string;
+  runSessionKey: string;
   entry?: SessionEntry;
   defaultWorkspaceDir: string;
   parentBinding?: CronParentWorkspaceBinding;
   assertCurrent: () => void;
+  admitRequester: () => Promise<void>;
+  signal?: AbortSignal;
 }): Promise<
-  { workspaceDir: string; cwd?: string; lease?: CronWorkspaceLease } & ExecutionSkillWorkspace
+  {
+    workspaceDir: string;
+    cwd?: string;
+    lease?: CronWorkspaceLease;
+    notice?: string;
+  } & ExecutionSkillWorkspace
 > {
   const bound = params.parentBinding ?? resolveTargetBinding(params);
   if (!bound) {
@@ -127,13 +140,18 @@ async function resolveCronSessionWorkspace(params: {
     entry.worktree ? dir : await fs.realpath(resolveUserPath(dir));
   const workspaceDir = override ? await resolve(override) : params.defaultWorkspaceDir;
   const cwd = requestedCwd ? await resolve(requestedCwd) : undefined;
+  if (entry.worktree) {
+    await params.admitRequester();
+  }
   params.assertCurrent();
   const selected = await prepareCronSessionWorktree({
     sessionKey: bindingKey,
+    runSessionKey: params.runSessionKey,
     entry,
     workspaceDir,
     cwd,
     assertCurrent: params.assertCurrent,
+    signal: params.signal,
   });
   return {
     ...selected,

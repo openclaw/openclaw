@@ -127,8 +127,11 @@ it.skipIf(process.platform === "win32").each(["cjs", "esm"])(
 );
 
 it("preserves Windows drive and filename case in native test admission", async ({ signal }) => {
-  const directory = tempDirs.make("native-glob-admission-");
+  const boundary = tempDirs.make("native-glob-admission-");
+  const directory = path.join(boundary, "project");
   const runtime = process.versions.bun ? "bun" : "node";
+  write(boundary, "package.json", "{}\n");
+  fs.mkdirSync(directory);
   fs.symlinkSync(
     fs.realpathSync(path.join(root, "node_modules")),
     path.join(directory, "node_modules"),
@@ -144,7 +147,7 @@ it("preserves Windows drive and filename case in native test admission", async (
     for(const drive of ['c:','C:']){
       const prefix=drive+'/fixture';
       const ctx=await createVitest({
-        root:${JSON.stringify(directory)},config:false,watch:false,run:true,reporters:[],
+        root:${JSON.stringify(directory)},config:false,watch:false,run:true,reporters:[],fsModuleCache:false,
         include:[],includeSource:[],
       });
       try{
@@ -183,6 +186,7 @@ it("preserves Windows drive and filename case in native test admission", async (
   });
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr + result.stdout).toBe(0);
+  expect(fs.readdirSync(boundary).toSorted()).toEqual(["package.json", "project"]);
 });
 
 type WatchRecord = {

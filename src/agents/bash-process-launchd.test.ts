@@ -55,6 +55,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   Object.defineProperty(process, "platform", platform);
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   await fs.rm(dir, { recursive: true, force: true });
 });
@@ -83,6 +84,23 @@ it("refuses non-Aqua hosts and bootstraps a private job without command env in t
   expect(plist).not.toContain("synthetic-secret");
   expect((await fs.stat(file(".plist"))).mode & 0o777).toBe(0o644);
   expect((await fs.stat(file(".spec.json"))).mode & 0o777).toBe(0o600);
+});
+
+it("limits standalone script mode to the launchd wrapper", async () => {
+  vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+  respond();
+  await supervisor.launch({
+    id: "quiet-raven:0123456789ab",
+    argv: ["true"],
+    env: { HOME: dir, BUN_BE_BUN: "1" },
+    cwd: dir,
+    logPath: file(".log"),
+    assertCurrent: vi.fn(),
+  });
+  expect(await fs.readFile(file(".plist"), "utf8")).toContain(
+    "<key>EnvironmentVariables</key><dict><key>BUN_BE_BUN</key><string>1</string></dict>",
+  );
+  expect(JSON.parse(await fs.readFile(file(".spec.json"), "utf8")).env).toEqual({ HOME: dir });
 });
 
 it("maps launchctl list and wrapper facts; failures stay unknown", async () => {

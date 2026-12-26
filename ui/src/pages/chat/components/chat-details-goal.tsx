@@ -8,7 +8,7 @@ import {
   latest,
   onSettled,
 } from "solid-js";
-import type { SessionGoal } from "../../../api/types.ts";
+import type { GatewaySessionRow, SessionGoal } from "../../../api/types.ts";
 import { withPromiseModalHost } from "../../../components/promise-modal-host.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
@@ -22,12 +22,14 @@ import { formatUiError } from "../../../lib/format-error.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import "../../../styles/chat/details-goal.css";
+import { formatGoalRunStateLabel } from "../chat-goals.ts";
 import { ChatGoalActions, ChatGoalBody, ChatGoalMetrics } from "./chat-composer-goal.tsx";
 
 registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
 export type ChatDetailsGoalProps = {
   goal?: SessionGoal;
+  goalRunState?: GatewaySessionRow["goalRunState"];
   sessionId?: string;
   presented: boolean;
   connected: boolean;
@@ -267,6 +269,11 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
             />
           }
         >
+          <Show when={props.goal?.status === "active" && !resuming()}>
+            <div role="status" class="agent-chat__goal-detail-note">
+              {formatGoalRunStateLabel(props.goalRunState)}
+            </div>
+          </Show>
           <ChatGoalBody goal={props.goal!} resuming={resuming()} />
         </Show>
       </div>
