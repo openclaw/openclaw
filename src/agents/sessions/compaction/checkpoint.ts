@@ -710,21 +710,11 @@ function pairNativeToolResults(
   const paired = messages.map(withReplayableToolNames);
   const moved = new Set<number>();
   const placed = new Map<number, number[]>();
-  const frames = nativeResultFrames(messages, isNative);
-  const calls = frames.flatMap(({ frame }) => frame.occurrences);
-  for (const { frame, results } of frames) {
-    for (const { id, name, result } of frame.occurrences) {
-      const row = result && messages[result.index];
-      if (result && row?.role === "toolResult") {
-        const recorded = row.toolName?.trim();
-        const reused =
-          recorded &&
-          recorded !== name &&
-          calls.some((call) => call.id === id && call.name?.trim() === recorded);
-        const toolName = replayToolName(reused ? recorded : (name ?? ""));
-        if (row.toolName !== toolName || row.toolCallId !== id) {
-          paired[result.index] = { ...row, toolName, toolCallId: id };
-        }
+  for (const { frame, results } of nativeResultFrames(messages, isNative)) {
+    for (const { id, result } of frame.occurrences) {
+      const row = result && paired[result.index];
+      if (result && row?.role === "toolResult" && row.toolCallId !== id) {
+        paired[result.index] = withReplayableToolNames({ ...row, toolCallId: id });
       }
     }
     let adjacent = frame.startIndex + 1;

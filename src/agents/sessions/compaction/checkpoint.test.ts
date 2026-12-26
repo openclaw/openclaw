@@ -1001,6 +1001,7 @@ describe("checkpoint compaction", () => {
     ["path", "./build.sh", "unknown", 100_000],
     ["leading space", " exec", "exec", 100_000],
     ["over budget", "x".repeat(16_000), "unknown", 3_000],
+    ["number", 42 as never, "unknown", 100_000],
   ] as const)("repairs cold tool names (%s)", async (_, name, expected, promptTokens) => {
     const historyFor = (tool: string) => [
       { role: "user", content: "Check status.", timestamp: 1 } as const,
@@ -1082,7 +1083,10 @@ describe("checkpoint compaction", () => {
     ];
     const history = historyFor("bad name");
     const stored = structuredClone(history);
-    const { sent, details } = await requestCold(history, { compat: { strictMessageKeys: true } });
+    const compat = { strictMessageKeys: true };
+    const { sent, details } = await requestCold(history, { compat });
+    const late = (await sendCold(history, { compat, promptTokens: 620 }))[2];
+    expect(late).toMatchObject({ role: "toolResult", toolName: "unknown", timestamp: 4 });
     expect(sent.slice(0, -1)).toEqual(historyFor("unknown"));
     expect(details).not.toHaveProperty("qualityDegraded");
     expect(history).toEqual(stored);
