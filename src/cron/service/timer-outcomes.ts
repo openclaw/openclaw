@@ -101,6 +101,7 @@ export function applyJobResult(
     scheduleMode?: "advance" | "preserve";
     scheduleOwnership?: CronScheduleOwnership;
     scheduleOwnershipAtMs?: number;
+    replacedOneShot?: boolean;
     replay?: boolean;
     replaySchedule?: { nextRunAtMs?: number };
     onExitWatcherCompletion?: boolean;
@@ -229,7 +230,7 @@ export function applyJobResult(
     result.triggerEval?.fired !== false,
   );
   if (result.status === "error") {
-    if (runFailed) {
+    if (runFailed && !opts.replacedOneShot) {
       job.state.consecutiveErrors = previousConsecutiveErrors + 1;
     }
     job.state.consecutiveSkipped = 0;
@@ -830,6 +831,7 @@ export function applyOutcomeToAuthoritativeJob(
       opts.request?.preserveCadence && scheduleOwnership === "current" ? "preserve" : "advance",
     scheduleOwnership,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
+    replacedOneShot: result.activeJobMarker?.oneShotMoved === true && job.schedule.kind === "at",
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     deferredNotifications: opts.deferredNotifications,
   });
