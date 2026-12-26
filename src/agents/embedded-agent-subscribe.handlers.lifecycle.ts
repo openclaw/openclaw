@@ -43,6 +43,7 @@ import { isAssistantMessage } from "./embedded-agent-utils.js";
 import { classifySpecificProviderAccessFailure } from "./failover/provider-access-failure.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
 import {
+  readToolValidationErrorSummary,
   summarizeToolValidationError,
   UNCONFIRMED_APPROVAL_DELIVERY,
 } from "./tool-error-summary.js";
@@ -288,11 +289,13 @@ function emitLifecycleAgentEvent(
 
 export function handleAgentStart(ctx: EmbeddedAgentSubscribeContext) {
   if (
-    ctx.state.approvalCutoff &&
+    (ctx.state.approvalCutoff || ctx.state.approvalDeliveryUnconfirmed) &&
+    ctx.state.approvalCutoff?.scope !== "attempt" &&
     !ctx.params.runAbortSignal?.aborted &&
     !ctx.params.isTerminalAborted?.()
   ) {
     ctx.state.approvalCutoff = undefined;
+    ctx.state.approvalDeliveryUnconfirmed = false;
   }
   ctx.state.deferBlockReplyDelivery =
     typeof ctx.params.onBeforeTerminalDelivery === "function" &&
@@ -451,11 +454,18 @@ export function handleAgentEnd(
       ctx.state.terminalStopReason ??
       (!isError && isAssistantMessage(lastAssistant) ? lastAssistant.stopReason : undefined);
     const terminalAborted = ctx.state.terminalAborted ?? ctx.params.isTerminalAborted?.();
-    const toolErrorSummary = ctx.state.unreportedApprovalDelivery
-      ? UNCONFIRMED_APPROVAL_DELIVERY.error
-      : terminalAborted === true && ctx.state.lastToolError
+    const validation =
+      terminalAborted === true && ctx.state.lastToolError
         ? summarizeToolValidationError(ctx.state.lastToolError)
         : undefined;
+    const approval = ctx.state.unreportedApprovalDelivery
+      ? UNCONFIRMED_APPROVAL_DELIVERY.error
+      : undefined;
+    const toolErrorSummary =
+      validation && approval
+        ? (readToolValidationErrorSummary([validation, approval].join(". ")) ??
+          ["Tool validation failed.", approval].join(" "))
+        : (validation ?? approval);
     const data = {
       phase:
         ctx.params.terminalLifecyclePhase === "finishing" ? "finishing" : isError ? "error" : "end",

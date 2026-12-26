@@ -768,6 +768,80 @@ describe("tool result ordering", () => {
     },
   );
 
+  it.each(["live", "stopped"])(
+    "scopes the approval cutoff to queued input on a %s run",
+    async (mode) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { h, entered, notice } = holdApproval();
+      try {
+        const previous = makeAgentAssistantMessage({
+          content: [{ type: "toolCall", id: "first", name: "exec", arguments: {} }],
+          stopReason: "toolUse",
+        });
+        h.emit({ type: "message_end", message: previous });
+        h.start("exec", "first");
+        h.end("exec", "first", { details: pendingApproval });
+        await entered.promise;
+        const message = { role: "user", content: "New question", timestamp: 2 };
+        h.emit({ type: "message_start", message });
+        h.emit({ type: "message_end", message });
+        h.start("exec", "second");
+        h.end("exec", "second", {
+          details: {
+            ...pendingApproval,
+            approvalId: "abcdef12-1234-4234-a234-123456789012",
+            approvalSlug: "abcdef12",
+          },
+        });
+        const done = h.finish("Second input");
+        if (mode === "live") {
+          await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
+        } else {
+          void h.subscription.interruptApprovalDelivery?.();
+        }
+        await done;
+        expect(h.onToolResult).toHaveBeenCalledTimes(mode === "live" ? 2 : 1);
+        expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(mode === "live");
+        expect(h.subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
+      } finally {
+        notice.resolve();
+        vi.useRealTimers();
+        await h.subscription.waitForPendingEvents();
+      }
+    },
+  );
+
+  it("keeps the validation diagnostic beside the approval warning on abort", async () => {
+    const { h, entered, notice } = holdApproval({ isTerminalAborted: () => true });
+    h.start("exec", "approval");
+    h.start("write", "invalid");
+    h.emit({
+      type: "tool_execution_end",
+      toolName: "write",
+      toolCallId: "invalid",
+      isError: true,
+      executionStarted: false,
+      errorKind: "argument-validation",
+      result: { error: "invalid arguments" },
+    });
+    h.end("exec", "approval", { details: pendingApproval });
+    await entered.promise;
+    const done = h.finish("A recovered answer.");
+    void h.subscription.interruptApprovalDelivery?.();
+    notice.resolve();
+    await done;
+    const event = h.onAgentEvent.mock.calls.find(
+      ([e]) => e.stream === "lifecycle" && e.data.phase === "end",
+    )?.[0];
+    expect(h.subscription.getLastToolError()?.validationErrorSummary).toBe(
+      "write tool validation failed: invalid arguments",
+    );
+    expect(event?.data.toolErrorSummary).toContain(
+      "write tool validation failed: invalid arguments",
+    );
+    expect(event?.data.toolErrorSummary).toContain("delivery is unconfirmed");
+  });
+
   it("accepts new prompts after a live continuation outlives an unavailable notice", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { h, entered, notice } = holdApproval({

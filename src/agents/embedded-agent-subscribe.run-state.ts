@@ -198,7 +198,8 @@ export class EmbeddedAgentSubscribeState {
   pendingEventChain: Promise<void> | null = null;
   declare approvalDelivery?: { prompts: number; notices: number; settled: Deferred };
   declare watchTerminalApproval?: (settled: Promise<void>) => void;
-  declare approvalCutoff?: { unconfirmed: boolean; pendingPrompt: boolean };
+  declare approvalCutoff?: { scope: "input" | "attempt"; pendingPrompt: boolean };
+  approvalDeliveryUnconfirmed = false;
   unreportedApprovalDelivery = false;
 
   messagingToolSentTexts: string[] = [];

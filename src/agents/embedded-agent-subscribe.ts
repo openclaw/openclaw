@@ -375,15 +375,19 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       state.messagingToolSourceReplyPayloads.push(...payloads);
     },
   });
-  const interruptApprovalDelivery = () => {
+  const interruptApprovalDelivery = (scope: "input" | "attempt" = "attempt") => {
     if (state.approvalCutoff) {
+      if (scope === "attempt") {
+        state.approvalCutoff.scope = "attempt";
+      }
       return undefined;
     }
     const delivery = state.approvalDelivery;
     state.approvalCutoff = {
-      unconfirmed: delivery !== undefined,
+      scope,
       pendingPrompt: state.deterministicApprovalPromptPending || (delivery?.prompts ?? 0) > 0,
     };
+    state.approvalDeliveryUnconfirmed ||= delivery !== undefined;
     state.unreportedApprovalDelivery ||= delivery !== undefined;
     state.approvalDelivery = undefined;
     state.deterministicApprovalPromptPending = false;
@@ -397,7 +401,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       runAbortSignal: params.runAbortSignal,
       onTimeout: () => {
         if (state.approvalDelivery?.settled.promise === settled) {
-          void interruptApprovalDelivery();
+          void interruptApprovalDelivery("input");
         }
       },
     });
@@ -425,7 +429,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
   const getLastToolError = (): ToolErrorSummary | undefined => {
     const error = state.lastToolError;
     if (
-      state.approvalCutoff?.unconfirmed ||
+      state.approvalDeliveryUnconfirmed ||
       (state.unsubscribed && state.unreportedApprovalDelivery)
     ) {
       return error
