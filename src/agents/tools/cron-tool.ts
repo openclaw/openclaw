@@ -4,6 +4,7 @@ import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveCronCreationDelivery } from "../../cron/delivery-context.js";
 import { resolveCronDefaultDeliveryDestination } from "../../cron/delivery-defaults.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
+import type { cronJobReadView } from "../../cron/job-read-view.js";
 import { normalizeCronJobCreate, normalizeCronJobPatch } from "../../cron/normalize.js";
 import { readCronStreamApprovalEnded } from "../../cron/stream-approval-outcome.js";
 import {
@@ -11,7 +12,7 @@ import {
   type CronStreamExecPolicy,
   type CronStreamExecApprovalReceipt,
 } from "../../cron/stream-exec-authority.js";
-import type { CronDelivery, CronJob } from "../../cron/types.js";
+import type { CronDelivery } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { GatewayClientRequestError, isGatewayProtocolResponseError } from "../../gateway/client.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
@@ -55,8 +56,10 @@ import {
 import {
   applyCronToolDefaults,
   assertInheritedCronToolCaptureReady,
+  canKeepCronOwnerPromptTools,
   capCronJobToolsAllowOnCreate,
   cronCreateRequiresCreatorAuthority,
+  describeCronOwnerCaptureFailure,
   resolveCronCreatorExecToolTarget,
 } from "./cron-tool-creator-cap.js";
 import { buildCronToolDescription } from "./cron-tool-description.js";
@@ -580,7 +583,8 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               ) {
                 throw new Error("displayName must be a non-empty string or null");
               }
-              const patch = normalizeCronJobPatch(canonicalPatch) ?? canonicalPatch;
+              let patch = normalizeCronJobPatch(canonicalPatch) ?? canonicalPatch;
+              let promptRevision: string | undefined;
               applyCronToolDefaults(patch, runtimeConfig.cron?.defaultTools, params.toolsAllowMode);
               if (recoveredFlatPatch && isEmptyRecoveredCronPatch(patch)) {
                 throw new Error("job required");
@@ -592,13 +596,40 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 isRecord(patch.payload) &&
                 Object.hasOwn(patch.payload, "toolsAllow")
               ) {
-                const current = await callGateway<CronJob>("cron.get", gatewayOpts, { id });
+                const current = await callGateway<ReturnType<typeof cronJobReadView>>(
+                  "cron.get",
+                  gatewayOpts,
+                  { id },
+                );
                 if (
                   current.owner?.sessionKey === callerIdentity?.sessionKey &&
                   normalizeAccountId(current.owner?.accountId) ===
                     normalizeAccountId(opts?.agentAccountId)
                 ) {
-                  creatorOptions = { ...opts, creatorToolAllowlist: undefined };
+                  if (
+                    params.toolsAllowMode === "exact" &&
+                    canKeepCronOwnerPromptTools(current, patch, opts.creatorToolAllowlist)
+                  ) {
+                    promptRevision = current.configRevision;
+                    patch = { payload: { kind: "agentTurn", message: patch.payload.message } };
+                  } else {
+                    const resolve = opts.resolveCreatorToolAuthority;
+                    creatorOptions = {
+                      ...opts,
+                      creatorToolAllowlist: undefined,
+                      resolveCreatorToolAuthority: async (options) => {
+                        try {
+                          return await resolve(options);
+                        } catch (error) {
+                          throw describeCronOwnerCaptureFailure(
+                            error,
+                            patch.payload,
+                            opts.creatorToolAllowlist,
+                          );
+                        }
+                      },
+                    };
+                  }
                 }
               }
               const update = async (expectedConfigRevision?: string) =>
@@ -629,7 +660,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 );
               return patch.enabled === false
                 ? await update(await readTargetRevision(id))
-                : await update();
+                : await update(promptRevision);
             }
             case "run": {
               const id = requireCronJobIdParam(params);
