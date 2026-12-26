@@ -661,7 +661,7 @@ it.each([
     const sent = harness.requests.slice(offset);
     const turn = sent.find(({ method }) => method === "turn/start");
     const threadId = isJsonObject(turn?.params) ? turn.params.threadId : undefined;
-    await harness.completeTurn("completed", String(threadId));
+    await harness.completeTurn("completed", typeof threadId === "string" ? threadId : "");
     await next;
     expect(JSON.stringify(sent)).toContain("ORIGINAL_GOAL");
     expect(threadId).not.toBe("thread-selected-2");
