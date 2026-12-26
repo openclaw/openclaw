@@ -101,6 +101,11 @@ On a local network without TLS, use a setup code instead. See [Gateway deploymen
 
 Remove a paired device.
 
+When removing this installation's own device from its default local Gateway,
+the CLI also forgets its cached operator token so later local commands do not
+retry the removed credential. Other cached roles and remote Gateway credentials
+are preserved. The same cleanup applies to `devices clear --yes`.
+
 ```bash
 openclaw devices remove <deviceId>
 openclaw devices remove <deviceId> --json
