@@ -6,8 +6,10 @@ import {
 import {
   AGENT_RUN_RESTART_ABORT_ERROR_CODE,
   resolveAgentRunAbortLifecycleFields,
+  resolveAgentRunErrorLifecycleFields,
 } from "../../agents/run-termination.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -37,6 +39,7 @@ import {
   abortErrorMessage,
   cronAbortErrorClassification,
   isSetupTimeoutErrorText,
+  normalizeCronRunErrorText,
 } from "./execution-errors.js";
 import type { CronIdleAdmissionSource, CronServiceState } from "./state.js";
 import { resolveCronJobTimeoutMs } from "./timeout-policy.js";
@@ -239,6 +242,21 @@ async function deliverPrimaryWebhook(
   }
 }
 
+export function cronRunFailureOutcome(error: unknown): CronCoreRunOutcome {
+  return {
+    status: "error",
+    error: normalizeCronRunErrorText(error),
+    ...(isOperatorAuthorityUnavailable(error)
+      ? {
+          executionStarted: false,
+          errorClassification: { kind: "reason" as const, reason: "server_error" as const },
+        }
+      : {}),
+    interruptedByRestart:
+      resolveAgentRunErrorLifecycleFields(error, undefined).stopReason === "restart",
+  };
+}
+
 async function executeJobCoreWithTimeoutUnfinalized(
   state: CronServiceState,
   job: CronJob,
@@ -247,6 +265,8 @@ async function executeJobCoreWithTimeoutUnfinalized(
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
   let hadPotentialSideEffects = false;
+  let firedTrigger: CronCoreRunOutcome["triggerEval"];
+  let replacementRejected = false;
   let reportEffect: (() => void) | undefined;
   let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
@@ -454,6 +474,17 @@ async function executeJobCoreWithTimeoutUnfinalized(
             }
           : undefined,
       assertRunCurrent,
+      onTriggerEvaluated: (outcome) => {
+        firedTrigger = outcome;
+      },
+      waitForReplacement: async (pending, signal) => {
+        try {
+          await pending;
+        } catch (error) {
+          replacementRejected = !signal?.aborted && !runAbortController.signal.aborted;
+          throw error;
+        }
+      },
       onConditionFired: opts?.onConditionFired,
       providerRunSlot: providerRunSlot && {
         tryStart: providerRunSlot.tryStart,
@@ -480,7 +511,22 @@ async function executeJobCoreWithTimeoutUnfinalized(
     const corePromise = learning ? learningProgress.run(learning, execute) : execute();
     commandSettlement = job.payload.kind === "command" ? corePromise : undefined;
     const runPromise = trackAsyncWork(async () => {
-      const result = await corePromise;
+      const result = await corePromise.catch((error: unknown) => {
+        if (!firedTrigger && !hadPotentialSideEffects && !replacementRejected) {
+          throw error;
+        }
+        return cronRunFailureOutcome(error);
+      });
+      if (result.status === "error") {
+        result.triggerEval ??= firedTrigger;
+        if (hadPotentialSideEffects) {
+          result.hadPotentialSideEffects = true;
+        }
+        if (replacementRejected && !runAbortController.signal.aborted && !result.executionStarted) {
+          result.executionStarted = false;
+          result.errorClassification = { kind: "transient-preflight" };
+        }
+      }
       if (learning) {
         if (hadPotentialSideEffects) {
           result.hadPotentialSideEffects = true;
@@ -540,6 +586,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
             watchdog?.activeExecution() ?? untimedExecution,
             watchdog,
           );
+      if (!completed && firedTrigger) {
+        result.triggerEval ??= firedTrigger;
+      }
       if (
         !cancelled &&
         !completed &&

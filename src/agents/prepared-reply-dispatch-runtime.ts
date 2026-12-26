@@ -71,6 +71,7 @@ type PreparedReplyDispatchLoadParams = {
   agentId: string;
   abortSignal?: AbortSignal;
   demand?: "interactive" | "scheduled";
+  waitForReplacement?: (pending: Promise<void>, signal?: AbortSignal) => Promise<void>;
   onRuntimeLease?: (lease: PreparedModelRuntimeLease) => void;
 };
 
@@ -163,6 +164,13 @@ export class PreparedReplyDispatchPublicationOwner {
         assertPreparedModelRuntimeAdmissionCanWait();
       } else if (pendingOwner?.pending) {
         assertPreparedModelRuntimeAdmissionCanWait(pendingOwner);
+      }
+      if (replacement && params.waitForReplacement) {
+        await params.waitForReplacement(
+          racePromiseWithAbortSignal(replacement, abortSignal),
+          abortSignal,
+        );
+        continue;
       }
       if (!demandPrepared) {
         await this.host.ensureReady(params);
