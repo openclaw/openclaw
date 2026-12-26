@@ -364,89 +364,40 @@ describe("memory-core plugin runtime registration", () => {
     expect(ownerTool.parameters).toHaveProperty("properties.senderScope.default", "sender");
   });
 
-  it.each<{ access: string; switched: boolean; folder?: string; limits: OpenClawConfig }>([
-    { access: "full file access", switched: true, limits: {} },
-    {
-      access: "workspace-only file access",
-      switched: false,
-      limits: { tools: { fs: { workspaceOnly: true } } },
-    },
-    {
-      access: "workspace-only file access and the folder inside its workspace",
-      switched: true,
-      folder: "notes",
-      limits: { tools: { fs: { workspaceOnly: true } } },
-    },
-    {
-      access: "workspace-only file access and a relative folder outside its workspace",
-      switched: false,
-      folder: "../notes",
-      limits: { tools: { fs: { workspaceOnly: true } } },
-    },
-    {
-      access: "its own full file access over a workspace-only default",
-      switched: true,
-      limits: {
-        tools: { fs: { workspaceOnly: true } },
-        agents: { entries: { main: { tools: { fs: { workspaceOnly: false } } } } },
+  it("switches agents that search past chats using the saved config while a reload is pending", async () => {
+    const workspace = tempDirs.make("openclaw-knowledge-switch-");
+    const saved: OpenClawConfig = {
+      memory: {
+        search: { sources: ["memory", "sessions"], experimental: { sessionMemory: true } },
       },
-    },
-    {
-      access: "a sandbox",
-      switched: false,
-      limits: { agents: { defaults: { sandbox: { mode: "all" } } } },
-    },
-    {
-      access: "a sandbox and the folder inside its workspace",
-      switched: true,
-      folder: "notes",
-      limits: { agents: { defaults: { sandbox: { mode: "all" } } } },
-    },
-  ])(
-    "uses saved settings for an agent that searches past chats and an extra folder with $access",
-    async ({ switched, folder = "/shared/openclaw-missing-notes", limits }) => {
-      const workspace = tempDirs.make("openclaw-knowledge-switch-");
-      const saved: OpenClawConfig = {
-        ...limits,
-        memory: {
-          search: {
-            sources: ["memory", "sessions"],
-            experimental: { sessionMemory: true },
-            extraPaths: [folder],
-          },
-        },
-      };
-      const runtime = createPluginRuntimeMock({
-        ...hostRuntime,
-        agent: { resolveAgentWorkspaceDir: () => workspace },
-        config: { mutateConfigFile: vi.fn(async ({ mutate }) => mutate(saved)) },
-      });
-      const registerGatewayMethod = vi.fn();
-      captureCapability({ config: indexConfig("memory-core"), registerGatewayMethod, runtime });
-      const start = registerGatewayMethod.mock.calls.find(
-        ([name]) => name === "memory.knowledgeImport.start",
-      )?.[1];
-      readForWrite.mockResolvedValueOnce({
-        snapshot: { valid: true, hash: "saved", runtimeConfig: saved },
-      });
-      const respond = vi.fn();
-      const request = start({
-        context: {
-          getRuntimeConfig: () => ({ gateway: { reload: { mode: "off" } } }),
-          configRevisionProjector: { projectRawHash: (hash: string) => hash },
-        },
-        params: { baseHash: "saved" },
-        respond,
-      });
-      if (switched) {
-        await request;
-        expect(respond).toHaveBeenCalledWith(true, { blocked: null });
-      } else {
-        await expect(request).rejects.toThrow("can’t read every configured memory folder");
-      }
-      expect(saved.plugins?.slots?.memory).toBe(switched ? "knowledge" : undefined);
-    },
-  );
+    };
+    const mutateConfigFile = vi.fn(async ({ mutate }) => mutate(saved));
+    const runtime = createPluginRuntimeMock({
+      ...hostRuntime,
+      agent: { resolveAgentWorkspaceDir: () => workspace },
+      config: { mutateConfigFile },
+    });
+    const registerGatewayMethod = vi.fn();
+    captureCapability({ config: indexConfig("memory-core"), registerGatewayMethod, runtime });
+    const start = registerGatewayMethod.mock.calls.find(
+      ([name]) => name === "memory.knowledgeImport.start",
+    )?.[1];
+    readForWrite.mockResolvedValueOnce({
+      snapshot: { valid: true, hash: "saved", runtimeConfig: saved },
+    });
+    const respond = vi.fn();
+    await start({
+      context: {
+        getRuntimeConfig: () => ({ gateway: { reload: { mode: "off" } } }),
+        configRevisionProjector: { projectRawHash: (hash: string) => hash },
+      },
+      params: { baseHash: "saved" },
+      respond,
+    });
+    expect(respond).toHaveBeenCalledWith(true, { blocked: null });
+    expect(saved.plugins?.slots?.memory).toBe("knowledge");
+    expect(saved.memory?.search?.sources).toEqual(["memory", "sessions"]);
+  });
 
   it("leaves cold-start indexing demand-driven until a manager has run", async () => {
     const config = indexConfig("memory-core");

@@ -47,8 +47,8 @@ recall from past private chats through **Remember across conversations**.
 Past chats aren't imported. Agents can still find them by their words, except
 chats idle for more than 30 days.
 
-The guided switch keeps Memory Core on if changes require a restart, an agent
-can't read a configured extra path, or an agent's memory includes non-text files. It imports notes from the same folders
+The guided switch keeps Memory Core on if changes require a restart
+or an agent's memory includes non-text files. It imports notes from the same folders
 as Memory Core, including configured extra paths, even when memory search is off.
 File exclusions still apply. Profile instructions in `USER.md` still load separately at the start of a session.
 

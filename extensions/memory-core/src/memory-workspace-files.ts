@@ -1,15 +1,11 @@
 import type { Dirent, Stats } from "node:fs";
 import fs from "node:fs/promises";
-import type { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import {
   getAgentWorkspaceAccess,
   WorkspaceAccessUnavailableError,
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { isPathInside } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   listMemoryFiles,
-  normalizeExtraMemoryPathEntries,
   type MemoryWorkspaceFiles,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
@@ -88,19 +84,3 @@ export const listWorkspaceMemoryFiles: typeof listMemoryFiles = async (workspace
   }
   return await access.memoryFiles.listFiles(workspaceDir, ...args);
 };
-
-export function importCanReadExtraFolders(
-  config: OpenClawConfig,
-  agent: ReturnType<typeof resolveAgentConfig>,
-  workspaceDir: string,
-  extraPaths: Parameters<typeof listMemoryFiles>[1],
-): boolean {
-  const workspaceOnly = agent?.tools?.fs?.workspaceOnly ?? config.tools?.fs?.workspaceOnly;
-  const sandboxed = (agent?.sandbox?.mode ?? config.agents?.defaults?.sandbox?.mode) === "all";
-  return (
-    (workspaceOnly !== true && !sandboxed) ||
-    normalizeExtraMemoryPathEntries(workspaceDir, extraPaths).every((entry) =>
-      isPathInside(workspaceDir, entry.path),
-    )
-  );
-}
