@@ -4,11 +4,15 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { getResourceProfile } from "../infra/gateway-resource-profile.js";
 import { hasPendingGatewayRestart } from "../infra/restart-pending.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { getPendingAgentDeletionWorkAdmissionReason } from "../sessions/session-agent-work-admission.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { withAgentRosterFactsBatch } from "./agent-scope-config.js";
 import { PreparedModelRuntimeRecoveryError } from "./prepared-model-runtime-admission-errors.js";
 import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
-import { listConfiguredOwnerInputs } from "./prepared-model-runtime.configured.js";
+import {
+  listConfiguredOwnerInputs,
+  resolveConfiguredOwnerInput,
+} from "./prepared-model-runtime.configured.js";
 import {
   capturePreparedModelRuntimeRefreshError,
   PreparedModelRuntimePublicationSupersededError,
@@ -95,11 +99,9 @@ export function isPreparedModelRuntimeOwnerInRefreshScope(
   return !owner.input.agentId || agentIds.has(owner.input.agentId);
 }
 
-export function listConfiguredRefreshInputs(
-  config: OpenClawConfig,
-  options: PreparedModelRuntimeRefreshOptions,
+function collectPreservedWorkspacesByAgentDir(
   owners: Map<string, PreparedModelRuntimeOwner>,
-): PreparedModelRuntimeInput[] {
+): Map<string, Map<string, string>> {
   const preservedWorkspaceByAgentDir = new Map<string, Map<string, string>>();
   for (const owner of owners.values()) {
     const { agentDir, agentId, preserveWorkspaceDirOnRefresh, workspaceDir } = owner.input;
@@ -120,6 +122,36 @@ export function listConfiguredRefreshInputs(
       workspacesByDir.set(agentDir, workspaceDir);
     }
   }
+  return preservedWorkspaceByAgentDir;
+}
+
+export function resolveConfiguredRefreshInput(
+  config: OpenClawConfig,
+  agentId: string,
+  options: PreparedModelRuntimeRefreshOptions,
+  owners: Map<string, PreparedModelRuntimeOwner>,
+): PreparedModelRuntimeInput {
+  const preservedWorkspaceByAgentDir = collectPreservedWorkspacesByAgentDir(owners);
+  return withAgentRosterFactsBatch(config, () =>
+    normalizePreparedModelRuntimeInput(
+      resolveConfiguredOwnerInput(
+        config,
+        agentId,
+        options.defaultWorkspaceDir,
+        options.allowGatewaySubagentBinding,
+        preservedWorkspaceByAgentDir,
+        options.pluginMetadataSnapshot,
+      ),
+    ),
+  );
+}
+
+export function listConfiguredRefreshInputs(
+  config: OpenClawConfig,
+  options: PreparedModelRuntimeRefreshOptions,
+  owners: Map<string, PreparedModelRuntimeOwner>,
+): PreparedModelRuntimeInput[] {
+  const preservedWorkspaceByAgentDir = collectPreservedWorkspacesByAgentDir(owners);
   return withAgentRosterFactsBatch(config, () =>
     listConfiguredOwnerInputs(
       config,
@@ -315,6 +347,13 @@ export function createPreparedModelRuntimeRecovery(host: {
     if (!owner || !recovery) {
       return;
     }
+    const deletionReason = getPendingAgentDeletionWorkAdmissionReason({
+      agentId: owner.input.agentId ?? agentId,
+      env: owner.input.env,
+    });
+    if (deletionReason) {
+      throw deletionReason;
+    }
     const assertLifetime = host.captureLifetime();
     if (recovery.pending) {
       assertPreparedModelRuntimeAdmissionCanWait();
@@ -362,12 +401,16 @@ export function createPreparedModelRuntimeRecovery(host: {
     const affected = [...host.owners.values()].filter(
       (candidate) => candidate.catalogRecovery === recovery,
     );
+    const pluginMetadataSnapshot =
+      "pluginMetadataSnapshot" in recovery
+        ? recovery.pluginMetadataSnapshot
+        : owner.snapshot?.metadataSnapshot;
     const publication = host
       .publish(owner.input.config, {
         catalogMode: owner.catalogMode,
         allowGatewaySubagentBinding: owner.input.allowGatewaySubagentBinding,
         agentIds: new Set(affected.flatMap((candidate) => candidate.input.agentId ?? [])),
-        pluginMetadataSnapshot: owner.snapshot?.metadataSnapshot,
+        pluginMetadataSnapshot,
         isPublicationCurrent: () =>
           host.canRecover() && host.owners.get(ownerKey(owner.input)) === owner,
       })

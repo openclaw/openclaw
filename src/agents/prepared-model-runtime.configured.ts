@@ -303,6 +303,60 @@ function findPreparedProviderStaticCatalogModel(params: {
   return undefined;
 }
 
+export function resolveConfiguredOwnerInput(
+  config: OpenClawConfig,
+  agentId: string,
+  defaultWorkspaceDir?: string,
+  allowGatewaySubagentBinding?: boolean,
+  preservedWorkspaceByAgentDir?: ReadonlyMap<string, ReadonlyMap<string, string>>,
+  pluginMetadataSnapshot?: PluginMetadataSnapshot,
+): PreparedModelRuntimeInput {
+  const compatibilityAgentId = tryResolveLegacyCompatibilityAgentId(config);
+  const inheritedAuthDir = resolveLegacyInheritedAuthDir(config);
+  const agentDir = resolveAgentDir(config, agentId);
+  const launchWorkspaceDir =
+    preservedWorkspaceByAgentDir?.get(agentId)?.get(agentDir) ??
+    (agentId === compatibilityAgentId ? defaultWorkspaceDir : undefined);
+  const preserveWorkspaceDirOnRefresh =
+    launchWorkspaceDir &&
+    !resolveAgentEntry(config, agentId)?.workspace?.trim() &&
+    !config.agents?.defaults?.workspace?.trim();
+  const workspaceDir = preserveWorkspaceDirOnRefresh
+    ? launchWorkspaceDir
+    : resolveAgentWorkspaceDir(config, agentId);
+  const configured = resolveDefaultModelForAgent({
+    cfg: config,
+    agentId,
+    manifestPlugins: pluginMetadataSnapshot,
+  });
+  const input: PreparedModelRuntimeInput = {
+    agentId,
+    agentDir,
+    config,
+    inheritedAuthDir,
+    workspaceDir,
+    runtimePluginSelections: resolveModelCandidateChain({
+      cfg: config,
+      agentId,
+      ...resolvePreparedModelFallbackInputs(config, agentId),
+      provider: configured?.provider,
+      model: configured?.model,
+      requestedRouteResolution: "resolved",
+    }).map((candidate) => ({
+      provider: candidate.provider,
+      modelId: candidate.model,
+      agentId,
+    })),
+  };
+  if (allowGatewaySubagentBinding === true) {
+    input.allowGatewaySubagentBinding = true;
+  }
+  if (preserveWorkspaceDirOnRefresh) {
+    input.preserveWorkspaceDirOnRefresh = true;
+  }
+  return input;
+}
+
 export function listConfiguredOwnerInputs(
   config: OpenClawConfig,
   defaultWorkspaceDir?: string,
@@ -310,8 +364,6 @@ export function listConfiguredOwnerInputs(
   preservedWorkspaceByAgentDir?: ReadonlyMap<string, ReadonlyMap<string, string>>,
   pluginMetadataSnapshot?: PluginMetadataSnapshot,
 ): PreparedModelRuntimeInput[] {
-  const compatibilityAgentId = tryResolveLegacyCompatibilityAgentId(config);
-  const inheritedAuthDir = resolveLegacyInheritedAuthDir(config);
   const statePath = resolveOpenClawStateSqlitePath();
   return listAgentIds(config)
     .filter((agentId) => {
@@ -322,48 +374,14 @@ export function listConfiguredOwnerInputs(
         !readAgentDatabaseReadAdmissionRefusal(agentId)
       );
     })
-    .map((agentId) => {
-      const agentDir = resolveAgentDir(config, agentId);
-      const launchWorkspaceDir =
-        preservedWorkspaceByAgentDir?.get(agentId)?.get(agentDir) ??
-        (agentId === compatibilityAgentId ? defaultWorkspaceDir : undefined);
-      const preserveWorkspaceDirOnRefresh =
-        launchWorkspaceDir &&
-        !resolveAgentEntry(config, agentId)?.workspace?.trim() &&
-        !config.agents?.defaults?.workspace?.trim();
-      const workspaceDir = preserveWorkspaceDirOnRefresh
-        ? launchWorkspaceDir
-        : resolveAgentWorkspaceDir(config, agentId);
-      const configured = resolveDefaultModelForAgent({
-        cfg: config,
-        agentId,
-        manifestPlugins: pluginMetadataSnapshot,
-      });
-      const input: PreparedModelRuntimeInput = {
-        agentId,
-        agentDir,
+    .map((agentId) =>
+      resolveConfiguredOwnerInput(
         config,
-        inheritedAuthDir,
-        workspaceDir,
-        runtimePluginSelections: resolveModelCandidateChain({
-          cfg: config,
-          agentId,
-          ...resolvePreparedModelFallbackInputs(config, agentId),
-          provider: configured?.provider,
-          model: configured?.model,
-          requestedRouteResolution: "resolved",
-        }).map((candidate) => ({
-          provider: candidate.provider,
-          modelId: candidate.model,
-          agentId,
-        })),
-      };
-      if (allowGatewaySubagentBinding === true) {
-        input.allowGatewaySubagentBinding = true;
-      }
-      if (preserveWorkspaceDirOnRefresh) {
-        input.preserveWorkspaceDirOnRefresh = true;
-      }
-      return input;
-    });
+        agentId,
+        defaultWorkspaceDir,
+        allowGatewaySubagentBinding,
+        preservedWorkspaceByAgentDir,
+        pluginMetadataSnapshot,
+      ),
+    );
 }

@@ -1,6 +1,8 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { hasPendingAgentDeletionWorkAdmission } from "../sessions/session-agent-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveAuthProfileDatabaseOwnerId } from "./auth-profiles/sqlite.js";
 import { resolvePublishedModelCatalogOwner } from "./prepared-model-catalog-owner.js";
 import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "./prepared-model-runtime-auth.js";
@@ -45,11 +47,21 @@ export function projectReplyDispatchRuntime(
   });
 }
 
+function isUnpublishedDeletionPendingOwner(owner: PreparedModelRuntimeOwner): boolean {
+  if (owner.snapshot && !owner.needsRefresh && !owner.pending) {
+    return false;
+  }
+  const agentId = owner.input.agentId ?? resolveAuthProfileDatabaseOwnerId(owner.input.agentDir);
+  return hasPendingAgentDeletionWorkAdmission({ agentId, env: owner.input.env });
+}
+
 function buildReplyDispatchPublication(
   owners: Iterable<PreparedModelRuntimeOwner>,
 ): readonly PreparedReplyDispatchRuntime[] {
   const runtimes = [...owners]
-    .filter((owner) => owner.provenance === "configured")
+    .filter(
+      (owner) => owner.provenance === "configured" && !isUnpublishedDeletionPendingOwner(owner),
+    )
     .map((runtimeOwner) => {
       if (!runtimeOwner.snapshot || runtimeOwner.needsRefresh || runtimeOwner.pending) {
         throw new PreparedModelRuntimeOwnerNotPublishedError(
