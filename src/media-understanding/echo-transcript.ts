@@ -1,8 +1,13 @@
 import { createHash } from "node:crypto";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveConversationBindingContextFromMessage } from "../auto-reply/reply/conversation-binding-input.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
+import type { HistoryDestinationSessionContext } from "../infra/outbound/session-context.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
+import { readBindingSelection } from "../sessions/binding-selection.js";
+import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { isDeliverableMessageChannel } from "../utils/message-channel.js";
 
@@ -18,6 +23,45 @@ const TELEGRAM_TRANSCRIPT_ECHO_COMPLETION_RETENTION = {
   maxAgeMs: 24 * 60 * 60_000,
   maxEntries: 2_000,
 } as const;
+
+const capturedHistorySessions = new WeakMap<
+  MsgContext,
+  Promise<HistoryDestinationSessionContext | undefined>
+>();
+
+/** Reads the binding that routed this turn before slow transcription can outlive it. */
+export async function captureEchoHistorySession(cfg: OpenClawConfig, ctx: MsgContext) {
+  const captured = resolveEchoHistorySession(cfg, ctx);
+  capturedHistorySessions.set(ctx, captured);
+  await captured;
+}
+
+async function resolveEchoHistorySession(
+  cfg: OpenClawConfig,
+  ctx: MsgContext,
+): Promise<HistoryDestinationSessionContext | undefined> {
+  const historySessionKey = ctx.SessionKey;
+  const channel = normalizeLowercaseStringOrEmpty(ctx.Provider ?? ctx.Surface);
+  if (
+    channel !== "telegram" ||
+    !historySessionKey ||
+    !parseAgentSessionKey(historySessionKey) ||
+    isAcpSessionKey(historySessionKey)
+  ) {
+    return undefined;
+  }
+  try {
+    const conversation = resolveConversationBindingContextFromMessage({ cfg, ctx });
+    if (!conversation) {
+      return { historySessionKey };
+    }
+    const boundSessionKey = await readBindingSelection(conversation);
+    return { historySessionKey, historySource: { conversation, boundSessionKey } };
+  } catch (err) {
+    logVerbose(`media: echo-transcript history session unknown: ${String(err)}`);
+    return { historySessionKey, historySource: null };
+  }
+}
 
 export async function sendTranscriptEcho(params: {
   ctx: MsgContext;
@@ -72,6 +116,11 @@ export async function sendTranscriptEcho(params: {
     }
   }
 
+  const session =
+    normalizedChannel === "telegram"
+      ? await (capturedHistorySessions.get(ctx) ?? resolveEchoHistorySession(cfg, ctx))
+      : undefined;
+
   try {
     const { sendDurableMessageBatchCore } = await loadMessageRuntime();
     const send = await sendDurableMessageBatchCore({
@@ -81,6 +130,7 @@ export async function sendTranscriptEcho(params: {
       accountId: ctx.AccountId ?? undefined,
       threadId: ctx.MessageThreadId ?? undefined,
       payloads: [{ text }],
+      ...(session ? { session } : {}),
       bestEffort: !deliveryIntentId,
       durability: deliveryIntentId ? "required" : "best_effort",
       ...(deliveryIntentId

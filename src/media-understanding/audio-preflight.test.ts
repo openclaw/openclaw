@@ -18,6 +18,7 @@ vi.mock("./runner.js", async (importOriginal) => ({
 
 vi.mock("./echo-transcript.js", () => ({
   DEFAULT_ECHO_TRANSCRIPT_FORMAT: '📝 "{transcript}"',
+  captureEchoHistorySession: async () => {},
   sendTranscriptEcho: (...args: unknown[]) => sendTranscriptEchoMock(...args),
 }));
 

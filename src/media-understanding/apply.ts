@@ -22,7 +22,11 @@ import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { normalizeMediaFacts } from "../media/media-facts.js";
 import { resolveAttachmentKind } from "./attachments.normalize.js";
 import { selectAttachments } from "./attachments.select.js";
-import { DEFAULT_ECHO_TRANSCRIPT_FORMAT, sendTranscriptEcho } from "./echo-transcript.js";
+import {
+  captureEchoHistorySession,
+  DEFAULT_ECHO_TRANSCRIPT_FORMAT,
+  sendTranscriptEcho,
+} from "./echo-transcript.js";
 import type { ExtractedFileImage } from "./extracted-file-images.js";
 import { extractFileContext } from "./file-context.js";
 import { resolveFileExtractionLimits } from "./file-extraction-limits.js";
@@ -89,6 +93,9 @@ export async function applyMediaUnderstanding(params: {
   const cache = createScopedMediaAttachmentCache(attachments, params);
 
   try {
+    if (cfg.tools?.media?.audio?.echoTranscript) {
+      await captureEchoHistorySession(cfg, ctx);
+    }
     const results = await pMap(
       params.processingMode === "files-only"
         ? []
