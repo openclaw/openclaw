@@ -24,6 +24,8 @@ Onboarding names the device from its iOS device idiom, so an iPad keeps iPad wor
 
 - Navigation uses the root view's available width and size classes, not the device type or orientation. Regular width and height with at least 800pt available default to a persistent sidebar (300pt sidebar plus at least 500pt detail), including expanded iPhone Duo windows. Compact space and accessibility text sizes use a drawer. The sidebar grows only to 320pt.
 - Hiding the persistent sidebar is remembered while the window narrows and widens. Entering a compact window closes the drawer; keyboard appearance does not change navigation mode.
+- An opened widget, code block, JSON or diagram follows the same space rules. Beside a persistent sidebar's space it takes half the window next to the chat; the sidebar steps aside unless sidebar, chat and artifact each stay readable. In a drawer layout a widget covers the window and the others open in a sheet. The live page moves between its row, the pane and the cover without reloading. Narrowing the window mid-message keeps the chat in front.
+- Where the system places toolbar items in a vertical bar, as on the closed iPhone Duo, the drawer fills the window beside that bar.
 - The detail view stays mounted across navigation layout changes. In regular width and height, native Chat messages, composer, and progress content use a centered column capped at 760pt within the remaining detail space. Assistant answers, including streaming output, use this shared column instead of a nested 560pt cap. Detail-pane margins grow from 12pt to 24pt with available width. Compact space, including narrow iPad windows, uses compact chat spacing. User bubbles retain their 560pt maximum.
 
 ## Talk microphone mute

@@ -61,14 +61,15 @@ For one Gateway with up to 13 agents, allow at least 40 connections for the runt
 
 ## Configure the engine
 
-| Key                                  | Type                                    | Default             | Meaning                                                                                                                                                          |
-| ------------------------------------ | --------------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `database.engine`                    | `"sqlite"` \| `"postgres"`              | `"sqlite"`          | Default engine. Changing it does not move data.                                                                                                                  |
-| `database.families.<id>.engine`      | `"sqlite"` \| `"postgres"`              | Inherit             | Override for `state`, `agent`, `workboard`, `logbook` or `team-reports`. See [mixed engines](#mixed-engines).                                                    |
-| `database.postgres.connection`       | DSN string or env/file/exec SecretRef   | None                | Required when any family uses PostgreSQL.                                                                                                                        |
-| `database.postgres.schemaPrefix`     | string                                  | `"openclaw"`        | Prefix for new schemas: 1–27 lowercase letters, digits or underscores, starting with a letter or underscore, but not `pg` or `pg_`. Existing stores keep theirs. |
-| `database.postgres.recoveryCaptures` | `"portable"` \| `"server"`              | `"portable"`        | Where [rollback copies](#server-recovery-captures) are kept.                                                                                                     |
-| `database.postgres.ownership`        | `"state-directory"` \| `"installation"` | `"state-directory"` | See [Gateway ownership](#gateway-ownership-in-postgresql).                                                                                                       |
+| Key                                          | Type                                    | Default             | Meaning                                                                                                                                                          |
+| -------------------------------------------- | --------------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `database.engine`                            | `"sqlite"` \| `"postgres"`              | `"sqlite"`          | Default engine. Changing it does not move data.                                                                                                                  |
+| `database.families.<id>.engine`              | `"sqlite"` \| `"postgres"`              | Inherit             | Override for `state`, `agent`, `workboard`, `logbook` or `team-reports`. See [mixed engines](#mixed-engines).                                                    |
+| `database.postgres.connection`               | DSN string or env/file/exec SecretRef   | None                | Required when any family uses PostgreSQL.                                                                                                                        |
+| `database.postgres.schemaPrefix`             | string                                  | `"openclaw"`        | Prefix for new schemas: 1–27 lowercase letters, digits or underscores, starting with a letter or underscore, but not `pg` or `pg_`. Existing stores keep theirs. |
+| `database.postgres.recoveryCaptures`         | `"portable"` \| `"server"`              | `"portable"`        | Where [rollback copies](#server-recovery-captures) are kept.                                                                                                     |
+| `database.postgres.recoveryCaptureRetention` | `{ maxEntries?, maxAgeDays? }`          | Keep all            | Per-store [Doctor retention](#doctor-capture-retention).                                                                                                         |
+| `database.postgres.ownership`                | `"state-directory"` \| `"installation"` | `"state-directory"` | See [Gateway ownership](#gateway-ownership-in-postgresql).                                                                                                       |
 
 ```json5
 {
@@ -343,19 +344,17 @@ Both output directories must be new and outside the state and config directories
 
 ### Capture both server data and local state
 
-You can run this while the Gateway is up or stopped:
+Online or offline:
 
 ```bash
 openclaw backup create --output ~/Backups/openclaw --verify
 ```
 
-The archive holds local files, config, and each store's anchor and rows. It can contain credentials, so protect it.
+Protect this archive of files, config, anchors, rows and possible credentials.
 
-- A server dump alone, or an anchor alone, is not a backup.
-- The connection secret is not in the store exports. Keep a copy of it.
-- Private plugin databases need their own backup. Copy [Knowledge](/plugins/manifest/surfaces#backupresources-reference) data while the Gateway is stopped.
-- Install the same plugins before you restore.
-- `openclaw backup sqlite` does not work with PostgreSQL stores.
+- Server dumps, anchors or `openclaw backup sqlite` alone cannot restore PostgreSQL stores.
+- Save connection secrets separately. Store exports omit them.
+- Back up private plugin databases separately, including [Knowledge](/plugins/manifest/surfaces#backupresources-reference) with the Gateway stopped. Reinstall matching plugins before restoring.
 
 ### Physical backups and primary replacement
 
@@ -368,16 +367,14 @@ openclaw backup verify <archive>
 openclaw backup restore <archive> --target <directory>
 ```
 
-Restore unpacks into a new directory and imports every store into new schemas. The original schemas are not changed. Keep them until you are sure the restore works.
-
-The archive's own config is used. Point its connection secret at the recovery server first, or pass `--postgres-connection-env <NAME>`.
+Point the archived config’s connection secret at the recovery server or pass `--postgres-connection-env <NAME>`. Keep originals untouched until you verify the new directory and schemas.
 
 #### Run an isolated restore drill
 
-You can test a restore while the Gateway runs.
+The Gateway can keep running.
 
-1. [Create a staging database and role](#provision-a-database-and-runtime-role), and export its DSN as `STAGING_PG_DSN`. If the archived config limits which variables may hold secrets, that name must be allowed.
-2. Restore a trusted archive outside the installation's directories:
+1. [Provision staging](#provision-a-database-and-runtime-role). Export its DSN as `STAGING_PG_DSN`, allowed by the archived config’s secret policy.
+2. Restore a trusted archive outside the installation:
 
    ```bash
    archive=/path/to/trusted-backup.tar.gz
@@ -390,7 +387,7 @@ You can test a restore while the Gateway runs.
        --postgres-connection-env STAGING_PG_DSN
    ```
 
-3. Inspect the result. Do not start it: its config still points at the original database.
+3. Inspect without starting: the config still targets production.
 
 ### Recover a retained agent store
 
@@ -436,14 +433,12 @@ To recover:
 
 <a id="updates-and-target-compatibility" />
 
-1. Back up first, and keep a copy off the database server. A migration at an ordinary Gateway start saves no copy.
-2. Run `openclaw update`. It checks that the new version supports your engines before it changes anything (`--dry-run` does not check this). If it does not support them, stay on your version or [move back to SQLite](#roll-back-to-sqlite).
-3. The Gateway migrates the schemas in place at the next start. With `--no-restart`, that is when you restart it. The migration can take a while and needs disk space for new search indexes.
+1. Back up off-server before migrating.
+2. `openclaw update` checks engine compatibility; `--dry-run`, npm, pnpm and Homebrew don’t. If incompatible, keep your version or [switch to SQLite](#roll-back-to-sqlite). Switch before package-manager downgrades.
+3. Restart migrates in place (manually with `--no-restart`). Budget time and disk for indexing.
 
-- Installing with npm, pnpm or Homebrew skips the check. Move back to SQLite before you downgrade that way.
-- A schema migration cannot be undone by reinstalling an older version. You need the backup and the matching version.
-- To migrate offline, stop the Gateway and run the new version's `openclaw doctor --fix`. It makes a copy first (`.postgres.bak`). `openclaw update repair` applies the same migrations.
-- If a store reports a missing migration, a newer schema or drift, use a compatible version or restore a backup. Never edit version data or delete schemas.
+- Offline, stop the Gateway. The new `openclaw doctor --fix` saves a `.postgres.bak` before migrating. `openclaw update repair` applies identical migrations.
+- To undo migrations, restore a matching backup and version. Missing migrations, newer schemas or drift require compatible software or restoration. Never edit versions or delete schemas.
 
 For failed updates, see [Repair and recovery](/cli/update/repair-and-recovery).
 
@@ -459,12 +454,25 @@ After a PostgreSQL major-version upgrade, run `REINDEX` on the `idx_memory_index
 
 ### Server recovery captures
 
-Ordinary restarts do not clone unchanged stores. When an upgrade raises the minimum reader version, the Gateway copies each affected PostgreSQL store into a `restore_<uuid>` schema on the same server for rollback, even with `database.postgres.recoveryCaptures: "portable"`. Budget disk space and WAL for rows and indexes. Temporary `openclaw_check_<uuid>` and `port_verify_<uuid>` schemas check definitions without copying rows.
+Restarts don’t clone unchanged stores. If the minimum reader version rises, the Gateway copies affected stores into same-server `restore_<uuid>` schemas for rollback, even with `database.postgres.recoveryCaptures: "portable"`. Budget disk and WAL for rows and indexes. Temporary `openclaw_check_<uuid>` and `port_verify_<uuid>` schemas check definitions without copying rows.
 
-Separately, Doctor and pre-migration update snapshots default to local exports. `recoveryCaptures: "server"` keeps those copies in PostgreSQL except for shared-state update snapshots. Keep a separate [backup](#capture-both-server-data-and-local-state).
+Doctor and pre-migration update snapshots default to local exports. `recoveryCaptures: "server"` keeps them in PostgreSQL except shared-state update snapshots. Successful updates retire their snapshots. Keep a separate [backup](#capture-both-server-data-and-local-state). Remove unsupported settings before downgrading.
 
-- Successful updates retire their snapshots. To remove a Doctor copy, delete its local directory. Never drop schemas by prefix: a restored store can be live.
-- Remove the setting before downgrading to an unsupported version.
+#### Doctor capture retention
+
+Set `recoveryCaptureRetention.maxEntries` (minimum 2), `maxAgeDays` or both. Each store’s first verified and latest copies per run count but survive both limits. Doctor warns and skips unverifiable copies. Ownership or anchor changes stop cleanup.
+
+Retirement requires `track_counts=on`; reclaiming orphans doesn’t. Automatic limits require standalone Doctor, server captures, two connections and directory sync. Single-connection lock waits: one second.
+
+Startup, update and legacy copies don’t count. [Review legacy copies](/cli/backup#review-historical-postgresql-copies) with `openclaw backup cleanup-postgres --dry-run`. Match `openclawCapture.captureId` in `\dn+ restore_*` to `*.pre-startup-migration-<captureId>.postgres.bak`. Stop writers before deleting directories. Doctor can reclaim orphans on the next capture. Never drop by prefix: restored stores can be live.
+
+**Before downgrading**, stop writers. Older Doctors can delete recoverable schemas after interrupted retirement.
+
+1. Check beside each anchor for `*.postgres.bak.retiring-<schema>` and in `\dn+ restore_*` for `"retiring":true`.
+2. **Keep:** Remove `recoveryCaptureRetention`. Only with intact `manifest.json` and `anchor.sqlite` and an unflagged matching schema, strip `.retiring-<schema>` without overwriting. Otherwise seek recovery help before retrying.
+3. **Delete:** Keep server captures enabled. Resolve `PostgreSQL recovery cleanup pending` warnings. Run the current `openclaw doctor --fix` even without migrations.
+4. After a local commit, retries may omit `Removed pre-migration PostgreSQL backup`. Once replication recovers, verify the staged directory is gone and `\dn+ <schema>` on the primary finds no match.
+5. **Recheck both. Never downgrade while either remains.**
 
 ### Timeouts and durability
 
@@ -477,9 +485,9 @@ These limits are fixed and override role, database and DSN settings:
 | `statement_timeout`                                                     | 90 seconds |
 | `statement_timeout` for migrations, search rebuilds, ports and restores | 1 hour     |
 
-After a timeout, check server load, locks, network and storage before you retry.
+After timeouts, check load, locks, network and storage before retrying.
 
-OpenClaw uses the server's `synchronous_commit`. The default `on` is safe. With `ALTER ROLE <openclaw_role> SET synchronous_commit = off`, writes are faster, but a server crash can lose recent ones.
+Manual cleanup respects `synchronous_commit`. Automatic retirement preserves `remote_apply`, otherwise uses `on`. If confirmation stalls, restore replication and rerun `openclaw doctor --fix`. Using `off` risks losing recent writes.
 
 ## Search on PostgreSQL
 
