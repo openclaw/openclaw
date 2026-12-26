@@ -105,6 +105,15 @@ it("delivers a complete inline code span before a native tool call", async () =>
   expect(output.content).toEqual([text("Checking `status`"), nativeCall]);
 });
 
+it("settles text held for an unclosed code span before a native tool call", async () => {
+  const { output } = await runDsml([
+    makeCompletionsChunk({ content: "Checking `x </|DSML|parameter> status" }),
+    makeCompletionsChunk({ tool_calls: [nativeTool] }, "tool_calls"),
+  ]);
+
+  expect(output.content).toEqual([text("Checking `x  status"), nativeCall]);
+});
+
 it.each(["tool_calls", "calls", " calls"])(
   "recovers streamed DSML %s parameter tool calls",
   async (kind) => {

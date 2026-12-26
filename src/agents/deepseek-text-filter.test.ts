@@ -103,6 +103,26 @@ describe("createDeepSeekTextFilter", () => {
       expected: "Note \\` after",
     },
     {
+      name: "long opener split before its closing quote",
+      chunks: [
+        `Before <|DSML|invoke name="echo" label="${"a".repeat(1024)}`,
+        '">42</|DSML|invoke> after',
+      ],
+      expected: "Before  after",
+    },
+    {
+      name: "close quoted inside a nested tag attribute",
+      chunks: [
+        'Before <|DSML|invoke name="echo"><|DSML|parameter name="x" label="</|DSML|invoke>">42</|DSML|parameter></|DSML|invoke> after',
+      ],
+      expected: "Before  after",
+    },
+    {
+      name: "orphan close indented after a hidden block",
+      chunks: ["<|DSML|tool_use_error>x</|DSML|tool_use_error>    </|DSML|parameter> after"],
+      expected: "     after",
+    },
+    {
       name: "closing tag cut at stream end",
       chunks: ["Your laundry is folded.</｜｜DSM", "L｜｜ param"],
       expected: "Your laundry is folded.",
@@ -134,6 +154,7 @@ describe("createDeepSeekTextFilter", () => {
     "The marker <|DSML| calls for a wrapper.",
     "Use `<|DSML|invoke>` to start an invocation.",
     "```\n```literal\n</|DSML|parameter>\n```",
+    "```xml\n<|DSML|inv",
     'Example:\n\n```xml\n<|DSML|invoke name="exec"><|DSML|parameter name="command">ls</|DSML|parameter></|DSML|invoke>\n```\n\nDone.',
   ])("keeps prose that is not a DSML tag: %s", (prose) => {
     expect(filteredText([prose])).toBe(prose);

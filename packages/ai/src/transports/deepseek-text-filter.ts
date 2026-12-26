@@ -20,22 +20,21 @@ const PARTIAL_ATTRIBUTES_RE = new RegExp(
   `^(?:${ATTRIBUTE})*(?:\\s+(?:[A-Za-z_][\\w-]*(?:=(?:"[^"]*|'[^']*|[^\\s"'<>]*))?)?)?$`,
 );
 const PARTIAL_CLOSE_RE = /^\s*$/;
-const MAX_PARTIAL_TAG_LENGTH = 1_024;
 
-type DsmlClose = { prefix: string; pattern: RegExp };
+type DsmlTag = { index: number; length: number; closing: boolean; marker: string; name: string };
+type CodeDecision = "code" | "text" | "pending";
 
-function findDsmlTag(text: string) {
+function findDsmlTag(text: string, matches: (tag: DsmlTag) => boolean = () => true) {
   DSML_TAG_RE.lastIndex = 0;
   for (let match = DSML_TAG_RE.exec(text); match; match = DSML_TAG_RE.exec(text)) {
     const [tag, slash, marker = "", name = "", attributes] = match;
     if (slash && attributes) {
       continue;
     }
-    const prefix = `</${marker}${name}`;
-    const close: DsmlClose | undefined = slash
-      ? undefined
-      : { prefix, pattern: new RegExp(`${prefix.replace(/[|\\/]/g, "\\$&")}\\s*>`) };
-    return { index: match.index, tag, close };
+    const found = { index: match.index, length: tag.length, closing: Boolean(slash), marker, name };
+    if (matches(found)) {
+      return found;
+    }
   }
   return null;
 }
@@ -65,11 +64,7 @@ function isPartialDsmlTag(tail: string, final: boolean): boolean {
 }
 
 function findPartialDsmlTagStart(text: string, final: boolean): number | undefined {
-  for (
-    let start = text.indexOf("<", Math.max(0, text.length - MAX_PARTIAL_TAG_LENGTH));
-    start !== -1;
-    start = text.indexOf("<", start + 1)
-  ) {
+  for (let start = text.indexOf("<"); start !== -1; start = text.indexOf("<", start + 1)) {
     if (isPartialDsmlTag(text.slice(start), final)) {
       return start;
     }
@@ -77,20 +72,13 @@ function findPartialDsmlTagStart(text: string, final: boolean): number | undefin
   return undefined;
 }
 
-function isPartialClose(tail: string, close: DsmlClose): boolean {
-  return (
-    close.prefix.startsWith(tail) ||
-    (tail.startsWith(close.prefix) && PARTIAL_CLOSE_RE.test(tail.slice(close.prefix.length)))
-  );
-}
-
-function classifyCode(text: string, index: number, final: boolean): "code" | "text" | "pending" {
+function classifyCode(text: string, index: number, decide: boolean): CodeDecision {
   const covers = (source: string) =>
     findMarkdownCodeRegions(source).some((region) => region.start <= index && index < region.end);
   if (covers(text)) {
     return "code";
   }
-  if (final) {
+  if (decide) {
     return "text";
   }
   const runs = new Set(
@@ -109,36 +97,41 @@ function classifyCode(text: string, index: number, final: boolean): "code" | "te
 
 export function createDeepSeekTextFilter() {
   let buffer = "";
-  let visible = "";
-  let close: DsmlClose | undefined;
+  let source = "";
+  let open: DsmlTag | undefined;
 
-  const consume = (final: boolean): string[] => {
+  const consume = (final: boolean, settle = false): string[] => {
     const output: string[] = [];
-    const emit = (length: number) => {
+    const take = (length: number, visible: boolean) => {
       const text = buffer.slice(0, length);
       buffer = buffer.slice(length);
-      if (text) {
+      source += text;
+      if (visible && text) {
         output.push(text);
-        visible += text;
       }
     };
+    const classify = (index: number) =>
+      classifyCode(source + buffer, source.length + index, final || settle);
 
-    while (buffer) {
-      if (close) {
-        const match = close.pattern.exec(buffer);
-        if (match) {
-          buffer = buffer.slice(match.index + match[0].length);
-          close = undefined;
+    for (;;) {
+      if (!buffer) {
+        return output;
+      }
+      if (open) {
+        const { marker, name } = open;
+        const close = findDsmlTag(
+          buffer,
+          (tag) => tag.closing && tag.marker === marker && tag.name === name,
+        );
+        const partialStart = final ? undefined : findPartialDsmlTagStart(buffer, false);
+        if (close && (partialStart === undefined || close.index <= partialStart)) {
+          take(close.index + close.length, false);
+          open = undefined;
           continue;
         }
-        const tailStart = buffer.lastIndexOf("<");
-        const keep =
-          !final && tailStart !== -1 && isPartialClose(buffer.slice(tailStart), close)
-            ? buffer.slice(tailStart)
-            : "";
-        buffer = keep;
+        take(partialStart ?? buffer.length, false);
         if (final) {
-          close = undefined;
+          open = undefined;
         }
         return output;
       }
@@ -146,33 +139,39 @@ export function createDeepSeekTextFilter() {
       const tag = findDsmlTag(buffer);
       const partialStart = findPartialDsmlTagStart(buffer, final);
       if (tag && (partialStart === undefined || tag.index <= partialStart)) {
-        const code = classifyCode(visible + buffer, visible.length + tag.index, final);
+        const code = classify(tag.index);
         if (code === "code") {
-          emit(tag.index + tag.tag.length);
+          take(tag.index + tag.length, true);
           continue;
         }
-        emit(tag.index);
+        take(tag.index, true);
         if (code === "pending") {
           return output;
         }
-        buffer = buffer.slice(tag.tag.length);
-        close = tag.close;
+        take(tag.length, false);
+        open = tag.closing ? undefined : tag;
         continue;
       }
 
-      emit(partialStart ?? buffer.length);
+      if (partialStart !== undefined && final && classify(partialStart) === "code") {
+        take(buffer.length, true);
+        return output;
+      }
+      take(partialStart ?? buffer.length, true);
       if (final) {
-        buffer = "";
+        take(buffer.length, false);
       }
       return output;
     }
-    return output;
   };
 
   return {
     push(chunk: string) {
       buffer += chunk;
       return consume(false);
+    },
+    settle() {
+      return consume(false, true);
     },
     flush() {
       return consume(true);
