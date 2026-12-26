@@ -116,7 +116,8 @@
           var bootRecord = "openclaw.control.bootRecord.v1:" + bootScope;
           if (
             bootRoute === "chat" &&
-            window.navigation?.activation?.navigationType === "reload" &&
+            (window.navigation?.activation?.navigationType === "reload" ||
+              performance.navigation?.type === 1) &&
             (localStorage.getItem(bootRecord) || localStorage.getItem(bootRecord + "#token"))
           ) {
             var warmFrame = "data-openclaw-warm-frame";
