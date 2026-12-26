@@ -98,9 +98,9 @@ export async function completeModelSetupWizard(
     }
   }
   wizard.close();
-  if (keepPrimary) {
-    owner.onPrepared?.();
-  } else if (activation) {
+  if (activation) {
     void activate(activation, activationTargetId(activation.kind, activation.modelRef));
+  } else if (!owner.isFirstRun) {
+    owner.onPrepared?.();
   }
 }

@@ -14,23 +14,25 @@ const suite = createControlUiE2eSuite({
 
 suite.define(() => {
   it.each([
-    { entry: "inline", preparedRef: true },
-    { entry: "inline", preparedRef: false },
-    { entry: "advanced", preparedRef: true },
-    { entry: "advanced", preparedRef: false },
+    { entry: "inline", preparedRef: true, target: "chat" },
+    { entry: "inline", preparedRef: false, target: "chat" },
+    { entry: "inline", preparedRef: false, target: "utility" },
+    { entry: "advanced", preparedRef: true, target: "chat" },
+    { entry: "advanced", preparedRef: false, target: "chat" },
   ])(
-    "offers an explicit switch after $entry preparation without activating first (prepared ref: $preparedRef)",
-    async ({ entry, preparedRef }) => {
+    "offers an explicit $target switch after $entry preparation without activating first (prepared ref: $preparedRef)",
+    async ({ entry, preparedRef, target }) => {
       await suite.withPage(
         setup.setupContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" }),
         async ({ page }) => {
           const current = "openai/gpt-5";
           const local = "ollama/example-local";
           const kind = "provider-auto:ollama";
+          const role = target === "utility" ? { modelTarget: "utility" as const } : {};
           const initial = setup.makeDetection({
             setupComplete: true,
             configuredModel: current,
-            prepareOptions: setup.localPrepareOptions().filter(({ id }) => id === "ollama"),
+            prepareOptions: [{ id: "ollama", label: "Ollama", ...role }],
           });
           const gateway = await installSetupGateway(page, {
             agentModel: current,
@@ -47,7 +49,11 @@ suite.define(() => {
               "config.get": sourceConfigSnapshot({ agents: { defaults: { model: current } } }),
               "openclaw.setup.options": initial,
               [rpc.detect]: initial,
-              [rpc.activate]: setup.activated(local),
+              [rpc.activate]: {
+                done: true,
+                status: "done",
+                modelActivation: { modelRef: local, ...role },
+              },
             },
           });
           if (entry === "inline") {
@@ -67,16 +73,16 @@ suite.define(() => {
           }
           await gateway.setMethodResponse(rpc.detect, {
             ...initial,
-            candidates: [setup.candidate(kind, "Ollama", local, { brandId: "ollama" })],
+            candidates: [setup.candidate(kind, "Ollama", local, { brandId: "ollama", ...role })],
           });
           await gateway.resolveDeferred(rpc.prepare, {
             done: true,
             status: "done",
             ...(preparedRef ? { preparedModelRef: local } : {}),
           });
-          const use = discovery
-            .locator(`[data-candidate-kind="${kind}"]`)
-            .getByRole("button", { name: "Test & use for this agent" });
+          const use = discovery.locator(`[data-candidate-kind="${kind}"]`).getByRole("button", {
+            name: target === "utility" ? "Use as utility" : "Test & use for this agent",
+          });
           await use.waitFor();
           expect(await gateway.getRequests(rpc.detect)).toHaveLength(entry === "inline" ? 1 : 2);
           expect(await gateway.getRequests("config.patch")).toHaveLength(0);
@@ -87,8 +93,13 @@ suite.define(() => {
             agentId: "main",
             kind,
             modelRef: local,
+            ...role,
           });
-          await page.getByRole("heading", { name: "Model verified" }).waitFor();
+          await page
+            .getByRole("heading", {
+              name: target === "utility" ? "Setup & utility model ready" : "Model verified",
+            })
+            .waitFor();
         },
       );
     },
@@ -236,6 +247,9 @@ suite.define(() => {
       await remoteGroup.click();
       await expect.poll(() => remoteGroup.getAttribute("aria-expanded")).toBe("false");
       expect(await remoteCard.isVisible()).toBe(false);
+      await remoteGroup.click();
+      await remoteCard.waitFor();
+      expect(await remoteGroup.getAttribute("aria-expanded")).toBe("true");
       await search.clear();
       await expect.poll(() => remoteGroup.isVisible()).toBe(true);
       await expect.poll(() => localGroup.isVisible()).toBe(true);
