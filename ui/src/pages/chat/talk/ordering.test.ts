@@ -580,6 +580,102 @@ describe("browser Talk provider item ordering", () => {
     },
   );
 
+  async function startInterruptedForecast(previous = "Open") {
+    const { call, itemId, bind } = await startHoursReadback();
+    emit(call.peer, { type: "turn.created", turn: { id: "hours", role: "assistant" } });
+    emit(call.peer, { type: "output_transcript.added", item: { text: previous } });
+    emit(call.peer, { type: "turn.created", turn: { id: "stop", role: "user" } });
+    const binding = { runId: "forecast-run", messageId: "forecast-answer" };
+    bind("weather", binding);
+    emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
+    emit(call.peer, { type: "turn.created", turn: { id: "forecast", role: "assistant" } });
+    emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+    return { call, itemId, binding };
+  }
+
+  it.each([undefined, "", "  "])(
+    "drains the linked forecast before close after an ambiguous empty final (%j)",
+    async (transcript) => {
+      const { call, itemId, binding } = await startInterruptedForecast();
+      emit(call.peer, { type: "turn.done", turn: { role: "assistant", transcript } });
+      expect(call.entryStates().at(-1)).toMatchObject({ text: "Sunny", isStreaming: true });
+      await call.session.stop();
+      expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+        ["Open", itemId],
+        ["Sunny", "weather"],
+      ]);
+      expect(call.transcripts.at(-1)).toMatchObject({
+        final: true,
+        text: "Sunny",
+        consultDelivery: binding,
+      });
+      expect(call.requests.at(-1)?.method).toBe("talk.client.close");
+    },
+  );
+
+  it("keeps the unkeyed forecast completion attached before the old named final", async () => {
+    const { call, itemId, binding } = await startInterruptedForecast();
+    emit(call.peer, {
+      type: "turn.done",
+      turn: { role: "assistant", transcript: "Sunny tomorrow." },
+    });
+    emit(call.peer, {
+      type: "turn.done",
+      turn: { role: "assistant", id: "hours", transcript: "Open on Sundays." },
+    });
+    expect(call.entryStates()).toMatchObject([
+      { text: "Open", isStreaming: false },
+      { text: "Sunny tomorrow.", isStreaming: false },
+    ]);
+    expect(call.transcripts.at(-1)?.consultDelivery).toEqual(binding);
+    await call.session.stop();
+    expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+      ["Open", itemId],
+      ["Sunny tomorrow.", "weather"],
+    ]);
+  });
+
+  it.each([
+    ["Sunny", "Sunny on Sundays."],
+    ["Sunny on Sundays.", "Sunny on Sundays"],
+    ["Sunny on Sundays.", "Sunny on Sundays!"],
+  ])("keeps ambiguous corrections of %j off the next forecast", async (previous, transcript) => {
+    const { call } = await startInterruptedForecast(previous);
+    emit(call.peer, { type: "turn.done", turn: { role: "assistant", transcript } });
+    expect(call.transcripts.at(-1)?.consultDelivery).toBeUndefined();
+    emit(call.peer, { type: "output_transcript.added", item: { text: " tomorrow." } });
+    emit(call.peer, { type: "turn.done", turn: { role: "assistant", id: "forecast" } });
+    await call.session.stop();
+    expect(call.saved()).toEqual([previous, transcript, "Sunny tomorrow."]);
+  });
+
+  it("drains continued speech on provider close after an empty ambiguous final", async () => {
+    const { call } = await startInterruptedForecast();
+    emit(call.peer, { type: "turn.done", turn: { role: "assistant" } });
+    emit(call.peer, { type: "output_transcript.added", item: { text: " tomorrow." } });
+    emit(call.peer, { type: "session.closed" });
+    await call.session.stop();
+    expect(call.saved()).toEqual(["Open", "Sunny tomorrow."]);
+    expect(call.writes().at(-1)?.params.delegationItemId).toBe("weather");
+    expect(call.requests.filter(({ method }) => method === "talk.client.close")).toHaveLength(1);
+  });
+
+  it("does not drain a named turn twice when its final triggers stop", async () => {
+    const call = createCall((entry) => {
+      if (entry.final) {
+        void call.session.stop();
+      }
+    });
+    await call.session.start();
+    const peer = requirePeer();
+    const turn = { id: "forecast", role: "assistant" };
+    emit(peer, { type: "turn.created", turn });
+    emit(peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+    emit(peer, { type: "turn.done", turn: { ...turn, transcript: "Sunny tomorrow." } });
+    await call.session.stop();
+    expect(call.saved()).toEqual(["Sunny tomorrow."]);
+  });
+
   it.each(["Open", ""])(
     "settles a named readback on user interruption after streaming %j",
     async (streamed) => {

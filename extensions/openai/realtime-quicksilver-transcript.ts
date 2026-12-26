@@ -41,7 +41,7 @@ export class OpenAIQuicksilverTranscript {
   private partialRole: "user" | "assistant" | undefined;
   private publication: RealtimeVoiceAgentConsultTranscriptEntry[] = [];
   private publicationBytes = 0;
-  private publicOutputOpen = false;
+  private publicOutput: "idle" | "expected" | "speaking" = "idle";
   private pendingReadback?: PublicReadback;
   private publicReadback?: { eventIds: ReadonlySet<string>; allowUnkeyed: boolean };
 
@@ -66,7 +66,7 @@ export class OpenAIQuicksilverTranscript {
     if (event.role === "user") {
       // A blank microphone fragment is not an interruption. Retain spaces within user speech.
       if (event.text.trim()) {
-        this.publicOutputOpen = false;
+        this.publicOutput = "idle";
         if (this.publicReadback || this.pendingReadback) {
           this.pendingReadback = undefined;
           this.publish(this.consumePublication(), target);
@@ -78,18 +78,23 @@ export class OpenAIQuicksilverTranscript {
       const id = event.kind === "transcript-delta" ? event.clientEventId : undefined;
       const pending = this.pendingReadback;
       const active = this.publicReadback;
-      // Keep spaces within a phrase. A blank from another command is not its first word.
-      if (active && !event.text.trim()) {
-        if (id && !active.eventIds.has(id)) {
+      if (!event.text.trim()) {
+        // A tagged blank can precede an unkeyed acknowledgment. Wait for the
+        // command's first word and keep only spaces inside ongoing speech.
+        if (!active && id && pending?.eventIds.has(id)) {
+          this.expectPublicSpeech();
           return;
         }
-      } else if (pending && (id ? pending.eventIds.has(id) : !this.publicOutputOpen)) {
+        if (this.publicOutput !== "speaking" || (active && id && !active.eventIds.has(id))) {
+          return;
+        }
+      } else if (pending && (id ? pending.eventIds.has(id) : this.publicOutput === "idle")) {
         this.startPublicReadback(pending, target);
       } else if (active && (id ? !active.eventIds.has(id) : !active.allowUnkeyed)) {
         // A delayed acknowledgment ends the old speech without claiming the queued answer.
         this.publish(this.consumePublication(), target);
       }
-      this.publicOutputOpen = true;
+      this.publicOutput = "speaking";
     }
     for (const text of chunkOpenAIQuicksilverAppendText(
       event.text,
@@ -170,7 +175,9 @@ export class OpenAIQuicksilverTranscript {
   expectPublicSpeech(): void {
     // A send is not a speech boundary. Keep accepting the old command's
     // fragments, but the next unkeyed speech can belong to the new request.
-    this.publicOutputOpen = true;
+    if (this.publicOutput === "idle") {
+      this.publicOutput = "expected";
+    }
     if (this.publicReadback) {
       this.publicReadback.allowUnkeyed = false;
     }
@@ -213,6 +220,6 @@ export class OpenAIQuicksilverTranscript {
 
   clear(): void {
     this.consume();
-    this.publicOutputOpen = false;
+    this.publicOutput = "idle";
   }
 }
