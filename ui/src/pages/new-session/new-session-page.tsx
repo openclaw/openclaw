@@ -198,6 +198,7 @@ function DraftBlock(props: {
     <Show when={!catalog.isTarget(props.page().data)}>
       <ChatPermissionPicker
         canSelectFull={place().isAdmin()}
+        nativePermissionsLabel={place().modelControl.resolveAgentRuntime()?.nativePermissionsLabel}
         defaultMode={
           place().selectedAgent()?.newSessionPermissionMode ??
           place().selectedAgent()?.defaultPermissionMode

@@ -154,8 +154,12 @@ test("session:patch hook mutations cannot change the response path", async () =>
       patch: { label: "cfg-isolation" },
     },
   });
-  expect(patched?.resolved).toEqual(resolved);
-  expect(patched?.entry.label).toBe("cfg-isolation");
+  assert(patched);
+  const { agentRuntime, ...selection } = patched.resolved;
+  const { agentRuntime: expectedRuntime, ...expectedSelection } = resolved;
+  expect(agentRuntime).toMatchObject(expectedRuntime);
+  expect(selection).toEqual(expectedSelection);
+  expect(patched.entry.label).toBe("cfg-isolation");
 
   ws.close();
 });

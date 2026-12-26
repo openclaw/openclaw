@@ -2265,8 +2265,15 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   color: var(--text-strong);
 }
 
-.chat-controls__permission-option--pending:disabled {
+.chat-controls__permission-option--pending:disabled,
+.chat-controls__permission-option--locked:disabled {
   opacity: 1;
+}
+
+.chat-controls__permission-option--locked .chat-controls__permission-option-icon,
+.chat-controls__permission-option--locked .chat-controls__permission-option-title,
+.chat-controls__permission-option--locked .chat-controls__permission-option-state {
+  opacity: 0.5;
 }
 
 .chat-talk-input-picker__check,

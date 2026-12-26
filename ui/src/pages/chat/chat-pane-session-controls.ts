@@ -458,6 +458,7 @@ export function renderChatPaneComposerControls(params: {
     },
     permissionPicker: {
       canSelectFull,
+      nativePermissionsLabel: selectedSession?.agentRuntime?.nativePermissionsLabel,
       participant:
         selectedSession?.invitedAccess === "send" &&
         selectedSession.sharingRole !== "owner" &&

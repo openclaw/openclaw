@@ -15,6 +15,7 @@ export const GatewayAgentRuntimeSchema = closedObject({
   workspaceEnvironment: Type.Optional(
     closedObject({ kind: Type.Literal("provider-hosted"), label: NonEmptyString }),
   ),
+  nativePermissionsLabel: Type.Optional(NonEmptyString),
   cloudPlacementSupported: Type.Optional(Type.Boolean()),
   cloudPlacementExecutionMode: Type.Optional(WorkerExecutionModeSchema),
   devicePlacement: Type.Optional(

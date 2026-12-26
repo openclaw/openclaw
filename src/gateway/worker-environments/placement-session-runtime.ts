@@ -313,12 +313,21 @@ export function projectWorkerPlacementAgentRuntime(
   devicePlacement?: NonNullable<GatewayAgentRuntime["devicePlacement"]>;
   devicePlacementSupported: boolean;
 } {
-  const { source, workspaceEnvironment: _previousEnvironment, ...identity } = runtime;
+  const {
+    source,
+    workspaceEnvironment: _previousEnvironment,
+    nativePermissionsLabel: _previousPermissions,
+    ...identity
+  } = runtime;
   const { executionMode, devicePlacement } = resolveWorkerPlacementCapabilities(runtime.id);
-  const workspaceEnvironment = getRegisteredAgentHarness(runtime.id)?.harness.workspaceEnvironment;
+  const harness = getRegisteredAgentHarness(runtime.id)?.harness;
+  const workspaceEnvironment = harness?.workspaceEnvironment;
   return {
     ...identity,
     ...(workspaceEnvironment ? { workspaceEnvironment: { ...workspaceEnvironment } } : {}),
+    ...(harness?.executionEnvironment === "host-only"
+      ? { nativePermissionsLabel: harness.label }
+      : {}),
     cloudPlacementSupported: executionMode !== undefined,
     ...(executionMode ? { cloudPlacementExecutionMode: executionMode } : {}),
     ...(devicePlacement
