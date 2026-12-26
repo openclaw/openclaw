@@ -8,6 +8,18 @@ enum SessionPresentation {
     }
 
     static func title(_ session: OpenClawChatSessionEntry, includesRoutingFallback: Bool) -> String? {
+        self.title(session, includesRoutingFallback: includesRoutingFallback, includesSubjectAndDerivedTitle: true)
+    }
+
+    static func lockScreenTitle(_ session: OpenClawChatSessionEntry) -> String? {
+        self.title(session, includesRoutingFallback: false, includesSubjectAndDerivedTitle: false)
+    }
+
+    private static func title(
+        _ session: OpenClawChatSessionEntry,
+        includesRoutingFallback: Bool,
+        includesSubjectAndDerivedTitle: Bool) -> String?
+    {
         func titleFrom(_ value: String) -> String? {
             guard let placeholder = Self.redactedSessionTitle(for: value) else { return value }
             return includesRoutingFallback ? placeholder : nil
@@ -26,6 +38,7 @@ enum SessionPresentation {
         if let autoLabel = session.autoLabel?.trimmedNonEmpty, includesRoutingFallback || autoLabel != session.key {
             return autoLabel
         }
+        guard includesSubjectAndDerivedTitle else { return nil }
         if let subject = session.subject?.trimmedNonEmpty,
            includesRoutingFallback || subject != session.key,
            let title = titleFrom(subject)

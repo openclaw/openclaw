@@ -60,7 +60,8 @@ final class LiveActivityCoordinator {
 
     static func turnInput(appModel: NodeAppModel) -> LiveActivityTurnInput? {
         guard let viewModel = appModel.chatPresentation.viewModel else { return nil }
-        let turn = viewModel.liveTurn
+        var turn = viewModel.liveTurn
+        turn.sessionTitle = viewModel.currentSessionEntry().flatMap(SessionPresentation.lockScreenTitle)
         let approval = appModel.pendingApproval(
             forSession: turn.sessionKey,
             agentID: appModel.chatPresentation.presentationAgentID).map { item in
