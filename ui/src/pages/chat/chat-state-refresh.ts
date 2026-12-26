@@ -809,7 +809,7 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
       }
       await refresh.commandsSettled;
       pending = false;
-      check();
+      check(refresh.commandsRetired);
     };
     const check = (retry?: boolean) => {
       if (!pending) {

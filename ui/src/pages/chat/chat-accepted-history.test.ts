@@ -1,5 +1,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { handleShellMetadataEvent } from "../../app/app-shell-metadata.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import {
   chatMetadataCache,
@@ -16,6 +17,7 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
+import { createInitializationContext } from "./chat-application-context.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
@@ -628,6 +630,101 @@ it("loads later transcript skill labels after a failed slash catalog request", a
     currentHello.mockRestore();
     retireChatMetadataRequests(state);
   }
+});
+
+it.each([
+  "replace",
+  "failed",
+  "other-agent",
+  "catalog",
+  "plain",
+  "session",
+  "epoch",
+  "retired",
+] as const)("coalesces command invalidation during the first skill lookup (%s)", async (mode) => {
+  const hello = gatewayHelloForMethods(["chat.startup", "chat.metadata", "models.list"]);
+  hello.features = { ...hello.features, capabilities: ["chat-startup-commands-on-demand"] };
+  const text = mode === "plain" ? "Plain prompt" : "Review $agent_transcript now";
+  const first = createDeferred<unknown>();
+  const metadata = vi.fn().mockReturnValueOnce(first.promise);
+  if (mode === "failed") {
+    metadata.mockRejectedValue(new Error("Commands unavailable"));
+  } else {
+    metadata.mockResolvedValue({
+      commands: [
+        {
+          name: "agent_transcript",
+          source: "skill",
+          skillReferenceable: true,
+          skillDisplayName: "Agent Transcript",
+          description: "Review",
+          scope: "text",
+          acceptsArgs: false,
+        },
+      ],
+    });
+  }
+  const host = makeChatPageHost({
+    sessionKey: "agent:main:active",
+    hello,
+    requestHandlers: {
+      "chat.startup": {
+        messages: [nativeHistoryMessage(1, text)],
+        metadata: { swarmEnabled: false },
+      },
+      "chat.metadata": metadata,
+    },
+  });
+  const client = host.client!;
+  const currentHello = vi.spyOn(client, "hello", "get").mockReturnValue(hello);
+  onTestFinished(() => {
+    first.resolve({ commands: [] });
+    currentHello.mockRestore();
+    retireChatMetadataRequests(host);
+  });
+  const context = createInitializationContext(client);
+  await refreshPageChat(host, { startup: true, awaitHistory: true, deferBranches: true });
+  const rows = host.chatMessages;
+  const initial = mode === "plain" ? 0 : 1;
+  expect(metadata).toHaveBeenCalledTimes(initial);
+  for (let i = 0; i < 2; i++) {
+    handleShellMetadataEvent(context, {
+      type: "event",
+      event: "chat.metadata.changed",
+      payload: {
+        agentId: mode === "other-agent" ? "other" : "main",
+        commandsChanged: mode !== "catalog",
+        modelCatalogChanged: mode === "catalog",
+        authChanged: false,
+      },
+    });
+  }
+  expect(metadata).toHaveBeenCalledTimes(initial);
+  if (mode === "session") {
+    host.sessionKey = "agent:main:other";
+  } else if (mode === "epoch") {
+    host.connectionEpoch += 1;
+  } else if (mode === "retired") {
+    retireChatMetadataRequests(host);
+  }
+  if (mode === "catalog" || mode === "other-agent") {
+    first.reject(new Error("First lookup unavailable"));
+  } else {
+    first.resolve({ commands: [] });
+  }
+  await vi.dynamicImportSettled();
+  expect(host.chatMessages).toBe(rows);
+  expect(metadata).toHaveBeenCalledTimes(mode === "replace" || mode === "failed" ? 2 : initial);
+  const commands = readChatSessionCommands(host);
+  if (mode === "replace") {
+    for (const query of [text, "Review Agent Transcript now"]) {
+      expect(compileTranscriptSearch(query).matches?.(rows[0], undefined, commands)).toBe(true);
+    }
+    expect(metadata).toHaveBeenCalledTimes(2);
+  } else {
+    expect(commands).toBeUndefined();
+  }
+  expect(requestCalls(host.request, "commands.list")).toHaveLength(0);
 });
 
 it.each([false, true])(

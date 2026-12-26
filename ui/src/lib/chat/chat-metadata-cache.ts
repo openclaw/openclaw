@@ -49,6 +49,7 @@ export type ChatMetadataRequest = {
 export type ChatMetadataRefresh = {
   catalog: Promise<ModelCatalogResult | undefined>;
   commandsSettled: Promise<void>;
+  readonly commandsRetired: boolean;
   completed: Promise<void>;
   isCurrent: () => boolean;
 };

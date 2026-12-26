@@ -443,6 +443,9 @@ export function loadChatMetadataRefresh(
     controller: entry.catalogController,
     catalog: catalog.promise,
     commandsSettled: commands.promise,
+    get commandsRetired() {
+      return !entry.writer;
+    },
     completed: completed.promise,
     revision: requestedRevision,
     catalogRevision: requestedCatalogRevision,
