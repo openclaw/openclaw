@@ -97,6 +97,29 @@ export function readTelegramMessageEffectId(params: Record<string, unknown>, to:
   return effectId;
 }
 
+/**
+ * `ephemeralTo`: a group member's numeric user id. The message is shown to that member
+ * only (Bot API ephemeral_message_parameters.receiver_user_id); groups only, and the
+ * bot must be an administrator there.
+ */
+export function readTelegramEphemeralReceiver(
+  params: Record<string, unknown>,
+  to: string,
+): number | undefined {
+  const raw = params.ephemeralTo;
+  if (raw === undefined || raw === null || raw === "") {
+    return undefined;
+  }
+  const text = typeof raw === "number" ? String(raw) : typeof raw === "string" ? raw.trim() : "";
+  if (!/^[1-9][0-9]{0,15}$/u.test(text)) {
+    throw new Error("ephemeralTo must be a Telegram user id (digits).");
+  }
+  if (resolveTelegramTargetChatType(to) !== "group") {
+    throw new Error("ephemeralTo works only in groups; a private chat is already private.");
+  }
+  return Number(text);
+}
+
 export function readTelegramSendMediaUrls(params: Record<string, unknown>) {
   const attachments = Array.isArray(params.attachments) ? params.attachments.filter(isRecord) : [];
   return normalizeUniqueTrimmedStringList([

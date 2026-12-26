@@ -37,6 +37,7 @@ export type TelegramRichMessageContextParams = Pick<
   | "message_effect_id"
   | "message_thread_id"
   | "reply_parameters"
+  | "ephemeral_message_parameters"
 >;
 
 const TELEGRAM_RICH_EMAIL_TOKEN_RE =
@@ -76,6 +77,12 @@ export function toTelegramRichMessageContextParams(
   }
   if (typeof params?.message_effect_id === "string") {
     richParams.message_effect_id = params.message_effect_id;
+  }
+  const ephemeral = params?.ephemeral_message_parameters as
+    | { receiver_user_id?: unknown }
+    | undefined;
+  if (typeof ephemeral?.receiver_user_id === "number") {
+    richParams.ephemeral_message_parameters = { receiver_user_id: ephemeral.receiver_user_id };
   }
   if (isReplyParameters(params?.reply_parameters)) {
     richParams.reply_parameters = params.reply_parameters;

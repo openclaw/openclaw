@@ -67,6 +67,7 @@ export type TelegramAccountConfig = CommonChannelMessagingConfig<
     groups?: Record<string, TelegramGroupConfig>;
     direct?: Record<string, TelegramDirectConfig>;
     richMessages?: boolean;
+    richButtons?: boolean;
     widgets?: boolean;
     network?: TelegramNetworkConfig;
     proxy?: string;

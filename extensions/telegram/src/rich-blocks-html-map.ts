@@ -13,8 +13,13 @@ import {
   parseHtmlAttrs,
   type HtmlNode,
 } from "./rich-blocks-html.js";
+import { parseTelegramButtonRowIsland, TELEGRAM_BUTTON_ROW_TAG } from "./rich-button-rows.js";
 import { renderTelegramMonospaceGrid } from "./text-width.js";
-const BLOCK_ISLAND_TAGS = new Set([...TELEGRAM_HTML_BLOCK_ISLAND_TAGS, "a"]);
+const BLOCK_ISLAND_TAGS = new Set([
+  ...TELEGRAM_HTML_BLOCK_ISLAND_TAGS,
+  "a",
+  TELEGRAM_BUTTON_ROW_TAG,
+]);
 
 const MEDIA_SRC_RE = /^https:\/\//i;
 const HTML_HEADING_SIZES: Partial<Record<string, 1 | 2 | 3 | 4 | 5 | 6>> = {
@@ -426,6 +431,15 @@ function elementToBlock(
     }
     case "tg-map":
       return mapToBlock(node);
+    case TELEGRAM_BUTTON_ROW_TAG: {
+      // An unsigned or tampered row (authored text, a replay after a restart) keeps its labels only.
+      const row = parseTelegramButtonRowIsland(parseHtmlAttrs(node.raw));
+      if (row) {
+        return row;
+      }
+      const labels = nodeText(node.children).trim();
+      return labels ? { type: "paragraph", text: labels } : undefined;
+    }
     case "tg-collage":
     case "tg-slideshow":
       return collageToBlock(node);

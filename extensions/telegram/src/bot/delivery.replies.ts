@@ -506,6 +506,7 @@ type DeliverRepliesParams = {
   tableMode?: MarkdownTableMode;
   chunkMode?: ChunkMode;
   richMessages?: boolean;
+  richButtons?: boolean;
   onVoiceRecording?: () => Promise<void> | void;
   linkPreview?: boolean;
   silent?: boolean;
@@ -596,6 +597,7 @@ async function deliverReplyPlan(
       allowWebAppButtons: resolveTelegramTargetChatType(params.chatId) === "direct",
       richTables: richMessages,
       htmlText: params.textMode === "html",
+      richButtons: richMessages && params.richButtons === true,
     });
     const mediaList = reply.mediaUrls?.length
       ? reply.mediaUrls

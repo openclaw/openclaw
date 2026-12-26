@@ -189,6 +189,7 @@ const TelegramAccountSchemaBase = z
     groups: TelegramGroupsSchema,
     direct: z.record(z.string(), TelegramDirectSchema.optional()).optional(),
     richMessages: z.boolean().optional(),
+    richButtons: z.boolean().optional(),
     widgets: z.boolean().optional(),
     network: z
       .object({

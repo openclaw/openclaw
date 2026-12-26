@@ -131,6 +131,10 @@ export async function recordSentMessage(
   cfg?: SentMessageConfig,
   owner?: SentMessageOwner,
 ): Promise<void> {
+  // Ephemeral (and still-scheduled) sends come back with message_id 0: nothing to remember.
+  if (messageId === 0) {
+    return;
+  }
   const scopeKey = String(chatId);
   const idKey = String(messageId);
   const now = Date.now();
