@@ -160,7 +160,7 @@ export function rowToCronJob(
   if (payload && runtimeToolsAllow) {
     runtimeConfig.payload = { ...payload, toolsAllow: runtimeToolsAllow };
   }
-  return {
+  const job = {
     ...runtimeConfig,
     id: row.job_id,
     ...(toolsAllowExecTarget ? { toolsAllowExecTarget } : {}),
@@ -172,6 +172,14 @@ export function rowToCronJob(
       ? { ...state, nextRunAtMs: undefined, lastError: decoded.disabledError }
       : state,
   } as CronStoredJob;
+  const { review } = job.state;
+  const saved =
+    review && !retire && readJobWithSavedLogin({ ...row, job_json: JSON.stringify(jobJson) });
+  if (saved && review.configRevision === hashCronJobConfig(saved)) {
+    const configRevision = hashCronJobConfig(projectCronJobThroughStorageCodec(job));
+    job.state = { ...job.state, review: { ...review, configRevision } };
+  }
+  return job;
 }
 
 export function readJobWithSavedLogin(

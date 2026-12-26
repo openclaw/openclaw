@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { acceptsCronScriptPayload } from "../service/jobs.js";
+import stableJobs from "../service/run-recovery-upgrade.fixture.json" with { type: "json" };
+import { rowToCronJob } from "../store/row-codec.js";
 import type { CronStoredJob } from "../types.js";
 import {
   buildCronReviewPrompt,
@@ -33,6 +35,31 @@ describe("isCronReviewCandidate", () => {
     ).toBe(false);
     expect(isCronReviewCandidate(job({ payload: { kind: "script", script: "return {};" } }))).toBe(
       false,
+    );
+  });
+
+  it.each([
+    ["keeps a pending offer", "resume the recorded work", true],
+    ["leaves the offer of a changed task stale", "a different task", false],
+  ])("%s when a 2026.12.21 job loses its saved login", (_name, message, current) => {
+    const { job: stable, config } = stableJobs.recurring;
+    const { state: _state, ...definition } = stable;
+    const offer = { kind: "prompt" as const, message: "Shorter prompt", reason: "Saves tokens" };
+    const loaded = rowToCronJob(
+      {
+        job_id: stable.id,
+        state_json: JSON.stringify({
+          review: { reviewedAtMs: 1, configRevision: config, offer },
+        }),
+        updated_at: stable.updatedAtMs,
+        runtime_updated_at_ms: stable.updatedAtMs,
+      },
+      { ...definition, payload: { ...definition.payload, message } },
+    )!;
+    expect(loaded).not.toHaveProperty("operatorSource");
+    expect(loaded.state.review?.offer).toEqual(offer);
+    expect(loaded.state.review?.configRevision === resolveCronJobConfigRevision(loaded)).toBe(
+      current,
     );
   });
 
