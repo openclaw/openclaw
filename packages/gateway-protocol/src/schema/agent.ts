@@ -310,6 +310,7 @@ export const AgentIdentityResultSchema = closedObject({
 export const AgentWaitParamsSchema = closedObject({
   runId: NonEmptyString,
   timeoutMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  resumed: Type.Optional(Type.Boolean()),
 });
 
 export const WakeParamsSchema = Type.Object(
