@@ -950,6 +950,12 @@ it("reports serve flag errors as-is and start failures with one hint period", as
   );
 });
 
+it("asks for a name when showing a trace target", async () => {
+  expect(await readJsonFailure("show", "--trace-target")).toMatchObject({
+    error: { message: expect.stringContaining("openclaw mcp show <name> --trace-target") },
+  });
+});
+
 it("emits one JSON failure for an unknown server in show", async () => {
   expect(await readJsonFailure("show", "missing")).toMatchObject({
     ok: false,

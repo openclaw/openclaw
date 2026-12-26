@@ -494,7 +494,10 @@ export function registerMcpCli(program: Command) {
     .action(async (name: string | undefined, opts: { json?: boolean; traceTarget?: boolean }) => {
       const loaded = await loadMcpConfig(opts);
       if (opts.traceTarget) {
-        if (!name || !Object.hasOwn(loaded.mcpServers, name)) {
+        if (!name) {
+          fail("Supply a server name: openclaw mcp show <name> --trace-target", opts.json);
+        }
+        if (!Object.hasOwn(loaded.mcpServers, name)) {
           failUnknownMcpServer(name, loaded.path, opts);
         }
         const server = requireMcpServer(loaded, name, opts);
@@ -502,7 +505,10 @@ export function registerMcpCli(program: Command) {
         const target =
           launch?.kind === "http" ? new URL(launch.url).origin : mcpStdioTraceTarget(name, server);
         if (!target) {
-          fail("Cannot determine a trace target for this server.", opts.json);
+          fail(
+            "Cannot determine a trace target. Check the command or URL with openclaw mcp doctor <name>.",
+            opts.json,
+          );
         }
         if (opts.json) {
           defaultRuntime.writeJson(target);

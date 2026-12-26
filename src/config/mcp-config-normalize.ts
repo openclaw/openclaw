@@ -21,45 +21,6 @@ export const MCP_SERVER_TIMEOUT_ALIASES = [
   ["timeout", "requestTimeoutMs"],
 ] as const;
 
-export function withoutReplacedMcpStdioGrants(
-  previous: OpenClawConfig,
-  next: OpenClawConfig,
-  effective: OpenClawConfig,
-): OpenClawConfig {
-  const targets = next.mcp?.traceContextTargets;
-  const prior = previous.mcp?.traceContextTargets;
-  if (!targets || !prior) {
-    return next;
-  }
-  let retained: Record<string, string> | undefined;
-  for (const name of Object.keys(targets)) {
-    const target = effective.mcp?.traceContextTargets?.[name];
-    if (typeof target !== "string" || !target.startsWith("stdio:") || prior[name] !== target) {
-      continue;
-    }
-    const before = previous.mcp?.servers?.[name];
-    const after = effective.mcp?.servers?.[name];
-    if (
-      ["command", "args", "cwd", "workingDirectory", "env"].some(
-        (key) => !isDeepStrictEqual(before?.[key], after?.[key]),
-      )
-    ) {
-      retained ??= { ...targets };
-      delete retained[name];
-    }
-  }
-  if (!retained) {
-    return next;
-  }
-  const mcp = { ...next.mcp };
-  if (Object.keys(retained).length > 0) {
-    mcp.traceContextTargets = retained;
-  } else {
-    delete mcp.traceContextTargets;
-  }
-  return { ...next, mcp };
-}
-
 export function collectMcpTransportIssues(
   config: OpenClawConfig,
   baseline?: OpenClawConfig,

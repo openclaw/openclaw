@@ -1,6 +1,25 @@
 import { describe, expect, it } from "vitest";
+import { mcpStdioTraceTarget } from "../agents/mcp-stdio.js";
 import { prepareConfigWriteValues } from "./io.write-prepare.js";
 import { createSnapshot } from "./mutate.test-support.js";
+
+it("retains the approved fingerprint when a numeric stdio environment value becomes text", () => {
+  const probe = { command: "node", env: { MCP_LIMIT: 42 } };
+  const grant = mcpStdioTraceTarget("probe", probe);
+  if (!grant) {
+    throw new Error("Expected a stdio launch");
+  }
+  const sourceConfig = { mcp: { servers: { probe }, traceContextTargets: { probe: grant } } };
+  const nextProbe = { command: "node", env: { MCP_LIMIT: "42" } };
+  expect(mcpStdioTraceTarget("probe", nextProbe)).toBe(grant);
+  const values = prepareConfigWriteValues({
+    snapshot: createSnapshot({ sourceConfig }),
+    nextConfig: { mcp: { ...sourceConfig.mcp, servers: { probe: nextProbe } } },
+    env: {},
+  });
+  expect(values.authoredConfig.mcp?.traceContextTargets?.probe).toBe(grant);
+  expect(values.resolvedConfig.mcp?.traceContextTargets?.probe).toBe(grant);
+});
 
 it("drops a replaced stdio grant from authored and effective config without changing the snapshot", () => {
   const sourceConfig = {

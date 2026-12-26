@@ -1,4 +1,5 @@
 import { readAgentRosterProperty } from "../agents/agent-scope-config.js";
+import { mcpStdioTraceTarget } from "../agents/mcp-stdio.js";
 import { withMissingMemberRolePresets } from "../gateway/openclaw-id/member-role-presets.js";
 import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { createConfigRuntimeEnvBase } from "./config-env-vars.js";
@@ -6,7 +7,6 @@ import { resolveWriteEnvSnapshotForPath, restoreEnvVarRefsFromResolved } from ".
 import { resolveConfigEnvVars } from "./env-substitution.js";
 import { coerceConfig, resolveConfigForRead } from "./io.read-helpers.js";
 import type { ConfigWriteInputBasis, ConfigWriteOptions } from "./io.types.js";
-import { withoutReplacedMcpStdioGrants } from "./mcp-config-normalize.js";
 import { setConfigResolutionFacts } from "./resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
@@ -80,8 +80,36 @@ export function prepareProjectedConfigWriteValues(
     params.lowerPrecedenceEnv,
   );
   const candidate = coerceConfig(resolution.resolvedConfigRaw);
-  const keepCurrentGrants = (config: OpenClawConfig) =>
-    withoutReplacedMcpStdioGrants(snapshot.sourceConfig, config, candidate);
+  const previous = snapshot.sourceConfig.mcp;
+  const revoked = Object.entries(previous?.traceContextTargets ?? {}).flatMap(([name, target]) => {
+    if (
+      typeof target !== "string" ||
+      !target.startsWith("stdio:") ||
+      candidate.mcp?.traceContextTargets?.[name] !== target
+    ) {
+      return [];
+    }
+    return mcpStdioTraceTarget(name, previous?.servers?.[name]) ===
+      mcpStdioTraceTarget(name, candidate.mcp.servers?.[name])
+      ? []
+      : [name];
+  });
+  const keepCurrentGrants = (config: OpenClawConfig) => {
+    if (!revoked.length || !config.mcp?.traceContextTargets) {
+      return config;
+    }
+    const targets = { ...config.mcp.traceContextTargets };
+    for (const name of revoked) {
+      delete targets[name];
+    }
+    const mcp = { ...config.mcp };
+    if (Object.keys(targets).length) {
+      mcp.traceContextTargets = targets;
+    } else {
+      delete mcp.traceContextTargets;
+    }
+    return { ...config, mcp };
+  };
   const authoredConfig = keepCurrentGrants(restored);
   const resolvedConfig = keepCurrentGrants(candidate);
   setConfigResolutionFacts(resolvedConfig, resolution.resolutionFacts);
