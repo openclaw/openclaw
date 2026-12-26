@@ -6,7 +6,7 @@ import {
   AgentActivityItemSchema,
   type AgentActivityItem,
 } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { projectAgentHistoryActivity } from "../infra/agent-activity-events.js";
 import { onAgentEvent as subscribeToAgentEvents } from "../infra/agent-events.js";
 import { summarizeAgentActivity } from "./agent-activity-presentation.js";
@@ -807,8 +807,50 @@ describe("tool result ordering", () => {
     }
   });
 
+  it.each(["confirmed", "stalled"])(
+    "starts the live approval deadline at handoff after a slow ordinary boundary (%s)",
+    async (outcome) => {
+      const boundary = createEnteredGate();
+      const { h, notice, entered } = holdApproval({ onToolStreamBoundary: boundary.hold });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        h.start("read", "first");
+        h.end("read", "first", { content: [] });
+        await boundary.entered;
+        h.start("exec", "next");
+        h.end("exec", "next", { details: pendingApproval });
+        h.emit({ type: "agent_end", messages: [], willRetry: false });
+        await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
+        expect(h.onToolResult).not.toHaveBeenCalled();
+        boundary.release();
+        await awaitGateBeforeSettlement(
+          entered.promise,
+          h.subscription.waitForPendingEvents(),
+          "Approval skipped while the session was live",
+        );
+        expect(h.onToolResult).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS - 1);
+        expect(h.subscription.getLastToolError()).toBeUndefined();
+        if (outcome === "stalled") {
+          await vi.advanceTimersByTimeAsync(1);
+          expect(h.subscription.getLastToolError()?.errorCode).toBe(
+            "approval_delivery_unconfirmed",
+          );
+        }
+        notice.resolve();
+        await h.subscription.waitForPendingEvents();
+        expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(outcome === "confirmed");
+      } finally {
+        boundary.release();
+        notice.resolve();
+        vi.useRealTimers();
+        await h.subscription.waitForPendingEvents();
+      }
+    },
+  );
+
   it.each(["queued approval", "queued notice", "settled receipt"])(
-    "handles a %s behind a held stream boundary",
+    "handles a %s when the runner stops waiting behind a held stream boundary",
     async (kind) => {
       const boundary = createEnteredGate();
       const onAgentToolResult = vi.fn();
@@ -820,9 +862,6 @@ describe("tool result ordering", () => {
       });
       const receipt = kind === "settled receipt";
       const name = receipt ? "message" : "exec";
-      if (!receipt) {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      }
       try {
         h.start("read", "first");
         h.start(name, "second", receipt ? { action: "send", message: "settled", final: true } : {});
@@ -845,7 +884,7 @@ describe("tool result ordering", () => {
         } else {
           emitAssistantTextDeltaAndEnd({ emit: h.emit, text: "Answer from another tool." });
           h.emit({ type: "agent_end", messages: [], willRetry: false });
-          await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
+          void h.subscription.interruptApprovalDelivery?.();
         }
         boundary.release();
         await h.subscription.waitForPendingEvents();
@@ -866,7 +905,6 @@ describe("tool result ordering", () => {
         expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(false);
       } finally {
         boundary.release();
-        vi.useRealTimers();
       }
     },
   );

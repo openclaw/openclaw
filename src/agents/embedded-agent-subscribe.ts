@@ -391,23 +391,34 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     return delivery ? (state.pendingEventChain ?? undefined) : undefined;
   };
 
+  const watchTerminalApproval = (settled: Promise<void>) => {
+    void joinWithRunLivenessDeadline({
+      joinWork: () => settled,
+      runAbortSignal: params.runAbortSignal,
+      onTimeout: () => {
+        if (state.approvalDelivery?.settled.promise === settled) {
+          void interruptApprovalDelivery();
+        }
+      },
+    });
+  };
   const handleEvent = createEmbeddedAgentSessionEventHandler(ctx);
   const sessionUnsubscribe = params.session.subscribe((event) => {
     if (
       event.type !== "agent_end" ||
       !params.onToolResult ||
+      params.runAbortSignal?.aborted ||
       (!state.pendingEventChain && !state.approvalDelivery)
     ) {
       return handleEvent(event);
     }
-    const handled = handleEvent(event);
-    return joinWithRunLivenessDeadline({
-      joinWork: () => handled,
-      runAbortSignal: params.runAbortSignal,
-      onTimeout: () => {
-        void interruptApprovalDelivery();
-      },
-    }).then(() => handled);
+    state.watchTerminalApproval = watchTerminalApproval;
+    if (state.approvalDelivery) {
+      watchTerminalApproval(state.approvalDelivery.settled.promise);
+    }
+    return Promise.resolve(handleEvent(event)).finally(() => {
+      state.watchTerminalApproval = undefined;
+    });
   });
   setSessionModelUsageSink(params.session.sessionManager, recordAuxiliaryUsage);
 
@@ -429,6 +440,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       return;
     }
     state.unsubscribed = true;
+    state.watchTerminalApproval = undefined;
     void interruptApprovalDelivery();
     removeSourceReplyTerminalHook();
     clearAssistantStream();

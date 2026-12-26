@@ -490,7 +490,10 @@ export async function emitToolResultOutput(params: {
       const payload = approvalPending
         ? replies.buildTypedExecApprovalPendingReplyPayload(approval)
         : replies.buildExecApprovalUnavailableReplyPayload(approval);
-      state.approvalDelivery = delivery;
+      if (!state.approvalDelivery) {
+        state.approvalDelivery = delivery;
+        state.watchTerminalApproval?.(delivery.settled.promise);
+      }
       const kind = approvalPending ? "prompts" : "notices";
       delivery[kind] += 1;
       try {
