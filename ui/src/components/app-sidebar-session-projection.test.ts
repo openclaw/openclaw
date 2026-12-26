@@ -403,15 +403,27 @@ it("keeps rows visited in the cached list through the first connected pass only"
   // Other is open here: without a header it ignores a saved collapse.
   const live = { connectionIdentity: {}, collapsedSections: new Set(["ungrouped"]) };
   project([], { connectionIdentity: null });
-  projection.retainMembership(new Map([["ungrouped", new Set(kept)]]));
+  projection.retainMembership(new Map([["ungrouped", new Set(kept)]]), "category");
   expect(shown(live)).toEqual(kept);
   expect(shown(live)).toEqual(kept);
   expect(shown({ ...live, connectionIdentity: {} })).toEqual(kept.slice(0, 15));
 
-  projection.retainMembership(new Map([["ungrouped", new Set(kept)]]));
+  projection.retainMembership(new Map([["ungrouped", new Set(kept)]]), "category");
   projection.resetMembership("ungrouped");
   expect(shown({ connectionIdentity: {} })).toEqual(kept.slice(0, 15));
 });
+
+it.each([{ grouping: "none" }, { sortMode: "updated" }, { statusFilter: "all" }] as const)(
+  "drops rows visited in the cached list once the view changes to %o",
+  (view) => {
+    const rows = Array.from({ length: 60 }, (_, index) => sessionRow(`row-${index}`));
+    const pageSize = "grouping" in view ? 30 : 15;
+    const kept = new Set(rows.slice(-pageSize).map(({ key }) => key));
+    project([], { connectionIdentity: null });
+    projection.retainMembership(new Map([["ungrouped", kept]]), "category");
+    expect(project(rows, view).visibleRows).toHaveLength(pageSize);
+  },
+);
 
 it("forgets expansion when a session disappears before returning", () => {
   const parent = sessionRow("parent");

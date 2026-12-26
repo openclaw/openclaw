@@ -522,6 +522,7 @@ export class SidebarSessionProjection {
   #nextCreatedOrder = 0;
   #stickySections = new Map<string, Set<string>>();
   #retainedWindows = new Map<string, ReadonlySet<string>>();
+  #retainedGrouping: SidebarProjectionInput["grouping"] | null = null;
   readonly children = new SidebarChildExpansion(() => {
     this.revision += 1;
   });
@@ -607,9 +608,15 @@ export class SidebarSessionProjection {
         this.resetMembership(sectionId);
       }
     }
-    // The first live pass also sees the connection change, which must not drop these.
-    for (const [id, keys] of retained) {
-      this.#stickySections.set(id, new Set(keys));
+    // Connecting (which also loads the owner filter) must not drop these; a new view must.
+    if (
+      this.#retainedGrouping === input.grouping &&
+      !changed("sortMode") &&
+      !changed("statusFilter")
+    ) {
+      for (const [id, keys] of retained) {
+        this.#stickySections.set(id, new Set(keys));
+      }
     }
     this.#previousInput = { ...input, subtitle: { ...input.subtitle } };
 
@@ -758,9 +765,13 @@ export class SidebarSessionProjection {
   }
 
   /** Rows already on screen stay in their section's window when the next pass builds it. */
-  retainMembership(windows: ReadonlyMap<string, ReadonlySet<string>>): void {
+  retainMembership(
+    windows: ReadonlyMap<string, ReadonlySet<string>>,
+    grouping: SidebarProjectionInput["grouping"],
+  ): void {
     this.revision += 1;
     this.#retainedWindows = new Map(windows);
+    this.#retainedGrouping = grouping;
   }
 
   resetMembership(sectionId?: string): void {

@@ -187,7 +187,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         ? { entries: snapshot.entries, plugins: snapshot.plugins }
         : null;
     // A visit outside a cached page added rows that the first live window would drop.
-    this.sessionProjection.retainMembership(this.snapshotWindows);
+    this.sessionProjection.retainMembership(this.snapshotWindows, grouping);
     this.snapshotWindows = new Map();
     this.sidebarSnapshot = null;
     if (requestedSections.size > 0 && this.sessionData.sessionsResult?.hasMore) {

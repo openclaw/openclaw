@@ -1849,6 +1849,37 @@ describe("sidebar projection memo", () => {
     },
   );
 
+  it("starts Other at one page when the grouping changes after visiting an off-page cached chat", async () => {
+    const rows = Array.from({ length: 60 }, (_, index) => session(`row-${index}`));
+    const mounted = await mount(rows);
+    const { sidebar } = mounted;
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const shown = () =>
+      sidebar.querySelectorAll(".sidebar-session-content .sidebar-recent-session").length;
+    setSessionsGrouping(owner.sessionOrganizer, "none");
+    await restoreCachedRows(
+      mounted,
+      rows,
+      {
+        totalRowCount: 60,
+        visibleRowCount: 60,
+        visibleLimit: 60,
+        collapsedVisibleRowCount: 30,
+      },
+      "none",
+    );
+    owner.resetVisibleSessionLimit("ungrouped");
+    for (const index of [0, 40, 0]) {
+      await update(sidebar, { activeRouteId: "chat", sessionKey: rows[index]!.key });
+    }
+    expect(shown()).toBe(31);
+
+    setSessionsGrouping(owner.sessionOrganizer, "category");
+    await settleLitElement(sidebar);
+    expect(owner.sidebarSnapshot).toBeNull();
+    expect(shown()).toBe(15);
+  });
+
   it("prepares initially hidden session rows from shell inputs while keeping later owner updates parked", async () => {
     const target = session("question-proof");
     const sessions = createSessionsHarness("main", []);
