@@ -9,7 +9,7 @@ import {
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   listAgentIds,
-  resolveDefaultAgentId,
+  resolveAgentOperationAgentId,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
@@ -176,7 +176,7 @@ export function registerSessionBackfillGatewayMethods(api: OpenClawPluginApi): v
               throw new Error("expectedOwnerId must be a non-empty string");
             }
             request = readGatewayParams(params, rollback, ownerBound && apply, () =>
-              resolveDefaultAgentId(invocation.context.getRuntimeConfig()),
+              resolveAgentOperationAgentId(invocation.context.getRuntimeConfig()),
             );
           } catch (error) {
             respondInvalid(respond, error);
