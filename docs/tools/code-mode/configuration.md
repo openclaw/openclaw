@@ -10,19 +10,19 @@ read_when:
 
 ## Configuration
 
-| Field under `tools.codeMode` | Default    | Values or range                                                                        |
-| ---------------------------- | ---------- | -------------------------------------------------------------------------------------- |
-| `enabled`                    | See below  | `false`, `true`, or `"auto"` (per model)                                               |
-| `executor`                   | `"node"`   | `"node"` or `"quickjs"`. See [Code Mode executors](/tools/code-mode/executors).        |
-| `mode`                       | `"only"`   | `"only"`: hide other tools behind `exec` and `wait`                                    |
-| `timeoutMs`                  | `10000`    | `100`-`60000`. Time per `exec` or `wait` call. Waiting for an approval does not count. |
-| `memoryLimitBytes`           | `67108864` | `1048576`-`1073741824`                                                                 |
-| `maxOutputBytes`             | `65536`    | `1024`-`10485760`                                                                      |
-| `maxSnapshotBytes`           | `10485760` | `1024`-`268435456`. Limits suspended QuickJS cells and saved results.                  |
-| `maxPendingToolCalls`        | `16`       | `1`-`128`                                                                              |
-| `snapshotTtlSeconds`         | `900`      | `1`-`86400`. How long a suspended cell can wait.                                       |
-| `searchDefaultLimit`         | `8`        | At most `maxSearchLimit`                                                               |
-| `maxSearchLimit`             | `50`       | `1`-`50`                                                                               |
+| Field under `tools.codeMode` | Default    | Values or range                                                                                                   |
+| ---------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------- |
+| `enabled`                    | See below  | `false`, `true`, or `"auto"` (per model)                                                                          |
+| `executor`                   | `"node"`   | `"node"` or `"quickjs"`. See [Code Mode executors](/tools/code-mode/executors).                                   |
+| `mode`                       | `"only"`   | `"only"`: hide other tools behind `exec` and `wait`                                                               |
+| `timeoutMs`                  | `10000`    | `100`-`60000`. Time per `exec` or `wait` call. Waiting for an approval does not count.                            |
+| `memoryLimitBytes`           | `67108864` | `1048576`-`1073741824`                                                                                            |
+| `maxOutputBytes`             | `65536`    | `1024`-`10485760`. Interactive cells may be capped lower; see [Data limits](/tools/code-mode/output#data-limits). |
+| `maxSnapshotBytes`           | `10485760` | `1024`-`268435456`. Limits suspended QuickJS cells and saved results.                                             |
+| `maxPendingToolCalls`        | `16`       | `1`-`128`                                                                                                         |
+| `snapshotTtlSeconds`         | `900`      | `1`-`86400`. How long a suspended cell can wait.                                                                  |
+| `searchDefaultLimit`         | `8`        | At most `maxSearchLimit`                                                                                          |
+| `maxSearchLimit`             | `50`       | `1`-`50`                                                                                                          |
 
 If `tools.codeMode` is absent, `enabled` is `"auto"`. If you write a `tools.codeMode` object
 without `enabled`, Code Mode is off. The shorthand `codeMode: true`, `false`, or `"auto"` also
