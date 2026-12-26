@@ -3607,6 +3607,7 @@ describe("talk realtime gateway relay", () => {
     { label: "after reconnecting", action: undefined, spoken: 1 },
     { label: "never once its chat is reset", action: "chat-reset", spoken: 0 },
     { label: "never after Stop in its chat", action: "chat-stop", spoken: 0 },
+    { label: "after the person talks over the voice", action: "barge-in", spoken: 1 },
   ])(
     "handles a late result that waits for the voice to reconnect: $label",
     async ({ action, spoken }) => {
@@ -3625,6 +3626,11 @@ describe("talk realtime gateway relay", () => {
           sessions: [{ agentId: "main", sessionKey: "agent:main:main" }],
           runIds: ["run-1"],
         });
+      } else if (action) {
+        providerEvent(captured.request, "response.created", { responseId: "speech-1" });
+        const cancelled = fixture.cancel(action);
+        captured.request?.onResponseDone?.({ status: "cancelled", responseId: "speech-1" });
+        await cancelled;
       }
       bridge.isConnected.mockReturnValue(true);
       captured.request?.onReady?.();

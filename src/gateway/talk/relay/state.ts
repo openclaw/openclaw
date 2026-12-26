@@ -111,6 +111,7 @@ export class TalkRealtimeRelayOutputOwnership {
   drain?: { promise: Promise<void>; resolve: () => void };
   private cancelledTerminal?: { responseId?: string };
   onIdle?: () => void;
+  onReady?: () => void;
   private orderedSpeech = false;
   private speechPending = false;
   private outputInterrupted = false;
@@ -159,6 +160,7 @@ export class TalkRealtimeRelayOutputOwnership {
     }
     this.outputInterrupted = this.phase === "owned";
     this.sendNextSpeech();
+    this.onReady?.();
   }
 
   private sendNextSpeech(): void {
@@ -191,6 +193,10 @@ export class TalkRealtimeRelayOutputOwnership {
       this.sendNextSpeech();
       this.onIdle?.();
     });
+  }
+
+  get connected(): boolean {
+    return this.isConnected();
   }
 
   get idle(): boolean {

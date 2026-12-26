@@ -35,7 +35,6 @@ export class RelayLateResults {
   private waiting: string[] = [];
   private speaking = false;
   private stopped = false;
-  private generation = 0;
   private readonly unsubscribe = onInternalSessionTranscriptUpdate((update) =>
     this.observe(update),
   );
@@ -74,7 +73,6 @@ export class RelayLateResults {
   }
 
   discard(): void {
-    this.generation += 1;
     this.runs.clear();
     this.waiting = [];
     this.speaking = false;
@@ -85,7 +83,6 @@ export class RelayLateResults {
   }
 
   private discardOwed(): void {
-    this.generation += 1;
     this.waiting = [];
     for (const [runId, run] of this.runs) {
       if (run.answered || run.late || run.reply) {
@@ -154,13 +151,19 @@ export class RelayLateResults {
     this.flush();
   }
 
+  onReady(): void {
+    this.flush();
+  }
+
   private flush(): void {
     const session = this.getSession();
     if (!session) {
       return;
     }
     const continuous = session.bridge.bridge.outputAudioMode === "continuous";
-    const canSpeak = () => continuous || (session.outputOwnership.idle && !this.speaking);
+    const canSpeak = () =>
+      session.outputOwnership.connected &&
+      (continuous || (session.outputOwnership.idle && !this.speaking));
     while (this.waiting.length > 0 && canSpeak()) {
       this.speaking = this.send(session, this.waiting.shift()!);
     }
@@ -219,10 +222,8 @@ export class RelayLateResults {
     try {
       session.runAuthority?.assertCurrent();
       session.sessionTarget.assertCurrent(session.context.getRuntimeConfig());
-      const generation = this.generation;
-      session.outputOwnership.speak(
-        () => session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text)),
-        () => this.generation === generation,
+      session.outputOwnership.speak(() =>
+        session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text)),
       );
       return true;
     } catch (error) {

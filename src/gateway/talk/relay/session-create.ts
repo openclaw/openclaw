@@ -644,6 +644,7 @@ export function createTalkRealtimeRelaySession(
   };
   const lateResults = new RelayLateResults(getActiveRelay);
   outputOwnership.onIdle = () => lateResults.onIdle();
+  outputOwnership.onReady = () => lateResults.onReady();
   const relay: RelaySession = {
     getToolAuthorityOverlay: consultRunner.getToolAuthorityOverlay,
     id: relaySessionId,
