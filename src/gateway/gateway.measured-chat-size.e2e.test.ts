@@ -31,6 +31,7 @@ const requests: Array<"answer" | "summary"> = [];
 const answers: string[] = [];
 const hooks: {
   assemble?: (messages: AgentMessage[]) => AgentMessage[];
+  unavailable?: boolean;
 } = {};
 Reflect.set(globalThis, "measuredChatSizeTest", hooks);
 let agentDefaults: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]> = {};
@@ -154,7 +155,9 @@ const startWithEngine = async () => {
     "short-view",
     { kind: "context-engine" },
     `module.exports = { id: "short-view", register(api) {
-        api.registerContextEngine("short-view", () => ({
+        api.registerContextEngine("short-view", () => {
+          if (globalThis.measuredChatSizeTest.unavailable) throw new Error("engine unavailable");
+          return {
           info: {
             id: "short-view",
             name: "Short view",
@@ -170,7 +173,7 @@ const startWithEngine = async () => {
           }),
           commitTurn: async () => ({ status: "committed" }),
           compact: async () => ({ ok: true, compacted: false }),
-        }));
+        }; });
     } };`,
   );
   withEngine = true;
@@ -197,6 +200,7 @@ beforeEach(async () => {
   withEngine = false;
   promptCacheKey = false;
   hooks.assemble = undefined;
+  hooks.unavailable = false;
   requests.length = 0;
   answers.length = 0;
 }, 120_000);
@@ -340,6 +344,7 @@ it("summarizes in front once a context engine restores the whole chat", async ()
 it.each([
   { change: "removes its plugin", next: () => undefined },
   { change: "only deselects it", next: () => plugins("short-view") },
+  { change: "cannot start it", next: "unavailable" as const },
 ])(
   "measures a chat that a context engine shortened when a restart $change",
   async ({ next }) => {
@@ -353,7 +358,8 @@ it.each([
     await waitForSessionMaintenance(key);
     expect(hooks.assemble).toHaveBeenCalled();
     expect(requests).toEqual(["answer", "answer"]);
-    await chat.restart({ plugins: next() });
+    hooks.unavailable = next === "unavailable";
+    await chat.restart(next === "unavailable" ? undefined : { plugins: next() });
     requests.length = 0;
     await send(key, "Third");
     expect(requests).toEqual(["summary", "answer"]);

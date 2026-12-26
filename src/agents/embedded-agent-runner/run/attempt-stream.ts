@@ -448,7 +448,7 @@ export function installEmbeddedAttemptStreamGuards(
   };
   const historyKey = attempt.sandboxSessionKey ?? attempt.sessionKey;
   const replaysWholeHistory =
-    (!input.activeContextEngine || input.activeContextEngine.info.id === "legacy") &&
+    (attempt.config?.plugins?.slots?.contextEngine ?? "legacy") === "legacy" &&
     historyKey !== undefined &&
     !isHistoryLimitSessionKey(historyKey) &&
     resolveMaxActiveTranscriptBytes(attempt.config) === undefined &&
