@@ -7,7 +7,6 @@ import {
 } from "@zag-js/menu";
 import { isPointInPolygon } from "@zag-js/rect-utils";
 import { VanillaMachine } from "@zag-js/vanilla";
-import { untrack } from "solid-js";
 import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { Overlay } from "../overlay-lifecycle.ts";
@@ -75,6 +74,8 @@ export function createMenuRuntime(
   let lastPointerY: number | undefined;
   let focusFromKeyboard = false;
   let pointerHighlight = false;
+  let inputCatalog: readonly MenuNavigationItem[] | undefined;
+  let inputSelection: string | null | undefined;
   const ownsTarget = (target: HTMLElement) =>
     ![...overlay.children].some((child) => child.open && containsComposed(child.surface, target)) &&
     (options.surface === "listbox"
@@ -402,20 +403,22 @@ export function createMenuRuntime(
   });
   const read = () => connect(service.service, menuPropNormalizer);
   // Zag caches resolved props by object identity.
-  const updateProps = (dir: "ltr" | "rtl", open = props.open) => {
+  const updateProps = (dir: MenuProps["dir"], open = props.open) => {
     if (props.dir !== dir || props.open !== open) {
       props = { ...props, dir, open };
     }
   };
   const start = () => {
     updateProps(direction());
+    inputCatalog = options.items?.();
+    inputSelection = options.value?.();
     const unsubscribe = service.subscribe((state) => {
       notify();
       focusItem(state);
     });
     const syncOpen = (open: boolean) => {
-      // Opening takes a snapshot. The binding's tracked effect handles ongoing input changes.
-      updateProps(untrack(direction), open);
+      // The binding delivers tracked inputs independently of overlay notifications.
+      updateProps(props.dir, open);
       service.send({
         type: open ? "CONTROLLED.OPEN" : "CONTROLLED.CLOSE",
         previousEvent: service.service.event,
@@ -423,11 +426,10 @@ export function createMenuRuntime(
       if (open) {
         pointerHighlight = false;
       }
-      const readItems = options.items;
-      if (open && readItems) {
+      if (open && inputCatalog) {
         service.send({
           type: "HIGHLIGHTED.SET",
-          value: untrack(() => resolveHighlight(readItems(), options.value?.())),
+          value: resolveHighlight(inputCatalog, inputSelection),
         });
       }
     };
@@ -455,6 +457,8 @@ export function createMenuRuntime(
     catalog: readonly MenuNavigationItem[] | undefined,
     selected: string | null | undefined,
   ) => {
+    inputCatalog = catalog;
+    inputSelection = selected;
     const api = read();
     if (props.dir !== dir) {
       updateProps(dir);
