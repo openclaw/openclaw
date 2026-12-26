@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.DesktopCommandPresentation
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayApprovalKind
+import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.MainViewModel
@@ -268,6 +269,7 @@ import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -502,6 +504,7 @@ internal fun ChatScreen(
   val gatewayProblemMessage = gatewayConnectionDisplay.problem?.message?.takeIf { it.isNotBlank() }
   val offlineStatus = gatewayConnectionStatusForDisplay(gatewayProblemMessage ?: gatewayConnectionDisplay.statusText)
   val gatewayOffline = !gatewayConnectionDisplay.isConnected
+  val offlineNotice = key(activeGatewayStableId) { rememberChatOfflineNotice(gatewayConnectionDisplay) }
   val effectiveGatewayDefaultAgentId =
     resolveGatewayDefaultAgentId(activeGatewayStableId, gatewayDefaultAgentId, gatewayComposerDefaultAgentOwner)
   val sessionAgentId = resolveAgentIdFromMainSessionKey(sessionKey) ?: sessionOwnerAgentId ?: effectiveGatewayDefaultAgentId ?: "main"
@@ -1154,6 +1157,7 @@ internal fun ChatScreen(
     streamingAssistant = streamingAssistant,
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
+    showRecovery = offlineNotice == ChatOfflineNoticeKind.Panel,
     outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings },
     recoveryOutboxItems =
       outboxItemsForRecovery(
@@ -1248,8 +1252,7 @@ internal fun ChatScreen(
       fastModeEnabled = fastModeEnabled,
       selectedModelLabel = selectedModelLabel,
       modelPickerEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
-      healthOk = healthOk,
-      gatewayOffline = gatewayOffline,
+      offlineNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice,
       offlineStatus = offlineStatus,
       activeRunCount = selectedActiveRun.count,
       shareStaging = shareStaging,
@@ -1631,6 +1634,44 @@ internal fun ChatScreen(
   }
 }
 
+internal enum class ChatOfflineNoticeKind { None, Reconnecting, Panel }
+
+private const val CHAT_RECONNECT_HINT_MS = 3_000L
+private const val CHAT_RECOVERY_PANEL_MS = 30_000L
+
+internal fun resolveChatOfflineNotice(
+  display: GatewayConnectionDisplay,
+  offlineMs: Long?,
+): ChatOfflineNoticeKind =
+  when {
+    display.isConnected -> ChatOfflineNoticeKind.None
+    offlineMs == null || display.statusText == "Offline" -> ChatOfflineNoticeKind.Panel
+    display.problem?.run { pauseReconnect || isPairingRequired } == true -> ChatOfflineNoticeKind.Panel
+    offlineMs >= CHAT_RECOVERY_PANEL_MS -> ChatOfflineNoticeKind.Panel
+    offlineMs >= CHAT_RECONNECT_HINT_MS -> ChatOfflineNoticeKind.Reconnecting
+    else -> ChatOfflineNoticeKind.None
+  }
+
+@Composable
+private fun rememberChatOfflineNotice(display: GatewayConnectionDisplay): ChatOfflineNoticeKind {
+  var wasConnected by rememberSaveable { mutableStateOf(display.isConnected) }
+  if (display.isConnected || display.statusText == "Offline") {
+    SideEffect { wasConnected = display.isConnected }
+    return resolveChatOfflineNotice(display, null)
+  }
+  if (!wasConnected) return ChatOfflineNoticeKind.Panel
+
+  val droppedAt = rememberSaveable { SystemClock.elapsedRealtime() }
+  var elapsed by remember { mutableStateOf(SystemClock.elapsedRealtime() - droppedAt) }
+  LaunchedEffect(droppedAt) {
+    for (threshold in listOf(CHAT_RECONNECT_HINT_MS, CHAT_RECOVERY_PANEL_MS)) {
+      delay(threshold - (SystemClock.elapsedRealtime() - droppedAt))
+      elapsed = SystemClock.elapsedRealtime() - droppedAt
+    }
+  }
+  return resolveChatOfflineNotice(display, elapsed)
+}
+
 @Composable
 private fun rememberChatPicker(
   viewModel: MainViewModel,
@@ -1928,6 +1969,7 @@ private fun ChatMessageList(
   streamingAssistant: ChatController.StreamingAssistant?,
   healthOk: Boolean,
   gatewayOffline: Boolean,
+  showRecovery: Boolean,
   outboxItems: List<ChatOutboxItem>,
   recoveryOutboxItems: List<ChatOutboxItem>,
   onRetryOutbox: (String) -> Unit,
@@ -2232,7 +2274,7 @@ private fun ChatMessageList(
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
               if (showChatLoadingPlaceholder(historyLoading = historyLoading, healthOk = healthOk, gatewayOffline = gatewayOffline)) {
                 ClawLoadingState(title = nativeString("Loading thread"), modifier = Modifier.align(Alignment.Center))
-              } else {
+              } else if (healthOk || !gatewayOffline || showRecovery) {
                 EmptyChatHint(
                   healthOk = healthOk,
                   gatewayOffline = gatewayOffline,
@@ -3497,8 +3539,7 @@ private fun ChatComposer(
   fastModeEnabled: Boolean,
   selectedModelLabel: String,
   modelPickerEnabled: Boolean,
-  healthOk: Boolean,
-  gatewayOffline: Boolean,
+  offlineNotice: ChatOfflineNoticeKind,
   offlineStatus: String,
   activeRunCount: Int,
   shareStaging: Boolean,
@@ -3588,7 +3629,9 @@ private fun ChatComposer(
     if (recordVoiceNoteEnabled && (dictationState as? ChatDictationState.Failure)?.reason == ChatDictationFailure.Unavailable) {
       TextButton(onClick = onStartVoiceNote) { Text(voiceNoteRecordLabel()) }
     }
-    if (!healthOk && gatewayOffline) {
+    if (offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
+      Text(nativeString("Reconnecting…"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+    } else if (offlineNotice == ChatOfflineNoticeKind.Panel) {
       ChatOfflineNotice(
         status = offlineStatus,
         onFixConnection = onFixConnection,
