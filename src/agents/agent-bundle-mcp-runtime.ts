@@ -348,9 +348,14 @@ function createServerMcpRuntime(
     const inFlight = (async (): Promise<McpToolCatalog> => {
       const {
         client: { Client, SessionMcpClient },
-        catalog: { projectBundleMcpServerCatalog },
+        catalog: { describeBundleMcpCatalogError, projectBundleMcpServerCatalog },
         elicitation: { bindMcpClientElicitation },
-        lifecycle: { ensureMcpSessionConnected, isMcpHttpSessionExpired },
+        lifecycle: {
+          ensureMcpSessionConnected,
+          isMcpHttpSessionExpired,
+          keepInvalidMcpReply,
+          listMcpToolsKeepingInvalidReply,
+        },
         errors: { isMcpMethodNotFoundError, redactMcpDiagnosticError },
         validator: { createMcpJsonSchemaValidator },
         transport: { resolveMcpTransport },
@@ -537,6 +542,7 @@ function createServerMcpRuntime(
                   throw error;
                 }
                 probe.detach();
+                const probedTransport = session!.transport;
                 await retireSessionIfCurrent(session!);
                 if (disposals.failed) {
                   throw new Error("MCP probe cleanup could not confirm closure", {
@@ -552,9 +558,11 @@ function createServerMcpRuntime(
                 }
                 session = createSession(replacement, true);
                 currentSession = session;
-                await connect(session);
+                await connect(session).catch((legacyError: unknown) => {
+                  throw keepInvalidMcpReply(probedTransport, legacyError, error);
+                });
               }
-            });
+            }, resolved.transportType);
           } finally {
             probe?.detach();
           }
@@ -591,11 +599,13 @@ function createServerMcpRuntime(
         let listedTools: Tool[];
         try {
           listedTools = await initializeWithDiscoveryContext(session, () =>
-            listAllMcpTools(
-              session!.client,
-              getCatalogListTimeoutMs(rawServer, resolved.requestTimeoutMs),
-              lifecycleAbortController.signal,
-              runCatalogRequest,
+            listMcpToolsKeepingInvalidReply(session!.transport, () =>
+              listAllMcpTools(
+                session!.client,
+                getCatalogListTimeoutMs(rawServer, resolved.requestTimeoutMs),
+                lifecycleAbortController.signal,
+                runCatalogRequest,
+              ),
             ),
           );
         } catch (error) {
@@ -629,7 +639,7 @@ function createServerMcpRuntime(
         session.toolMetadata = projected.metadata;
         return projected.catalog;
       } catch (error) {
-        const message = redactMcpDiagnosticError(error);
+        const diagnostic = describeBundleMcpCatalogError(error, resolved.transportType);
         if (error instanceof McpStartupBackoffError && error.authorizationRequired) {
           lastListedCatalog = undefined;
           listedCatalogs?.forget(catalogIdentity);
@@ -642,14 +652,20 @@ function createServerMcpRuntime(
         ) {
           const action = reusedSession ? "refresh" : "start";
           logWarn(
-            `bundle-mcp: failed to ${action} server "${serverName}" (${launchDescription}): ${message}`,
+            `bundle-mcp: failed to ${action} server "${serverName}" (${launchDescription}): ${diagnostic.message}`,
           );
         }
         if (!session.connected || isMcpHttpSessionExpired(session, error) || !reusedSession) {
           await retireSessionIfCurrent(session);
         }
         failIfDisposed();
-        return projectFailure(lastListedCatalog, launchDescription, message, error);
+        return projectFailure(
+          lastListedCatalog,
+          launchDescription,
+          diagnostic.message,
+          error,
+          diagnostic.errorCode,
+        );
       }
     })();
     catalogInFlight = inFlight;
@@ -686,7 +702,13 @@ function createServerMcpRuntime(
           lastListedCatalog = undefined;
           listedCatalogs?.forget(catalogIdentity);
         }
-        catalog = projectFailure(lastListedCatalog, serverName, backoff.message, backoff);
+        catalog = projectFailure(
+          lastListedCatalog,
+          serverName,
+          backoff.message,
+          backoff,
+          backoff.errorCode,
+        );
         startupRetryAfterMs = backoff.retryAfterMs;
         catalogRetryAfterMs = backoff.retryAfterMs;
       }

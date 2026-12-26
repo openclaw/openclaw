@@ -7,6 +7,7 @@ import {
   reloadSessionMcpRuntimes,
 } from "./agent-bundle-mcp-manager-api.js";
 import { bindSessionMcpRuntimeTestScheduler } from "./agent-bundle-mcp-manager.test-support.js";
+import { readMcpCatalogFailureCode } from "./agent-bundle-mcp-runtime-shared.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import type { SessionMcpRequesterScope, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { buildMcpDiagnosticPromptFragments } from "./embedded-agent-runner/run/mcp-diagnostic-prompt.js";
@@ -84,6 +85,10 @@ beforeEach(() => {
         id?: number;
         method: string;
       };
+      if (message.method === "server/discover") {
+        const error = { code: -32601, message: "Method not found" };
+        return Response.json({ jsonrpc: "2.0", id: message.id, error });
+      }
       if (message.method === "initialize") {
         initializes += 1;
         if (initializeLimit && serverName === "remote") {
@@ -355,6 +360,15 @@ function makeRuntime(
 const toolNames = (catalog: Awaited<ReturnType<SessionMcpRuntime["getCatalog"]>>) =>
   catalog.tools.map((tool) => tool.toolName);
 
+const failureCode = (catalog: Awaited<ReturnType<SessionMcpRuntime["getCatalog"]>>) =>
+  readMcpCatalogFailureCode(catalog.diagnostics![0]!);
+
+function expectRateLimited(catalog: Awaited<ReturnType<SessionMcpRuntime["getCatalog"]>>) {
+  expect(catalog.diagnostics?.[0]?.message).toContain("HTTP 429");
+  expect(catalog.diagnostics?.[0]).not.toHaveProperty("errorCode");
+  expect(failureCode(catalog)).toBe("mcp-service-unavailable");
+}
+
 async function discover(runtime: SessionMcpRuntime) {
   let settled = false;
   const started = Date.now();
@@ -380,19 +394,25 @@ it("keeps an active handshake deadline when other servers recover at the cache l
   try {
     const limited = startup("limited");
     const deadline = performance.now() + 120_000;
+    const terminal = {
+      message: expect.stringMatching(/invalid initialize result.*HTTP 429/),
+      retryAfterMs: deadline,
+      errorCode: undefined,
+    };
     await expect(
       limited.connect(async () => {
         recordMcpInitializeRetryDeadline(deadline);
-        throw new Error("rate limited");
-      }),
-    ).rejects.toMatchObject({ retryAfterMs: deadline });
+        throw new Error("invalid initialize result");
+      }, "streamable-http"),
+    ).rejects.toMatchObject(terminal);
+    expect(limited.get()).toMatchObject(terminal);
     limited.dispose();
     expect(startup("limited").get()?.retryAfterMs).toBe(deadline);
     for (let i = 0; i < 1_024; i++) {
       await startup(`recovered-${i}`).connect(async () => {
         recordMcpInitializeRetryDeadline(performance.now() + 1);
         vi.advanceTimersByTime(1);
-      });
+      }, "streamable-http");
     }
     expect(startup("limited").get()?.retryAfterMs).toBe(deadline);
   } finally {
@@ -408,7 +428,7 @@ it("keeps the server deadline when connection timeout interrupts an initialize r
   const pending = first.getCatalog();
   await vi.dynamicImportSettled();
   await vi.advanceTimersByTimeAsync(30_000);
-  expect((await pending).diagnostics?.[0]?.message).toContain("HTTP 429");
+  expectRateLimited(await pending);
   expect(initializes).toBe(2);
   await first.dispose();
 
@@ -440,7 +460,7 @@ it.each(["embedded", "native"] as const)(
         }),
       ).rejects.toThrow();
     }
-    expect((await first.getCatalog()).diagnostics?.[0]?.message).toContain("HTTP 429");
+    expectRateLimited(await first.getCatalog());
     expect(initializes).toBe(3);
     expect(listRequests).toBe(0);
     await first.dispose();
@@ -514,14 +534,16 @@ it.each([
     const first = makeRuntime();
     const failed = await discoverFor(first, mode, mode === "native");
     expect(failed.waitedMs).toBe(0);
-    expect(failed.catalog.diagnostics?.[0]?.message).toContain("HTTP 429");
+    expectRateLimited(failed.catalog);
     expect(failed.catalog.diagnostics?.[0]?.message).toContain("server unavailable; retry after");
     expect(listRequests).toBe(1);
     expect(initializes).toBe(1);
     await first.dispose();
 
     const next = makeRuntime();
-    expect(toolNames((await discoverFor(next)).catalog)).toEqual([]);
+    const inherited = (await discoverFor(next)).catalog;
+    expect(toolNames(inherited)).toEqual([]);
+    expectRateLimited(inherited);
     expect(initializes).toBe(1);
     listRateLimit = undefined;
     await vi.advanceTimersByTimeAsync(delay - 1);
@@ -694,6 +716,9 @@ it.each(["connection", "listing"] as const)(
     expect(toolNames(failed.catalog)).toEqual(["healthy_tool"]);
     const diagnostics = structuredClone(failed.catalog.diagnostics);
     expect(diagnostics).toEqual([expect.objectContaining({ serverName: "remote" })]);
+    expect(failureCode(failed.catalog)).toBe(
+      failure === "connection" ? "mcp-service-unavailable" : undefined,
+    );
     vi.setSystemTime(Date.now() + (failure === "connection" ? 600_000 : -600_000));
     expect((await runtime.getCatalog()).diagnostics).toEqual(diagnostics);
 
@@ -778,8 +803,12 @@ it("clears inherited failure cooldowns when the live runtime is explicitly reloa
 
 it("doubles background retry intervals to ten minutes and resets after recovery", async () => {
   const runtime = makeRuntime();
-  expect((await discover(runtime)).waitedMs).toBe(30_000);
-  expect((await discover(makeRuntime())).waitedMs).toBe(0);
+  const first = await discover(runtime);
+  expect(first.waitedMs).toBe(30_000);
+  expect(failureCode(first.catalog)).toBe("mcp-service-unavailable");
+  const inherited = await discover(makeRuntime());
+  expect(inherited.waitedMs).toBe(0);
+  expect(failureCode(inherited.catalog)).toBe("mcp-service-unavailable");
   await vi.advanceTimersByTimeAsync(4_999);
   expect((await discover(runtime)).waitedMs).toBe(0);
   expect(initializes).toBe(1);

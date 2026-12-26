@@ -15,6 +15,8 @@ import {
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { McpOAuthDiagnosticError } from "./mcp-oauth-identity.js";
 
+export type McpCatalogFailureCode = "mcp-service-unavailable";
+
 type RateLimitKeys = { catalog: string; initialize: string };
 
 type StartupState = {
@@ -23,6 +25,7 @@ type StartupState = {
   retryAfterMs: number;
   message: string;
   promptMessage?: string;
+  errorCode?: McpCatalogFailureCode;
   pending?: Promise<void>;
   authorization?: AuthorizationObservation & { error: Error };
 };
@@ -71,6 +74,7 @@ export class McpStartupBackoffError extends Error {
   readonly retryAfterMs: number;
   readonly authorizationRequired: boolean;
   readonly promptMessage?: string;
+  readonly errorCode?: McpCatalogFailureCode;
 
   constructor(
     state: StartupState,
@@ -95,6 +99,7 @@ export class McpStartupBackoffError extends Error {
     this.retryAfterMs = retryAfterMs;
     this.authorizationRequired = state.authorization !== undefined;
     this.promptMessage = state.promptMessage;
+    this.errorCode = state.errorCode;
   }
 }
 
@@ -108,6 +113,20 @@ export function resetMcpStartupBackoff(key?: string): void {
     startups.get(key)?.authorization?.dispose();
     startups.delete(key);
   }
+}
+
+function withServerRetryDeadline(
+  state: StartupState | undefined,
+  limit: StartupState,
+): StartupState {
+  return state?.message && !state.errorCode
+    ? {
+        ...state,
+        delayMs: 0,
+        retryAfterMs: limit.retryAfterMs,
+        message: `${state.message}; ${limit.message}`,
+      }
+    : limit;
 }
 
 function getMcpStartupBackoff(
@@ -133,7 +152,12 @@ function getMcpStartupBackoff(
       monotonicNow() < limited.retryAfterMs &&
       (!backoff || limited.retryAfterMs > backoff.retryAfterMs)
     ) {
-      backoff = new McpStartupBackoffError(limited, false, signal, recoveryRetryMs);
+      backoff = new McpStartupBackoffError(
+        withServerRetryDeadline(state, limited),
+        false,
+        signal,
+        recoveryRetryMs,
+      );
     }
   }
   return backoff;
@@ -144,10 +168,12 @@ async function connectWithMcpStartupBackoff(
   signal: AbortSignal,
   connect: () => Promise<void>,
   recoveryRetryMs: number,
+  transportType: "stdio" | "sse" | "streamable-http",
   authorizationKey: string,
   rateLimitKeys: RateLimitKeys,
 ): Promise<void> {
-  const { redactMcpDiagnosticError } = await (errorModule ??= import("./mcp-error.js"));
+  const { isMcpServiceAvailabilityError, redactMcpDiagnosticError } = await (errorModule ??=
+    import("./mcp-error.js"));
   while (startups.get(key)?.pending) {
     await racePromiseWithAbortSignal(
       startups.get(key)!.pending!.catch(() => undefined),
@@ -200,6 +226,7 @@ async function connectWithMcpStartupBackoff(
               delayMs: 0,
               retryAfterMs: deadline,
               message: "MCP initialization rate limited (HTTP 429)",
+              errorCode: "mcp-service-unavailable",
             });
           }
         },
@@ -233,6 +260,9 @@ async function connectWithMcpStartupBackoff(
     );
     state.promptMessage =
       oauthError instanceof McpOAuthDiagnosticError ? oauthError.promptMessage : undefined;
+    state.errorCode = isMcpServiceAvailabilityError(error, transportType)
+      ? "mcp-service-unavailable"
+      : undefined;
     const reportFailure =
       !state.authorization ||
       !startups.has(authorizationKey) ||
@@ -246,7 +276,12 @@ async function connectWithMcpStartupBackoff(
     const failure = new McpStartupBackoffError(state, reportFailure, signal, recoveryRetryMs);
     const limit = startups.get(rateLimitKeys.initialize);
     if (limit && limit.retryAfterMs > failure.retryAfterMs) {
-      throw new McpStartupBackoffError(limit, reportFailure, signal, recoveryRetryMs);
+      throw new McpStartupBackoffError(
+        withServerRetryDeadline(state, limit),
+        reportFailure,
+        signal,
+        recoveryRetryMs,
+      );
     }
     throw failure;
   } finally {
@@ -319,12 +354,13 @@ export function createMcpStartupBackoff(params: {
         authorizationKey,
         rateLimitKeys,
       ),
-    connect: (connect: () => Promise<void>) =>
+    connect: (connect: () => Promise<void>, transportType: "stdio" | "sse" | "streamable-http") =>
       connectWithMcpStartupBackoff(
         key,
         params.signal,
         connect,
         params.recoveryRetryMs,
+        transportType,
         authorizationKey,
         rateLimitKeys,
       ),
@@ -348,6 +384,7 @@ export function createMcpStartupBackoff(params: {
           startups.get(rateLimitKeys.catalog)?.retryAfterMs ?? 0,
         ),
         message: "MCP tool listing rate limited (HTTP 429)",
+        errorCode: "mcp-service-unavailable",
       };
       startups.set(rateLimitKeys.catalog, state);
       trimMcpStartupBackoff();
