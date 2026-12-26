@@ -125,11 +125,15 @@ export function useMenuMachine(
       if (!mounted) {
         return;
       }
+      // Keep caller-provided ID getters live when supplying the shared list ID.
+      const idDescriptors = Object.getOwnPropertyDescriptors(options.ids ?? {});
+      idDescriptors.list = { value: listId, configurable: true, enumerable: true, writable: true };
+      const ids = Object.defineProperties({}, idDescriptors);
       runtime = createMenuRuntime(
         overlay,
         direction,
         loadedParent?.service,
-        { ...options, ids: { ...options.ids, list: listId }, virtualized: () => virtualized },
+        { ...options, ids, virtualized: () => virtualized },
         items,
         notify,
         onSelect,
