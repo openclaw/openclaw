@@ -40,32 +40,40 @@ export function prepareExactAgentTurnWait(context: AgentWaitContext, params: Age
 
 function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWaitParams) {
   const timeoutMs = params.timeoutMs ?? AGENT_WAIT_DEFAULT_TIMEOUT_MS;
-  const yielded = prepareAgentWaitForTurn(
-    context,
-    { runId: params.runId, timeoutMs },
-    { exactTurnSource: true },
-  );
+  const yielded = prepareAgentWaitForTurn(context, params, { exactTurnSource: true });
   const wait = async (readRestoredCompletion?: ReadRestoredCompletion) => {
     const startedAt = Date.now();
-    const known = readAgentRunResume(params.runId);
-    const resumed = known
-      ? { runId: known }
-      : await waitForResume(params.runId, yielded.session?.sessionKey, timeoutMs);
-    if (resumed === "timeout") {
-      return {
-        session: yielded.session,
-        result: { runId: params.runId, status: "timeout" as const },
-      };
+    const remainingMs = () => Math.max(0, timeoutMs - (Date.now() - startedAt));
+    let runId = params.runId;
+    let session = yielded.session;
+    let checkedAfterEnd = false;
+    for (;;) {
+      const known = readAgentRunResume(runId);
+      const resumed = known
+        ? { runId: known }
+        : await waitForResume(runId, session?.sessionKey, remainingMs());
+      if (resumed === "timeout") {
+        return { session, result: { runId, status: "timeout" as const } };
+      }
+      const observation = await prepareAgentWaitForTurn(
+        context,
+        { runId: resumed?.runId ?? runId, timeoutMs: remainingMs() },
+        { exactTurnSource: true },
+      ).wait(readRestoredCompletion);
+      const { result } = observation;
+      if (
+        result.status !== "ok" ||
+        !("yielded" in result) ||
+        result.yielded !== true ||
+        (!resumed && checkedAfterEnd) ||
+        remainingMs() <= 0
+      ) {
+        return observation;
+      }
+      checkedAfterEnd = true;
+      runId = resumed?.runId ?? runId;
+      session = observation.session ?? session;
     }
-    if (!resumed) {
-      return await yielded.wait(readRestoredCompletion);
-    }
-    const remainingMs = Math.max(0, timeoutMs - (Date.now() - startedAt));
-    return await prepareAgentWaitForTurn(
-      context,
-      { runId: resumed.runId, timeoutMs: remainingMs },
-      { exactTurnSource: true },
-    ).wait(readRestoredCompletion);
   };
   return { session: yielded.session, wait };
 }

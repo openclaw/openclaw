@@ -302,7 +302,11 @@ export function createYieldFollower(params: {
             }
           }
           if (!run) {
-            resolve({ kind: "failed", reason: "the follow-up could not be read" });
+            resolve(
+              input.connection.aborted
+                ? { kind: "disconnected" }
+                : { kind: "failed", reason: "the follow-up could not be read" },
+            );
           }
         })();
       }

@@ -11,7 +11,7 @@ import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent
 import { prepareExactAgentTurnWait } from "./agent-wait.js";
 
 const chat = { sessionKey: "agent:main:main", sessionId: "main-session", agentId: "main" };
-const runIds = ["yielded-run", "heartbeat", "wake", "unresumed-run"];
+const runIds = ["yielded-run", "heartbeat", "wake", "unresumed-run", "first", "second", "third"];
 
 afterEach(() => {
   for (const runId of runIds) {
@@ -67,4 +67,33 @@ it("returns the yielded run itself when no command will resume it", async () => 
   await expect(waitResumed(5_000, "unresumed-run")).resolves.toMatchObject({
     result: { runId: "unresumed-run", status: "ok", yielded: true },
   });
+});
+
+it("follows a resumed run that is still running and then yields to another command", async () => {
+  const commands = ["first-build", "second-build"].map((id) => {
+    const command = createProcessSessionFixture({ id, backgrounded: true });
+    command.notifySessionTarget = { ...chat, generation: "origin" };
+    addSession(command);
+    return command;
+  });
+  try {
+    const endFirst = runTurn("first", { yielded: true });
+    await markProcessAwaitedByYield(commands[0]!, "first");
+    endFirst();
+    const endSecond = runTurn("second", { yielded: true }, "first");
+
+    const waiting = waitResumed(5_000, "second");
+    await markProcessAwaitedByYield(commands[1]!, "second");
+    endSecond();
+    runTurn("third", { terminalReply: { disposition: "visible", text: "RESULT=42" } }, "second")();
+
+    await expect(waiting).resolves.toMatchObject({
+      result: { runId: "third", status: "ok", terminalReply: { text: "RESULT=42" } },
+    });
+  } finally {
+    for (const command of commands) {
+      markExited(command, 0, null, "completed");
+      deleteSession(command.id);
+    }
+  }
 });
