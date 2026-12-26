@@ -1,7 +1,6 @@
 import { cancel } from "@clack/prompts";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { removeProviderAuthProfilesWithLock } from "../../agents/auth-profiles.js";
 import { resolveDefaultTokenProfileId } from "../../agents/auth-profiles/identity.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
@@ -39,7 +38,6 @@ import type {
   ProviderAuthResult,
   ProviderPlugin,
 } from "../../plugins/types.js";
-import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import {
   ProviderAuthConfigApplyError,
@@ -77,6 +75,7 @@ import {
   normalizeManualAuthProvider,
   readPipedStdin,
   resolveManualTokenExpiryMs,
+  resolvePasteTokenAgentFlag,
 } from "./auth-manual-input.js";
 import {
   allowLoginProviderModels,
@@ -345,19 +344,6 @@ async function runProviderAuthMethod(
   return { result, profiles: persistedProfiles, authRefresh, modelAccess };
 }
 
-function resolvePasteTokenAgentFlag(rawAgent: string | undefined): string {
-  if (rawAgent === undefined) {
-    return "";
-  }
-  const selector = normalizeAgentIdSelectorStrict(rawAgent);
-  if (!selector.ok) {
-    throw new Error(
-      `--agent "${sanitizeTerminalText(rawAgent)}" is not a usable agent id. Run ${formatCliCommand("openclaw agents list")} to pick a configured agent, then retry.`,
-    );
-  }
-  return ` --agent ${selector.value}`;
-}
-
 export async function modelsAuthSetupTokenCommand(
   opts: { provider?: string; yes?: boolean; agent?: string },
   runtime: RuntimeEnv,
@@ -449,7 +435,7 @@ async function pasteManualAuthCredential(
       : provider === "anthropic"
         ? validateAnthropicSetupToken(input.replaceAll(/\s+/g, ""))
         : provider === "openai" && looksLikeOpenAIApiKey(input)
-          ? `That looks like an OpenAI API key. Use ${formatCliCommand("openclaw models auth paste-api-key --provider openai")} for API-key auth.`
+          ? `That looks like an OpenAI API key. Use ${formatCliCommand(`openclaw models auth paste-api-key --provider openai${resolvePasteTokenAgentFlag(opts.agent)}`)} for API-key auth.`
           : undefined;
   if (invalid) {
     throw new Error(invalid);
@@ -486,6 +472,7 @@ async function pasteManualAuthCredential(
       agentDir,
       profileId: normalizeOptionalString(opts.profileId),
       keepSharedKey: true,
+      agentSelector: opts.agent,
     }));
   }
   await refreshRunningGatewayAuthState(agentId, "login", runtime);
