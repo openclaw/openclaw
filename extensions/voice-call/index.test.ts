@@ -436,7 +436,11 @@ it("captures only the invoking session before dialing with resumeOnEnd", async (
   const sessionKey = "agent:support:main";
   const sessionId = "requester-session";
   const sessionStore: Record<string, unknown> = { [sessionKey]: { sessionId } };
-  const { service, toolFactory } = registerVoiceCall({ system, sessionStore });
+  const { service, toolFactory } = registerVoiceCall({
+    system,
+    sessionStore,
+    capabilities: ["session-event-transcript-pin-v1"],
+  });
   await service.start(createServiceContext());
   const tool = toolFactory({ agentId: "support", sessionKey, sessionId });
   const args = {
@@ -447,6 +451,13 @@ it("captures only the invoking session before dialing with resumeOnEnd", async (
   };
   expect(Value.Check(VoiceCallToolSchema, args)).toBe(true);
   expect(Value.Check(VoiceCallToolSchema, { ...args, resumeOnEnd: "false" })).toBe(false);
+  const olderHost = registerVoiceCall({ system, sessionStore }).toolFactory({
+    agentId: "support",
+    sessionKey,
+    sessionId,
+  });
+  expect((await olderHost.execute("older", args)).details.error).toContain("upgrade OpenClaw");
+  expect(runtimeStub.manager.initiateCall).not.toHaveBeenCalled();
   const unbound = toolFactory({ agentId: "support", sessionKey });
   expect((await unbound.execute("unbound", args)).details.error).toContain(
     "requires a requesting session",

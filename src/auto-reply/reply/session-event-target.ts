@@ -57,6 +57,7 @@ import {
   restoreScheduledAutomationOperator,
   type RestoredGatewayOperatorAuthority,
 } from "../../gateway/operator-run-recovery.js";
+import { readOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
@@ -352,10 +353,16 @@ export async function captureSessionEventTargetForHost(
     assertCaptureCurrent();
     const inheritCallerRequester =
       callerAgentMatches && !interaction && !options.scheduledRequester;
-    const requesterAuthority =
-      inheritCallerRequester && !operatorAuthority && !options.operatorSource
-        ? resolveGatewayToolOperatorSelection().operatorAuthority
-        : undefined;
+    const inheritOperator = inheritCallerRequester && !operatorAuthority && !options.operatorSource;
+    const direct = inheritOperator ? readOperatorToolGatewayAuthority() : undefined;
+    direct?.signal.throwIfAborted();
+    direct?.assertCurrent?.();
+    const requesterAuthority = inheritOperator
+      ? (resolveGatewayToolOperatorSelection().operatorAuthority ?? direct?.operatorRunAuthority)
+      : undefined;
+    if (direct && !requesterAuthority && direct.operatorRoleActor?.kind !== "system") {
+      throw new GatewayOperatorAccessUnavailableError();
+    }
     const queuedRequester = requesterAuthority
       ? {
           source: captureQueuedOperatorRecoverySource(requesterAuthority) ?? {

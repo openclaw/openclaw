@@ -71,7 +71,9 @@ Plugin worker stores using `configureSqliteConnectionPragmas` from
     handles are rejected. After a reset, events can run in that chat's new session
     by default. Set `pinSession: true` to require the original session ID and
     lifecycle revision. This requires a captured existing target and cannot be used
-    with `createIfMissing`. Older hosts may ignore the option.
+    with `createIfMissing`. Before starting work that requires this guarantee, check
+    `api.runtime.capabilities?.includes("session-event-transcript-pin-v1")`.
+    Older hosts may ignore the option.
 
     Plugins cannot supply a sender. [Slack interactions](/channels/slack#interaction-permissions)
     require the host to bind the verified sender to that target.

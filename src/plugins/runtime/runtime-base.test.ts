@@ -9,6 +9,12 @@ it("advertises command-scoped native subagents to installed plugins", () => {
   expect(capabilities?.every((capability) => typeof capability === "string")).toBe(true);
 });
 
+it("advertises transcript pinning before plugins start private work", () => {
+  expect(createRuntimeBase(enqueueSessionEventForHost).capabilities).toContain(
+    "session-event-transcript-pin-v1",
+  );
+});
+
 it("advertises scheduled command turns before plugins register commands that request them", () => {
   expect(createRuntimeBase(enqueueSessionEventForHost).capabilities).toContain(
     "command-scheduled-turns-v1",

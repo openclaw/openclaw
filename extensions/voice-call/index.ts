@@ -499,6 +499,11 @@ export default definePluginEntry({
                       "resumeOnEnd requires a requesting session",
                     );
                   }
+                  if (!api.runtime.capabilities?.includes("session-event-transcript-pin-v1")) {
+                    throw new VoiceCallCommandInputError(
+                      "resumeOnEnd requires a host with transcript pinning; upgrade OpenClaw before dialing.",
+                    );
+                  }
                   const resultTarget = await api.runtime.system.captureSessionEventTarget(
                     agentId,
                     requesterSessionKey,

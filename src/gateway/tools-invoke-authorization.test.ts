@@ -9,7 +9,10 @@ import {
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import { resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
-import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import {
+  getGatewayToolCallerIdentity,
+  withGatewayToolCallerIdentity,
+} from "../agents/tools/gateway-caller-context.js";
 import { callGatewayTool, readGatewayToolOperatorScopes } from "../agents/tools/gateway.js";
 import { resolveGenerateAction } from "../agents/tools/media-tool-shared.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -114,6 +117,10 @@ it.each(["HTTP", "WebSocket"])(
         return { blocked: false as const, params };
       });
       runtime.execute.mockImplementationOnce(async () => {
+        expect(getGatewayToolCallerIdentity()?.sessionEventToolsAllow).toMatchObject({
+          mode: "exact",
+          allow: expect.arrayContaining(["session_status"]),
+        });
         observed.push(readGatewayToolOperatorScopes());
         return { ok: true };
       });

@@ -31,6 +31,7 @@ import * as sessionEntryRead from "../../config/sessions/session-entry-read-runt
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
+import { runWithOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
 import {
   claimAgentRunContext,
   clearAgentRunContext,
@@ -780,6 +781,31 @@ describe("session event target custody", () => {
       expect(target.deliver).toBe(deliver);
     },
   );
+
+  it("does not fall back to the session owner when a direct operator cannot be readmitted", async ({
+    state: { env },
+  }) => {
+    const guest = createTestOperatorAuthority({ profileId: "guest", scopes: ["operator.write"] });
+    const invocation = new AbortController();
+    const capture = (operatorRunAuthority?: typeof guest) =>
+      runWithOperatorToolGatewayAuthority(
+        {
+          operatorRoleActor: { kind: "operator", profileId: "guest" },
+          scopes: guest.scopes,
+          signal: invocation.signal,
+          operatorRunAuthority,
+        },
+        () =>
+          withGatewayToolCallerIdentity(
+            { ...eventScope, gatewayContextResolver: () => undefined },
+            () => captureTarget("main", sessionKey, { env }),
+          ),
+      );
+    await expect(capture()).rejects.toThrow(GatewayOperatorAccessUnavailableError);
+    const target = await capture(guest);
+    invocation.abort();
+    await expect(prepareTarget(target)).rejects.toThrow(GatewayOperatorAccessUnavailableError);
+  });
 
   it("retains store, route and producer limits across lookup", async ({
     state: { env, path: fixturePath, storePath },
