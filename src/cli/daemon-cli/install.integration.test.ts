@@ -15,7 +15,11 @@ import {
   buildSystemdUnitPropertyOutput,
   mockSystemAccountHome,
 } from "../../daemon/service.test-helpers.js";
-import { buildSystemdUnit, parseSystemdExecStart } from "../../daemon/systemd-unit.js";
+import {
+  buildSystemdUnit,
+  parseSystemdExecStart,
+  parseSystemdInlineEnvironment,
+} from "../../daemon/systemd-unit.js";
 import { systemdManagerVersionProbe } from "../../daemon/systemd-user-bus.test-support.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import { readConfigMachineState } from "../../state/config-machine-state.js";
@@ -352,7 +356,7 @@ describe("runDaemonInstall integration", () => {
     expect(await savedPort()).toBeUndefined();
   });
 
-  async function refreshSystemdNode(oldNode: string) {
+  async function refreshSystemdNode(oldNode: string, force = true) {
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const entry = path.join(tempHome, "dist", "index.js");
     await fs.mkdir(path.dirname(entry), { recursive: true });
@@ -367,11 +371,15 @@ describe("runDaemonInstall integration", () => {
       return {
         programArguments: parseSystemdExecStart(execStart.slice("ExecStart=".length)),
         sourcePath: definitionPath,
+        environment: parseSystemdInlineEnvironment(unit),
       };
     };
     await fs.writeFile(
       definitionPath,
-      buildSystemdUnit({ programArguments: [oldNode, entry, "gateway"] }),
+      buildSystemdUnit({
+        programArguments: [oldNode, entry, "gateway"],
+        environment: buildServiceEnvironment({ env: process.env, port: 18789, execPath: oldNode }),
+      }),
     );
     serviceMock.isLoaded.mockResolvedValue(true);
     serviceMock.readCommand.mockImplementation(readDefinition);
@@ -379,13 +387,10 @@ describe("runDaemonInstall integration", () => {
       if (!plan) {
         throw new Error("Missing install plan");
       }
-      await fs.writeFile(
-        definitionPath,
-        buildSystemdUnit({ programArguments: plan.programArguments }),
-      );
+      await fs.writeFile(definitionPath, buildSystemdUnit(plan));
     });
     process.argv = [process.execPath, entry];
-    await runDaemonInstall({ json: true, force: true });
+    await runDaemonInstall({ json: true, force });
     expect(serviceMock.install).toHaveBeenCalledOnce();
     const repaired = await readDefinition();
     const nodePath = repaired.programArguments[0];
@@ -409,7 +414,7 @@ describe("runDaemonInstall integration", () => {
     expect(runtimeLogs.join("\n")).toContain(`Replacing missing Gateway service Node (${oldNode})`);
   });
 
-  it("keeps the refreshed service executable after its fnm shell link disappears", async () => {
+  async function createFnmNode() {
     const { execPath } = stubNodeRuntime();
     const shellScoped = path.join(accountHome, "fnm_multishells", "4242_1764918000000");
     await fs.mkdir(path.dirname(shellScoped), { recursive: true });
@@ -419,12 +424,49 @@ describe("runDaemonInstall integration", () => {
       process.platform === "win32" ? "junction" : "dir",
     );
 
-    const nodePath = await refreshSystemdNode(path.join(shellScoped, path.basename(execPath)));
-    await fs.unlink(shellScoped);
+    return { execPath, shellScoped, shellNode: path.join(shellScoped, path.basename(execPath)) };
+  }
 
-    expect(nodePath).toBe(await fs.realpath(execPath));
-    await expect(fs.realpath(nodePath)).resolves.toBe(nodePath);
-  });
+  it.each([false, true])(
+    "keeps the refreshed service executable after its fnm shell link disappears (force=%s)",
+    async (force) => {
+      const { execPath, shellScoped, shellNode } = await createFnmNode();
+      const nodePath = await refreshSystemdNode(shellNode, force);
+      await fs.unlink(shellScoped);
+
+      expect(nodePath).toBe(await fs.realpath(execPath));
+      await expect(fs.realpath(nodePath)).resolves.toBe(nodePath);
+      await runDaemonInstall({ json: true });
+      expect(JSON.parse(runtimeLogs.at(-1)!)).toMatchObject({ result: "already-installed" });
+      expect(serviceMock.install).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["foreign account", "launcher override", "custom script"])(
+    "leaves a temporary Node path under a %s alone on ordinary install",
+    async (owner) => {
+      const { shellNode } = await createFnmNode();
+      const command: GatewayServiceCommandConfig = installedCommand(
+        [shellNode, path.join(tempHome, "dist", "index.js"), "gateway"],
+        buildServiceEnvironment({ env: process.env, port: 18789, execPath: shellNode }),
+      );
+      if (owner === "foreign account") {
+        command.foreignServiceAccount = "other";
+      } else if (owner === "launcher override") {
+        command.managedDefinition = { ...command };
+        command.managedOverrides = { launcher: "command" };
+        command.programArguments = ["custom", "gateway"];
+      } else {
+        command.programArguments = [shellNode, path.join(tempHome, "custom.js")];
+      }
+      serviceMock.isLoaded.mockResolvedValue(true);
+      serviceMock.readCommand.mockResolvedValue(command);
+
+      await runDaemonInstall({ json: true });
+      expect(JSON.parse(runtimeLogs.at(-1)!)).toMatchObject({ result: "already-installed" });
+      expectNoCalls(serviceMock.install);
+    },
+  );
 
   it.each([
     { mode: "external supervision", reason: "managed by an external supervisor" },

@@ -539,6 +539,18 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         if (pinChanged) {
           return "Gateway runtime selection changed; refreshing the install.";
         }
+        // A working shell link can disappear before the next service start.
+        // Only refresh a managed launcher when the probe selected a different executable.
+        if (
+          recordedRuntime?.status === "supported" &&
+          recordedRuntime.runtime === "node" &&
+          recordedRuntime.path !== recordedPath &&
+          !existingServiceCommand?.foreignServiceAccount &&
+          !hasGatewayServiceLauncherOverride(existingServiceCommand) &&
+          resolveServiceInvocation(currentCommand.programArguments)?.kind === "gateway"
+        ) {
+          return "Gateway service uses a temporary Node path; refreshing the install.";
+        }
         const currentEntrypoint = resolveServiceEntrypoint(currentCommand);
         if (currentEntrypoint && (await isDisposableEntrypoint(currentEntrypoint))) {
           return "Gateway service runs from a temporary npx or pnpm dlx copy that can be deleted; refreshing the install.";
