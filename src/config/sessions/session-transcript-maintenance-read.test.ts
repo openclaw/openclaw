@@ -371,26 +371,43 @@ it("returns compact Code Mode replay across new turns instead of retransferring 
 it("keeps Code Mode replay incremental after a turn saves large values", () =>
   withSessionState("maintenance-checkpoint-large-write", async ({ scope }) => {
     const manager = await SessionManager.openAsync(scope);
-    const previous = await manager.appendCustomEntryAsync(customType, storeWrite("previous"));
     const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
-    const read = (leafEntryId: string, saved?: SessionTranscriptMaintenanceCheckpoint) =>
+    let leaf = await manager.appendCustomEntryAsync(customType, storeWrite("previous"));
+    let saved = checkpoint(
       readSessionTranscriptMaintenance(database, scope, {
         operation: "code-mode-store",
-        leafEntryId,
+        leafEntryId: leaf,
+      }),
+      leaf,
+    );
+    const values = Object.fromEntries(["a", "b", "c"].map((key) => [key, key.repeat(200 * 1024)]));
+    const readAfter = async (append: () => Promise<string | undefined>, times = 1) => {
+      for (let index = 0; index < times; index++) {
+        const appended = await append();
+        assert(appended);
+        leaf = appended;
+      }
+      const result = readSessionTranscriptMaintenance(database, scope, {
+        operation: "code-mode-store",
+        leafEntryId: leaf,
         checkpoint: saved,
       });
-    const saved = checkpoint(read(previous), previous);
-    const values = Object.fromEntries(["a", "b", "c"].map((key) => [key, key.repeat(200 * 1024)]));
-    await manager.appendCustomEntryAsync(customType, {
-      set: values,
-      delete: [],
-      networkContent: { a: false, b: false, c: false },
-    });
-    const leaf = await manager.appendMessageAsync(makeUserMessage("Next scheduled turn", 2));
-    assert(leaf);
-    const result = read(leaf, saved).store;
+      saved = checkpoint(result, leaf);
+      return result.store;
+    };
+    const saveLarge = () =>
+      manager.appendCustomEntryAsync(customType, {
+        set: values,
+        delete: [],
+        networkContent: { a: false, b: false, c: false },
+      });
+    const result = await readAfter(saveLarge);
     expect(result?.incremental).toBe(true);
     expect(result?.writes.get(null)?.get("c")).toEqual({ value: values.c, networkContent: false });
+
+    const longTurn = () => manager.appendMessageAsync(makeUserMessage("x".repeat(200 * 1024), 2));
+    expect((await readAfter(longTurn, 3))?.incremental).toBe(false);
+    expect((await readAfter(saveLarge, 7))?.incremental).toBe(false);
   }));
 
 it("reads only append work and rejects later checkpoints across branches and admission fences", () =>
