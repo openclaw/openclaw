@@ -154,7 +154,21 @@ type ResolvedRedactOptions = {
   patterns: ResolvedRedactPattern[];
 };
 
+const builtInPatternsBySource = new Map<string, ResolvedRedactPattern | null>();
+
 function parsePattern(raw: RedactPattern): ResolvedRedactPattern | null {
+  if (typeof raw !== "string" || !canonicalBuiltInSources.has(raw)) {
+    return preparePattern(raw);
+  }
+  let pattern = builtInPatternsBySource.get(raw);
+  if (pattern === undefined) {
+    pattern = preparePattern(raw);
+    builtInPatternsBySource.set(raw, pattern);
+  }
+  return pattern;
+}
+
+function preparePattern(raw: RedactPattern): ResolvedRedactPattern | null {
   if (raw === PEM_REDACT_PATTERN_SOURCE) {
     return PEM_REDACT_MATCHER;
   }

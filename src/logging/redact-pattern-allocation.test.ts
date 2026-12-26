@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest";
+import * as configRegex from "../security/config-regex.js";
+import { applyLoggingConfig, resetLogger } from "./logger.js";
 import { redactSecrets, redactSensitiveText } from "./redact.js";
 
 it("reuses matchers across distinct structured and text diagnostic values", () => {
@@ -31,5 +33,29 @@ it("reuses matchers across distinct structured and text diagnostic values", () =
     expect(constructed).toBe(0);
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+
+it("prepares only custom patterns again while they follow the current config", () => {
+  const record = { custom: "alpha-1 beta-2", builtIn: "ghp_fixtureonlyvalue0000" };
+  const redactWith = (pattern: string) => {
+    applyLoggingConfig({ redactPatterns: [pattern] });
+    return redactSecrets({ items: [record, record] }).items;
+  };
+  const alpha = String.raw`alpha-\d`;
+  const beta = String.raw`beta-\d`;
+  const alphaMasked = { custom: "*** beta-2", builtIn: "ghp_fi…0000" };
+  const betaMasked = { custom: "alpha-1 ***", builtIn: "ghp_fi…0000" };
+  const prepare = vi.spyOn(configRegex, "compileConfigRegex");
+  try {
+    redactWith(alpha);
+    prepare.mockClear();
+    expect(redactWith(alpha)).toEqual([alphaMasked, alphaMasked]);
+    expect(redactWith(beta)).toEqual([betaMasked, betaMasked]);
+    expect(redactWith(alpha)).toEqual([alphaMasked, alphaMasked]);
+    expect(new Set(prepare.mock.calls.map(([source]) => source))).toEqual(new Set([alpha, beta]));
+  } finally {
+    prepare.mockRestore();
+    resetLogger();
   }
 });
