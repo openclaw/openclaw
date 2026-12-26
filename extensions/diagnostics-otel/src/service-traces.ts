@@ -167,7 +167,7 @@ export function createDiagnosticsTraceRuntime(
     const traceContext = trustedTraceContext(evt, metadata);
     const parentSpanId = traceContext?.parentSpanId;
     if (!parentSpanId) {
-      return undefined;
+      return traceContext ? ROOT_CONTEXT : undefined;
     }
     const owner = trustedSpanAliasOwner(evt);
     const activeParentSpan =

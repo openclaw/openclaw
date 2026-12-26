@@ -6,6 +6,7 @@ import {
   runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import { startDiagnosticGatewayHttpSpan } from "../infra/diagnostic-trace-propagation.js";
+import { observeHttpResponseCompletion } from "../infra/http-request-lifecycle.js";
 import { getWebSocketUpgradeStatus } from "../shared/websocket-upgrade-reject.js";
 
 export async function runWithGatewayHttpTrace(
@@ -21,18 +22,16 @@ export async function runWithGatewayHttpTrace(
     req.method ?? "",
     "encrypted" in req.socket && req.socket.encrypted ? "https" : "http",
   );
-  let failed = true;
+  if (!finish) {
+    return runWithDiagnosticTraceContext(trace, run);
+  }
+  const complete =
+    res === "upgrade"
+      ? () => finish(getWebSocketUpgradeStatus(req.socket), false)
+      : observeHttpResponseCompletion(res, finish);
   try {
     await runWithDiagnosticTraceContext(trace, run);
-    failed = res !== "upgrade" && !res.writableFinished;
   } finally {
-    finish?.(
-      res === "upgrade"
-        ? getWebSocketUpgradeStatus(req.socket)
-        : res.headersSent
-          ? res.statusCode
-          : undefined,
-      failed,
-    );
+    complete();
   }
 }

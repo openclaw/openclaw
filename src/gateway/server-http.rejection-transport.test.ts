@@ -130,6 +130,22 @@ function observeHttpSpans(fixture: Awaited<ReturnType<typeof startServer>>) {
   return { startGatewayHttpSpan, end };
 }
 
+it("ends the HTTP span at response finish even if the handler is still running", async () => {
+  const release = createDeferredCore();
+  await using fixture = await startServer({
+    handleHooksRequest: async (_req, res) => {
+      res.end("sent");
+      await release.promise;
+      return true;
+    },
+  });
+  fixture.cleanup(release.resolve);
+  const { end } = observeHttpSpans(fixture);
+  const response = await fetch(`http://127.0.0.1:${fixture.port}/hooks/test`);
+  expect(await response.text()).toBe("sent");
+  expect(end.mock.calls).toEqual([[200, false]]);
+});
+
 it("flushes HTTP 503 before closing when a WebSocket upgrade throws", async () => {
   await using fixture = await startServer({ handleHooksRequest: async () => false });
   const { end } = observeHttpSpans(fixture);
@@ -404,6 +420,7 @@ it.each([
     handlePluginUpgrade: upgrades,
     shouldEnforcePluginGatewayAuth: () => false,
   });
+  const { end } = observeHttpSpans(fixture);
   const { socket, response } = fixture.capture();
   const payload = "x".repeat(1024 * 1024 + 1);
   const requestLine = next === "connect" ? "CONNECT localhost:80 HTTP/1.1" : "GET /second HTTP/1.1";
@@ -414,6 +431,8 @@ it.each([
   expect(wire).toMatch(/^HTTP\/1\.1 413 /);
   expect(wire).toContain("X-Content-Type-Options: nosniff");
   expect(wire.split("\r\n\r\n")[1]).toBe("Payload too large");
+  await Promise.all(fixture.tasks);
+  expect(end).toHaveBeenCalledWith(413, false);
   expect(dispatched).toEqual(["/first"]);
   expect(upgrades).not.toHaveBeenCalled();
 });

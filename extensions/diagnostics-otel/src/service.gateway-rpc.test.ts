@@ -127,17 +127,22 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
 });
 
 test("marks only unresolved local parents, not intentional roots", async () => {
+  installContext();
   await startOtelService({ traces: true });
   const root = createDiagnosticTraceContext();
-  for (const runTrace of [
-    root,
-    createChildDiagnosticTraceContext(createDiagnosticTraceContext()),
-  ]) {
-    const run = { runId: "example", trace: runTrace };
-    emit({ type: "run.started", ...run });
-    emit({ type: "run.completed", ...run, ...completed });
-  }
-  await waitForDiagnosticEventsDrained();
+  const unrelated = sdk.provider.getTracer("test").startSpan("unrelated");
+  onTestFinished(() => unrelated.end());
+  await context.with(trace.setSpan(context.active(), unrelated), async () => {
+    for (const runTrace of [
+      root,
+      createChildDiagnosticTraceContext(createDiagnosticTraceContext()),
+    ]) {
+      const run = { runId: "example", trace: runTrace };
+      emit({ type: "run.started", ...run });
+      emit({ type: "run.completed", ...run, ...completed });
+    }
+    await waitForDiagnosticEventsDrained();
+  });
   const runs = sdk.exporter.getFinishedSpans().filter((span) => span.name === "openclaw.run");
   expect(runs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
   expect(runs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([undefined, true]);
