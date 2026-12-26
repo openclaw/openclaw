@@ -50,6 +50,16 @@ export function isMcpOAuthStoreBoundToClient(
     : !store.preRegisteredClient;
 }
 
+export function isMcpOAuthTokenBoundToClient(
+  store: McpOAuthStore,
+  client: McpOAuthClientBinding | undefined,
+): boolean {
+  return (
+    isMcpOAuthStoreBoundToClient(store, client) &&
+    (!client || store.tokens?.issuer === client.issuer)
+  );
+}
+
 export function projectMcpOAuthCredentialsStatus(
   store: McpOAuthStore,
   {
@@ -60,7 +70,7 @@ export function projectMcpOAuthCredentialsStatus(
   if (
     store.pendingAuthorizationChallenge?.requiresAuthorization === true ||
     store.refreshClaim !== undefined ||
-    (store.tokens !== undefined && !isMcpOAuthStoreBoundToClient(store, client))
+    (store.tokens !== undefined && !isMcpOAuthTokenBoundToClient(store, client))
   ) {
     return { state: "requires-authorization" };
   }

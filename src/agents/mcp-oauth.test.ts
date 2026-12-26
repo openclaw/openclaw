@@ -815,7 +815,7 @@ describe("MCP OAuth provider", () => {
   });
 
   itWithHome("requires sign-in when saved tokens belong to another registration", async () => {
-    const original = registeredClient("old-app");
+    const original = registeredClient("old-app", ISSUER);
     seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
       preRegisteredClient: true,
       clientInformation: { client_id: original.clientId, issuer: original.issuer },
@@ -833,6 +833,83 @@ describe("MCP OAuth provider", () => {
         readMcpOAuthCredentialsStatuses([{ ...REMOTE_IDENTITY, oauth }]),
       ).resolves.toMatchObject([{ state: "requires-authorization" }]);
     }
+  });
+
+  itWithHome("never reuses another issuer's token for a pre-registered client", async () => {
+    const config = registeredClient("registered-app");
+    for (const tokenExpiresAt of [Date.now() + 3_600_000, Date.now() - 1_000]) {
+      seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
+        preRegisteredClient: true,
+        clientInformation: { client_id: config.clientId, issuer: config.issuer },
+        tokens: makeTokens("foreign-access", "foreign-refresh"),
+        tokenExpiresAt,
+      });
+      await expect(resolveRemoteToken({ config })).rejects.toThrow(loginInstruction);
+      await expect(resolveRemoteToken({ config, allowMissingToken: true })).resolves.toBe(
+        undefined,
+      );
+      const identity = { ...REMOTE_IDENTITY, oauth: config };
+      await expect(readMcpOAuthCredentialsStatus(identity)).resolves.toEqual({
+        state: "requires-authorization",
+      });
+      await expect(readMcpOAuthCredentialsStatuses([identity])).resolves.toEqual([
+        { state: "requires-authorization" },
+      ]);
+      await withMcpOAuthProviderForTest({ identity: REMOTE_IDENTITY, config }, async (provider) => {
+        await expect(provider.tokens()).resolves.toBeUndefined();
+      });
+    }
+    expect(authMock).not.toHaveBeenCalled();
+  });
+
+  itWithHome("finishes sign-in while the row still holds another issuer's token", async () => {
+    const oauth = registeredClient("registered-app");
+    const config = { ...resolvedOAuthConfig(REMOTE_IDENTITY), oauth };
+    seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
+      preRegisteredClient: true,
+      clientInformation: { client_id: oauth.clientId, issuer: oauth.issuer },
+      tokens: makeTokens("foreign-access", "foreign-refresh"),
+      tokenExpiresAt: Date.now() + 3_600_000,
+    });
+    authMock.mockImplementationOnce(async (provider: OAuthClientProvider) => {
+      await provider.clientInformation({ issuer: oauth.issuer });
+      await provider.state?.();
+      return persistRedirect(provider);
+    });
+    const started = await startMcpOAuthAuthorization(REMOTE_IDENTITY, config, {
+      redirectUrl: "http://127.0.0.1:18790/oauth/mcp/callback",
+      login: {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        onAuthorizationPublished: () => {},
+        beforeTokensSaved: () => {},
+        onTokensSaved: () => {},
+      },
+    });
+    assert(started.status === "redirect", "expected MCP OAuth redirect");
+    expect((await readStore()).tokens?.access_token).toBe("foreign-access");
+
+    const { serverName, serverUrl: url } = REMOTE_IDENTITY;
+    const cfg: OpenClawConfig = {
+      gateway: { port: 18790 },
+      mcp: { servers: { [serverName]: { url, auth: "oauth", oauth } } },
+    };
+    await expect(startOperatorMcpOAuthLink({ cfg, serverName })).resolves.toMatchObject({
+      status: "redirect",
+      authorizationUrl: started.authorizationUrl,
+    });
+    expect(authMock).toHaveBeenCalledTimes(1);
+
+    authMock.mockImplementationOnce(async (provider: OAuthClientProvider) => {
+      await provider.clientInformation({ issuer: oauth.issuer });
+      await provider.saveTokens({
+        ...makeTokens("own-access", "own-refresh"),
+        issuer: oauth.issuer,
+      });
+      return "AUTHORIZED";
+    });
+    await completeMcpOAuthAuthorization(REMOTE_IDENTITY, config, { code: "code-123" });
+    await expect(resolveRemoteToken({ config: oauth })).resolves.toBe("own-access");
   });
 
   itWithHome(

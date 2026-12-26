@@ -22,6 +22,7 @@ import type { McpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
 import {
   hasMcpOAuthIssuer,
   isMcpOAuthStoreBoundToClient,
+  isMcpOAuthTokenBoundToClient,
   type McpOAuthClientBinding,
   projectMcpOAuthCredentialsStatus,
 } from "./mcp-oauth-status.js";
@@ -231,6 +232,7 @@ export async function createMcpOAuthClientProvider(params: {
         if (
           store.tokens?.access_token &&
           hasMcpOAuthIssuer(store.tokens) &&
+          isMcpOAuthTokenBoundToClient(store, configuredClient) &&
           (!store.refreshClaim || store.refreshClaim === params.refreshBoundary?.claim) &&
           store.pendingAuthorizationChallenge?.requiresAuthorization !== true &&
           (store.tokenExpiresAt === undefined || store.tokenExpiresAt > Date.now())
@@ -338,7 +340,7 @@ export async function createMcpOAuthClientProvider(params: {
         );
       }
       return hasMcpOAuthIssuer(store.tokens) &&
-        isMcpOAuthStoreBoundToClient(store, configuredClient) &&
+        isMcpOAuthTokenBoundToClient(store, configuredClient) &&
         canReuseStoredTokens(store)
         ? store.tokens
         : undefined;

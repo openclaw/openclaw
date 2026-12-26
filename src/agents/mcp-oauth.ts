@@ -27,6 +27,7 @@ import { createMcpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
 import {
   hasMcpOAuthIssuer,
   isMcpOAuthStoreBoundToClient,
+  isMcpOAuthTokenBoundToClient,
   isStoredMcpOAuthAccessTokenUsable,
   projectMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
@@ -123,7 +124,7 @@ export async function resolveMcpOAuthAccessToken(
     if (
       store.pendingAuthorizationChallenge?.requiresAuthorization !== true &&
       !store.refreshClaim &&
-      isMcpOAuthStoreBoundToClient(store, client) &&
+      isMcpOAuthTokenBoundToClient(store, client) &&
       isStoredMcpOAuthAccessTokenUsable(store, params)
     ) {
       return store.tokens?.access_token;
@@ -142,7 +143,7 @@ export async function resolveMcpOAuthAccessToken(
       await lease.assertOwned();
       // Unstamped tokens are treated as missing: they require a new sign-in.
       const tokens =
-        hasMcpOAuthIssuer(store.tokens) && isMcpOAuthStoreBoundToClient(store, client)
+        hasMcpOAuthIssuer(store.tokens) && isMcpOAuthTokenBoundToClient(store, client)
           ? store.tokens
           : undefined;
       const rejectedCurrentToken = params.rejectedAccessToken === tokens?.access_token;
@@ -447,7 +448,7 @@ export async function startMcpOAuthAuthorization(
       await lease.assertOwned();
       opts.login?.assertCurrent();
       const tokenUsable =
-        isMcpOAuthStoreBoundToClient(store, client) &&
+        isMcpOAuthTokenBoundToClient(store, client) &&
         isStoredMcpOAuthAccessTokenUsable(store, { acceptUnknownExpiry: true });
       if (
         opts.login &&
