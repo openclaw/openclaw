@@ -865,6 +865,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     effectivePromptCacheRetention,
     providerTextTransforms,
     streamStrategy,
+    webSearchAllowed: nativeWebSearchAllowedByToolPolicy,
     ...(resolveOutputTokens ? { resolveOutputTokens } : {}),
     ultrafastFallback,
   };

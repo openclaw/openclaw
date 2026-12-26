@@ -49,8 +49,10 @@ describe("agentCommand embedded maintenance", () => {
         .spyOn(embeddedAgent, "runEmbeddedAgent")
         .mockImplementationOnce(async (run) => {
           await buildAttemptMemoryCheckpoint(
-            { ...run, provider: "openai", modelId: "gpt-5.5", toolsAllow: ["read"] },
+            { ...run, provider: "openai", modelId: "gpt-5.5" },
             64_000,
+            undefined,
+            false,
           )?.(true);
           run.onSuccessfulAuthProfile?.("openai:successful");
           return makeResult({

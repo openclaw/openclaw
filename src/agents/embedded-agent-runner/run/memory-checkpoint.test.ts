@@ -1,7 +1,6 @@
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { exactToolGrant } from "../../../shared/tool-grant.js";
 import { readCommandMemoryCheckpointSessionEntry } from "../../command/maintenance.js";
 import {
   buildAttemptMemoryCheckpoint,
@@ -73,33 +72,6 @@ describe("buildAttemptMemoryCheckpoint", () => {
     expect(combinedTurnOnly).toBe(turnOnly.signal);
     expect(combineMemoryCheckpointSignal(undefined, undefined)).toBeUndefined();
   });
-
-  it.each([
-    { source: { toolsAllow: ["read", "write"] }, off: true },
-    { source: { exactToolGrant: exactToolGrant(["read"]) }, off: true },
-    { source: { toolOverrides: { webSearch: false } }, off: true },
-    { source: { toolsAllow: ["read", "web_search"] }, off: false },
-  ])(
-    "turns web search off for the flush when the turn has none ($source)",
-    async ({ source, off }) => {
-      const hook = vi.fn(async () => "completed");
-      await buildAttemptMemoryCheckpoint(
-        {
-          ...source,
-          beforeRecoveryCompaction: hook,
-          sessionId: "session-1",
-          provider: "openai",
-          modelId: "gpt-5.6-luna",
-        },
-        5,
-      )?.();
-      expect(hook).toHaveBeenCalledExactlyOnceWith(
-        off
-          ? expect.objectContaining({ toolOverrides: { webSearch: false } })
-          : expect.not.objectContaining({ toolOverrides: expect.anything() }),
-      );
-    },
-  );
 
   it("defaults an unforwarded auth source to auto and omits an absent profile", async () => {
     const hook = vi.fn(async () => "skipped: already attempted this turn");

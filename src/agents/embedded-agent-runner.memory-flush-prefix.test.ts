@@ -30,10 +30,12 @@ it.each([
   "scheduled-unprofiled-write-only",
   "scheduled-different-profile",
   "threshold",
+  "threshold-outgrown",
   "overflow",
   "different-model",
   "hosted-search",
   "hosted-search-off",
+  "hosted-search-denied-sender",
   "scheduled-hosted-search",
   "rate-limited",
 ] as const)(
@@ -42,6 +44,8 @@ it.each([
   async (arm) => {
     const pluginPlan = arm === "scheduled-personal-plugin";
     const codeMode = arm === "code-mode";
+    const threshold = arm.startsWith("threshold");
+    const flushInTurn = arm.startsWith("hosted-search");
     const cold =
       arm === "overflow" || arm === "different-model" || arm === "scheduled-different-profile";
     await withOpenClawTestState({ label: "flush-wire" }, async (state) => {
@@ -105,6 +109,9 @@ it.each([
       if (arm.includes("hosted-search")) {
         config.tools!.allow = undefined;
       }
+      if (flushInTurn) {
+        config.tools!.toolsBySender = { "id:guest": { deny: ["web_search"] } };
+      }
       if (arm !== "overflow") {
         delete config.tools!.toolSearch;
       }
@@ -150,6 +157,19 @@ it.each([
               { status: 429, headers: { "retry-after-ms": "10" } },
             );
           }
+          if (arm === "threshold-outgrown" && requests.length === 4) {
+            return Response.json(
+              {
+                error: {
+                  message: "This model's maximum context length is 64000 tokens.",
+                  type: "invalid_request_error",
+                  param: "messages",
+                  code: "context_length_exceeded",
+                },
+              },
+              { status: 400 },
+            );
+          }
           const index = requests.length - (arm === "rate-limited" && requests.length > 4 ? 1 : 0);
           const calls = codeMode
             ? [
@@ -167,15 +187,17 @@ it.each([
                 arm === "overflow"
                   ? { name: "read", args: { path: "USER.md" } }
                   : { name: "tool_search", args: { query: "read file" } },
-                undefined,
-                cold
+                flushInTurn ? { name: "read", args: { path: "USER.md" } } : undefined,
+                cold || flushInTurn
                   ? undefined
-                  : !pluginPlan
-                    ? { name: "exec", args: { command: "pwd" } }
-                    : {
-                        name: "dispatch_action",
-                        args: { id: "write", args: { path: "other.md", content: "not a note" } },
-                      },
+                  : arm === "threshold-outgrown"
+                    ? { name: "read", args: { path: "USER.md" } }
+                    : !pluginPlan
+                      ? { name: "exec", args: { command: "pwd" } }
+                      : {
+                          name: "dispatch_action",
+                          args: { id: "write", args: { path: "other.md", content: "not a note" } },
+                        },
                 !pluginPlan
                   ? { name: "write", args: { path: relativePath, content: "Cedar" } }
                   : { name: "dispatch_action", args: { id: "note_save", args: {} } },
@@ -188,6 +210,7 @@ it.each([
             messageId: "msg" + index,
             text: index === 2 ? "Noted." : "Saved.",
             calls: call ? [{ id: "call" + index, ...call }] : [],
+            inputTokens: flushInTurn ? 115_000 : undefined,
           }).response;
         },
       });
@@ -204,10 +227,7 @@ it.each([
         model,
         operatorProfileId: "wire-operator",
         sessionUserProfileId:
-          pluginPlan ||
-          arm === "scheduled-different-profile" ||
-          arm === "threshold" ||
-          arm === "overflow"
+          pluginPlan || arm === "scheduled-different-profile" || threshold || arm === "overflow"
             ? "wire-session-user"
             : undefined,
         toolOverrides: arm === "hosted-search-off" ? { webSearch: false } : undefined,
@@ -215,9 +235,41 @@ it.each([
         senderIsOwner: true,
         timeoutMs: 90000,
       };
+      const createFollowup = (run: Partial<Parameters<typeof createTestFollowupRun>[0]>) =>
+        createTestFollowupRun({
+          ...common,
+          ...run,
+          sessionFile: sessionKey,
+          messageProvider: undefined,
+        });
+      const flushWith = async (
+        run: Partial<Parameters<typeof createTestFollowupRun>[0]>,
+        recovery: { recoveryContextTokenBudget?: number; reusePrompt?: boolean },
+      ) => {
+        const { outcome } = await runMemoryFlushIfNeeded({
+          cfg: config,
+          ...recovery,
+          defaultModel: provider + "/" + model,
+          sessionEntry: entry,
+          sessionStore: { [sessionKey]: entry },
+          sessionKey,
+          storePath: target.storePath,
+          resolvedVerboseLevel: "off",
+          followupRun: createFollowup(run),
+        });
+        expect(outcome).toBe("completed");
+        return outcome;
+      };
       try {
         await runEmbeddedAgent({
           ...common,
+          ...(arm === "hosted-search-denied-sender" ? { senderId: "guest" } : {}),
+          ...(flushInTurn
+            ? {
+                beforeRecoveryCompaction: ({ contextTokenBudget, reusePrompt, ...run }) =>
+                  flushWith(run, { recoveryContextTokenBudget: contextTokenBudget, reusePrompt }),
+              }
+            : {}),
           runId,
           preparedRunAdmission: admission,
           sessionTarget: target,
@@ -228,17 +280,25 @@ it.each([
           }),
           prompt: "Please remember Cedar.",
         });
+        if (flushInTurn) {
+          const [, turn, flush] = requests;
+          assert.isDefined(flush, "expected a memory flush during the turn");
+          expect(JSON.stringify(flush)).toContain(plan.systemPrompt);
+          expect(turn!.tools.filter((tool) => tool.type === "web_search")).toHaveLength(
+            arm === "hosted-search" ? 1 : 0,
+          );
+          expect(flush.tools).toEqual(turn!.tools);
+          return;
+        }
         expect(requests).toHaveLength(2);
-        const followupRun = createTestFollowupRun({
-          ...common,
+        const run = {
           ...(arm === "scheduled-different-profile" ? { sessionUserProfileId: "other-user" } : {}),
           ...(arm === "different-model"
             ? { model: "other-flush-model", modelSelectionLocked: true }
             : {}),
-          sessionFile: sessionKey,
-          messageProvider: undefined,
-        });
+        };
         if (arm.startsWith("scheduled-")) {
+          const followupRun = createFollowup(run);
           const request = await prepareSessionMaintenanceRequest({
             prepared: {
               cfg: config,
@@ -265,20 +325,12 @@ it.each([
           await waitForSessionMaintenance(sessionKey);
           expect(loadSessionEntry(target)?.memoryFlush?.kind).toBe("succeeded");
         } else {
-          const result = await runMemoryFlushIfNeeded({
-            cfg: config,
-            ...(arm === "overflow" || arm === "threshold" || arm.startsWith("hosted-search")
-              ? { recoveryContextTokenBudget: 64_000, reusePrompt: arm !== "overflow" }
-              : {}),
-            defaultModel: provider + "/" + model,
-            sessionEntry: entry,
-            sessionStore: { [sessionKey]: entry },
-            sessionKey,
-            storePath: target.storePath,
-            resolvedVerboseLevel: "off",
-            followupRun,
-          });
-          expect(result.outcome).toBe("completed");
+          await flushWith(
+            run,
+            arm === "overflow" || threshold
+              ? { recoveryContextTokenBudget: 64_000, reusePrompt: threshold }
+              : {},
+          );
         }
         const [, source, flush, refusal] = requests;
         if (arm === "rate-limited") {
@@ -295,14 +347,18 @@ it.each([
           return;
         }
         assert.isDefined(flush, "expected a first memory-flush provider request");
-        if (arm.includes("hosted-search")) {
+        if (arm === "threshold-outgrown") {
+          expect(requests.slice(2).map((request) => request.tools.length)).toEqual([
+            source!.tools.length,
+            source!.tools.length,
+            2,
+          ]);
+          return;
+        }
+        if (arm === "scheduled-hosted-search") {
           const search = source!.tools.filter((tool) => tool.type === "web_search");
-          expect(search).toHaveLength(arm === "hosted-search-off" ? 0 : 1);
-          expect(flush.tools).toEqual(
-            arm === "scheduled-hosted-search"
-              ? source!.tools.filter((tool) => !search.includes(tool))
-              : source!.tools,
-          );
+          expect(search).toHaveLength(1);
+          expect(flush.tools).toEqual(source!.tools.filter((tool) => !search.includes(tool)));
           return;
         }
         expect(source!.messages.some((m) => m.role === "tool")).toBe(true);
