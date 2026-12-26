@@ -131,7 +131,7 @@ export class DiscordRealtimeTurns {
     this.params.playback.sendWakeNameAck(wakeNameResult);
   }
 
-  async handleFinalUserTranscript(text: string): Promise<void> {
+  async handleFinalUserTranscript(text: string, onIgnored?: () => void): Promise<void> {
     if (!this.lastSpeakerTurn || this.params.stopped()) {
       return;
     }
@@ -151,6 +151,7 @@ export class DiscordRealtimeTurns {
       const pendingWakeNameFollowup = this.consumePendingWakeNameFollowup();
       if (!pendingWakeNameFollowup) {
         this.consumePendingSpeakerContext();
+        onIgnored?.();
         logger.info(
           `discord voice: realtime wake-name gate ignored transcript chars=${trimmed.length} humanParticipants=${humanParticipantCount} voiceSession=${this.params.entry.voiceSessionKey} agent=${this.params.entry.route.agentId} wakeNames=${this.params.wakeNames().join(",") || "none"}`,
         );
@@ -160,6 +161,7 @@ export class DiscordRealtimeTurns {
     }
     const acceptedText = wakeNameResult.allowed ? wakeNameResult.text || trimmed : trimmed;
     if (wakeNameResult.allowed && !wakeNameResult.text.trim()) {
+      onIgnored?.();
       this.armWakeNameFollowup();
       return;
     }

@@ -1,5 +1,6 @@
 import type { DiscordAccountConfig, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   buildRealtimeVoiceSpeakExactMessage,
   createRealtimeVoiceSessionHarness,
@@ -30,6 +31,7 @@ import {
 } from "./realtime-recording.js";
 import { resolveDiscordRealtimeSpeakerConfig } from "./realtime-speaker-config.js";
 import { DiscordRealtimeTurns } from "./realtime-turns.js";
+import { publishRecordingUtterance } from "./recording-utterance.js";
 import type {
   DiscordVoiceMode,
   VoiceRealtimeAgentTurnParams,
@@ -63,6 +65,19 @@ export class DiscordRealtimeSpeakerSession {
   private readonly playback: DiscordRealtimePlayback<AgentProxyConsultState>;
   private readonly turns: DiscordRealtimeTurns;
   private readonly consults: DiscordRealtimeConsults;
+  private readonly replyInputs: DiscordRealtimeRecordingInput[] = [];
+  private readonly pendingQuestions: DiscordRealtimeRecordingInput[] = [];
+  private readonly questionReady = new WeakMap<
+    DiscordRealtimeRecordingInput,
+    ReturnType<typeof createDeferred<void>>
+  >();
+  private readonly questionWrites = new WeakMap<DiscordRealtimeRecordingInput, Promise<void>>();
+  private lastReplyInput: DiscordRealtimeRecordingInput | undefined;
+  private assistantTail: Promise<void> | undefined;
+  private assistantPending = 0;
+  private assistantBytes = 0;
+  private assistantIsClosed = false;
+  private readonly assistantClosed = createDeferred<void>();
   private readonly recording: DiscordRealtimeRecording;
   private lifecycle: {
     status: "inactive" | "starting" | "active" | "closing" | "stopped";
@@ -154,6 +169,8 @@ export class DiscordRealtimeSpeakerSession {
       markProviderGenerationObserved: () => this.markProviderGenerationObserved(),
       stopTerminally: () => {
         this.lifecycle.status = "stopped";
+        this.assistantIsClosed = true;
+        this.assistantClosed.resolve();
         this.consults.close();
       },
       wakeNameRequired: () => this.isWakeNameRequired(),
@@ -270,16 +287,19 @@ export class DiscordRealtimeSpeakerSession {
         if (this.lifecycle.status === "stopped") {
           return;
         }
+        if (isFinal && role === "assistant") {
+          const suppressed = this.playback.suppressDuplicateControlSpeech(text);
+          if (!suppressed) {
+            this.recordAssistantFinal(text);
+          }
+        }
         if (this.lifecycle.status === "closing") {
           if (role === "user" && isFinal && text.trim()) {
-            this.recording.transcript(text.trim());
+            this.recordQuestionFinal(text.trim());
           }
           return;
         }
         this.markProviderGenerationObserved();
-        if (isFinal && role === "assistant") {
-          this.playback.suppressDuplicateControlSpeech(text);
-        }
         if (role !== "user") {
           return;
         }
@@ -287,15 +307,22 @@ export class DiscordRealtimeSpeakerSession {
           this.turns.handlePartialUserTranscript(text);
           return;
         }
-        if (text.trim()) {
-          this.recording.transcript(text.trim());
-        }
+        const questionInput = text.trim() ? this.recordQuestionFinal(text.trim()) : undefined;
         if (this.policy.handlesAgentConsult) {
           return;
         }
-        void this.trackOperation(() => this.turns.handleFinalUserTranscript(text)).catch(
-          (error: unknown) => this.logRealtimeError(formatErrorMessage(error)),
-        );
+        void this.trackOperation(() =>
+          this.turns.handleFinalUserTranscript(text, () => {
+            if (!questionInput) {
+              return;
+            }
+            const index = this.replyInputs.indexOf(questionInput);
+            if (index >= 0) {
+              this.replyInputs.splice(index, 1);
+              this.lastReplyInput = questionInput;
+            }
+          }),
+        ).catch((error: unknown) => this.logRealtimeError(formatErrorMessage(error)));
       },
       onToolCall: (event, session) => {
         if (this.isStopped()) {
@@ -332,6 +359,8 @@ export class DiscordRealtimeSpeakerSession {
       onClose: (reason) => {
         if (!this.isStopped()) {
           this.lifecycle.status = "stopped";
+          this.assistantIsClosed = true;
+          this.assistantClosed.resolve();
           this.params.onTerminalError(
             new Error(`Realtime provider closed unexpectedly: ${reason}`),
           );
@@ -371,6 +400,8 @@ export class DiscordRealtimeSpeakerSession {
     const finish = () => {
       const dispose = () => {
         this.lifecycle.status = "stopped";
+        this.assistantIsClosed = true;
+        this.assistantClosed.resolve();
         this.providerContinuityEpoch += 1;
         this.harness.close();
         this.turns.clear();
@@ -378,8 +409,12 @@ export class DiscordRealtimeSpeakerSession {
         this.realtimeProviderId = undefined;
       };
       const recordingCompletion = this.recording.finish();
-      if (recordingCompletion) {
-        return recordingCompletion.finally(dispose);
+      this.assistantClosed.resolve();
+      const assistantCompletion = this.assistantTail;
+      if (recordingCompletion || assistantCompletion) {
+        return Promise.all([recordingCompletion, assistantCompletion])
+          .then(() => {})
+          .finally(dispose);
       }
       dispose();
       return undefined;
@@ -413,6 +448,7 @@ export class DiscordRealtimeSpeakerSession {
       throw new Error("Discord realtime speaker input is closed");
     }
     const turn = this.turns.beginSpeakerTurn(context, userId);
+    this.lastReplyInput = undefined;
     if (recordingInput) {
       this.recording.attach(recordingInput, { id: userId, label: context.speakerLabel });
     }
@@ -421,6 +457,25 @@ export class DiscordRealtimeSpeakerSession {
       sendInputAudio: (audio, receipt) => {
         if (!closed) {
           recordingInput?.submit(receipt);
+          if (!recordingInput?.captureEligible || !recordingInput.capture?.isCurrent()) {
+            this.clearReplyInputs();
+          } else if (!this.questionReady.has(recordingInput)) {
+            if (
+              this.replyInputs[0]?.capture !== undefined &&
+              this.replyInputs[0].capture !== recordingInput.capture
+            ) {
+              this.clearReplyInputs();
+            }
+            this.questionReady.set(recordingInput, createDeferred<void>());
+            this.replyInputs.push(recordingInput);
+            this.pendingQuestions.push(recordingInput);
+            if (this.replyInputs.length > 1000) {
+              this.replyInputs.shift();
+            }
+            if (this.pendingQuestions.length > 1000) {
+              this.pendingQuestions.shift();
+            }
+          }
           this.lastActivityAt = Date.now();
           turn.sendInputAudio(audio);
         }
@@ -557,6 +612,107 @@ export class DiscordRealtimeSpeakerSession {
     });
   }
 
+  private clearReplyInputs(): void {
+    for (const input of this.pendingQuestions) {
+      this.questionReady.get(input)?.resolve();
+    }
+    this.lastReplyInput = undefined;
+    this.replyInputs.length = 0;
+    this.pendingQuestions.length = 0;
+  }
+
+  private recordQuestionFinal(text: string): DiscordRealtimeRecordingInput | undefined {
+    const input = this.pendingQuestions.shift();
+    const stored = this.recording.transcript(text, input);
+    if (input) {
+      if (stored) {
+        this.questionWrites.set(input, stored);
+      }
+      this.questionReady.get(input)?.resolve();
+    }
+    return input;
+  }
+
+  private recordAssistantFinal(text: string): void {
+    const input = this.replyInputs[0] ?? this.lastReplyInput;
+    const capture = input?.capture;
+    const trimmed = text.trim();
+    if (
+      this.assistantIsClosed ||
+      !this.outputEnabled ||
+      !trimmed ||
+      !input?.captureEligible ||
+      !capture?.isCurrent()
+    ) {
+      return;
+    }
+    const bytes = Buffer.byteLength(trimmed);
+    if (this.assistantPending >= 1_000 || bytes > 1024 * 1024 - this.assistantBytes) {
+      logger.warn("discord voice: assistant transcript backlog exceeded");
+      return;
+    }
+    const startedAt = Date.now();
+    const providerEpoch = this.providerContinuityEpoch;
+    this.lastReplyInput = this.replyInputs.shift() ?? input;
+    this.assistantPending += 1;
+    this.assistantBytes += bytes;
+    const publish = async () => {
+      if (!input.complete) {
+        await Promise.race([input.whenComplete(), this.assistantClosed.promise]);
+        if (!input.complete) {
+          return;
+        }
+      }
+      const question = this.questionReady.get(input);
+      if (input.unavailable && question) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            question.promise,
+            this.assistantClosed.promise,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, 500);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      const stored = this.questionWrites.get(input);
+      if (stored) {
+        await stored;
+      }
+      if (
+        this.assistantIsClosed ||
+        this.lifecycle.status === "stopped" ||
+        this.providerContinuityEpoch !== providerEpoch ||
+        !input.captureEligible ||
+        !capture.isCurrent()
+      ) {
+        return;
+      }
+      const publication = Promise.resolve(
+        publishRecordingUtterance(
+          capture,
+          this.params.entry,
+          { id: "assistant", label: "Assistant" },
+          { text: trimmed, startedAt },
+        ),
+      );
+      await publication;
+    };
+    const tail = (this.assistantTail ? this.assistantTail.then(publish) : publish())
+      .catch(() => logger.warn("discord voice: assistant transcript publication failed"))
+      .finally(() => {
+        this.assistantPending -= 1;
+        this.assistantBytes -= bytes;
+        if (this.assistantTail === tail) {
+          this.assistantTail = undefined;
+        }
+      });
+    this.assistantTail = tail;
+  }
+
   private async trackOperation<T>(operation: () => Promise<T>): Promise<T> {
     this.activeOperations += 1;
     try {
@@ -640,6 +796,7 @@ export class DiscordRealtimeSpeakerSession {
       this.lifecycle.status = "starting";
     }
     this.providerContinuityEpoch += 1;
+    this.clearReplyInputs();
     this.recording.close();
     this.consults.resetProviderContinuity();
     this.turns.resetProviderContinuity();
