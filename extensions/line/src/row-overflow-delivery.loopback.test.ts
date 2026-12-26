@@ -113,6 +113,14 @@ aroundEach(async (runTest) => {
           body,
         });
 
+        if (
+          body.to === "UattachmentRecovery" &&
+          body.messages.some(({ type }) => type === "template")
+        ) {
+          respond(400, { message: "invalid rich message" });
+          return;
+        }
+
         if (body.to === "UtestQuoteOnly" && requests.length === 1) {
           respond(400, { message: "Quote token is invalid" });
           return;
@@ -650,76 +658,163 @@ it.each(["direct", "auto-reply", "location only"] as const)(
   },
 );
 
-it.each([
-  ["push", "carousel"],
-  ["reply", "carousel"],
-  ["push", "media"],
-  ["reply", "media"],
-] as const)("bounds %s %s fallback text and preserves its controls", async (route, kind) => {
-  const cfg = { channels: { line: { textChunkLimit: 5 } } };
-  const to = "line:user:Ugenerated";
-  const replyToId = "fallback-source";
-  const quoteToken = "fallback-quote";
-  recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
-  const mediaUrl = "https://example.test/document.pdf";
-  const carousel: LineChannelData = {
-    templateMessage: {
-      type: "carousel",
-      columns: [{ title: "First", text: "Missing actions", actions: [] }],
-    },
-  };
+it.each(["push", "reply"] as const)(
+  "bounds %s carousel fallback text and preserves its controls",
+  async (route) => {
+    const cfg = { channels: { line: { textChunkLimit: 5 } } };
+    const to = "line:user:Ugenerated";
+    const replyToId = "fallback-source";
+    const quoteToken = "fallback-quote";
+    recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+    const carousel: LineChannelData = {
+      templateMessage: {
+        type: "carousel",
+        columns: [{ title: "First", text: "Missing actions", actions: [] }],
+      },
+    };
 
-  const first = requests.length;
-  const line: LineChannelData = {
-    ...(kind === "carousel" ? carousel : {}),
-    quickReplies: ["Continue"],
-  };
-  const payload = {
-    text: "",
-    replyToId,
-    channelData: { line },
-    ...(kind === "media" ? { mediaUrl } : {}),
-  };
-  if (route === "push") {
-    await lineOutboundAdapter.sendPayload!({
-      cfg,
-      to,
-      accountId: "default",
+    const first = requests.length;
+    const line: LineChannelData = {
+      ...carousel,
+      quickReplies: ["Continue"],
+    };
+    const payload = {
       text: "",
-      payload,
       replyToId,
-    });
-  } else {
-    await deliverLineAutoReply({
-      ...baseDeliveryParams,
-      cfg,
-      to,
-      accountId: "default",
-      payload,
-      lineData: line,
-    });
-  }
-  const batches = requests.slice(first);
-  expect(batches[0]?.path).toBe(`/v2/bot/message/${route}`);
-  expect(batches.every(({ body }) => body.messages.length <= 5)).toBe(true);
-  const sent = batches.flatMap(({ body }) => body.messages);
-  expect(sent.map(({ text }) => text).join("")).toBe(
-    kind === "carousel" ? "First: Missing actions" : mediaUrl,
-  );
-  expect(
-    sent.every(
-      ({ type, text }) =>
-        type === "text" && typeof text === "string" && text.length > 0 && text.length <= 5,
-    ),
-  ).toBe(true);
-  expect(sent.filter((message) => "quoteToken" in message)).toEqual(
-    kind === "carousel" ? [sent[0]] : [],
-  );
-  if (kind === "carousel") {
+      channelData: { line },
+    };
+    if (route === "push") {
+      await lineOutboundAdapter.sendPayload!({
+        cfg,
+        to,
+        accountId: "default",
+        text: "",
+        payload,
+        replyToId,
+      });
+    } else {
+      await deliverLineAutoReply({
+        ...baseDeliveryParams,
+        cfg,
+        to,
+        accountId: "default",
+        payload,
+        lineData: line,
+      });
+    }
+    const batches = requests.slice(first);
+    expect(batches[0]?.path).toBe(`/v2/bot/message/${route}`);
+    expect(batches.every(({ body }) => body.messages.length <= 5)).toBe(true);
+    const sent = batches.flatMap(({ body }) => body.messages);
+    expect(sent.map(({ text }) => text).join("")).toBe("First: Missing actions");
+    expect(
+      sent.every(
+        ({ type, text }) =>
+          type === "text" && typeof text === "string" && text.length > 0 && text.length <= 5,
+      ),
+    ).toBe(true);
+    expect(sent.filter((message) => "quoteToken" in message)).toEqual([sent[0]]);
     expect(sent[0]).toMatchObject({ quoteToken });
-  }
-  expect(sent.filter(({ quickReply }) => quickReply)).toEqual([sent.at(-1)]);
-  expect(sent.at(-1)?.quickReply?.items[0]?.action.label).toBe("Continue");
+    expect(sent.filter(({ quickReply }) => quickReply)).toEqual([sent.at(-1)]);
+    expect(sent.at(-1)?.quickReply?.items[0]?.action.label).toBe("Continue");
+  },
+);
+
+const fileUrl = "https://example.test/document.pdf";
+function attachmentUrl(length: number) {
+  const prefix = "https://example.test/";
+  return prefix + "a".repeat(length - prefix.length - 4) + ".pdf";
+}
+
+it.each(["push", "reply"] as const)(
+  "preserves each validated attachment target and its controls on %s",
+  async (route) => {
+    const to = "line:user:Uattachment";
+    const replyToId = "attachment-source";
+    const quoteToken = "attachment-quote";
+    recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+    const line = { quickReplies: ["Continue"] };
+    for (const [mediaUrl, limit, kind] of [
+      [fileUrl, fileUrl.length + 1, "text"],
+      [fileUrl, fileUrl.length, "text"],
+      [fileUrl, 5, "button"],
+      ["https://example.test/movie.mp4", 5, "button"],
+      [attachmentUrl(1000), 5, "button"],
+      [attachmentUrl(1001), 5, "text"],
+      [attachmentUrl(2000), 5, "text"],
+    ] as const) {
+      const cfg = { channels: { line: { textChunkLimit: limit } } };
+      const payload = { text: "", mediaUrl, replyToId, channelData: { line } };
+      const first = requests.length;
+      if (route === "reply") {
+        await deliverLineAutoReply({
+          ...baseDeliveryParams,
+          accountId: "default",
+          cfg,
+          to,
+          payload,
+          lineData: line,
+        });
+      } else {
+        await lineOutboundAdapter.sendPayload!({
+          cfg,
+          to,
+          accountId: "default",
+          text: "",
+          replyToId,
+          payload,
+        });
+      }
+      const batch = requests.slice(first);
+      expect(batch.map(({ path }) => path)).toEqual([`/v2/bot/message/${route}`]);
+      expect(batch[0]?.body.messages).toHaveLength(1);
+      const message = batch[0]?.body.messages[0];
+      if (kind === "text") {
+        expect(message).toMatchObject({ type: "text", text: mediaUrl });
+      } else {
+        expect(message).toMatchObject({
+          type: "template",
+          template: { type: "buttons", actions: [{ type: "uri", uri: mediaUrl }] },
+        });
+      }
+      expect(message).not.toHaveProperty("quoteToken");
+      expect(message?.quickReply?.items.map(({ action }) => action.label)).toEqual(["Continue"]);
+    }
+  },
+);
+
+it("does not upgrade ordinary URL text to an attachment action or exempt it from the cap", async () => {
+  await lineOutboundAdapter.sendPayload!({
+    cfg: { channels: { line: { textChunkLimit: 5 } } },
+    to: "line:user:Utext",
+    text: fileUrl,
+    payload: { text: fileUrl },
+  });
+  const messages = requests.flatMap(({ body }) => body.messages);
+  expect(messages.length).toBeGreaterThan(1);
+  expect(
+    messages.every(({ type, text }) => type === "text" && text !== undefined && text.length <= 5),
+  ).toBe(true);
+  expect(messages.map(({ text }) => text).join("")).toBe(fileUrl);
+});
+
+it("recovers an attachment button rejected with a definitive 400 as one complete text link", async () => {
+  const line = { quickReplies: ["Continue"] };
+  await expect(
+    lineOutboundAdapter.sendPayload!({
+      cfg: { channels: { line: { textChunkLimit: 5 } } },
+      to: "line:user:UattachmentRecovery",
+      text: "",
+      payload: { text: "", mediaUrl: fileUrl, channelData: { line } },
+    }),
+  ).rejects.toMatchObject({
+    code: "CHANNEL_PARTIAL_DELIVERY",
+    deliveryResult: { visibleReplySent: true },
+  });
+  expect(requests.map(({ body }) => body.messages)).toMatchObject([
+    [{ type: "template", template: { actions: [{ type: "uri", uri: fileUrl }] } }],
+    [{ type: "text", text: fileUrl, quickReply: { items: [{ action: { label: "Continue" } }] } }],
+  ]);
 });
 
 it.each(["push", "reply"] as const)(

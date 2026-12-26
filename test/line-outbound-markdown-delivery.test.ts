@@ -119,3 +119,25 @@ it.each(["\u2028", "\u2029"])(
     ]);
   },
 );
+
+it("keeps the following paragraph separate after wrapping an oversized paragraph", async () => {
+  const long = "x".repeat(5001);
+  const batches = await deliverToLoopback(long + "\n\nEnd", "newline");
+  expect(batches).toEqual([
+    [
+      { type: "text", text: "x".repeat(5000) },
+      { type: "text", text: "x" },
+      { type: "text", text: "End" },
+    ],
+  ]);
+});
+
+it("preserves ordinary inline-code spaces at a three-character cut", async () => {
+  const batches = await deliverToLoopback("`a  b`", "newline", 3);
+  expect(batches).toEqual([
+    [
+      { type: "text", text: "a  " },
+      { type: "text", text: "b" },
+    ],
+  ]);
+});

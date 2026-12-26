@@ -2,11 +2,44 @@ import type { messagingApi } from "@line/bot-sdk";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import { chunkTextRanges } from "openclaw/plugin-sdk/text-chunking";
+import { getLineAttachmentUrl } from "./attachment-link.js";
 
 export function chunkLinePlainText(text: string, limit: number): string[] {
   return chunkTextRanges(text, { limit, mode: "preferred" }).map(({ start, end }) =>
     text.slice(start, end),
   );
+}
+
+export function chunkLineParagraphText(text: string, limit: number): string[] {
+  if (text.length <= limit || !/\n[\t ]*\n/u.test(text)) {
+    return chunkLinePlainText(text, limit);
+  }
+  const chunks: string[] = [];
+  let group = "";
+  let separator = "";
+  for (const [index, part] of text.split(/(\n[\t ]*\n+)/u).entries()) {
+    if (index % 2 === 1) {
+      separator = part;
+    } else if (part) {
+      if (group && group.length + separator.length + part.length <= limit) {
+        group += separator + part;
+      } else {
+        if (group) {
+          chunks.push(group);
+        }
+        if (part.length > limit) {
+          chunks.push(...chunkLinePlainText(part, limit));
+          group = "";
+        } else {
+          group = part;
+        }
+      }
+    }
+  }
+  if (group) {
+    chunks.push(group);
+  }
+  return chunks;
 }
 
 export function boundLineTextMessages(
@@ -15,7 +48,11 @@ export function boundLineTextMessages(
 ): messagingApi.Message[] {
   const bounded: messagingApi.Message[] = [];
   for (const message of messages) {
-    if (message.type !== "text" || message.text.length <= limit) {
+    if (
+      message.type !== "text" ||
+      message.text.length <= limit ||
+      getLineAttachmentUrl(message) !== undefined
+    ) {
       bounded.push(message);
       continue;
     }

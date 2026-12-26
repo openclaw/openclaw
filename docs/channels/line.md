@@ -252,7 +252,7 @@ Media URLs must be public HTTPS, at most 2000 characters. Private-network hosts 
 - **Videos**: require `channelData.line.previewImageUrl`.
 - **Audio**: duration defaults to 60 seconds unless `channelData.line.durationMs` is set.
 
-Without `mediaKind`, the type is inferred from the URL suffix: JPEG/PNG, MP4, MP3/M4A. Suffixless URLs are sent as images. Other suffixes, and MP4 without a preview, are sent as text links.
+Without `mediaKind`, the type is inferred from the URL suffix: JPEG/PNG, MP4, MP3/M4A. Suffixless URLs are sent as images. Other suffixes, and MP4 without a preview, are sent as text links. If an attachment URL exceeds the configured text limit, LINE shows an **Open attachment** button instead. URLs too long for a LINE URI action (over 1,000 characters) stay intact in one text message. If LINE definitively rejects the button on push, text recovery also keeps the attachment link intact. This exception applies only to validated attachment URLs, not links typed in a message.
 
 To send local files, set `gateway.publicOrigin` to the Gateway's public HTTPS origin and forward `/line/media/` to the Gateway, which must be running. Anyone holding a file's secret URL can fetch it for 10 minutes. At most 64 files and 64 MiB are held at once; beyond that a send fails.
 

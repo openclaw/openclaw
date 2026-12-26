@@ -20,13 +20,13 @@ type FlexMessage = messagingApi.FlexMessage;
 type FlexComponent = messagingApi.FlexComponent;
 type FlexSpan = messagingApi.FlexSpan;
 
-type LineTextPart = { text: string; table?: boolean };
+type LineTextPart = { text: string; literal?: boolean };
 type LineTextSegment = { type: "text"; text: string; parts?: LineTextPart[] };
 type LineMessageSegment = LineTextSegment | { type: "flex"; message: FlexMessage };
 
-function linePushText(text: string, firstTable = text.length, lastTable = 0): string {
-  const start = Math.min(text.length - text.replace(/^[ \t\r\n]+/u, "").length, firstTable);
-  const end = Math.max(text.replace(/[ \t\r\n]+$/u, "").length, lastTable);
+function linePushText(text: string, firstLiteral = text.length, lastLiteral = 0): string {
+  const start = Math.min(text.length - text.replace(/^[ \t\r\n]+/u, "").length, firstLiteral);
+  const end = Math.max(text.replace(/[ \t\r\n]+$/u, "").length, lastLiteral);
   return text.slice(start, end);
 }
 
@@ -43,30 +43,30 @@ export function chunkLineText(
   }
   const chunks: Array<{ text: string; pushText: string }> = [];
   let text = "";
-  let firstTable = Infinity;
-  let lastTable = 0;
+  let firstLiteral = Infinity;
+  let lastLiteral = 0;
   const flush = () => {
-    const pushText = linePushText(text, firstTable, lastTable);
+    const pushText = linePushText(text, firstLiteral, lastLiteral);
     if (pushText) {
       chunks.push({ text, pushText });
     }
     text = "";
-    firstTable = Infinity;
-    lastTable = 0;
+    firstLiteral = Infinity;
+    lastLiteral = 0;
   };
   for (const part of segment.parts) {
-    const pieces = part.table
+    const pieces = part.literal
       ? chunkTextRanges(part.text, { limit, mode: "preferred" }).map(({ start, end }) =>
           part.text.slice(start, end),
         )
       : chunkMarkdown(part.text, limit);
     for (const [index, piece] of pieces.entries()) {
-      if ((!part.table && index > 0) || (limit > 0 && text.length + piece.length > limit)) {
+      if ((!part.literal && index > 0) || (limit > 0 && text.length + piece.length > limit)) {
         flush();
       }
-      if (part.table) {
-        firstTable = Math.min(firstTable, text.length);
-        lastTable = text.length + piece.length;
+      if (part.literal) {
+        firstLiteral = Math.min(firstLiteral, text.length);
+        lastLiteral = text.length + piece.length;
       }
       text += piece;
     }
@@ -94,6 +94,7 @@ function parseLineMarkdown(text: string, tableMode: "block" | "bullets" = "block
 type PlainTextInsertion =
   | { position: number; text: string }
   | { position: number; tableText: string; preserveTableSpaces: boolean }
+  | { position: number; literalText: string }
   | { position: number; message: FlexMessage };
 
 function rangesOverlap(
@@ -165,6 +166,12 @@ function projectPlainText(
       insertions.push({ position: span.start, text: TRANSCRIPT_ROLE_PREFIX });
     }
   }
+  const literalSpans = onSegment
+    ? inlineCodeSpans.filter(({ start, end }) => /\s/u.test(ir.text.slice(start, end)))
+    : [];
+  for (const span of literalSpans) {
+    insertions.push({ position: span.start, literalText: ir.text.slice(span.start, span.end) });
+  }
   insertions.sort((left, right) => left.position - right.position);
 
   const underlineTags = [...ir.text.matchAll(/<\/?u>/gi)]
@@ -174,7 +181,7 @@ function projectPlainText(
         !inlineCodeSpans.some((span) => rangesOverlap(tag, span)) &&
         !omitted.some((span) => rangesOverlap(tag, span)),
     );
-  const removed = [...omitted, ...underlineTags].toSorted(
+  const removed = [...omitted, ...literalSpans, ...underlineTags].toSorted(
     (left, right) => left.start - right.start,
   );
 
@@ -187,7 +194,7 @@ function projectPlainText(
     }
     const text = parts.length ? parts.map((part) => part.text).join("") : tail;
     if (text) {
-      onSegment?.({ type: "text", text, ...(parts.some((part) => part.table) ? { parts } : {}) });
+      onSegment?.({ type: "text", text, ...(parts.some((part) => part.literal) ? { parts } : {}) });
     }
     output = "";
     parts = [];
@@ -204,16 +211,19 @@ function projectPlainText(
         output += ir.text.slice(cursor, insertion.position);
         if ("text" in insertion) {
           output += insertion.text;
-        } else if ("tableText" in insertion) {
-          output += "\n\n";
-          const preceding = parts.length ? output : output.trimStart();
+        } else if ("tableText" in insertion || "literalText" in insertion) {
+          const table = "tableText" in insertion;
+          const padding = table ? "\n\n" : "";
+          const prefix = output + padding;
+          const preceding = parts.length ? prefix : prefix.trimStart();
           if (preceding) {
             parts.push({ text: preceding });
           }
-          if (insertion.tableText) {
-            parts.push({ text: insertion.tableText, table: insertion.preserveTableSpaces });
+          const value = table ? insertion.tableText : insertion.literalText;
+          if (value) {
+            parts.push({ text: value, literal: !table || insertion.preserveTableSpaces });
           }
-          output = "\n\n";
+          output = padding;
         } else if (onSegment) {
           flushText();
           onSegment({ type: "flex", message: insertion.message });
