@@ -20,6 +20,7 @@ const env = {
   ...process.env,
   GIT_NO_REPLACE_OBJECTS: "1",
   GIT_ATTR_NOSYSTEM: "1",
+  GIT_LITERAL_PATHSPECS: "0",
   GIT_CONFIG_GLOBAL: gitNullPath,
   GIT_CONFIG_SYSTEM: gitNullPath,
   GIT_CONFIG_KEY_0: "maintenance.auto",
@@ -138,7 +139,7 @@ try {
   // Unresolved merge stages cannot define an accepted tree.
   git(["write-tree"]);
   // Ordinary staging preserves unchanged blobs; renormalization would rewrite unrelated CRLF files.
-  git(["add", "-A"]);
+  git(["add", "-A", "--", ...[":/", ":(top,exclude,glob)**/.openclaw/tmp/**"]]);
   const workspaceTree = text(["write-tree"]);
   const baseTree = text(["rev-parse", baseCommit + "^{tree}"]);
   const attributes = git(["ls-tree", "-r", "-z", "--full-tree", workspaceTree]);

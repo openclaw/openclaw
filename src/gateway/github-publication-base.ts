@@ -13,6 +13,12 @@ const worktreeConfigArgs: readonly string[] = [
   "extensions.worktreeConfig",
 ];
 
+// Git add fails when a literal exclusion names an ignored path; a leading wildcard avoids that.
+export const GITHUB_PUBLICATION_PATHSPECS = [
+  ":/",
+  ":(top,exclude,glob)**/.openclaw/tmp/**",
+] as const;
+
 // Git can interpret a literal HTTPS destination as a remote name. Keep ordinary named remotes.
 export function githubPublicationUnsafeConfigArgs(scope: "--local" | "--worktree"): string[] {
   return [

@@ -14,6 +14,7 @@ import { runCommandBuffered } from "../process/exec.js";
 import { withGitProcessOperation, type GitProcessOperation } from "../process/spawn-diagnostics.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
+  GITHUB_PUBLICATION_PATHSPECS,
   githubPublicationUnsafeConfigArgs,
   parseGitHubPublicationBaseRef,
 } from "./github-publication-base.js";
@@ -482,6 +483,7 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
       GIT_CONFIG_GLOBAL: gitNullConfigPath(),
       GIT_CONFIG_SYSTEM: gitNullConfigPath(),
       GIT_INDEX_FILE: path.join(tempDir, "index"),
+      GIT_LITERAL_PATHSPECS: "0",
     };
     const indexStat = await step(() => fs.stat(index, { bigint: true }));
     await step(() => fs.copyFile(index, env.GIT_INDEX_FILE));
@@ -492,7 +494,15 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
     }
     try {
       params.markPhase?.("operation.snapshotStage");
-      const args = ["-c", `core.attributesFile=${os.devNull}`, "add", "-A", "--verbose"];
+      const args = [
+        "-c",
+        `core.attributesFile=${os.devNull}`,
+        "add",
+        "-A",
+        "--verbose",
+        "--",
+        ...GITHUB_PUBLICATION_PATHSPECS,
+      ];
       const options = {
         cwd: params.cwd,
         env,

@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { prepareAgentExecScratch } from "../agents/exec-scratch.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import {
@@ -158,6 +159,23 @@ it("captures same-size unstaged edits with matching cached timestamps in a linke
   await expect(state(f, ["counter.txt"])).resolves.toEqual(before);
   expect(f.git("write-tree")).toBe(stagedTree);
 });
+
+it.each([false, true])(
+  "leaves agent temporary files out of the published tree (folder ignored: %s)",
+  async (ignored) => {
+    const f = await fixture();
+    if (ignored) {
+      await fs.appendFile(f.file(".git/info/exclude"), "\n.openclaw/tmp/\n");
+    }
+    const { TMPDIR } = await prepareAgentExecScratch(f.cwd);
+    await fs.writeFile(path.join(TMPDIR, "compile-cache"), "temporary\n");
+    await f.write(".openclaw/worktree-setup.sh", "published\n");
+    const captured = await local(f);
+    const remote = await remoteSnapshot(f);
+    expect(remote.entries.map((entry) => entry.path)).toEqual([".openclaw/worktree-setup.sh"]);
+    expect(captured.workspaceTree).toBe(remote.workspaceTree);
+  },
+);
 
 it("refuses a conflicted cherry-pick instead of publishing its conflict markers", async () => {
   const f = await fixture();
