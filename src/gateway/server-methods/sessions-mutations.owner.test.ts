@@ -309,6 +309,7 @@ describe("sessions.patch", () => {
           agentDir: state.agentDir("main"),
           workspaceDir: state.workspaceDir,
           config: requestContext.getRuntimeConfig(),
+          catalogComplete: true,
           routeVariants: [],
           entries: [
             { provider: "anthropic", id: "claude-sonnet-4-6", name: "Claude Sonnet" },
