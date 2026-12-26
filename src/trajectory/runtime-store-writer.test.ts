@@ -906,6 +906,37 @@ it("uses a reloaded trajectory byte budget for an existing recorder’s durable 
   });
 });
 
+it("uses a reloaded trajectory age limit for an existing recorder\u2019s durable sweep", async () => {
+  await withTrajectoryState("trajectory-max-age", async ({ target }) => {
+    const history = { ...target, sessionId: "history", sessionKey: "agent:main:history" };
+    await replaceSessionEntry(history, { sessionId: history.sessionId, updatedAt: 1 });
+    appendSqliteTrajectoryRuntimeEvents(history, [
+      createTrajectoryEvent({
+        type: "historical",
+        sessionId: history.sessionId,
+        ts: new Date(Date.now() - 7 * 86_400_000).toISOString(),
+        payloadSize: 64,
+      }),
+    ]);
+    expect(await eventTypes(history)).toEqual(["historical"]);
+
+    const recorder = await createRecorder(target);
+    recorder.recordEvent("before-reload");
+    await recorder.flush();
+    assert(retention.accepted);
+    await retention.accepted;
+    expect(await eventTypes(history)).toEqual(["historical"]);
+
+    setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryMaxAge: "3d" } } });
+    recorder.recordEvent("current");
+    await recorder.flush();
+    assert(retention.accepted);
+    await retention.accepted;
+    expect(await eventTypes(history)).toEqual([]);
+    expect(await eventTypes(target)).toEqual(["before-reload", "current"]);
+  });
+});
+
 it("protects old runs from rolling and global trim after enabling the guard on an existing recorder", async () => {
   await withTrajectoryState("trajectory-reload-guard", async ({ target }) => {
     const old = createTrajectoryEvent({
