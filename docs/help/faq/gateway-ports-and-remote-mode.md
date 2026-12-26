@@ -71,8 +71,8 @@ read_when:
     The UI does not have the credentials that the Gateway expects.
 
     - Run `openclaw dashboard`. It opens the UI and prints its URL.
-    - No token yet: run `openclaw doctor --generate-gateway-token`.
-    - Token or password: paste `gateway.auth.token` or `gateway.auth.password` in the Control UI settings. The browser tab forgets it when closed.
+    - No token yet: run `openclaw doctor --generate-gateway-token`, restart the Gateway, then run `openclaw gateway auth-token --show`.
+    - Token or password: run `openclaw gateway auth-token --show` in a terminal and paste the output into **Gateway secret** on the sign-in screen (`openclaw config get gateway.auth.token` prints `__OPENCLAW_REDACTED__`), or paste the `gateway.auth.password` value. The browser tab forgets it when closed.
     - Remote: run `ssh -N -L 18789:127.0.0.1:18789 user@host`, then open `http://127.0.0.1:18789/`.
     - Tailscale Serve: check that `gateway.auth.allowTailscale` is on, and open the Serve URL, not a tailnet IP.
     - Trusted proxy: open the proxy URL. A proxy on the same host also needs `gateway.auth.trustedProxy.allowLoopback = true`.
