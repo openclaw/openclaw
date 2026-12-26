@@ -48,7 +48,7 @@ import {
 } from "../sessions/agent-session-loop-correctness.test-support.js";
 import { createBundledStaticCatalogModelResolver } from "./model.static-catalog.js";
 import { resolveAttemptThinkLevel } from "./run/runtime-resolution.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
+import { prepareEmbeddedThinking } from "./utils.js";
 
 vi.mock("../model-catalog.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../model-catalog.runtime.js")>()),
@@ -605,7 +605,7 @@ it.each(k3Profiles)("separates $modelId session intent from wire effort", async 
       // Pro cannot disable reasoning. Record the admitted session level before the wrapper maps it to low.
       const sessionLevel = leaf.enabledOnly && expected === "off" ? "minimal" : expected;
       expect(admitted).toBe(sessionLevel);
-      const thinkingLevel = mapThinkingLevel(mapThinkingLevelForProvider(admitted, normalized));
+      const thinkingLevel = prepareEmbeddedThinking(admitted, normalized).agentCoreThinkingLevel;
       const { session, sessionManager } = await createTestSession({
         model: normalized,
         thinkingLevel,

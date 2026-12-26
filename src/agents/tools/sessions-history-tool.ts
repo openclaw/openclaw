@@ -36,6 +36,11 @@ import {
   SESSION_LINK_RULE_DESCRIPTION,
   SESSIONS_HISTORY_TOOL_DISPLAY_SUMMARY,
 } from "../tool-description-presets.js";
+import {
+  isToolResultValueDelivery,
+  resolveToolResultBudget,
+  toolResultFitsReader,
+} from "../tool-result-limits.js";
 import { stripToolMessages } from "./chat-history-text.js";
 import type { AnyAgentTool } from "./common.js";
 import {
@@ -336,6 +341,31 @@ function measureHistoryPayload(payload: { bytes: number }, boundProjection = fal
   return bytes;
 }
 
+type HistoryPageBudget = { maxBytes: number; fits: (payload: object) => boolean };
+
+async function resolveHistoryPageBudget(opts?: {
+  modelContextWindowTokens?: number;
+  getToolResultMaxBytes?: () => number | Promise<number>;
+}): Promise<HistoryPageBudget> {
+  if (isToolResultValueDelivery()) {
+    return { maxBytes: SESSIONS_HISTORY_MAX_BYTES, fits: () => true };
+  }
+  const budget = resolveToolResultBudget(opts?.modelContextWindowTokens);
+  const readerMaxBytes = await opts?.getToolResultMaxBytes?.();
+  return {
+    maxBytes: Math.min(
+      SESSIONS_HISTORY_MAX_BYTES,
+      budget?.maxChars ?? Infinity,
+      readerMaxBytes ?? Infinity,
+    ),
+    fits: (payload) => toolResultFitsReader(JSON.stringify(payload), budget, readerMaxBytes),
+  };
+}
+
+function narrowPageLimit(limit: number, share: number) {
+  return Math.max(1, Math.min(Math.floor(limit / 2), Math.floor(share)));
+}
+
 function historyWindow(messages: unknown[], after: number | undefined, recoverBoundary = false) {
   if (after === undefined) {
     return messages;
@@ -357,6 +387,7 @@ async function readMatchingActivityPages(options: {
   limit?: number;
   cursor?: string;
   matchLimit: number;
+  pageBudget: HistoryPageBudget;
   projection: Parameters<typeof projectActivityHistory>[1];
 }) {
   const { projection, after } = options;
@@ -453,13 +484,20 @@ async function readMatchingActivityPages(options: {
       incomplete || rows.some((row) => row.truncated),
       unresolved,
     );
-    if (measureHistoryPayload(candidate, true) > SESSIONS_HISTORY_MAX_BYTES) {
+    const bytes = measureHistoryPayload(candidate, true);
+    if (bytes > SESSIONS_HISTORY_MAX_BYTES || !options.pageBudget.fits(candidate)) {
       if (accepted) {
         return finish(accepted, "budget");
       }
       if (limit > 1) {
-        limit = 1;
+        limit =
+          bytes > SESSIONS_HISTORY_MAX_BYTES
+            ? 1
+            : narrowPageLimit(limit, (page.messages.length * options.pageBudget.maxBytes) / bytes);
         continue;
+      }
+      if (bytes <= SESSIONS_HISTORY_MAX_BYTES) {
+        return finish(candidate, "budget");
       }
       candidate.messages = [...new Set(rows.map((row) => row.source))].map((source) => ({
         messageId: readChatHistoryMessageId(source),
@@ -503,6 +541,8 @@ export function createSessionsHistoryTool(opts?: {
   config?: OpenClawConfig;
   callGateway?: AgentToolGatewayRequestCaller;
   sessionLinkBase?: string;
+  modelContextWindowTokens?: number;
+  getToolResultMaxBytes?: () => number | Promise<number>;
 }): AnyAgentTool {
   return {
     label: "Session History",
@@ -688,6 +728,7 @@ export function createSessionsHistoryTool(opts?: {
         run: async () => {
           const read = !messageId && opts?.historyAfter ? { sessionKey: displayKey } : undefined;
           const after = read ? opts?.historyAfter?.(displayKey, read) : undefined;
+          const pageBudget = await resolveHistoryPageBudget(opts);
           let pageLimit = limit;
           let initialVisibleCount: number | undefined;
           let windowReset = false;
@@ -729,6 +770,7 @@ export function createSessionsHistoryTool(opts?: {
               projection,
               limit,
               matchLimit,
+              pageBudget,
               after,
               cursor,
             });
@@ -823,7 +865,8 @@ export function createSessionsHistoryTool(opts?: {
             const pendingBytes = pending ? jsonUtf8Bytes(pending.pendingInputs) : 0;
             if (
               bytes <= SESSIONS_HISTORY_MAX_BYTES &&
-              pendingBytes <= SESSIONS_HISTORY_PENDING_MAX_BYTES
+              pendingBytes <= SESSIONS_HISTORY_PENDING_MAX_BYTES &&
+              (pageLimit === 1 || visible.length <= 1 || pageBudget.fits(payload))
             ) {
               return historyResult();
             }
@@ -832,11 +875,8 @@ export function createSessionsHistoryTool(opts?: {
                 pending && pendingBytes > SESSIONS_HISTORY_PENDING_MAX_BYTES
                   ? (pending.pendingInputs.items.length * SESSIONS_HISTORY_PENDING_MAX_BYTES) /
                     pendingBytes
-                  : (raw.length * SESSIONS_HISTORY_MAX_BYTES) / bytes;
-              pageLimit = Math.max(
-                1,
-                Math.min(Math.floor((pageLimit ?? 200) / 2), Math.floor(estimate)),
-              );
+                  : (raw.length * pageBudget.maxBytes) / bytes;
+              pageLimit = narrowPageLimit(pageLimit ?? 200, estimate);
               continue;
             }
             if (pendingBytes > SESSIONS_HISTORY_PENDING_MAX_BYTES) {

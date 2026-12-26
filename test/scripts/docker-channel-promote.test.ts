@@ -325,6 +325,7 @@ describe("Docker channel promotion", () => {
     expect(approve).toMatchObject({ needs: "resolve", environment: "docker-release" });
     expect(approve.permissions).toEqual({});
     expect(promote.needs).toEqual(["resolve", "approve"]);
+    expect(promote.environment).toBe("docker-publish");
     expect(promote.permissions).toEqual({ contents: "read", packages: "write" });
     expect(promote.concurrency).toEqual(publicationLock);
     expectTrustedCheckout(promote);

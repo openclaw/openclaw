@@ -12,7 +12,6 @@ import { compareValidSemver } from "../../infra/semver.js";
 import type { ImageContent } from "../../llm/types.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
-import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import {
   readRunOperatorAuthority,
@@ -407,13 +406,6 @@ export async function executePreparedCliRun(
       });
     }
     const cliTurnStartedAt = Date.now();
-    const restoreSkillEnv =
-      params.skillsSnapshot && !params.controlOperation
-        ? applySkillEnvOverridesFromSnapshot({
-            snapshot: params.skillsSnapshot,
-            config: params.config,
-          })
-        : undefined;
     let cleanupMcpCaptureAttempt: (() => Promise<void>) | undefined;
     let runOutput: CliOutput | undefined;
     let replySessionId: string | undefined;
@@ -753,9 +745,6 @@ export async function executePreparedCliRun(
       toolTracking.finalizeCapture(events.finalizeParsedTools);
       await runCliCleanup(params, "cli-mcp-capture", async () => {
         await cleanupMcpCaptureAttempt?.();
-      }).catch(recordRunError);
-      await runCliCleanup(params, "cli-skill-env", async () => {
-        restoreSkillEnv?.();
       }).catch(recordRunError);
     }
     const toolSummary = events.getToolSummary();

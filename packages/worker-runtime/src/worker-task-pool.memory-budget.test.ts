@@ -174,6 +174,58 @@ it("charges time already idle when a dedicated reader becomes surplus", async ()
   expect(shared.terminate).not.toHaveBeenCalled();
 });
 
+it("prefers the previous worker without waiting for a busy one", async () => {
+  const { pool, workers } = createPool(
+    undefined,
+    2,
+    { sharedCompute: true, idleTimeoutMs: 120_000 },
+    { retainOneIdleWorker: true },
+  );
+  const first = pool.run("a", { affinityKey: "one" });
+  const second = pool.run("b", { affinityKey: "two" });
+  workers[0]!.reply();
+  workers[1]!.reply();
+  await Promise.all([first, second]);
+  const preferred = pool.run("c", { affinityKey: "one" });
+  const fallback = pool.run("d", { affinityKey: "one" });
+  workers[0]!.reply();
+  workers[1]!.reply();
+  await Promise.all([preferred, fallback]);
+  expect(workers.map((worker) => worker.inputs.map((task) => task.input))).toEqual([
+    ["a", "c"],
+    ["b", "d"],
+  ]);
+});
+
+it("prewarms idle workers without dispatching tasks or reserving compute permits", async () => {
+  const { pool, workers, host } = createPool(undefined, 2, { sharedCompute: true });
+  pool.prewarm("one");
+  pool.prewarm("one");
+  expect(workers).toHaveLength(1);
+  pool.prewarm("two");
+  pool.prewarm("three");
+  expect(workers).toHaveLength(2);
+  expect(workers.flatMap((worker) => worker.inputs)).toEqual([]);
+  expect(host.computeCapacity.getSnapshot()).toMatchObject({ active: 0, pendingTasks: 0 });
+  const task = pool.run("probe", { affinityKey: "two" });
+  workers[1]!.reply();
+  await expect(task).resolves.toBe("probe");
+  await pool.close();
+  pool.prewarm("after-close");
+  expect(workers).toHaveLength(2);
+});
+
+it("does not grow a budgeted pool speculatively", () => {
+  const { pool, workers } = createPool(
+    createBudget(() => false),
+    2,
+    { sharedCompute: true },
+  );
+  pool.prewarm("one");
+  pool.prewarm("two");
+  expect(workers.length).toBeLessThanOrEqual(1);
+});
+
 it("queues refused growth on the floor worker instead of starting or dropping it", async () => {
   const budget = createBudget(() => false);
   const { pool, workers } = createPool(budget);

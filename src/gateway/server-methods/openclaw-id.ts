@@ -30,6 +30,7 @@ import {
   resolveAuthenticatedPersonalGatewayProfileId,
 } from "./gateway-personal-caller.js";
 import {
+  connectionVerifiedEmail,
   existingProfileLink,
   matchesConnectionEmail,
   resolveVerifiedProfileLink,
@@ -203,7 +204,7 @@ async function linkRunnerProfile(
 
 /**
  * The held sign-in this admin obtained through this Gateway. An account that neither a profile link
- * nor a verified email ties to them can become the owner only after they confirm it by ID. Resuming
+ * nor a verified email ties to them can become the owner only after they confirm it. Resuming
  * needs neither check: the saved setup already fixes the owner, and only that account can finish it.
  */
 async function verifySetupAccount(
@@ -211,6 +212,7 @@ async function verifySetupAccount(
   setup: RemoteAccessSetup,
   action: SetupAction,
   params: Record<string, unknown>,
+  upgradeOwner: string | null,
 ): Promise<OpenClawIdAccount | OpenClawIdSignInRefusal> {
   const held = verifyHeldOpenClawIdSignIn(opts, params.idToken);
   if ("ok" in held) {
@@ -219,12 +221,15 @@ async function verifySetupAccount(
   if (held.owner !== setup.profileId) {
     return { ok: false, code: "not_admin", detail: "this connection changed" };
   }
+  if (upgradeOwner && held.account.sub !== upgradeOwner) {
+    throw new OpenClawIdSetupError("upgrade_account_mismatch");
+  }
   if (action === "setup_resume") {
     return held.account;
   }
   const existing = await existingProfileLink(held.owner, held.account.sub);
   if (existing && existing !== "linked") {
-    throw new OpenClawIdSetupError(existing);
+    throw new OpenClawIdSetupError(upgradeOwner ? "upgrade_profile_conflict" : existing);
   }
   if (
     !existing &&
@@ -264,33 +269,47 @@ async function handleSetup(
   };
   const remote = setup.route === "personal_admin";
   try {
-    const flow = await service.localSetup(remote);
     let input = params;
     let assertAccount = () => {};
-    if (flow && connection && remote) {
+    let account: OpenClawIdAccount | undefined;
+    if (connection && remote) {
       if (action === "setup_cancel") {
         const held = verifyHeldOpenClawIdSignIn(opts, params.idToken);
         if ("account" in held && held.owner === setup.profileId) {
-          flow.signedIn(connection, held.account);
+          account = held.account;
         }
       } else {
         const linksUnchanged = captureResidentProfileLinks();
-        const account = await verifySetupAccount(opts, setup, action, params);
-        if ("ok" in account) {
-          fail(account.code);
-          refuse(opts, account);
+        const verified = await verifySetupAccount(
+          opts,
+          setup,
+          action,
+          params,
+          await service.upgradeOwner(),
+        );
+        if ("ok" in verified) {
+          fail(verified.code);
+          refuse(opts, verified);
           return;
         }
+        account = verified;
         assertAccount = () => {
           if (action !== "setup_resume" && !linksUnchanged()) {
             throw new OpenClawIdSetupError("profile_links_changed");
           }
         };
-        setup.assertCurrent();
-        flow.signedIn(connection, account);
       }
       const { idToken, ownerAccountId: _ownerAccountId, ...rest } = params;
       input = saves ? { ...rest, idToken } : rest;
+    }
+    setup.assertCurrent();
+    const flow = await service.localSetup({
+      mayStage: action === "setup_key",
+      accountId: account?.sub,
+    });
+    if (flow && connection && account) {
+      setup.assertCurrent();
+      flow.signedIn(connection, account);
     }
     const request = readGatewayRequestMutationAuthority(opts);
     const result =
@@ -332,7 +351,15 @@ async function handleSetup(
     opts.context.logGateway.warn(`openclaw-id: setup failed (${code})`);
     fail(code);
     if (failure) {
-      refuse(opts, { code: failure.code, detail: failure.message });
+      const signInEmail =
+        failure.code === "account_unconfirmed" ? connectionVerifiedEmail(opts.client) : undefined;
+      opts.respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, failure.message, {
+          details: { code: failure.code, ...(signInEmail ? { signInEmail } : {}) },
+        }),
+      );
       return;
     }
     opts.respond(
@@ -422,12 +449,15 @@ async function handleAccount(opts: GatewayRequestHandlerOptions, action: string)
           state: params.state,
           code: params.code,
           onVerifiedAccount: async (account) => {
-            const setup = await service.localSetup();
-            if (!setup) {
-              return service.recordVerifiedAccount(account);
-            }
+            await service.recordVerifiedAccount(account);
+            const setup = await service.localSetup().catch((error: unknown) => {
+              opts.context.logGateway.warn(
+                `openclaw-id: signed in, but setup could not be prepared: ${String(error)}`,
+              );
+              return null;
+            });
             const connection = opts.client?.connectionSignal;
-            if (connection) {
+            if (setup && connection) {
               readGatewayRequestMutationAuthority(opts).assertCurrent();
               setup.signedIn(connection, account);
             }
@@ -802,6 +832,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     const unavailable = await service.unavailableV2Status();
     if (unavailable) {
       const { protocol, upgrade } = await service.protocolStatus();
+      const signIn = resolveOpenClawIdSignInRoute(opts.client);
       opts.respond(true, {
         protocol,
         upgrade: channel === "local_operator" ? upgrade : null,
@@ -810,7 +841,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         link: { version: 2, linked: false },
         channel: channel ?? null,
         remoteAccessSetup: null,
-        accountSignIn: null,
+        accountSignIn: config?.issuerUrl && config.clientId ? signIn : null,
         owner: false,
         connection: { kind: "none" },
         services,
@@ -823,14 +854,12 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     const connection = await service.connectionIdentity(channel, peerKey);
     const link = await service.linkSummary(channel);
     const remoteAccessSetup = resolveRemoteAccessSetupRoute(opts.client);
-    const setup =
+    const prepared =
       remoteAccessSetup === "personal_admin" && !ownerCheck()
         ? await prepareRemoteAccessSetup(opts)
         : undefined;
-    const publication =
-      setup && link.linked && !("ok" in setup)
-        ? (await service.linkStatus()).publication
-        : undefined;
+    const setup = prepared && !("ok" in prepared) ? prepared : undefined;
+    const publication = setup && link.linked ? (await service.linkStatus()).publication : undefined;
     const principal = opts.client?.internal?.openclawIdPrincipal;
     const owner =
       ownerCheck() || (principal?.kind === "owner" && browserChannelGuard(principal)?.() === true);
@@ -840,16 +869,18 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       !principal &&
       !opts.client?.internal?.remoteIngressPrincipal &&
       opts.client?.connect?.scopes?.includes("operator.admin") === true;
-    const { protocol, upgrade } = await service.protocolStatus(localAdmin, owner);
+    const { protocol, upgrade, setupProblem } = await service.protocolStatus(
+      localAdmin || setup !== undefined,
+      owner || setup !== undefined,
+    );
+    const remoteAdmin = setup !== undefined && isCurrent(setup);
     opts.respond(true, {
       remoteAccessSetup,
-      ...(publication && setup && !("ok" in setup) && isCurrent(setup) ? { publication } : {}),
+      ...(publication && remoteAdmin ? { publication } : {}),
       protocol,
-      upgrade: owner ? upgrade : null,
-      pendingSetup:
-        !link.linked && (localAdmin || (setup && !("ok" in setup) && isCurrent(setup)))
-          ? service.pendingSetup()
-          : null,
+      upgrade: owner || remoteAdmin ? upgrade : null,
+      ...(setupProblem && (owner || remoteAdmin) ? { setupProblem } : {}),
+      pendingSetup: !link.linked && (localAdmin || remoteAdmin) ? service.pendingSetup() : null,
       status: service.status(),
       link,
       channel: channel ?? null,
@@ -866,9 +897,9 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     if (!service) {
       return;
     }
-    const channel = resolveOpenClawIdClientChannel(opts.client);
-    if (channel !== "local_operator") {
-      refuse(opts, { code: "not_local_operator", detail: "Reconnect people on this computer" });
+    const setup = await prepareRemoteAccessSetup(opts);
+    if ("ok" in setup) {
+      refuse(opts, setup);
       return;
     }
     const params = opts.params;
@@ -880,15 +911,30 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       refuse(opts, { code: "malformed", detail: "Expected an optional boolean dismiss flag" });
       return;
     }
-    const ownerCheck = await service.prepareOwnerClientCheck(channel, undefined);
-    if (!ownerCheck()) {
-      refuse(opts, { code: "not_owner", detail: "Only a local owner can reconnect people" });
+    const dismiss = params.dismiss === true;
+    if (dismiss && setup.route !== "local") {
+      refuse(opts, {
+        code: "not_local_operator",
+        detail: "Dismiss this list on the computer that runs this claw",
+      });
+      return;
+    }
+    const ownerCheck = await service.prepareOwnerClientCheck(setup.channel, undefined);
+    const allowed = () => ownerCheck() && isCurrent(setup);
+    if (!allowed()) {
+      refuse(opts, {
+        code: "not_owner",
+        detail: "Only an admin of this claw can reconnect people",
+      });
       return;
     }
     const { assertCurrent } = readGatewayRequestMutationAuthority(opts);
-    const snapshot = await service.formerPeople(params.dismiss === true, assertCurrent);
-    if (!ownerCheck()) {
-      refuse(opts, { code: "not_owner", detail: "Only a local owner can reconnect people" });
+    const snapshot = await service.formerPeople(dismiss, assertCurrent);
+    if (!allowed()) {
+      refuse(opts, {
+        code: "not_owner",
+        detail: "Only an admin of this claw can reconnect people",
+      });
       return;
     }
     opts.respond(true, snapshot);
