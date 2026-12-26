@@ -28,6 +28,9 @@ const mocks = vi.hoisted(() => ({
   loadBundledPluginPublicArtifactModuleSync: vi.fn(() => ({
     prewarmMemorySearchWorker: mocks.prewarmMemorySearchWorker,
   })),
+  prewarmMediaUnderstandingRuntime: vi.fn(async () => {
+    mocks.events.push("media-understanding");
+  }),
   listManagedPlugins: vi.fn(async () => {
     mocks.events.push("plugins");
     return { plugins: [] };
@@ -78,6 +81,11 @@ vi.mock("../plugins/memory-state.js", () => ({
 
 vi.mock("../plugins/public-surface-loader.js", () => ({
   loadBundledPluginPublicArtifactModuleSync: mocks.loadBundledPluginPublicArtifactModuleSync,
+}));
+
+// mock-isolation: Exercise scheduling and cancellation without loading reply or media runtimes.
+vi.mock("../auto-reply/reply/get-reply-run-helpers.js", () => ({
+  prewarmMediaUnderstandingRuntime: mocks.prewarmMediaUnderstandingRuntime,
 }));
 
 const { scheduleGatewayHandlerPrewarm, scheduleGatewayPrewarm } =
@@ -138,6 +146,10 @@ it("prewarms handlers and Memory Core without executing requests", async () => {
   });
   expect(mocks.loadBundledPluginPublicArtifactModuleSync).toHaveBeenCalledOnce();
   expect(mocks.prewarmMemorySearchWorker).toHaveBeenCalledExactlyOnceWith(cfg);
+  expect(mocks.prewarmMediaUnderstandingRuntime).toHaveBeenCalledExactlyOnceWith({
+    config: cfg,
+    isCancelled: expect.any(Function),
+  });
 });
 
 it("leaves browser handlers cold when Control UI is explicitly disabled", async () => {
@@ -149,6 +161,10 @@ it("leaves browser handlers cold when Control UI is explicitly disabled", async 
   expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
   expect(mocks.listManagedPlugins).not.toHaveBeenCalled();
   expect(mocks.prewarmContextWindowCacheAfterReady).toHaveBeenCalledExactlyOnceWith({
+    config: cfg,
+    isCancelled: expect.any(Function),
+  });
+  expect(mocks.prewarmMediaUnderstandingRuntime).toHaveBeenCalledExactlyOnceWith({
     config: cfg,
     isCancelled: expect.any(Function),
   });
@@ -224,6 +240,7 @@ it("skips optional discovery if foreground work arrives after admission", async 
   });
   await drainPrewarm();
   expect(mocks.prewarmMemorySearchWorker).not.toHaveBeenCalled();
+  expect(mocks.prewarmMediaUnderstandingRuntime).not.toHaveBeenCalled();
   expect(mocks.prewarmGatewaySessionHistory).toHaveBeenCalledOnce();
 });
 
@@ -359,6 +376,7 @@ it("skips delayed context preparation when memory falls after history was warmed
   lowMemory.mockReturnValue(true);
   await drainPrewarm();
   expect(mocks.prewarmContextWindowCacheAfterReady).not.toHaveBeenCalled();
+  expect(mocks.prewarmMediaUnderstandingRuntime).not.toHaveBeenCalled();
   expect(mocks.listManagedPlugins).not.toHaveBeenCalled();
 });
 
