@@ -175,6 +175,7 @@ it("uses advertised deployment limits even for the static starter ID", async () 
     ...DEFAULT_MODEL,
     contextWindow: 16384,
     maxTokens: 4096,
+    maxTokensDefaulted: false,
     parameterCount: 7_000_000_000,
   });
   expect(models.find(({ id }) => id === "proxy-embed")?.inference?.chat).toBe(false);
