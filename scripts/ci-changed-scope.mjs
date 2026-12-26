@@ -14,6 +14,8 @@ import nativeProtocolInputs from "./native-protocol-inputs.json" with { type: "j
 /** @typedef {{ runNode: boolean; runMacos: boolean; runMacosNode: boolean; runIosBuild: boolean; runAndroid: boolean; runWindows: boolean; runSkillsPython: boolean; runControlUiI18n: boolean; runUiTests: boolean }} ChangedScope */
 /** @typedef {{ runFastOnly: boolean; runPluginContracts: boolean; runCiRouting: boolean }} NodeFastScope */
 
+/** @typedef {{ paths: string[]; addedOrModified: ReadonlySet<string> }} ChangedFiles */
+
 const CHANGED_PATHS_OUTPUT_MAX_BYTES = 64 * 1024;
 
 /** @param {string} changedPath */
@@ -137,6 +139,9 @@ const IOS_SCREENSHOT_APP_SCOPE_RE =
   /^(?:apps\/ios\/|apps\/shared\/OpenClawKit\/|apps\/swabble\/|Swabble\/)/;
 const IOS_UNIT_TEST_SWIFT_RE =
   /^apps\/(?:ios\/(?:Tests|WatchTests|ThirdParty\/ESPProvision\/Tests\/ESPProvisionTests)|shared\/OpenClawKit\/Tests\/(?:OpenClawKitTests|OpenClawNativeStateTests)|swabble\/Tests\/(?:SwabbleKitTests|swabbleTests))\/.*\.swift$/;
+// OpenClawTests also references these individual macOS helpers in apps/ios/project.yml.
+const IOS_LINKED_MAC_TEST_RE =
+  /^apps\/macos\/Tests\/OpenClawIPCTests\/(?:AsyncTestGate|DashboardHTTPFixture|TestWait|GatewayWebSocketTestSupport)\.swift$/;
 const IOS_SCREENSHOT_SCRIPT_SCOPE_RE =
   /^scripts\/(?:check-swift-tools|format-swift|install-simslim|install-swift-tools|install-xcodegen|lint-swift)\.sh$|^scripts\/(?:ios-(?:configure-signing|screenshots|simulator-prepare|team-id|write-version-xcconfig)\.sh|ios-screenshot-evidence\.(?:mjs|d\.mts)|ios-write-swift-filelist\.m[jt]s|ios-version\.ts)$|^scripts\/lib\/(?:(?:ios-fastlane|swift-toolchain)\.sh|(?:ios|mobile)-version\.ts|ios-test-results\.(?:mjs|d\.mts)|release-version\.mjs|version-script-args\.ts)$/;
 const ANDROID_NATIVE_RE =
@@ -402,16 +407,22 @@ export function detectChangedScope(changedPaths, workflowEventName = "") {
  * Release screenshot capture is a conservative pipeline-integrity gate. App,
  * linked Swift, and capture-tool changes must prove the real release lane.
  * @param {string[] | null} changedPaths
+ * @param {ReadonlySet<string>} [addedOrModified]
  * @returns {boolean}
  */
-export function shouldRunIosScreenshots(changedPaths) {
+export function shouldRunIosScreenshots(changedPaths, addedOrModified) {
   if (!Array.isArray(changedPaths)) {
     return true;
   }
   return changedPaths.some((rawPath) => {
     const { path } = getChangedPathFacts(rawPath);
+    // XcodeGen validates test sources even for the UI scheme. A deletion,
+    // rename or type change can break project generation before the app builds.
+    if (IOS_UNIT_TEST_SWIFT_RE.test(path) || IOS_LINKED_MAC_TEST_RE.test(path)) {
+      return !addedOrModified?.has(rawPath);
+    }
     return (
-      (IOS_SCREENSHOT_APP_SCOPE_RE.test(path) && !IOS_UNIT_TEST_SWIFT_RE.test(path)) ||
+      IOS_SCREENSHOT_APP_SCOPE_RE.test(path) ||
       IOS_SCREENSHOT_SCRIPT_SCOPE_RE.test(path) ||
       isAppleSharedBuildInput(path)
     );
@@ -691,16 +702,20 @@ export function detectNodeFastScope(changedPaths) {
  * @param {string} [head]
  * @param {string} [cwd]
  * @param {boolean} [preferMergeHeadFirstParent]
- * @returns {string[]}
+ * @returns {ChangedFiles}
  */
-export function listChangedPaths(
+export function listChangedFiles(
   base,
   head = "HEAD",
   cwd = process.cwd(),
   preferMergeHeadFirstParent = false,
 ) {
+  /** @type {string[]} */
+  const paths = [];
+  /** @type {Set<string>} */
+  const addedOrModified = new Set();
   if (!base) {
-    return [];
+    return { paths, addedOrModified };
   }
   const headCommit = ensureGitCommit(head, cwd);
   const diffBase = resolveMergeHeadDiffBase({
@@ -712,14 +727,31 @@ export function listChangedPaths(
   const baseCommit = ensureGitCommit(diffBase, cwd);
   const output = execFileSync(
     "git",
-    ["diff", "--no-renames", "--name-only", "-z", baseCommit, headCommit],
+    ["diff", "--no-renames", "--name-status", "-z", baseCommit, headCommit],
     {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8",
     },
   );
-  return output.split("\0").filter(Boolean);
+  // The release gate may compare a different merge tree from the checkout.
+  // Keep both sides of moves and get file status from that same Git diff.
+  const fields = output.split("\0");
+  if (fields.pop() !== "" || fields.length % 2 !== 0) {
+    throw new Error("Incomplete changed-file status");
+  }
+  for (let index = 0; index < fields.length; index += 2) {
+    const status = fields[index];
+    const path = fields[index + 1];
+    if (!path || !status) {
+      throw new Error("Missing changed-file status or path");
+    }
+    paths.push(path);
+    if (status === "A" || status === "M") {
+      addedOrModified.add(path);
+    }
+  }
+  return { paths, addedOrModified };
 }
 
 /**
@@ -727,7 +759,7 @@ export function listChangedPaths(
  * @param {string} [outputPath]
  * @param {NodeFastScope} [nodeFastScope]
  * @param {boolean} [runNativeI18n]
- * @param {string[] | null} [changedPaths]
+ * @param {ChangedFiles | null} [changes]
  * @param {string} [workflowEventName]
  * @returns {void}
  */
@@ -736,12 +768,13 @@ export function writeGitHubOutput(
   outputPath = process.env.GITHUB_OUTPUT,
   nodeFastScope = { runFastOnly: false, runPluginContracts: false, runCiRouting: false },
   runNativeI18n = true,
-  changedPaths = null,
+  changes = null,
   workflowEventName = "",
 ) {
   if (!outputPath) {
     throw new Error("GITHUB_OUTPUT is required");
   }
+  const changedPaths = changes?.paths ?? null;
   const nodeTestDataOnly =
     changedPaths !== null && changedPaths.length > 0 && changedPaths.every(isNodeTestDataOnlyPath);
   appendFileSync(outputPath, `node_test_data_only=${nodeTestDataOnly}\n`, "utf8");
@@ -751,7 +784,7 @@ export function writeGitHubOutput(
   appendFileSync(outputPath, `run_ios_build=${scope.runIosBuild}\n`, "utf8");
   appendFileSync(
     outputPath,
-    `run_ios_screenshots=${shouldRunIosScreenshots(changedPaths)}\n`,
+    `run_ios_screenshots=${shouldRunIosScreenshots(changedPaths, changes?.addedOrModified)}\n`,
     "utf8",
   );
   appendFileSync(
@@ -822,19 +855,20 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const workflowEventName = process.env.GITHUB_EVENT_NAME ?? "";
   try {
     const args = parseArgs(process.argv.slice(2));
-    const changedPaths = listChangedPaths(
+    const changes = listChangedFiles(
       args.base,
       args.head,
       process.cwd(),
       args.mergeHeadFirstParent,
     );
+    const changedPaths = changes.paths;
     if (changedPaths.length === 0) {
       writeGitHubOutput(
         EMPTY_SCOPE,
         process.env.GITHUB_OUTPUT,
         undefined,
         false,
-        [],
+        changes,
         workflowEventName,
       );
       process.exit(0);
@@ -847,7 +881,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
       process.env.GITHUB_OUTPUT,
       detectNodeFastScope(changedPaths),
       shouldRunNativeI18n(changedPaths),
-      changedPaths,
+      changes,
       workflowEventName,
     );
   } catch (error) {

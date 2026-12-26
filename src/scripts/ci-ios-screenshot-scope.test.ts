@@ -57,10 +57,21 @@ describe("shouldRunIosScreenshots", () => {
     "apps/swabble/Tests/swabbleTests/CLIProcessTests.swift",
   ])("keeps %s in native build scope without unrelated screenshot capture", (changedPath) => {
     expect(detectChangedScope([changedPath]).runIosBuild).toBe(true);
-    expect(shouldRunIosScreenshots([changedPath])).toBe(false);
-    expect(shouldRunIosScreenshots([changedPath, "apps/ios/UITests/SnapshotTests.swift"])).toBe(
-      true,
-    );
+    const edited = new Set([changedPath]);
+    expect(shouldRunIosScreenshots([changedPath], edited)).toBe(false);
+    expect(shouldRunIosScreenshots([changedPath])).toBe(true);
+    expect(
+      shouldRunIosScreenshots([changedPath, "apps/ios/UITests/SnapshotTests.swift"], edited),
+    ).toBe(true);
+  });
+
+  it("keeps XcodeGen coverage for missing linked macOS helpers", () => {
+    const helper = "apps/macos/Tests/OpenClawIPCTests/TestWait.swift";
+    expect(shouldRunIosScreenshots([helper], new Set())).toBe(true);
+    expect(shouldRunIosScreenshots([helper], new Set([helper]))).toBe(false);
+    expect(
+      shouldRunIosScreenshots(["apps/macos/Tests/OpenClawIPCTests/Other.swift"], new Set()),
+    ).toBe(false);
   });
 
   it("keeps screenshot capture wrappers inside the iOS build lane", () => {

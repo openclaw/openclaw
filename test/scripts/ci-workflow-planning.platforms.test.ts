@@ -463,6 +463,7 @@ describe("ci workflow guards", () => {
     legacyOutput?: boolean;
     selectedJobs: string[];
     screenshots?: boolean;
+    removed?: boolean;
   }>([
     {
       label: "Git-owner action",
@@ -534,6 +535,13 @@ describe("ci workflow guards", () => {
       selectedJobs: [],
     },
     {
+      label: "removing a required XcodeGen test source keeps screenshot capture and evidence",
+      changedPath: "apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatPasteboardTests.swift",
+      removed: true,
+      selectedJobs: [],
+      screenshots: true,
+    },
+    {
       label: "ordinary manual",
       changedPath: ".github/actions/git-owner/owner.py",
       eventName: "workflow_dispatch",
@@ -564,11 +572,16 @@ describe("ci workflow guards", () => {
       legacyOutput,
       selectedJobs,
       screenshots = false,
+      removed = false,
     }) => {
       const workflow = readCiWorkflow();
       const manifestStep = requiredWorkflowStep(workflow.jobs.preflight.steps, "Build CI manifest");
       const changedPaths = [changedPath];
-      const scopeOutputs = runCiChangedScopeFixture(changedPaths, eventName);
+      const scopeOutputs = runCiChangedScopeFixture(
+        changedPaths,
+        eventName,
+        removed ? [] : changedPaths,
+      );
       if (legacyOutput) {
         delete scopeOutputs.run_macos_node;
       }
