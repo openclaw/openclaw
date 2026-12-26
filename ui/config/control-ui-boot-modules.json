@@ -1833,7 +1833,7 @@
   "ui/src/pages/chat/components/chat-question-card.ts",
   "ui/src/pages/chat/components/chat-read-aloud.tsx",
   "ui/src/pages/chat/components/chat-realtime-controls.ts",
-  "ui/src/pages/chat/components/chat-realtime-controls.tsx",
+  "ui/src/pages/chat/components/chat-realtime-row.ts",
   "ui/src/pages/chat/components/chat-reply-attribution.ts",
   "ui/src/pages/chat/components/chat-reply-attribution.tsx",
   "ui/src/pages/chat/components/chat-reply-connector.tsx",

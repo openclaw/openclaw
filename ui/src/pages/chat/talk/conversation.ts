@@ -190,12 +190,22 @@ export function orderRealtimeTalkConversation(
   orders: ReadonlyArray<RealtimeTalkTranscriptOrder> = [],
 ): RealtimeTalkConversationState {
   const byId = new Map(orders.map(({ itemId, ...update }) => [`item-${itemId}`, update]));
+  const visible = state.entries.find((entry) => entry.order === Infinity);
+  const limit = visible ? (byId.get(visible.id)?.order ?? Infinity) : 0;
   const entries = state.entries.map((entry) => {
     const update = byId.get(entry.id);
-    return update ? { ...entry, ...update } : entry;
+    if (!update) {
+      return entry;
+    }
+    // A hidden predecessor belongs beside its visible successor even if a
+    // typed message saved between their first fragments.
+    const afterMessageId =
+      visible && entry.order === Infinity && update.order < limit
+        ? visible.afterMessageId
+        : entry.afterMessageId;
+    return { ...entry, ...update, afterMessageId };
   });
-  // Only a provider order update can resolve missing links, including tool items.
-  if (state.entries.some((entry) => entry.order === Infinity)) {
+  if (visible) {
     entries.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   }
   return { ...state, entries };

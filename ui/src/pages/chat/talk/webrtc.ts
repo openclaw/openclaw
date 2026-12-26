@@ -1,6 +1,8 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
+import { t } from "../../../i18n/index.ts";
+import { registerChatTalkRelayEnglish } from "../../../i18n/locales/en-chat-talk-relay.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { RealtimeTalkMediaStreamMeter } from "./audio.ts";
@@ -31,6 +33,8 @@ import {
   type RealtimeServerEvent,
   type RealtimeTalkCompletedToolCall,
 } from "./webrtc-support.ts";
+
+registerChatTalkRelayEnglish();
 
 const MAX_REALTIME_TOOL_ARGUMENT_BYTES = 256_000;
 const MAX_COMPLETED_TOOL_CALL_IDS = 1_024;
@@ -462,16 +466,23 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           : frame.type === (final ? "output.text.done" : "output.text.delta")
             ? "assistant"
             : undefined;
-      const id = typeof transcriptId === "string" && transcriptId ? transcriptId : undefined;
-      if (role && (!final || id)) {
-        callbacks.onTranscript?.({
-          role,
-          text,
-          transcriptId: id,
-          final,
-          textMode: final ? "snapshot" : "verbatim",
-        });
+      if (!role) {
+        return;
       }
+      // Earlier Gateways save the speech but cannot identify its live row.
+      if (typeof transcriptId !== "string" || !transcriptId) {
+        if (final) {
+          callbacks.onInputNotice?.(t("chat.composer.realtimeTalkUpdateForCaptions"));
+        }
+        return;
+      }
+      callbacks.onTranscript?.({
+        role,
+        text,
+        transcriptId,
+        final,
+        textMode: final ? "snapshot" : "verbatim",
+      });
     });
   }
 

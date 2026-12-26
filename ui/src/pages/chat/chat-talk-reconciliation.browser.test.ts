@@ -1,4 +1,5 @@
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { createSignal, flush } from "solid-js";
+import { beforeAll, afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import "../../styles.css";
 import "../../styles/chat.ts";
@@ -9,10 +10,14 @@ import { stopChatRealtimeTalk } from "./chat-realtime.ts";
 import { nativeMessage, toolResult } from "./chat-thread-fixtures.test-support.ts";
 import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { createChatProps, disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
+import { RealtimeTalkConversation } from "./components/chat-realtime-row.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import { createChatTranscript } from "./components/chat-transcript-controller.ts";
 import { RealtimeTalkSession } from "./talk/session.ts";
 
+beforeAll(async () => {
+  await RealtimeTalkConversation.preload();
+});
 let fixture: HTMLElement | undefined;
 afterEach(() => {
   if (fixture) {
