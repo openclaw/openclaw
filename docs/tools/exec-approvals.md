@@ -320,13 +320,14 @@ Upgrades retain rules. PortableGit, portable PowerShell or rules missing empty, 
 or trailing arguments can interrupt automation. Older Windows rules can still match shorter commands.
 If safe, approve once or reapprove the exact executable, script, directory and all arguments.
 
-Older POSIX approvals for `team\app` may still match `team/app`.
-Custom shells require fresh approval for either spelling.
+Older POSIX approvals for `team\app` may match `team/app`.
+Reapprove custom shells for either spelling and nested directories like
+`/srv/jobs`, even without backslashes.
 
 Pause affected jobs. In [Devices](#control-ui-editing), remove the old generated rule
-for the enforcing host and agent, then save.
-Retries can fail without prompts. Rerun in the original directory in a session allowing
-`ask: "on-miss"` and `allowAlways: true`. Select **Always allow here** and verify before resuming.
+for the enforcing host and agent, then save. Retries can fail without prompts.
+Rerun in the original directory with `ask: "on-miss"` and `allowAlways: true`.
+Select **Always allow here** and verify before resuming.
 
 Generated absolute POSIX paths match `*` and `?` literally. Manual globs still work.
 

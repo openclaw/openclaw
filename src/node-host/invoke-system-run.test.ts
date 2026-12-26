@@ -1292,6 +1292,27 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "identifies a missing launcher before running an allowlisted program",
+    async () => {
+      const allowlist = [{ pattern: "/usr/bin/printf" }];
+      approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny", { main: { allowlist } }));
+      const invoke = await runLocal({
+        security: "allowlist",
+        ask: "off",
+        cwd: fixtureDir("missing-launcher-"),
+        command: ["./missing/env", "/usr/bin/printf", "hello"],
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectExecDeniedEvent(invoke.sendNodeEvent);
+      expectError(
+        invoke.sendInvokeResult,
+        "SYSTEM_RUN_DENIED: OpenClaw couldn't find the launcher. Retry with the correct launcher path. Run the program directly only if it has the same effect.",
+        true,
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "checks retained launchers and shell expansion before using a script rule",
     async () => {
       const cwd = fixtureDir("script-launch-");

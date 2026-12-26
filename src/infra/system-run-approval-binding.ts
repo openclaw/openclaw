@@ -1,7 +1,7 @@
 import path from "node:path";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
-import { segmentsForInspection } from "./command-analysis/risks.js";
+import { dispatchLauncherName, segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
@@ -31,6 +31,7 @@ import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
   APPROVAL_DISPATCH_CWD_MESSAGE,
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
+  MISSING_LAUNCHER,
   PROGRAM_SEARCH_DENIED,
   UNBOUND_INTERPRETER,
   resolveMutableShellStep,
@@ -747,13 +748,16 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
         if (execution === primary && !isPosixScriptShell(execution.rawExecutable)) {
           continue;
         }
-        return {
-          ok: false,
-          message:
-            execution === primary || execution.rawExecutable.startsWith("~")
-              ? "SYSTEM_RUN_DENIED: the launcher path is ambiguous or unresolved. Retry with the intended absolute executable path and an explicit working directory. No approval request was created."
-              : APPROVAL_UNRESOLVED_EXECUTABLE_MESSAGE,
-        };
+        if (execution === primary || execution.rawExecutable.startsWith("~")) {
+          return {
+            ok: false,
+            message:
+              "SYSTEM_RUN_DENIED: the launcher path is ambiguous or unresolved. Retry with the intended absolute executable path and an explicit working directory. No approval request was created.",
+          };
+        }
+        return process.platform !== "win32" && dispatchLauncherName(execution.rawExecutable)
+          ? MISSING_LAUNCHER
+          : { ok: false, message: APPROVAL_UNRESOLVED_EXECUTABLE_MESSAGE };
       }
       if (await isAmbiguousShellScriptPath(execution.rawExecutable, params.cwd)) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };

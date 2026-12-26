@@ -907,6 +907,12 @@ export const UNBOUND_INTERPRETER = {
   message: "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
 } as const;
 
+export const MISSING_LAUNCHER = {
+  ok: false,
+  message:
+    "SYSTEM_RUN_DENIED: OpenClaw couldn't find the launcher. Retry with the correct launcher path. Run the program directly only if it has the same effect.",
+} as const;
+
 export const PROGRAM_SEARCH_DENIED = {
   ok: false,
   message:
@@ -943,11 +949,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         useCache: false,
       });
       if (!resolvedPath || !resolvedRealPath) {
-        return {
-          ok: false,
-          message:
-            "SYSTEM_RUN_DENIED: OpenClaw couldn't find the launcher. Retry with the correct launcher path. Run the program directly only if it has the same effect.",
-        };
+        return MISSING_LAUNCHER;
       }
       if (dispatchLauncherName(resolvedRealPath) !== launcher) {
         return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
