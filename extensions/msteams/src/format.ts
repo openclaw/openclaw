@@ -342,13 +342,9 @@ function prepareMSTeamsMarkdown(
       (span) => span.style !== "code" && span.style !== "code_block",
     ),
   };
-  // Block metadata is non-enumerable and does not survive rewriting the IR.
   return { blocks: parsed.blocks, codeProtected, codeRegions, tokenPrefix, protectedValues };
 }
 
-// A bare image settles the layout of a preview, but must not start an
-// unfinished fenced or strongly marked draft. Check residual paired markers
-// only. The parser already handled escapes, code and closed formatting.
 export function isCompleteMSTeamsAttachmentText(markdown: string): boolean {
   const { blocks, codeProtected } = prepareMSTeamsMarkdown(markdown, "off", false);
   return (

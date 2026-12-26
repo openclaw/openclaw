@@ -379,12 +379,12 @@ export function createMSTeamsReplyDispatcher(params: {
         );
         resolvedPayload = nativePayload ?? fallbackPayload;
       }
-      // A tool caption or a required failure notice isn't the assistant's final
-      // text. Send it separately, after any replacement that can still reveal Stop.
       const separate =
-        (info.kind === "tool" || (payload.isError === true && payload.isStatusNotice === true)) &&
         teamsStreamMode === "partial" &&
-        streamController.hasStream();
+        streamController.hasStream() &&
+        (info.kind === "tool" ||
+          (payload.isError === true && payload.isStatusNotice === true) ||
+          streamController.isOtherLiveSegment(info.assistantMessageIndex));
       const holdForStop = separate && streamController.isReplacementPending();
       const preview = !separate
         ? streamController.takeSettledPreview(resolvedPayload, info.assistantMessageIndex)
@@ -458,8 +458,6 @@ export function createMSTeamsReplyDispatcher(params: {
 
         const nativeDelivery = findPendingNativeDelivery();
         if (!nativeDelivery) {
-          // Release waiting messages after Stop is known, keeping the
-          // accepted preview for its assistant segment.
           const waitingMessage = pendingDeliveries.find(
             (item) => item.waitForStream && !item.blockSettled,
           );
@@ -572,7 +570,6 @@ export function createMSTeamsReplyDispatcher(params: {
       commentaryProgressEnabled: shouldSuppressDefaultToolProgressMessages,
       ...(streamController.hasStream()
         ? {
-            // Keep an earlier partial ahead of the next segment even if typing is pending.
             preserveProgressCallbackStartOrder: teamsStreamMode === "partial" ? true : undefined,
             onAssistantMessageStart: (index?: number) => {
               streamController.onAssistantMessageStart(index);

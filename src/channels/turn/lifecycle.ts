@@ -686,8 +686,6 @@ async function dispatchChannelTurnWithDeliveryOwner(
         } catch (error: unknown) {
           settlementError = error;
         }
-        // An idle tool queue can still receive a final. Only the turn owner can
-        // settle a preview left without a reply, including after a dispatch error.
         if (delivery.finalizePreview && !dispatchResult?.deferredToActiveRun) {
           try {
             const preview = await delivery.finalizePreview();

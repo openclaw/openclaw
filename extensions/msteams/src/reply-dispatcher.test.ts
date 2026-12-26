@@ -607,6 +607,62 @@ describe("createMSTeamsReplyDispatcher", () => {
     },
   );
 
+  it.each([true, false])(
+    "keeps a live preview for its own block when a later image arrives first (caption: %s)",
+    async (caption) => {
+      const teams = createImageDispatcher();
+      const stream = teams.stream();
+      teams.replyOptions.onAssistantMessageStart?.(0);
+      teams.replyOptions.onPartialReply?.({ text: "Done" });
+      stream.acknowledge("Done");
+      teams.replyOptions.onAssistantMessageStart?.(1);
+      const text = "Done with deployment";
+      teams.replyOptions.onPartialReply?.({ text });
+      const image = {
+        mediaUrl: "https://example.com/image.png",
+        ...(caption ? { text } : {}),
+      };
+      const result = await teams.delivery.deliver(image, {
+        kind: "block",
+        assistantMessageIndex: 1,
+      });
+      await teams.dispatcherOptions.onSettled?.();
+      expect(result).toEqual({
+        visibleReplySent: true,
+        ...(caption ? { content: text } : {}),
+        messageIds: ["image-id"],
+      });
+      expect(stream.close).not.toHaveBeenCalled();
+
+      const first = await teams.delivery.deliver(
+        { text: "Done" },
+        { kind: "block", assistantMessageIndex: 0 },
+      );
+      await teams.dispatcherOptions.onSettled?.();
+      await expectFinalization(first, "Done", ["stream-final"]);
+      expect(await teams.delivery.finalizePreview?.()).toBeUndefined();
+      expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual([image]);
+    },
+  );
+
+  it("keeps a small final sentence on the live preview before a tool ends the turn", async () => {
+    const { teams, stream, image, producer } = makeImageQueue();
+    const prefix = "a".repeat(2_000);
+    const suffix = " No errors found.";
+    teams.replyOptions.onPartialReply?.({ text: prefix });
+    teams.replyOptions.onPartialReply?.({ text: prefix + suffix });
+    expect(stream.emit.mock.calls).toEqual([[prefix], [suffix]]);
+    expect(producer.sendToolResult(image)).toBe(true);
+    producer.markComplete();
+    await producer.waitForIdle();
+    expect(await teams.delivery.finalizePreview?.()).toEqual({
+      visibleReplySent: true,
+      content: prefix + suffix,
+      messageIds: ["stream-final"],
+    });
+    expect(stream.close).toHaveBeenCalledTimes(1);
+  });
+
   it("retains a matching answer from a later assistant segment", async () => {
     const { teams, stream, image, producer, deliveries } = makeImageQueue();
     teams.replyOptions.onAssistantMessageStart?.();

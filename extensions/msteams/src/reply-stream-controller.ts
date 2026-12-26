@@ -69,12 +69,9 @@ function streamableInlineLength(line: string): number {
     ) {
       break;
     }
-    // A marker followed by whitespace cannot open emphasis. This also
-    // covers indented list bullets without guessing the list's depth.
     if (!delimiter && char === "*" && /\s/u.test(line[index + 1] ?? "")) {
       continue;
     }
-    // A lone tilde is literal once the next character is known.
     if (char === "~" && index + 1 < line.length && line[index + 1] !== "~") {
       continue;
     }
@@ -99,8 +96,6 @@ function streamableInlineLength(line: string): number {
 }
 
 function streamableParagraphEnd(text: string, start = 0): number {
-  // Soft breaks can continue emphasis. Only a blank line or an actual
-  // block boundary lets us stop checking the preceding lines.
   const blank = Math.max(text.lastIndexOf("\n\n"), text.lastIndexOf("\n\r\n"));
   const from = blank < start ? start : text.indexOf("\n", blank + 1) + 1;
   return from + streamableInlineLength(text.slice(from));
@@ -109,7 +104,6 @@ function streamableParagraphEnd(text: string, start = 0): number {
 function streamableMarkdownLength(text: string): number {
   const lineStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
   const line = text.slice(lineStart);
-  // A list or table can still change shape while streaming.
   const hold =
     line.includes("|") ||
     (!headingStart.test(line) &&
@@ -197,6 +191,10 @@ export function createTeamsReplyStreamController(params: {
   let replacementFinalPending = false;
   let replacementSettlementPending = false;
   let previewMessageIndex: number | undefined;
+  const matchesPreview = (index?: number) =>
+    previewMessageIndex !== undefined && index !== undefined
+      ? previewMessageIndex === index
+      : undefined;
   let settledPreview: { text: string; content: string; messageId?: string } | undefined;
   let replacementTextAwaitingAcknowledgement: { text: string; logicalText: string } | undefined;
   let deferredReplacementEntries: { kind: "payload" | "replacement"; payload: ReplyPayload }[] = [];
@@ -204,7 +202,6 @@ export function createTeamsReplyStreamController(params: {
   const streamEvents = (stream as { events?: TeamsStreamChunkEvents } | undefined)?.events;
   let streamChunkSubscription: number | undefined;
 
-  // A turn can be deferred or declined without any stream activity.
   const observeStreamChunks = () => {
     if (
       streamChunkSubscription !== undefined ||
@@ -307,8 +304,6 @@ export function createTeamsReplyStreamController(params: {
     queuedFinalActivity = activity;
   };
 
-  // A normalized silent reply carries an explicit empty string. Only a missing
-  // caption on this assistant's attachment can settle held preview text.
   const attachmentText = (payload?: ReplyPayload) => {
     if (
       payload?.text !== undefined ||
@@ -381,8 +376,6 @@ export function createTeamsReplyStreamController(params: {
 
   return {
     onAssistantMessageStart(index?: number): void {
-      // A block for the preview can arrive after a later segment starts. Keep the first
-      // segment's identity until its own delivery consumes the settled text.
       if (lastPartialText) {
         streamSkipped = true;
       } else {
@@ -430,13 +423,8 @@ export function createTeamsReplyStreamController(params: {
         streamFinalizationPending = true;
         return;
       }
-      if (fullText.length - emittedRawText.length < emittedRawText.length / 100) {
-        return;
-      }
       const source = fullText.slice(0, streamableMarkdownLength(fullText));
       let rendered = source ? renderStreamText(source) : "";
-      // A growing ATX heading closes in bold. Keep its text appendable until
-      // the line ends, even if the eventual final carries only an attachment.
       const line = source.slice(Math.max(source.lastIndexOf("\n"), source.lastIndexOf("\r")) + 1);
       if (headingStart.test(line) && rendered.endsWith("**")) {
         rendered = rendered.slice(0, -2);
@@ -463,14 +451,15 @@ export function createTeamsReplyStreamController(params: {
       return replacementSettlementPending;
     },
 
+    isOtherLiveSegment(assistantMessageIndex?: number): boolean {
+      return !nativeDeliveryClaimed && matchesPreview(assistantMessageIndex) === false;
+    },
+
     takeSettledPreview(payload: ReplyPayload, assistantMessageIndex?: number) {
       if (!settledPreview || !payload.text || wasCanceled()) {
         return undefined;
       }
-      const sameSegment =
-        previewMessageIndex !== undefined && assistantMessageIndex !== undefined
-          ? assistantMessageIndex === previewMessageIndex
-          : !streamSkipped;
+      const sameSegment = matchesPreview(assistantMessageIndex) ?? !streamSkipped;
       if (!sameSegment) {
         return undefined;
       }
@@ -485,8 +474,6 @@ export function createTeamsReplyStreamController(params: {
       };
     },
 
-    // A tool may need the stream closed before sending its image, but it
-    // cannot own the text. Keep only what Teams accepted for the assistant.
     async settlePreview(): Promise<string | undefined> {
       if (nativeDeliveryClaimed) {
         return undefined;
@@ -532,8 +519,6 @@ export function createTeamsReplyStreamController(params: {
         return undefined;
       }
       const hasMedia = Boolean(payload.mediaUrl || payload.mediaUrls?.length);
-      // A single held block (for example, a list) may have no live prefix.
-      // An image settles its layout without making draft text the caption.
       if (!nativeDispatchStarted) {
         const text =
           streamMode === "progress"
@@ -590,8 +575,6 @@ export function createTeamsReplyStreamController(params: {
           return acknowledgedNativeDelivery();
         }
         if (!streamFinalizationPending) {
-          // With no final payload, close only what the SDK already holds. Replaying
-          // lastPartialText here would expose withheld markdown or a silent suffix.
           // HttpStream takes entities and feedback from the last input. Emitting
           // after an SDK close would open a second message.
           if (!("closed" in stream && stream.closed)) {
@@ -618,8 +601,6 @@ export function createTeamsReplyStreamController(params: {
         }
         if (replacementSettlementPending && replacementFinalPending && pendingFinalPayload?.text) {
           replacementFinalPending = false;
-          // The reply queue can drain on a tool before the assistant finishes. Settle its
-          // preview now, but only a real answer may fall back to a separate text message.
           if (deferredReplacementEntries.length > 0) {
             deferredReplacementEntries.push({
               kind: "replacement",
