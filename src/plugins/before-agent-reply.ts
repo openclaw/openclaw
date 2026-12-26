@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ReplyPayload } from "../auto-reply/reply-payload.js";
+import { setReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { runOncePerAgentRun } from "../infra/agent-events.js";
 import type { DiagnosticEmbeddedRunOwner } from "../infra/diagnostic-model-request-provenance.js";
@@ -44,7 +44,7 @@ export function withBeforeAgentReplyObserver<T>(
 }
 
 export function buildHandledBeforeAgentReplyPayloads(reply?: ReplyPayload): ReplyPayload[] {
-  return [reply ?? { text: SILENT_REPLY_TOKEN }];
+  return [reply ?? setReplyPayloadMetadata({ text: SILENT_REPLY_TOKEN }, { silentReply: true })];
 }
 
 export function runBeforeAgentReplyForTurn(params: {
