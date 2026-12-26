@@ -288,6 +288,17 @@ it("rejects a whitespace-only --account for approve", async () => {
   expectNoCalls(approveChannelPairingCode, readConfigFileSnapshotForWrite, replaceConfigFile);
 });
 
+it.each(["", "   "])(
+  "rejects a blank --channel for approve before approving or bootstrapping an owner",
+  async (channel) => {
+    await expect(
+      runPairing("approve", "--channel", channel, "telegram", "ABCDEFGH", "--owner"),
+    ).rejects.toThrow("--channel must not be blank");
+
+    expectNoCalls(approveChannelPairingCode, readConfigFileSnapshotForWrite, replaceConfigFile);
+  },
+);
+
 it("keeps approve usage error when multiple channels exist and channel is omitted", async () => {
   await expect(runPairing("approve", "ABCDEFGH")).rejects.toThrow("Usage:");
 });
