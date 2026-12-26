@@ -34,6 +34,7 @@ import {
   deleteOrphanedTranscriptIndexRowsInTransaction,
   listSessionsNeedingTranscriptIndexReconcile,
 } from "./session-transcript-index.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 const observedTables = ["session_windows", ...projectionTables, "transcript_events"] as const;
 const MAX_ORPHAN_ROWS = 512;
@@ -95,7 +96,7 @@ export function maintainSessionTranscriptIndexStatus(
     throw new Error("Transcript projection status requires admitted schema facts");
   }
   installStatusTracking(db, schema.schemaVersion);
-  const kysely = getNodeSqliteKysely<StatusDatabase>(db);
+  const kysely = getTranscriptKysely<StatusDatabase>(db);
   const temporary = kysely.withSchema("temp");
   const state = executeSqliteQueryTakeFirstSync(
     db,
@@ -184,10 +185,11 @@ export function maintainSessionTranscriptIndexStatus(
     .map((row) => row.session_id!);
   let unfinishedFrom = orphanIds.length;
   if (orphanIds.length > 0) {
+    const stored = getNodeSqliteKysely<StatusDatabase>(db);
     for (const table of projectionTables) {
       const rows = executeSqliteQuerySync(
         db,
-        kysely
+        stored
           .selectFrom(table)
           .select(["session_id", "rowid as rowId"])
           .where("session_id", "in", orphanIds)
@@ -206,7 +208,7 @@ export function maintainSessionTranscriptIndexStatus(
           () =>
             executeSqliteQuerySync(
               db,
-              kysely.deleteFrom(table).where(
+              stored.deleteFrom(table).where(
                 "rowid",
                 "in",
                 selected.map((orphanRow) => orphanRow.rowId),

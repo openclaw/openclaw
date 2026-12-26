@@ -10,6 +10,7 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { createGatewaySession } from "../../gateway/session-create-service.js";
+import { installDatabaseProcessRole } from "../../infra/database-engine/admission-scope.js";
 import {
   getSessionBindingService,
   registerSessionBindingAdapterV2,
@@ -193,8 +194,13 @@ function params(body = "/fork Alternative") {
   return value;
 }
 
-async function createForkSource(state: OpenClawTestState, automaticReplies = true) {
+async function createForkSource(
+  state: OpenClawTestState,
+  automaticReplies = true,
+  transcriptStorage: "v1" | "v2" = "v1",
+) {
   const cfg = {
+    session: { transcriptStorage },
     agents: { defaults: { workspace: state.workspaceDir } },
     ...(automaticReplies
       ? { messages: { groupChat: { visibleReplies: "automatic" as const } } }
@@ -408,52 +414,57 @@ it.each([
   });
 });
 
-it("forks an active source only through its completed prefix", async () => {
-  await withOpenClawTestState({ label: "active-channel-fork" }, async (state) => {
-    const { cfg, source, scope } = await createForkSource(state);
-    for (const message of [
-      { role: "user", content: "Completed question" },
-      { role: "assistant", content: "Completed answer", stopReason: "stop" },
-      { role: "user", content: "PRIVATE_ACTIVE_INPUT" },
-      { role: "assistant", content: "PRIVATE_ACTIVE_TOOL", stopReason: "toolUse" },
-    ]) {
-      await appendTranscriptMessage(scope, { message });
-    }
-    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
-    const operation = createReplyOperation({
-      sessionKey: parentKey,
-      sessionId: source.entry.sessionId,
-      agentId: "main",
-      resetTriggered: false,
-      target: captureSessionTarget({
-        storeScope: storePath,
-        sessionKey: parentKey,
-        incarnation: source.entry.sessionId,
-        agentId: "main",
-      }),
-    });
-    operation.setPhase("running");
-    try {
-      for (const id of ["active-fork-1", "active-fork-2"]) {
-        const command = params();
-        command.cfg = cfg;
-        command.ctx.MessageSid = id;
-        expect((await handleForkCommand(command, true))?.reply?.text).toContain("Fork created:");
-        const childKey = records.at(-1)!.targetSessionKey;
-        const child = loadSessionEntryReadOnly({ sessionKey: childKey });
-        const events = JSON.stringify(
-          await loadTranscriptEvents({ sessionKey: childKey, sessionId: child!.sessionId }),
-        );
-        expect(events).toContain("Completed question");
-        expect(events).toContain("Completed answer");
-        expect(events).not.toContain("PRIVATE_ACTIVE");
-        expect(sends.mock.calls.at(-1)?.[0].text).not.toContain("PRIVATE_ACTIVE");
+it.each(["v1", "v2"] as const)(
+  "forks an active %s source only through its completed prefix",
+  async (storage) => {
+    installDatabaseProcessRole("gateway");
+    await withOpenClawTestState({ label: "active-channel-fork" }, async (state) => {
+      const { cfg, source, scope } = await createForkSource(state, true, storage);
+      for (const message of [
+        { role: "user", content: "Completed question" },
+        { role: "assistant", content: "Completed answer", stopReason: "stop" },
+        { role: "user", content: "PRIVATE_ACTIVE_INPUT" },
+        { role: "assistant", content: "PRIVATE_ACTIVE_TOOL", stopReason: "toolUse" },
+      ]) {
+        await appendTranscriptMessage(scope, { message });
       }
-    } finally {
-      operation.complete();
-    }
-  });
-});
+      const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+      const operation = createReplyOperation({
+        sessionKey: parentKey,
+        sessionId: source.entry.sessionId,
+        agentId: "main",
+        resetTriggered: false,
+        target: captureSessionTarget({
+          storeScope: storePath,
+          sessionKey: parentKey,
+          incarnation: source.entry.sessionId,
+          agentId: "main",
+        }),
+      });
+      operation.setPhase("running");
+      try {
+        for (const id of ["active-fork-1", "active-fork-2"]) {
+          const command = params();
+          command.cfg = cfg;
+          command.ctx.MessageSid = id;
+          expect((await handleForkCommand(command, true))?.reply?.text).toContain("Fork created:");
+          const childKey = records.at(-1)!.targetSessionKey;
+          const child = loadSessionEntryReadOnly({ sessionKey: childKey });
+          const events = JSON.stringify(
+            await loadTranscriptEvents({ sessionKey: childKey, sessionId: child!.sessionId }),
+          );
+          expect(events).toContain("Completed question");
+          expect(events).toContain("Completed answer");
+          expect(events).not.toContain("PRIVATE_ACTIVE");
+          expect(sends.mock.calls.at(-1)?.[0].text).not.toContain("PRIVATE_ACTIVE");
+          expect(JSON.stringify(await loadTranscriptEvents(scope))).toContain(childKey);
+        }
+      } finally {
+        operation.complete();
+      }
+    });
+  },
+);
 
 it("retains a private fork and records its audience when channel authority closes during recap preparation", async () => {
   await withOpenClawTestState({ label: "fork-native-authority" }, async (state) => {

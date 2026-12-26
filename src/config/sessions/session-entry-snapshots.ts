@@ -1,10 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { expressionBuilder, type InsertObject, type SelectQueryBuilder } from "kysely";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
@@ -13,6 +9,7 @@ import {
   type SessionEntryProjection,
 } from "./session-entry-snapshot-values.js";
 import type { SessionEntrySnapshotRow } from "./session-entry-storage.types.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { SessionEntry } from "./types.js";
 
 export type SessionEntrySnapshot = {
@@ -131,7 +128,7 @@ export function buildSessionEntrySnapshotUpsert(
   database: EngineConnection,
   rows: readonly InsertObject<DB, "session_entry_snapshots">[],
 ) {
-  return getNodeSqliteKysely<DB>(database)
+  return getTranscriptKysely<DB>(database)
     .insertInto("session_entry_snapshots")
     .values(rows)
     .onConflict((conflict) =>
@@ -154,7 +151,7 @@ export function writeSessionEntrySnapshots(
   if (!database.db.isTransaction) {
     throw new Error("Session snapshot writes require an entry transaction");
   }
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   if (snapshotsRemoved) {
     executeSqliteQuerySync(
       database.db,

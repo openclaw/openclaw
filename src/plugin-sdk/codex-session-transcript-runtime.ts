@@ -32,6 +32,7 @@ import type {
   TranscriptTurnAdmission,
   TranscriptEntryAnchor,
 } from "../config/sessions/transcript-entry-anchor.js";
+import { assertTranscriptSyncAccess } from "../config/sessions/transcript-host-access.js";
 import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import {
   captureOwnedTranscriptWriteAssertion,
@@ -142,6 +143,7 @@ function assertCodexSessionSyncAccess(target: SessionTranscriptReadScope, method
   ) {
     throw new IncognitoSessionSyncAccessError(method, "captureCodexSessionContextReader");
   }
+  assertTranscriptSyncAccess(target, method, "createCodexSessionContextReader");
 }
 
 /** @deprecated Use createCodexSessionContextReader with the captured admission. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */

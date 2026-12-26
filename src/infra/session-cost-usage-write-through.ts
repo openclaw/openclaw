@@ -11,6 +11,10 @@ import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor
 import { readInheritedThrough } from "../config/sessions/transcript-header.js";
 import { readTranscriptPayload } from "../config/sessions/transcript-payload-read.js";
 import { isCanonicalSessionTranscriptEntry } from "../config/sessions/transcript-tree.js";
+import {
+  createTranscriptQueryCache,
+  getTranscriptKysely,
+} from "../config/sessions/transcript-v2-reads.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
@@ -21,11 +25,7 @@ import {
 } from "../state/openclaw-agent-session-usage-schema.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { engineGreatest, engineLeast } from "./database-engine/scalar.js";
-import {
-  createSqliteQueryCache,
-  getNodeSqliteKysely,
-  prepareSqliteQuerySync,
-} from "./kysely-sync.js";
+import { prepareSqliteQuerySync } from "./kysely-sync.js";
 import { quarterUsageBucket } from "./session-cost-usage-partitions.js";
 import {
   needsUsageCostEstimate,
@@ -133,8 +133,8 @@ const MODEL_COLUMNS = [
   ...TOTAL_COLUMNS,
 ] as const satisfies ReadonlyArray<keyof SessionUsageModelRow>;
 
-const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
-  const kysely = getNodeSqliteKysely<WriteThroughDatabase>(db);
+const usageWriteQueries = createTranscriptQueryCache((db: EngineConnection) => {
+  const kysely = getTranscriptKysely<WriteThroughDatabase>(db);
   return {
     quarter: prepareSqliteQuerySync<Owned<SessionUsageQuarterRow>>(db, (parameter) =>
       kysely
@@ -547,6 +547,24 @@ export function applyTranscriptEventUsageInTransaction(
     assertTransactionUsable(db);
     cursor.sourceId = null;
     log.warn(`usage write for session ${scope.sessionId} at seq ${seq} failed: ${String(error)}`);
+  }
+}
+
+export function advanceInheritedTranscriptUsageInTransaction(
+  db: EngineConnection,
+  scope: TranscriptUsageScope,
+  lastSeq: number,
+  readGeneration: () => string | undefined,
+): void {
+  if (!writeThroughReady(db)) {
+    return;
+  }
+  const sourceId = readCurrentSource(db, scope, 1, readGeneration);
+  if (
+    sourceId === null ||
+    usageWriteQueries(db).applied({ sourceId, seq: lastSeq, previous: 0 }).numAffectedRows !== 1n
+  ) {
+    throw new Error("Inherited transcript usage requires an empty current destination source");
   }
 }
 

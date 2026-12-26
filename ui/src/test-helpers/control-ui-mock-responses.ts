@@ -300,7 +300,14 @@ export function createControlUiMockResponses(
       : [];
     const limit = typeof params.limit === "number" ? params.limit : 10;
     const results = hits.slice(0, limit);
-    const matchedKeys = new Set(results.map((hit) => hit.sessionKey));
+    const matchedKeys = new Set(
+      results.flatMap((hit) => [
+        hit.sessionKey,
+        ...(Array.isArray(hit.otherForks) ? hit.otherForks : []).map(
+          (fork: { sessionKey: string }) => fork.sessionKey,
+        ),
+      ]),
+    );
     return {
       ...response,
       results,

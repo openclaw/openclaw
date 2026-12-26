@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type, type Static } from "typebox";
 import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
 import {
@@ -122,6 +123,15 @@ const SessionsSearchHitSchema = Type.Object(
     score: Type.Number(),
     sessionId: Type.Optional(Type.String()),
     messageId: Type.Optional(Type.String()),
+    otherForks: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { sessionKey: Type.String(), sessionId: Type.String() },
+          { additionalProperties: false },
+        ),
+        { description: "Other accessible forks that contain this same message." },
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -165,18 +175,26 @@ function sanitizeHit(params: {
   ) {
     return undefined;
   }
+  const displayKey = (key: string) =>
+    resolveDisplaySessionKey({ key, alias: params.alias, mainKey: params.mainKey });
+  const otherForks = (Array.isArray(hit.otherForks) ? hit.otherForks : []).flatMap(
+    (fork: unknown) =>
+      isRecord(fork) &&
+      typeof fork.sessionKey === "string" &&
+      typeof fork.sessionId === "string" &&
+      !isIncognitoSessionKey(fork.sessionKey)
+        ? [{ sessionKey: displayKey(fork.sessionKey), sessionId: fork.sessionId }]
+        : [],
+  );
   return {
-    sessionKey: resolveDisplaySessionKey({
-      key: hit.sessionKey,
-      alias: params.alias,
-      mainKey: params.mainKey,
-    }),
+    sessionKey: displayKey(hit.sessionKey),
     timestamp: hit.timestamp,
     role: hit.role,
     snippet: hit.snippet,
     score: hit.score,
     ...(typeof hit.sessionId === "string" ? { sessionId: hit.sessionId } : {}),
     ...(typeof hit.messageId === "string" ? { messageId: hit.messageId } : {}),
+    ...(otherForks.length ? { otherForks } : {}),
   };
 }
 

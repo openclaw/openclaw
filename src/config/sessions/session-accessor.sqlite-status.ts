@@ -1,5 +1,4 @@
 import { sql, type AliasableExpression } from "kysely";
-import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import {
@@ -20,6 +19,7 @@ import {
   sessionEntrySnapshotColumnsForKeys,
   type SessionEntrySnapshotRow,
 } from "./session-entry-snapshots.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { SessionEntry } from "./types.js";
 
 export function selectSessionEntryRows(
@@ -28,7 +28,7 @@ export function selectSessionEntryRows(
   fullEntryKeys: readonly string[] = [],
   entryJson?: AliasableExpression<string>,
 ) {
-  return getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+  return getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
     .selectFrom("session_nodes")
     .select("session_key")
     .select(entryJson?.as("entry_json") ?? "entry_json")

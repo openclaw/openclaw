@@ -185,6 +185,50 @@ const rawSqliteAllowPathGroups = {
   ],
 };
 
+const storedTranscriptTables = [
+  "transcript_events",
+  "transcript_event_identities",
+  "session_transcript_active_events",
+  "session_transcript_active_event_facts",
+];
+
+const storedTranscriptAllowPathGroups: Record<string, string[]> = {
+  "shared fork storage owns range resolution and physical row transfer": [
+    "src/config/sessions/transcript-v2-ranges.ts",
+    "src/config/sessions/transcript-v2-read.ts",
+    "src/state/openclaw-agent-transcript-v2-schema.ts",
+  ],
+  "search indexes stored messages once and resolves the forks that contain them": [
+    "src/config/sessions/session-transcript-search.worker.ts",
+  ],
+  "bounded maintenance deletes a session's own stored rows by row ID": [
+    "src/config/sessions/session-transcript-index-scan.worker.ts",
+    "src/config/sessions/session-transcript-index-status.worker.ts",
+    "src/config/sessions/session-transcript-projection-rebuild.ts",
+  ],
+  "one-time migrations repair every stored row before shared forks can be created": [
+    "src/infra/state-migrations.cold-navigation.ts",
+    "src/infra/state-migrations.media-persistence-database.ts",
+    "src/infra/state-migrations.transcript-directives-rows.ts",
+    "src/infra/state-migrations.transcript-directives.ts",
+    "src/state/openclaw-agent-db-session-migrations.ts",
+    "src/state/openclaw-agent-db-session-provenance.ts",
+    "src/state/openclaw-agent-session-snapshots-migration.ts",
+    "src/state/openclaw-agent-transcript-payload-migration.ts",
+    "src/state/openclaw-migration-witness.ts",
+  ],
+  "storage statistics, page warming, and exports count each stored row once": [
+    "src/infra/session-sqlite-migration-readers.ts",
+    "src/infra/sqlite-page-cache.worker.ts",
+    "src/plugin-sdk/qa-runtime.ts",
+  ],
+  "PostgreSQL stores have no shared fork ranges": [
+    "src/infra/database-engine/agent-port-projections.ts",
+  ],
+};
+
+const storedTranscriptAllowPaths = new Set(Object.values(storedTranscriptAllowPathGroups).flat());
+
 type GuardViolation = { line: number; message: string };
 
 const rawSqliteAllowPathReasons = new Map<string, string>();
@@ -518,6 +562,104 @@ function collectKyselyGuardrailViolations(sourceFile: SourceFile, relativePath: 
   return violations;
 }
 
+function collectStoredTranscriptViolations(sourceFile: SourceFile, relativePath: string) {
+  if (isTestPath(relativePath) || storedTranscriptAllowPaths.has(relativePath)) {
+    return [];
+  }
+  const handles = new Set<string>();
+  const schemas = new Set<string>();
+  const aliases = new Map<string, string>();
+  const violations: GuardViolation[] = [];
+
+  function collect(node: Node) {
+    if (ts.isImportDeclaration(node)) {
+      const source = importSource(node);
+      const bindings = node.importClause?.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)) {
+        for (const element of bindings.elements) {
+          const importedName = element.propertyName?.text ?? element.name.text;
+          if (importedName === "getNodeSqliteKysely") {
+            handles.add(element.name.text);
+          }
+          if (importedName === "DB" && source.endsWith("openclaw-agent-db.generated.js")) {
+            schemas.add(element.name.text);
+          }
+        }
+      }
+    }
+    if (ts.isTypeAliasDeclaration(node)) {
+      aliases.set(node.name.text, node.type.getText(sourceFile));
+    }
+    node.forEachChild(collect);
+  }
+
+  function exposesStoredRows(typeText: string, seen = new Set<string>()): boolean {
+    let text = typeText;
+    for (const schema of schemas) {
+      text = text
+        .replace(new RegExp(`\\bPick<\\s*${schema}\\s*,`, "gu"), "Pick<Selected,")
+        .replace(new RegExp(`\\b${schema}\\[`, "gu"), "Selected[");
+      if (new RegExp(`\\b${schema}\\b`, "u").test(text)) {
+        return true;
+      }
+    }
+    if (storedTranscriptTables.some((table) => new RegExp(`\\b${table}\\b`, "u").test(text))) {
+      return true;
+    }
+    return [...text.matchAll(/\b[A-Z]\w*/gu)].some(([name]) => {
+      const alias = aliases.get(name);
+      return alias !== undefined && !seen.has(name) && exposesStoredRows(alias, seen.add(name));
+    });
+  }
+
+  const rawTable = new RegExp(
+    `\\b(?:from|join|update|into)\\s+"?(?:${storedTranscriptTables.join("|")})\\b`,
+    "iu",
+  );
+  function visit(node: Node) {
+    if (ts.isCallExpression(node) && node.typeArguments?.length) {
+      const callee = ts.isPropertyAccessExpression(node.expression)
+        ? getPropertyNameText(node.expression.name)
+        : ts.isIdentifier(node.expression)
+          ? node.expression.text
+          : undefined;
+      if (
+        callee != null &&
+        (handles.has(callee) || callee === "getNodeSqliteKysely") &&
+        exposesStoredRows(node.typeArguments[0]!.getText(sourceFile)) &&
+        !hasAllowComment(sourceFile, node, "transcript-allow-stored-rows")
+      ) {
+        addViolation(
+          violations,
+          sourceFile,
+          node,
+          "queries that can read transcript rows must use getTranscriptKysely or a narrower table type",
+        );
+      }
+    }
+    if (
+      (ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node) ||
+        ts.isTemplateExpression(node)) &&
+      rawTable.test(node.getText(sourceFile)) &&
+      !hasAllowComment(sourceFile, node, "transcript-allow-stored-rows")
+    ) {
+      addViolation(
+        violations,
+        sourceFile,
+        node,
+        "raw transcript SQL misses history shared by forks; use getTranscriptKysely",
+      );
+      return;
+    }
+    node.forEachChild(visit);
+  }
+
+  collect(sourceFile);
+  visit(sourceFile);
+  return violations;
+}
+
 async function collectKyselyGuardrails() {
   const sourceBoundaryViolations: Array<GuardViolation & { path: string }> = [];
   const kyselyViolations = await collectFileViolations({
@@ -529,13 +671,21 @@ async function collectKyselyGuardrails() {
         return false;
       }
       const content = readFileSync(filePath, "utf8");
-      return !["kysely", "sqlite", "openclaw-state-db.js", "DatabaseSync", "\\"].some((text) =>
-        content.includes(text),
-      );
+      return ![
+        "kysely",
+        "sqlite",
+        "openclaw-state-db.js",
+        "DatabaseSync",
+        "\\",
+        ...storedTranscriptTables,
+      ].some((text) => content.includes(text));
     },
     findViolations: (_content, filePath, sourceFile) => {
       const relativePath = path.relative(repoRoot, filePath).split(path.sep).join("/");
-      const found = collectKyselyGuardrailViolations(sourceFile, relativePath);
+      const found = [
+        ...collectKyselyGuardrailViolations(sourceFile, relativePath),
+        ...collectStoredTranscriptViolations(sourceFile, relativePath),
+      ];
       if (!isTestLikeTypeScriptFile(filePath)) {
         for (const violation of collectNodeSqliteBoundaryViolations(sourceFile, relativePath)) {
           sourceBoundaryViolations.push({ path: relativePath, ...violation });

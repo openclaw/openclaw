@@ -76,7 +76,6 @@ it(
                 contextTokens: contextWindow,
                 skills: [],
                 skipBootstrap: true,
-                heartbeat: { every: "0m" },
                 models: { [model]: { params: { maxTokens } } },
               },
             },

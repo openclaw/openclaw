@@ -5,6 +5,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage as userMessage } from "../../../test/helpers/user-message.js";
 import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import {
+  forkSessionFromParentTranscript,
   loadSessionEntry,
   loadTranscriptEvents,
   resolveSessionTranscriptDatabasePath,
@@ -17,6 +22,7 @@ import { waitForSessionTranscriptProjection } from "../../config/sessions/sessio
 import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
 import {
   closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
@@ -27,6 +33,7 @@ import { SessionManager } from "./session-manager.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
+    clearRuntimeConfigSnapshot();
     for (const dir of tempDirs.dirs) {
       await closeOpenClawAgentDatabasesAsync(dir);
     }
@@ -168,6 +175,44 @@ it("settles queued suffix removals in order and rebuilds the pending branch proj
   const reopened = await SessionManager.openAsync(scope);
   expect(reopened.getBranch()).toEqual(manager.getBranch());
   expect(reopened.getLeafId()).toBe(retained);
+});
+
+it("removes a trailing entry from a fork that skips part of the shared history", async () => {
+  setRuntimeConfigSnapshot({ session: { transcriptStorage: "v2" } });
+  const { scope, manager } = await openSession();
+  const kept = await appendUser(manager, "keep");
+  await appendUser(manager, "dropped one");
+  await appendUser(manager, "dropped two");
+  await manager.appendLeafControlAsync({ targetId: kept, appendParentId: kept });
+  await appendUser(manager, "after the rewind");
+  await waitForSessionTranscriptProjection(scope);
+  const child = { ...scope, sessionKey: "agent:main:gapped", sessionId: "gapped" };
+  const fork = await forkSessionFromParentTranscript({
+    agentId: scope.agentId,
+    parentEntry: { sessionId: scope.sessionId, updatedAt: Date.now() },
+    parentSessionKey: scope.sessionKey,
+    sessionKey: child.sessionKey,
+    storePath: scope.storePath,
+    targetSessionId: child.sessionId,
+  });
+  assert(fork.status === "created");
+  await upsertSessionEntryCore(child, { sessionId: child.sessionId, updatedAt: Date.now() });
+  const { db } = openOpenClawAgentDatabase({
+    agentId: scope.agentId,
+    path: resolveSessionTranscriptDatabasePath(scope),
+  });
+  expect(
+    db.prepare("SELECT count(*) AS gaps FROM transcript_v2_gaps WHERE session_id = 'gapped'").get(),
+  ).toEqual({ gaps: 1 });
+  const before = await loadTranscriptEvents(child);
+  const source = await loadTranscriptEvents(scope);
+  const forked = await SessionManager.openAsync(child);
+  const removed = await forked.appendCustomEntryAsync("temporary", { reason: "test" });
+  expect(await forked.removeTrailingEntriesAsync((entry) => entry.id === removed)).toBe(1);
+  expect(await loadTranscriptEvents(child)).toEqual(before);
+  const next = await appendUser(forked, "continues normally");
+  expect((await loadTranscriptEvents(child)).at(-1)).toMatchObject({ id: next });
+  expect(await loadTranscriptEvents(scope)).toEqual(source);
 });
 
 it.each(["read", "receipt"] as const)(

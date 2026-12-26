@@ -12,6 +12,8 @@ import {
   readTranscriptPayload,
   transcriptEventJsonSql,
 } from "../config/sessions/transcript-payload.js";
+import { hasTranscriptV2Storage } from "../config/sessions/transcript-v2-read.js";
+import { logicalTranscriptRowsSql } from "../config/sessions/transcript-v2-reads.js";
 import { iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 
@@ -39,18 +41,22 @@ export class ReadOnlySqliteTranscriptReader {
   private headerSnapshot?: StatementSync;
   private sessionKey?: StatementSync;
   private readonly compressed: boolean;
+  private readonly events: string;
   private readonly eventJsonSql: string;
   private readonly labelRowsSql: string;
   private readonly labelDetectionSql: string;
 
   constructor(private readonly database: DatabaseSync) {
     this.compressed = tableHasColumn(database, "transcript_events", "event_zstd");
+    this.events = hasTranscriptV2Storage(database)
+      ? `${logicalTranscriptRowsSql("transcript_events")} AS transcript_events`
+      : "transcript_events";
     this.eventJsonSql = this.compressed
       ? transcriptEventJsonSql(database).compile(getSessionKysely(database)).sql
       : "event_json";
-    this.labelRowsSql = `SELECT ${this.eventJsonSql} AS event_json, seq FROM transcript_events WHERE session_id = ? ORDER BY seq ASC`;
+    this.labelRowsSql = `SELECT ${this.eventJsonSql} AS event_json, seq FROM ${this.events} WHERE session_id = ? ORDER BY seq ASC`;
     this.labelDetectionSql = this.compressed
-      ? "SELECT event_json, navigation_json, seq FROM transcript_events WHERE session_id = ? ORDER BY seq ASC"
+      ? `SELECT event_json, navigation_json, seq FROM ${this.events} WHERE session_id = ? ORDER BY seq ASC`
       : this.labelRowsSql;
   }
 
@@ -63,7 +69,7 @@ export class ReadOnlySqliteTranscriptReader {
       : "";
     const rows = this.database
       .prepare(
-        `SELECT DISTINCT session_id FROM transcript_events${hotOnly} ORDER BY session_id ASC`,
+        /* transcript-allow-stored-rows: every session stores its own header row. */ `SELECT DISTINCT session_id FROM transcript_events${hotOnly} ORDER BY session_id ASC`,
       )
       .all();
     return rows.flatMap((row) => (typeof row.session_id === "string" ? [row.session_id] : []));
@@ -155,7 +161,7 @@ export class ReadOnlySqliteTranscriptReader {
             }
           }
           this.labelCandidate ??= this.database.prepare(
-            `SELECT ${this.eventJsonSql} AS event_json FROM transcript_events WHERE session_id = ? AND seq = ?`,
+            `SELECT ${this.eventJsonSql} AS event_json FROM ${this.events} WHERE session_id = ? AND seq = ?`,
           );
           eventJson = this.labelCandidate.get(sessionId, row.seq)?.event_json ?? null;
         }
@@ -232,7 +238,7 @@ export class ReadOnlySqliteTranscriptReader {
       let count = 0;
       let lastSeq: number | null = null;
       this.headerSnapshot ??= this.database.prepare(
-        `SELECT created_at, ${this.eventJsonSql} AS event_json, seq FROM transcript_events WHERE session_id = ? ORDER BY seq ASC`,
+        `SELECT created_at, ${this.eventJsonSql} AS event_json, seq FROM ${this.events} WHERE session_id = ? ORDER BY seq ASC`,
       );
       iterator = this.headerSnapshot.iterate(sessionId);
       for (const row of iterator) {

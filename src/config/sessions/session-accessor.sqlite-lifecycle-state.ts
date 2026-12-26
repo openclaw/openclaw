@@ -56,6 +56,7 @@ import {
 import { shouldRemoveSessionEntry } from "./session-entry-lifecycle-removal.js";
 import { deleteSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
+import { releaseTranscriptRows } from "./transcript-v2-ranges.js";
 import type { SessionEntry } from "./types.js";
 
 export { shouldRemoveSessionEntry } from "./session-entry-lifecycle-removal.js";
@@ -432,6 +433,7 @@ export function deleteSqliteSessionStateRows(
   sessionId: string,
   detach = false,
 ): void {
+  releaseTranscriptRows(database.db, sessionId);
   if (!detach || !detachDeletedSessionStateInTransaction(database, sessionId)) {
     const db = getSessionKysely(database.db);
     deleteSessionTranscriptIndexInTransaction(database.db, sessionId);

@@ -3,8 +3,8 @@ import { expressionBuilder, sql, type Expression } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
   prepareSqliteQuerySync,
+  sqliteNumberSet,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import {
@@ -30,6 +30,7 @@ import {
   type TranscriptWindowUpdate,
 } from "./session-transcript-index-postgres.js";
 import {
+  extractTranscriptIndexEntry,
   prepareSessionTranscriptProjectionAppend,
   type SessionTranscriptProjectionState,
   type TranscriptIndexAppend,
@@ -40,15 +41,20 @@ import {
   type PreparedSessionTranscriptProjection,
 } from "./session-transcript-projection-rebuild.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { transcriptEventJsonSql } from "./transcript-payload-read.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
 import {
   isCanonicalSessionTranscriptEntry,
   isSessionTranscriptSideAppendEntry,
   parseSessionTranscriptTreeEntry,
 } from "./transcript-tree.js";
+import { isolateTranscriptRows } from "./transcript-v2-ranges.js";
+import { isTranscriptV2 } from "./transcript-v2-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 type TranscriptIndexDatabase = Pick<
   OpenClawAgentKyselyDatabase,
   | "session_windows"
+  | "transcript_event_identities"
   | "session_transcript_active_events"
   | "session_transcript_cold_archives"
   | "session_transcript_fts_rows"
@@ -75,7 +81,7 @@ export const SYNC_REBUILD_MAX_BYTES = 4 * 1024 * 1024;
 const REBUILD_FTS_BATCH_MAX_BYTES = 256 * 1024;
 
 function getIndexKysely(db: EngineConnection) {
-  return getNodeSqliteKysely<TranscriptIndexDatabase>(db);
+  return getTranscriptKysely<TranscriptIndexDatabase>(db);
 }
 
 export function shouldRebuildSessionTranscriptIndexSynchronously(
@@ -585,6 +591,7 @@ export function deleteSessionTranscriptIndexInTransaction(
   db: EngineConnection,
   sessionId: string,
 ): void {
+  isolateTranscriptRows(db, sessionId, { firstSeq: 1, removed: "projection" });
   deleteSessionTranscriptFtsRowsInTransaction(db, sessionId);
   deleteActiveEventRows(db, sessionId);
   withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () =>
@@ -654,6 +661,26 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
             .flatMap((row) => (row.ftsEntry ? [row.ftsEntry.messageId] : [])),
         ),
       ];
+  const rowsToInsert = incremental
+    ? params.next.activeRows
+    : params.next.activeRows.slice(retainedCount);
+  if (isTranscriptV2(db, sessionId)) {
+    const removed = executeSqliteQueryTakeFirstSync(
+      db,
+      kysely
+        .selectFrom("session_transcript_active_events")
+        .select((eb) => eb.fn.min<number | null>("event_seq").as("first_seq"))
+        .where("session_id", "=", sessionId)
+        .where("active_position", ">=", retainedCount),
+    );
+    const firstSeq = Math.min(
+      removed?.first_seq ?? Infinity,
+      ...rowsToInsert.slice(0, 1).map((row) => row.eventSeq),
+    );
+    if (Number.isFinite(firstSeq)) {
+      isolateTranscriptRows(db, sessionId, { firstSeq, removed: "projection" });
+    }
+  }
   if (removedMessageIds.length > 0) {
     deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, { messageIds: removedMessageIds });
   }
@@ -669,9 +696,6 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
 
   const insertActive = createActiveEventInserter(db, sessionId);
   const insertFts = createSessionTranscriptFtsInserter(db, sessionId);
-  const rowsToInsert = incremental
-    ? params.next.activeRows
-    : params.next.activeRows.slice(retainedCount);
   insertActive(rowsToInsert);
   insertFts(rowsToInsert.flatMap((row) => (row.ftsEntry ? [row.ftsEntry] : [])));
   const state = {
@@ -685,7 +709,53 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
   return state;
 }
 
+export function replaceTranscriptSearchTextInTransaction(
+  db: EngineConnection,
+  sessionId: string,
+  seqs: readonly number[],
+): void {
+  const entries = executeSqliteQuerySync(
+    db,
+    getIndexKysely(db)
+      .selectFrom("transcript_events as event")
+      .innerJoin("session_transcript_active_events as active", (join) =>
+        join
+          .onRef("active.session_id", "=", "event.session_id")
+          .onRef("active.event_seq", "=", "event.seq"),
+      )
+      .innerJoin("transcript_event_identities as identity", (join) =>
+        join
+          .onRef("identity.session_id", "=", "event.session_id")
+          .onRef("identity.seq", "=", "event.seq"),
+      )
+      .select([
+        transcriptEventJsonSql(db, "event").as("event_json"),
+        "event.created_at",
+        "identity.event_id",
+      ])
+      .where("event.session_id", "=", sessionId)
+      .where("event.seq", "in", sqliteNumberSet(seqs))
+      .orderBy("event.seq"),
+  ).rows;
+  if (entries.length === 0) {
+    return;
+  }
+  deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, {
+    messageIds: entries.map((row) => row.event_id),
+  });
+  createSessionTranscriptFtsInserter(
+    db,
+    sessionId,
+  )(
+    entries.flatMap((row) => {
+      const entry = extractTranscriptIndexEntry(JSON.parse(row.event_json), row.created_at);
+      return entry ? [entry] : [];
+    }),
+  );
+}
+
 function rebuildSessionTranscriptIndexInTransaction(db: EngineConnection, sessionId: string): void {
+  isolateTranscriptRows(db, sessionId, { firstSeq: 1, removed: "projection" });
   deleteSessionTranscriptFtsRowsInTransaction(db, sessionId);
   deleteActiveEventRows(db, sessionId);
   const insertActive = createActiveEventInserter(db, sessionId);

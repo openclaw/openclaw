@@ -51,6 +51,19 @@ it("preserves colored SQL guard diagnostics across forward aliases and context-f
       'import { executeSqliteQuerySync as run } from "./kysely-sync.js";',
       "run<{ id: string }>(db, query);",
     ].join("\n"),
+    "src/transcripts.ts": [
+      'import type { DB as Agent } from "../state/openclaw-agent-db.generated.js";',
+      'import { getNodeSqliteKysely as open } from "./kysely-sync.js";',
+      'type Narrow = Pick<Agent, "session_nodes"> & { extra: Agent["session_windows"] };',
+      'type Wide = Pick<Agent, "session_nodes"> & Transcript;',
+      'type Transcript = Pick<Agent, "transcript_events">;',
+      "open<Narrow>(connection);",
+      "open<Wide>(connection);",
+      "open<Agent>(connection);",
+      "queries.getNodeSqliteKysely<Omit<Agent, 'schema_meta'>>(connection);",
+      'const text = `SELECT seq FROM "transcript_event_identities" WHERE ${where}`;',
+      "/* transcript-allow-stored-rows: fixture */ open<Agent>(connection);",
+    ].join("\n"),
     "extensions/sample/raw.ts": 'new adapter.DatabaseSync("memory");',
     "extensions/sample/escaped.ts": 'new adapter.Databa\\u{73}eSync("memory");',
     "packages/sample/raw.ts": [
@@ -91,6 +104,7 @@ it("preserves colored SQL guard diagnostics across forward aliases and context-f
     "src/persisted.sqlite.ts": [1],
     "src/queries.ts": [2, 3, 4, 5, 7],
     "src/shared-state.ts": [3, 4],
+    "src/transcripts.ts": [7, 8, 9, 10],
     "src/constructors.ts": [1, 2, 4, 5],
     "src/escaped-constructor.ts": [2],
     "extensions/sample/escaped.ts": [1],
@@ -98,7 +112,7 @@ it("preserves colored SQL guard diagnostics across forward aliases and context-f
     "packages/sample/raw.ts": [1],
   });
   expect(
-    diagnostics.slice(10).every((line) => line.endsWith("must use openNodeSqliteDatabase")),
+    diagnostics.slice(14).every((line) => line.endsWith("must use openNodeSqliteDatabase")),
   ).toBe(true);
   for (const file of Object.keys(violations)) {
     write(file, "export {};\n");

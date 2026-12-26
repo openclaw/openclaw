@@ -1,5 +1,5 @@
 import { sql, type UpdateQueryBuilder, type UpdateResult } from "kysely";
-import { getNodeSqliteKysely, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
   sqliteSessionIdWriteScope,
@@ -17,6 +17,7 @@ import type {
 } from "./session-transcript-projection-append.js";
 import type { PreparedSessionTranscriptProjection } from "./session-transcript-projection-rebuild.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type TranscriptWindowUpdate = UpdateQueryBuilder<
   DB,
@@ -35,7 +36,7 @@ export function createPostgresProjectionFlusher(db: EngineConnection, sessionId:
     watermark?: SessionTranscriptProjectionState & { updatedAt: number };
   };
   const kysely =
-    getNodeSqliteKysely<
+    getTranscriptKysely<
       Pick<DB, "session_transcript_active_events" | "session_transcript_index_state">
     >(db);
   const prepare = (

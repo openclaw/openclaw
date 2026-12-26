@@ -57,6 +57,7 @@ import {
   resolveMaintenanceConfigFromInput,
 } from "../config/sessions/store-maintenance.js";
 import type { ResolvedSessionMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
+import { assertTranscriptSyncAccess } from "../config/sessions/transcript-host-access.js";
 import type { AmbientTranscriptWatermark, SessionEntry } from "../config/sessions/types.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { isPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
@@ -301,6 +302,7 @@ function loadTranscriptEventsSyncLegacy(
     method: "loadTranscriptEventsSync",
     replacement: "loadTranscriptEvents",
   });
+  assertTranscriptSyncAccess(params, "loadTranscriptEventsSync", "loadTranscriptEvents");
   return loadAccessorTranscriptEventsSync(params);
 }
 
@@ -327,6 +329,7 @@ function readSessionStoreTranscriptStatsSync(params: {
       replacement: "readTranscriptStatsAsync",
     });
   }
+  assertTranscriptSyncAccess(params, "readTranscriptStatsSync", "readTranscriptStatsAsync");
   return readAccessorTranscriptStatsSync(params);
 }
 

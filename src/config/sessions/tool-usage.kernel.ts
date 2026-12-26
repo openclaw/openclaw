@@ -4,11 +4,12 @@ import {
   TOOL_USAGE_RETENTION_MS,
   type ToolUsageRow,
 } from "../../agents/tool-usage.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { withSqliteDatabaseWriteScope } from "../../infra/sqlite-database-admission.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { AgentToolUsageState, AgentToolUsageStatus } from "./tool-usage.types.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 const scope = "agent-tool-usage";
 const key = "import-state-v1";
@@ -20,7 +21,7 @@ export function emptyAgentToolUsageState(): AgentToolUsageState {
 }
 
 function readAgentToolUsageStateInDatabase(db: EngineConnection): AgentToolUsageState {
-  const query = getNodeSqliteKysely<DB>(db)
+  const query = getTranscriptKysely<DB>(db)
     .selectFrom("cache_entries")
     .select("value_json")
     .where("scope", "=", scope)
@@ -81,7 +82,7 @@ function readAgentToolUsageStateInDatabase(db: EngineConnection): AgentToolUsage
 
 function writeEntry(db: EngineConnection, entryKey: string, value: unknown, now: number): void {
   const valueJson = JSON.stringify(value);
-  const query = getNodeSqliteKysely<DB>(db)
+  const query = getTranscriptKysely<DB>(db)
     .insertInto("cache_entries")
     .values({
       scope,
@@ -107,7 +108,7 @@ function writeState(db: EngineConnection, state: AgentToolUsageState, now: numbe
 function readAgentToolFirstSeenInDatabase(
   db: EngineConnection,
 ): Record<string, number> | undefined {
-  const query = getNodeSqliteKysely<DB>(db)
+  const query = getTranscriptKysely<DB>(db)
     .selectFrom("cache_entries")
     .select("value_json")
     .where("scope", "=", scope)
@@ -160,7 +161,7 @@ export function readAgentToolUsageLiveRunsInDatabase(
   return new Set(
     executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<DB>(db)
+      getTranscriptKysely<DB>(db)
         .selectFrom("cache_entries")
         .select("key")
         .where("scope", "=", liveScope)
@@ -175,7 +176,7 @@ function retainLiveRun(db: EngineConnection, runId: string | undefined, now: num
   }
   executeSqliteQuerySync(
     db,
-    getNodeSqliteKysely<DB>(db)
+    getTranscriptKysely<DB>(db)
       .insertInto("cache_entries")
       .values({
         scope: liveScope,
@@ -198,14 +199,14 @@ export function pruneAgentToolUsageInDatabase(db: EngineConnection, now: number)
   return withSqliteDatabaseWriteScope(db, [], () => {
     executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<DB>(db)
+      getTranscriptKysely<DB>(db)
         .deleteFrom("cache_entries")
         .where("scope", "=", liveScope)
         .where("expires_at", "<", now),
     );
     executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<DB>(db)
+      getTranscriptKysely<DB>(db)
         .deleteFrom("agent_tool_usage")
         .where("updated_at", "<", now - TOOL_USAGE_RETENTION_MS),
     );
@@ -218,7 +219,7 @@ export function readAgentToolUsageInDatabase(
 ): AgentToolUsageStatus {
   const rows = executeSqliteQuerySync(
     db,
-    getNodeSqliteKysely<DB>(db)
+    getTranscriptKysely<DB>(db)
       .selectFrom("agent_tool_usage")
       .select(["tool_id as toolId", "score", "updated_at as updatedAt"])
       .where("updated_at", ">=", now - TOOL_USAGE_RETENTION_MS)
@@ -249,7 +250,7 @@ export function beginAgentToolUsageInDatabase(
 }
 
 function mergeRows(db: EngineConnection, rows: readonly ToolUsageRow[], now: number): void {
-  const sql = getNodeSqliteKysely<DB>(db);
+  const sql = getTranscriptKysely<DB>(db);
   const retained = rows.filter((row) => row.updatedAt >= now - TOOL_USAGE_RETENTION_MS);
   if (!retained.length) {
     return;
@@ -332,10 +333,10 @@ export function resetAgentToolUsageInDatabase(
       generation: state.generation + 1,
       liveSince: now,
     };
-    executeSqliteQuerySync(db, getNodeSqliteKysely<DB>(db).deleteFrom("agent_tool_usage"));
+    executeSqliteQuerySync(db, getTranscriptKysely<DB>(db).deleteFrom("agent_tool_usage"));
     executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<DB>(db).deleteFrom("cache_entries").where("scope", "=", liveScope),
+      getTranscriptKysely<DB>(db).deleteFrom("cache_entries").where("scope", "=", liveScope),
     );
     writeState(db, next, now);
     return next;
@@ -384,7 +385,7 @@ export function commitAgentToolUsageImportInDatabase(
 
 export function deleteAgentToolUsageInDatabase(db: EngineConnection): void {
   return withSqliteDatabaseWriteScope(db, [], () => {
-    const sql = getNodeSqliteKysely<DB>(db);
+    const sql = getTranscriptKysely<DB>(db);
     executeSqliteQuerySync(db, sql.deleteFrom("agent_tool_usage"));
     executeSqliteQuerySync(
       db,

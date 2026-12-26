@@ -1,10 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sql } from "kysely";
-import {
-  createSqliteQueryCache,
-  getNodeSqliteKysely,
-  prepareSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { createSqliteQueryCache, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { parseSqliteTableDefinition } from "../../infra/sqlite-schema-contract-assembly.js";
 import {
@@ -17,6 +13,7 @@ import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-age
 import { readTableColumns } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { SessionActor } from "./session-entry-provenance.js";
 import type { SqliteSessionOwnerRow } from "./session-entry-storage.types.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { SessionEntry } from "./types.js";
 
 export type { SqliteSessionOwnerRow } from "./session-entry-storage.types.js";
@@ -24,7 +21,7 @@ export type { SqliteSessionOwnerRow } from "./session-entry-storage.types.js";
 const ownerColumnAvailability = new WeakMap<SqliteSchemaFacts, boolean>();
 const rawOwnerColumnRead = createSqliteQueryCache((database) =>
   prepareSqliteQuerySync(database, () =>
-    getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database)
+    getTranscriptKysely<OpenClawAgentKyselyDatabase>(database)
       .selectFrom(sql`pragma_table_info('session_nodes')`.as("pragma_columns"))
       .select(sql`name`.as("name")),
   ),

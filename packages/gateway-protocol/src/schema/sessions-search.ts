@@ -93,6 +93,11 @@ export const SessionsSearchHitSchema = closedObject({
   snippet: Type.String(),
   matchLines: Type.Optional(Type.Array(Type.Integer({ minimum: 0 }), { maxItems: 48 })),
   score: Type.Number(),
+  otherForks: Type.Optional(
+    Type.Array(closedObject({ sessionKey: NonEmptyString, sessionId: NonEmptyString }), {
+      maxItems: 50,
+    }),
+  ),
 });
 
 export const SessionsSearchResultSchema = closedObject({

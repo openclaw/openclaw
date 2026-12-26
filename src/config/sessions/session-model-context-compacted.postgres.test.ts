@@ -104,4 +104,8 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL completed-turn reads", () => 
   it.each(forkTurnCases)("reads the turn of a fork with $name", async (testCase) => {
     await expectForkTurn(testCase, admit);
   });
+
+  it.each(forkTurnCases)("reads the turn of a shared fork with $name", async (testCase) => {
+    await expectForkTurn(testCase, admit, true);
+  });
 });

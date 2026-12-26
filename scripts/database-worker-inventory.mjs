@@ -432,6 +432,109 @@ const reviewed = new Map([
 
 const reviewedOperations = new Map([
   [
+    "src/config/sessions/transcript-v2-read.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["isTranscriptV2", "storesWholeTranscript", "assertTranscriptV2Coverage"],
+        evidence:
+          "Each function calls mayShareTranscript before its first query. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/transcript-v2-ranges.ts",
+    [
+      {
+        tier: "T3",
+        operations: [
+          "readRanges",
+          "copyEventRows",
+          "copyProjectionRows",
+          "readActiveBounds",
+          "copySearchRows",
+          "moveSearchRows",
+          "replaceRanges",
+          "readGaps",
+          "shareTranscriptRuns",
+          "dropTranscriptGaps",
+          "handOffTranscriptRows",
+          "transcriptRowOwner",
+        ],
+        evidence:
+          "Private helpers are reached only through the exported range operations, which call mayShareTranscript first. shareTranscriptRuns is reached only from publishSharedTranscript, after prepareSharedSessionFork, commitSharedSessionFork or forkSharedSessionAtMessage made the same check. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/transcript-v2.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["initializeTranscriptStorage"],
+        evidence:
+          "The insert follows an isGatewayMainThread refusal in the same function, so a V2 chat can be created only in workers, Doctor and CLI one-shots.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-shared-fork.ts",
+    [
+      {
+        tier: "T3",
+        operations: [
+          "readSharedForkPreview",
+          "currentSource",
+          "readActiveForkTail",
+          "readForkMarkers",
+          "readTrailingForkRows",
+          "readForkEventType",
+          "commitSharedSessionFork",
+        ],
+        evidence:
+          "prepareSharedSessionFork and commitSharedSessionFork call mayShareTranscript before any query, and forkSharedSessionAtMessage does so through isTranscriptV2. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-fork-path.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["readActiveForkPosition", "readSharedForkPath"],
+        evidence:
+          "Called only by session-shared-fork.ts and session-message-cut-shared.ts after their V2 check. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-fork-projection-copy.ts",
+    [
+      {
+        tier: "T3",
+        operations: [
+          "canCopySessionForkProjection",
+          "hasHeaderOnlyProjection",
+          "copySessionForkProjection",
+        ],
+        evidence:
+          "Called only by session-shared-fork.ts and session-message-cut-shared.ts after their V2 check. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-accessor.sqlite-transcript-suffix.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["replaceSqliteTranscriptSuffixInTransaction"],
+        guard: "mayRewriteSharedRows",
+        evidence:
+          "Only the query that separates borrowed rows before moving idempotency keys. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
     "src/cron/store/save.kernel.ts",
     [
       {
@@ -1671,6 +1774,19 @@ const reviewedOperations = new Map([
   [
     "src/config/sessions/session-transcript-index.ts",
     [
+      {
+        tier: "T3",
+        operations: ["replaceSessionTranscriptIndexSuffixInTransaction"],
+        guard: "isTranscriptV2(db, sessionId)",
+        evidence:
+          "Only the lookup for the first removed row of a V2 chat. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+      {
+        tier: "T3",
+        operations: ["replaceTranscriptSearchTextInTransaction"],
+        evidence:
+          "Called only by rewriteSqliteTranscriptEventRowsInTransaction when isTranscriptV2 is true. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
       {
         tier: "T3",
         operations: [

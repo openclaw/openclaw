@@ -93,14 +93,14 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
     let source: import("../../config/sessions/transcript-lease.js").TranscriptLease | undefined;
     let sourceSessionKey: string | undefined;
     let recordOutcome: ((text: string, replyId: string) => Promise<void>) | undefined;
-    const assertHostAuthority = captureExternalSessionCommitGuard(() => {
+    const checkHostAuthority = () => {
       if (!open || getLoadedChannelPluginForRead(conversation.channel) !== plugin) {
         throw new Error("The fork command or channel owner changed; send a new request.");
       }
       assertCommandAuthorized?.();
       params.commandInvocationSignal?.throwIfAborted();
       params.opts?.abortSignal?.throwIfAborted();
-    });
+    };
     const assertHostCurrent = composeSessionSourceAssertion([
       createDynamicSessionSourceAssertion(
         () => source?.assertCurrent,
@@ -108,7 +108,7 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
           throw new Error("The fork source changed; send a new request.");
         },
       ),
-      assertHostAuthority,
+      captureExternalSessionCommitGuard(checkHostAuthority),
     ]);
     const assertCurrent = composeSessionSourceAssertion([
       assertHostCurrent,
@@ -222,10 +222,13 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
           conversationId: conversation.conversationId,
         },
       );
-      const assertRecordingCurrent = composeSessionSourceAssertion([
-        source.assertNativeTransactionCurrent,
-        assertHostAuthority,
-      ]);
+      const assertRecordingCurrent = composeSessionSourceAssertion(
+        [source.assertCurrent],
+        (assertSource) => {
+          assertSource();
+          checkHostAuthority();
+        },
+      );
       recordOutcome = async (replyText, replyId) => {
         const inputAdmission = params.opts?.userTurnTranscriptRecorder?.getAdmissionReceipt();
         const result = await recordCommittedCommandExchange({

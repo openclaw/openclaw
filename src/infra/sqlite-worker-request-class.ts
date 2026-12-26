@@ -306,6 +306,7 @@ const coreCommands = new Set([
   "session.parentFork.commit",
   "session.parentFork.prepare",
   "session.parentFork.source",
+  "session.parentFork.shared",
   "session.pendingInputs.mutate",
   "session.pendingInputs.read",
   "session.pendingInputs.withdraw",

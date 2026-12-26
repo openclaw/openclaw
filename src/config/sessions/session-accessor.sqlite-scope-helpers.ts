@@ -1,4 +1,3 @@
-import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
   normalizeAgentId,
@@ -8,6 +7,7 @@ import {
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type SessionSqliteDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -61,7 +61,7 @@ export type ResolvedTranscriptReadScope = ResolvedSqliteReadScope & {
 };
 
 export function getSessionKysely(database: EngineConnection) {
-  return getNodeSqliteKysely<SessionSqliteDatabase>(database);
+  return getTranscriptKysely<SessionSqliteDatabase>(database);
 }
 
 export function resolveSqliteSessionKey(sessionKey: string, agentId: string): string {

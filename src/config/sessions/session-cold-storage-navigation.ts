@@ -1,8 +1,4 @@
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  prepareSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
@@ -22,6 +18,8 @@ import {
   readTranscriptPayload,
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
+import { isolateTranscriptRows } from "./transcript-v2-ranges.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type ColdDatabase = Pick<OpenClawAgentDatabase, "db" | "path">;
 
@@ -128,7 +126,12 @@ export function retainSessionColdNavigationInTransaction(
   if (slice.rows === 0) {
     return { rows: 0, afterSeq };
   }
-  const db = getNodeSqliteKysely<DB>(database.db);
+  isolateTranscriptRows(database.db, sessionId, {
+    firstSeq: afterSeq + 1,
+    endSeq: slice.lastSeq + 1,
+    removed: "search",
+  });
+  const db = getTranscriptKysely<DB>(database.db);
   executeSqliteQuerySync(
     database.db,
     db
@@ -199,7 +202,7 @@ export function backfillSessionColdNavigationInTransaction(
     "navigation",
   );
   if (sessionTranscriptIndexNeedsReconcile(database.db, archive.session_id)) {
-    const db = getNodeSqliteKysely<DB>(database.db);
+    const db = getTranscriptKysely<DB>(database.db);
     const hydrate = prepareSqliteQuerySync<{ seq: number; event_json: string }>(
       database.db,
       (parameter) =>

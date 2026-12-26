@@ -56,6 +56,12 @@ export type SessionForkMessageCutCommit = {
   sourceRepositoryWorkspaceId?: string;
 };
 
+export type SharedParentForkLimit = { parentEntry: SessionEntry; maxTokens?: number };
+
+export type SharedParentForkRequest = Parameters<
+  typeof import("./session-shared-fork.js").prepareSharedSessionFork
+>[1] & { limit?: SharedParentForkLimit };
+
 export type SessionForkOperations = {
   "session.parentFork.prepare": {
     input: ParentForkEntryParams;
@@ -72,6 +78,10 @@ export type SessionForkOperations = {
       | SessionParentForkDecision
       | { waitForIndex: boolean }
       | null;
+  };
+  "session.parentFork.shared": {
+    input: SharedParentForkRequest;
+    output: ReturnType<typeof import("./session-parent-fork.worker.js").readSharedParentFork>;
   };
   "session.parentFork.commit": { input: ParentForkCommit; output: SessionEntryPatchReceipt };
   "session.messageCut.fork": {

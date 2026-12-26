@@ -6,6 +6,7 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/sessions-catalog.js";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import { catalogDisplayFacts, catalogItemTextPrefix } from "../chat/session-catalog-display.js";
+import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentMessage } from "../plugin-sdk/agent-core.js";
 import { withSessionTranscriptWrite } from "../plugin-sdk/session-transcript-lock-runtime.js";
@@ -180,6 +181,17 @@ export async function readBoundedSessionCatalogHistory(params: {
   return result(false);
 }
 
+/** Lets the transcript worker write while the Gateway checks the guard before each commit. */
+function catalogWriteSource(commitGuard: (() => void) | undefined) {
+  return (
+    commitGuard &&
+    composeSessionSourceAssertion([], (assertSources) => {
+      assertSources();
+      commitGuard();
+    })
+  );
+}
+
 export async function importSessionCatalogHistory(params: {
   catalogId: string;
   threadId: string;
@@ -197,6 +209,7 @@ export async function importSessionCatalogHistory(params: {
     limits: SESSION_CATALOG_CONTINUATION_LIMITS,
   });
   const fallbackTimestamp = Date.now();
+  const source = catalogWriteSource(params.commitGuard);
   await withSessionTranscriptWrite(params, async (transcript) => {
     for (const [index, item] of items.entries()) {
       const imported = importedSessionCatalogMessage({
@@ -215,7 +228,7 @@ export async function importSessionCatalogHistory(params: {
         message,
         idempotencyLookup: "scan",
         cwd: params.cwd,
-        ...(params.commitGuard ? { preparation: { source: params.commitGuard } } : {}),
+        ...(source ? { preparation: { source } } : {}),
       });
     }
     const notice = params.continuationNotice?.trim();
@@ -232,7 +245,7 @@ export async function importSessionCatalogHistory(params: {
         },
         idempotencyLookup: "scan",
         cwd: params.cwd,
-        ...(params.commitGuard ? { preparation: { source: params.commitGuard } } : {}),
+        ...(source ? { preparation: { source } } : {}),
       });
     }
   });
@@ -252,6 +265,7 @@ export async function preserveSessionCatalogHistory(params: {
   const fallbackTimestamp = Date.now();
   const occurrences = new Map<string, number>();
   let importedItems = 0;
+  const source = catalogWriteSource(params.commitGuard);
   params.commitGuard?.();
   await withSessionTranscriptWrite(params, async (transcript) => {
     params.commitGuard?.();
@@ -268,7 +282,7 @@ export async function preserveSessionCatalogHistory(params: {
       idempotencyLookup: "scan",
       preparation: {
         prepareMessage: async (message) => message,
-        source: params.commitGuard,
+        source,
       },
     });
     for (const [index, item] of params.history.items.entries()) {
@@ -305,7 +319,7 @@ export async function preserveSessionCatalogHistory(params: {
         idempotencyLookup: "scan",
         preparation: {
           prepareMessage: async (message) => message,
-          source: params.commitGuard,
+          source,
         },
       });
       if (appended?.appended) {

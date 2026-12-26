@@ -30,6 +30,8 @@ import type {
   ParentForkCommit,
   ParentForkEntryParams,
   ParentForkEntryPatch,
+  SharedParentForkLimit,
+  SharedParentForkRequest,
   ParentForkTailOptions,
   SessionForkOperations,
 } from "./session-parent-fork.types.js";
@@ -50,7 +52,14 @@ const PROJECTION_WAIT_TIMEOUT_MS = 10_000;
 type ForkStoreScope = { agentId?: string; sessionKey: string; storePath: string };
 type ForkOwner = Pick<
   Awaited<ReturnType<typeof captureForkWorker>>,
-  "scope" | "database" | "assertCurrent" | "prepareEntry" | "readSource" | "restore" | "commit"
+  | "scope"
+  | "database"
+  | "assertCurrent"
+  | "prepareEntry"
+  | "readSource"
+  | "prepareShared"
+  | "restore"
+  | "commit"
 >;
 type ForkDiscoveryOwner = Parameters<Parameters<typeof withSessionStoreTarget>[1]>[1];
 
@@ -240,6 +249,16 @@ async function captureForkWorker(
           }),
         );
       }),
+    prepareShared: (input: SharedParentForkRequest) =>
+      read(async (reader, source) => {
+        await reader.prepare(source);
+        return reader.runExisting(source, (worker) =>
+          executeSessionForkOperation(worker, database.agentId, {
+            type: "session.parentFork.shared",
+            input,
+          }),
+        );
+      }),
     restore: (sessionId: string) =>
       restoreSessionColdTranscript(
         { ...scope, storePath: database.path, sessionId },
@@ -272,6 +291,39 @@ async function captureForkWorker(
       });
     },
   };
+}
+
+export async function prepareSharedParentForkInWorker(
+  params: ForkStoreScope & {
+    sessionId: string;
+    targetSessionId: string;
+    forkFrom?: "last-completed";
+    limit?: SharedParentForkLimit;
+    commitGuard?: () => void;
+  },
+) {
+  return withForkWorkers(
+    {
+      source: {
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        storePath: params.storePath,
+      },
+    },
+    params.commitGuard,
+    (owner) =>
+      owner.prepareShared({
+        sessionKey: params.sessionKey,
+        sessionId: params.sessionId,
+        targetSessionId: params.targetSessionId,
+        forkFrom: params.forkFrom,
+        ...(params.limit ? { limit: params.limit } : {}),
+        parentSessionFile: formatLegacySqliteSessionMarkerForScope({
+          ...owner.scope,
+          sessionId: params.sessionId,
+        }),
+      }),
+  );
 }
 
 /** Undefined when the end of the parent is not enough and the whole chat has to be read. */

@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import {
   sqliteSessionIdWriteScope,
@@ -24,6 +25,7 @@ import {
   readTranscriptMutationStateInTransaction,
   rotateTranscriptGenerationInTransaction,
   touchTranscriptMutationInTransaction,
+  readNextTranscriptSeq,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { prepareIncrementalSuffixIdempotencyMutation } from "./session-accessor.sqlite-transcript-suffix-idempotency.js";
 import {
@@ -51,6 +53,13 @@ import {
   isSessionTranscriptLeafControl,
   parseSessionTranscriptTreeEntry,
 } from "./transcript-tree.js";
+import {
+  dropTranscriptGaps,
+  isolateTranscriptEvents,
+  isolateTranscriptRows,
+  transcriptSeqAtIndex,
+} from "./transcript-v2-ranges.js";
+import { mayShareTranscript } from "./transcript-v2-read.js";
 
 type SqliteTranscriptSuffixMutationPlan = {
   expectedRows: readonly SqliteTranscriptStorageRow[];
@@ -153,10 +162,13 @@ function prepareIncrementalTranscriptSuffixMutation(
     );
   }
   const db = getSessionKysely(database.db);
+  const persistedPrefixSeq = eventsStartAtPersistedPrefix
+    ? persistedPrefixLength
+    : transcriptSeqAtIndex(database.db, resolved.sessionId, persistedPrefixLength);
   const storedTail = readTranscriptSuffixStorageRows(
     database,
     resolved.sessionId,
-    persistedPrefixLength,
+    persistedPrefixSeq,
     expectedTail.length,
     retainedCustomDataIds,
   );
@@ -171,8 +183,7 @@ function prepareIncrementalTranscriptSuffixMutation(
 
   const expectedRows = storedTail.slice(localPrefixLength);
   const next = nextTail.slice(localPrefixLength);
-  const startSeq =
-    expectedRows[0]?.seq ?? (storedTail.at(-1)?.seq ?? persistedPrefixLength - 1) + 1;
+  const startSeq = expectedRows[0]?.seq ?? (storedTail.at(-1)?.seq ?? persistedPrefixSeq - 1) + 1;
   const storedCreatedAtByEventId = new Map(
     expectedTail.flatMap((event, index) => {
       const eventId = readTranscriptEventId(event);
@@ -417,6 +428,11 @@ export function replaceSqliteTranscriptSuffixInTransaction(
     }),
   );
 
+  isolateTranscriptRows(database.db, resolved.sessionId, {
+    firstSeq: plan.startSeq,
+    removed: "projection",
+  });
+  dropTranscriptGaps(database.db, resolved.sessionId, plan.startSeq);
   const stagedData = stageRetainedTranscriptData(
     database,
     resolved.sessionId,
@@ -460,6 +476,11 @@ export function replaceSqliteTranscriptSuffixInTransaction(
       return row;
     }),
     retainedIdempotencyKeys,
+  );
+  dropTranscriptGaps(
+    database.db,
+    resolved.sessionId,
+    readNextTranscriptSeq(database, resolved.sessionId),
   );
   pruneTranscriptReactionsInTransaction(database, resolved, [...suffixIdentityKeys.keys()]);
   if (stagedData) {
@@ -509,6 +530,22 @@ export function replaceSqliteTranscriptSuffixInTransaction(
         replacementByIdempotencyKey.set(key, row.event_id);
       }
     }
+  }
+  const mayRewriteSharedRows =
+    replacementByIdempotencyKey.size > 0 && mayShareTranscript(database.db, resolved.sessionId);
+  if (mayRewriteSharedRows) {
+    isolateTranscriptEvents(
+      database.db,
+      resolved.sessionId,
+      executeSqliteQuerySync(
+        database.db,
+        db
+          .selectFrom("transcript_event_identities")
+          .select("seq")
+          .where("session_id", "=", resolved.sessionId)
+          .where("event_id", "in", sqliteStringSet([...replacementByIdempotencyKey.values()])),
+      ).rows.map((row) => row.seq),
+    );
   }
   for (const [key, replacementEventId] of replacementByIdempotencyKey) {
     withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(resolved.sessionId)], () =>

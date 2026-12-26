@@ -543,3 +543,8 @@ it.each(forkTurnCases)("reads the turn of a fork with $name", async (testCase) =
     await expectForkTurn(testCase, (run) => run());
   });
 });
+it.each(forkTurnCases)("reads the turn of a shared fork with $name", async (testCase) => {
+  await withOpenClawTestState({ label: "fork-turn" }, async () => {
+    await expectForkTurn(testCase, (run) => run(), true);
+  });
+});

@@ -52,6 +52,7 @@ import {
   readSessionMessageCut,
   SESSION_MESSAGE_CUT_MAX_BYTES,
 } from "./session-message-cut-read.js";
+import { forkSharedSessionAtMessage } from "./session-message-cut-shared.js";
 import type {
   SessionMessageCutIntent,
   SessionMessageCutPreconditions,
@@ -462,6 +463,21 @@ export function mutateSqliteSessionAtMessageInTransaction(
       currentEntry,
       projection,
     );
+  }
+  const shared = currentEntry?.sessionId
+    ? forkSharedSessionAtMessage(
+        database,
+        resolved,
+        { ...params, mode: "fork" },
+        currentEntry,
+        projection?.sourceRepositoryWorkspaceId,
+      )
+    : undefined;
+  if (shared) {
+    if (shared.status === "created") {
+      writeSessionEntry(database, params.targetKey, shared.entry);
+    }
+    return shared;
   }
   const source = currentEntry?.sessionId
     ? readSessionMessageCut(database, currentEntry.sessionId, params.entryId)

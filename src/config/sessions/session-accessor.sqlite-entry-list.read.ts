@@ -1,6 +1,5 @@
 import {
   executeSqliteQuerySync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
@@ -37,6 +36,7 @@ import {
 } from "./session-canonical-key.js";
 import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
 import { resolveDeliveryProvenCanonicalSessionKey } from "./store-entry.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 function captureListingSource(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
@@ -120,7 +120,7 @@ export function listSqliteSessionEntriesFromDatabase(
           const page = scope.cronRetention;
           for (const row of iterateSqliteQuerySync(
             database.db,
-            getNodeSqliteKysely<DB>(database.db)
+            getTranscriptKysely<DB>(database.db)
               .selectFrom("session_nodes")
               .select("session_key")
               .where("session_key", ">", page.afterSessionKey ?? "")
@@ -137,7 +137,7 @@ export function listSqliteSessionEntriesFromDatabase(
         } else {
           for (const row of iterateSqliteQuerySync(
             database.db,
-            getNodeSqliteKysely<DB>(database.db)
+            getTranscriptKysely<DB>(database.db)
               .selectFrom("session_nodes")
               .select("session_key")
               .orderBy("session_key"),

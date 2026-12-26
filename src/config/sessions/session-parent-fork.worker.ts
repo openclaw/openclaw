@@ -61,9 +61,16 @@ import type {
   ParentForkEntryParams,
   ParentForkEntryPreparation,
   ParentForkTailOptions,
+  SharedParentForkRequest,
   SessionForkOperations,
 } from "./session-parent-fork.types.js";
+import {
+  commitSharedSessionFork,
+  decideSharedForkLimit,
+  prepareSharedSessionFork,
+} from "./session-shared-fork.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
+import { newTranscriptStorage } from "./transcript-storage-policy.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 import { mergeSessionEntry } from "./types.js";
 
@@ -131,6 +138,24 @@ export function readParentForkSource(
       input.forkFrom,
     )
   );
+}
+
+export function readSharedParentFork(
+  input: SharedParentForkRequest,
+  { open }: Pick<AgentWorkerOperationContext, "open">,
+) {
+  const database = open();
+  const { limit, ...request } = input;
+  return runSqliteReadSnapshotSync(database.db, () => {
+    const shared = prepareSharedSessionFork(database, request);
+    const decision = shared && limit ? decideSharedForkLimit(database, request, limit) : undefined;
+    if (decision) {
+      return { decision };
+    }
+    return shared && limit
+      ? { ...shared, sharedFork: { ...shared.sharedFork, limit: { maxTokens: limit.maxTokens } } }
+      : shared;
+  });
 }
 
 export function commitParentFork(input: ParentForkCommit, context: AgentWorkerOperationContext) {
@@ -291,22 +316,24 @@ function forkSessionEntryInTransaction(
   if (tailDecision?.status === "skip") {
     return { skip: { decision: tailDecision, base: freshBase, parentEntry: freshParent } };
   }
-  const context = params.contextOnly
-    ? readSqliteParentForkContextSource(writeDatabase, {
-        ...resolved,
-        sessionId: freshParent.sessionId,
-        sessionKey: parentTarget.canonicalKey,
-      })
-    : null;
-  const source =
-    context && hasCliResumeCheckpoints(context, cliSessionBindings)
+  const planSource = () => {
+    const context = params.contextOnly
+      ? readSqliteParentForkContextSource(writeDatabase, {
+          ...resolved,
+          sessionId: freshParent.sessionId,
+          sessionKey: parentTarget.canonicalKey,
+        })
+      : null;
+    return context && hasCliResumeCheckpoints(context, cliSessionBindings)
       ? context
       : planSqliteParentForkSource(writeDatabase, freshParent.sessionId);
+  };
+  const source = tailDecision ? undefined : planSource();
   const decision =
     tailDecision ??
     planParentForkDecision(
       freshParent,
-      estimateParentForkPromptTokens(source, (event) =>
+      estimateParentForkPromptTokens(source ?? null, (event) =>
         hydrateSqliteParentForkEvent(writeDatabase, freshParent.sessionId, event),
       ),
     );
@@ -317,6 +344,7 @@ function forkSessionEntryInTransaction(
     parentEntry: freshParent,
     parentSessionKey: parentTarget.canonicalKey,
     source,
+    planSource,
     targetSessionKey: sessionTarget.canonicalKey,
   });
   if (fork.status !== "created") {
@@ -375,6 +403,7 @@ function forkSqliteParentTranscriptInTransaction(
     parentSessionKey: string;
     forkFrom?: "last-completed";
     source?: ParentForkSourceTranscript | null;
+    planSource?: () => ParentForkSourceTranscript | null;
     parentSessionFile?: string;
     targetSessionId?: string;
     targetSessionKey: string;
@@ -407,13 +436,28 @@ function forkSqliteParentTranscriptInTransaction(
     ensureTranscriptSessionRoot(database, targetScope, Date.now());
     return { status: "created", transcript };
   }
-  const source =
-    params.source === undefined
-      ? ((params.contextOnly
-          ? readThreadContextSource(database, params.parentEntry.sessionId, params.forkFrom)
-          : null) ??
-        planSqliteParentForkSource(database, params.parentEntry.sessionId, params.forkFrom))
-      : params.source;
+  const shared =
+    newTranscriptStorage() === "v2"
+      ? prepareSharedSessionFork(database, {
+          sessionKey: normalizeStoreSessionKey(params.parentSessionKey),
+          sessionId: params.parentEntry.sessionId,
+          parentSessionFile,
+          targetSessionId: sessionId,
+          forkFrom: params.forkFrom,
+        })
+      : undefined;
+  if (shared && !params.enforceTokenLimit) {
+    commitSharedSessionFork(database, targetScope, shared.events, shared.sharedFork);
+    return { status: "created", transcript };
+  }
+  const planSource =
+    params.planSource ??
+    (() =>
+      (params.contextOnly
+        ? readThreadContextSource(database, params.parentEntry.sessionId, params.forkFrom)
+        : null) ??
+      planSqliteParentForkSource(database, params.parentEntry.sessionId, params.forkFrom));
+  const source = params.source === undefined ? planSource() : params.source;
   if (!source) {
     return { status: "failed" };
   }
@@ -422,6 +466,10 @@ function forkSqliteParentTranscriptInTransaction(
   const limitDecision = resolveParentForkLimitDecision(params, source, readEvent);
   if (limitDecision) {
     return { status: "too-large", decision: limitDecision };
+  }
+  if (shared) {
+    commitSharedSessionFork(database, targetScope, shared.events, shared.sharedFork);
+    return { status: "created", transcript };
   }
   appendTranscriptEventsInTransaction(
     database,

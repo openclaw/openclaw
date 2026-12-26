@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
+import { newTranscriptStorage } from "../config/sessions/transcript-storage-policy.js";
 import type { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
@@ -315,6 +316,7 @@ export function createAgentDatabaseNativeGeneration(
       const captured = source.createAdmission({
         attachment: {
           kind: "agent-execution",
+          transcriptStorage: newTranscriptStorage(),
           readCustody: source.readCustody,
           workspaceEvidence: source.workspaceEvidence,
           startupJournal: assertPreparationJournal !== undefined,

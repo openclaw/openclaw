@@ -1015,7 +1015,8 @@ a.worktree-row__owner:focus-visible {
   justify-content: space-between;
 }
 
-.sessions-transcript-search__summary {
+.sessions-transcript-search__summary,
+.sessions-transcript-search__list summary {
   font-size: var(--control-ui-text-sm);
 }
 
@@ -1040,7 +1041,7 @@ a.worktree-row__owner:focus-visible {
   transition: background var(--duration-fast) var(--ease-out);
 }
 
-.sessions-transcript-search__result + .sessions-transcript-search__result {
+.sessions-transcript-search__list > * + * {
   border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 

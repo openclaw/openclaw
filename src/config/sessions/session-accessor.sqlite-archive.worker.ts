@@ -12,11 +12,7 @@ import {
   installDatabaseEngineSelection,
   type DatabaseEngineSelection,
 } from "../../infra/database-engine/context.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  iterateSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { withSqliteDatabaseAdmissionExchange } from "../../infra/sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -79,6 +75,8 @@ import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import type { SqliteArchiveMutationRequest } from "./session-cold-storage-worker.js";
 import type { SessionColdSource } from "./session-cold-storage.types.js";
 import { transcriptEventJsonSql } from "./transcript-payload-read.js";
+import { assertTranscriptV2Coverage } from "./transcript-v2-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type ArchiveWorkerData = (
   | SqliteArchiveOneShotWorkerData
@@ -108,7 +106,8 @@ function* readTranscriptArchiveRows(
     }
     return;
   }
-  const db = getNodeSqliteKysely<TranscriptArchiveDatabase>(database.db);
+  assertTranscriptV2Coverage(database.db, sessionId);
+  const db = getTranscriptKysely<TranscriptArchiveDatabase>(database.db);
   yield* iterateSqliteQuerySync(
     database.db,
     db
@@ -364,7 +363,7 @@ export function publishTranscriptArchiveInWorker(
         ) {
           throw new Error("SQLite archive publication database was replaced");
         }
-        const db = getNodeSqliteKysely<TranscriptArchiveDatabase>(database.db);
+        const db = getTranscriptKysely<TranscriptArchiveDatabase>(database.db);
         return executeSqliteQuerySync(
           database.db,
           db

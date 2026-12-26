@@ -93,6 +93,7 @@ import {
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
+import { transcriptRowOwnerSql } from "./transcript-v2-reads.js";
 
 export type { SessionModelContextLimits } from "./session-history-read.types.js";
 type TranscriptContextSnapshot = {
@@ -436,6 +437,8 @@ export function readSessionTranscriptModelContext(
   return result.found ? result.value : { events: [] };
 }
 
+type ForkAncestor = Record<"id" | "entry", string>;
+
 /** Follows parent links back from an entry, so a compaction inside its turn doesn't hide the turn's input. */
 export function readSessionForkTurnEntries(through: TranscriptEntryAnchor) {
   const resolved = resolveSqliteTranscriptReadScope(through);
@@ -450,22 +453,31 @@ export function readSessionForkTurnEntries(through: TranscriptEntryAnchor) {
     const shown = sql`(CASE WHEN ${jsonNativeFieldsValid(db, entry)} THEN CAST(${excluded} AS TEXT) IN ('1', 'true') END) IS NOT TRUE`;
     const input = sql`(${role} = 'user' AND ${shown} AND ${steered} IS NULL)`;
     const reply = sql`(child.replied IS NOT TRUE AND ${role} = 'assistant' AND ${shown})`;
-    const ancestors = /* kysely-allow-raw: recursive walk. */ sql<Record<"id" | "entry", string>>`(
+    const identities = getSessionKysely(db)
+      .selectFrom("transcript_event_identities")
+      .select(["event_id", "parent_id", "seq", "event_type"])
+      .where("session_id", "=", resolved.sessionId);
+    const owner = transcriptRowOwnerSql(
+      db,
+      resolved.sessionId,
+      /* kysely-allow-raw: fixed alias from the recursive walk below. */ sql.ref("identity.seq"),
+    );
+    const ancestors = /* kysely-allow-raw: recursive walk. transcript-allow-stored-rows: joined by owner. */ sql<ForkAncestor>`(
         SELECT event_id AS id, event_id AS parent_id, seq + 1 AS seq, NULLIF(event_id, event_id) AS entry, FALSE AS replied
-        FROM transcript_event_identities
-        WHERE session_id = ${resolved.sessionId} AND event_id = ${through.entryId}
+        FROM ${identities} AS origin
+        WHERE event_id = ${through.entryId}
         UNION ALL
         SELECT child.parent_id, CASE WHEN ${input} THEN NULL ELSE identity.parent_id END, identity.seq,
           CASE WHEN identity.seq IS NULL THEN ''
             WHEN ${input} OR ${reply} THEN ${entry} END,
           child.replied OR (${reply} AND ${model} <> '' AND ${provider} NOT IN ('', ${OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER}))
         FROM ancestor AS child
-        LEFT JOIN transcript_event_identities AS identity ON identity.session_id = ${resolved.sessionId}
-          AND identity.event_id = child.parent_id AND identity.seq < child.seq
-        LEFT JOIN transcript_events AS event ON event.session_id = identity.session_id AND event.seq = identity.seq
+        LEFT JOIN ${identities} AS identity
+          ON identity.event_id = child.parent_id AND identity.seq < child.seq
+        LEFT JOIN transcript_events AS event ON event.session_id = ${owner} AND event.seq = identity.seq
         WHERE child.parent_id IS NOT NULL
-          AND (identity.seq < (SELECT MAX(seq) FROM transcript_event_identities
-            WHERE session_id = ${resolved.sessionId} AND event_type = 'reset' AND seq <= ${through.rawSeq})) IS NOT TRUE)`;
+          AND (identity.seq < (SELECT MAX(seq) FROM ${identities} AS boundary
+            WHERE event_type = 'reset' AND seq <= ${through.rawSeq})) IS NOT TRUE)`;
     const query = getSessionKysely(db).withRecursive("ancestor", () => ancestors);
     const rows = query.selectFrom("ancestor").selectAll().where("entry", "is not", null);
     return executeSqliteQuerySync(db, rows).rows.map((row) => {
@@ -562,14 +574,14 @@ function withTranscriptContextSnapshot<T>(
           if (through) {
             assertSessionTranscriptContextAnchorInDatabase(database, resolved, through);
           }
-          const base = db
+          const transcriptRows = db
             .selectFrom("transcript_events")
             .where("session_id", "=", resolved.sessionId)
             .$if(fence !== undefined, (query) => query.where("seq", "<", fence!.beforeRawSeq))
             .$if(through !== undefined, (query) => query.where("seq", "<=", through!.rawSeq));
           const header = executeSqliteQueryTakeFirstSync(
             database.db,
-            base
+            transcriptRows
               .select(transcriptEventJsonSql(database.db).as("event_json"))
               .select(
                 transcriptPredicateSql(database.db, "navigation_valid").as("navigation_valid"),
@@ -589,7 +601,7 @@ function withTranscriptContextSnapshot<T>(
             end: number,
             sequences?: number[],
           ): Generator<ModelContextNavigationRow> {
-            const page = base
+            const page = transcriptRows
               .where("seq", ">", after)
               .where("seq", "<=", end)
               .$if(sequences !== undefined, (query) =>
@@ -681,7 +693,7 @@ function withTranscriptContextSnapshot<T>(
           const readPayload = prepareSqliteQuerySync<ContextEntry, { event_json: string }>(
             database.db,
             (parameter) =>
-              base.select(transcriptEventJsonSql(database.db).as("event_json")).where(
+              transcriptRows.select(transcriptEventJsonSql(database.db).as("event_json")).where(
                 "seq",
                 "=",
                 parameter((row) => row.seq),
@@ -700,7 +712,7 @@ function withTranscriptContextSnapshot<T>(
               )) {
                 for (const row of iterateSqliteQuerySync(
                   database.db,
-                  base
+                  transcriptRows
                     .select(["seq", native.as("native")])
                     .where("seq", "in", sqliteNumberSet(batch.map((entry) => entry.seq)))
                     .where((eb) =>
@@ -740,7 +752,7 @@ function withTranscriptContextSnapshot<T>(
             )) {
               for (const row of iterateSqliteQuerySync(
                 database.db,
-                base
+                transcriptRows
                   .select(["seq", native.as("native")])
                   .where("seq", "in", sqliteNumberSet(batch.map((entry) => entry.seq)))
                   .where((eb) => eb.or([eb(summary, "!=", ""), eb.not(native)])),
@@ -809,7 +821,7 @@ function withTranscriptContextSnapshot<T>(
                   ? []
                   : iterateSqliteQuerySync(
                       database.db,
-                      base
+                      transcriptRows
                         .select(transcriptEventJsonSql(database.db).as("event_json"))
                         .where("seq", "in", sqliteNumberSet(batch.map(({ entry }) => entry.seq)))
                         .orderBy("seq", "asc"),
@@ -844,7 +856,7 @@ function withTranscriptContextSnapshot<T>(
                 MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
               )) {
                 const bySeq = new Map(batch.map(({ entry }) => [entry.seq, entry]));
-                const query = base
+                const query = transcriptRows
                   .select((eb) => {
                     const { omitCheckpoint, omission } = modelContextBatchSql(
                       database.db,
@@ -898,7 +910,7 @@ function withTranscriptContextSnapshot<T>(
               });
               for (const batch of chunkItems(native, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
                 const bySeq = new Map(batch.map(({ entry }) => [entry.seq, entry]));
-                const query = base
+                const query = transcriptRows
                   .select((eb) => {
                     const { omitCheckpoint, omission } = modelContextBatchSql(
                       database.db,

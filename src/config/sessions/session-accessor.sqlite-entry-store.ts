@@ -28,6 +28,7 @@ import { readSessionReferenceOwners } from "./session-accessor.sqlite-references
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { parseSessionEntryJson as parseSessionEntryRow } from "./session-accessor.sqlite-status.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
+import { releaseTranscriptRows } from "./transcript-v2-ranges.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export {
@@ -165,6 +166,9 @@ export function deleteSessionEntryRows(
           updatedAt: remainingWindow.updated_at,
         });
       } else {
+        for (const window of windows) {
+          releaseTranscriptRows(database.db, window.session_id);
+        }
         executeSqliteQuerySync(
           database.db,
           db.deleteFrom("session_nodes").where("session_key", "=", sessionKey),

@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonExtractText } from "../../infra/database-engine/json-values.js";
 import {
-  createSqliteQueryCache,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
@@ -32,6 +31,7 @@ import {
   TranscriptReportNavigation,
 } from "./session-transcript-report-policy.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
 type CustomTranscriptSelection = { type: string; candidates: Set<number> };
 
@@ -521,7 +521,7 @@ function* readReportFacts(
   }
 }
 
-const getReportEventReader = createSqliteQueryCache((db: EngineConnection) =>
+const getReportEventReader = createTranscriptQueryCache((db: EngineConnection) =>
   prepareSqliteQueryTakeFirstSync<{ sessionId: string; seq: number }, { event_json: string }>(
     db,
     (parameter) =>

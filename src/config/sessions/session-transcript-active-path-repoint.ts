@@ -2,7 +2,6 @@ import type { InferResult } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
@@ -33,6 +32,7 @@ import {
   isSessionTranscriptSideAppendEntry,
   parseSessionTranscriptTreeEntry,
 } from "./transcript-tree.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type RepointDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -54,7 +54,7 @@ export type SessionTranscriptBranchPathReader = (
 ) => readonly number[] | undefined;
 
 function kysely(db: EngineConnection) {
-  return getNodeSqliteKysely<RepointDatabase>(db);
+  return getTranscriptKysely<RepointDatabase>(db);
 }
 
 function readSideBranchPath(

@@ -10,6 +10,7 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
+  forkSessionEntryFromParentTarget,
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
   replaceSessionEntry,
@@ -823,6 +824,56 @@ test("scope search preserves physical shared-store ownership, agent filters, and
       ok: true,
       payload: { results: [{ sessionKey: key }], sessions: [{ key }] },
     });
+  });
+});
+
+test("names the forks that share a match and hides the ones the viewer cannot open", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("fork-search@example.test").id;
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      session: { transcriptStorage: "v2" },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const parentKey = await seed("main", "original", owner, "needle in shared history");
+    const fork = async (name: string, creator: string, visibility: "shared" | "draft") => {
+      const sessionKey = "agent:main:" + name;
+      const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+      const result = await forkSessionEntryFromParentTarget({
+        agentId: "main",
+        storePath,
+        parentTarget: { canonicalKey: parentKey, storeKeys: [parentKey] },
+        sessionTarget: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        fallbackEntry: { sessionId: "", updatedAt: Date.now() },
+      });
+      expect.assert(result.status === "forked");
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        {
+          displayName: name,
+          visibility,
+          createdActor: { type: "human", source: "profile", id: creator },
+        },
+      );
+      return { sessionKey, sessionId: result.fork.sessionId };
+    };
+    const visible = await fork("visible-fork", owner, "shared");
+    await fork("private-fork", "someone-else", "draft");
+    const result = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "needle",
+      limit: 25,
+      scope: { agentId: "main" },
+    });
+    expect(result.ok, result.error?.message).toBe(true);
+    expect(result.payload?.results).toHaveLength(1);
+    const [hit] = result.payload!.results;
+    const shown = [hit!, ...(hit!.otherForks ?? [])].map(({ sessionKey }) => sessionKey);
+    expect(shown.toSorted()).toEqual([parentKey, visible.sessionKey].toSorted());
+    expect(result.payload?.sessions?.map((row) => [row.key, row.displayName]).toSorted()).toEqual([
+      [parentKey, "original"],
+      [visible.sessionKey, "visible-fork"],
+    ]);
+    expect(JSON.stringify(result.payload)).not.toContain("private-fork");
   });
 });
 

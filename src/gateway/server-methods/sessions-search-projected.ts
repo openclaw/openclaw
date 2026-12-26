@@ -27,6 +27,8 @@ import {
 } from "../session-utils-list.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
+const SEARCH_SESSION_ROW_LIMIT = 25;
+
 export async function searchProjectedSessionTranscripts(params: {
   query: string;
   limit?: number;
@@ -160,12 +162,23 @@ export async function searchProjectedSessionTranscripts(params: {
       }
       const hits = matchingHits(current, pages);
       const matches = hits.slice(0, limit);
-      const matchedRows = new Set(matches.map(({ row }) => row));
       type HitRow = (typeof matches)[number]["row"];
+      const forks = matches.flatMap(({ hit, row }) =>
+        (hit.otherForks ?? []).flatMap(({ sessionKey, sessionId }) => {
+          const fork = current.stores.get(row.storeTarget.storePath)?.rows.get(sessionKey);
+          return fork ? [{ hit: { sessionId }, row: fork }] : [];
+        }),
+      );
+      const matchedRows = new Set(
+        [...new Set([...matches, ...forks].map(({ row }) => row))].slice(
+          0,
+          SEARCH_SESSION_ROW_LIMIT,
+        ),
+      );
       const untitledByStore = new Map<SessionStoreTarget, HitRow[]>();
       const rowsWithCurrentHits = new Set(
-        matches
-          .filter(({ hit, row }) => hit.sessionId === row.entry.sessionId)
+        [...matches, ...forks]
+          .filter(({ hit, row }) => matchedRows.has(row) && hit.sessionId === row.entry.sessionId)
           .map(({ row }) => row),
       );
       for (const row of rowsWithCurrentHits) {

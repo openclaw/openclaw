@@ -18,7 +18,10 @@ function readColdArchiveNames(database: DatabaseSync): string[] {
   if (!tableExists(database, "session_transcript_cold_archives")) {
     return [];
   }
-  const db = getNodeSqliteKysely<DB>(database);
+  const db =
+    getNodeSqliteKysely<
+      Pick<DB, "session_transcript_cold_archives" | "session_transcript_cold_archive_chunks">
+    >(database);
   let query = db
     .selectFrom("session_transcript_cold_archives as archive")
     .select("archive.archive_name")

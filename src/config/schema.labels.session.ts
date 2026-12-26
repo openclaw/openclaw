@@ -22,6 +22,7 @@ export const SESSION_FIELD_LABELS: Record<string, string> = {
   "session.resetByType.thread": "Session Reset (Thread)",
   "session.resetByChannel": "Session Reset by Channel",
   "session.store": "Session Store Path",
+  "session.transcriptStorage": "Session Transcript Storage Format",
   "session.mainKey": "Session Main Key",
   "session.communication": "Session Communication Defaults",
   "session.communication.send": "Send Messages to Other Sessions",

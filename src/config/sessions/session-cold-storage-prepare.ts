@@ -6,7 +6,6 @@ import { requireDirectorySync, syncDirectorySync } from "../../infra/directory-d
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
@@ -44,7 +43,10 @@ import {
   selectSessionColdBatch,
 } from "./session-cold-storage-selection.js";
 import { selectSessionTranscriptFtsRows } from "./session-transcript-fts.js";
-import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { transcriptEventJsonSql } from "./transcript-payload-read.js";
+import { selectInheritedSearchRows } from "./transcript-v2-ranges.js";
+import { assertTranscriptV2Coverage, hasTranscriptV2Storage } from "./transcript-v2-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 async function prepareExternalization(
   input: SessionColdBatchInput,
@@ -55,7 +57,7 @@ async function prepareExternalization(
     (database) =>
       executeSqliteQuerySync(
         database.db,
-        getNodeSqliteKysely<DB>(database.db)
+        getTranscriptKysely<DB>(database.db)
           .selectFrom("session_transcript_cold_archives")
           .selectAll()
           .where("session_id", "=", expected.session_id),
@@ -92,7 +94,7 @@ async function prepareExternalization(
           (database) =>
             executeSqliteQueryTakeFirstSync(
               database.db,
-              getNodeSqliteKysely<DB>(database.db)
+              getTranscriptKysely<DB>(database.db)
                 .selectFrom("session_transcript_cold_archive_chunks")
                 .select("archive_blob")
                 .where("session_id", "=", archive.session_id)
@@ -237,7 +239,7 @@ export async function prepareSessionColdBatchInWorker(
 
 function readLargestSessionColdEvent(plan: SessionColdPlan): number {
   const opened = withOpenClawAgentDatabaseReadOnly((database) => {
-    const db = getNodeSqliteKysely<DB>(database.db);
+    const db = getTranscriptKysely<DB>(database.db);
     const sizes = executeSqliteQueryTakeFirstSync(
       database.db,
       db
@@ -262,7 +264,7 @@ function readLargestSessionColdEvent(plan: SessionColdPlan): number {
       !isPostgresSqlConnection(database.db) &&
       executeSqliteQueryTakeFirstSync(
         database.db,
-        getNodeSqliteKysely<{ pragma_encoding: { encoding: string } }>(database.db)
+        getTranscriptKysely<{ pragma_encoding: { encoding: string } }>(database.db)
           .selectFrom("pragma_encoding")
           .select("encoding"),
       )?.encoding !== "UTF-8";
@@ -321,7 +323,8 @@ function prepareSessionColdArchiveInWorker(
           ) {
             throw new Error("Transcript changed before cold archive preparation");
           }
-          const db = getNodeSqliteKysely<DB>(database.db);
+          assertTranscriptV2Coverage(database.db, plan.sessionId);
+          const db = getTranscriptKysely<DB>(database.db);
           const encodeRange = (sequences: number[]): void => {
             const firstSeq = sequences[0]!;
             const lastSeq = sequences.at(-1)!;
@@ -440,6 +443,14 @@ function prepareSessionColdArchiveInWorker(
                 ),
               )) {
                 write(sessionColdRecordSchema.parse({ kind: "fts", row }));
+              }
+              if (hasTranscriptV2Storage(database.db)) {
+                for (const row of iterateSqliteQuerySync(
+                  database.db,
+                  selectInheritedSearchRows(database.db, plan.sessionId, firstSeq, lastSeq + 1),
+                )) {
+                  write(sessionColdRecordSchema.parse({ kind: "fts", row }));
+                }
               }
             } catch (error) {
               if (!(error instanceof ColdArchiveLimitError) || sequences.length === 1) {

@@ -1,6 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
   createVisibleAssistantResultEventMatcher,
@@ -57,6 +57,7 @@ import type {
   SessionTranscriptReportReadResult,
 } from "./session-transcript-worker.types.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export function readSessionColdStorageInventoryInWorker(
   options: OpenClawAgentDatabaseOptions,
@@ -108,7 +109,7 @@ function hasCurrentSessionColdActiveProjection(
   database: Pick<OpenClawAgentDatabase, "db">,
   archive: Omit<SessionColdArchive, "archive_blob">,
 ): boolean | undefined {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const index = executeSqliteQueryTakeFirstSync(
     database.db,
     db

@@ -90,7 +90,7 @@ export function readSessionTranscriptRunInputVisibilityFromProjection(
   const keptPositions =
     /* kysely-allow-raw: Bind the exact retained display positions without SQLite's variable limit. */
     sql<number>`(SELECT CAST(value AS BIGINT) FROM ${jsonArrayElements(db, sql.val(JSON.stringify(visible.kept)))})`;
-  const userInputs = selectActiveTranscriptEventRows(projection.database)
+  const userInputs = selectActiveTranscriptEventRows(projection.database, "metadata")
     .select([
       "active.message_position",
       transcriptPredicateSql(projection.database.db, "navigation_valid", "event").as(

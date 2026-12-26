@@ -26,6 +26,7 @@ import {
 import { assertCurrentAgentSchemaMetadata } from "./openclaw-agent-db-schema-read.js";
 import { createAgentPostgresMigrations } from "./openclaw-agent-postgres-migrations.js";
 import { agentTranscriptSearchSchema } from "./openclaw-agent-search-schema.js";
+import { TRANSCRIPT_V2_POSTGRES_FRAGMENT } from "./openclaw-agent-transcript-v2-schema.js";
 import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import { agentPostgresRuntime } from "./postgres-schema.generated/agent-runtime.js";
 import { agentSearchPostgresRuntime } from "./postgres-schema.generated/agent-search-runtime.js";
@@ -85,6 +86,7 @@ export const agentEngineSchema: StoreSchema & { postgres: string } = {
   postgresVectorDecoderVersion: 2,
   postgresVectorSearchVersion: 2,
   postgresTextSearchVersion: 3,
+  postgresFragments: [TRANSCRIPT_V2_POSTGRES_FRAGMENT],
   search: agentTranscriptSearchSchema,
   get postgresMigrations() {
     const value = createAgentPostgresMigrations(agentEngineSchema.postgres);

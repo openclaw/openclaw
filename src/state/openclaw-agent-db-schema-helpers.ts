@@ -150,7 +150,7 @@ export function repairAndAssertOpenClawAgentV16Validity(
   }
   const rows = iterateSqliteQuerySync(
     db,
-    getNodeSqliteKysely<DB>(db)
+    getNodeSqliteKysely<Pick<DB, "session_nodes">>(db)
       .selectFrom("session_nodes")
       .select(["current_session_id", "entry_json", "updated_at"]),
   );

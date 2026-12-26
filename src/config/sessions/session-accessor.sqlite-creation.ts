@@ -189,16 +189,18 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
           return { ok: false, error: created.error, phase: "entry" };
         }
         const owner = options.resolveOwnerAssignment?.();
+        const { sessionId } = created.entry;
         const preparedTranscript = created.transcriptEvents
           ? {
               sessionKey: normalizedKey,
-              sessionId: created.entry.sessionId,
+              sessionId,
               events: created.transcriptEvents,
+              ...(created.sharedFork ? { sharedFork: created.sharedFork } : {}),
             }
           : undefined;
         const initialization = {
           sessionKey: normalizedKey,
-          sessionId: created.entry.sessionId,
+          sessionId,
           cwd: options.cwd,
         };
         const separateHeader = source.kind === "native" || legacyKeys.length > 0;
@@ -220,7 +222,7 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
                   env: scope.env,
                   storePath: scope.path,
                   sessionKey: normalizedKey,
-                  sessionId: created.entry.sessionId,
+                  sessionId,
                 });
                 await runExclusiveSqliteSessionWrite(
                   transcriptScope,

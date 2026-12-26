@@ -56,6 +56,7 @@ import {
   createTranscriptPayloadUpdater,
   prepareTranscriptPayload,
 } from "./transcript-payload.js";
+import { appendSharedFork } from "./transcript-v2-fork.test-support.js";
 import { withSessionTranscriptWriteAssertion } from "./transcript-write-context.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "./types.js";
 import { CURRENT_SESSION_VERSION } from "./version.js";
@@ -297,9 +298,9 @@ describe("SQLite report payload selection", () => {
     expect(selectReport).toHaveBeenCalledExactlyOnceWith(undefined);
   });
 
-  function prepareReport(customTypes: string[] = [], customRunId?: string) {
+  function prepareReport(customTypes: string[] = [], customRunId?: string, target = scope) {
     const database = agentDatabase();
-    const resolved = resolveSqliteTranscriptScope(scope);
+    const resolved = resolveSqliteTranscriptScope(target);
     const counter = trackSqliteStatementExecutions(nativeDatabase(), ["events"], (sql) =>
       sql.includes('"transcript_events"') ? "events" : null,
     );
@@ -314,6 +315,24 @@ describe("SQLite report payload selection", () => {
       counter.restore();
     }
   }
+
+  it("finds a report that a shared fork inherited", async () => {
+    setRuntimeConfigSnapshot({ session: { transcriptStorage: "v2" } });
+    await seedReports();
+    const fork = { ...scope, sessionKey: "agent:main:reports-fork", sessionId: "reports-fork" };
+    await upsertSessionEntryCore(fork, { sessionId: fork.sessionId, updatedAt: 1 });
+    appendSharedFork(
+      agentDatabase(),
+      scope.sessionId,
+      resolveSqliteTranscriptScope(fork),
+      { ...header, id: fork.sessionId },
+      5,
+    );
+    expect(prepareReport(["status"], undefined, fork)).toMatchObject({
+      appendParentId: "tail",
+      latest: selected,
+    });
+  });
 
   it("finds a saved report and its append parent in a compacted chat without reading messages", async () => {
     const message = (index: number, parentId: string | null) =>
