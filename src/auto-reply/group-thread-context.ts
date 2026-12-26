@@ -90,6 +90,11 @@ export function withGroupThreadTurn<T>(scope: GroupThreadScope, run: () => Promi
   });
 }
 
+export function bindGroupThreadTurn(): (<T>(run: () => Promise<T>) => Promise<T>) | undefined {
+  const scope = turns.getStore();
+  return scope?.active ? (run) => turns.run(scope, run) : undefined;
+}
+
 function currentScope(): GroupThreadScope | undefined {
   const scope = turns.getStore();
   return scope?.active ? scope : undefined;

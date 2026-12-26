@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
-import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
+import {
+  buildRealtimeVoiceAgentCancelProviderResult,
+  isRealtimeVoiceAgentCancelRequest,
+} from "../../../talk/agent-run-control-shared.js";
 import { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
@@ -27,6 +30,7 @@ import {
   submitRealtimeAgentConsultWorkingResponse,
 } from "./forced-consults.js";
 import { resolveTalkRealtimeRelayPresentation } from "./issues.js";
+import { RelayLateResults } from "./late-results.js";
 import {
   adoptTalkRealtimeRelaySession,
   cancelTalkRealtimeRelayProviderToolCall,
@@ -309,6 +313,7 @@ export function createTalkRealtimeRelaySession(
             Math.min(offset + RELAY_OUTPUT_AUDIO_FRAME_BYTES, audio.byteLength),
           );
           playbackTurnId = outputTurnId;
+          outputOwnership.heardTurnId = outputTurnId;
           emit(
             {
               type: "audio",
@@ -485,6 +490,9 @@ export function createTalkRealtimeRelaySession(
         emit(transcriptEvent);
         return;
       }
+      if (role === "user" && final && !relay.harness.isLikelyAssistantEchoTranscript(text)) {
+        relay.lateResults.resume();
+      }
       const outputTurnId = role === "assistant" ? outputOwnership.resolve(true) : undefined;
       if (role === "assistant" && !outputTurnId) {
         return;
@@ -504,6 +512,9 @@ export function createTalkRealtimeRelaySession(
         const question = text.trim();
         if (relay.harness.isLikelyAssistantEchoTranscript(question)) {
           return;
+        }
+        if (isRealtimeVoiceAgentCancelRequest(question)) {
+          relay.lateResults.discard();
         }
         if (runControl.handleSpoken(question)) {
           return;
@@ -641,6 +652,8 @@ export function createTalkRealtimeRelaySession(
     }
     void closeRelaySession(active, "error");
   };
+  const lateResults = new RelayLateResults(getActiveRelay);
+  outputOwnership.onIdle = () => lateResults.onIdle();
   const relay: RelaySession = {
     getToolAuthorityOverlay: consultRunner.getToolAuthorityOverlay,
     id: relaySessionId,
@@ -676,6 +689,7 @@ export function createTalkRealtimeRelaySession(
     toolResultEpoch: 0,
     speech,
     steeredReplies: new Map(),
+    lateResults,
     ...(params.cfg ? { voiceConfig: params.cfg } : {}),
     voiceSessionCreated: false,
     voiceTranscriptSeq: 0,

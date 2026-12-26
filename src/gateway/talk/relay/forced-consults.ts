@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+  buildRealtimeVoiceAgentConsultSpeechPrompt,
   buildRealtimeVoiceAgentConsultWorkingResponse,
 } from "../../../talk/agent-consult-tool.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
@@ -35,15 +36,6 @@ const FORCED_CONSULT_CHECKING_PROMPT = [
   "Briefly tell the person that you are checking with OpenClaw.",
   "Do not answer the request yet. Wait for the OpenClaw result before giving the actual answer.",
 ].join(" ");
-
-function buildForcedConsultSpeechPrompt(text: string): string {
-  return [
-    "OpenClaw finished checking. Speak this result naturally and concisely.",
-    "Do not mention tool calls, JSON, or internal routing.",
-    "",
-    text,
-  ].join("\n");
-}
 
 export function buildLaterReplySpeechPrompt(text: string): string {
   return [
@@ -316,6 +308,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
   params: {
     result: unknown;
     options?: RealtimeVoiceToolResultOptions;
+    onAccepted?: () => void;
   },
 ): void | Promise<void> {
   const callId = forcedConsult.id;
@@ -401,7 +394,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
     const isOpen = !session.toolCalls.isAgentCompleted(callId);
     const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
     if (isOpen && !suppressResponse && text && (!hasNativeCalls || providerOptions)) {
-      session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text));
+      session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text));
     }
     session.harness.forcedConsults.markDelivered(forcedConsult);
     clearRelayAgentToolCall(session, callId);
@@ -415,5 +408,6 @@ export function submitForcedTalkRealtimeRelayToolResult(
       forced: true,
       final: true,
     });
+    params.onAccepted?.();
   });
 }

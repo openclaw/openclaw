@@ -701,6 +701,13 @@ describe("openrouter video generation provider", () => {
     }
   });
 
+  it("names the submitted job when a status check times out", async () => {
+    postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
+    fetchMock.mockRejectedValueOnce(new DOMException("request timed out", "TimeoutError"));
+
+    await expect(generateVideo()).rejects.toThrow("job-123");
+  });
+
   it("does not forward auth headers to cross-origin polling URLs", async () => {
     postMock.mockResolvedValue(
       releasedJson({

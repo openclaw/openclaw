@@ -8,7 +8,7 @@ import type { CronRunLogEntry } from "../../cron/run-log-types.js";
 import { danger } from "../../globals.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
@@ -133,7 +133,7 @@ export function registerCronSimpleCommands(cron: Command) {
             printCronJson(res);
             if (name === "disable" && process.stderr.isTTY) {
               process.stderr.write(
-                `Note: 'openclaw cron list' hides disabled jobs by default. Use 'openclaw cron list --all' to see this job, or 'openclaw cron enable <id>' to re-enable it.\n`,
+                `Note: '${formatRecoveryCommand("openclaw cron list")}' hides disabled jobs by default. Use '${formatRecoveryCommand("openclaw cron list --all")}' to see this job, or '${formatRecoveryCommand("openclaw cron enable <id>")}' to re-enable it.\n`,
               );
             }
             if (method === "cron.update") {
@@ -165,7 +165,8 @@ export function registerCronSimpleCommands(cron: Command) {
             printCronJson(enrichCronJsonWithStatus(job));
             return;
           }
-          printCronShow(job, defaultRuntime, { deliveryPreview });
+          const schedulerDisabled = await warnIfCronSchedulerDisabled(opts);
+          printCronShow(job, defaultRuntime, { deliveryPreview, schedulerDisabled });
         } catch (err) {
           handleCronCliError(err);
         }

@@ -1666,6 +1666,7 @@ describe("keep-warm eligibility", () => {
   ] as const)("gives $name its slot: $slot", async (scenario) => {
     const row = { ...slotDefaults, ...scenario };
     await withSessionState("keep-warm-slot", async ({ scope, state: fixtureState }) => {
+      const reads = vi.spyOn(SessionManager, "openModelContextAsync");
       const recovered = promptCacheKeepWarmState.recovered;
       promptCacheKeepWarmState.recovered = true;
       promptCacheKeepWarmState.candidates.clear();
@@ -2293,6 +2294,10 @@ describe("keep-warm eligibility", () => {
             expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           }
         }
+        // A read without either option loads everything behind the last compaction.
+        expect(
+          reads.mock.calls.filter(([, options]) => !options?.limits && !options?.forkRead),
+        ).toEqual([]);
         if ("persists" in row) {
           // The held summary is stored on the row, so a Gateway restart holds it again.
           const stillHeld = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");

@@ -108,8 +108,10 @@ export class TalkRealtimeRelayOutputOwnership {
   outputGeneration = 0;
   turnId?: string;
   responseId?: string;
+  heardTurnId?: string;
   drain?: { promise: Promise<void>; resolve: () => void };
   private cancelledTerminal?: { responseId?: string };
+  onIdle?: () => void;
 
   constructor(
     private readonly activeTurnId: () => string | undefined,
@@ -188,10 +190,14 @@ export class TalkRealtimeRelayOutputOwnership {
       (this.mode === "exact-response" &&
         (this.phase === "unowned" || this.responseId !== responseId))
     ) {
+      if (!cancellationEvent && this.phase === "unowned" && !responseId) {
+        queueMicrotask(() => this.onIdle?.());
+      }
       return "ignore";
     }
     this.drain?.resolve();
     Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
+    queueMicrotask(() => this.onIdle?.());
     return cancelled ? "cancelled" : "completed";
   }
 
@@ -268,6 +274,8 @@ export type RelayAgentRunRegistration = {
   run: RelayAgentRun;
   onSessionIdChanged?: (sessionId: string) => void;
   isCurrent: (phase?: "active" | "completion") => boolean;
+  isRunning: () => boolean;
+  onEnded: (report: () => void) => void;
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
@@ -311,6 +319,16 @@ export type RelaySession = {
   toolResultEpoch: number;
   speech: RelaySpeechQueue;
   steeredReplies: Map<string, SteeredReplies>;
+  lateResults: {
+    follow: (runId: string) => void;
+    settle: (
+      registration: RelayAgentRunRegistration | undefined,
+      result: unknown,
+    ) => { result: unknown; onAccepted?: () => void };
+    discard: () => void;
+    resume: () => void;
+    close: () => void;
+  };
   voiceConfig?: OpenClawConfig;
   voiceSessionSource?: ClientVoiceSessionSource;
   voiceSessionCreated: boolean;
@@ -532,6 +550,7 @@ export function resetTalkRealtimeRelayContinuity(
 ): TalkEvent | undefined {
   session.toolResultEpoch += 1;
   stopSteeredReplies(session);
+  session.lateResults.discard();
   const retiredCallIds = new Set<string>([
     ...session.activeAgentToolCalls.keys(),
     ...session.toolCalls.cancelledCallIds(),
