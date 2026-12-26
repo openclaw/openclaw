@@ -231,6 +231,78 @@ it("keeps an uncanonicalized alias-name cap fail-closed for exec", async () => {
   expect(result.kind === "error" ? result.error : "").toContain("exec is not defined");
 });
 
+it.each([
+  {
+    name: "an unconditional trigger call",
+    script: 'await exec({ command: "printf must-not-run" }); return { fire: false };',
+    toolName: "exec",
+    code: "invalid_input",
+    payload: false,
+  },
+  {
+    name: "a conditional trigger call that reaches runtime",
+    script:
+      'if (Date.now() > 0) { await exec({ command: "printf must-not-run" }); } return { fire: false };',
+    toolName: "exec",
+    code: "invalid_input",
+    payload: false,
+  },
+  {
+    name: "a bare tool-name reference without a call",
+    script: "return { fire: read === true };",
+    toolName: "read",
+    code: "invalid_input",
+    payload: false,
+  },
+  {
+    name: "a standalone script payload call",
+    script: 'await exec({ command: "printf must-not-run" }); return {};',
+    toolName: "exec",
+    code: "invalid_input",
+    payload: true,
+  },
+  {
+    name: "an unknown identifier",
+    script: "await definitely_not_a_tool({}); return { fire: false };",
+    toolName: "definitely_not_a_tool",
+    code: "internal_error",
+    payload: false,
+  },
+  {
+    name: "a self-thrown ReferenceError with extra message text",
+    script: 'throw new ReferenceError("read is not defined in the input record");',
+    toolName: "read",
+    code: "internal_error",
+    payload: false,
+  },
+] as const)(
+  "keeps empty-grant $name failures diagnostic without prescribing a grant (#227448)",
+  async ({ script, toolName, code, payload }) => {
+    const run = payload ? execPayload() : execEvaluator("gateway");
+
+    const result = await run({
+      ...INPUT,
+      script,
+      toolsAllow: [],
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+    });
+
+    expect(result).toMatchObject({ kind: "error", code });
+    const error = result.kind === "error" ? result.error : "";
+    expect(error.startsWith(`ReferenceError: ${toolName} is not defined`)).toBe(true);
+    expect(error).toContain("at openclaw-code-mode:user.js");
+    if (code === "invalid_input") {
+      expect(
+        error.endsWith(
+          `payload.toolsAllow is empty, so no tools are available to the script. If you meant to call the "${toolName}" tool, check payload.toolsAllow.`,
+        ),
+      ).toBe(true);
+    } else {
+      expect(error).not.toContain("toolsAllow");
+    }
+  },
+);
+
 it("projects typed exec details into trigger scripts without content wrappers", async () => {
   const evaluate = execEvaluator("gateway");
 

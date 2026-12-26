@@ -262,23 +262,37 @@ describe.each(["trigger", "payload"] as const)("wrapped %s refusals", (source) =
   );
 });
 
-it.each(["trigger", "payload"] as const)(
-  "keeps the legacy hash for a source refusal inside a typed %s failure",
-  (source) => {
+it.each([
+  { source: "trigger", grant: false },
+  { source: "payload", grant: false },
+  { source: "trigger", grant: true },
+  { source: "payload", grant: true },
+] as const)(
+  "keeps the legacy hash inside a typed $source failure when only the diagnostic changes (empty grant: $grant)",
+  ({ source, grant }) => {
     const { job, apply } = outcomeFixture(startedAt);
-    const legacy = new CronOperatorSourceError(
-      new Error(
-        "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
-      ),
-    ).message;
-    const current = new CronOperatorSourceError(new OperatorRefusalError("sign-in-ended")).message;
-    const details = cronScriptFailureMetadata(source, "internal_error");
     const diagnostic = " | Synthetic detail";
-    const legacyError = formatCronScriptFailure(source, "internal_error", legacy + diagnostic);
-    const currentError = formatCronScriptFailure(source, "internal_error", current + diagnostic);
-    apply({ status: "error", error: legacyError, ...details });
+    const grantReference = "ReferenceError: read is not defined\n    at openclaw-code-mode:user.js";
+    const legacy = grant
+      ? grantReference
+      : new CronOperatorSourceError(
+          new Error(
+            "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
+          ),
+        ).message + diagnostic;
+    const current = grant
+      ? `${grantReference}\npayload.toolsAllow is empty, so no tools are available to the script. If you meant to call the "read" tool, check payload.toolsAllow.`
+      : new CronOperatorSourceError(new OperatorRefusalError("sign-in-ended")).message + diagnostic;
+    const code = grant ? ("invalid_input" as const) : ("internal_error" as const);
+    const legacyError = formatCronScriptFailure(source, "internal_error", legacy);
+    const currentError = formatCronScriptFailure(source, code, current);
+    apply({
+      status: "error",
+      error: legacyError,
+      ...cronScriptFailureMetadata(source, "internal_error"),
+    });
     const signature = job.state.failureAlertIncident?.signature;
-    apply({ status: "error", error: currentError, ...details });
+    apply({ status: "error", error: currentError, ...cronScriptFailureMetadata(source, code) });
     expect(job.state.failureAlertIncident?.signature).toBe(signature);
     expect(job.state.lastError).toBe(currentError);
   },

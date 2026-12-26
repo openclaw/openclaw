@@ -34,6 +34,7 @@ import {
   resolveScheduledToolPolicyContext,
   type ScheduledToolPolicyContext,
 } from "../agents/scheduled-tool-policy.js";
+import { isKnownCoreToolId } from "../agents/tool-catalog.js";
 import {
   clearToolSearchCatalog,
   createToolSearchCatalogRef,
@@ -70,6 +71,7 @@ import {
   type CronScheduledToolCallerOrigin,
 } from "./scheduled-tool-policy.js";
 import { assertCronScriptToolScopes, authorizeCronScriptTools } from "./script-activation.js";
+import { EMPTY_GRANT_TOOLS_ALLOW_HINT } from "./script-failure.js";
 import {
   DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS,
   DEFAULT_CRON_SCRIPT_TOOL_BUDGET,
@@ -104,6 +106,26 @@ const HEADLESS_TRIGGER_WALL_CLOCK_MS = 30_000;
 const HEADLESS_TRIGGER_TOOL_BUDGET = 5;
 const MIN_TRIGGER_PREPARATION_TIMEOUT_MS = 120_000;
 const CRON_SCRIPT_MCP_CLEANUP_GRACE_MS = 1_000;
+
+const UNDEFINED_REFERENCE_ERROR = /^ReferenceError:\s*(\S+)\s+is not defined(?=\n|$)/;
+
+function classifyEmptyGrantReferenceError(
+  error: string,
+  toolsAllow: string[] | undefined,
+): { code: "invalid_input"; error: string } | undefined {
+  if (!Array.isArray(toolsAllow) || toolsAllow.length !== 0) {
+    return undefined;
+  }
+  const match = error.match(UNDEFINED_REFERENCE_ERROR);
+  const toolName = match?.[1];
+  if (!toolName || !isKnownCoreToolId(toolName)) {
+    return undefined;
+  }
+  return {
+    code: "invalid_input",
+    error: `${error}${EMPTY_GRANT_TOOLS_ALLOW_HINT} If you meant to call the "${toolName}" tool, check payload.toolsAllow.`,
+  };
+}
 
 type AssertTriggerCodesCoverHeadless = [CodeModeFailureCode | "tool_budget_exceeded"] extends [
   CronTriggerFailureCode,
@@ -649,9 +671,11 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           signal: evaluationScope.signal,
         });
         if (result.status === "failed") {
+          const reclassified = classifyEmptyGrantReferenceError(result.error, toolsAllow);
           return scriptFailure(
-            mcpUnavailable ? `${result.error} (${mcpUnavailable})` : result.error,
-            result.code,
+            reclassified?.error ??
+              (mcpUnavailable ? `${result.error} (${mcpUnavailable})` : result.error),
+            reclassified?.code ?? result.code,
           );
         }
         assertActive();

@@ -33,7 +33,7 @@ import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { cronRefusalHashInput } from "../operator-source-error.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
-import { formatCronScriptFailure } from "../script-failure.js";
+import { EMPTY_GRANT_TOOLS_ALLOW_HINT, formatCronScriptFailure } from "../script-failure.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
   CronAuthRecovery,
@@ -548,8 +548,16 @@ function failureIncident(params: {
   failureNotificationDetail?: CronFailureNotificationDetail;
   route: ResolvedFailureAlert;
 }): FailureAlertSignal {
-  const cause =
-    params.errorReason ?? params.failureNotificationDetail ?? cronFailureHashInput(params.error);
+  const detail = params.failureNotificationDetail;
+  // The empty-grant reclassification only changes the stored diagnostic; hash it under the
+  // legacy internal_error identity so upgrades keep the incident, streak, and pending retry.
+  const hashDetail =
+    detail?.kind === "script-failure" &&
+    detail.code === "invalid_input" &&
+    params.error?.includes(EMPTY_GRANT_TOOLS_ALLOW_HINT)
+      ? { ...detail, code: "internal_error" as const }
+      : detail;
+  const cause = params.errorReason ?? hashDetail ?? cronFailureHashInput(params.error);
   const scope = failureRecoveryScope(params.failureNotificationDetail);
   return {
     signature: sha256Hex(
@@ -575,6 +583,19 @@ function cronFailureHashInput(
 ): string | undefined {
   // The typed script incident is already stable. Preserve legacy streak inputs without
   // changing the error stored in job state or history.
+  if (detail?.kind === "script-failure" && detail.code === "invalid_input" && error) {
+    const hintAt = error.indexOf(EMPTY_GRANT_TOOLS_ALLOW_HINT);
+    const prefix = formatCronScriptFailure(detail.source, detail.code, "");
+    if (hintAt >= prefix.length && error.startsWith(prefix)) {
+      return cronRefusalHashInput(
+        formatCronScriptFailure(
+          detail.source,
+          "internal_error",
+          error.slice(prefix.length, hintAt),
+        ),
+      );
+    }
+  }
   if (detail?.kind === "script-failure" && detail.code === "internal_error" && error) {
     const prefix = formatCronScriptFailure(detail.source, detail.code, "");
     if (error.startsWith(prefix)) {

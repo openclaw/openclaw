@@ -9,6 +9,9 @@ type CronScriptFailureSource = Extract<
   { kind: "script-failure" }
 >["source"];
 
+export const EMPTY_GRANT_TOOLS_ALLOW_HINT =
+  "\npayload.toolsAllow is empty, so no tools are available to the script.";
+
 export function formatCronScriptFailure(
   source: CronScriptFailureSource,
   code: CronTriggerFailureCode,
