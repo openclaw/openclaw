@@ -507,12 +507,12 @@ suite.define(() => {
             queryCount += 2 + extraSearches;
             await capture(filename, palette, [input, visibleResults === 0 ? emptyState : results]);
             expect(searches).toHaveLength(2 + extraSearches);
-            expect(searches.at(-1)).toMatchObject({
+            expect(searches[1]).toMatchObject({
               params: { query, limit: 25, scope: { ...scope, archived: true } },
               ok: true,
               resultCount: 0,
             });
-            for (const retry of searches.slice(1, -1)) {
+            for (const retry of searches.slice(2)) {
               expect(retry.params.scope).toEqual(scope);
             }
             const response = searches[0]!;

@@ -729,6 +729,52 @@ describe("CommandPalette search", () => {
     expect(queryAll(".cmd-palette__item-title")[0]?.textContent).toBe("Pets");
   });
 
+  it.each(["typo retry", "archive refresh"])(
+    "opens the archived message while waiting for a %s",
+    async (pending) => {
+      const refresh = pending === "archive refresh";
+      const delayed = createDeferred<unknown>();
+      const trip = createSessionResult("agent:main:trip", "Island trip");
+      trip.sessions[0]!.archived = true;
+      let refreshing = false;
+      const { palette, context } = await mountSearch({
+        methods: ["sessions.search"],
+        request: (method, params) => {
+          if (method !== "sessions.search" || !isRecord(params)) {
+            return { models: [] };
+          }
+          if (isRecord(params.scope) && params.scope.archived) {
+            return refreshing ? delayed.promise : transcriptResult(trip, "Last ferry");
+          }
+          return params.query === "last ferry" ? { results: [], sessions: [] } : delayed.promise;
+        },
+      });
+      const active = createSessionResult("agent:main:tickets", "Last ferry tickets");
+      context.sessions.list = async (options) =>
+        refresh && !options?.archivedFilter ? active : { ...active, sessions: [], count: 0 };
+      try {
+        await searchPalette(palette, "last ferry");
+        const input = paletteInput(palette);
+        if (refresh) {
+          pressKey(input, "ArrowDown");
+          await palette.updateComplete;
+          refreshing = true;
+          setInputValue(input, "last ferry ");
+          await settlePalette(palette);
+        }
+        expectActive(palette, findPaletteOption(palette, "Island trip")!);
+        pressKey(input, "Enter");
+        expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
+          pathname: "/chat/main/trip",
+          search: "?message=message&transcript=trip",
+          hash: "#hit=entry",
+        });
+      } finally {
+        delayed.resolve({ results: [], sessions: [] });
+      }
+    },
+  );
+
   it.each(["success", "failure", "late title"] as const)(
     "keeps live results and the keyboard choice when archived search ends with %s",
     async (outcome) => {

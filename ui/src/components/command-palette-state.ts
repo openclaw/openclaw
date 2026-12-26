@@ -718,9 +718,15 @@ export class CommandPaletteState {
         this.finishVisibleSearch();
       }
       let transcriptResult: Awaited<typeof transcriptSearch> | undefined;
-      let archivedMessages: typeof transcriptResult = null;
+      let archivedMessages: typeof transcriptResult;
       let archivedRows: typeof visibleRows | undefined;
+      const refreshingArchive = this.sessionItems.some(
+        (item) => item.id === this.activeId && item.messageHit && item.session?.archived,
+      );
       const publish = () => {
+        if (refreshingArchive && archivedMessages === undefined) {
+          return;
+        }
         this.sessionItems = buildCommandPaletteSessionItems({
           ...live,
           transcriptResult: transcriptResult ?? null,
@@ -740,8 +746,18 @@ export class CommandPaletteState {
         }
       });
       transcriptResult = await transcriptSearch;
+      if (!isCurrent()) {
+        return;
+      }
+      publish();
+      const archiveSearch = messages(search, true).then((page) => {
+        archivedMessages = page;
+        if (isCurrent() && (refreshingArchive || page?.results.length)) {
+          publish();
+        }
+        return page;
+      });
       if (
-        isCurrent() &&
         !this.sessionSearchFailed &&
         !visibleRows.length &&
         transcriptResult &&
@@ -749,29 +765,23 @@ export class CommandPaletteState {
         !transcriptResult.indexing &&
         !transcriptResult.truncated
       ) {
-        if (archivedRows?.length) {
-          publish();
-        }
         const words = await searchPaletteWords(search, reads.titles, (query) => messages(query));
-        if (words) {
+        if (isCurrent() && words) {
           live.visibleRows = words.visibleRows;
           live.visibleKeys = new Set(words.visibleRows.map((row) => row.key));
           transcriptResult = words.transcriptResult;
+          publish();
         }
       }
       if (!isCurrent()) {
         return;
       }
       this.sessionTitleRead = { promise: archivedTitles };
-      publish();
-      archivedMessages = await messages(search, true);
+      this.changed();
+      const pages = [transcriptResult, await archiveSearch];
       if (!isCurrent()) {
         return;
       }
-      if (archivedMessages?.results.length) {
-        publish();
-      }
-      const pages = [transcriptResult, archivedMessages];
       const hasHits = pages.some((page) => page?.results.length);
       this.sessionSearchPartial = pages.includes(null);
       this.sessionSearchIndexing = pages.some((page) => page?.indexing);
