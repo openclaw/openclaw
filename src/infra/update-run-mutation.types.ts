@@ -32,11 +32,12 @@ export type UpdateRunPhasePatch = UpdateRunPatch & { step?: UpdateRunStep };
 /**
  * `settlePluginConvergence` is never stored: a plugins step carrying it settles an owed
  * plugin-convergence step, even when a plugin then failed to load. Steps with reload targets carry it only after the serving Gateway
- * confirmed loading every target (gateway-trial.ts).
+ * confirmed loading every target (gateway-trial.ts). `loadWarningOnly` is never stored either: such a failed step owes nothing.
  */
 export type UpdateRunStepInput = UpdateRunStep & {
   reason?: string;
   settlePluginConvergence?: boolean;
+  loadWarningOnly?: true;
 };
 
 export type UpdateRunWriteInput = {

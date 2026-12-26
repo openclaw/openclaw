@@ -836,6 +836,82 @@ it.each([true, false])(
   },
 );
 
+it.each(["load failure", "failed update", "waiting reload"] as const)(
+  "records only real plugin debt on an already finished run (%s)",
+  async (outcome) => {
+    await useState("openclaw-boot-plugin-finished-run-");
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writes.finishUpdateRunAsync(run.runId, {
+      status: "succeeded",
+      after: { version: VERSION },
+    });
+    const registry = createEmptyPluginRegistry();
+    if (outcome === "load failure") {
+      registry.plugins.push(
+        createPluginRecord({ id: "my-plugin", status: "error", activated: true, enabled: true }),
+      );
+    }
+    setActivePluginRegistry(registry, "unloaded", "default");
+    onTestFinished(resetPluginRuntimeStateForTest);
+    const targets = [{ pluginId: "example", installHash: "1".repeat(64) }];
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(
+        createPostCorePluginUpdateResult(
+          outcome === "failed update"
+            ? {
+                status: "warning",
+                npm: {
+                  changed: false,
+                  outcomes: [{ pluginId: "example", status: "error", message: "Not found." }],
+                },
+              }
+            : { status: "ok", changed: true, reloadTargets: targets },
+        ),
+      ),
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    const refusal = new GatewayProtocolRequestError({
+      code: "UNAVAILABLE",
+      message: "Admitted plugin work did not settle",
+      details: { retryActivation: true, runtime: { phase: "drain", committed: false } },
+    });
+    retainGatewayResponsePayload(refusal, undefined);
+    const reload = vi.fn().mockRejectedValueOnce(refusal);
+    vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(reload);
+    await writeTrial({
+      ...trialFor(run.runId, "committed"),
+      version: VERSION,
+      outcome: { status: "succeeded", at: Date.now() },
+    });
+
+    await bootReady();
+    await Promise.all(backgroundWork);
+
+    const failed = outcome === "failed update";
+    expect(reload).toHaveBeenCalledTimes(failed ? 0 : 1);
+    const finished = (await getUpdateRunAsync(run.runId))!;
+    expect(renderUpdateRunSummary(finished).includes("my-plugin didn't load")).toBe(
+      outcome === "load failure",
+    );
+    expect(selectUpdateOwedSteps([finished]).map(({ id }) => id)).toEqual(
+      failed ? ["plugin-convergence"] : [],
+    );
+    expect(owesAutomaticPluginRetry([finished], VERSION)).toBe(failed);
+    const retry = await writes.createUpdateRunAsync({
+      trigger: "campaign",
+      before: { version: VERSION },
+      target: { version: VERSION },
+    });
+    await writes.finishUpdateRunAsync(retry.runId, { status: "failed", reason: "plugins" });
+    expect(owesAutomaticPluginRetry(await listUpdateRunsAsync({ limit: 5 }), VERSION)).toBe(false);
+  },
+);
+
 it("keeps an earlier plugin update failure until a retry confirms recovery", async () => {
   await useState("openclaw-trial-plugin-earlier-failure-");
   openOpenClawStateDatabase({ env: process.env });

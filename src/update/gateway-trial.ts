@@ -214,7 +214,7 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       await recordUpdateRunStepAsync(trial.runId, {
         step: "plugins",
         status: "failed",
-        endedAtMs: Date.now(),
+        loadWarningOnly: true,
         failureFacts: [createPluginMaintenanceRetry("load", notLoaded).fact],
         detail: `Plugins not loaded: ${notLoaded.join(", ")}.`,
       });

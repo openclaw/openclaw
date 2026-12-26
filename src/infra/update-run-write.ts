@@ -78,7 +78,7 @@ export function applyUpdateRunPhase(
 
 export function applyUpdateRunStep(
   record: UpdateRunRecord,
-  { reason, settlePluginConvergence, ...step }: UpdateRunStepInput,
+  { reason, settlePluginConvergence, loadWarningOnly, ...step }: UpdateRunStepInput,
 ): void {
   const settle = () => {
     if (settlePluginConvergence && step.step === "plugins") {
@@ -108,6 +108,7 @@ export function applyUpdateRunStep(
       step.step === "plugins" &&
       step.status === "failed" &&
       !settlePluginConvergence &&
+      !loadWarningOnly &&
       updateRunOwesSteps(record)
     ) {
       const cause = [step.detail?.trim().split("\n").at(-1), step.failureFacts?.[0]?.message];
