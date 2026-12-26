@@ -475,6 +475,7 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
               if (
                 !moveIntent &&
                 !request.automatic &&
+                !(failure instanceof WorkerTunnelOwnerDisconnectedError) &&
                 !isRetryableWorkspaceFenceError(failure) &&
                 !options.isShuttingDown?.() &&
                 !wasAccepted()
@@ -487,6 +488,7 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                     recovery.assertCurrent();
                     reauthorize?.();
                   },
+                  authorize: () => reauthorize?.(),
                 }).catch((releaseError: unknown) => {
                   log.warn(
                     `Stop with unsaved device files failed: ${boundedWorkerError(releaseError)}`,

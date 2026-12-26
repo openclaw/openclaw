@@ -115,26 +115,34 @@ function expectFilesStay({ service, environmentId }: PairedDevice) {
 
 type PairedDevice = Awaited<ReturnType<typeof pairedDevice>>;
 
-it.each([{ offline: false }, { offline: true }])(
-  "stops a chat whose device files cannot be saved and discards them (offline: $offline)",
-  async ({ offline }) => {
-    const device = await pairedDevice({ offline });
-    const { harness, placements, active } = device;
+it("stops a chat whose device files cannot be saved and discards them", async () => {
+  const device = await pairedDevice();
+  const { harness, placements, active } = device;
 
-    await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({
-      state: "reclaimed",
-      turnClaim: null,
-    });
+  await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({
+    state: "reclaimed",
+    turnClaim: null,
+  });
 
-    expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
-    expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        unsaved: { directory: active.remoteWorkspaceDir, chat: "stopped" },
-      }),
-    );
-    expectFilesDiscarded(device);
-  },
-);
+  expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+  expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      unsaved: { directory: active.remoteWorkspaceDir, chat: "stopped" },
+    }),
+  );
+  expectFilesDiscarded(device);
+});
+
+it("keeps the device files when the device is offline during Stop", async () => {
+  const device = await pairedDevice({ offline: true });
+
+  await expect(device.harness.service.reclaim(REQUEST)).rejects.toThrow();
+
+  expect(device.harness.reportWorkspaceResultRecoveryFailure).not.toHaveBeenCalledWith(
+    expect.objectContaining({ unsaved: expect.anything() }),
+  );
+  expectFilesStay(device);
+});
 
 async function leaveSaveFromBeforeRestart({ placements, active }: PairedDevice) {
   const claim = await placements.claimTurn(placementClaim(active, "unfinished-turn"));
@@ -143,8 +151,8 @@ async function leaveSaveFromBeforeRestart({ placements, active }: PairedDevice) 
   await placements.clearLocalTurnClaimsAfterRestartAsync();
 }
 
-it("stops a chat whose save from before a restart the offline device cannot finish", async () => {
-  const device = await pairedDevice({ offline: true });
+it("stops a chat whose save from before a restart cannot finish", async () => {
+  const device = await pairedDevice();
   await leaveSaveFromBeforeRestart(device);
 
   await expect(device.harness.service.reclaim(REQUEST)).resolves.toMatchObject({

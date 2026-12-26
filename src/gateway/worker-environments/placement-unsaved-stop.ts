@@ -35,6 +35,7 @@ async function findUnfinishedSave(
 async function releaseUnsavedPlacement(
   deps: Pick<UnsavedStopDeps, "placements">,
   sessionId: string,
+  authorize: () => void,
 ): Promise<ReclaimedPlacement> {
   const { placements } = deps;
   let current = await placements.getAsync(sessionId);
@@ -45,25 +46,35 @@ async function releaseUnsavedPlacement(
     }
     const pending = await findPendingResult(deps, sessionId);
     if (pending && claim) {
-      await placements.cancelWorkspaceResultAndReleaseTurn(claim, { reason: "save-failed" });
+      await placements.cancelWorkspaceResultAndReleaseTurn(
+        claim,
+        { reason: "save-failed" },
+        authorize,
+      );
     } else if (pending) {
-      await placements.abandonWorkspaceResult(pending);
+      await placements.abandonWorkspaceResult(pending, authorize);
     }
-    current = await placements.startReconcile({
-      sessionId,
-      environmentId: current.environmentId,
-      ownerEpoch: current.activeOwnerEpoch,
-      expectedGeneration: current.generation,
-      requireUnclaimed: true,
-    });
+    current = await placements.startReconcile(
+      {
+        sessionId,
+        environmentId: current.environmentId,
+        ownerEpoch: current.activeOwnerEpoch,
+        expectedGeneration: current.generation,
+        requireUnclaimed: true,
+      },
+      authorize,
+    );
   }
   if (current?.state === "reconciling") {
-    current = await placements.transition({
-      sessionId,
-      from: "reconciling",
-      to: "reclaimed",
-      expectedGeneration: current.generation,
-    });
+    current = await placements.transition(
+      {
+        sessionId,
+        from: "reconciling",
+        to: "reclaimed",
+        expectedGeneration: current.generation,
+      },
+      authorize,
+    );
   }
   if (current?.state !== "reclaimed") {
     throw new Error(`Session ${sessionId} did not finish stopping`);
@@ -78,6 +89,7 @@ export async function discardUnsavedDeviceWorkspace(
     recovery: Pick<PreparedWorkerWorkspaceRecovery, "reportFailure">;
     error: unknown;
     assertCurrent: () => void;
+    authorize: () => void;
   },
 ): Promise<ReclaimedPlacement | undefined> {
   const { environments } = deps;
@@ -99,7 +111,7 @@ export async function discardUnsavedDeviceWorkspace(
       .catch((error: unknown) => {
         log.warn(`Unsaved workspace notice failed: ${boundedWorkerError(error)}`);
       });
-    const reclaimed = await releaseUnsavedPlacement(deps, placement.sessionId);
+    const reclaimed = await releaseUnsavedPlacement(deps, placement.sessionId, params.authorize);
     await environments.reclaim(placement.environmentId).catch((error: unknown) => {
       log.warn(`Device worker cleanup will retry: ${boundedWorkerError(error)}`);
     });
