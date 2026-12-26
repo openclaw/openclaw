@@ -7,7 +7,11 @@ import { readMcpConnectAction } from "../agents/mcp-connect-action.js";
 import { isExecLikeToolName } from "../agents/tool-error-summary.js";
 import { readAutomationToolCreation } from "../chat/automation-job-result.js";
 import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-render.js";
-import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
+import {
+  isSteeringInterruptedExec,
+  isToolCallContentType,
+  isToolResultContentType,
+} from "../chat/tool-content.js";
 import {
   MAX_TOOL_APPROVAL_REVIEWS,
   normalizeToolApprovalReview,
@@ -62,6 +66,11 @@ export function projectToolResultDetails(
       projected.nodeId = record.nodeId;
     }
     projected.status = record.status;
+  }
+  if (isSteeringInterruptedExec(name, record)) {
+    projected.status = "interrupted";
+    projected.reason = "user_steer";
+    projected.partialResult = { status: "running" };
   }
   if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {
     projected.browserDownload = true;

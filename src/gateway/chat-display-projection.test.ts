@@ -680,6 +680,51 @@ it.each([
   },
 );
 
+it.each([
+  { toolName: "exec", reason: "user_steer", status: "running", interrupted: true },
+  { toolName: "bash", reason: "user_steer", status: "running", interrupted: true },
+  { toolName: "exec", reason: "abort", status: "running", interrupted: false },
+  { toolName: "exec", reason: "user_steer", status: "failed", interrupted: false },
+  { toolName: "read", reason: "user_steer", status: "running", interrupted: false },
+])(
+  "projects only the bounded exec steering receipt ($toolName $reason $status)",
+  ({ toolName, reason, status, interrupted }) => {
+    const result = toolResult(toolName, { content: "Command output", isError: true });
+    const input = toolRows({
+      ...result,
+      details: {
+        status: "interrupted",
+        reason,
+        partialResult: { status, aggregated: "private output", sessionId: "private-process-id" },
+      },
+    });
+    const projected = interrupted
+      ? {
+          ...result,
+          details: {
+            status: "interrupted",
+            reason: "user_steer",
+            partialResult: { status: "running" },
+          },
+        }
+      : result;
+    expect(sanitizeChatHistoryMessages(input, 256)).toEqual(toolRows(projected));
+  },
+);
+
+it.each([
+  { partialResult: { status: "running", exitCode: 7 } },
+  { partialResult: { status: "running", exit_code: 7 } },
+  { exit_code: 7, partialResult: { status: "running" } },
+])("does not project steering as the reason for an exited command (%j)", (details) => {
+  const result = toolResult("exec", { content: "Command output", isError: true });
+  const input = toolRows({
+    ...result,
+    details: { status: "interrupted", reason: "user_steer", ...details },
+  });
+  expect(sanitizeChatHistoryMessages(input, 256)).toEqual(toolRows(result));
+});
+
 it.each([{ maxChars: 32 }, { maxChars: 8_000, toolResultMaxChars: 32 }])(
   "caps nested output once, preserves literal text, and removes private media (%j)",
   (options) => {
