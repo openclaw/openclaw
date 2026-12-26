@@ -84,6 +84,13 @@ pauses.
 A shell `exec` inside a cell waits for most of the remaining time (`tools.codeMode.timeoutMs`, 10 seconds
 by default). After that, it returns a process handle and continues in the background.
 
+A cell can return `completed` while shell commands are still running. One entry in `warnings` gives the
+number of running sessions and the first three `sessionId` values. It excludes commands launched as
+detached services with `background: true` after any `before_tool_call` changes.
+
+Do not rerun those commands. If the native `process` tool is available, use `poll` or `log` with each
+`sessionId` to check the results. If more than three sessions are running, use `process list` to see the rest.
+
 A Gateway restart ends the cell. OpenClaw does not run it again; the agent checks the transcript and the
 current state first. See [Restart recovery](/gateway/restart-recovery).
 
