@@ -452,7 +452,10 @@ export async function maybeRepairGatewayServiceConfig(
     !definitionRepair &&
     !installationDrift &&
     (auditUi.isPreservedLaunchdTimeoutWarning(audit) ||
-      auditUi.isBlockedMallocArenaMaxWarning(audit))
+      auditUi.isAdvisoryMallocArenaMaxWarning(audit, {
+        serviceLayout,
+        expectedLayout,
+      }))
   ) {
     return cfg;
   }

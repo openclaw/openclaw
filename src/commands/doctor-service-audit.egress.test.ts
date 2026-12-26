@@ -8,7 +8,7 @@ import {
   canRepairRuntime,
   formatGatewayServiceRepairPreview,
   hasRepairableServiceDefinitionDrift,
-  isBlockedMallocArenaMaxWarning,
+  isAdvisoryMallocArenaMaxWarning,
   isOperatorOwnedServiceIssue,
   isServiceDefinitionOnlyRepair,
   isServiceInstallationOnlyRepair,
@@ -309,54 +309,148 @@ describe("Doctor systemd MALLOC_ARENA_MAX repair", () => {
     expect(managedOnlyAllocator.environmentValueSources).toEqual({ PATH: "inline" });
   });
 
-  it("treats allocator-only warnings alongside unknown edits or inspection errors as blocked", () => {
+  it("treats allocator-only warnings as advisory on source installs, non-package layouts, or blocked audits", () => {
     const unknownEdit = {
       kind: "unknown-edit" as const,
       key: "Service.MemoryMax",
       reason: "The installer would replace a custom directive in the managed unit.",
       message: "Custom systemd Service.MemoryMax; not changed.",
     };
+    const packageLayout = {
+      serviceLayout: { entrypointSourceCheckout: false },
+      expectedLayout: { entrypointSourceCheckout: false, packageRootReal: "/pkg/openclaw" },
+    };
+    const sourceCheckoutLayout = {
+      serviceLayout: { entrypointSourceCheckout: true },
+      expectedLayout: { entrypointSourceCheckout: true, packageRootReal: "/repo/openclaw" },
+    };
     expect(
-      isBlockedMallocArenaMaxWarning({
+      isAdvisoryMallocArenaMaxWarning({
         ok: false,
         issues: [issue],
         definitionDrift: [unknownEdit, drift],
       }),
     ).toBe(true);
     expect(
-      isBlockedMallocArenaMaxWarning({
+      isAdvisoryMallocArenaMaxWarning({
         ok: false,
         issues: [issue],
         definitionDriftError: "Systemd definition inspection could not be completed.",
       }),
     ).toBe(true);
     expect(
-      isBlockedMallocArenaMaxWarning({
+      isAdvisoryMallocArenaMaxWarning(
+        {
+          ok: false,
+          issues: [issue],
+          definitionDrift: [drift],
+        },
+        sourceCheckoutLayout,
+      ),
+    ).toBe(true);
+    expect(
+      isAdvisoryMallocArenaMaxWarning(
+        {
+          ok: false,
+          issues: [issue],
+          definitionDrift: [drift],
+        },
+        {
+          serviceLayout: { entrypointSourceCheckout: true },
+          expectedLayout: { entrypointSourceCheckout: false, packageRootReal: "/pkg/openclaw" },
+        },
+      ),
+    ).toBe(true);
+    expect(
+      isAdvisoryMallocArenaMaxWarning(
+        {
+          ok: false,
+          issues: [issue],
+          definitionDrift: [drift],
+        },
+        {
+          serviceLayout: {},
+          expectedLayout: {},
+        },
+      ),
+    ).toBe(true);
+    expect(
+      isAdvisoryMallocArenaMaxWarning(
+        {
+          ok: false,
+          issues: [
+            issue,
+            {
+              code: SERVICE_AUDIT_CODES.gatewayRuntimeProbeFailed,
+              message: "Gateway service Node runtime check failed.",
+              level: "recommended",
+            },
+          ],
+          definitionDrift: [drift],
+        },
+        packageLayout,
+      ),
+    ).toBe(true);
+    expect(
+      isAdvisoryMallocArenaMaxWarning({
         ok: false,
         issues: [issue],
         definitionDrift: [drift],
       }),
     ).toBe(false);
     expect(
-      isBlockedMallocArenaMaxWarning({
-        ok: false,
-        issues: [
-          issue,
-          {
-            code: SERVICE_AUDIT_CODES.systemdKillModeControlGroup,
-            message: "KillMode=mixed is required",
-            level: "recommended",
-          },
-        ],
-        definitionDrift: [unknownEdit, drift],
-      }),
+      isAdvisoryMallocArenaMaxWarning(
+        {
+          ok: false,
+          issues: [issue],
+          definitionDrift: [drift],
+        },
+        packageLayout,
+      ),
     ).toBe(false);
     expect(
-      isBlockedMallocArenaMaxWarning({
-        ok: true,
-        issues: [],
-        definitionDrift: [unknownEdit],
-      }),
+      isAdvisoryMallocArenaMaxWarning(
+        {
+          ok: false,
+          issues: [
+            issue,
+            {
+              code: SERVICE_AUDIT_CODES.systemdKillModeControlGroup,
+              message: "KillMode=mixed is required",
+              level: "recommended",
+            },
+          ],
+          definitionDrift: [unknownEdit, drift],
+        },
+        sourceCheckoutLayout,
+      ),
+    ).toBe(false);
+    expect(
+      isAdvisoryMallocArenaMaxWarning(
+        {
+          ok: false,
+          issues: [
+            issue,
+            {
+              code: SERVICE_AUDIT_CODES.gatewayTokenEmbedded,
+              message: "Gateway service embeds OPENCLAW_GATEWAY_TOKEN and should be reinstalled.",
+              level: "recommended",
+            },
+          ],
+          definitionDrift: [drift],
+        },
+        sourceCheckoutLayout,
+      ),
+    ).toBe(false);
+    expect(
+      isAdvisoryMallocArenaMaxWarning(
+        {
+          ok: true,
+          issues: [],
+          definitionDrift: [unknownEdit],
+        },
+        sourceCheckoutLayout,
+      ),
     ).toBe(false);
   });
 

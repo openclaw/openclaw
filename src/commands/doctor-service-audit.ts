@@ -260,14 +260,34 @@ export function isPreservedLaunchdTimeoutWarning(audit: ServiceConfigAudit): boo
   );
 }
 
-export function isBlockedMallocArenaMaxWarning(audit: ServiceConfigAudit): boolean {
-  return (
+export function isAdvisoryMallocArenaMaxWarning(
+  audit: ServiceConfigAudit,
+  layouts?: {
+    serviceLayout?: Pick<GatewayServiceLayoutSummary, "entrypointSourceCheckout">;
+    expectedLayout?: Pick<
+      GatewayServiceLayoutSummary,
+      "entrypointSourceCheckout" | "packageRootReal"
+    >;
+  },
+): boolean {
+  const hasOnlyAllocatorIssues =
     audit.issues.length > 0 &&
+    audit.issues.some((issue) => issue.code === SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing) &&
     audit.issues.every(
-      (issue) => issue.code === SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
-    ) &&
-    (audit.definitionDriftError !== undefined ||
-      audit.definitionDrift?.some((finding) => finding.kind === "unknown-edit") === true)
+      (issue) =>
+        issue.code === SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayRuntimeProbeFailed,
+    );
+  if (!hasOnlyAllocatorIssues) {
+    return false;
+  }
+  return (
+    audit.definitionDriftError !== undefined ||
+    audit.definitionDrift?.some((finding) => finding.kind === "unknown-edit") === true ||
+    audit.issues.some((issue) => issue.code === SERVICE_AUDIT_CODES.gatewayRuntimeProbeFailed) ||
+    layouts?.expectedLayout?.entrypointSourceCheckout === true ||
+    layouts?.serviceLayout?.entrypointSourceCheckout === true ||
+    (layouts !== undefined && !layouts.expectedLayout?.packageRootReal)
   );
 }
 

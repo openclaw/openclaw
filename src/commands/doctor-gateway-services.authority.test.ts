@@ -730,4 +730,245 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
       ]);
     },
   );
+
+  it.each([undefined, "gitproof"] as const)(
+    "keeps allocator-only findings advisory in interactive doctor --fix on Linux Git release-launcher installs (profile=%s)",
+    async (profile) => {
+      state = await createOpenClawTestState({ prefix: "doctor-git-launcher-malloc-" });
+      const { root, home } = state;
+      const stateDir = profile ? path.join(home, `.openclaw-${profile}`) : state.stateDir;
+      const configPath = path.join(stateDir, "openclaw.json");
+      await fs.mkdir(stateDir, { recursive: true, mode: 0o700 });
+      await fs.chmod(stateDir, 0o700);
+      const unitName = profile ? `openclaw-gateway-${profile}.service` : "openclaw-gateway.service";
+      const unitPath = path.join(home, ".config/systemd/user", unitName);
+      const systemUnits = path.join(root, "system-units");
+      const runtimeDir = path.join(root, "runtime");
+      const busAddress = `unix:path=${runtimeDir}/bus`;
+      const gitPrefix = path.join(stateDir, "git-install");
+      const releaseRoot = path.join(gitPrefix, "releases", "git-r1", "openclaw");
+      const releaseEntrypoint = path.join(releaseRoot, "dist", "index.js");
+      const launcherPath = path.join(gitPrefix, "openclaw-launcher.mjs");
+      const cliNode = path.join(root, "current/bin/node");
+      await fs.mkdir(path.dirname(unitPath), { recursive: true, mode: 0o755 });
+      await fs.mkdir(systemUnits, { mode: 0o755 });
+      await fs.mkdir(runtimeDir, { mode: 0o700 });
+      await fs.mkdir(path.dirname(cliNode), { recursive: true });
+      await fs.writeFile(cliNode, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
+      for (const directory of [".git", "src", "extensions", "dist"]) {
+        await fs.mkdir(path.join(releaseRoot, directory), { recursive: true });
+      }
+      await fs.writeFile(
+        path.join(releaseRoot, "package.json"),
+        JSON.stringify({ name: "openclaw", version: "2026.12.25" }),
+        "utf8",
+      );
+      await fs.writeFile(releaseEntrypoint, "export {};\n", "utf8");
+      await fs.symlink(
+        path.join("releases", "git-r1", "openclaw"),
+        path.join(gitPrefix, "openclaw"),
+      );
+      await fs.writeFile(launcherPath, "// git release launcher\n", "utf8");
+
+      const cfg: OpenClawConfig = {
+        gateway: {
+          mode: "local",
+          port: 18789,
+          auth: { mode: "token", token: existingToken },
+        },
+        plugins: { enabled: false },
+      };
+      await fs.writeFile(configPath, `${JSON.stringify(cfg, null, 2)}\n`, { mode: 0o600 });
+
+      const programArguments = [cliNode, launcherPath, "gateway", "--port", "18789"];
+      const environment = {
+        HOME: home,
+        ...(profile ? { OPENCLAW_PROFILE: profile } : {}),
+        PATH: [
+          path.dirname(cliNode),
+          path.join(home, ".local/bin"),
+          path.join(home, ".npm-global/bin"),
+          path.join(home, "bin"),
+          path.join(home, ".nix-profile/bin"),
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+        ].join(":"),
+      };
+      const originalUnit = buildSystemdUnit({
+        description: profile
+          ? `OpenClaw Gateway (profile: ${profile}, v2026.12.25)`
+          : "OpenClaw Gateway (v2026.12.25)",
+        programArguments,
+        environment,
+      });
+      await fs.writeFile(unitPath, originalUnit, { mode: 0o644 });
+      await seedCompletedRuntimePinMigration({
+        ...state.env,
+        OPENCLAW_STATE_DIR: stateDir,
+        ...(profile ? { OPENCLAW_PROFILE: profile } : {}),
+      });
+
+      mockDoctorServicePlatform("linux");
+      const originalStdinIsTTY = process.stdin.isTTY;
+      Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+      vi.spyOn(process, "execPath", "get").mockReturnValue(cliNode);
+      vi.spyOn(process, "versions", "get").mockReturnValue({
+        ...process.versions,
+        node: "24.24.0",
+        bun: undefined,
+      });
+      vi.spyOn(process, "argv", "get").mockReturnValue([cliNode, launcherPath]);
+      vi.spyOn(packageRootResolver, "resolveOpenClawPackageRoot").mockResolvedValue(releaseRoot);
+      vi.spyOn(os, "homedir").mockReturnValue(home);
+      vi.spyOn(os, "userInfo").mockReturnValue({
+        homedir: home,
+        username: "doctor-fixture",
+        uid: process.geteuid!(),
+        gid: process.getegid!(),
+        shell: "/bin/sh",
+      });
+
+      const nativeActions: string[] = [];
+      edges.runtimeProbe.mockResolvedValue({
+        stdout: JSON.stringify({
+          nodeVersion: "24.24.0",
+          sqliteVersion: "3.51.3",
+          sqliteProbe: { available: true, version: "3.51.3", text: true, blob: true, json: true },
+        }),
+        stderr: "",
+      });
+      edges.command.mockImplementation(async (argv) => {
+        const [binary, ...args] = argv;
+        const action = ["daemon-reload", "enable", "reset-failed", "restart", "stop"].find((verb) =>
+          isDeepStrictEqual(
+            args,
+            verb === "daemon-reload" ? ["--user", verb] : ["--user", verb, unitName],
+          ),
+        );
+        let stdout = "";
+        if (
+          binary === "busctl" &&
+          isDeepStrictEqual(args, [
+            "--user",
+            "--auto-start=no",
+            "get-property",
+            "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+            "Version",
+          ])
+        ) {
+          stdout = 's "255.4-1ubuntu8"\n';
+        } else if (binary === "busctl") {
+          stdout =
+            args.includes("LoadUnit") || args.includes("GetUnit")
+              ? JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/fixture"] })
+              : args.includes("org.freedesktop.systemd1.Unit")
+                ? buildSystemdUnitPropertyOutput({ fragmentPath: unitPath })
+                : buildSystemdManagerPropertyOutput({
+                    programArguments,
+                    environment: Object.entries(environment).map(
+                      ([key, value]) => `${key}=${value}`,
+                    ),
+                  });
+        } else if (binary === "systemctl" && args.includes("--property=LoadState")) {
+          stdout = "not-found\n";
+        } else if (binary === "systemctl" && args.includes("--property=UnitPath")) {
+          stdout = `${systemUnits}\n`;
+        } else if (binary === "systemctl" && args.includes("show")) {
+          stdout = [
+            "LoadState=loaded",
+            "Delegate=yes",
+            "DelegateSubgroup=gateway",
+            "After=network-online.target",
+            "Wants=network-online.target",
+            "RestartUSec=5s",
+            "KillMode=mixed",
+            "TimeoutStopUSec=5min 30s",
+            "",
+          ].join("\n");
+        } else if (binary === "systemctl" && args.includes("show-environment")) {
+          stdout = "";
+        } else if (binary === "systemctl" && args.includes("status")) {
+          stdout = "running\n";
+        } else if (binary === "systemctl" && args.includes("is-enabled")) {
+          stdout = "enabled\n";
+        } else if (binary === "systemctl" && args.includes("is-active")) {
+          stdout = "active\n";
+        } else if (binary === "systemctl" && action) {
+          nativeActions.push(action);
+        } else {
+          throw new Error(`Unexpected fixture process: ${argv.join(" ")}`);
+        }
+        return { stdout, stderr: "", code: 0, signal: null, killed: false, termination: "exit" };
+      });
+
+      const errors: string[] = [];
+      const runtime: RuntimeEnv = {
+        log: vi.fn(),
+        error: (...args) => {
+          errors.push(args.map(String).join(" "));
+        },
+        exit: vi.fn(),
+      };
+      const prompter = createDoctorPrompter({ runtime, options: { repair: true } });
+      const confirmSpy = vi.spyOn(prompter, "confirmRuntimeRepair").mockResolvedValue(true);
+
+      try {
+        await withEnvAsync(
+          {
+            HOME: home,
+            USERPROFILE: home,
+            USER: "doctor-fixture",
+            LOGNAME: "doctor-fixture",
+            SUDO_USER: undefined,
+            XDG_CONFIG_HOME: undefined,
+            XDG_RUNTIME_DIR: runtimeDir,
+            DBUS_SESSION_BUS_ADDRESS: busAddress,
+            OPENCLAW_HOME: undefined,
+            OPENCLAW_STATE_DIR: undefined,
+            OPENCLAW_CONFIG_PATH: undefined,
+            OPENCLAW_PROFILE: profile,
+            OPENCLAW_CONTAINER_HINT: undefined,
+            OPENCLAW_SYSTEMD_UNIT: undefined,
+            OPENCLAW_SERVICE_KIND: undefined,
+            OPENCLAW_NIX_MODE: undefined,
+            OPENCLAW_SUPERVISOR_MODE: undefined,
+            OPENCLAW_SERVICE_REPAIR_POLICY: undefined,
+            OPENCLAW_GATEWAY_TOKEN: undefined,
+            OPENCLAW_GATEWAY_PASSWORD: undefined,
+            OPENCLAW_GATEWAY_PORT: undefined,
+            OPENCLAW_WRAPPER: undefined,
+            OPENCLAW_UPDATE_IN_PROGRESS: undefined,
+            OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_SERVICE_REPAIR: undefined,
+          },
+          async () => {
+            await maybeRepairGatewayServiceConfig(cfg, "local", runtime, prompter, {
+              async writeConfig(nextConfig) {
+                return nextConfig;
+              },
+            });
+          },
+        );
+      } finally {
+        Object.defineProperty(process.stdin, "isTTY", {
+          value: originalStdinIsTTY,
+          configurable: true,
+        });
+      }
+
+      const expectedInstallCmd = profile
+        ? `openclaw --profile ${profile} gateway install --force`
+        : "openclaw gateway install --force";
+      const diagnostics = edges.note.mock.calls.map(([message]) => message).join("\n");
+      expect(errors).toEqual([]);
+      expect(diagnostics).toContain("MALLOC_ARENA_MAX");
+      expect(diagnostics).toContain(`\`${expectedInstallCmd}\``);
+      expect(diagnostics).not.toContain("MALLOC_ARENA_MAX: not set ->");
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(nativeActions).toEqual([]);
+      await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(originalUnit);
+    },
+  );
 });
