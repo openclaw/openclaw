@@ -30,25 +30,39 @@ export function captureSessionMessageAdmission(
       if (!isRecord(facts) || facts.kind !== "session-message") {
         return request;
       }
-      assertCurrent();
-      if (facts.check === "pending") {
-        if (!pendingInput) {
-          throw new Error("Session message has no captured pending input owner");
+      const runCheck = (check: unknown, authority: unknown) => {
+        assertCurrent();
+        if (check === "pending") {
+          if (!pendingInput) {
+            throw new Error("Session message has no captured pending input owner");
+          }
+          pendingInput.assertCurrent(
+            // SAFETY: This bound worker alone produces the session-message grant.
+            (authority ?? undefined) as SessionPendingInputAuthorityFacts | undefined,
+            authority === null ? undefined : assertCurrent,
+          );
+        } else if (check === "fresh") {
+          if (!controls?.beforeFreshMessageCommit) {
+            throw new Error("Session message has no captured fresh-message assertion");
+          }
+          controls.beforeFreshMessageCommit();
+        } else if (check !== undefined) {
+          throw new Error("Session message requested an invalid admission check");
         }
-        pendingInput.assertCurrent(
-          // SAFETY: This bound worker alone produces the session-message grant.
-          (facts.authority ?? undefined) as SessionPendingInputAuthorityFacts | undefined,
-          facts.authority === null ? undefined : assertCurrent,
-        );
-      } else if (facts.check === "fresh") {
-        if (!controls?.beforeFreshMessageCommit) {
-          throw new Error("Session message has no captured fresh-message assertion");
+        assertCurrent();
+      };
+      if (facts.deferredChecks !== undefined) {
+        if (request.stage !== "commit" || !Array.isArray(facts.deferredChecks)) {
+          throw new Error("Session message deferred its checks outside the commit admission");
         }
-        controls.beforeFreshMessageCommit();
-      } else if (facts.check !== undefined) {
-        throw new Error("Session message requested an invalid admission check");
+        for (const deferred of facts.deferredChecks) {
+          if (!isRecord(deferred) || deferred.check === undefined) {
+            throw new Error("Session message requested an invalid admission check");
+          }
+          runCheck(deferred.check, deferred.authority);
+        }
       }
-      assertCurrent();
+      runCheck(facts.check, facts.authority);
       return { ...request, facts: facts.domainFacts };
     },
     publish(receipt: SessionPendingInputWorkerReceipt | undefined) {

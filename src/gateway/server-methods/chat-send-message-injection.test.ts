@@ -57,6 +57,7 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
@@ -731,25 +732,21 @@ describe("gateway steer contract after the injection-start fence", () => {
         expect(logMessageProcessed).toHaveBeenCalledWith(
           expect.objectContaining({ outcome: "completed", reason: "active_run_injected" }),
         );
-        expect(emitInboundMessageAuditTerminal).toHaveBeenCalledWith(
-          expect.objectContaining({
-            terminal: { outcome: "completed", options: { reason: "active_run_injected" } },
-          }),
-        );
+        expectPartialCall(emitInboundMessageAuditTerminal, {
+          terminal: { outcome: "completed", options: { reason: "active_run_injected" } },
+        });
         expect(updateSessionEntry).toHaveBeenCalledOnce();
         expect(entry.updatedAt).toBe(1);
         expect(starter.session.entry?.updatedAt).toBeGreaterThan(1);
         return;
       }
       if (scenario === "ordinary") {
-        expect(emitInboundMessageAuditTerminal).toHaveBeenCalledWith(
-          expect.objectContaining({
-            terminal: {
-              outcome: "error",
-              options: { reason: "question_response_indeterminate", error: errorMessage },
-            },
-          }),
-        );
+        expectPartialCall(emitInboundMessageAuditTerminal, {
+          terminal: {
+            outcome: "error",
+            options: { reason: "question_response_indeterminate", error: errorMessage },
+          },
+        });
       }
       expect(cancel).not.toHaveBeenCalled();
       expect(operation.abortSignal.aborted).toBe(false);

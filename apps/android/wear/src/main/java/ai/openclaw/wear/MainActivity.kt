@@ -431,7 +431,8 @@ internal fun OpenClawWearApp(
       else -> interaction
     }
 
-  val actionBusy = state.loading || state.sending || state.contextChangeBusy || state.hasActiveStream
+  val refreshBusy = state.loading || state.sending || state.contextChangeBusy
+  val actionBusy = refreshBusy || state.hasActiveStream
   val inputEnabled = state.connected && snapshot?.activeSessionId != null && state.canSubmitReply
   val editor = state.copyEditor?.takeIf { it.target == target }
   val original = editor?.original ?: retryAttempt
@@ -481,6 +482,7 @@ internal fun OpenClawWearApp(
         },
         realtimeThinkingOverride = realtimeThinkingTurnId != null,
         actionBusy = actionBusy,
+        refreshEnabled = !refreshBusy,
         inputEnabled = inputEnabled,
         recoveryActions = recoveryActions.takeIf { dialogActions == null },
         draftText = draft?.text.takeUnless { state.sending },
@@ -714,7 +716,7 @@ internal fun WearReplyCompletionEffect(
         expectedAssistantKey = expectedAssistantKey,
         latestAssistantMessage = ownedMessage,
       )
-    if (reply != null || terminal?.history != null) complete(reply)
+    if (reply != null || terminal?.history != null || (awaitingReplyRunId != null && terminal == null)) complete(reply)
   }
 }
 
@@ -749,13 +751,13 @@ internal fun nextRealtimeThinkingTurnId(
   val previousFinalUserTurnIds =
     previous.realtimeTalk.conversation
       .asSequence()
-      .filter { entry -> entry.role == WearRealtimeTalkRole.USER && !entry.streaming }
+      .filter { entry -> entry.role == WearRealtimeTalkRole.USER && entry.finalized }
       .map { entry -> entry.id }
       .toSet()
   return next.realtimeTalk.conversation
     .lastOrNull { entry ->
       entry.role == WearRealtimeTalkRole.USER &&
-        !entry.streaming &&
+        entry.finalized &&
         entry.id !in previousFinalUserTurnIds
     }?.id ?: currentTurnId
 }

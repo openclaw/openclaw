@@ -1,5 +1,5 @@
 ---
-summary: "Secrets management: SecretRef contract, shared secret store, runtime snapshots, and safe one-way scrubbing"
+summary: "Secrets management: SecretRefs, providers, the shared secret store, and how to remove plaintext credentials"
 read_when:
   - Configuring SecretRefs for provider credentials and SQLite auth-profile refs
   - Storing team-wide secrets and environment values in the shared SQLite store
@@ -9,35 +9,29 @@ title: "Secrets management"
 sidebarTitle: "Secrets management"
 ---
 
-OpenClaw supports additive SecretRefs so supported credentials do not need to live as plaintext in configuration.
+A SecretRef points to a credential in an environment variable, a file, a password manager, or OpenClaw's own store, so that the credential does not have to be in your configuration.
 
 <Note>
-Plaintext still works. SecretRefs are opt-in per credential.
+SecretRefs are optional for each credential. Plaintext still works.
 </Note>
 
 <Warning>
-Plaintext credentials remain agent-readable when they sit in files the agent can inspect, including `openclaw.json`, `.env`, retired auth-profile JSON archives, or generated `agents/*/agent/models.json` files. SecretRefs reduce that local credential exposure once every supported credential is migrated and `openclaw secrets audit --check` reports no plaintext residue.
+Agents can read plaintext credentials in files they can open, such as `openclaw.json`, `.env`, old auth-profile files, and `agents/*/agent/models.json`. Move every supported credential, then check that `openclaw secrets audit --check` finds none.
 </Warning>
-
-This page is an index. Secrets management is documented on five pages, one per reader job.
-Open the page that matches your task.
 
 ## Secrets pages
 
-| Page                                                                             | Read it when                                                                                                 |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| [Secrets runtime model](/gateway/secrets/runtime-model)                          | Owner isolation, sentinel injection, the agent-access boundary, and active-surface filtering.                |
-| [SecretRef contract and provider config](/gateway/secrets/secretref-contract)    | The SecretRef contract, id grammars, validation rules, and the env, file, exec, and store provider blocks.   |
-| [Shared secret store and egress proxy](/gateway/secrets/secret-store-and-egress) | The shared secret store, the secret egress proxy and its traffic allowlist, and file-backed API keys.        |
-| [Secrets integration examples](/gateway/secrets/integration-examples)            | Exec provider recipes for 1Password, Bitwarden, Vault, pass, and sops, plus MCP and sandbox SSH.             |
-| [Secrets operations and behavior](/gateway/secrets/operations)                   | Supported surfaces, precedence, activation triggers, degraded signals, and the audit and configure workflow. |
+| Page                                                                             | Read it when                                                                                |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| [Secrets runtime model](/gateway/secrets/runtime-model)                          | You want to know when secrets are resolved and what agents can see.                         |
+| [SecretRef contract and provider config](/gateway/secrets/secretref-contract)    | You are writing a SecretRef or configuring an env, file, exec, or store provider.           |
+| [Shared secret store and egress proxy](/gateway/secrets/secret-store-and-egress) | You want to store secrets in OpenClaw, use the egress proxy, or read API keys from files.   |
+| [Secrets integration examples](/gateway/secrets/integration-examples)            | You use 1Password, Bitwarden, Vault, pass, or sops, or need secrets for MCP or sandbox SSH. |
+| [Secrets operations and behavior](/gateway/secrets/operations)                   | You are migrating, auditing, reloading, or troubleshooting secrets.                         |
 
 ## Where each section moved
 
-Every section, tab, step, and accordion title from the previous single-page
-version keeps its anchor here, so an existing link such as
-`/gateway/secrets#shared-secret-store` still resolves. Each entry points at the
-page that now holds the content.
+Links to the old single-page version lead to these pages.
 
 - <a id="runtime-model" />[Runtime model](/gateway/secrets/runtime-model#runtime-model)
 - <a id="egress-time-injection-(sentinels)" />[Egress-time injection (sentinels)](/gateway/secrets/runtime-model#egress-time-injection-sentinels)

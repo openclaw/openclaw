@@ -474,7 +474,7 @@ export async function resolveTrackedUpdateTarget(
     ...(ownerHandle ? { ownerHandle } : {}),
     ...(requestedReference ? { requestedReference } : {}),
     ...(trustState ? { trustState } : {}),
-    baseUrl: origin?.registry ?? params.baseUrl,
+    baseUrl: origin?.registry ?? lockEntry?.registry ?? params.baseUrl,
     previousVersion: origin?.installedVersion ?? lockEntry?.version ?? null,
   };
 }

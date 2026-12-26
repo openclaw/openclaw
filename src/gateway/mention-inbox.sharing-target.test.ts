@@ -20,6 +20,7 @@ import {
   dismissMentionInbox,
   withMentionInbox,
 } from "./mention-inbox.test-support.js";
+import { expectRpcSuccess } from "./rpc-frame.test-support.js";
 import {
   emitSessionsChanged,
   emitSessionTitleChanged,
@@ -125,14 +126,10 @@ it("reads unchanged inboxes without preparing another recipient's unavailable ta
         f.call("mentions.list", {}, client),
       ),
     );
-    expect(carol).toMatchObject({
-      ok: true,
-      payload: { items: [{ sessionKey: carolSessionKey, messageId: "message-carol-source" }] },
+    expectRpcSuccess(carol, {
+      items: [{ sessionKey: carolSessionKey, messageId: "message-carol-source" }],
     });
-    expect(alice).toMatchObject({
-      ok: true,
-      payload: { items: [] },
-    });
+    expectRpcSuccess(alice, { items: [] });
     expectMentionError(bob, "UNAVAILABLE");
     expect(resolve).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ sessionKey: SESSION_KEY }),

@@ -413,7 +413,7 @@ export function readScenarioToolCompletion(
 function readProgressCommandOutput(input: ResponsesInputItem[], command: string, isPoll: boolean) {
   const text = unwrapScenarioCatalogOutput(input, extractToolOutput(input), "content");
   const sessionId = !isPoll
-    ? /(?:^|\n\n)Command still running \(session ([^,\s]+), pid (?:\d+|n\/a)\)\. Use process \(list\/poll\/log\/write\/send-keys\/submit\/paste\/kill\/clear\/remove\) for follow-up\.$/u.exec(
+    ? /(?:^|\n\n)Command still running \(session ([^,\s]+), pid (?:\d+|n\/a)\)[^\n]* Use process \([^)\n]+\) to control it\.[^\n]*$/u.exec(
         text,
       )?.[1]
     : undefined;

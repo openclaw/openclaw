@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as realDelay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallGatewayOptions } from "../gateway/call.js";
@@ -55,6 +56,7 @@ vi.mock("../infra/runtime-worker-url.js", async (importOriginal) => {
   };
 });
 
+import { waitForPidFile } from "../../test/helpers/process-wait.js";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { isPidAlive } from "../shared/pid-alive.js";
 import { createDatabaseMigrationFilesystemBackup } from "./database-migration-filesystem-backup.js";
@@ -159,12 +161,6 @@ process.stdout.write(JSON.stringify({archivePath:request.output,verified:true}))
 `,
       );
       mocks.workerUrl = pathToFileURL(script);
-      const ready = Promise.withResolvers<void>();
-      const watcher = fs.watch(directory, () => {
-        if (fs.existsSync(readyPath)) {
-          ready.resolve();
-        }
-      });
       const operation = run(async (scope) => {
         const capture = createDatabaseMigrationFilesystemBackup({
           output,
@@ -178,12 +174,11 @@ process.stdout.write(JSON.stringify({archivePath:request.output,verified:true}))
           (error: unknown) => ({ ok: false as const, error }),
         );
         try {
-          await awaitGateBeforeSettlement(
-            ready.promise,
+          const childPid = await awaitGateBeforeSettlement(
+            waitForPidFile(readyPath, scope.signal, realDelay),
             capture,
             "Archive child exited before readiness",
           );
-          const childPid = Number(fs.readFileSync(readyPath, "utf8"));
           await vi.advanceTimersByTimeAsync(130_000);
           scope.assertCurrent();
           expect(scope.expiresAtMs).toBeGreaterThan(Date.now());
@@ -210,14 +205,10 @@ process.stdout.write(JSON.stringify({archivePath:request.output,verified:true}))
           await settled;
         }
       });
-      try {
-        if (outcome === "renewal-failure") {
-          await expect(operation).rejects.toThrow("renewal transport unavailable");
-        } else {
-          await operation;
-        }
-      } finally {
-        watcher.close();
+      if (outcome === "renewal-failure") {
+        await expect(operation).rejects.toThrow("renewal transport unavailable");
+      } else {
+        await operation;
       }
     },
   );

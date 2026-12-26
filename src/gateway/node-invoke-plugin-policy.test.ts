@@ -26,6 +26,7 @@ import {
   type PluginApprovalRequestPayload,
 } from "../infra/plugin-approvals.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import {
   createTestApprovalFixture,
   createTestApprovalManager,
@@ -48,6 +49,7 @@ import {
   setDangerousDemoCommandRegistry,
 } from "./node-invoke-plugin-policy.test-helpers.js";
 import { listPendingOperatorApprovals } from "./operator-approval-store.js";
+import { expectRpcSuccess } from "./rpc-frame.test-support.js";
 import {
   createApprovalClient,
   createApprovalClientLookup,
@@ -157,10 +159,7 @@ describe("applyPluginNodeInvokePolicy", () => {
         true,
       );
       const second = await anonymous.pending;
-      expect(second).toMatchObject({
-        ok: true,
-        payload: { toolCallId: undefined, runId: undefined },
-      });
+      expectRpcSuccess(second, { toolCallId: undefined, runId: undefined });
       expect(second).not.toHaveProperty("payload.approval.reviewerId");
       expect(auditEvents).toEqual([
         expect.objectContaining({
@@ -241,14 +240,12 @@ describe("applyPluginNodeInvokePolicy", () => {
       expect(handle).toHaveBeenCalledOnce();
       expect(await manager.listPendingRecords()).toHaveLength(0);
       expect((await manager.getSnapshot(approval.id))?.consumedDecision).toBe("allow-once");
-      expect(invoke).toHaveBeenCalledWith(
-        expect.objectContaining({
-          expectedConnId: "conn-1",
-          expectedPairingGeneration: "paired-generation-1",
-          sessionKey: "agent:main:paired",
-          idleTimeoutMs: 5_000,
-        }),
-      );
+      expectPartialCall(invoke, {
+        expectedConnId: "conn-1",
+        expectedPairingGeneration: "paired-generation-1",
+        sessionKey: "agent:main:paired",
+        idleTimeoutMs: 5_000,
+      });
 
       runtimeCurrent = false;
       expect(invoke.mock.calls[0]?.[0]?.isDispatchAuthorized?.()).toBe(false);
@@ -668,18 +665,16 @@ describe("applyPluginNodeInvokePolicy", () => {
     });
 
     expect(result).toMatchObject({ ok: true, payload: { decision: null } });
-    expect(forwardPluginApprovalRequest).toHaveBeenCalledWith(
-      expect.objectContaining({
-        request: expect.objectContaining({
-          agentId: null,
-          sessionKey: null,
-          turnSourceChannel: null,
-          turnSourceTo: null,
-          turnSourceAccountId: null,
-          turnSourceThreadId: null,
-        }),
+    expectPartialCall(forwardPluginApprovalRequest, {
+      request: expect.objectContaining({
+        agentId: null,
+        sessionKey: null,
+        turnSourceChannel: null,
+        turnSourceTo: null,
+        turnSourceAccountId: null,
+        turnSourceThreadId: null,
       }),
-    );
+    });
   });
 
   it("caps plugin policy approval timeouts through the shared approval policy", async (testContext) => {

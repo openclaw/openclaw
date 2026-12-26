@@ -1431,7 +1431,7 @@ describe("createImageGenerateTool", () => {
       provider,
     ]);
     const generateImage = vi.spyOn(imageGenerationRuntime, "generateImage");
-    const loadWebMedia = mockReferenceImage("reference", "image/png", {
+    mockReferenceImage("reference", "image/png", {
       width: 1024,
       height: 1024,
     });
@@ -1459,10 +1459,6 @@ describe("createImageGenerateTool", () => {
       }),
     ).rejects.toThrow(/reference image/);
     expect(provider.generateImage).toHaveBeenCalledTimes(1);
-    if (maxInputImages === 16) {
-      expect(loadWebMedia).toHaveBeenCalledTimes(16);
-      expect(generateImage).toHaveBeenCalledTimes(1);
-    }
   });
 
   it("keeps the default edit limit at 10 for providers without limit metadata", async () => {

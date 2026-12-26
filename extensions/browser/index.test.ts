@@ -107,7 +107,6 @@ it("requires admin authority for the browser request Gateway method", () => {
   const registration = registerGatewayMethod.mock.calls.find(
     ([name]) => name === "browser.request",
   );
-  expect(registration).toBeDefined();
   expect(registration?.[2]).toEqual({ scope: "operator.admin" });
 });
 

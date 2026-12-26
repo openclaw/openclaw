@@ -204,7 +204,7 @@ it("retires only legacy owner-scoped pins and restores the recaptured pin order"
   await putSidebar({ ...legacy, ownerId: null }, Date.now());
   const allOwners = await readSnapshot();
   assert(allOwners);
-  const unfiltered = restoreSnapshotNavigation(allOwners, "");
+  const unfiltered = restoreSnapshotNavigation(allOwners);
   expect(sidebarPinnedSessionRows(unfiltered.zone).map((row) => row.key)).toEqual(keys);
 
   const filtered = { ...legacy, ownerId: "profile-a" };
@@ -215,7 +215,7 @@ it("retires only legacy owner-scoped pins and restores the recaptured pin order"
   expect(await store.writeSidebar(key(scope), recaptured, parseSidebarSnapshot)).toBe(true);
   const cached = await readSnapshot();
   assert(cached);
-  const restored = restoreSnapshotNavigation(cached, "");
+  const restored = restoreSnapshotNavigation(cached);
   expect(sidebarPinnedSessionRows(restored.zone).map((row) => row.key)).toEqual([last, first]);
   expect(restored.zone.sidebarEntries).toEqual(legacy.entries);
   expect(restored.zone.entries).toContainEqual({ type: "session", key: parent, rail: true });

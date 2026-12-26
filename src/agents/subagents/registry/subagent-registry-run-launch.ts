@@ -1,5 +1,5 @@
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
-import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -62,6 +62,7 @@ import {
   isSubagentRunGenerationCandidate,
   nextSubagentRunGeneration,
 } from "./subagent-run-generation.js";
+import { isSubagentStartStopped } from "./subagent-stop-mark.js";
 
 export class SubagentLaunchManager extends SubagentRecoveryManager {
   private findRunByIdentity(runId: string): SubagentRunRecord | undefined {
@@ -233,11 +234,24 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
             "Subagent registration lifecycle changed",
           );
         }
+        if (
+          isSubagentStartStopped({
+            runId,
+            childSessionKey,
+            controllerSessionKey,
+            requesterSessionKey,
+            requesterAgentId,
+            requesterTurnRunId: registerParams.requesterTurnRunId?.trim() || undefined,
+            completionRequesterSessionId: registerParams.completionRequesterSessionId,
+            completionRequesterLifecycleRevision:
+              registerParams.completionRequesterLifecycleRevision,
+          })
+        ) {
+          throw new SubagentRegistryMutationRejectedError(
+            "Subagent was not started because its chat is being stopped",
+          );
+        }
       };
-      assertCurrent();
-      const requesterOperatorSource = captureQueuedOperatorRecoverySource(
-        authority?.operatorAuthority,
-      );
       preparedRows = await prepareSubagentRegistrationRows(
         childSessionKey,
         [
@@ -251,6 +265,9 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
       );
       selected ??= preparedRows().get(runId);
       assertCurrent();
+      const requesterOperatorSource = captureOrdinaryOperatorRecoverySource(
+        authority?.operatorAuthority,
+      );
       const isGenerationCandidate = (row: SubagentRunRecord) =>
         isSubagentRunGenerationCandidate(row, childSessionKey, childAgentId);
       const runIds = new Set([
@@ -525,6 +542,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
           current.collectorCompletion !== undefined && current.swarmLaunchPending === true;
         if (
           hasSubagentKill(current) ||
+          isSubagentStartStopped(current) ||
           waitForPendingSubagentKillClaim(current, context.admission) ||
           (current.swarmLaunchPending === true &&
             typeof current.execution.endedAt === "number" &&

@@ -9,6 +9,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { createOpenClawIdAuthority } from "./authority.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import { linkedClaw, memoryStore, ownerInvite, serviceFor } from "./openclaw-id.test-support.js";
 import { resolveOpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
@@ -57,13 +58,7 @@ it.each(["tunnel", "local_operator"] as const)(
       expect((await claw.authority.load())?.authority?.invites).toEqual({});
       await service.submitStatement(
         channel,
-        await claw.sign({
-          op: "add",
-          account_id: "member",
-          role: "viewer",
-          peer_keys: [peer],
-          invite_id: null,
-        }),
+        await claw.sign(memberAddition("member", "viewer", [peer], null)),
       );
       spawnCommand.mockClear();
       expect(
@@ -102,13 +97,7 @@ it.each(["tunnel", "local_operator"] as const)(
     try {
       await service.submitStatement(
         channel,
-        await claw.sign({
-          op: "add",
-          account_id: "member",
-          role: "operator",
-          peer_keys: [peer],
-          invite_id: null,
-        }),
+        await claw.sign(memberAddition("member", "operator", [peer], null)),
       );
       expect(
         await service.submitStatement(
@@ -159,13 +148,7 @@ it.each(["initial load", "queued import"])(
     const peer = formatIrohEndpointKey(new Uint8Array(32).fill(21));
     expect(
       await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: "member",
-          role: "operator",
-          peer_keys: [peer],
-          invite_id: null,
-        }),
+        await claw.sign(memberAddition("member", "operator", [peer], null)),
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
@@ -257,13 +240,7 @@ it("commits a started profile role change after deletion and reports its undefin
   try {
     await service.submitStatement(
       "tunnel",
-      await claw.sign({
-        op: "add",
-        account_id: "member",
-        role: "operator",
-        peer_keys: [peer],
-        invite_id: null,
-      }),
+      await claw.sign(memberAddition("member", "operator", [peer], null)),
     );
     expect(await resolveOpenClawIdTunnelPrincipal(peer)).toMatchObject({ role: "operator" });
     const change = await claw.sign({ op: "set_role", account_id: "member", role: "viewer" });

@@ -10,8 +10,8 @@ import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
 import * as gatewayLockPayload from "../infra/gateway-lock-payload.js";
+import { resolveNodeNpm } from "../infra/node-npm.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
-import { npmBesideNode } from "../infra/npm-command.js";
 import { pkgQueryResult } from "../infra/update-freebsd-pkg-ownership.test-support.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import {
@@ -37,7 +37,7 @@ import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { VERSION } from "../version.js";
 import * as serviceConversion from "./convert-service.js";
 import { checkUpdateInstallationSlot } from "./installation-identity.js";
-import { bin, node, repository, root } from "./prepare.test-support.js";
+import { bin, executable, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { createTrialPending, readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as updateStore from "./store.js";
@@ -45,14 +45,16 @@ import * as targets from "./target.js";
 
 const exec = promisify(execFile);
 
-it("refuses before staging when npm is on PATH but not beside the selected Node", async () => {
+it("refuses before staging when npm is neither beside the selected Node nor on PATH", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const runningRoot = path.join(root, "package");
   await fs.mkdir(runningRoot);
   try {
     openOpenClawStateDatabase({ env: process.env });
     const run = await createUpdateRunAsync({ trigger: "cli" });
-    const npm = path.join("~", path.relative(root, npmBesideNode(node)));
+    vi.stubEnv("PATH", bin);
+    const { command } = resolveNodeNpm(node, process.env);
+    const npm = path.join("~", path.relative(root, command));
     const outcome = await prepareUpdate({
       runId: run.runId,
       runningRoot,
@@ -69,6 +71,52 @@ it("refuses before staging when npm is on PATH but not beside the selected Node"
     expect(diagnostic).toContain(`${npm} --version`);
     expect(diagnostic).toContain("ENOENT");
     expect(record?.steps.some((step) => step.step === "staging")).toBe(false);
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+  }
+});
+
+it.each([
+  { stopped: true, reason: "interrupted", next: "Update interrupted." },
+  { stopped: false, reason: "package-install-failed", next: "could not be built" },
+])("reports a failed package download as $reason", async ({ stopped, reason, next }) => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  const runningRoot = path.join(root, "global-package");
+  await fs.mkdir(runningRoot);
+  await fs.writeFile(path.join(runningRoot, "package.json"), '{"version":"2026.11.20"}');
+  await executable(
+    "npm",
+    'if (process.argv.includes("--version")) console.log("11.0.0"); else process.exit(1);',
+  );
+  vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+    kind: "package",
+    version: "2026.11.21",
+    spec: "openclaw@2026.11.21",
+    engines: {},
+  });
+  const controller = new AbortController();
+  try {
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await createUpdateRunAsync({ trigger: "api" });
+    const outcome = await prepareUpdate({
+      runId: run.runId,
+      runningRoot,
+      runningVersion: "2026.11.20",
+      channel: "stable",
+      node,
+      signal: controller.signal,
+      onProgress: (record) => {
+        if (stopped && record.steps.some((step) => step.step === "prepare:pack")) {
+          controller.abort();
+        }
+      },
+    });
+    expect(outcome).toMatchObject({ status: "failed", reason });
+    const record = await getUpdateRunAsync(run.runId);
+    expect(record).toMatchObject({ status: "failed", reason });
+    expect(record?.origin.nextAction).toContain(next);
+    expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
   } finally {
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
@@ -530,7 +578,11 @@ it.each(["normal", "failure", "systemd", "archive", "override"])(
         return;
       }
       expect(result.status).toBe("current");
-      expect((await getUpdateRunAsync(run.runId))?.reason).toBe("already-current");
+      const record = await getUpdateRunAsync(run.runId);
+      expect(record?.reason).toBe("already-current");
+      expect(record?.steps.some((step) => step.step === "warning:release-cleanup")).toBe(
+        mode === "failure",
+      );
       expect((await fs.readdir(path.join(prefix, "releases"))).includes("surplus")).toBe(
         mode === "failure",
       );
@@ -741,7 +793,9 @@ it.each([
       openOpenClawStateDatabase({ env: process.env });
       const run = await createUpdateRunAsync({ trigger: "cli" });
       vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (args) =>
-        createCommandResult({ code: args[0] === npmBesideNode(node) ? 0 : 1 }),
+        createCommandResult({
+          code: args[0] === resolveNodeNpm(node, process.env).command ? 0 : 1,
+        }),
       );
       const query = vi
         .spyOn(processExec, "runCommandBuffered")

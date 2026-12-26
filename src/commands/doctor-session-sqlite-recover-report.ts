@@ -4,6 +4,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import { hasDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
+import { readErrorName } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import {
   readMigrationArtifactIdentity,
@@ -334,7 +335,7 @@ async function recoverCorruptSqliteTargets(
       hasDatabase &&
       !isSqliteCorruptionError(inspection.error) &&
       !["SqliteIntegrityError", "SqliteRepairableForeignKeyError"].includes(
-        (inspection.error as Error | undefined)?.name ?? "",
+        readErrorName(inspection.error),
       )
     ) {
       reports.push(
