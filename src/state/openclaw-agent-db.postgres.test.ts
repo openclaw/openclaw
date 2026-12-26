@@ -645,26 +645,33 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
       drainContextEngineTurnOutbox,
     } = owners;
     const target = await createSession("postgres-transcript");
-    const append = (
-      role: "user" | "assistant",
-      content: string,
-      parentId: string | undefined,
-      now: number,
-    ) => appendTranscriptMessage(target, { message: { role, content }, parentId, now });
+    const paths = "src/index.ts\0README.md\0";
     const boundaries: TranscriptTurnBoundary[] = [];
     let parentId: string | undefined;
     for (const [index, key] of ["z-first", "a-second", "m-third"].entries()) {
-      const user = await append("user", `${key} ${"λ🦞".repeat(1_000)}`, parentId, index * 3 + 1);
+      const user = await appendTranscriptMessage(target, {
+        message: { role: "user", content: `${key} ${"λ🦞".repeat(1_000)}` },
+        parentId,
+        now: index * 3 + 1,
+      });
       const intermediate =
         index === 0
-          ? await append("assistant", `${key} progress`, user?.messageId, index * 3 + 2)
+          ? await appendTranscriptMessage(target, {
+              message: { role: "toolResult", content: paths, __openclaw: { runId: key } },
+              parentId: user?.messageId,
+              now: index * 3 + 2,
+            })
           : undefined;
-      const reply = await append(
-        "assistant",
-        `${key} reply`,
-        intermediate?.messageId ?? user?.messageId,
-        index * 3 + 3,
-      );
+      const reply = await appendTranscriptMessage(target, {
+        message: {
+          role: "assistant",
+          content: `${key} reply`,
+          __openclaw: { runId: key },
+          ...(intermediate && { openclawDelivery: { replyToId: user?.messageId } }),
+        },
+        parentId: intermediate?.messageId ?? user?.messageId,
+        now: index * 3 + 3,
+      });
       assert(user?.anchor && reply?.anchor);
       boundaries.push({
         admission: { ...user.anchor, logicalTurnId: key, role: "user" },
@@ -762,8 +769,13 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
       commitTurn: async ({ advancementKey, messages }) => {
         committed.push(advancementKey);
         expect(messages.map((message) => message.role)).toEqual(
-          advancementKey === "z-first" ? ["user", "assistant", "assistant"] : ["user", "assistant"],
+          advancementKey === "z-first"
+            ? ["user", "toolResult", "assistant"]
+            : ["user", "assistant"],
         );
+        if (advancementKey === "z-first") {
+          expect(messages[1]).toMatchObject({ content: paths });
+        }
         return { status: "committed" };
       },
     };

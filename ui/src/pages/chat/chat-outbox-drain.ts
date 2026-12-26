@@ -64,7 +64,7 @@ import {
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
-import { isChatBusy, occupiesForeground } from "./run-lifecycle.ts";
+import { isChatBusy } from "./run-lifecycle.ts";
 
 export type StoredChatOutboxReadiness =
   | "stop"
@@ -201,17 +201,14 @@ async function reconcileStoredChatOutboxHead(
   if (!requiresIdle && !verifyRetry) {
     return { status: "send", item };
   }
-  const visible = visibleDeliverySessionMatches(host, outbox, routingSessionKey);
-  if (requiresIdle && !reconcileActiveRun && visible) {
+  const canCheckIdle =
+    !host.chatBackgroundWork && visibleDeliverySessionMatches(host, outbox, routingSessionKey);
+  if (requiresIdle && !reconcileActiveRun && canCheckIdle) {
     const row =
       !isUiGlobalSessionKey(outbox.sessionKey) || host.sessions.state.agentId === outbox.agentId
         ? host.sessions.state.result?.sessions.find((session) => keysMatch(session.key, route))
         : undefined;
-    if (
-      row &&
-      isSessionRunStateActive(row) &&
-      occupiesForeground(row.activeRunIds, chatBackgroundRuns(host))
-    ) {
+    if (row && isSessionRunStateActive(row)) {
       return "blocked";
     }
   }
@@ -228,7 +225,7 @@ async function reconcileStoredChatOutboxHead(
     !item.localCommandName &&
     !/^\s*[!/]/u.test(item.text) &&
     !host.chatRunId &&
-    visible,
+    canCheckIdle,
   );
   if (anchored && isGatewayCapabilityAdvertised(host, CHAT_SEND_REQUIRE_IDLE)) {
     return isChatBusy(host) ? "blocked" : { status: "send", item, admission: "guarded" };

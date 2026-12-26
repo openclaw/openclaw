@@ -1,7 +1,10 @@
 import { toUSVString } from "node:util";
 import { expressionBuilder, sql } from "kysely";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
-import { jsonLastStringValue } from "../../infra/database-engine/json-values.js";
+import {
+  jsonLastStringValue,
+  jsonNativeFieldsValid,
+} from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -12,6 +15,10 @@ import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-bud
 import { assertSqliteJsonlReadBudget } from "../../infra/sqlite-jsonl-budget.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { readTranscriptInputRunId } from "../../sessions/user-turn-transcript.metadata.js";
+import {
+  readJsonPredicateScalar,
+  scanJsonObjectFields,
+} from "../../state/json-predicate-fields.js";
 import {
   selectMessageRows,
   selectActiveTranscriptIdentityRows,
@@ -206,6 +213,15 @@ export function readClosedTranscriptTurnInDatabase(
       const role = transcriptPredicateSql(connection, "message_role", "event");
       const ownership = [
         role.as("role"),
+        isPostgresSqlConnection(connection)
+          ? expressionBuilder()
+              .case()
+              .when(jsonNativeFieldsValid(connection, navigation))
+              .then(null)
+              .else(navigation)
+              .end()
+              .as("nonNative")
+          : sql.lit(null).as("nonNative"),
         transcriptEventRunIdSql(connection, "event").as("runId"),
         expressionBuilder()
           .case()
@@ -292,7 +308,21 @@ export function readClosedTranscriptTurnInDatabase(
         role: string | null;
         runId: string | null;
         steerTargetRunId: string | null;
-      }) => readTranscriptInputRunId({ role: row.role, __openclaw: row });
+        nonNative: string | null;
+      }) => {
+        if (!row.nonNative) {
+          return readTranscriptInputRunId({ role: row.role, __openclaw: row });
+        }
+        const message = scanJsonObjectFields(row.nonNative, ["message"]).last.get("message");
+        const meta =
+          message && scanJsonObjectFields(message.text, ["__openclaw"]).last.get("__openclaw");
+        if (!meta) {
+          return undefined;
+        }
+        const key = row.role === "user" ? "steerTargetRunId" : "runId";
+        const owner = readJsonPredicateScalar(scanJsonObjectFields(meta.text, [key]).last.get(key));
+        return readTranscriptInputRunId({ role: row.role, __openclaw: { [key]: owner } });
+      };
       const writer = ownerOf(terminalRow!);
       if (writer && end > start + 1) {
         const moved = terminalRow?.role === "assistant" && terminalRow.replyToId;
