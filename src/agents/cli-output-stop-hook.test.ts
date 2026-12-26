@@ -49,6 +49,19 @@ function run(...frames: unknown[]) {
 }
 
 describe("Claude CLI Stop hook outcomes", () => {
+  it("keeps accepted native IDs across warnings and excludes rejected drafts from the result", () => {
+    const { replies, output } = run(
+      ...message("draft", "Discard."),
+      blockFeedback,
+      ...message("accepted", "Original answer."),
+      notification,
+      { ...result("Original answer."), openclaw_interim_result: true },
+      result("NO_REPLY"),
+    );
+    expect(replies).toEqual(["accepted-row"]);
+    expect(output?.answerNativeIds).toEqual({ 0: ["accepted-row"] });
+  });
+
   it.each([
     ["before the result", [result("Fixture draft.")]],
     ["when stopped before the result", []],

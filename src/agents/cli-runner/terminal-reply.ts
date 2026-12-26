@@ -59,17 +59,24 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     isOptionalTopLevelSettleWake(context.params) && endsWithSilentReplyLine(rawText)
       ? { text: "", terminalReply: { disposition: "silent" as const } }
       : prepareAgentRunTerminalReply({ rawText });
+  const mirroredTexts = output.pendingUserReply
+    ? new Set(output.messagingToolSourceReplyPayloads?.map((payload) => payload.text?.trim()))
+    : undefined;
+  const echoesMirror = output.taskNotificationClose && mirroredTexts?.has(prepared.text.trim());
   const earlierParts =
-    prepared.terminalReply.disposition === "silent" && output.answerTextParts
+    (prepared.terminalReply.disposition === "silent" || output.pendingUserReply) &&
+    output.answerNativeIds
       ? (output.textParts ?? []).map((part, index) => {
           const earlier = prepareAgentRunTerminalReply({ rawText: part });
-          return output.answerTextParts?.includes(index) &&
-            earlier.terminalReply.disposition === "visible"
+          return output.answerNativeIds?.[index] && earlier.terminalReply.disposition === "visible"
             ? earlier.text
             : "";
         })
       : [];
-  const earlierText = earlierParts.filter(Boolean).join("\n");
+  const earlierText =
+    prepared.terminalReply.disposition === "silent" || echoesMirror
+      ? earlierParts.filter(Boolean).join("\n")
+      : "";
   const terminalReply = earlierText
     ? sanitizeAgentRunTerminalReply(earlierText)
     : prepared.terminalReply;
@@ -92,6 +99,16 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   ) {
     sourceReplyMirror = { payloads: [], delivered: false };
   }
+  if (
+    output.pendingUserReply &&
+    sourceReplyMirror.delivered &&
+    (!echoesMirror || earlierText) &&
+    explicitFinalSource !== false &&
+    context.params.sourceReplyDeliveryMode !== "message_tool_only" &&
+    terminalReply.disposition === "visible"
+  ) {
+    sourceReplyMirror = { payloads: sourceReplyMirror.payloads, delivered: false };
+  }
   if (sourceReplyMirror.visibleText !== undefined) {
     const text = sourceReplyMirror.visibleText;
     return {
@@ -107,6 +124,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
       completedFinalSource,
       text: earlierText,
       textParts: earlierParts,
+      nativeFallbackParts: output.pendingUserReply ? earlierParts : undefined,
       terminalReply,
     };
   }
@@ -119,19 +137,26 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
             prepared.text,
             context.backendResolved.textTransforms?.output,
           );
-  const text =
-    prepared.terminalReply.disposition === "visible" &&
-    output.rawFinalText !== undefined &&
-    prepared.text === rawText
+  const finalMessageText = prepared.terminalReply.disposition === "visible" ? finalText : undefined;
+  const recoveredParts = finalMessageText && earlierParts.some(Boolean) ? earlierParts : undefined;
+  const cleanedParts =
+    recoveredParts && prepared.text !== rawText
+      ? recoveredParts.with(recoveredParts.length - 1, finalText)
+      : undefined;
+  const text = cleanedParts
+    ? cleanedParts.filter(Boolean).join("\n")
+    : prepared.terminalReply.disposition === "visible" &&
+        output.rawFinalText !== undefined &&
+        prepared.text === rawText
       ? output.text
       : finalText;
-  const finalMessageText = prepared.terminalReply.disposition === "visible" ? finalText : undefined;
   return {
     sourceReplyMirror,
     completedFinalSource,
     text,
-    textParts: text === output.text ? output.textParts : undefined,
+    textParts: cleanedParts ?? (text === output.text ? output.textParts : undefined),
     finalMessageText,
+    nativeFallbackParts: recoveredParts,
     nativeFinalText:
       finalMessageText ??
       (prepared.terminalReply.disposition === "silent" && output.rawFinalText === undefined

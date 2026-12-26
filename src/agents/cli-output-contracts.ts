@@ -31,6 +31,8 @@ export type CliTerminalInterruption = {
 };
 
 export type CliNativeReply = {
+  requiresSeparateWrite?: true;
+  coveredNativeIds?: string[];
   phase?: "commentary";
   line?: number;
   sourceText?: string;
@@ -56,7 +58,9 @@ export type CliOutput = {
   preToolText?: CliPreToolText[];
   textParts?: string[];
   streamedTextParts?: string[];
-  answerTextParts?: number[];
+  taskNotificationClose?: true;
+  taskNotificationParts?: number[];
+  answerNativeIds?: Partial<Record<number, string[]>>;
   pendingNativeText?: string;
   coveredNativeReplies?: [externalId: string, sourceText: string][];
   rawText?: string;
@@ -95,6 +99,7 @@ export type CliOutput = {
   didDeliverSourceReplyViaMessageTool?: boolean;
   sourceReplyDelivered?: true;
   terminalSourceReplyDelivered?: true;
+  pendingUserReply?: true;
   sourceReplyCheckpoint?: { mirrorKey: string; resultId: string };
   messagingToolSentTexts?: string[];
   messagingToolSentMediaUrls?: string[];

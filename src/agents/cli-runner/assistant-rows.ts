@@ -60,9 +60,126 @@ function isStandaloneVisibleText(text: string): boolean {
   return ir.text === text && !ir.styles.length && !ir.links.length && !ir.listItems?.length;
 }
 
+export type CliTranscriptRow =
+  | CliNativeReply
+  | CliPreToolText
+  | { interimIndex: number; text: string };
+
+function mergeInterimAnswers(
+  replies: CliNativeReply[],
+  parts: string[],
+  idsByPart: NonNullable<CliOutput["answerNativeIds"]>,
+  preserveNativeWrites?: boolean,
+) {
+  const rows: (CliNativeReply | { interimIndex: number; text: string })[] = [];
+  const positions = new Map(replies.map((reply, index) => [reply.externalId, index]));
+  let next = 0;
+  let extraIndex = parts.length;
+  for (const [index, text] of parts.entries()) {
+    if (!text) {
+      continue;
+    }
+    const matches: { position: number; reply: CliNativeReply; start: number; end: number }[] = [];
+    let offset = 0;
+    let interimIndex = index;
+    const addGap = (gap: string) => {
+      if (gap.trim()) {
+        rows.push({ interimIndex, text: gap.trim() });
+        interimIndex = extraIndex++;
+      }
+    };
+    for (const id of idsByPart[index] ?? []) {
+      const position = positions.get(id);
+      if (position === undefined || position < next) {
+        continue;
+      }
+      const reply = replies[position];
+      const fragment = reply?.text.trim();
+      if (!reply || !fragment || reply.phase === "commentary") {
+        continue;
+      }
+      const start = text.indexOf(fragment, offset);
+      if (start < 0) {
+        continue;
+      }
+      offset = start + fragment.length;
+      matches.push({ position, reply, start, end: offset });
+    }
+    const last = matches.at(-1);
+    const split = last && (matches.length > 1 || last.start > 0 || last.end < text.length);
+    const keepWhole =
+      split &&
+      (!isStandaloneVisibleText(text) ||
+        matches.some(
+          ({ start, end }) =>
+            (start > 0 && !text.endsWith("\n\n", start)) ||
+            (end < text.length && !text.startsWith("\n\n", end)),
+        ));
+    const separate =
+      preserveNativeWrites || matches.some(({ reply }) => reply.requiresSeparateWrite);
+    const rendered =
+      keepWhole && separate ? markdownToIR(text, { tableMode: "block" }).text : undefined;
+    let visibleOffset = 0;
+    const addUncovered = (end: number, fragment?: string) => {
+      const rawGap = text.slice(offset, end);
+      if (rendered === undefined || visibleOffset < 0) {
+        addGap(rawGap);
+        return;
+      }
+      const start = fragment ? rendered.indexOf(fragment, visibleOffset) : rendered.length;
+      if (start < 0) {
+        visibleOffset = -1;
+        addGap(rawGap);
+        return;
+      }
+      const visibleGap = rendered.slice(visibleOffset, start);
+      visibleOffset = start + (fragment?.length ?? 0);
+      if (visibleGap.trim()) {
+        addGap(
+          markdownToIR(rawGap.trim(), { tableMode: "block" }).text.trim() === visibleGap.trim()
+            ? rawGap
+            : visibleGap,
+        );
+      }
+    };
+    offset = 0;
+    for (const match of matches) {
+      rows.push(...replies.slice(next, match.position));
+      next = match.position + 1;
+      if (keepWhole && !separate) {
+        if (match === last) {
+          rows.push({
+            ...match.reply,
+            text,
+            ...(matches.length > 1
+              ? { coveredNativeIds: matches.slice(0, -1).map(({ reply }) => reply.externalId) }
+              : {}),
+          });
+        }
+        offset = text.length;
+        continue;
+      }
+      addUncovered(match.start, match.reply.text.trim());
+      rows.push(match.reply);
+      offset = match.end;
+    }
+    addUncovered(text.length);
+  }
+  return { rows, remaining: replies.slice(next) };
+}
+
+function nativeIdentity(reply: CliNativeReply) {
+  return {
+    cliSessionId: reply.cliSessionId,
+    externalId: reply.externalId,
+    ...(reply.coveredNativeIds ? { coveredNativeIds: reply.coveredNativeIds } : {}),
+  };
+}
+
 export function resolveCliAssistantRows(params: {
   output: CliOutput;
   finalMessageText?: string;
+  nativeFallbackParts?: string[];
   deliveryText?: string;
   cliSessionId?: string;
   nativeReplies: Iterable<CliNativeReply>;
@@ -70,15 +187,54 @@ export function resolveCliAssistantRows(params: {
   sourceReplyWasDelivered: boolean;
 }): {
   text: string;
-  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
-  nativeReplies: (CliNativeReply | CliPreToolText)[];
+  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId" | "coveredNativeIds">;
+  nativeReplies: CliTranscriptRow[];
   sourceReplyCheckpointKey?: string;
 } {
   const { output } = params;
   let replies = output.yielded ? [] : [...params.nativeReplies];
   if (replies.length && output.messagingToolSourceReplyPayloads?.length) {
     const mirrored = new Set(output.messagingToolSourceReplyPayloads.map((p) => p.text?.trim()));
-    replies = replies.filter((reply) => !mirrored.has(reply.text.trim()));
+    const independent = new Set(Object.values(output.answerNativeIds ?? {}).flat());
+    if (params.finalMessageText && !params.sourceReplyWasDelivered && output.resumeCheckpointId) {
+      independent.add(output.resumeCheckpointId);
+    }
+    replies = replies.filter(
+      (reply) =>
+        (output.pendingUserReply && independent.has(reply.externalId)) ||
+        !mirrored.has(reply.text.trim()),
+    );
+  }
+  let prefix: CliTranscriptRow[] = [];
+  if (
+    params.nativeFallbackParts &&
+    !params.sourceReplyWasDelivered &&
+    !output.terminalInterruption &&
+    !output.yielded
+  ) {
+    const { rows, remaining } = mergeInterimAnswers(
+      replies,
+      params.nativeFallbackParts,
+      output.answerNativeIds ?? {},
+      params.preserveNativeWrites,
+    );
+    if (params.finalMessageText) {
+      prefix = rows;
+      replies = remaining;
+    } else {
+      rows.push(...remaining);
+      const last = rows.at(-1);
+      if (last && "interimIndex" in last) {
+        return { text: last.text, nativeReplies: rows.slice(0, -1) };
+      }
+      if (last) {
+        return {
+          text: last.text,
+          nativeIdentity: nativeIdentity(last),
+          nativeReplies: rows,
+        };
+      }
+    }
   }
   const receipt = params.sourceReplyWasDelivered ? output.sourceReplyCheckpoint : undefined;
   const checkpointId = receipt?.resultId ?? output.resumeCheckpointId;
@@ -86,6 +242,7 @@ export function resolveCliAssistantRows(params: {
     !output.yielded &&
     !output.terminalInterruption &&
     checkpointId &&
+    !prefix.some((row) => "externalId" in row && row.externalId === checkpointId) &&
     params.cliSessionId &&
     (params.finalMessageText || receipt)
       ? {
@@ -137,22 +294,28 @@ export function resolveCliAssistantRows(params: {
       replies = replies.filter((reply) => !matches(reply));
     }
   }
+  const fallbackText = output.pendingUserReply
+    ? (params.finalMessageText ?? output.text)
+    : output.text;
   return {
     text: params.sourceReplyWasDelivered
       ? ""
-      : (persistedText ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
+      : (persistedText ?? (replies.length ? (output.pendingNativeText ?? "") : fallbackText)),
     ...(terminal
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),
+
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
-    nativeReplies:
-      terminal &&
+    nativeReplies: [
+      ...prefix,
+      ...(terminal &&
       params.deliveryText &&
       output.preToolText?.length &&
       !params.sourceReplyWasDelivered &&
       !output.terminalInterruption &&
       !output.yielded
         ? includeStreamedNarration(replies, terminal, params.deliveryText, output.preToolText)
-        : replies,
+        : replies),
+    ],
   };
 }

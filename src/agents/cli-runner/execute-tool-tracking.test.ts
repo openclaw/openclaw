@@ -1,16 +1,30 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import {
   markMcpLoopbackToolCallFinished,
   markMcpLoopbackToolCallStarted,
   recordMcpLoopbackToolCallResult,
   updateMcpLoopbackToolCallCapture,
 } from "../../gateway/mcp-http.loopback-runtime.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import type { CliNativeReply } from "../cli-output-contracts.js";
+import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
+import { resolveCliAssistantRows } from "./assistant-rows.js";
+import { buildCliRunResult } from "./cli-run-settlement.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
+import { prepareCliRunTerminalReply } from "./terminal-reply.js";
 
 type Tracking = ReturnType<typeof createCliToolTracking>;
+
+function createSteerRecorder(content = "Follow-up") {
+  return createUserTurnTranscriptRecorder({
+    message: { role: "user", content, timestamp: 1 },
+    target: async () => undefined,
+  });
+}
 
 function createTracking() {
   const context = buildPreparedCliRunContext();
@@ -285,6 +299,634 @@ describe("CLI scheduler add evidence", () => {
 });
 
 describe("CLI message send evidence", () => {
+  function startSteeredTurn() {
+    const context = buildPreparedCliRunContext();
+    context.params.messageChannel = "webchat";
+    const tracking = createCliToolTracking(context);
+    const interrupt = vi.fn(async () => {});
+    tracking.registerTurnInterrupt({ interrupt });
+
+    const send = (text: string, final?: boolean) => {
+      const name = "mcp__openclaw__message";
+      tracking.handleCliToolUseStart({
+        name,
+        toolCallId: text,
+        kind: "mcp_tool_use",
+        args: { action: "send", message: text, final },
+      });
+      tracking.handleCliToolResult({
+        name,
+        toolCallId: text,
+        isError: false,
+        result: {
+          details: {
+            deliveryStatus: "sent",
+            sourceReplySink: "internal-ui",
+            sourceReply: { text },
+            messageDelivery: {
+              status: "settled",
+              partialDelivery: false,
+              createdThreadIds: [],
+              sourceReplyDelivered: true,
+            },
+          },
+        },
+      });
+    };
+    return { context, tracking, send, interrupt };
+  }
+
+  it("ends the turn after the only user answer despite a system update", async () => {
+    const { tracking, send, interrupt } = startSteeredTurn();
+    tracking.onInputSubmitted();
+    send("Only answer", true);
+    await tracking.waitForTurnInterrupt();
+    expect(interrupt).toHaveBeenCalledWith("source_reply");
+    expect(
+      tracking.withExecutionEvidence({ text: "Private closing" }).terminalSourceReplyDelivered,
+    ).toBe(true);
+  });
+
+  it("keeps the original request open after a final reply to a steered input", async () => {
+    const { context, tracking, send, interrupt } = startSteeredTurn();
+    tracking.onInputSubmitted(createSteerRecorder());
+    send("Progress", false);
+    send("Steered answer");
+    await tracking.waitForTurnInterrupt();
+    expect(interrupt).not.toHaveBeenCalled();
+    const output = tracking.withExecutionEvidence({ text: "Original answer" });
+    expect(output.text).toBe("Original answer");
+    expect(output.terminalSourceReplyDelivered).toBeUndefined();
+    expect(output.messagingToolSentTexts).toContain("Steered answer");
+
+    const preparedReply = prepareCliRunTerminalReply(context, output);
+    const result = buildCliRunResult({
+      context,
+      output,
+      preparedReply,
+      usedHistoryPrompt: false,
+      userTurnHandled: true,
+      sessionBindingDisabled: false,
+      preparedContextAgentMeta: {},
+    });
+    expect(result.payloads?.map((payload) => payload.text)).toEqual([
+      "Progress",
+      "Steered answer",
+      "Original answer",
+    ]);
+    expect(
+      resolveCliAssistantRows({
+        output,
+        nativeReplies: [],
+        finalMessageText: preparedReply.nativeFinalText,
+        sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
+      }).text,
+    ).toBe("Original answer");
+  });
+
+  it("does not assume two final sends answer two different requests", async () => {
+    const { tracking, send, interrupt } = startSteeredTurn();
+    tracking.onInputSubmitted(createSteerRecorder());
+    send("Steered answer", true);
+    send("Steered details", true);
+    await tracking.waitForTurnInterrupt();
+    expect(interrupt).not.toHaveBeenCalled();
+    const output = tracking.withExecutionEvidence({ text: "Original answer" });
+    expect(output.terminalSourceReplyDelivered).toBeUndefined();
+    expect(output.pendingUserReply).toBe(true);
+  });
+
+  it("keeps only the WebChat mirror for a matching task close without an interim answer", () => {
+    const { context, tracking, send } = startSteeredTurn();
+    tracking.onInputSubmitted(createSteerRecorder());
+    send("Done.", true);
+    const output = tracking.withExecutionEvidence({
+      text: "Done.",
+      taskNotificationClose: true,
+      resumeCheckpointId: "echo",
+    });
+    const preparedReply = prepareCliRunTerminalReply(context, output);
+    const result = buildCliRunResult({
+      context,
+      output,
+      preparedReply,
+      usedHistoryPrompt: false,
+      userTurnHandled: true,
+      sessionBindingDisabled: false,
+      preparedContextAgentMeta: {},
+    });
+    expect(result.payloads?.map((p) => p.text)).toEqual(["Done."]);
+    expect(preparedReply.sourceReplyMirror.delivered).toBe(true);
+  });
+
+  it.each(["NO_REPLY", "Steered answer"])(
+    "keeps completed answers when the closing result is %s",
+    (closing) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(createSteerRecorder());
+      send("Steered answer", true);
+      const output = tracking.withExecutionEvidence({
+        text: ["Original answer", closing].join("\n"),
+        textParts: ["Original answer", closing],
+        answerNativeIds: { 0: ["original"] },
+        rawFinalText: closing,
+        taskNotificationClose: true,
+        resumeCheckpointId: "closing",
+      });
+      const preparedReply = prepareCliRunTerminalReply(context, output);
+      const result = buildCliRunResult({
+        context,
+        output,
+        preparedReply,
+        usedHistoryPrompt: false,
+        userTurnHandled: true,
+        sessionBindingDisabled: false,
+        preparedContextAgentMeta: {},
+      });
+      expect(result.payloads?.map((payload) => payload.text)).toEqual([
+        "Steered answer",
+        "Original answer",
+      ]);
+      const rowParams = {
+        output,
+        cliSessionId: "session",
+        nativeFallbackParts: preparedReply.nativeFallbackParts,
+        finalMessageText: preparedReply.nativeFinalText,
+        sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
+      };
+      const original = {
+        text: "Original answer",
+        externalId: "original",
+        cliSessionId: "session",
+        timestamp: 1,
+      };
+      const rows = resolveCliAssistantRows({ ...rowParams, nativeReplies: [original] });
+      expect(rows.nativeIdentity?.externalId).toBe("original");
+      expect(rows.nativeReplies).toEqual([original]);
+      expect(output.resumeCheckpointId).toBe("closing");
+      const fallback = resolveCliAssistantRows({ ...rowParams, nativeReplies: [] });
+      expect(fallback.text).toBe("Original answer");
+      expect(fallback.nativeIdentity).toBeUndefined();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps a separate silent checkpoint when the interim answer has a native row: %s",
+    (hasOriginal) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(createSteerRecorder());
+      send("Steered answer", true);
+      const output = tracking.withExecutionEvidence({
+        text: "Original answer\nNO_REPLY",
+        textParts: ["Original answer", "NO_REPLY"],
+        answerNativeIds: { 0: hasOriginal ? ["original"] : [] },
+        rawFinalText: "NO_REPLY",
+        resumeCheckpointId: "closing",
+      });
+      const prepared = prepareCliRunTerminalReply(context, output);
+      const closing = {
+        cliSessionId: "session",
+        externalId: "closing",
+        text: "NO_REPLY",
+        timestamp: 2,
+      };
+      const original = {
+        ...closing,
+        externalId: "original",
+        text: "Original answer",
+        timestamp: 1,
+      };
+      const nativeReplies = hasOriginal ? [original, closing] : [closing];
+      const rows = resolveCliAssistantRows({
+        output,
+        cliSessionId: "session",
+        nativeReplies,
+        nativeFallbackParts: prepared.nativeFallbackParts,
+        finalMessageText: prepared.nativeFinalText,
+        sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
+      });
+      expect(rows.nativeReplies).toEqual(
+        hasOriginal ? nativeReplies : [{ text: "Original answer", interimIndex: 0 }, closing],
+      );
+      expect(rows.nativeIdentity?.externalId).toBe("closing");
+      expect(rows.text).toBe("NO_REPLY");
+    },
+  );
+
+  it.each([
+    [true, false],
+    [false, true],
+    [false, false],
+    [true, true],
+  ])(
+    "persists each completed answer in order (first native %s, second native %s)",
+    (first, second) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(createSteerRecorder());
+      send("Steered answer", true);
+      const textParts = ["First", "Second", "NO_REPLY"];
+      const output = tracking.withExecutionEvidence({
+        text: textParts.join("\n"),
+        textParts,
+        answerNativeIds: { 0: first ? ["one"] : [], 1: second ? ["two"] : [] },
+        rawFinalText: "NO_REPLY",
+        resumeCheckpointId: "closing",
+      });
+      const prepared = prepareCliRunTerminalReply(context, output);
+      const native = (text: string, externalId: string) => ({
+        text,
+        externalId,
+        cliSessionId: "session",
+        timestamp: 1,
+      });
+      const closing = native("NO_REPLY", "closing");
+      const one = native("First", "one");
+      const two = native("Second", "two");
+      const rows = resolveCliAssistantRows({
+        output,
+        cliSessionId: "session",
+        nativeReplies: [...(first ? [one] : []), ...(second ? [two] : []), closing],
+        nativeFallbackParts: prepared.nativeFallbackParts,
+        finalMessageText: prepared.nativeFinalText,
+        sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
+      });
+      expect(rows.nativeReplies).toEqual([
+        first ? one : { text: "First", interimIndex: 0 },
+        second ? two : { text: "Second", interimIndex: 1 },
+        closing,
+      ]);
+      expect(rows.nativeIdentity?.externalId).toBe("closing");
+      expect(rows.text).toBe("NO_REPLY");
+    },
+  );
+
+  it.each([
+    { answer: "Summary.\n\nDetails.", native: ["Details."], expected: ["Summary.", "Details."] },
+    {
+      answer: "Summary.\n\nDetails.",
+      native: ["Summary.", "Details."],
+      expected: ["Summary.", "Details."],
+    },
+    {
+      answer: "First.\n\nMiddle.\n\nLast.",
+      native: ["Middle."],
+      expected: ["First.", "Middle.", "Last."],
+    },
+    { answer: "Done.", native: ["Done."], expected: ["Done."] },
+    { answer: "Done.", native: [], expected: ["Done."] },
+  ])(
+    "retains an independent answer $answer with native records $native",
+    ({ answer, native, expected }) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(createSteerRecorder());
+      send("Done.", true);
+      const textParts = [answer, "NO_REPLY"];
+      const ids = native.map((_, i) => String(i));
+      const output = tracking.withExecutionEvidence({
+        text: textParts.join("\n"),
+        textParts,
+        answerNativeIds: { 0: ids },
+        rawFinalText: "NO_REPLY",
+        resumeCheckpointId: "closing",
+      });
+      const preparedReply = prepareCliRunTerminalReply(context, output);
+      const result = buildCliRunResult({
+        context,
+        output,
+        preparedReply,
+        usedHistoryPrompt: false,
+        userTurnHandled: true,
+        sessionBindingDisabled: false,
+        preparedContextAgentMeta: {},
+      });
+      expect(result.payloads?.map((p) => p.text)).toEqual(["Done.", answer]);
+      const closing = {
+        cliSessionId: "session",
+        externalId: "closing",
+        text: "NO_REPLY",
+        timestamp: 2,
+      };
+      const records = native.map((text, i) => ({
+        ...closing,
+        text,
+        externalId: String(i),
+        timestamp: 1,
+      }));
+      const rows = resolveCliAssistantRows({
+        output,
+        cliSessionId: "session",
+        nativeReplies: [...records, closing],
+        nativeFallbackParts: preparedReply.nativeFallbackParts,
+        sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
+      });
+      expect(rows.nativeReplies.map((r) => r.text)).toEqual([...expected, "NO_REPLY"]);
+      expect(rows.nativeReplies.filter((r) => "externalId" in r)).toEqual([...records, closing]);
+      expect(rows.nativeIdentity?.externalId).toBe("closing");
+      const keys = rows.nativeReplies.flatMap((r) => ("interimIndex" in r ? [r.interimIndex] : []));
+      expect(new Set(keys).size).toBe(keys.length);
+    },
+  );
+
+  it.each([true, false])(
+    "keeps an identical independent closing result (native %s)",
+    (hasNative) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(createSteerRecorder());
+      send("Done.", true);
+      const output = tracking.withExecutionEvidence({
+        text: "Done.",
+        resumeCheckpointId: hasNative ? "closing" : undefined,
+      });
+      const preparedReply = prepareCliRunTerminalReply(context, output);
+      const result = buildCliRunResult({
+        context,
+        output,
+        preparedReply,
+        usedHistoryPrompt: false,
+        userTurnHandled: true,
+        sessionBindingDisabled: false,
+        preparedContextAgentMeta: {},
+      });
+      expect(result.payloads?.map((p) => p.text)).toEqual(["Done.", "Done."]);
+      const nativeReplies = hasNative
+        ? [{ cliSessionId: "session", externalId: "closing", text: "Done.", timestamp: 1 }]
+        : [];
+      const rows = resolveCliAssistantRows({
+        output,
+        cliSessionId: "session",
+        nativeReplies,
+        finalMessageText: preparedReply.nativeFinalText,
+        sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
+      });
+      expect(rows.text).toBe("Done.");
+      expect(rows.nativeReplies).toEqual(nativeReplies);
+      expect(rows.nativeIdentity?.externalId).toBe(output.resumeCheckpointId);
+    },
+  );
+
+  it.each([
+    "[Details](https://example.com)",
+    "**Details**",
+    "MoreDetailsHere",
+    "See Details here.",
+  ])("keeps %s intact around a native fragment", (answer) => {
+    const original = {
+      cliSessionId: "session",
+      externalId: "original",
+      text: "Details",
+      timestamp: 1,
+    };
+    const closing = { ...original, text: "NO_REPLY", externalId: "closing" };
+    const rows = resolveCliAssistantRows({
+      output: { text: answer, answerNativeIds: { 0: ["original"] }, resumeCheckpointId: "closing" },
+      cliSessionId: "session",
+      nativeReplies: [original, closing],
+      nativeFallbackParts: [answer, ""],
+      sourceReplyWasDelivered: false,
+    });
+    expect(rows.nativeReplies).toEqual([{ ...original, text: answer }, closing]);
+    expect(rows.nativeIdentity?.externalId).toBe("closing");
+  });
+
+  it.each(["Closing.", "Done."])(
+    "retains a result-only answer before the independent close %s",
+    (closing) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(createSteerRecorder());
+      send("Done.", true);
+      tracking.onInputSubmitted(createSteerRecorder("Third input"));
+      const textParts = ["Details.", closing];
+      const output = tracking.withExecutionEvidence({
+        text: textParts.join("\n"),
+        textParts,
+        answerNativeIds: { 0: [] },
+        rawFinalText: closing,
+      });
+      const preparedReply = prepareCliRunTerminalReply(context, output);
+      const result = buildCliRunResult({
+        context,
+        output,
+        preparedReply,
+        usedHistoryPrompt: false,
+        userTurnHandled: true,
+        sessionBindingDisabled: false,
+        preparedContextAgentMeta: {},
+      });
+      expect(result.payloads?.map((p) => p.text)).toEqual(["Done.", ...textParts]);
+      const rows = resolveCliAssistantRows({
+        output,
+        nativeReplies: [],
+        nativeFallbackParts: preparedReply.nativeFallbackParts,
+        finalMessageText: preparedReply.nativeFinalText,
+        sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
+      });
+      expect(rows.nativeReplies).toEqual([{ text: "Details.", interimIndex: 0 }]);
+      expect(rows.text).toBe(closing);
+    },
+  );
+
+  it.each([
+    { name: "cleaned close", task: false, to: "123", expected: ["Details.", "Closing."] },
+    { name: "interim task", task: false, to: "123", expected: ["Closing."] },
+    { name: "interim task elsewhere", task: false, to: "456", expected: ["Done.", "Closing."] },
+    { name: "standalone close", task: false, to: "123", expected: ["Done."] },
+    { name: "ordinary close", task: false, to: "123", expected: ["Details.", "Done."] },
+    { name: "task echo", task: true, to: "123", expected: ["Details."] },
+    { name: "another chat", task: true, to: "456", expected: ["Details.", "Done."] },
+  ])("checks Telegram text dedupe for $name", async ({ name, task, to, expected }) => {
+    const context = buildPreparedCliRunContext();
+    context.params.messageChannel = "telegram";
+    const route = {
+      messageProvider: "telegram",
+      originatingTo: "123",
+      messagingToolSentTargets: [
+        { tool: "message", provider: "telegram", to: "123", text: "Done.", sourceReplyFinal: true },
+      ],
+      messagingToolSentTexts: ["Done."],
+    };
+    const interimTask = name.startsWith("interim task");
+    const parser = createClaudeParser();
+    const frame = (result: string, notification: boolean) => ({
+      type: "result",
+      session_id: "native",
+      subtype: "success",
+      result,
+      ...(notification
+        ? { origin: { kind: "task-notification" }, openclaw_current_input_task: true }
+        : {}),
+    });
+    const close =
+      name === "cleaned close" ? "NO_REPLY\nClosing." : interimTask ? "Closing." : "Done.";
+    parser.push(
+      joinJsonlFrames(
+        { type: "system", subtype: "init", session_id: "native" },
+        ...(name === "standalone close"
+          ? []
+          : [
+              {
+                ...frame(interimTask ? "Done." : "Details.", interimTask),
+                openclaw_interim_result: true,
+              },
+            ]),
+        frame(close, task),
+        "",
+      ),
+    );
+    parser.finish();
+    const output = {
+      ...parser.getOutput()!,
+      pendingUserReply: true as const,
+      didSendViaMessagingTool: true,
+      didDeliverSourceReplyViaMessageTool: true,
+      ...route,
+    };
+    const preparedReply = prepareCliRunTerminalReply(context, output);
+    const result = buildCliRunResult({
+      context,
+      output,
+      preparedReply,
+      usedHistoryPrompt: false,
+      userTurnHandled: true,
+      sessionBindingDisabled: false,
+      preparedContextAgentMeta: {},
+    });
+    const dispatch = async (payloads: NonNullable<typeof result.payloads>) =>
+      (
+        await buildReplyPayloads({
+          ...route,
+          originatingTo: to,
+          payloads,
+          blockStreamingEnabled: false,
+          blockReplyPipeline: null,
+          replyToMode: "off",
+        })
+      ).replyPayloads.map((p) => p.text);
+    expect(await dispatch([{ text: "Done." }])).toEqual(to === "123" ? [] : ["Done."]);
+    expect(await dispatch(result.payloads ?? [])).toEqual(expected);
+  });
+
+  it.each(["hook", "mixed"])(
+    "keeps uncovered paragraphs around native fragments for %s",
+    (mode) => {
+      const records: CliNativeReply[] = [];
+      const parser = createClaudeParser({ onNativeReply: (r) => records.push(r) });
+      const row = (uuid: string, text: string) => ({
+        type: "assistant",
+        session_id: "native",
+        uuid,
+        message: {
+          role: "assistant",
+          id: "response",
+          content: [
+            ...(mode === "mixed" && uuid === "prefix"
+              ? [{ type: "thinking", thinking: "private" }]
+              : []),
+            { type: "text", text },
+          ],
+        },
+      });
+      const answer = "Intro.\n\n**Status:** Ready.\n\nRestart at 5.";
+      parser.push(
+        joinJsonlFrames(
+          { type: "system", subtype: "init", session_id: "native" },
+          row("prefix", "Status:"),
+          row("answer", "Ready."),
+          { type: "result", subtype: "success", result: answer, openclaw_interim_result: true },
+          row("closing", "NO_REPLY"),
+          { type: "result", subtype: "success", result: "NO_REPLY" },
+          "",
+        ),
+      );
+      parser.finish();
+      const rows = resolveCliAssistantRows({
+        output: parser.getOutput()!,
+        nativeReplies: records,
+        cliSessionId: "native",
+        sourceReplyWasDelivered: false,
+        preserveNativeWrites: mode === "hook",
+        nativeFallbackParts: [answer, ""],
+      });
+      expect(rows.nativeReplies.map((r) => r.text)).toEqual([
+        "Intro.",
+        "Status:",
+        "Ready.",
+        "Restart at 5.",
+        "NO_REPLY",
+      ]);
+      expect(rows.nativeReplies.filter((r) => "externalId" in r)).toEqual(records);
+    },
+  );
+
+  it("keeps each native record for transcript hooks and falls back for a result-only answer", () => {
+    const native = (text: string, externalId: string) => ({
+      text,
+      externalId,
+      cliSessionId: "session",
+      timestamp: 1,
+    });
+    const prefix = native("Status:", "prefix");
+    const answer = native("Ready.", "answer");
+    const closing = native("NO_REPLY", "closing");
+    const rows = resolveCliAssistantRows({
+      output: {
+        text: "NO_REPLY",
+        answerNativeIds: { 0: ["prefix", "answer"], 1: [] },
+        resumeCheckpointId: "closing",
+      },
+      nativeFallbackParts: ["**Status:** Ready.", "More.", ""],
+      nativeReplies: [prefix, answer, closing],
+      sourceReplyWasDelivered: false,
+      preserveNativeWrites: true,
+      cliSessionId: "session",
+    });
+    expect(rows.nativeReplies).toEqual([
+      prefix,
+      answer,
+      { text: "More.", interimIndex: 1 },
+      closing,
+    ]);
+    expect(rows.nativeIdentity?.externalId).toBe("closing");
+  });
+
+  it("does not reuse the interim checkpoint for a result-only visible close", () => {
+    const earlier = { text: "First.", cliSessionId: "session", externalId: "first", timestamp: 1 };
+    const rows = resolveCliAssistantRows({
+      output: {
+        pendingUserReply: true,
+        text: "First.\nLast.",
+        answerNativeIds: { 0: ["first"] },
+        resumeCheckpointId: "first",
+      },
+      cliSessionId: "session",
+      nativeReplies: [earlier],
+      nativeFallbackParts: ["First.", ""],
+      finalMessageText: "Last.",
+      sourceReplyWasDelivered: false,
+    });
+    expect(rows.nativeReplies).toEqual([earlier]);
+    expect(rows.text).toBe("Last.");
+    expect(rows.nativeIdentity).toBeUndefined();
+  });
+
+  it("does not borrow a later native record for the same words before a textless checkpoint", () => {
+    const textParts = ["First. Details.", "Details.", "NO_REPLY"];
+    const later = { cliSessionId: "session", externalId: "later", text: "Details.", timestamp: 1 };
+    const rows = resolveCliAssistantRows({
+      output: {
+        text: textParts.join("\n"),
+        textParts,
+        answerNativeIds: { 0: [], 1: ["later"] },
+        resumeCheckpointId: "thinking",
+      },
+      cliSessionId: "session",
+      nativeReplies: [later],
+      nativeFallbackParts: ["First. Details.", "Details.", ""],
+      sourceReplyWasDelivered: false,
+    });
+    expect(rows.nativeReplies).toEqual([{ interimIndex: 0, text: "First. Details." }, later]);
+    expect(rows.nativeIdentity?.externalId).toBe("later");
+  });
+
   it("keeps a final send that repeats an earlier progress send", () => {
     const tracking = createCliToolTracking(buildPreparedCliRunContext());
     const name = "mcp__openclaw__message";
@@ -338,12 +980,10 @@ describe("CLI user message excerpt capture", () => {
       };
       const tracking = createCliToolTracking(context);
       tracking.beginGatewayCapture("excerpt-test", () => {});
-      const getCurrentUserMessages = activate.mock.calls[0]?.[2] as
-        | (() => readonly unknown[])
-        | undefined;
+      const getCurrentUserMessages = activate.mock.calls[0]?.[2];
       tracking.finalizeCapture(() => {});
       return resolveOpenClawPluginToolInputs({
-        options: { getCurrentUserMessages: getCurrentUserMessages as never },
+        options: { getCurrentUserMessages },
       }).context;
     };
 
@@ -372,6 +1012,7 @@ describe("CLI user message excerpt capture", () => {
 
   it("keeps the opener quotable after steering and leaves host and unsaved input out", () => {
     const saved = (content: string) => ({
+      ...createSteerRecorder(content),
       getPersistedMessage: () => ({ role: "user" as const, content, timestamp: 1 }),
     });
     const context = buildPreparedCliRunContext();
@@ -392,9 +1033,9 @@ describe("CLI user message excerpt capture", () => {
     const { resolveUserMessageExcerpt: quote } = resolveOpenClawPluginToolInputs({
       options: { getCurrentUserMessages: activate.mock.calls[0]?.[2] },
     }).context;
-    tracking.onInputSubmitted(saved("Attach the signed copy.") as never);
+    tracking.onInputSubmitted(saved("Attach the signed copy."));
     tracking.onInputSubmitted();
-    tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
+    tracking.onInputSubmitted(createSteerRecorder());
 
     expect(quote?.("Send it from the billing account.")).toBe("Send it from the billing account.");
     expect(quote?.("Attach the signed copy.")).toBe("Attach the signed copy.");

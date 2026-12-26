@@ -722,6 +722,7 @@ async function runPreparedCliAgentOwned(
                   )?.join("\n\n") ?? assistantText)
                 : undefined,
             finalMessageText: preparedReply.nativeFinalText,
+            nativeFallbackParts: preparedReply.nativeFallbackParts,
             cliSessionId: effectiveCliSessionId,
             nativeReplies: nativeReplies.replies.values(),
             sourceReplyWasDelivered,

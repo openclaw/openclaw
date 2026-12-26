@@ -72,8 +72,16 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
   let pendingNativeText: string | undefined;
+  const resultNativeIds = new Set<string>();
   const nativeReplies = createClaudeNativeReplies(
-    params,
+    {
+      onNativeReply: params.onNativeReply,
+      onNativeReplyPhase: params.onNativeReplyPhase,
+      onNativeReplyRejected(id) {
+        resultNativeIds.delete(id);
+        params.onNativeReplyRejected?.(id);
+      },
+    },
     () => assistantText.length + pendingClaudeText.length,
   );
   let pendingMessageSeparator = false;
@@ -389,6 +397,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         preToolText || output?.preToolText ? rawLines : undefined,
       );
       if (nativeSource) {
+        if (nativeId) {
+          resultNativeIds.add(nativeId);
+        }
         pendingNativeText = "";
       }
       params.onAssistantMessage?.(assistant);
@@ -514,8 +525,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           : undefined;
       const completedInterim = interim && completedText;
       const diagnosticUsage = usageObserver.diagnosticUsage();
+      const taskNotification =
+        isRecord(parsed.origin) && parsed.origin.kind === "task-notification";
       const settled: CliOutput = {
         ...result,
+        ...(output?.taskNotificationParts && {
+          taskNotificationParts: output.taskNotificationParts,
+        }),
+        ...(!interim && taskNotification ? { taskNotificationClose: true as const } : {}),
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(params.omitPreToolText ? { streamedTextParts } : {}),
         ...(coveredNativeReplies && { coveredNativeReplies }),
@@ -530,15 +547,18 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
         if (textParts.length > 1 || output?.textParts || interim) {
           settled.textParts = textParts;
-          const answers = output?.answerTextParts ?? [];
+          const answers = output?.answerNativeIds;
           if (
             completedInterim &&
             prepareAgentRunTerminalReply({ rawText: finalMessageText }).terminalReply
               .disposition === "visible"
           ) {
-            settled.answerTextParts = [...answers, partIndex];
-          } else if (answers.length) {
-            settled.answerTextParts = answers;
+            settled.answerNativeIds = { ...answers, [partIndex]: [...resultNativeIds] };
+            if (taskNotification) {
+              settled.taskNotificationParts = [...(output?.taskNotificationParts ?? []), partIndex];
+            }
+          } else if (answers) {
+            settled.answerNativeIds = answers;
           }
         }
         if (
@@ -557,6 +577,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       if (completedInterim) {
         params.onCompletedReply?.(completedInterim, partIndex);
       }
+      resultNativeIds.clear();
       resetReplySegment();
       return;
     }

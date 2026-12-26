@@ -153,6 +153,10 @@ function readPreparedPage(
 
 it.each([
   ["covered", ["saved"]],
+  ["formatted", ["saved"]],
+  ["formatted with thinking", ["checkpoint", "saved"]],
+  ["formatted across responses", ["prefix", "saved"]],
+  ["wrong identity", ["prefix", "saved"]],
   ["indented prefix", ["prefix", "saved"]],
   ["mixed prefix", ["prefix", "saved"]],
   ["multiple text blocks", ["saved"]],
@@ -168,12 +172,17 @@ it.each([
   "reconciles the native prefix of a completed Claude answer: %s",
   async (mode, expected) => {
     await withPagingHistory("cli-complete", async (fixture) => {
+      const formatted = mode.startsWith("formatted") || mode === "wrong identity";
       const trailing =
         mode === "trailing thinking" || mode === "last block only" || mode === "mixed prefix";
       const saved = local(
         "saved",
         mode === "later repetition" ? "earlier" : null,
-        mode === "another answer" || mode === "last block only" ? "Ready." : "Status:Ready.",
+        formatted
+          ? "**Status:** Ready."
+          : mode === "another answer" || mode === "last block only"
+            ? "Ready."
+            : "Status:Ready.",
         3000,
       );
       await fixture.setEvents([
@@ -183,10 +192,15 @@ it.each([
           message: {
             ...saved.message,
             idempotencyKey: "cli-assistant:finished",
-            __openclaw: cliMeta(
-              trailing ? "checkpoint" : "answer",
-              mode === "another session" ? "another-cli" : fixture.nativeId,
-            ),
+            __openclaw: {
+              ...cliMeta(
+                trailing ? "checkpoint" : "answer",
+                mode === "another session" ? "another-cli" : fixture.nativeId,
+              ),
+              ...(formatted
+                ? { coveredNativeIds: [mode === "wrong identity" ? "other" : "prefix"] }
+                : {}),
+            },
           },
         },
       ]);
@@ -215,7 +229,9 @@ it.each([
       const lines = [
         block(
           "prefix",
-          mode === "another response" ? "previous" : "same",
+          mode === "another response" || mode === "formatted across responses"
+            ? "previous"
+            : "same",
           mode === "indented prefix" ? "    Status:" : "Status:",
         ),
       ];
@@ -225,7 +241,7 @@ it.each([
       if (mode === "later repetition") {
         lines.push(native("later", "Ready.", 4000));
       }
-      if (trailing || mode === "interleaved thinking") {
+      if (trailing || mode === "interleaved thinking" || mode === "formatted with thinking") {
         lines.splice(
           trailing ? lines.length : 1,
           0,
