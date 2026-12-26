@@ -56,7 +56,9 @@ export async function mockRegistryPackage(
   failure?: "family" | "name" | "digest" | "version" | "trust",
 ) {
   const archive = join(tempDirs.make("openclaw-registry-archive-"), "package.tgz");
-  await createTar({ gzip: true, file: archive, cwd: dirname(root) }, [root.split("/").at(-1)!]);
+  // The archive entry must be relative to cwd. Splitting on "/" left a Windows absolute
+  // path as the entry name, so the extracted package had no package.json.
+  await createTar({ gzip: true, file: archive, cwd: dirname(root) }, [basename(root)]);
   const bytes = await readFile(archive);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const npmIntegrity = "sha512-" + createHash("sha512").update(bytes).digest("base64");
