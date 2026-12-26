@@ -1,6 +1,9 @@
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { chromium, type ConnectOverCDPTransport } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openCdpWebSocket } from "./cdp.helpers.js";
@@ -137,4 +140,16 @@ it("gives Windows Chrome a Windows download path from WSL2", async () => {
   await connectOverCdpTransport("ws://127.0.0.1:18799", { timeout: 1000, headers: {} });
   expect(JSON.parse(send.mock.lastCall![0]).params.downloadPath).toBe(windowsPath);
   expect(params.downloadPath).toBe(localPath);
+});
+
+it("keeps browser downloads in OpenClaw's temp root until the connection closes", async () => {
+  connectOverCdpSpy.mockResolvedValue({} as never);
+  const preparedTransport: ConnectOverCDPTransport = { send: vi.fn(), close: vi.fn() };
+  const options = { timeout: 1000, headers: {}, preparedTransport };
+  await connectOverCdpTransport("http://127.0.0.1:18799", options);
+  const [, sent] = connectOverCdpSpy.mock.lastCall as unknown[];
+  const { artifactsDir } = sent as { artifactsDir: string };
+  expect(path.dirname(artifactsDir)).toBe(resolvePreferredOpenClawTmpDir());
+  preparedTransport.onclose?.();
+  await vi.waitFor(() => expect(existsSync(artifactsDir)).toBe(false));
 });

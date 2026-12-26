@@ -231,6 +231,7 @@ export function ensurePageState(page: Page): PageState {
       return;
     }
     const actionCapture = state.actionDownloadCapture;
+    const browserPath = download.path?.bind(download);
     const managedSave = saveBrowserDownload(download, actionCapture);
     managedSave.catch(() => {
       const unreported = state.unreportedDownloads;
@@ -243,7 +244,7 @@ export function ensurePageState(page: Page): PageState {
     if (actionCapture) {
       actionCapture.lastEventAtMs = performance.now();
     } else {
-      (state.unreportedDownloads ??= []).push({ download, saved: managedSave });
+      (state.unreportedDownloads ??= []).push({ download, browserPath, saved: managedSave });
     }
     actionCapture?.pending.push(managedSave);
     for (const finish of actionCapture?.waiters.splice(0) ?? []) {

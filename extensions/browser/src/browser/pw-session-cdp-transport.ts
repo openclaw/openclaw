@@ -1,8 +1,11 @@
 import type { lookup as dnsLookupCb } from "node:dns";
+import fs from "node:fs";
+import path from "node:path";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { asOptionalRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { Browser, ConnectOverCDPTransport } from "playwright-core";
@@ -127,6 +130,9 @@ export async function connectOverCdpTransport(
   const translateLocalDownloads =
     !opts.preparedTransport && isWSL2Sync() && isLoopbackHost(new URL(connectionUrl).hostname);
   const wire = opts.preparedTransport ?? (await openCdpTransportSocket(connectionUrl, opts));
+  let artifactsDir: string | undefined;
+  const removeArtifacts = () =>
+    artifactsDir && fs.promises.rm(artifactsDir, { recursive: true, force: true }).catch(() => {});
   let versionCommandId: number | undefined;
   let windowsBrowser = false;
   const pageTargetIdsBySession = new Map<string, string>();
@@ -148,6 +154,7 @@ export async function connectOverCdpTransport(
         return;
       }
       transportClosed = true;
+      void removeArtifacts();
       networkLog.clear();
       observationSources.clear();
       normalizer?.clear();
@@ -353,7 +360,9 @@ export async function connectOverCdpTransport(
       onclose: (reason?: string) =>
         scheduleTransportClosed(closingReason ?? reason ?? "CDP socket closed"),
     });
+    artifactsDir = fs.mkdtempSync(path.join(resolvePreferredOpenClawTmpDir(), "playwright-"));
     const browser = await getPlaywrightCore().chromium.connectOverCDP(transport, {
+      artifactsDir,
       timeout: opts.timeout,
       noDefaults: opts.noDefaults,
     });
@@ -363,6 +372,7 @@ export async function connectOverCdpTransport(
     pendingTargetCommands.clear();
     return browser;
   } catch (error) {
+    void removeArtifacts();
     networkLog.clear();
     observationSources.clear();
     normalizer?.clear();

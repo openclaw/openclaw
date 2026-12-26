@@ -12,6 +12,11 @@ import {
   type BrowserDownloadCaptureOptions,
 } from "./pw-download-capture.js";
 import { ensurePageState } from "./pw-session-state.js";
+import * as pwSession from "./pw-session.js";
+import { waitForDownloadViaPlaywright } from "./pw-tools-core.downloads.js";
+import { runActionExecution } from "./pw-tools-core.interactions.execution.js";
+
+vi.mock("./pw-session.js", { spy: true });
 
 const pendingOr = <T>(outcome: Promise<T>) => Promise.race([outcome, Promise.resolve("pending")]);
 
@@ -204,99 +209,89 @@ describe("Playwright download capture cancellation", () => {
 });
 
 describe("downloads that finish on the browser's own filesystem", () => {
-  const browserPath = "/browser-only/playwright-artifacts/finished-download";
+  const target = { cdpUrl: "http://127.0.0.1:1", cdpPolicy: {} };
+  const browserPath = "/browser-only/report";
   const contents = Buffer.from([0, 255, 10, 13, 200, 0, 7]);
 
   async function openRemotePage(beforeRead: () => Promise<void> = async () => {}) {
-    const outputRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-remote-download-"));
-    onTestFinished(async () => await fs.rm(outputRoot, { recursive: true, force: true }));
-    const detach = vi.fn(async () => {});
-    const page = Object.assign(new EventEmitter(), {
-      context: () => ({
-        newCDPSession: async () => {
-          let selected: unknown;
-          let offset = 0;
-          return {
-            send: async (method: string, params: Record<string, unknown>) => {
-              if (method === "DOM.setFileInputFiles") {
-                selected = params.files;
-              }
-              if (method === "IO.read") {
-                await beforeRead();
-                expect(selected).toEqual([browserPath]);
-                const data = contents.subarray(offset, (offset += 4)).toString("base64");
-                return { data, base64Encoded: true, eof: offset >= contents.length };
-              }
-              return {
-                frameTree: { frame: { id: "main" } },
-                executionContextId: 1,
-                result: { objectId: "object" },
-                uuid: "blob-id",
-              };
-            },
-            detach,
-          };
-        },
-      }),
-    });
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-remote-download-"));
+    onTestFinished(async () => await fs.rm(rootDir, { recursive: true, force: true }));
+    const browser = { files: [browserPath], streamOpen: false };
+    const newCDPSession = async () => {
+      let selected = "";
+      let attached = true;
+      let offset = 0;
+      const send = async (method: string, params: { files?: string[] }) => {
+        selected = params?.files?.[0] ?? selected;
+        if (!attached || (method === "IO.read" && !browser.files.includes(selected))) {
+          throw new Error(attached ? "Read failed" : "Session closed");
+        }
+        browser.streamOpen = method === "IO.read" || (browser.streamOpen && method !== "IO.close");
+        if (method === "IO.read") {
+          await beforeRead();
+          const data = contents.subarray(offset, (offset += 4)).toString("base64");
+          return { data, base64Encoded: true, eof: offset >= contents.length };
+        }
+        const frameTree = { frame: { id: "main" } };
+        return { frameTree, executionContextId: 1, result: { objectId: "object" }, uuid: "blob" };
+      };
+      return { send, detach: async () => void (attached = false) };
+    };
+    const page = Object.assign(new EventEmitter(), { context: () => ({ newCDPSession }) });
+    vi.mocked(pwSession.getPageForTargetId).mockResolvedValue(page as never);
     const emit = () =>
       page.emit("download", {
-        url: () => "https://example.com/report.bin",
+        url: () => "https://93.184.216.34/report.bin",
         suggestedFilename: () => "report.bin",
         page: () => page,
         path: async () => browserPath,
-        saveAs: async (outputPath: string) => await fs.copyFile(browserPath, outputPath),
+        saveAs: async (output: string) => await fs.copyFile(browserPath, output),
         cancel: async () => {},
       });
-    const outputPath = path.join(outputRoot, "report.bin");
-    const capture = (
-      options: BrowserDownloadCaptureOptions = {},
-      state = { downloadWaiterDepth: 0 },
-    ) =>
-      createDownloadCaptureForPage(page, state, 5_000, {
-        mode: "explicit",
-        outputPath,
-        outputRoot,
-        ...options,
-      }).promise;
-    return { page, emit, detach, capture, outputRoot, outputPath };
+    return { page, state: ensurePageState(page as never), browser, emit, rootDir };
   }
 
-  it("saves the browser's bytes now and for a path requested afterwards", async () => {
-    const f = await openRemotePage();
-    const saved = f.capture();
-    f.emit();
-    await saved;
-    await expect(fs.readFile(f.outputPath)).resolves.toEqual(contents);
-
-    const state = ensurePageState(f.page as never);
-    f.emit();
-    const pendingDownload = state.unreportedDownloads![0]!;
-    const managed = (await pendingDownload.saved).path;
-    onTestFinished(async () => await fs.rm(managed, { force: true }));
-    const laterPath = path.join(f.outputRoot, "later.bin");
-    await f.capture({ pendingDownload, outputPath: laterPath }, state);
-    await expect(fs.readFile(laterPath)).resolves.toEqual(contents);
+  it("recovers a late download from the browser until its file is gone", async () => {
+    const { state, browser, emit, rootDir } = await openRemotePage();
+    const recovered = path.join(rootDir, "recovered.bin");
+    for (const files of [[browserPath], []]) {
+      browser.files = [browserPath];
+      emit();
+      const managed = await state.unreportedDownloads![0]!.saved;
+      await fs.rm(managed.path);
+      browser.files = files;
+      const result = waitForDownloadViaPlaywright({ ...target, rootDir, path: recovered });
+      await (files.length ? result : expect(result).rejects.toThrow("Download it again"));
+      expect(state.unreportedDownloads).toEqual([]);
+    }
+    await expect(fs.readFile(recovered)).resolves.toEqual(contents);
   });
 
-  it("stops reading and publishes nothing when the request is cancelled", async () => {
+  it.each(["explicit", "click"])("closes the stream of a cancelled %s download", async (kind) => {
     const reading = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const f = await openRemotePage(async () => {
+    const { page, state, browser, emit, rootDir } = await openRemotePage(async () => {
       reading.resolve();
       await release.promise;
     });
     const { write, writeSettled } = observeOutputWriteSettlement(outputFiles);
     onTestFinished(() => write.mockRestore());
     const controller = new AbortController();
-    const outcome = expect(f.capture({ signal: controller.signal })).rejects.toThrow("cancelled");
-    f.emit();
+    const { signal } = controller;
+    const saving =
+      kind === "click"
+        ? runActionExecution({ ...target, signal }, true, async () => ({ clicked: emit() }))
+        : createDownloadCaptureForPage(page, state, 5_000, { outputRoot: rootDir, signal }).promise;
+    const outcome = expect(saving).rejects.toThrow("request cancelled");
+    if (kind === "explicit") {
+      emit();
+    }
     await reading.promise;
     controller.abort(new Error("request cancelled"));
-    await outcome;
-    expect(f.detach).toHaveBeenCalledOnce();
     release.resolve();
+    await outcome;
     await writeSettled.promise;
-    await expect(fs.readdir(f.outputRoot)).resolves.toEqual([]);
+    await vi.waitFor(() => expect(browser.streamOpen).toBe(false));
+    await expect(write.mock.results[0]!.value).rejects.toThrow();
   });
 });
