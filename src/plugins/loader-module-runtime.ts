@@ -3,6 +3,7 @@ import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
+import type { ChannelRuntimeContextRegistry } from "../channels/plugins/channel-runtime-surface.types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 import { VERSION } from "../version.js";
@@ -28,7 +29,12 @@ import {
   getPluginRegistryInspectionResources,
   type PluginRegistryInspectionResources,
 } from "./registry-inspection-resources.js";
-import { isPluginRegistryRetired } from "./registry-lifecycle.js";
+import {
+  getPluginRegistryGatewayOwner,
+  getPluginRegistryResourceOwner,
+  isPluginRegistryRetired,
+} from "./registry-lifecycle.js";
+import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { withPluginRegistrationContext } from "./runtime.js";
 import { prepareGatewayContextBindingOwner } from "./runtime/gateway-context-binding-owner.js";
@@ -162,6 +168,73 @@ export function createDeferredGatewayNodesRuntime(runtime: PluginRuntime): Plugi
     list: (...args) => runtime.nodes.list(...args),
     invoke: (...args) => runtime.nodes.invoke(...args),
     openDuplex: (...args) => runtime.nodes.openDuplex(...args),
+  };
+}
+
+function resolveChannelRuntimeContextDonors(params: {
+  donorRegistry: PluginRegistry;
+  channelId: string;
+  selfRuntime: PluginRuntime | undefined;
+}): ChannelRuntimeContextRegistry[] | undefined {
+  const gatewayOwner = getPluginRegistryGatewayOwner(params.donorRegistry);
+  const liveRegistry = gatewayOwner ? gatewayOwner.current() : params.donorRegistry;
+  if (!liveRegistry || isPluginRegistryRetired(liveRegistry)) {
+    return undefined;
+  }
+  const ownerRegistry = getPluginRegistryResourceOwner(liveRegistry);
+  const donors: ChannelRuntimeContextRegistry[] = [];
+  const channelEntry = ownerRegistry.channels.find((entry) => entry.plugin.id === params.channelId);
+  if (channelEntry?.resolveChannelRuntime) {
+    try {
+      const channelContexts = channelEntry.resolveChannelRuntime()?.runtimeContexts;
+      if (channelContexts) {
+        donors.push(channelContexts);
+      }
+    } catch {}
+  }
+  const registryRuntime = getPluginRegistryRuntime(ownerRegistry);
+  if (registryRuntime && registryRuntime !== params.selfRuntime) {
+    try {
+      const registryContexts = registryRuntime.channel.runtimeContexts;
+      if (registryContexts && !donors.includes(registryContexts)) {
+        donors.push(registryContexts);
+      }
+    } catch {}
+  }
+  return donors.length > 0 ? donors : undefined;
+}
+
+export function createBorrowedGatewayRuntimeOptions(params: {
+  borrowedGatewayRuntime?: PluginRuntime;
+  borrowedChannelRuntimeContextsRegistry?: PluginRegistry;
+  getSelfRuntime: () => PluginRuntime | undefined;
+  runtimeOptions?: CreatePluginRuntimeOptions;
+  defaultModelAuth: PluginRuntime["modelAuth"];
+  defaultModelConfig: PluginRuntime["modelConfig"];
+}): CreatePluginRuntimeOptions {
+  const subagent = params.borrowedGatewayRuntime
+    ? createDeferredGatewaySubagentRuntime(params.borrowedGatewayRuntime)
+    : undefined;
+  const nodes = params.borrowedGatewayRuntime
+    ? createDeferredGatewayNodesRuntime(params.borrowedGatewayRuntime)
+    : undefined;
+  const donorRegistry = params.borrowedChannelRuntimeContextsRegistry;
+  const channelRuntimeContextsDonor = donorRegistry
+    ? (key: { channelId: string }) =>
+        resolveChannelRuntimeContextDonors({
+          donorRegistry,
+          channelId: key.channelId,
+          selfRuntime: params.getSelfRuntime(),
+        })
+    : undefined;
+  return {
+    ...params.runtimeOptions,
+    modelAuth: params.runtimeOptions?.modelAuth ?? { ...params.defaultModelAuth },
+    modelConfig: params.runtimeOptions?.modelConfig ?? { ...params.defaultModelConfig },
+    subagent: params.runtimeOptions?.subagent ?? subagent,
+    nodes: params.runtimeOptions?.nodes ?? nodes,
+    channelRuntimeContextsDonor:
+      params.runtimeOptions?.channelRuntimeContextsDonor ?? channelRuntimeContextsDonor,
   };
 }
 
