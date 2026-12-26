@@ -241,6 +241,154 @@ describe("shared chat history transient recovery", () => {
       scenario === "newer metadata" ? newer : undefined,
     );
   });
+  it("keeps recovered messages when the opening metadata module cannot load", async () => {
+    const messages = [{ role: "assistant", content: "Recovered" }];
+    const state = makeChatHost({
+      requestHandlers: { "chat.history": () => ({ sessionId: "physical", messages }) },
+    });
+    const receipt = {
+      paramsKey: JSON.stringify(
+        chatHistoryRequestParams("chat.startup", state.sessionKey, undefined),
+      ),
+      owner: state,
+      observation: { owner: state.sessions, reconcile: state.sessions.captureReconcile() },
+      isCurrent: () => true,
+      result: {
+        ok: true,
+        payload: {
+          sessionId: "physical",
+          messages: [{ role: "assistant", __openclaw: { reason: "oversized" } }],
+          metadata: { commands: [], revision: "opening-revision" },
+        },
+      },
+    } as const;
+    vi.doMock("./chat-history-recovered-metadata.ts", () => {
+      throw new Error("Module unavailable");
+    });
+    try {
+      const result = await requestSharedHistory(
+        state.sessions,
+        state.client!,
+        "missing-module",
+        "chat.startup",
+        state.sessionKey,
+        undefined,
+        state,
+        { isCurrent: () => true },
+        undefined,
+        [],
+        undefined,
+        receipt,
+      );
+      expect(result).toMatchObject({ sessionId: "physical", messages });
+      expect(result).not.toHaveProperty("metadata");
+      expect(state.request).toHaveBeenCalledOnce();
+    } finally {
+      vi.doUnmock("./chat-history-recovered-metadata.ts");
+    }
+  });
+  it.each([
+    "matching session",
+    "different session",
+    "retired receipt",
+    "different pane",
+    "newer metadata",
+    "newer command revision",
+    "operator read",
+    "session write",
+    "unknown authority",
+    "replaced grant",
+    "revoked grant",
+    "revoked while applying",
+  ] as const)(
+    "preserves session-only startup metadata during oversized recovery: %s",
+    async (scenario) => {
+      let current = true;
+      let auth: { role: string; scopes: string[] } | null =
+        scenario === "unknown authority"
+          ? null
+          : {
+              role: "operator",
+              scopes: [
+                scenario === "operator read"
+                  ? "operator.read"
+                  : scenario === "session write"
+                    ? "operator.sessions.write"
+                    : "operator.sessions.read",
+              ],
+            };
+      const metadata = {
+        commands: [{ name: "weather", description: "Show the forecast" }],
+        revision: "opening-revision",
+        requiredWorkerInferenceProfileId: "worker",
+      };
+      const newer = { requiredWorkerInferenceProfileId: "newer-worker" };
+      const state = makeChatHost({
+        requestHandlers: {
+          "chat.history": () => {
+            current = false;
+            if (scenario === "replaced grant") {
+              auth = { role: "operator", scopes: ["operator.sessions.read"] };
+            } else if (scenario === "revoked grant" && auth) {
+              auth.scopes = [];
+            }
+            return {
+              sessionId: scenario === "different session" ? "other" : "physical",
+              messages: [{ role: "assistant", content: "Recovered" }],
+              metadata: scenario === "newer metadata" ? newer : undefined,
+              stateRevision:
+                scenario === "newer command revision" ? { commands: "newer" } : undefined,
+            };
+          },
+        },
+      });
+      let authReads = 0;
+      vi.spyOn(state.client!, "auth", "get").mockImplementation(() => {
+        if (scenario === "revoked while applying" && ++authReads === 2 && auth) {
+          auth.scopes = [];
+        }
+        return auth;
+      });
+      const receipt = {
+        paramsKey: JSON.stringify(
+          chatHistoryRequestParams("chat.startup", state.sessionKey, undefined),
+        ),
+        owner: scenario === "different pane" ? {} : state,
+        observation: { owner: state.sessions, reconcile: state.sessions.captureReconcile() },
+        isCurrent: () => current || scenario !== "retired receipt",
+        result: {
+          ok: true,
+          payload: {
+            sessionInfo: { sessionId: "physical" },
+            messages: [{ role: "assistant", __openclaw: { reason: "oversized" } }],
+            metadata,
+            stateRevision: { commands: "opening-revision" },
+          },
+        },
+      } as const;
+      const result = await requestSharedHistory(
+        state.sessions,
+        state.client!,
+        "session-only",
+        "chat.startup",
+        state.sessionKey,
+        undefined,
+        state,
+        { isCurrent: () => true },
+        undefined,
+        [],
+        undefined,
+        receipt,
+      );
+      const retained = scenario === "matching session" || scenario === "session write";
+      expect("metadata" in result ? result.metadata : undefined).toEqual(
+        retained ? metadata : scenario === "newer metadata" ? newer : undefined,
+      );
+      expect("stateRevision" in result ? result.stateRevision?.commands : undefined).toBe(
+        retained ? "opening-revision" : scenario === "newer command revision" ? "newer" : undefined,
+      );
+    },
+  );
   it.each([
     ["older", "recover"],
     ["older", "retire"],

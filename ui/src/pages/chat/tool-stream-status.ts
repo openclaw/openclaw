@@ -156,7 +156,10 @@ function handleLifecycleCompactionEvent(host: ToolStreamHost, payload: AgentEven
 }
 
 export function acceptsToolStreamSession(
-  host: ToolStreamHost,
+  host: Pick<
+    ToolStreamHost,
+    "sessionKey" | "assistantAgentId" | "agentsList" | "hello" | "chatRunId"
+  >,
   payload: AgentEventPayload,
 ): boolean {
   const sessionKey = typeof payload.sessionKey === "string" ? payload.sessionKey : undefined;

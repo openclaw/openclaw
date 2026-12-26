@@ -7,13 +7,17 @@ import {
   nativeHistoryMessageSourceId,
   oldestNativeHistoryMessage,
 } from "../../lib/chat/history-message-identity.ts";
-import { visibleChatHistoryMessages } from "../../lib/chat/message-visibility.ts";
+import {
+  isVisibleChatHistoryMessage,
+  visibleChatHistoryMessages,
+} from "../../lib/chat/message-visibility.ts";
 import {
   isUiSelectedGlobalSessionKey,
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import type { OpeningRecovery } from "./chat-history-recovered-metadata.ts";
 import { chatHistoryRequestParams, historyPages } from "./chat-history-request-params.ts";
 import { CHAT_HISTORY_RETRY_WINDOW_MS, retryChatHistoryRead } from "./chat-history-retry.ts";
 import {
@@ -85,6 +89,37 @@ type SharedChatHistoryConsumer = {
   captureRun?: (afterTimeout: boolean) => ChatHistoryRunObservation | undefined;
   onRetry?: () => void;
 };
+
+export function isOversizedHistoryRow(message: unknown) {
+  return asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.reason === "oversized";
+}
+
+function openingHistoryStart(page: ChatHistoryResult | undefined) {
+  const rows = page?.messages;
+  if (!page || !rows?.length) {
+    return 0;
+  }
+  const start = rows.findIndex((row) => !isOversizedHistoryRow(row));
+  if (start < 0) {
+    return "recovered";
+  }
+  if (
+    !start ||
+    page.olderCursor ||
+    !isVisibleChatHistoryMessage(rows[start]) ||
+    rows.findLastIndex(isOversizedHistoryRow) >= start
+  ) {
+    return 0;
+  }
+  const source = page.inFlightRun?.textFromMessage;
+  if (
+    source !== undefined &&
+    (Array.isArray(source) ? source.some((i) => i < start) : source < start)
+  ) {
+    return 0;
+  }
+  return nativeHistoryMessageSourceId(rows[start]) && historySessionId(page) ? start : 0;
+}
 
 const sharedChatHistoryRequests = new WeakMap<
   GatewayBrowserClient,
@@ -158,7 +193,7 @@ export function requestSharedHistory(
   const owner = sessions ?? client;
   const requests = owners.get(owner) ?? new Map<string, SharedChatHistoryRequest>();
   owners.set(owner, requests);
-  let recoveredOpening: ChatHistoryResult | undefined;
+  let recovery: OpeningRecovery | undefined;
   let shared = requests.get(requestKey);
   const release = () => {
     if (requests.get(requestKey) === shared) {
@@ -187,7 +222,10 @@ export function requestSharedHistory(
     const controller = new AbortController();
     const deadline = new AbortController();
     const subscribers = new Set([consumer]);
-    const attempt = async (signal: AbortSignal, afterTimeout: boolean) => {
+    const attempt = async (
+      signal: AbortSignal,
+      afterTimeout: boolean,
+    ): Promise<SharedChatHistoryResponse> => {
       const initial = prepared;
       prepared = undefined;
       let retain = false;
@@ -218,25 +256,27 @@ export function requestSharedHistory(
         ? asOptionalRecord(initial.result.payload)
         : undefined;
       const page = opening && !isHistoryCursor(opening) ? opening : undefined;
-      const rows = page?.messages;
-      const oversized = (message: unknown) =>
-        asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.reason === "oversized";
-      const start = (rows?.findLastIndex(oversized) ?? -1) + 1;
-      const trailing = start > 0 && start === rows?.length;
-      const recover = trailing && rows.every(oversized);
-      let visibleMessageStart: number | undefined;
-      if (
-        start > 0 &&
-        page &&
-        rows &&
-        nativeHistoryMessageSourceId(rows[start]) &&
-        historySessionId(page)
-      ) {
-        visibleMessageStart = start;
+      const subscriptionStart = initial ? openingHistoryStart(page) : undefined;
+      const recover = subscriptionStart === "recovered";
+      recovery = undefined;
+      if (recover && page?.metadata) {
+        const auth = client.auth;
+        recovery = {
+          opening: page,
+          client,
+          auth,
+          authSnapshot: auth
+            ? JSON.stringify([auth.role, auth.scopes, auth.sessionCap, auth.recoveryScope])
+            : undefined,
+          initialHistory,
+          consumer,
+          sessions,
+        };
+      }
+      if (page && subscriptionStart && !recover) {
         opening = {
           ...page,
           hasMore: true,
-          olderCursor: undefined,
           nextOffset: undefined,
           completeSnapshot: false,
         };
@@ -255,7 +295,6 @@ export function requestSharedHistory(
               },
             ),
       );
-      recoveredOpening = recover ? page : undefined;
       if (!(isHistoryCursor(response) && response.kind === "reset") && historyState) {
         const unchanged = (key: keyof ChatHistoryState["stateRevision"]) =>
           response.stateRevision?.[key] &&
@@ -274,9 +313,7 @@ export function requestSharedHistory(
         ...response,
         observation: observation && {
           ...observation,
-          oversizedRecovery: recover,
-          oversizedTail: trailing && !recover,
-          visibleMessageStart,
+          subscriptionStart,
         },
       };
     };
@@ -303,27 +340,13 @@ export function requestSharedHistory(
     if (pending.subscribers.size === 0) {
       release();
     }
-  }).then((response) => {
+  }).then(async (response) => {
     let payload = response;
-    if (
-      recoveredOpening?.metadata &&
-      recoveredOpening.metadata.commands === undefined &&
-      recoveredOpening.metadata.revision === undefined &&
-      recoveredOpening.stateRevision?.commands === undefined &&
-      !recoveredOpening.windowReset &&
-      !isHistoryCursor(response) &&
-      !response.windowReset &&
-      response.metadata === undefined &&
-      response.stateRevision?.commands === undefined &&
-      initialHistory?.owner === consumer.owner &&
-      initialHistory.observation.owner === sessions &&
-      initialHistory.isCurrent() &&
-      consumer.isCurrent()
-    ) {
-      const sessionId = historySessionId(recoveredOpening);
-      if (sessionId && sessionId === historySessionId(response)) {
-        payload = { ...response, metadata: recoveredOpening.metadata };
-      }
+    if (recovery) {
+      const { recoverOpeningMetadata } = await import("./chat-history-recovered-metadata.ts").catch(
+        () => ({ recoverOpeningMetadata: undefined }),
+      );
+      payload = recoverOpeningMetadata?.(response, recovery) ?? response;
     }
     if (
       historyState?.pendingInputs &&

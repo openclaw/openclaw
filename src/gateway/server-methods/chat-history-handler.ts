@@ -93,12 +93,12 @@ export async function handleChatHistoryRequest({
   retainedTranscript,
   acceptsSerializedJson,
   acceptsDeflatedSegments,
-  subscription,
+  subscriptionCommands,
   req,
 }: Omit<GatewayRequestHandlerOptions, "params"> & {
   params: ChatHistoryParams;
   method: ChatHistoryMethod;
-  subscription?: boolean;
+  subscriptionCommands?: "inline" | "on-demand";
   retainedTranscript?: {
     sessionId: string;
     requireCurrentSession?: boolean;
@@ -263,19 +263,7 @@ export async function handleChatHistoryRequest({
     if (!initialPage) {
       return;
     }
-    const prepared = await (startupProjectionPromise ?? readStartupProjection());
-    const startupProjection =
-      subscription &&
-      prepared?.metadata &&
-      knownState !== undefined &&
-      (!knownState.commands || knownState.commands !== prepared.commandsRevision) &&
-      hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL)
-        ? {
-            ...prepared,
-            commandsRevision: undefined,
-            metadata: { ...prepared.metadata, commands: undefined },
-          }
-        : prepared;
+    const startupProjection = await (startupProjectionPromise ?? readStartupProjection());
     const startupMetadata = method === "chat.startup" ? startupProjection?.metadata : undefined;
     const { pendingInputs, inputReceipts, inputConsumptions, hasCompatibleQueue } =
       await readChatHistoryPendingInputs(
@@ -327,11 +315,17 @@ export async function handleChatHistoryRequest({
           ? sha256StableValue({ ...projected.sessionInfo, snapshotAt: undefined }).digest
           : undefined,
       };
+      const commandsCurrent =
+        stateRevision.commands && knownState.commands === stateRevision.commands;
+      const omitCommands =
+        subscriptionCommands === undefined ? deferCommands : subscriptionCommands === "on-demand";
+      if (subscriptionCommands && startupMetadata && !commandsCurrent) {
+        stateRevision.commands = omitCommands ? undefined : startupProjection?.commandsRevision;
+      }
       return {
         ...projected,
         stateRevision,
-        ...(deferCommands ||
-        (stateRevision.commands && knownState.commands === stateRevision.commands)
+        ...(projected.metadata && (omitCommands || commandsCurrent)
           ? { metadata: { ...projected.metadata, commands: undefined } }
           : {}),
         ...(deltaCursor !== undefined && knownState?.pendingInputs === stateRevision.pendingInputs

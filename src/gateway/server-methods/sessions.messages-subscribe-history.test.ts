@@ -278,6 +278,98 @@ it.each([
   },
 );
 
+it("keeps session command completions when a subscriber cannot load the catalog", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { cfg, client, subscribers } = await prepareSubscriptionFixture(
+      state,
+      "session-commands",
+    );
+    cfg.agents = { entries: { main: {} } };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    client.connect.scopes = ["operator.sessions.read"];
+    client.connect.caps = [
+      GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL,
+      GATEWAY_CLIENT_CAPS.CHAT_CURSOR_COMMANDS_ON_DEMAND,
+    ];
+    const scope = {
+      agentId: "main",
+      sessionKey: "agent:main:scoped-history",
+      sessionId: "scoped-history",
+    };
+    await upsertSessionEntryCore(scope, {
+      sessionId: scope.sessionId,
+      updatedAt: 1,
+      visibility: "shared",
+      createdActor: { type: "human", source: "profile", id: "history-owner" },
+    });
+    await seedHistoryTranscript(scope, [["answer", { role: "assistant", content: "Ready" }]]);
+    const context = await createHistoryReadContext({
+      getRuntimeConfig: () => cfg,
+      subscribeSessionMessageEvents: subscribers.subscribe,
+      readChatStartupProjection: async () => ({
+        commandsRevision: "current",
+        metadata: {
+          commands: [{ name: "fixture" }],
+          swarmEnabled: false,
+          requiredWorkerInferenceProfileId: "coding",
+        },
+      }),
+    });
+    prepareGatewayRecipientProfile(client);
+    const subscribe = async (cursor?: string, commands?: string) => {
+      const respond = vi.fn<RespondFn>();
+      await handleGatewayRequest({
+        req: {
+          type: "req",
+          id: "session-commands",
+          method: "sessions.messages.subscribe",
+          params: {
+            key: scope.sessionKey,
+            subscriptionId: "foreground",
+            initialHistory: { cursor, knownState: commands ? { commands } : {} },
+          },
+        },
+        client,
+        context,
+        respond,
+        isWebchatConnect: () => false,
+        extraHandlers: sessionSubscriptionHandlers,
+      });
+      const [reply] = respond.mock.calls;
+      assert(reply);
+      const [ok, response, error] = reply;
+      expect(ok, JSON.stringify(error)).toBe(true);
+      const history = asOptionalRecord(asOptionalRecord(response)?.initialHistory);
+      expect(history?.ok).toBe(true);
+      return asOptionalRecord(history?.payload);
+    };
+    try {
+      const first = await subscribe();
+      const cursor = first?.deltaCursor;
+      assert(typeof cursor === "string");
+      const delta = await subscribe(cursor);
+      expect(delta?.kind).toBe("delta");
+      for (const page of [first, delta, await subscribe(cursor, "stale")]) {
+        expect(page, page?.kind === "delta" ? "cursor" : "opening").toMatchObject({
+          metadata: {
+            commands: [{ name: "fixture" }],
+            swarmEnabled: false,
+            requiredWorkerInferenceProfileId: "coding",
+          },
+          stateRevision: { commands: "current" },
+        });
+      }
+      const cached = await subscribe(cursor, "current");
+      expect(cached?.stateRevision).toMatchObject({ commands: "current" });
+      expect(asOptionalRecord(cached?.metadata)?.commands).toBeUndefined();
+    } finally {
+      subscribers.unsubscribeAll(client.connId);
+      await disposeSessionReadContexts();
+    }
+  });
+});
+
 it.each(["unchanged", "sharing", "replay"] as const)(
   "retains approval disclosure authority through initial history (%s)",
   async (change) => {

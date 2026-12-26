@@ -24,6 +24,7 @@ import {
   type ChatHistoryRecovery,
   captureChatHistoryRun,
   chatHistoryRequestParams,
+  isOversizedHistoryRow,
   requestSharedHistory,
 } from "./chat-history-request.ts";
 import {
@@ -750,13 +751,35 @@ export async function hydrateChatHistory(
         applyStream,
         observedRunActivity,
       );
-    const commitSnapshot = () =>
+    const commitSnapshot = () => {
       commitCurrentChatHistorySnapshot(
         state,
         response.deltaCursor ?? null,
         response.sessionInfo,
         historyState,
       );
+      const sessionId = state.currentSessionId;
+      const messages = state.chatMessages;
+      if (
+        sessionId &&
+        typeof response.observation.subscriptionStart === "number" &&
+        messages.some(isOversizedHistoryRow)
+      ) {
+        continuation = loadHeldHistoryGap().then(
+          ({ recoverOversizedRows }) =>
+            recoverOversizedRows(
+              state,
+              messages,
+              sessionId,
+              requestAgentId,
+              isCurrent,
+              read.signal,
+              runResponse,
+            ),
+          () => undefined,
+        );
+      }
+    };
     const applySessionIdentity = (
       sessionId: string | null,
       projection: ReturnType<typeof getChatSessionProjection>,
@@ -845,13 +868,13 @@ export async function hydrateChatHistory(
         ? sessionKey
         : undefined;
     requests.compactOpeningMs = requests.compactOpeningSessionKey ? openingMs : undefined;
-    requests.oversizedOpeningCursor = res.observation.oversizedRecovery
-      ? res.olderCursor
-      : undefined;
+    const start = res.observation.subscriptionStart;
+    requests.oversizedOpeningCursor = start === "recovered" ? res.olderCursor : undefined;
     const messages = Array.isArray(res.messages) ? res.messages : [];
-    const start = res.observation.visibleMessageStart;
     const nextPagination = resolveChatHistoryPagination(res);
-    const visibleMessages = visibleChatHistoryMessages(start ? messages.slice(start) : messages);
+    const visibleMessages = visibleChatHistoryMessages(
+      typeof start === "number" && start > 0 ? messages.slice(start) : messages,
+    );
     const previousTerminalMessages = reconcileAuthoritativeTerminalHistory({
       host: state,
       previousMessages,
@@ -941,20 +964,6 @@ export async function hydrateChatHistory(
     }
 
     applyRun(historyProjection.runs, resetStream, observedRunActivity);
-    if (res.observation.oversizedTail && nextSessionId) {
-      void loadHeldHistoryGap().then(
-        ({ recoverOversizedTail }) =>
-          recoverOversizedTail(
-            state,
-            messages.at(-1),
-            nextSessionId,
-            requestAgentId,
-            isCurrent,
-            read.signal,
-          ),
-        () => undefined,
-      );
-    }
     switchTiming?.finish("ok");
 
     return res;

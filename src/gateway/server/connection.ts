@@ -324,6 +324,10 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       const frame = asOptionalRecord(obj);
       const event =
         frame?.type === "event" && typeof frame.event === "string" ? frame.event : undefined;
+      const queue =
+        frame?.type === "res" && method === "health" && !heldPolicyResponse
+          ? socket.background
+          : undefined;
       const write = () => {
         if (
           closed ||
@@ -333,19 +337,19 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
           onWritten?.(new Error("WebSocket write retired"));
           return;
         }
+        if (queue && remoteIngress && !hasCurrentRemoteControlUiIngress(remoteIngress)) {
+          onWritten?.(new Error("WebSocket write retired"));
+          closeRemoteIngress();
+          return;
+        }
         const wireBytes = socket.send(encoded, { binary: false }, onWritten);
         if (event !== undefined) {
           socket.recordEventSent?.(event, encoded, undefined, undefined, wireBytes);
         }
       };
-      if (
-        !socket.background ||
-        heldPolicyResponse ||
-        frame?.type !== "res" ||
-        method !== "health"
-      ) {
+      if (!queue) {
         write();
-      } else if (!socket.background.enqueue({ bytes, write, failed: onWritten })) {
+      } else if (!queue.enqueue({ bytes, write, failed: onWritten })) {
         onWritten?.(new Error("WebSocket outbound buffer exceeded"));
         closeWithGrace(1008, "slow consumer");
         return { kind: "unavailable" } as const;

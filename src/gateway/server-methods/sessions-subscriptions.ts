@@ -1,4 +1,8 @@
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateSessionsMessagesSubscribeParams,
@@ -8,6 +12,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { canSubscribeOperatorApprovals } from "../exec-approval-delivery.js";
+import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { APPROVALS_SCOPE } from "../operator-scopes.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { sessionObserverScopeKey } from "../session-observer-model.js";
@@ -173,10 +178,21 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
             };
             try {
               const { handleChatHistoryRequest } = await import("./chat-history-handler.js");
+              const canLoadCommands = authorizeOperatorScopesForMethod(
+                "commands.list",
+                client?.connect.scopes ?? [],
+              ).allowed;
               await handleChatHistoryRequest({
                 ...options,
                 method: "chat.startup",
-                subscription: true,
+                subscriptionCommands: !canLoadCommands
+                  ? "inline"
+                  : hasGatewayClientCap(
+                        client?.connect.caps,
+                        GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL,
+                      )
+                    ? "on-demand"
+                    : undefined,
                 params: historyParams,
                 req: { ...options.req, method: "chat.startup", params: historyParams },
                 respond: (ok, payload, error) => {

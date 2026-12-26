@@ -31,7 +31,6 @@ import {
 } from "./chat-history-request.ts";
 import {
   type ChatHistoryResult,
-  commitCurrentChatHistorySnapshot,
   historySessionId,
   resolveChatHistoryPagination,
 } from "./chat-history-snapshot.ts";
@@ -61,40 +60,7 @@ import {
 import { prunePersistedAssistantStreamSegments } from "./stream-segment-pruning.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
-export async function recoverOversizedTail(
-  state: ChatState,
-  placeholder: unknown,
-  sessionId: string,
-  agentId: string | undefined,
-  isCurrent: () => boolean,
-  signal: AbortSignal,
-) {
-  const messageId = nativeHistoryMessageSourceId(placeholder);
-  const current = () =>
-    isCurrent() && state.currentSessionId === sessionId && state.chatMessages.includes(placeholder);
-  if (!messageId || !state.client || !current()) {
-    return;
-  }
-  const result = await requestOlderChatHistoryPage(
-    state.client,
-    state.sessionKey,
-    agentId,
-    { messageId, sessionId },
-    current,
-    signal,
-    true,
-  ).catch(() => undefined);
-  if (!result || !current() || result.windowReset || historySessionId(result) !== sessionId) {
-    return;
-  }
-  const rows = result.messages?.filter((row) => nativeHistoryMessageSourceId(row) === messageId);
-  if (rows?.length) {
-    const messages = state.chatMessages.slice();
-    messages.splice(messages.indexOf(placeholder), 1, ...rows);
-    publishChatSessionProjectionMessages(state, messages);
-    commitCurrentChatHistorySnapshot(state);
-  }
-}
+export { recoverOversizedRows } from "./chat-history-oversized-rows.ts";
 
 export function pruneReplacedHistoryTools(state: ChatHistoryHost) {
   const retained = state.toolStreamOrder.filter(

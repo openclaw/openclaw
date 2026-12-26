@@ -17,7 +17,12 @@ import {
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
+import {
+  markGatewayIngressTransport,
+  prepareGatewayIngressAttribution,
+} from "../ingress-attribution.js";
 import type { PluginNodeCapabilitySurface } from "../plugin-node-capability.js";
+import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
 import { createGatewayBroadcaster as createBroadcaster } from "../server-broadcast.js";
 import { GatewayConnectionWork } from "../server-connection-work.js";
 import { MAX_BUFFERED_BYTES, WEBSOCKET_CLOSE_GRACE_MS } from "../server-constants.js";
@@ -1035,6 +1040,58 @@ it("retires queued data on invalidation but finishes the held writer before clos
   });
   expect(socket.close).toHaveBeenCalledExactlyOnceWith(4001, "policy changed");
 });
+
+it.each(["current", "expired"])(
+  "drains queued health replies with a %s remote ingress grant",
+  async (grant) => {
+    let current = true;
+    const context = createRemoteControlUiIngressTestContext({
+      assertCurrent() {
+        if (!current) {
+          throw new Error("ingress expired");
+        }
+      },
+    });
+    const handler = await connectWs({
+      prepareIngressAttribution(params) {
+        markGatewayIngressTransport(params.req, { kind: "remote-forwarded", context });
+        return prepareGatewayIngressAttribution(params);
+      },
+    });
+    const client = registerClient(handler, socket, { connect: readableOperator });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    socket.send.mockClear();
+    socket.bufferedAmount = 128 * 1024;
+    const settled = vi.fn();
+    for (const id of ["first", "second"]) {
+      handler.send({ ...responseFrame, id }, () => (error) => settled(id, error), "health");
+    }
+    vi.advanceTimersByTime(8);
+    expect(socket.send).not.toHaveBeenCalled();
+    expect(settled).not.toHaveBeenCalled();
+    current = grant === "current";
+    socket.bufferedAmount = 0;
+    vi.advanceTimersByTime(8);
+    expect(context.signal.aborted).toBe(false);
+    expect(client.socket.bufferedAmount).toBe(0);
+    if (current) {
+      expect(socket.send.mock.calls.map(([data]) => JSON.parse(String(data)).id)).toEqual([
+        "first",
+        "second",
+      ]);
+      expect(socket.close).not.toHaveBeenCalled();
+    } else {
+      expect(socket.send).not.toHaveBeenCalled();
+      expect(socket.close).toHaveBeenCalledExactlyOnceWith(1008, "remote web app ingress closed");
+    }
+    socket.emit("close", 1000, Buffer.alloc(0));
+    const error = current ? undefined : expect.any(Error);
+    expect(settled.mock.calls).toEqual([
+      ["first", error],
+      ["second", error],
+    ]);
+  },
+);
 
 it("pauses background traffic under socket pressure and settles it on disconnect", async () => {
   const handler = await connectWs();

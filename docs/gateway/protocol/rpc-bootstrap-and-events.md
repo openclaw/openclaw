@@ -111,11 +111,12 @@ With `initialHistory`, the response adds `initialHistory: { ok: true, payload }`
 retry the history read. It requires a Gateway that supports it and does not change wire
 protocol v4.
 
-Clients that can load commands separately can advertise `chat-subscription-tail-v1`
-and send `initialHistory.knownState` (an empty object on first open). When the
-command revision is missing or stale, the Gateway still sends available
-session details, including the required worker profile. It omits the command
-list and its revision. Read `chat.metadata` when you need the commands.
+Clients can advertise `chat-subscription-tail-v1` and send `initialHistory.knownState`
+(an empty object on first open). A matching command revision avoids resending
+the list. When the revision is missing or stale, clients with access to
+`commands.list` can fetch the commands later. The Gateway omits the list and
+its revision for those clients. Session-only viewers receive both inline.
+Both paths keep available session details, including the required worker profile.
 
 `initialHistory.maxBytes` limits the message page, not the entire response.
 The Control UI requests 6 KiB on first open and keeps its usual page budget
