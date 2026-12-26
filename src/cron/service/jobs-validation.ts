@@ -20,6 +20,7 @@ import { assertSafeCronSessionTargetId } from "../session-target.js";
 import { isCronEventSchedule } from "../source-schedule.js";
 import { assertCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import { CronStreamPolicyDeniedError } from "../stream-exec-authority.js";
+import { hasCronNativeAppSelector } from "../tool-defaults.js";
 import type { CronJob, CronJobPatch } from "../types.js";
 import { normalizeHttpWebhookUrl } from "../webhook-url.js";
 import { computeJobNextRunAtMs } from "./jobs-scheduling.js";
@@ -167,6 +168,11 @@ export function assertScriptPayloadSupport(
     return;
   }
   if (opts?.validateSyntax !== false) {
+    if (hasCronNativeAppSelector(job.payload.toolsAllow)) {
+      throw new Error(
+        "A script cannot use native app reads. Keep an agent turn or replace toolsAllow with tools available to scripts.",
+      );
+    }
     assertCronScriptSyntax(
       job.payload.script,
       "script payload",

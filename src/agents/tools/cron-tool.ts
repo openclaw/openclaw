@@ -11,6 +11,7 @@ import {
   type CronStreamExecPolicy,
   type CronStreamExecApprovalReceipt,
 } from "../../cron/stream-exec-authority.js";
+import { hasCronNativeAppSelector } from "../../cron/tool-defaults.js";
 import type { CronDelivery, CronJob } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { GatewayClientRequestError, isGatewayProtocolResponseError } from "../../gateway/client.js";
@@ -600,8 +601,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 const inheritsAgentTools =
                   patch.payload.kind === "script" &&
                   current.payload.kind === "agentTurn" &&
-                  Array.isArray(current.payload.toolsAllow) &&
-                  !current.payload.toolsAllowIsDefault;
+                  hasCronNativeAppSelector(current.payload.toolsAllow);
                 if (
                   (Object.hasOwn(patch.payload, "toolsAllow") || inheritsAgentTools) &&
                   current.owner?.sessionKey === callerIdentity?.sessionKey &&

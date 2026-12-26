@@ -72,6 +72,33 @@ it.each(["add", "update"] as const)(
   },
 );
 
+it.each(["add", "update"] as const)(
+  "rejects an app read mixed with wildcard defaults before %s",
+  async (action) => {
+    setRuntimeConfigSnapshot({ cron: { defaultTools: ["*"] } });
+    const native = "mcp__codex_apps__calendar_list";
+    const input = { action, id: "routine", job: job(["read", native]) };
+    callGatewayMock.mockResolvedValue({
+      ...job(["read"]),
+      id: "routine",
+      configRevision: "sha256:initial",
+    });
+    await expect(executeCron(input, creator)).rejects.toThrow(/toolsAllowMode.*exact/);
+    expect(callGatewayMock).not.toHaveBeenCalled();
+    await executeCron(
+      { ...input, toolsAllowMode: "exact" },
+      {
+        ...creator,
+        creatorToolAllowlist: ["read", native, "write"],
+      },
+    );
+    const params = readGatewayCall().params;
+    expect(action === "add" ? params : params?.patch).toMatchObject({
+      payload: { toolsAllow: ["read", native] },
+    });
+  },
+);
+
 it("keeps creation unchanged when defaults are not configured", async () => {
   await executeCron({ action: "add", job: job() }, creator);
   expect(readGatewayCall().params).toMatchObject({ payload: { toolsAllow: ["execute_code"] } });

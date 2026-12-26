@@ -139,9 +139,12 @@ Create the job in an authenticated Codex owner turn. The Automations page
 alone doesn't grant app access. Both saved and current limits apply.
 Unattended actions that need approval are declined.
 
-- **Exact native reads:** use a Codex agent turn, not a script. Set
-  `toolsAllow` to the creator's exact `mcp__codex_apps__…` names and any
-  local tools. Ambiguous, unavailable, destructive or open-world tools block
+- **Exact native reads:** use a Codex agent turn, not a script. On create
+  or edit, set `toolsAllowMode: "exact"` on the Automations request and
+  list the creator's `mcp__codex_apps__…` names and any local tools in
+  `job.payload.toolsAllow`. Exact mode skips `cron.defaultTools`. A wildcard
+  and a native read in the same list block saving. Replace the list before
+  switching to a script. Ambiguous, unavailable, destructive or open-world tools block
   saving. Choose a read tied to a fixed connection, not one that takes an
   account argument. Check the connection and retry without broadening the list.
   For example, selecting `mcp__codex_apps__calendar_list` and `read` saves

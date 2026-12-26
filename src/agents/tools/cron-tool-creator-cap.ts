@@ -3,7 +3,7 @@ import {
   cronUpdateNeedsCurrentJobForStreamAuthority,
   cronUpdateRequiresStreamExecAuthority,
 } from "../../cron/stream-exec-authority.js";
-import { resolveCronToolDefaults } from "../../cron/tool-defaults.js";
+import { hasCronNativeAppSelector, resolveCronToolDefaults } from "../../cron/tool-defaults.js";
 import { isRecord } from "../../utils.js";
 import { readCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import { toolPolicyNames } from "../tool-operation-identity.js";
@@ -494,6 +494,7 @@ export function planCronJobUpdatePatch(params: {
     startsToolPayload &&
     payloadKind === "script" &&
     explicitToolsAllow === "absent" &&
+    hasCronNativeAppSelector(existingPayloadRecord?.toolsAllow) &&
     explicitFiniteToolsNeedResolution(existingPayloadRecord, params.creatorToolAllowlist);
   const needsResolvedAuthority =
     explicitToolsAllow === "resolved" ||

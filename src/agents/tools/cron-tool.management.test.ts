@@ -75,6 +75,22 @@ async function withAdminTool(
   );
 }
 
+it("keeps ordinary inherited script tools without rediscovering creator authority", async () => {
+  await withAdminTool(
+    "channel-owner",
+    { kind: "agentTurn", message: "Read", toolsAllow: ["read"] },
+    async (tool, calls) => {
+      await tool.execute("update", {
+        action: "update",
+        jobId,
+        job: { payload: { kind: "script", script: "return {};" } },
+      });
+      expect(calls.at(-1)?.[0]).toBe("cron.update");
+    },
+    { owner: { sessionKey: "agent:main:control-ui" } },
+  );
+});
+
 it("does not reassign an automation to main for an unrepresentable agent ID", async () => {
   await withAdminTool("unknown", undefined, async (tool, calls) => {
     await expect(

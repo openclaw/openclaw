@@ -22,6 +22,23 @@ function makeMainJob(delivery?: CronJob["delivery"]) {
   });
 }
 
+it("rejects native app tools inherited or explicitly set on a script", () => {
+  const native = "mcp__codex_apps__calendar_list";
+  const agent = () =>
+    makeJob({
+      sessionTarget: "isolated",
+      payload: { kind: "agentTurn", message: "Check calendar.", toolsAllow: [native] },
+    });
+  const script = { kind: "script" as const, script: "return {};" };
+  expect(() => applyJobPatch(agent(), { payload: script })).toThrow(/script.*agent turn/i);
+  expect(() => applyJobPatch(agent(), { payload: { ...script, toolsAllow: [native] } })).toThrow(
+    /script.*agent turn/i,
+  );
+  const local = agent();
+  applyJobPatch(local, { payload: { ...script, toolsAllow: ["read"] } });
+  expect(local.payload).toMatchObject({ kind: "script", toolsAllow: ["read"] });
+});
+
 const clearFailureDestination = { channel: null, to: null, accountId: null, mode: null };
 const clearedFailureDestination = {
   channel: undefined,
