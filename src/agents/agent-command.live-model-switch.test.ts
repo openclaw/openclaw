@@ -1052,10 +1052,11 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       async ({
         result,
         payloads,
-      }: Parameters<typeof import("./command/delivery.js").deliverAgentCommandResult>[0]) => ({
-        payloads: payloads ?? [],
-        meta: result.meta,
-      }),
+        assertDeliveryCurrent,
+      }: Parameters<typeof import("./command/delivery.js").deliverAgentCommandResult>[0]) => {
+        assertDeliveryCurrent?.();
+        return { payloads: payloads ?? [], meta: result.meta };
+      },
     );
     state.resolveAgentOutboundTargetMock.mockImplementation(
       (params: { plan?: { resolvedTo?: string }; targetMode?: string }) => ({

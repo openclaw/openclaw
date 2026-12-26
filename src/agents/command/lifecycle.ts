@@ -122,6 +122,7 @@ export function createAgentCommandLifecycle(params: {
         startedAt: startedAt(),
         endedAt: Date.now(),
         error: formatLifecycleError(error),
+        errorNotice: readSessionStallFields(params.abortSignal?.reason).errorNotice,
         ...extraData,
         executionSettled: true,
       },
