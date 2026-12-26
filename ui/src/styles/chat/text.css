@@ -864,8 +864,6 @@
   font-family: var(--mono);
   font-size: 0.9em;
   text-decoration: none;
-  overflow-wrap: anywhere;
-  word-break: break-word;
 
   &::before {
     content: "";
@@ -889,15 +887,9 @@
   }
 
   &:where(.markdown-session-link--titled) {
-    display: inline-block;
-    max-width: min(28em, 100%);
-    padding: 0.08em 0.45em;
-    padding-inline-start: 1.5em;
     background: var(--accent-subtle);
     font-family: var(--font-body);
     font-weight: 600;
-    line-height: 1.25;
-    white-space: nowrap;
   }
 }
 
