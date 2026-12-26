@@ -42,7 +42,12 @@ export async function registerAttachCli(program: Command) {
     .command("attach")
     .description("Attach Claude Code to a gateway session with scoped MCP tools")
     .argument("[target]", "Control UI URL, host/agent/ref, short ref, or agent:... key")
-    .option("--session <key>", "Gateway session key to bind (default: main session)")
+    .option("--session <key>", "Gateway session key to bind (default: main session)", (value) => {
+      if (!value.trim()) {
+        throwExpectedCliError("--session must not be blank");
+      }
+      return value;
+    })
     .option("--url <url>", "Gateway WebSocket URL")
     .option("--token <token>", "Gateway token (if required)")
     .option("--password <password>", "Gateway password (if required)")

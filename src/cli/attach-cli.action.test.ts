@@ -465,4 +465,16 @@ describe("openclaw attach (action)", () => {
     const conflict = runAttach("main", "--session", "abc");
     await expect(conflict).rejects.toMatchObject({ name: "ExpectedCliError" });
   });
+
+  it.each(["", "   "])(
+    "rejects blank --session %j during option parsing without minting a grant",
+    async (session) => {
+      await expect(runAttach("--session", session, "--print-config")).rejects.toMatchObject({
+        name: "ExpectedCliError",
+        message: "--session must not be blank",
+      });
+      expect(gatewayCalls).toEqual([]);
+      expect(spawnedChild.kill).not.toHaveBeenCalled();
+    },
+  );
 });
