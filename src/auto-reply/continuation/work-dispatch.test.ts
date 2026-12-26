@@ -290,6 +290,7 @@ vi.mock("../reply/get-reply.js", () => ({
 
 // mock-isolation: System events are captured instead of entering the process-wide event queue.
 vi.mock("../../infra/system-events.js", () => ({
+  clearSystemEvents: () => {},
   consumeSelectedSystemEventEntries: () => [],
   enqueueSystemEventRaw: (text: string, options: unknown) => {
     systemEvents.push({ text, options });
