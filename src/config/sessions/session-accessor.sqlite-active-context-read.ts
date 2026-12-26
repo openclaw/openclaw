@@ -513,7 +513,7 @@ export function createSessionTranscriptActiveContextReader(
     if (timing) {
       timing.hydrationDependencyRows = dependencyCandidates.length;
     }
-    const settings: Array<{ seq: number; serialized_bytes: number }> = [];
+    const settings: Array<{ seq: number; serialized_bytes: number; active_position?: number }> = [];
     if (limits || forkFrom) {
       for (const type of ["model_change", "thinking_level_change"]) {
         const rows =
@@ -529,6 +529,7 @@ export function createSessionTranscriptActiveContextReader(
                   )
                   .select([
                     "identity.seq",
+                    "active.active_position",
                     transcriptEventHeaderReadBytesSql("event").as("serialized_bytes"),
                     transcriptEventModelNavigationSql(projection.database.db, "event").as(
                       "navigation_json",
@@ -549,7 +550,11 @@ export function createSessionTranscriptActiveContextReader(
           ) {
             continue;
           }
-          settings.push({ seq: row.seq, serialized_bytes: row.serialized_bytes + 1 });
+          settings.push({
+            seq: row.seq,
+            serialized_bytes: row.serialized_bytes + 1,
+            ...("active_position" in row ? { active_position: row.active_position } : {}),
+          });
           break;
         }
       }
@@ -714,20 +719,28 @@ export function createSessionTranscriptActiveContextReader(
     if (activeLeafEntryId && previousId !== activeLeafEntryId) {
       opaqueParents.set(activeLeafEntryId, typeof previousId === "string" ? previousId : null);
     }
+    const omittedPosition = selectedRows.reduce(
+      (newest, row) => (sizes.has(row.event_seq) ? newest : Math.max(newest, row.active_position)),
+      selection.omittedRow === undefined
+        ? -1
+        : selection.omittedRow.active_position - Number(sizes.has(selection.omittedRow.event_seq)),
+    );
     const firstKeptRanges = readBoundedRetentionRanges(
       projection,
       rows,
       header ? 1 : 0,
       new Set(settings.filter((row) => !selectedBySeq.has(row.seq)).map((row) => row.seq)),
+      omittedPosition,
+      new Map([
+        ...selectedRows.map((row) => [row.event_seq, row.active_position] as const),
+        ...dependencyCandidates.map((row) => [row.seq, row.activePosition] as const),
+        ...settings.flatMap((row) =>
+          row.active_position === undefined ? [] : [[row.seq, row.active_position] as const],
+        ),
+        ...(boundary ? [[boundary.seq, boundary.active_position] as const] : []),
+      ]),
     );
-    const omittedAfterBoundary =
-      boundary &&
-      ((selection.omittedRow !== undefined &&
-        selection.omittedRow.active_position > boundary.active_position) ||
-        (fitted.truncated &&
-          selectedRows.some(
-            (row) => row.active_position > boundary.active_position && !sizes.has(row.event_seq),
-          )));
+    const omittedAfterBoundary = boundary && omittedPosition > boundary.active_position;
     const version = projection.version;
     consume(
       [

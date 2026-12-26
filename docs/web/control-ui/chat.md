@@ -149,15 +149,15 @@ cache**, such as `warm for 2:30` or `expired`. `/usage` reports the same.
 
 ### Send a recording
 
-In local workspaces, drop WAV/MP3 files into **Chat** or **New session**. Labs optional. Direct audio requires a compatible **Audio input** model, account and connection. Remote workspaces, worker inference and required cloud worker profiles block it.
+Local workspaces: drop WAV/MP3 into **Chat** or **New session** without Labs. Direct audio requires a compatible **Audio input** model, account and connection. Remote workspaces, worker inference and required cloud worker profiles block it.
 
 If shared Codex can’t verify your account, choose a verifiable ChatGPT account or run Codex locally. Switching models can redirect Gateway-queued clips to the new model and account without resending. Check both before choosing **Retry** for older browser clips without saved destinations.
 
 Start existing device folder chats without attachments. Later, attach only supported images. Reference recordings by path.
 
-Upload and provider limits apply. Above 16 MiB of recognized WAV/MP3 audio per message, Chat rejects messages containing microphone clips. Uploads alone use [ordinary file handling](/nodes/audio) above that limit, for other formats or without direct audio.
+Upload and provider limits apply. Above 16 MiB of WAV/MP3 per message, Chat rejects microphone submissions. Uploads alone use [ordinary file handling](/nodes/audio) above that limit, for other formats or without direct audio.
 
-Admins control **Settings → Labs → Audio recordings** Gateway-wide (default off). Choose **Record audio**, allow microphone access, then **Send** while recording, stop to preview or **Escape** to discard.
+Admins enable microphone and [local recording reads](/tools#listen-to-a-local-recording) Gateway-wide in **Settings → Labs → Audio recordings** (default off). **Record audio**: allow access, **Send** while recording, stop to preview or **Escape** to discard.
 
 Models receive audio and optional text, not captions. Select a captioner in **Settings → Talk → Voice notes**. **Automatic** can transcribe locally.
 

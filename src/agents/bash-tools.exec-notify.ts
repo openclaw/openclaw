@@ -7,7 +7,10 @@ import {
   captureSessionEventTargetForHost as captureSessionEventTarget,
   enqueueSessionEventForHost as enqueueSessionEvent,
 } from "../auto-reply/reply/session-event-handoff.js";
-import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
+import {
+  readSessionEventTargetOperatorAuthority,
+  renewSessionEventTargetForHost,
+} from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
@@ -36,6 +39,7 @@ import {
 import { logInfo, logWarn } from "../logger.js";
 import {
   bindGatewayContextResolver,
+  getGatewayContextResolver,
   getInProcessGatewayRequestContext,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
@@ -47,8 +51,11 @@ import {
   isOneShotRunSessionKey,
   isSubagentSessionKey,
 } from "../sessions/session-key-utils.js";
-import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
-import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
+import {
+  resolvePendingInputEndCause,
+  resolveStoppedResultEndCause,
+} from "../sessions/user-turn-transcript-processing.js";
+import { openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   beginNotifyOnExit,
@@ -432,11 +439,13 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
   // A Stop is a plain abort. A restart, lost access or the end of the run names its own cause.
   const endCause = (error: unknown) => {
     const cause = resolvePendingInputEndCause(undefined, error) ?? "failed";
-    return cause === "failed" && isAbortError(error) ? "user-stop" : cause;
+    return cause === "failed" && isAbortError(error)
+      ? (resolveStoppedResultEndCause(error) ?? "user-stop")
+      : cause;
   };
   const withdrawn = new AbortController();
   const stopped = execRequestAbortSignal(readExecRequestOwners(options ?? {}), withdrawn.signal);
-  let release: (() => void) | undefined;
+  const admissions = openAdmissions();
   let target: SessionEventTarget;
   /** Returns nothing while the chat's queue is full. */
   const enqueue = () => {
@@ -462,10 +471,10 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
   };
   let receipt: ReturnType<typeof enqueue>;
   try {
-    ({ target, release } = await admit());
+    target = await admissions.admit(admit);
     receipt = enqueue();
   } catch (error) {
-    release?.();
+    admissions.release();
     await endUnread(endCause(error));
     throw error;
   }
@@ -499,7 +508,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
       await endUnread(cause);
       return false;
     })
-    .finally(() => release?.());
+    .finally(admissions.release);
   const withdraw = () => {
     withdrawn.abort();
     return receipt ? receipt.cancel() : true;
@@ -582,20 +591,35 @@ async function notifyOnExit(
             );
           }
           const { operatorSource: savedSource } = session;
-          const context = savedSource && resolveGatewayContext();
+          const authority = readSessionEventTargetOperatorAuthority(target);
+          const holdRequester = () => {
+            try {
+              return authority?.retain?.();
+            } catch {
+              return undefined;
+            }
+          };
+          const neverHadSource = !authority?.retain && isMissingOwedExecRequester(operatorSource);
+          const context = resolveGatewayContext() ?? getGatewayContextResolver(target)?.();
+          const admitRequester = (source: unknown, assertCurrent = () => {}) =>
+            captureOwedRequesterTarget(owed.to, source, context, assertCurrent);
           const wake: OwedWake = {
             owed,
             sessionId: target.sessionId,
             requester: JSON.stringify(operatorSource),
             admit: savedSource
-              ? () =>
-                  captureOwedRequesterTarget(owed.to, savedSource, context, () =>
-                    target.assertCurrent?.(),
-                  )
-              : async () => ({ target }),
+              ? () => admitRequester(savedSource, () => target.assertCurrent?.())
+              : async (share) => {
+                  const release = holdRequester();
+                  if (!authority || release || neverHadSource) {
+                    return { target, release };
+                  }
+                  const requester = await share(authority, () => admitRequester(operatorSource));
+                  return { target: renewSessionEventTargetForHost(target, requester.target) };
+                },
             options: eventOptions,
           };
-          const release = readSessionEventTargetOperatorAuthority(target)?.retain?.();
+          const release = holdRequester();
           session.exitNoticeStored = stored;
           beginNotifyOnExit(session);
           const settle = () => {
