@@ -910,14 +910,22 @@ describe("Ollama non-interactive onboarding", () => {
     },
   );
 
-  it.each([undefined, "qwen3:nope"])(
-    "skips a signed-out Cloud alias for request %s",
-    async (customModelId) => {
+  it.each([
+    { customModelId: undefined, tagCapabilities: undefined },
+    { customModelId: "qwen3:nope", tagCapabilities: ["embedding"] },
+  ])(
+    "keeps inspected chat capabilities when skipping a Cloud alias for $customModelId",
+    async ({ customModelId, tagCapabilities }) => {
       const { configure, fetchMock } = startNonInteractive({
         tagModels: [
           { name: "gemma4:latest", remote_host: "https://ollama.com" },
-          { name: "team-model", remote_host: "http://ollama.internal:11434" },
+          {
+            name: "team-model",
+            remote_host: "http://ollama.internal:11434",
+            capabilities: tagCapabilities,
+          },
         ],
+        capabilities: { "team-model": ["embedding", "completion", "tools"] },
         meResponse: new Response(null, { status: 401 }),
         pullResponse: jsonResponse({ error: "model not found" }, 404),
       });
