@@ -61,6 +61,10 @@ openclaw backup record --status ok --target host-restic --bytes 1048576
 
 `openclaw backup verify <archive>` checks the file list, paths, and every database in the archive. A database listed as `opaque` was copied but not checked. Archives from older releases report `sqliteInventoryVerified: false`.
 
+Run `openclaw backup verify <archive> --inventory` to see the asset kinds and SQLite snapshot owners recorded in a local or offsite (`--from`) archive.
+
+Add `--json` to read `inventory.assetKinds` and `inventory.sqliteSnapshots`. An empty list (`[]`) means the archive recorded zero SQLite snapshots. Older archives that omit the snapshot list return `null` for `inventory.sqliteSnapshots`.
+
 To find a file, read `manifest.json` in the archive. Original paths such as `.openclaw/agents/` do not appear as they are.
 
 ## What gets backed up
