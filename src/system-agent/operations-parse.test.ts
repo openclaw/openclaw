@@ -130,6 +130,7 @@ describe("operation grammar", () => {
   it.each([
     ["gateway.port", "19001"],
     ["env.vars.OPTIONS", "--debug"],
+    ["env.vars.OPTIONS", "--provider-name=demo"],
     ["env.vars.OPTIONS", '"--ref-source env"'],
     ["env.vars.OPTIONS", '"try --dry-run once"'],
     ["env.vars.OPTIONS", "read about --dry-run before proceeding"],
@@ -156,6 +157,8 @@ describe("operation grammar", () => {
     "config set-ref models.providers.fireworks.apiKey --dry-run store SAVED_KEY",
     "config set models.providers.fireworks.apiKey --ref-id=SAVED_KEY --ref-source=env",
     "config set secrets.providers.local --provider-source store",
+    "config set secrets.providers.local --provider-no-output-timeout-ms 1000",
+    "config set secrets.providers.local --provider-json-only",
     "config set gateway.port --batch-file changes.json",
     "config set models.providers.fireworks.apiKey --dry-run --ref-source env --ref-provider default --ref-id SAVED_KEY",
     "config set models.providers.fireworks.apiKey --expect-current-absent --ref-id SAVED_KEY",

@@ -7,6 +7,7 @@ import {
 } from "../system-agent/setup-inference-auth-options.js";
 import { loadManifestMetadataSnapshot } from "./manifest-contract-eligibility.js";
 import type { OfficialExternalProviderAuthChoice } from "./official-external-plugin-catalog.js";
+import { normalizePluginProviderBaseUrl } from "./plugin-metadata-provider-facts.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { compareProviderAuthChoiceGroups } from "./provider-auth-choice-order.js";
 import {
@@ -355,13 +356,13 @@ export function resolveModelProviderCapabilities(
       const provider = resolveProvider(choice.providerId);
       const capability = capabilities.get(provider);
       if (quickChoices.has(id)) {
-        // Regional variants share the same key option. A different credential
-        // (such as a setup token) doesn't make ordinary key entry regional.
-        // Quick entry keeps the URL, so a region change needs the wizard.
+        const configured = resolveConfiguredProviderCatalogBaseUrl(params.config, provider);
+        // Regional variants share the same key option. Connect preserves the
+        // URL, so only a different endpoint needs the regional setup wizard.
         if (
+          configured &&
           isSetupKey(choice) &&
           choice.optionKey &&
-          resolveConfiguredProviderCatalogBaseUrl(params.config, provider) &&
           loginChoices.some(
             (other) =>
               other.pluginId === choice.pluginId &&
@@ -371,7 +372,12 @@ export function resolveModelProviderCapabilities(
               isSetupKey(other),
           )
         ) {
-          return "configured";
+          const catalog = lookup.metadataSnapshot.byPluginId.get(choice.pluginId)?.modelCatalog;
+          const baseUrl = catalog?.providers?.[choice.providerId]?.baseUrl;
+          const current = normalizePluginProviderBaseUrl(configured);
+          if (!baseUrl || !current || current !== normalizePluginProviderBaseUrl(baseUrl)) {
+            return "configured";
+          }
         }
         return "quick-key";
       }

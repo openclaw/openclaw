@@ -73,6 +73,29 @@ describe("SystemAgentChatEngine operations", () => {
     },
   );
 
+  it("keeps the original approval through a named provider lookup", async () => {
+    const runAgentTurn = vi.fn(async () => ({ text: "model must not run" }));
+    const engine = createEngine({ runAgentTurn });
+    const staged = await engine.handle("config set gateway.port 19001");
+    const pending = engine.getPendingOperatorProposal();
+    expect(staged.question?.question).toContain("gateway.port");
+    expect(pending?.hash).toBe(
+      hashSystemAgentOperation({ kind: "config-set", path: "gateway.port", value: "19001" }),
+    );
+
+    const reply = await engine.handle("configure model provider fireworks");
+    expect(reply.text).toContain("Fireworks");
+    expect(reply.question).toEqual(staged.question);
+    expect(engine.getPendingOperatorProposal()).toEqual(pending);
+    expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+    await engine.handle("yes");
+    expect(operationMocks.runConfigSet).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ path: "gateway.port", value: "19001" }),
+    );
+    expect(engine.getPendingOperatorProposal()).toBeNull();
+    expect(runAgentTurn).not.toHaveBeenCalled();
+  });
+
   it("keeps a utility-only agent handoff in setup", async () => {
     const agentId = "helper";
     const engine = createEngine({

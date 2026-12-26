@@ -126,7 +126,8 @@ function providerSteps(input: string): string {
   const lookup = { config, metadataSnapshot, includeUntrustedWorkspacePlugins: false };
   const alias = setupAlias(id, lookup, official?.id);
   const result = resolveProviderChannelLoginChoice(
-    id,
+    // Qualified login references contain a case-sensitive manifest choice id.
+    input.includes("/") ? input : id,
     {
       ...lookup,
       ...(typeof alias === "string" ? {} : alias),

@@ -328,7 +328,7 @@ function requireParam(params: Record<string, unknown>, name: string): string {
 
 function requireConfigWritePath(params: Record<string, unknown>, value?: string): string {
   const configPath = requireParam(params, "path");
-  const error = configWriteFlagError(configPath, value);
+  const error = configWriteFlagError(configPath, value, "structured");
   if (error) {
     throw new ToolInputError(error);
   }

@@ -696,9 +696,11 @@ export class SystemAgentChatEngine {
       return await this.startWizard(this.wizard.startMemoryImport());
     }
     if (recordedOperation.kind === "model-setup") {
-      // An explicit setup command supersedes an older proposal. In-turn
-      // provider lookups use the read tool and keep that turn's proposal.
-      this.clearPendingProposals();
+      // Starting generic setup retires the previous proposal. A named lookup
+      // is a read, so decorateReply repeats the pending approval question.
+      if (!recordedOperation.provider) {
+        this.clearPendingProposals();
+      }
       const capture = createCaptureRuntime();
       await executeSystemAgentOperation(recordedOperation, capture);
       return { text: capture.read(), action: "none" };

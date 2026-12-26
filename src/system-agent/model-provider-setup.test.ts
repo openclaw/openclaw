@@ -186,6 +186,28 @@ it("keeps the unconfigured plan's region choices when its sibling already has an
   });
 });
 
+it.each([
+  ["moonshot", undefined, "select Connect"],
+  ["moonshot", "https://api.moonshot.ai/v1", "select Connect"],
+  ["moonshot", "https://api.moonshot.ai/v1/", "select Connect"],
+  ["moonshot", "https://api.moonshot.cn/v1", "Find local models"],
+  ["moonshot", "https://models.example.test/v1", "Find local models"],
+  ["zai", "https://api.z.ai/api/paas/v4", "select Connect"],
+] as const)("routes the %s login handoff for %s to %s", async (provider, baseUrl, control) => {
+  await using cache = createPluginCache();
+  withPluginCache(cache, () => {
+    const config = baseUrl
+      ? { models: { providers: { [provider]: { baseUrl, models: [] } } } }
+      : {};
+    const method = `${provider}/${provider}-api-key`;
+    const result = resolveProviderChannelLoginChoice(method, { config }, "handoff");
+    assert(result.status === "resolved");
+    expect(formatProviderLoginControlUiHandoff(result.choice)).toContain(control);
+    setRuntimeConfigSnapshot(config, config);
+    expect(formatModelProviderSetup(method)).toContain(control);
+  });
+});
+
 it("keeps a configured API key on Connect when its sibling uses a different token", async () => {
   await using cache = createPluginCache();
   withPluginCache(cache, () => {
@@ -194,7 +216,12 @@ it("keeps a configured API key on Connect when its sibling uses a different toke
     };
     const result = resolveProviderChannelLoginChoice("anthropic/apiKey", { config }, "handoff");
     assert(result.status === "resolved");
+    expect(result.choice).not.toHaveProperty("quickApiKeySetup");
     expect(formatProviderLoginControlUiHandoff(result.choice)).toContain("select Connect");
+    setRuntimeConfigSnapshot(config, config);
+    expect(formatModelProviderSetup("anthropic/apiKey")).toContain(
+      "paste-api-key --provider anthropic ",
+    );
   });
 });
 

@@ -7,10 +7,21 @@ export const INVALID_CONFIG_SET_MESSAGE =
 export const CLI_CONFIG_FLAG_MESSAGE =
   "Chat accepts one config change at a time. Use `config set <path> <value>` or `config set-ref <path> <source> <id> provider <alias>` without CLI flags. For model sign-in, use `configure model provider <id>`. Keep keys out of chat.";
 
-const CONFIG_SET_OPTION =
-  /(?:^|\s)--(?:(?<builder>ref-(?:source|provider|id)|provider-[a-z-]+|batch-(?:json|file)|expect-current-json)|expect-current-absent|(?:strict-)?json|dry-run|allow-exec|merge|replace)(?=[=\s]|$)/gu;
+// Match only options registered by config set. Values can include unrelated
+// flags for other programs, including ones that start with --provider-.
+const CONFIG_SET_OPTION = new RegExp(
+  String.raw`(?:^|\s)--(?:(?<builder>ref-(?:source|provider|id)|batch-(?:json|file)|expect-current-json|` +
+    "provider-(?:source|allowlist|path|mode|command|arg|json-only|env|pass-env|trusted-dir|" +
+    "timeout-ms|no-output-timeout-ms|max-bytes|max-output-bytes))|" +
+    String.raw`expect-current-absent|(?:strict-)?json|dry-run|allow-exec|merge|replace)(?=[=\s]|$)`,
+  "gu",
+);
 
-export function configWriteFlagError(path: string, value = ""): string | undefined {
+export function configWriteFlagError(
+  path: string,
+  value = "",
+  input: "command" | "structured" = "command",
+): string | undefined {
   // CLI options can precede the path, replace the value, or follow a positional
   // value. Never propose saving a preview or a reference builder as the key.
   if (path.startsWith("--")) {
@@ -34,6 +45,11 @@ export function configWriteFlagError(path: string, value = ""): string | undefin
     // Preserve prose like "use --dry-run to preview", regardless of how
     // many words precede the switch. A trailing switch is a CLI invocation.
     const next = value.slice(option.index + option[0].length).trimStart();
+    // Structured values already have argument boundaries. An option example
+    // surrounded by prose is literal, unlike a trailing builder or flag chain.
+    if (input === "structured" && !value.startsWith("--") && /^[^\s"'[{]+\s+(?!--)\S/u.test(next)) {
+      continue;
+    }
     if (
       value.startsWith("--") ||
       option.groups?.builder ||
