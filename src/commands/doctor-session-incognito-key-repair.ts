@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Compilable } from "kysely";
 import { listSessionEntryKeysReadOnly } from "../config/sessions/session-accessor.js";
+import { listTranscriptArchivesFromDatabase } from "../config/sessions/session-accessor.sqlite-archive-metadata.js";
 import { publishSessionEntryCacheInvalidation } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { attachSessionEntrySnapshots } from "../config/sessions/session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "../config/sessions/session-entry-snapshots.js";
@@ -260,7 +261,13 @@ function applyReservedIncognitoKeyRenameColumns(
           ]),
         ),
     ).rows;
+    const movesArchives =
+      affected.some((row) => row.session_key === rename.from) &&
+      listTranscriptArchivesFromDatabase(database, undefined, [rename.to], []).length === 0;
     for (const column of columns) {
+      if (!movesArchives && column.table === "session_transcript_archives") {
+        continue;
+      }
       renameSessionKeyColumn(database.db, column, new Map([[rename.from, rename.to]]));
     }
     for (const sessionKey of new Set([rename.to, ...affected.map((row) => row.session_key)])) {
@@ -325,7 +332,13 @@ function collectOccupiedSessionKeys(database: EngineConnection): Set<string> {
   collectColumns(db.selectFrom("board_widgets").select("session_key"));
   collectColumns(db.selectFrom("heartbeat_outcomes").select(["session_key", "run_session_key"]));
   if ([...keys].some(isIncognitoSessionKey)) {
-    collectSessionKeyColumns(database, keys);
+    const storedKeys = new Set<string>();
+    collectSessionKeyColumns(database, storedKeys);
+    for (const key of storedKeys) {
+      if (!isIncognitoSessionKey(key)) {
+        keys.add(key);
+      }
+    }
   }
   return keys;
 }

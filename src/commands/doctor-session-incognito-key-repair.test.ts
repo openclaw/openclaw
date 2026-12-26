@@ -193,17 +193,22 @@ describe("doctor reserved incognito session key repair", () => {
     const sql = sessionSqlFixture(openAgentDatabase({ agentId: "main", env }).db);
     const oldKey = "agent:main:dashboard:incognito-archive";
     const archivedKey = "agent:main:dashboard:legacy-incognito-archive";
+    const unrelatedKey = "agent:main:dashboard:incognito-unrelated";
+    const referencedKey = "agent:main:dashboard:incognito-referenced";
+    writeConfigMachineState("tui.lastSession.main", referencedKey, { env });
     sql`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (${oldKey}, 'current', ${JSON.stringify({ sessionId: "current", updatedAt: 1 })}, 1)`.run();
     sql`INSERT INTO session_windows (session_id, session_key, session_scope, created_at, updated_at) VALUES ('current', ${oldKey}, 'conversation', 1, 1)`.run();
     sql`UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ${oldKey}`.run();
     for (const [id, key] of [
       ["current", oldKey],
       ["deleted", archivedKey],
+      ["referenced", referencedKey],
+      ["unrelated", unrelatedKey],
     ] as const) {
       sql`INSERT INTO session_transcript_archives (session_id, generation, session_key, reason, encoding, archive_blob, archive_sha256, archive_name, created_at) VALUES (${id}, '1', ${key}, 'reset', 'identity', X'00', ${"a".repeat(64)}, ${id}, 1)`.run();
     }
 
-    expect(await repairKeys({ apply: true, cfg: {}, env })).toEqual({ found: 1, repaired: 1 });
+    expect(await repairKeys({ apply: true, cfg: {}, env })).toEqual({ found: 2, repaired: 2 });
     expect(sql`SELECT session_key FROM session_nodes`.all()).toEqual([
       { session_key: `${archivedKey}-1` },
     ]);
@@ -212,6 +217,8 @@ describe("doctor reserved incognito session key repair", () => {
     ).toEqual([
       { session_id: "current", session_key: `${archivedKey}-1` },
       { session_id: "deleted", session_key: archivedKey },
+      { session_id: "referenced", session_key: referencedKey },
+      { session_id: "unrelated", session_key: unrelatedKey },
     ]);
   });
 
@@ -278,6 +285,13 @@ describe("doctor reserved incognito session key repair", () => {
         },
       )}, 1, 1)`.run();
       stateSql`INSERT INTO session_state_heads (session_key, agent_id, last_sequence, updated_at) VALUES (${resumedKey}, 'main', 1, 1)`.run();
+      for (const [id, key] of [
+        ["deleted", resumedKey],
+        ["session-new", newCollisionKey],
+        ["session-old", oldKey],
+      ] as const) {
+        sql`INSERT INTO session_transcript_archives (session_id, generation, session_key, reason, encoding, archive_blob, archive_sha256, archive_name, created_at) VALUES (${id}, '1', ${key}, 'reset', 'identity', X'00', ${"a".repeat(64)}, ${id}, 1)`.run();
+      }
 
       expect(await repairKeys({ apply: false, cfg, env })).toEqual({ found: 2, repaired: 0 });
       expect(await repairKeys({ apply: true, cfg, env })).toEqual({ found: 2, repaired: 2 });
@@ -286,6 +300,13 @@ describe("doctor reserved incognito session key repair", () => {
           .all()
           .map((row) => (row as { session_key: string }).session_key),
       ).toEqual([resumedKey, "agent:main:dashboard:legacy-incognito-new"].toSorted());
+      expect(
+        sql`SELECT session_id, session_key FROM session_transcript_archives ORDER BY session_id`.all(),
+      ).toEqual([
+        { session_id: "deleted", session_key: resumedKey },
+        { session_id: "session-new", session_key: "agent:main:dashboard:legacy-incognito-new" },
+        { session_id: "session-old", session_key: oldKey },
+      ]);
       expect(
         stateSql`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get(),
       ).toBeUndefined();
