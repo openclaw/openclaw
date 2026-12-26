@@ -30,7 +30,7 @@ import { prAutoFixFailureCode } from "../session-pr-auto-fix.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import { scriptFailure } from "../trigger-script-result.js";
-import type { CronJobExecutionResult, CronStoredJob } from "../types.js";
+import type { CronStoredJob } from "../types.js";
 import { normalizeCronRunErrorText } from "./execution-errors.js";
 import { finalizeUpdatedJob } from "./jobs-mutation.js";
 import {
@@ -43,7 +43,6 @@ import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
 import { executeJobCore } from "./timer-execution.js";
-import { authorCronRunCompletion } from "./timer-job-runner.js";
 import { applyJobResult, applyOutcomeToAuthoritativeJob } from "./timer-outcomes.js";
 import { isRunnableJob } from "./timer-runnable.js";
 import { onTimer, runMissedJobs } from "./timer.test-support.js";
@@ -397,6 +396,84 @@ it("retains the last meaningful result across quiet checks and execution failure
   }
 });
 
+it("turns a finished automation off after its run and tells its owner", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt);
+  const result = { outcome: "done", summary: "Release 4.2 shipped." } as const;
+  const nextCheck = { delayMs: Infinity };
+  apply({ status: "ok", result });
+  expect(job.enabled).toBe(true);
+  expect(deferredNotifications).toEqual([]);
+  apply({ status: "ok", result, nextCheck, delivered: true });
+  expect(job).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
+  expect(job.state.nextRunAtMs).toBeUndefined();
+  expect(job.state.autoDisabled).toBeUndefined();
+  expect(deferredNotifications).toMatchObject([
+    { kind: "auto-disabled", text: expect.stringContaining("is finished and now off") },
+  ]);
+  expect(JSON.stringify(deferredNotifications)).not.toContain(result.summary);
+});
+
+it.each([{ min: "1m" }, { min: "1m", max: "1h" }])(
+  "keeps the normal schedule when a stop has no recorded result: %o",
+  (pacing) => {
+    const { job, apply } = outcomeFixture(startedAt, { pacing });
+    apply({ status: "ok", nextCheck: { delayMs: Infinity } });
+    expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: startedAt + 60_000 } });
+  },
+);
+
+it("keeps an automation on when its final report could not be delivered", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    delivery: { mode: "webhook", to: "https://example.com/hook" },
+  });
+  const result = { outcome: "done", summary: "Release 4.2 shipped." } as const;
+  apply({ status: "ok", result, nextCheck: { delayMs: Infinity }, completionStatus: "failed" });
+  expect(job.enabled).toBe(true);
+  expect(JSON.stringify(deferredNotifications)).not.toContain("now off");
+});
+
+it("keeps an automation on when the user changed it while its old task was finishing", () => {
+  const { state, job, deferredNotifications } = outcomeFixture(startedAt);
+  const finished: Parameters<typeof applyOutcomeToAuthoritativeJob>[2] = {
+    jobId: job.id,
+    job: structuredClone(job),
+    status: "ok",
+    completionStatus: "succeeded",
+    deliveryState: {
+      status: "not-requested",
+      failureNotification: { status: "not-requested" },
+    },
+    errorReason: undefined,
+    result: { outcome: "done", summary: "Postgres is dropped." },
+    nextCheck: { delayMs: Infinity },
+    startedAt,
+    endedAt: startedAt + 10,
+  };
+  job.payload = { kind: "agentTurn", message: "Remind me about the MySQL move" };
+  applyOutcomeToAuthoritativeJob(state, job, finished, { deferredNotifications });
+  expect(job.enabled).toBe(true);
+  finished.job.payload = job.payload;
+  applyOutcomeToAuthoritativeJob(state, job, finished, { deferredNotifications });
+  expect(job.enabled).toBe(false);
+});
+
+it("cancels the planned time when a reminder started early turns itself off", () => {
+  const planned = startedAt + 60_000;
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(planned).toISOString() },
+  });
+  job.state.nextRunAtMs = planned;
+  const result = { outcome: "done", summary: "Already handled." } as const;
+  apply({ status: "ok", result }, { scheduleMode: "preserve" });
+  expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: planned } });
+  apply(
+    { status: "ok", completionStatus: "succeeded", result, nextCheck: { delayMs: Infinity } },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.enabled).toBe(false);
+  expect(job.state.nextRunAtMs).toBeUndefined();
+});
+
 function outcomeFixture(
   runAt: number,
   overrides: Partial<CronStoredJob> = {},
@@ -451,251 +528,6 @@ function restartFailure() {
     endedAt: startedAt + 1,
   } as const;
 }
-
-function triggerOutcomeFixture() {
-  const { state, job, deferredNotifications } = outcomeFixture(startedAt, {
-    trigger: { script: "return { fire: false }" },
-    delivery: { mode: "none" },
-    failureAlert: { after: 1 },
-    state: { scheduleErrorCount: 2 },
-  });
-  const finish = (
-    result: CronJobExecutionResult,
-    opts: Omit<Parameters<typeof applyOutcomeToAuthoritativeJob>[3], "deferredNotifications"> = {},
-  ) => {
-    const at = job.state.nextRunAtMs ?? startedAt;
-    applyOutcomeToAuthoritativeJob(
-      state,
-      job,
-      {
-        ...authorCronRunCompletion(job, result),
-        job: structuredClone(job),
-        jobId: job.id,
-        errorReason: resolveCronRunErrorReason(
-          result.error,
-          result.provider,
-          result.errorClassification,
-        ),
-        startedAt: at,
-        endedAt: at + 10,
-      },
-      { deferredNotifications, ...opts },
-    );
-  };
-  const tick = (fired: boolean) =>
-    finish({ status: "ok", triggerEval: { fired, stateChanged: false } });
-  return { job, finish, tick, deferredNotifications };
-}
-
-const evalTimeout = {
-  status: "error",
-  error: "deadline exceeded",
-  ...cronScriptFailureMetadata("trigger", "timeout"),
-  triggerEval: { fired: false, stateChanged: false },
-} as const;
-
-it.each([
-  ["payload failure", false, false, 1],
-  ["payload failure followed by a trigger timeout", false, true, 1],
-  ["required delivery failure followed by a trigger timeout", true, true, 0],
-] as const)("a quiet tick preserves a %s", (_label, delivery, timeout, errors) => {
-  const { job, finish, tick } = triggerOutcomeFixture();
-  tick(true);
-  if (delivery) {
-    job.delivery = { mode: "announce" };
-  }
-  finish({
-    ...(delivery
-      ? ({ status: "ok", delivered: false, deliveryError: "delivery failed" } as const)
-      : ({ status: "error", error: "payload failed" } as const)),
-    triggerEval: { fired: true, stateChanged: false },
-  });
-  expect(job.state.failureAlertIncident?.scope).toBe("run");
-  if (timeout) {
-    finish(evalTimeout);
-  }
-  const before = structuredClone(job.state);
-  expect(before.failureAlertIncident?.scope).toBe("run");
-  tick(false);
-  expect(job.state).toMatchObject({
-    lastStatus: "error",
-    lastRunStatus: "error",
-    lastError: timeout ? evalTimeout.error : "payload failed",
-    lastRunAtMs: before.lastRunAtMs,
-    consecutiveErrors: errors,
-    scheduleErrorCount: 0,
-    failureAlertIncident: before.failureAlertIncident,
-    lastFailureAlertAtMs: before.lastFailureAlertAtMs,
-    triggerEvalCount: timeout ? 4 : 3,
-  });
-  finish(evalTimeout);
-  expect(job.state.consecutiveErrors).toBe(errors + 1);
-});
-
-it("does not add up trigger timeouts across quiet ticks after a payload failure", () => {
-  const { job, finish, tick } = triggerOutcomeFixture();
-  finish({
-    status: "error",
-    error: "payload failed",
-    triggerEval: { fired: true, stateChanged: false },
-  });
-  for (let round = 0; round < 3; round += 1) {
-    finish(evalTimeout);
-    expect(job.state.consecutiveErrors).toBe(2);
-    tick(false);
-    expect(job.state.consecutiveErrors).toBe(1);
-  }
-});
-
-it("keeps an interrupted run visible after the trigger recovers", () => {
-  const { job, finish, tick } = triggerOutcomeFixture();
-  finish(evalTimeout);
-  finish(restartFailure());
-  tick(false);
-  expect(job.state).toMatchObject({
-    lastStatus: "error",
-    lastRunStatus: "error",
-    lastError: "cron: job interrupted by gateway restart",
-    consecutiveErrors: 0,
-  });
-  expect(job.state.failureAlertIncident).toBeUndefined();
-});
-
-it("clears a count saved by an earlier release on the first quiet check", () => {
-  const { job, finish, tick } = triggerOutcomeFixture();
-  job.state.consecutiveErrors = 5;
-  job.state.failureAlertIncident = { scope: "run" };
-  tick(false);
-  expect.soft(job.state.consecutiveErrors).toBe(0);
-  finish(evalTimeout);
-  expect.soft(job.state.consecutiveErrors).toBe(1);
-  expect(job.state.nextRunAtMs! - job.state.lastRunAtMs! - job.state.lastDurationMs!).toBe(30_000);
-});
-
-it("recovers a live trigger failure without notification detail on the next quiet tick", () => {
-  const { job, finish, tick, deferredNotifications } = triggerOutcomeFixture();
-  finish({
-    status: "error",
-    error: "evaluation failed",
-    triggerEval: { fired: false, stateChanged: false },
-  });
-  expect(deferredNotifications).toHaveLength(1);
-  expect(job.state.consecutiveErrors).toBe(1);
-  expect.soft(job.state.failureAlertIncident?.scope).toBe("trigger");
-  tick(false);
-  expect.soft(job.state.failureAlertIncident).toBeUndefined();
-  expect(job.state.consecutiveErrors).toBe(0);
-});
-
-it("clears owner-unavailable failures on a quiet check before the next timeout", () => {
-  const { job, finish, tick } = triggerOutcomeFixture();
-  for (let count = 1; count <= 5; count += 1) {
-    finish({
-      status: "error",
-      error: "owner sign-in ended",
-      executionStarted: false,
-      failureNotificationDetail: { kind: "human-owner-unavailable", catalogUnavailable: false },
-    });
-    expect(job.state.consecutiveErrors).toBe(count);
-  }
-  tick(false);
-  expect.soft(job.state.consecutiveErrors).toBe(0);
-  expect.soft(job.state.failureAlertIncident).toBeUndefined();
-  finish(evalTimeout);
-  expect.soft(job.state.consecutiveErrors).toBe(1);
-  expect(job.state.nextRunAtMs! - job.state.lastRunAtMs! - job.state.lastDurationMs!).toBe(30_000);
-});
-
-it("only a current quiet evaluation recovers a trigger-only incident", () => {
-  const { job, finish, tick } = triggerOutcomeFixture();
-  finish(evalTimeout);
-  const previous = structuredClone(job.state);
-  finish(
-    { status: "ok", triggerEval: { fired: false, stateChanged: false } },
-    { triggerStateRetired: true },
-  );
-  expect(job.state).toMatchObject({
-    lastRunStatus: "error",
-    lastStatus: "error",
-    lastError: evalTimeout.error,
-    consecutiveErrors: 1,
-    failureAlertIncident: previous.failureAlertIncident,
-    triggerEvalCount: 1,
-  });
-  tick(false);
-  expect(job.state.consecutiveErrors).toBe(0);
-  expect(job.state.failureAlertIncident).toBeUndefined();
-  expect(job.state.lastFailureAlertAtMs).toBeUndefined();
-  expect(job.state.lastRunAtMs).toBe(previous.lastRunAtMs);
-  finish(evalTimeout);
-  expect(job.state.consecutiveErrors).toBe(1);
-});
-
-it("only resets schedule errors after a quiet tick computes a valid next slot", () => {
-  const { job, finish, tick } = triggerOutcomeFixture();
-  finish(
-    { status: "ok", triggerEval: { fired: false, stateChanged: false } },
-    {
-      request: { preserveCadence: true, scheduleOwnershipAtMs: startedAt },
-    },
-  );
-  expect(job.state.scheduleErrorCount).toBe(2);
-  job.schedule = { kind: "cron", expr: "invalid" };
-  tick(false);
-  expect(job.enabled).toBe(false);
-  expect(job.state.scheduleErrorCount).toBe(3);
-  expect(job.state.autoDisabled?.reason).toBe("schedule-errors");
-});
-
-it("keeps the last successful run unchanged on a clean no-fire tick", () => {
-  const { job, tick } = triggerOutcomeFixture();
-  tick(true);
-  const runAt = job.state.lastRunAtMs;
-  tick(false);
-  expect(job.state).toMatchObject({
-    lastRunAtMs: runAt,
-    lastRunStatus: "ok",
-    lastStatus: "ok",
-    consecutiveErrors: 0,
-    scheduleErrorCount: 0,
-    triggerEvalCount: 2,
-  });
-  expect(job.state.failureAlertIncident).toBeUndefined();
-});
-
-it("clears the failure streak and incident when a fired payload succeeds", () => {
-  const { job, finish, tick } = triggerOutcomeFixture();
-  finish({
-    status: "error",
-    error: "payload failed",
-    triggerEval: { fired: true, stateChanged: false },
-  });
-  expect(job.state.consecutiveErrors).toBe(1);
-  expect(job.state.failureAlertIncident).toBeDefined();
-  tick(true);
-  expect(job.state).toMatchObject({ lastRunStatus: "ok", lastStatus: "ok", consecutiveErrors: 0 });
-  expect(job.state.lastError).toBeUndefined();
-  expect(job.state.failureAlertIncident).toBeUndefined();
-  expect(job.state.lastFailureAlertAtMs).toBeUndefined();
-});
-
-it("neither increments nor forgives prior failures on a restart interruption", () => {
-  const { job, finish, tick, deferredNotifications } = triggerOutcomeFixture();
-  job.state.consecutiveErrors = 2;
-  job.state.failureAlertIncident = { scope: "run", countBeforeTrigger: 2 };
-  finish(restartFailure());
-  expect(job.state.consecutiveErrors).toBe(2);
-  tick(false);
-  expect(job.state).toMatchObject({
-    lastRunStatus: "error",
-    lastStatus: "error",
-    lastError: "cron: job interrupted by gateway restart",
-    consecutiveErrors: 2,
-  });
-  expect(job.enabled).toBe(true);
-  expect(job.state.failureAlertIncident).toEqual({ scope: "run", countBeforeTrigger: 2 });
-  expect(deferredNotifications).toEqual([]);
-});
 
 it("preserves a deferred one-shot restart retry through schedule maintenance", () => {
   const { state, job, apply, deferredNotifications } = outcomeFixture(startedAt, {

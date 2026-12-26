@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import { ACTIVE_WINDOW_LOOKAHEAD_MS, firstCronActiveTimeInRange } from "../active-hours.js";
@@ -255,15 +256,19 @@ export function applyJobResult(
   const preserveOneShotSchedule = oneShotOccurrenceAtMs !== undefined;
   const ownsSchedule = opts.scheduleOwnership !== "stale";
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
+  const stopRequested = result.nextCheck?.delayMs === Infinity;
+  const nextCheck = stopRequested ? undefined : result.nextCheck;
+  const stopsAfterRun = stopRequested && completionStatus === "succeeded" && Boolean(result.result);
   const oneShotNextCheck =
     ownsSchedule &&
+    !stopsAfterRun &&
     !result.hasNoticeOverflow &&
     !preserveOneShotSchedule &&
     !opts.replaySchedule &&
     isJobEnabled(job) &&
     isCronOneShotContinuationJob(job) &&
     result.status === "ok"
-      ? result.nextCheck
+      ? nextCheck
       : undefined;
   const restartRetryAtMs =
     opts.scheduleMode !== "preserve" &&
@@ -377,7 +382,23 @@ export function applyJobResult(
       job.schedule.kind === "at"
         ? permanentFailure?.recovery !== undefined
         : isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule";
-    if (permanentFailure && (isPluginCommandCronJob(job) || (job.operatorSource && !canRecover))) {
+    if (
+      stopsAfterRun &&
+      (job.schedule.kind !== "at" || preserveOneShotSchedule) &&
+      isJobEnabled(job)
+    ) {
+      job.enabled = false;
+      job.state.nextRunAtMs = undefined;
+      opts.deferredNotifications.push({
+        kind: "auto-disabled",
+        skipRepairAfterPost: true,
+        job: cronNotificationJob(job),
+        text: `Automation "${job.name || job.id}" is finished and now off. Its last run in Automations says why.\nTo start it again, ask here or turn it back on in Automations.`,
+      });
+    } else if (
+      permanentFailure &&
+      (isPluginCommandCronJob(job) || (job.operatorSource && !canRecover))
+    ) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;
@@ -653,11 +674,11 @@ export function applyJobResult(
       result.status === "ok" &&
       !result.onceDisarmBlocked &&
       job.pacing !== undefined &&
-      result.nextCheck !== undefined
+      nextCheck !== undefined
     ) {
       const pacedNextRunAtMs = resolvePacedNextRunAtMs({
         nowMs: result.endedAt,
-        delayMs: result.nextCheck.delayMs,
+        delayMs: nextCheck.delayMs,
         pacing: job.pacing,
       });
       const nextRunAtMs = scheduleNextRun(
@@ -862,7 +883,15 @@ export function applyOutcomeToAuthoritativeJob(
     (scheduleOwnership === "current" ||
       (result.onceIntervalChangeId !== undefined &&
         result.onceIntervalChangeId === job.state.runningScheduleChangeId));
-  const shouldDelete = applyJobResult(state, job, result, {
+  const editedDuringRun = !isDeepStrictEqual(
+    [result.job.payload, result.job.description],
+    [job.payload, job.description],
+  );
+  const runResult =
+    editedDuringRun && result.nextCheck?.delayMs === Infinity
+      ? { ...result, nextCheck: undefined }
+      : result;
+  const shouldDelete = applyJobResult(state, job, runResult, {
     eventPlan: opts.eventPlan,
     primaryDelivery: opts.primaryDelivery,
     scheduleMode:

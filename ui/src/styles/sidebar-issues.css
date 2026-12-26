@@ -748,3 +748,20 @@ footer.sidebar-issues-panel__mentions-note {
 .sidebar-approval-row__message--error {
   color: var(--danger);
 }
+
+[data-inbox-new] {
+  position: relative;
+}
+
+[data-inbox-new]::before {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 20.5px;
+  inset-inline-start: 1px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  content: "";
+  pointer-events: none;
+}
