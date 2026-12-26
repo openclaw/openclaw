@@ -2198,6 +2198,7 @@ describe("google transport stream", () => {
     expect(onResponse).toHaveBeenCalledTimes(2);
     expect(cancel).toHaveBeenCalledOnce();
     const result = await resultPromise;
+    await vi.runOnlyPendingTimersAsync();
     expect(result.stopReason).toBe("stop");
     expect(result.content).toEqual([{ type: "text", text: "recovered" }]);
   });
