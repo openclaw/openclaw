@@ -237,26 +237,39 @@ describe("sessionsCleanupCommand", () => {
     },
   );
 
-  it("renders rejected Gateway partial details and exits nonzero", async () => {
-    const details = {
-      allAgents: true,
-      mode: "enforce",
-      dryRun: false,
-      stores: [{ ...gatewayCleanupResult("/gateway/main/openclaw-agent.sqlite"), appliedCount: 0 }],
-      partialError: {
-        failingAgentId: "work",
-        failingStorePath: "/gateway/work/openclaw-agent.sqlite",
-        message: "Session cleanup failed for agent 'work': injected failure",
-        lifecycleCommitted: false,
-      },
-    };
-    mocks.callGateway.mockRejectedValue(Object.assign(new Error("request failed"), { details }));
-    await cleanup({ allAgents: true, enforce: true, json: true });
-
-    expect(JSON.parse(logs[0] ?? "{}")).toEqual(details);
-    expect(process.exitCode).toBe(1);
-    expect(mocks.runLocalSessionsCleanup).not.toHaveBeenCalled();
-  });
+  it.each([true, false])(
+    "reports a Gateway failure without retrying locally (earlier store=%s)",
+    async (earlierStore) => {
+      const storePath = "/gateway/work/openclaw-agent.sqlite";
+      const details = {
+        allAgents: true,
+        mode: "enforce",
+        dryRun: false,
+        stores: earlierStore ? [gatewayCleanupResult("/gateway/main/openclaw-agent.sqlite")] : [],
+        partialError: {
+          failingAgentId: "work",
+          failingStorePath: storePath,
+          message: "Session cleanup failed for agent 'work': injected failure",
+          lifecycleCommitted: !earlierStore,
+          ...(!earlierStore && {
+            summary: cleanupSummary({
+              agentId: "work",
+              storePath,
+              mode: "enforce",
+              dryRun: false,
+              beforeCount: 5,
+              afterCount: 5,
+            }),
+          }),
+        },
+      };
+      mocks.callGateway.mockRejectedValue(Object.assign(new Error("request failed"), { details }));
+      await cleanup({ allAgents: earlierStore, enforce: true, json: true });
+      expect(JSON.parse(logs[0] ?? "{}")).toEqual(details);
+      expect(process.exitCode).toBe(1);
+      expect(mocks.runLocalSessionsCleanup).not.toHaveBeenCalled();
+    },
+  );
 
   it("preserves a Gateway-owned store path in human output", async () => {
     const remoteStorePath = "C:\\Users\\gateway\\.openclaw\\openclaw-agent.sqlite";

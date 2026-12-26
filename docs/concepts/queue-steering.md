@@ -62,7 +62,9 @@ This happens when:
 If the model request fails while a steer is waiting, OpenClaw retries the original
 message first. The steer runs afterwards as its own turn.
 
-The fallback is quiet. OpenClaw confirms queueing only when you send `/followup`.
+The fallback is quiet: OpenClaw confirms queueing only when you send `/followup`.
+The exception is Telegram, which shows a
+[temporary notice](/channels/telegram/messaging#ack-reactions) while a message waits.
 
 ### Runtime differences
 
@@ -96,14 +98,14 @@ not. Bob stays the author of his message. Set the option to `false` to keep each
 person's work separate.
 </Warning>
 
-| Situation                                                                    | What happens                                                                           |
-| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Same signed-in person, same conversation                                     | Steers, whatever the option says. Reconnecting does not change this.                   |
-| Another person, option `true`                                                | Steers under the original requester's permissions.                                     |
-| Another person in a Discord server channel or thread                         | Runs as a separate turn, even with the option `true`. `/steer` and `/tell` still work. |
-| Another person, option `false`                                               | Queues quietly as their own turn, with their identity and permissions.                 |
-| Another person, option `false` and `collaborativeSteeringFallback: "reject"` | Refused and not queued. The sender must resend with `/followup`.                       |
-| A message from another bot account                                           | Queues as a separate turn.                                                             |
+| Situation                                                                    | What happens                                                                                 |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Same signed-in person, same conversation                                     | Steers, whatever the option says. Reconnecting does not change this.                         |
+| Another person, option `true`                                                | Steers under the original requester's permissions.                                           |
+| Another person in a Discord server channel or thread                         | Runs as a separate turn, even with the option `true`. `/steer` and `/tell` still work.       |
+| Another person, option `false`                                               | Queues as their own turn, with their identity and permissions. Only Telegram shows a notice. |
+| Another person, option `false` and `collaborativeSteeringFallback: "reject"` | Refused and not queued. The sender must resend with `/followup`.                             |
+| A message from another bot account                                           | Queues as a separate turn.                                                                   |
 
 OpenClaw does not judge whether two messages from the same person are about the
 same topic. Use `/followup <message>` for an unrelated request.

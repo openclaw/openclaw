@@ -17,6 +17,7 @@ scenario:
     - A provider context overflow runs exactly one compaction and one retry, the retry carries the checkpoint, the user gets the real reply to the same message, and exactly one entry commits.
     - An empty or length-ended warm summary is followed by one cold request with the unchanged instruction; one entry commits and the original message is answered in the same turn with no error and no extra prompt.
     - When warm and cold summaries both fail, nothing commits and the reply still arrives because the request fits.
+    - When the provider rate-limits both summaries, the configured fallback model writes the checkpoint once and the chat's own model still answers.
   docsRefs:
     - docs/concepts/compaction.md
     - docs/concepts/qa-e2e-automation.md
