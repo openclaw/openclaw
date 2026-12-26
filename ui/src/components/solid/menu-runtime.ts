@@ -66,10 +66,15 @@ export function createMenuRuntime(
   direction: () => "ltr" | "rtl",
   parent: MenuService | undefined,
   options: MenuNavigationOptions,
+  listId: string,
   items: (ordered?: boolean, value?: string) => HTMLElement[],
   notify: () => void,
   onSelect: (value: string) => void,
 ): MenuRuntime {
+  // Keep caller-provided ID getters live when supplying the shared list ID.
+  const idDescriptors = Object.getOwnPropertyDescriptors(options.ids ?? {});
+  idDescriptors.list = { value: listId, configurable: true, enumerable: true, writable: true };
+  const ids = Object.defineProperties({}, idDescriptors);
   let lastPointerX: number | undefined;
   let lastPointerY: number | undefined;
   let focusFromKeyboard = false;
@@ -355,7 +360,7 @@ export function createMenuRuntime(
   };
   let props: MenuProps = {
     id: overlay.id,
-    ids: options.ids,
+    ids,
     getRootNode: () => {
       const surface = overlay.surface;
       const root = surface?.getRootNode();
