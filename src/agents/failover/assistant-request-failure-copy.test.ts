@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner-failure-audience.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import { OVERRIDE_CODES } from "../../shared/provider-run-failure-shape.js";
@@ -15,6 +16,7 @@ import {
   throwFallbackFailureSummary,
 } from "../model-fallback-attempt.js";
 import type { FallbackAttempt } from "../model-fallback.types.js";
+import { assertCompactionRequestCanFitFromTokens } from "../sessions/compaction/request-budget.js";
 import { makeAssistantMessageFixture as makeAssistant } from "../test-helpers/assistant-message-fixtures.js";
 import {
   appendFailoverErrorDetail,
@@ -1571,6 +1573,48 @@ it("keeps only the public Claude usage address in billing details", () => {
   const detail = `${raw} See claude.ai/settings/usage?account=private`;
   expect(appendProviderErrorDetail("Failed.", detail, "billing")).toBe(
     `Failed.\n\nError details: ${raw} See [host][path]`,
+  );
+});
+
+it("keeps the /context detail command from the request budget error", () => {
+  let errorMessage = "";
+  try {
+    assertCompactionRequestCanFitFromTokens(
+      1_854,
+      {
+        contextWindow: 16_383,
+        reserveTokens: 256,
+        fixedTokens: 18_551,
+        pendingTokens: 0,
+        replyTokens: 256,
+      },
+      false,
+    );
+  } catch (error) {
+    errorMessage = formatErrorMessage(error);
+  }
+  const message = makeAssistant({ errorMessage });
+  expect(formatUserFacingAssistantErrorText(message)).toContain(
+    "Use /context detail to reduce fixed context, shorten the request, or select a larger-context model.",
+  );
+});
+
+it.each([
+  ["Cannot read /context", "Cannot read [path]"],
+  ["Cannot read /context/secret.txt", "Cannot read [path]"],
+  ["Cannot read /context detail/file", "Cannot read [path] detail[path]"],
+  ["Use /context/secret.txt to continue", "Use [path] to continue"],
+  [
+    "Use /context detail/file to reduce fixed context, then retry",
+    "Use [path] detail[path] to reduce fixed context, then retry",
+  ],
+  [
+    "Read /secret. Use /context detail to reduce fixed context, not /context/secret.txt",
+    "Read [path] Use /context detail to reduce fixed context, not [path]",
+  ],
+])("hides paths that resemble the /context detail command: %s", (raw, detail) => {
+  expect(appendProviderErrorDetail("Failed.", raw, "server_error")).toBe(
+    `Failed.\n\nError details: ${detail}`,
   );
 });
 

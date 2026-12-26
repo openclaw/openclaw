@@ -435,7 +435,8 @@ export function appendProviderErrorDetail(
   return appendSanitizedErrorDetail(copy, message, shared);
 }
 
-const CLAUDE_USAGE_ADDRESS = " claude.ai/settings/usage ";
+const PUBLIC_DETAIL_TEXT =
+  /( claude\.ai\/settings\/usage | Use \/context detail to reduce fixed context, )/u;
 
 function appendSanitizedErrorDetail(
   copy: string,
@@ -448,9 +449,9 @@ function appendSanitizedErrorDetail(
       : shared
         ? sanitizeSharedErrorMessage(message)
         : sanitizeProviderErrorMessage(message)
-            .split(CLAUDE_USAGE_ADDRESS)
-            .map(stripIdentifiers)
-            .join(CLAUDE_USAGE_ADDRESS);
+            .split(PUBLIC_DETAIL_TEXT)
+            .map((part, index) => (index % 2 === 0 ? stripIdentifiers(part) : part))
+            .join("");
   return !detail ||
     copy.includes(ERROR_DETAILS_SEPARATOR) ||
     copy.includes(detail) ||
