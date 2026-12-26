@@ -171,12 +171,13 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
   private session?: InteractionWebSocketConnection;
   private running?: Promise<void>;
   private closeTask?: Promise<void>;
+  private cancelTask?: Promise<void>;
   private deadline?: NodeJS.Timeout;
   private clock?: NodeJS.Timeout;
   private connected = false;
   private wasReady = false;
   private closing = false;
-  private completed = false;
+  private terminated = false;
   private failure?: Error;
 
   constructor(private readonly req: DuplexConfig) {
@@ -206,14 +207,13 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
   }
 
   private async run(): Promise<void> {
-    let id: string | undefined;
     const req = this.req;
     try {
       const interaction = await this.interactions.create(
         duplexInteractionParams(req, "websocket"),
         { timeout_ms: CONNECT_MS },
       );
-      id = interaction.id;
+      const id = interaction.id;
       if (!id) {
         throw new DuplexError("Gemini Live Duplex did not return an interaction ID");
       }
@@ -252,10 +252,10 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
               }
               break;
             case "interaction.completed":
+              this.terminated = true;
               if (event.status?.code) {
                 throw new DuplexError(`Gemini Live Duplex ended with status ${event.status.code}`);
               }
-              this.completed = true;
               this.output.flush();
               return;
             case "interaction.requires_reconnection":
@@ -273,6 +273,8 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
               this.reattaching ??= createDeferred<InteractionWebSocketConnection | undefined>();
               break;
             case "interaction.cancelled":
+              this.terminated = true;
+              throw new DuplexError(`Gemini Live Duplex returned ${event.event_type}`);
             case "error":
               throw new DuplexError(`Gemini Live Duplex returned ${event.event_type}`);
             default:
@@ -297,17 +299,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
     } finally {
       this.closing = true;
       this.stopClock();
-      if (id && !this.completed) {
-        try {
-          await this.interactions.cancel(
-            id,
-            { api_version: API_VERSION },
-            { timeout_ms: COMPLETE_MS },
-          );
-        } catch {
-          this.failure ??= new DuplexError("Gemini Live Duplex could not confirm cancellation");
-        }
-      }
+      await this.cancelSession();
       this.session?.detach();
       this.session = undefined;
       this.queued.clear();
@@ -336,10 +328,37 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
     clearTimeout(this.deadline);
   }
 
+  private cancelSession(): Promise<void> {
+    if (this.cancelTask) {
+      return this.cancelTask;
+    }
+    const socket = this.session;
+    if (!socket || this.terminated) {
+      return Promise.resolve();
+    }
+    this.cancelTask = (async () => {
+      try {
+        await socket.cancel();
+      } catch {
+        // Detached Live Duplex interactions cannot use REST cancel and expire after 60s idle.
+        this.failure ??= new DuplexError(
+          "Gemini Live Duplex could not cancel before disconnecting; detached sessions expire after 60s idle",
+        );
+      } finally {
+        if (this.session === socket) {
+          this.session = undefined;
+        }
+        socket.detach();
+      }
+    })();
+    return this.cancelTask;
+  }
+
   private fail(reason: Error): void {
     this.failure ??= reason;
     this.closing = true;
-    this.session?.detach();
+    this.stopClock();
+    void this.cancelSession();
   }
 
   private setDeadline(ms: number, message: string): void {
@@ -517,7 +536,8 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
           this.fail(safeDuplexError(cause));
         }
       } else {
-        this.session?.detach();
+        this.stopClock();
+        await this.cancelSession();
       }
     }
     await this.running;
