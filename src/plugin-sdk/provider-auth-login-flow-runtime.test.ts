@@ -146,6 +146,18 @@ describe("provider channel login runtime", () => {
     ["Ollama", "/login ollama/ollama", { appGuidedDiscovery: true as const }, "Find local models"],
     ["vLLM", "/login vllm/vllm", { appSetupWizardOnly: true as const }, "Find local models"],
     ["Acme", "/login acme/acme", {}, "select Connect on the provider’s card"],
+    [
+      "Acme key",
+      "/login acme/key",
+      { mode: "secret" as const },
+      "select Connect on the provider’s card",
+    ],
+    [
+      "Acme OAuth",
+      "/login acme/oauth",
+      { mode: "sign-in" as const },
+      "select Connect on the provider’s card",
+    ],
   ])(
     "points a %s setup handoff at the Models control that lists it",
     async (label, commandText, extra, target) => {

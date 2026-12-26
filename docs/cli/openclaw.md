@@ -68,7 +68,7 @@ restart gateway
 agents
 create agent work workspace ~/path/to/work
 models
-configure model provider
+configure model provider fireworks
 set default model openai/gpt-5.6
 channels
 channel info slack
@@ -97,16 +97,16 @@ writes, the default model, Gateway start, stop, and restart, new agents, and plu
 with a plain phrase such as "yes", "go ahead", "no", or "not now". Any other reply continues the
 conversation and approves nothing.
 
-| Command                      | Good to know                                                                                                                                                            |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `setup`                      | Configures the workspace and Gateway. Keeps your current model.                                                                                                         |
-| `config set`, `config unset` | Validated before saving. `unset` restores the default; setting `null` does not. A saved key or model route is not tested.                                               |
-| `set default model <ref>`    | Tests the model before it saves. Add `for agent <id>` to change one agent only.                                                                                         |
-| `configure gateway`          | Sets port, bind address, auth, and Tailscale for a local Gateway. Run `restart gateway` to apply it.                                                                    |
-| `configure model provider`   | Sends you to **Settings → Models → Connect provider**. Check that the right Gateway and scope are selected there before you sign in.                                    |
-| `import memory`              | Copies memory files into the default agent's workspace. For another agent, use the Control UI's [Import Memory page](/web/control-ui/settings#import-assistant-memory). |
-| `plugin install`             | Accepts ClawHub, npm, bundled, official, and remote `git:` sources. Sources other than ClawHub need an extra confirmation.                                              |
-| `create agent`               | Uses your current default model. The IDs `openclaw` and `crestodian` are reserved.                                                                                      |
+| Command                         | Good to know                                                                                                                                                            |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `setup`                         | Configures the workspace and Gateway. Keeps your current model.                                                                                                         |
+| `config set`, `config unset`    | Validated before saving. `unset` restores the default; setting `null` does not. A saved key or model route is not tested.                                               |
+| `set default model <ref>`       | Tests the model before it saves. Add `for agent <id>` to change one agent only.                                                                                         |
+| `configure gateway`             | Sets port, bind address, auth, and Tailscale for a local Gateway. Run `restart gateway` to apply it.                                                                    |
+| `configure model provider [id]` | Shows how to connect the provider. Check the Gateway and scope in **Settings → Models**, then select **Connect** on the provider card.                                  |
+| `import memory`                 | Copies memory files into the default agent's workspace. For another agent, use the Control UI's [Import Memory page](/web/control-ui/settings#import-assistant-memory). |
+| `plugin install`                | Accepts ClawHub, npm, bundled, official, and remote `git:` sources. Sources other than ClawHub need an extra confirmation.                                              |
+| `create agent`                  | Uses your current default model. The IDs `openclaw` and `crestodian` are reserved.                                                                                      |
 
 Run these from a terminal instead:
 
@@ -119,8 +119,24 @@ Terminal chat input is visible. For channel tokens, search keys, and Gateway pas
 `open channel wizard for <channel>`, `open search wizard`, or `open gateway wizard`. These close the
 chat and open a terminal wizard with masked input.
 
-To use an environment variable, run `config set-ref <path> env <ENV_VAR>`. An exact `config set` on a
-sensitive path also never reaches the model.
+Try asking your regular agent “Help me connect Fireworks without changing my default model.”
+If the provider needs a plugin, review the install separately. Enter the key only in a protected
+prompt. On the Gateway host, run
+`openclaw models auth paste-api-key --provider fireworks --agent <id>` and replace `<id>` with the
+intended agent's ID. Other agents can inherit credentials saved for `main`. Saving a key this way
+keeps your model selection. Completing a setup wizard can change it.
+
+If the Gateway already has the credential, use a [SecretRef](/gateway/secrets/secretref-contract).
+This example points Fireworks at a key in the Gateway’s shared secret store.
+
+```text
+config set-ref models.providers.fireworks.apiKey store FIREWORKS_API_KEY provider default
+```
+
+Use the provider alias and entry name returned by the [secrets tool](/tools/secrets). For a Gateway
+environment variable, use `config set-ref <path> env <ENV_VAR>`. If a private file or exec reference
+cannot be shown safely for approval, an administrator must configure it on the Gateway host.
+An exact `config set` on a sensitive path also never reaches the model.
 
 <Warning>
 If you paste a key into the chat as ordinary text, it reaches the model provider and the transcript.

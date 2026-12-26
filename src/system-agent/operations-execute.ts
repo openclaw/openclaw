@@ -303,11 +303,11 @@ export async function executeSystemAgentOperation(
     case "memory-import":
       runtime.log(INTERACTIVE_SETUP_GUIDANCE[operation.kind].join("\n"));
       return { applied: false };
-    case "model-setup":
-      runtime.log(
-        "Open Settings → Models → Connect provider. Check the connected Gateway and the selected System or agent scope in Settings before signing in. Connecting another provider does not select it as the active model or require stopping the host. Model selection is separate; replacing credentials for a provider already in use can affect current work. Nothing has changed.",
-      );
+    case "model-setup": {
+      const { formatModelProviderSetup } = await import("./model-provider-setup.js");
+      runtime.log(formatModelProviderSetup(operation.provider));
       return { applied: false };
+    }
     case "model-accounts":
       runtime.log(
         "Manage your personal accounts in Settings → Profile → Connected accounts, or run `openclaw models accounts list` / `openclaw models accounts login <provider>`. Check the Gateway, person, and Personal scope before signing in. Nothing has changed.",

@@ -233,12 +233,14 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
 
   describe("online missing official external plugin hints", () => {
     const installSpec = "@openclaw/discord";
-    const installCommand = `openclaw plugins install npm:${installSpec}`;
+    const installTarget = `npm:${installSpec}`;
+    const installCommand = `openclaw plugins install ${installTarget}`;
     const discordRepairHint = {
       pluginId: "discord",
       channelId: "discord",
       label: "Discord",
       installSpec,
+      installTarget,
       installCommand,
       doctorFixCommand: "openclaw doctor --fix",
       repairHint: `Install the official external plugin with: ${installCommand}.`,
@@ -420,6 +422,9 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
           channelId: "feishu",
           pluginId: "feishu",
           label: "Feishu",
+          installSpec: "@openclaw/feishu",
+          installTarget: "npm:@openclaw/feishu",
+          installCommand: feishuInstall,
           repairHint: feishuInstall,
         },
       ]);

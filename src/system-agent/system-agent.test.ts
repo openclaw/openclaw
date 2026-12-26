@@ -158,6 +158,65 @@ describe("runSystemAgent", () => {
   });
 
   it.each([
+    ["exec", "providers/test/key", false],
+    ["file", "/synthetic/mounted/key", true],
+  ] as const)(
+    "refuses a private %s reference before printing or applying a one-shot plan",
+    async (source, id, yes) => {
+      const path = "models.providers.fireworks.apiKey";
+      const ref = { source, provider: "fixture", id };
+      plannerMock.mockResolvedValue({
+        reply: `I will use ${id}.`,
+        command: yes
+          ? `config set ${path} ${JSON.stringify(ref)}`
+          : `config set-ref ${path} ${source} ${id} provider fixture`,
+      });
+      await runMessage("use my existing key for Fireworks", { yes });
+      const output = lines.join("\n");
+      expect(output).toContain("configure model provider");
+      expect(output).not.toContain(id);
+      expect(output).not.toContain("Plan:");
+      expect((await configFixture.read()).hash).toBe(configFixture.snapshot.hash);
+    },
+  );
+
+  it.each([
+    ["--batch-json synthetic-private-argument", false],
+    ["--dry-run models.providers.fireworks.apiKey synthetic-private-argument", true],
+    [
+      "models.providers.fireworks.apiKey --ref-id=synthetic-private-argument --ref-source=env",
+      false,
+    ],
+    ["models.providers.fireworks.apiKey synthetic-private-argument --dry-run", true],
+  ] as const)("returns host guidance for rejected planner flags in %s", async (args, yes) => {
+    plannerMock.mockResolvedValue({
+      reply: "I will use synthetic-private-text.",
+      command: `config set ${args}`,
+    });
+    await runMessage("use my saved Fireworks key", { yes });
+    const output = lines.join("\n");
+    expect(output).toContain("config set-ref");
+    expect(output).toContain("configure model provider");
+    expect(output).not.toMatch(
+      /synthetic-private|--batch|--dry-run|--ref-|planner:|interpreted:|Plan:/u,
+    );
+    expect((await configFixture.read()).hash).toBe(configFixture.snapshot.hash);
+  });
+
+  it("prints the reviewable reference instead of the model's raw config proposal", async () => {
+    const path = "models.providers.fireworks.apiKey";
+    const ref = { source: "store", provider: "default", id: "SAVED_KEY" };
+    plannerMock.mockResolvedValue({
+      reply: "The proposed key value is synthetic-private-text.",
+      command: `config set-ref ${path} store SAVED_KEY`,
+    });
+    await runMessage("use my saved key for Fireworks");
+    expect(lines.join("\n")).toContain(JSON.stringify(ref));
+    expect(lines.join("\n")).not.toContain("synthetic-private-text");
+    expect(lines.join("\n")).toContain("Say yes to apply");
+  });
+
+  it.each([
     "config set gateway.auth.token=very-secret",
     "config set gateway.auth.token=very-secret please",
     String.raw`config set gateway.auth.token\ very-secret please`,

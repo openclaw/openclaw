@@ -4,9 +4,10 @@ import * as authStore from "../agents/auth-profiles/store-runtime.js";
 import { extractToolResultText } from "../agents/embedded-agent-tool-results.js";
 import { createSystemAgentTool } from "../agents/tools/system-agent-tool.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
-import type { SystemAgentTurnRunner } from "./agent-turn.js";
+import type { SystemAgentTurnDirective, SystemAgentTurnRunner } from "./agent-turn.js";
 import {
   operationMocks,
+  hashSystemAgentOperation,
   fakeOverviewLoader,
   createChatEngine,
   sharedVerifiedInferenceConfig,
@@ -99,8 +100,149 @@ describe("SystemAgentChatEngine operations", () => {
   });
 
   it.each([
+    'config set --batch-json [{"path":"models.providers.fireworks.apiKey","value":"fixture-key"}]',
+    "config set models.providers.fireworks.apiKey --ref-source store --ref-id fixture-key",
+    "config set models.providers.fireworks.apiKey --dry-run --ref-source store --ref-id fixture-key",
+    "config set env.vars.LABEL release candidate --dry-run",
+  ])(
+    "keeps CLI flags out of delegated history and explains the supported operation for %s",
+    async (input) => {
+      const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async () => ({ text: "should not run" }));
+      const engine = createEngine({ operatorApprovalOnly: true, runAgentTurn });
+      const reply = await engine.handle(input);
+      expect(reply.text).toContain("config set-ref");
+      expect(reply.text).toContain("configure model provider");
+      expect(JSON.stringify([reply, engine.historySince(0)])).not.toContain("fixture-key");
+      expect(runAgentTurn).not.toHaveBeenCalled();
+      expect(engine.getPendingOperatorProposal()).toBeNull();
+    },
+  );
+
+  it.each([
+    ["model setup", 0, "select Connect", undefined],
+    ["configure model provider fireworks", 0, "Fireworks", undefined],
+    ["help me set up Fireworks AI", 1, "Fireworks", "fireworks-ai"],
+    ["connect kilo", 0, "--provider kilocode ", undefined],
+    ["help me connect Together AI", 1, "--provider together ", "togetherai"],
+  ] as const)(
+    "returns protected provider guidance in delegated chat for %s",
+    async (message, turns, expected, provider) => {
+      const runAgentTurn = vi.fn<SystemAgentTurnRunner>(
+        async ({ surface, operatorApprovalOnly }) => {
+          const directiveRef: { current?: SystemAgentTurnDirective } = {};
+          const tool = createSystemAgentTool({ surface, operatorApprovalOnly, directiveRef });
+          const result = await tool.execute("provider", {
+            action: "configure_model_provider",
+            provider,
+          });
+          return { text: extractToolResultText(result) ?? "", directive: directiveRef.current };
+        },
+      );
+      const engine = createEngine({ operatorApprovalOnly: true, runAgentTurn });
+      const reply = await engine.handle(message);
+
+      expect(runAgentTurn).toHaveBeenCalledTimes(turns);
+      expect(reply.text).toContain(expected);
+      expect(reply.text).toContain("Settings → Models");
+      expect(reply.text).toContain("Nothing has changed");
+      expect(reply.action).toBe("none");
+      expect(reply.handoff).toBeUndefined();
+      expect(reply.step).toBeUndefined();
+      expect(engine.getPendingOperatorProposal()).toBeNull();
+      expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [true, "before", "env"],
+    [true, "after", "store"],
+    [false, "before", "store"],
+    [false, "after", "env"],
+  ] as const)(
+    "keeps the exact proposal (delegated %s, help %s the %s proposal)",
+    async (operatorApprovalOnly, order, source) => {
+      const path = "models.providers.fireworks.apiKey";
+      const ref = { source, provider: "default", id: "SAVED_PROVIDER_KEY" };
+      const operation = { kind: "config-set-ref", path, ...ref } as const;
+      const engine = createEngine({
+        operatorApprovalOnly,
+        runAgentTurn: async ({ surface, session }) => {
+          const directiveRef: { current?: SystemAgentTurnDirective } = {};
+          const tool = createSystemAgentTool({
+            surface,
+            operatorApprovalOnly,
+            directiveRef,
+            proposalRef: session.proposalRef,
+          });
+          const help = () =>
+            tool.execute("help", { action: "configure_model_provider", provider: "fireworks" });
+          const propose = () => tool.execute("ref", { action: "config_set_ref", path, ref });
+          if (order === "after") {
+            await propose();
+          }
+          const helpResult = await help();
+          if (order === "before") {
+            await propose();
+          }
+          return { text: extractToolResultText(helpResult) ?? "", directive: directiveRef.current };
+        },
+      });
+      const reply = await engine.handle("help me connect Fireworks with my saved key");
+      expect(engine.getPendingOperatorProposal()).toMatchObject({
+        operation,
+        hash: hashSystemAgentOperation(operation),
+      });
+      expect(reply.text).toContain("Settings → Models");
+      if (operatorApprovalOnly) {
+        expect(reply.question).toBeUndefined();
+      } else {
+        expect(reply.question?.question).toContain(JSON.stringify(ref));
+        expect(engine.decorateRejoinReply({ text: "", action: "none" }).question).toEqual(
+          reply.question,
+        );
+      }
+      expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { source: "file", provider: "mounted", id: "/synthetic/credential", action: "config_set_ref" },
+    { source: "exec", provider: "vault", id: "providers/test/key", action: "config_set_ref" },
+    { source: "exec", provider: "vault", id: "providers/test/key", action: "config_set" },
+  ])(
+    "refuses a model-selected private $source reference through $action in direct chat",
+    async ({ action, ...ref }) => {
+      const armed: boolean[] = [];
+      const engine = createEngine({
+        runAgentTurn: async ({ surface, session, approvalArmed }) => {
+          armed.push(approvalArmed);
+          if (armed.length === 1) {
+            await createSystemAgentTool({ surface, proposalRef: session.proposalRef }).execute(
+              "ref",
+              {
+                action,
+                path: "models.providers.fireworks.apiKey",
+                ...(action === "config_set" ? { value: JSON.stringify(ref) } : { ref }),
+              },
+            );
+          }
+          return { text: armed.length === 1 ? `I will use ${ref.id}.` : "No change." };
+        },
+      });
+      const reply = await engine.handle("use my private provider reference");
+      expect(reply.text).toContain("configure model provider");
+      expect(reply.question).toBeUndefined();
+      expect(engine.getPendingOperatorProposal()).toBeNull();
+      await engine.handle("yes");
+      expect(armed).toEqual([false, false]);
+      expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+      expect(JSON.stringify(engine.historySince(0))).not.toContain(ref.id);
+    },
+  );
+
+  it.each([
     ["typed", "connect telegram"],
-    ["typed", "model setup"],
+    ["typed", "model accounts"],
     ["typed", "open channel wizard"],
     ["tool", "connect telegram"],
   ] as const)("keeps delegated %s %s with the operator", async (source, command) => {

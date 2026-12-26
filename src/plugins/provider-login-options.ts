@@ -6,9 +6,11 @@ import {
   supportsSetupTextInference,
 } from "../system-agent/setup-inference-auth-options.js";
 import { loadManifestMetadataSnapshot } from "./manifest-contract-eligibility.js";
+import type { OfficialExternalProviderAuthChoice } from "./official-external-plugin-catalog.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { compareProviderAuthChoiceGroups } from "./provider-auth-choice-order.js";
 import {
+  isProviderAuthChoicePlatformSupported,
   resolveManifestDeclaredProviderAuthChoices,
   resolveManifestProviderAuthChoices,
   type ProviderAuthChoiceMetadata,
@@ -41,6 +43,7 @@ export type ProviderChannelLoginChoice = {
   mode: "chat" | "secret" | "setup" | "sign-in";
   appGuidedDiscovery?: true;
   appSetupWizardOnly?: true;
+  quickApiKeySetup?: true;
 };
 export type ProviderOAuthLoginGroup = { pluginId: string; providerId: string; label: string };
 export type ProviderChannelLoginResolution =
@@ -48,12 +51,27 @@ export type ProviderChannelLoginResolution =
   | { status: "providers"; providers: ProviderOAuthLoginGroup[] }
   | { status: "ambiguous" | "unsupported"; choices: ProviderChannelLoginChoice[] };
 
-function isEligible(choice: ProviderAuthChoiceMetadata): boolean {
+function isEligible(
+  choice: Pick<
+    OfficialExternalProviderAuthChoice,
+    "choiceId" | "assistantVisibility" | "onboardingScopes"
+  >,
+): boolean {
   return (
-    Boolean(choice.choiceId.trim()) &&
+    Boolean(choice.choiceId?.trim()) &&
     choice.assistantVisibility !== "manual-only" &&
     choice.assistantVisibility !== "detected-only" &&
     (!choice.onboardingScopes || choice.onboardingScopes.includes("text-inference"))
+  );
+}
+
+export function isInstallableProviderLoginChoice(
+  choice: OfficialExternalProviderAuthChoice,
+): boolean {
+  return (
+    isEligible(choice) &&
+    Boolean(choice.method?.trim() && choice.choiceLabel?.trim()) &&
+    isProviderAuthChoicePlatformSupported(choice.platforms)
   );
 }
 
@@ -160,16 +178,18 @@ export function sortProviderLoginChoices(
   );
 }
 
-export function groupedApiKeyChoices(choices: readonly ProviderAuthChoiceMetadata[]) {
-  const keys = choices.filter(
-    (choice) =>
-      isEligible(choice) &&
-      choice.groupId &&
-      choice.appGuidedSecret &&
-      !choice.credentialOnly &&
-      !choice.appGuidedDiscovery &&
-      !choice.appGuidedAuth,
+function isSetupKey(choice: ProviderAuthChoiceMetadata) {
+  return (
+    isEligible(choice) &&
+    choice.appGuidedSecret &&
+    !choice.credentialOnly &&
+    !choice.appGuidedDiscovery &&
+    !choice.appGuidedAuth
   );
+}
+
+export function groupedApiKeyChoices(choices: readonly ProviderAuthChoiceMetadata[]) {
+  const keys = choices.filter((choice) => choice.groupId && isSetupKey(choice));
   const groups = groupPluginRecords(keys, (key) => JSON.stringify([key.pluginId, key.groupId]));
   return new Set(
     [...groups.values()].flatMap((group) => {
@@ -222,6 +242,23 @@ export function formatProviderOAuthLoginRef(
   provider: Pick<ProviderOAuthLoginGroup, "pluginId" | "providerId">,
 ): string {
   return `oauth/${encodeURIComponent(provider.pluginId)}/${encodeURIComponent(provider.providerId)}`;
+}
+
+export function usesProviderSetupWizard(choice: ProviderChannelLoginChoice): boolean {
+  return Boolean(choice.appGuidedDiscovery || choice.appSetupWizardOnly);
+}
+
+export function formatProviderLoginControlUiHandoff(choice: ProviderChannelLoginChoice): string {
+  if (usesProviderSetupWizard(choice)) {
+    return `In the OpenClaw app, open Settings → Models → Find local models, then choose “${choice.label}”.`;
+  }
+  const reason =
+    choice.mode === "secret"
+      ? "needs secure input that chat must not store"
+      : choice.mode === "setup"
+        ? "needs provider setup"
+        : "needs provider sign-in";
+  return `${choice.label} ${reason}. In the OpenClaw app, open Settings → Models and select Connect on the provider’s card.`;
 }
 
 function normalizeInput(value: string | undefined): string {
@@ -313,14 +350,40 @@ export function resolveModelProviderCapabilities(
       a.provider.localeCompare(b.provider),
     ),
     resolveProvider,
-    offersChoice(choice: ProviderAuthChoiceMetadata) {
+    setupSurface(choice: ProviderAuthChoiceMetadata) {
       const id = formatProviderLoginChoiceRef(choice);
-      return (
-        quickChoices.has(id) ||
-        capabilities
-          .get(resolveProvider(choice.providerId))
-          ?.loginOptions?.some((option) => option.id === id) === true
-      );
+      const provider = resolveProvider(choice.providerId);
+      const capability = capabilities.get(provider);
+      if (quickChoices.has(id)) {
+        // Regional variants share the same key option. A different credential
+        // (such as a setup token) doesn't make ordinary key entry regional.
+        // Quick entry keeps the URL, so a region change needs the wizard.
+        if (
+          isSetupKey(choice) &&
+          choice.optionKey &&
+          resolveConfiguredProviderCatalogBaseUrl(params.config, provider) &&
+          loginChoices.some(
+            (other) =>
+              other.pluginId === choice.pluginId &&
+              other.providerId === choice.providerId &&
+              other.methodId !== choice.methodId &&
+              other.optionKey === choice.optionKey &&
+              isSetupKey(other),
+          )
+        ) {
+          return "configured";
+        }
+        return "quick-key";
+      }
+      if (capability?.loginOptions?.some((option) => option.id === id)) {
+        return "connect";
+      }
+      // The Models card replaces only this endpoint's regional options.
+      // Its siblings in the same group may still need a region choice.
+      return capability?.quickApiKeySetup &&
+        loginOptions.get(provider)?.some((option) => option.id === id && option.requiresSetup)
+        ? "configured"
+        : "wizard";
     },
   };
 }
@@ -358,8 +421,12 @@ function projectChannelChoice(
 
 export function resolveProviderChannelLoginChoice(
   input: string | undefined,
-  params?: Parameters<typeof resolveManifestDeclaredProviderAuthChoices>[0],
-  purpose?: "handoff",
+  params?: Parameters<typeof resolveManifestDeclaredProviderAuthChoices>[0] & {
+    fallbackProviderId?: string;
+    fallbackPluginId?: string;
+    providerOnly?: boolean;
+  },
+  purpose?: "handoff" | "model-setup",
 ): ProviderChannelLoginResolution {
   const metadata = resolveManifestDeclaredProviderAuthChoices(params).filter(isEligible);
   const raw = input?.trim() ?? "";
@@ -388,24 +455,43 @@ export function resolveProviderChannelLoginChoice(
     };
   }
   const project = (choice: ProviderAuthChoiceMetadata) => projectChannelChoice(choice, params);
-  const select = (matches: ProviderAuthChoiceMetadata[]): ProviderChannelLoginResolution => {
-    if (!matches.length) {
+  const select = (
+    matches: ProviderAuthChoiceMetadata[],
+    byProvider = false,
+  ): ProviderChannelLoginResolution => {
+    // A provider family can mix server discovery and account sign-in.
+    // Inspect app capabilities only for selected methods that need them.
+    let capabilities: ReturnType<typeof resolveModelProviderCapabilities> | undefined;
+    const choices = matches.flatMap((match) => {
+      const choice = project(match);
+      const needsSetup = choice.mode === "setup" && !choice.appGuidedDiscovery;
+      const setupKey =
+        purpose === "model-setup" && !choice.appGuidedDiscovery && match.appGuidedSecret;
+      if (purpose && (needsSetup || setupKey)) {
+        capabilities ??= resolveModelProviderCapabilities(params);
+        const surface = capabilities.setupSurface(match);
+        if (setupKey && byProvider && surface === "configured") {
+          // Reuse the endpoint once for the whole provider. An explicit
+          // regional method still needs the wizard to change that endpoint.
+          if (choice.methodId !== "api-key") {
+            return [];
+          }
+          choice.label = `${choice.providerLabel} API key for the existing endpoint`;
+          choice.quickApiKeySetup = true;
+        } else if (setupKey && surface === "quick-key") {
+          choice.quickApiKeySetup = true;
+        } else if (needsSetup && (surface === "wizard" || surface === "configured")) {
+          choice.appSetupWizardOnly = true;
+        }
+      }
+      return choice;
+    });
+    if (!choices.length) {
       return { status: "unsupported", choices: metadata.map(project) };
     }
-    if (matches.length > 1) {
-      return { status: "ambiguous", choices: matches.map(project) };
-    }
-    const match = matches[0]!;
-    const choice = project(match);
-    if (
-      purpose === "handoff" &&
-      choice.mode === "setup" &&
-      !choice.appGuidedDiscovery &&
-      !resolveModelProviderCapabilities(params).offersChoice(match)
-    ) {
-      choice.appSetupWizardOnly = true;
-    }
-    return { status: "resolved", choice };
+    return choices.length === 1
+      ? { status: "resolved", choice: choices[0]! }
+      : { status: "ambiguous", choices };
   };
   if (raw.includes("/")) {
     const matches = metadata.filter(
@@ -414,6 +500,40 @@ export function resolveProviderChannelLoginChoice(
         (choice.appGuidedAuth !== undefined && formatProviderOAuthLoginRef(family(choice)) === raw),
     );
     return select(matches);
+  }
+  if (purpose === "model-setup") {
+    // Chat spellings and picker groups can span separate accounts. An exact
+    // provider owns setup, including local and cloud options on its own plugin.
+    const id = raw.toLowerCase();
+    const providers = metadata.filter((choice) => choice.providerId.toLowerCase() === id);
+    if (providers.length) {
+      const owners = new Set(providers.map((choice) => choice.pluginId));
+      return select(
+        metadata.filter(
+          (choice) =>
+            providers.includes(choice) ||
+            (owners.has(choice.pluginId) && choice.groupId?.toLowerCase() === id),
+        ),
+        true,
+      );
+    }
+    if (!params?.providerOnly) {
+      const methods = metadata.filter((choice) => choice.choiceId.toLowerCase() === id);
+      if (methods.length) {
+        return select(methods);
+      }
+    }
+    const fallback = metadata.filter(
+      (choice) =>
+        choice.providerId === params?.fallbackProviderId &&
+        (!params?.fallbackPluginId || choice.pluginId === params.fallbackPluginId),
+    );
+    // The auth alias index also contains retired choice IDs. They still
+    // identify one method, even when a different region is configured.
+    const renamed = fallback.filter((choice) =>
+      choice.deprecatedChoiceIds?.some((alias) => alias.toLowerCase() === id),
+    );
+    return renamed.length ? select(renamed) : select(fallback, true);
   }
   const groups = metadata.filter(
     (choice) =>

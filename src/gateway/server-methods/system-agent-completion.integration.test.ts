@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { assert, expect, it, vi } from "vitest";
+import { prepareResolvedToolCall } from "../../../packages/agent-core/src/agent-loop-tool-execution.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
 import {
   awaitGateBeforeSettlement,
@@ -9,11 +10,18 @@ import {
 import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.js";
+import { extractToolResultText } from "../../agents/embedded-agent-tool-results.js";
+import * as embeddedAgent from "../../agents/embedded-agent.js";
+import {
+  createToolDefinitionFromAgentTool,
+  wrapToolDefinition,
+} from "../../agents/sessions/tools/tool-definition-wrapper.js";
 import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../../agents/tools/gateway-caller-context.js";
+import { createSystemAgentTool } from "../../agents/tools/system-agent-tool.js";
 import { getAtPath, parseConfigSetPath } from "../../cli/config-cli-path.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -27,6 +35,11 @@ import { escapeApprovalReviewJson } from "../../infra/exec-approval-text-sanitiz
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import type { SecretRef } from "../../secrets/ref-contract.js";
+import type {
+  SystemAgentTurnDirective,
+  SystemAgentTurnRunner,
+} from "../../system-agent/agent-turn.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
 import { parseSystemAgentOperation } from "../../system-agent/operations.js";
 import { hashSystemAgentOperation } from "../../system-agent/operator-approval.js";
@@ -34,6 +47,10 @@ import {
   createSystemAgentPluginMetadataTestSnapshot,
   createSystemAgentVerifiedInferenceTestFixture,
 } from "../../system-agent/system-agent.test-helpers.js";
+import {
+  createSystemAgentTranscriptStore,
+  readTranscriptTailAsync,
+} from "../../system-agent/transcript-store.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
@@ -42,12 +59,14 @@ import {
   createOperatorClient,
 } from "../server-plugin-in-process-dispatch.test-support.js";
 import { systemAgentApprovalHandlers } from "./system-agent-approvals.js";
+import { persistSystemAgentEngineHistory } from "./system-agent-chat-turn.js";
 import { systemAgentHandlers } from "./system-agent.js";
 
 type ConfigChange = {
   initial: OpenClawConfig;
   path: string;
   command: string;
+  savedKey?: SecretRef;
   expected?: unknown;
   outcome: "apply" | "deny" | "refuse" | "writer-reject";
   visible?: readonly string[];
@@ -79,6 +98,25 @@ function configSet(
 
 function fixedCase(name: string, change: ConfigChange): ConfigApprovalCase {
   return { name, build: () => change };
+}
+
+function providerSetupTurn(ref: SecretRef, path: string): SystemAgentTurnRunner {
+  return async ({ surface, session, operatorApprovalOnly }) => {
+    const directiveRef: { current?: SystemAgentTurnDirective } = {};
+    const tool = createSystemAgentTool({
+      surface,
+      operatorApprovalOnly,
+      directiveRef,
+      proposalRef: session.proposalRef,
+    });
+    const help = await tool.execute("help", {
+      action: "configure_model_provider",
+      provider: "fireworks",
+    });
+    expect(extractToolResultText(help)).toContain(path);
+    await tool.execute("propose", { action: "config_set_ref", path, ref });
+    return { text: `Review the saved key ${ref.id}.`, directive: directiveRef.current };
+  };
 }
 
 const originalServer = {
@@ -413,6 +451,53 @@ const cases: ConfigApprovalCase[] = [
       },
     ),
   ),
+  fixedCase(
+    "model sign-in keeps resolver creation on the Gateway host",
+    configSet(
+      "secrets.providers.fixture",
+      { source: "exec", command: "/usr/bin/true", args: ["--synthetic-resolver"] },
+      {},
+      {
+        outcome: "refuse",
+        guidance: "configure model provider",
+        hidden: ["secrets.providers.fixture", "/usr/bin/true", "--synthetic-resolver"],
+      },
+    ),
+  ),
+  fixedCase("model sign-in refuses a private resolver identity", {
+    initial: {},
+    path: "models.providers.fireworks.apiKey",
+    savedKey: { source: "exec", provider: "vault", id: "providers/test/key" },
+    command:
+      "config set-ref models.providers.fireworks.apiKey exec providers/test/key provider vault",
+    outcome: "refuse",
+    guidance: "configure model provider",
+    hidden: ["providers/test/key"],
+  }),
+  ...(["env", "store", "existing"] as const).map((scenario) => {
+    const existing = scenario === "existing";
+    const source = scenario === "env" ? "env" : "store";
+    const path = existing
+      ? "models.providers.Fireworks.apiKey"
+      : "models.providers.fireworks.apiKey";
+    const ref: SecretRef = { source, provider: "default", id: "OCF_SYNTHETIC_REVIEW_B" };
+    return fixedCase(`model sign-in reviews and saves a reference without the key (${scenario})`, {
+      ...(source === "store" ? { savedKey: ref } : {}),
+      ...configSet(
+        path,
+        ref,
+        existing
+          ? {
+              models: {
+                providers: { Fireworks: { baseUrl: "https://models.example.test/v1", models: [] } },
+              },
+            }
+          : {},
+        { visible: [path, JSON.stringify(ref)], hidden: ["synthetic-env-value"] },
+      ),
+      command: `config set-ref ${path} ${source} ${ref.id} provider ${ref.provider}`,
+    });
+  }),
   ...(["env", "store"] as const).map((source) => {
     const ref = { source, provider: "default", id: "SYNTHETIC_TOKEN" };
     return fixedCase(`${source} reference replacement`, {
@@ -517,6 +602,119 @@ const cases: ConfigApprovalCase[] = [
   ),
 ];
 
+const agents: OpenClawConfig["agents"] = {
+  defaults: {
+    model: "openai/gpt-5.5",
+    models: { "openai/gpt-5.5": { agentRuntime: { id: "openclaw" } } },
+  },
+};
+
+it.each(["before", "after", "conflict", "json-conflict", "schema-ref", "schema-field"])(
+  "model sign-in keeps a private reference out of the transcript on %s",
+  async (order) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
+      const config = { agents };
+      await fixture.writeConfig(config);
+      setRuntimeConfigSnapshot(config);
+      await createSystemAgentPluginMetadataTestSnapshot(config).run(async () => {
+        const snapshot = await readConfigFileSnapshot();
+        const inference = await createSystemAgentVerifiedInferenceTestFixture(config, snapshot);
+        const ref = { source: "exec", provider: "vault", id: "providers/test/key" };
+        const conflict = order.endsWith("conflict");
+        const rejected = order.startsWith("schema-");
+        const path = "models.providers.fireworks.apiKey";
+        const first = { source: "store", provider: "default", id: "SAVED_KEY" } as const;
+        const engine = new SystemAgentChatEngine({
+          surface: "gateway",
+          verifiedInference: inference.binding,
+        });
+        const runner = vi
+          .spyOn(embeddedAgent, "runEmbeddedAgent")
+          .mockImplementationOnce(async (params) => {
+            assert(params.systemAgentTool);
+            const tool = wrapToolDefinition(
+              createToolDefinitionFromAgentTool(createSystemAgentTool(params.systemAgentTool)),
+            );
+            const propose = async () => {
+              const prepared = prepareResolvedToolCall(tool, {
+                type: "toolCall",
+                name: tool.name,
+                id: "key",
+                arguments:
+                  order === "json-conflict"
+                    ? { action: "config_set", path, value: JSON.stringify(ref) }
+                    : {
+                        action: "config_set_ref",
+                        path,
+                        ref: order === "schema-ref" ? { ...ref, source: "env" } : ref,
+                        ...(order === "schema-field" ? { sha256: "invalid" } : {}),
+                      },
+              });
+              if (rejected) {
+                expect(prepared).toMatchObject({
+                  kind: "immediate",
+                  isError: true,
+                  errorKind: "argument-validation",
+                });
+                return;
+              }
+              assert(prepared.kind === "prepared");
+              await tool.execute("key", prepared.args);
+            };
+            const other = () =>
+              tool.execute(
+                "other",
+                conflict
+                  ? { action: "config_set_ref", path, ref: first }
+                  : { action: "manage_model_accounts" },
+              );
+            const calls = order === "before" ? [propose, other] : [other, propose];
+            for (const run of rejected ? [propose] : calls) {
+              await run();
+            }
+            return { meta: { durationMs: 1, finalAssistantVisibleText: `I'll use ${ref.id}.` } };
+          });
+        try {
+          const message = "Help me connect Fireworks and show my accounts";
+          const reply = await engine.handle(message);
+          await persistSystemAgentEngineHistory(engine, 0, createSystemAgentTranscriptStore());
+          const turns = await readTranscriptTailAsync(10);
+          expect(turns.map((turn) => turn.text)).toEqual(
+            expect.arrayContaining([message, reply.text]),
+          );
+          expect(JSON.stringify([turns, reply, engine.historySince(0)])).not.toContain(ref.id);
+          expect(reply.text).toContain("configure model provider");
+          if (conflict) {
+            const operation = { kind: "config-set-ref", path, ...first } as const;
+            expect(reply.question?.question).toContain(JSON.stringify(first));
+            expect(engine.getPendingOperatorProposal()).toMatchObject({
+              operation,
+              hash: hashSystemAgentOperation(operation),
+            });
+            runner.mockResolvedValueOnce({
+              meta: {
+                durationMs: 1,
+                finalAssistantVisibleText: "The first change is still pending.",
+              },
+            });
+            expect((await engine.handle("what is pending?")).text).toContain(
+              "The first change is still pending.",
+            );
+          } else {
+            expect(reply.handoff).toEqual(rejected ? undefined : { kind: "model-accounts" });
+            expect(reply.question).toBeUndefined();
+            expect(engine.getPendingOperatorProposal()).toBeNull();
+          }
+          expect((await readConfigFileSnapshot()).hash).toBe(snapshot.hash);
+        } finally {
+          runner.mockRestore();
+          await engine.dispose();
+        }
+      }, config);
+    });
+  },
+);
+
 it.for(cases)("preserves approval and completion ownership: $name", async (scenario, test) => {
   await withEnvAsync(
     { OCF_SYNTHETIC_FLAG: "--token", OCF_SYNTHETIC_REVIEW_B: "synthetic-env-value" },
@@ -524,12 +722,7 @@ it.for(cases)("preserves approval and completion ownership: $name", async (scena
       withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
         const change = await scenario.build(fixture.workspaceDir);
         const config: OpenClawConfig = {
-          agents: {
-            defaults: {
-              model: "openai/gpt-5.5",
-              models: { "openai/gpt-5.5": { agentRuntime: { id: "openclaw" } } },
-            },
-          },
+          agents,
           tools: { profile: "full", allow: ["openclaw"], openclaw: { autoApproveChanges: false } },
           ...change.initial,
         };
@@ -570,6 +763,9 @@ it.for(cases)("preserves approval and completion ownership: $name", async (scena
             surface: "gateway",
             operatorApprovalOnly: true,
             verifiedInference: inference.binding,
+            ...(change.savedKey
+              ? { runAgentTurn: providerSetupTurn(change.savedKey, change.path) }
+              : {}),
           });
           const context = createContext(
             [
@@ -650,7 +846,9 @@ it.for(cases)("preserves approval and completion ownership: $name", async (scena
                   const operation = parseSystemAgentOperation(change.command);
                   const proposalHash = hashSystemAgentOperation(operation);
                   const pending = tool.execute("approve-config-change", {
-                    message: change.command,
+                    message: change.savedKey
+                      ? "Help me set up Fireworks with my saved key"
+                      : change.command,
                     sessionId: "approved-result",
                   });
                   try {
@@ -666,6 +864,17 @@ it.for(cases)("preserves approval and completion ownership: $name", async (scena
                       expect(result.details).toMatchObject({
                         reply: expect.stringContaining(change.guidance ?? "No change was made"),
                       });
+                      if (change.savedKey) {
+                        const turns = await readTranscriptTailAsync(30);
+                        expect(turns.map((turn) => turn.text)).toEqual(
+                          expect.arrayContaining([
+                            "Help me set up Fireworks with my saved key",
+                            expect.stringContaining("configure model provider"),
+                          ]),
+                        );
+                        expect(JSON.stringify(turns)).not.toContain(change.savedKey.id);
+                        expect(engine.getPendingOperatorProposal()).toBeNull();
+                      }
                       for (const secret of change.hidden ?? []) {
                         expect(JSON.stringify(result)).not.toContain(secret);
                         expect(JSON.stringify(engine.historySince(0))).not.toContain(secret);
@@ -764,6 +973,15 @@ it.for(cases)("preserves approval and completion ownership: $name", async (scena
                     expect(await readValue()).toEqual(
                       change.outcome === "apply" ? change.expected : original,
                     );
+                    if (change.initial.models?.providers?.Fireworks) {
+                      const saved = JSON.parse(await fs.readFile(fixture.configPath, "utf8"));
+                      expect(saved.models.providers).toEqual({
+                        Fireworks: {
+                          ...change.initial.models.providers.Fireworks,
+                          apiKey: change.expected,
+                        },
+                      });
+                    }
                     if (change.outcome === "writer-reject") {
                       expect(result.details).toMatchObject({
                         reply: expect.stringContaining("Config validation failed"),
