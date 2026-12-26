@@ -67,7 +67,6 @@ type RequesterToolPolicyResolution = {
   delegatedToolPolicy?: DelegatedToolPolicy;
   inheritedToolPolicySource?: "sender";
   inheritedToolPolicyScope?: "conversation" | "restricted-conversation";
-  completionRoomPolicy?: SandboxToolPolicy;
 };
 
 type SenderPolicyMode = "always" | "when-sender-id" | "never";
@@ -530,7 +529,6 @@ export function resolveRequesterToolPolicies(
       delegated: true,
       requesterPolicySource: delegatedPolicy.source,
       groupPolicy,
-      ...(toolPolicyRestrictsTools(completionRoomPolicy) ? { completionRoomPolicy } : {}),
       senderPolicy,
       subagentPolicy,
       inheritedToolPolicy: delegatedPolicy.policy,

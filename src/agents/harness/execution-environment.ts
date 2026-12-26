@@ -770,8 +770,16 @@ export function resolvePluginHarnessToolPolicies(
         (name !== "*" && !isToolAllowedByPolicies(name, [...profilePolicies, ...currentPolicies]))
       );
     });
-  const nativeSurfacePolicy = helperLimitsFollowConversation
+  const scopePolicy = helperLimitsFollowConversation
     ? { ...policy, inheritedToolPolicy: undefined }
+    : policy;
+  const nativeSurfacePolicy = helperLimitsFollowConversation
+    ? {
+        ...policy,
+        inheritedToolPolicy: policy.inheritedToolPolicy?.deny
+          ? { deny: policy.inheritedToolPolicy.deny }
+          : undefined,
+      }
     : policy;
   return {
     toolPolicyScope: classifyToolPolicyScope({
@@ -784,7 +792,7 @@ export function resolvePluginHarnessToolPolicies(
           profilePolicies.some(toolPolicyRestrictsTools)),
       runtimePluginToolGrant: params.runtimePluginToolGrant,
       swarmCollector: params.swarmCollector,
-      policy: nativeSurfacePolicy,
+      policy: scopePolicy,
       senderScopedGroupPolicy,
     }),
     sessionEventSteerEligible:
@@ -813,14 +821,10 @@ export function resolvePluginHarnessToolPolicies(
       policy.inheritedToolPolicy,
       requestedToolPolicy,
     ],
-    safeDeniedToolNames: collectHarnessSafeDeniedToolNames(
-      helperLimitsFollowConversation ? currentPolicies : explicitPolicies,
-      safeDenyToolNameSet,
-    ),
+    safeDeniedToolNames: collectHarnessSafeDeniedToolNames(explicitPolicies, safeDenyToolNameSet),
     requiresLiveToolAuthority: Boolean(policy.delegatedToolPolicy),
     toolPolicyRestricted:
       currentRestricted ||
-      toolPolicyRestrictsHarnessNativeTools(policy.completionRoomPolicy, safeDenyToolNameSet) ||
       (!helperLimitsFollowConversation &&
         toolPolicyRestrictsHarnessNativeTools(policy.inheritedToolPolicy, safeDenyToolNameSet)),
     requesterIsSubagent: policy.subagentPolicy !== undefined,

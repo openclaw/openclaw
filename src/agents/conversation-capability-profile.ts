@@ -226,7 +226,6 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     delegatedToolPolicy: requesterPolicies.delegatedToolPolicy,
     inheritedToolPolicySource: requesterPolicies.inheritedToolPolicySource,
     inheritedToolPolicyScope: requesterPolicies.inheritedToolPolicyScope,
-    completionRoomPolicy: requesterPolicies.completionRoomPolicy,
     delegated: requesterPolicies.delegated,
     requesterPolicySource: requesterPolicies.requesterPolicySource,
     runtimeToolPolicyForInheritance,

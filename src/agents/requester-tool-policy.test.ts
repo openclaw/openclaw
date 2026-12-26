@@ -247,7 +247,7 @@ describe("resolveRequesterToolPolicies", () => {
       deny: ROLE_DENIES,
       scope: "conversation",
       restricted: false,
-      nativeDenies: [],
+      savedNativeDenies: true,
     },
     {
       name: "a captured coding-profile allowlist",
@@ -321,13 +321,13 @@ describe("resolveRequesterToolPolicies", () => {
       restricted: true,
     },
     {
-      name: "a helper without limits after the room added an exec deny",
+      name: "an unmarked helper without limits after the room added an exec deny",
       owner: false,
       parent: "agent:main:telegram:group:dev",
       channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
       savedToolsKept: true,
-      scope: "turn",
-      restricted: true,
+      scope: "conversation",
+      restricted: false,
     },
     {
       name: "a sender rule",
@@ -372,8 +372,10 @@ describe("resolveRequesterToolPolicies", () => {
       const applied = [completion.groupPolicy, ...completion.runtimePolicies];
       expect(isToolAllowedByPolicies("exec", applied)).toBe(true);
     }
-    if ("nativeDenies" in test) {
-      expect(completion.safeDeniedToolNames).toEqual(test.nativeDenies);
+    if ("savedNativeDenies" in test) {
+      expect(completion.safeDeniedToolNames).toEqual(
+        expect.arrayContaining(["computer", "plugins"]),
+      );
     }
     for (const name of deny) {
       expect(isToolAllowedByPolicies(name, completion.runtimePolicies), name).toBe(false);
