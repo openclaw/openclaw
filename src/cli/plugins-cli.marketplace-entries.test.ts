@@ -218,6 +218,24 @@ describe("plugins marketplace entries", () => {
 
 describe("plugins marketplace refresh", () => {
   const checksum = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789";
+  it.each(["", "   "])(
+    "rejects blank --expected-sha256 %j before loading the feed",
+    async (expectedSha256) => {
+      await expect(
+        marketplaceCommand(["refresh", "--expected-sha256", expectedSha256, "--json"]),
+      ).rejects.toMatchObject({ code: "commander.invalidArgument", exitCode: 1 });
+      expect(loadFeed).not.toHaveBeenCalled();
+      expect(runtime.writeJson).not.toHaveBeenCalled();
+      expect(runtime.exit).not.toHaveBeenCalled();
+    },
+  );
+  it("still forwards non-blank --expected-sha256 to the feed loader", async () => {
+    loadFeed.mockResolvedValue(feed({ entries: [calendar], includeTrust: false }));
+    await refresh({ expectedSha256: checksum });
+    expect(loadFeed).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedSha256: `sha256:${checksum.toLowerCase()}` }),
+    );
+  });
   it.each([checksum, `sha256:${checksum}`])(
     "normalizes pin %s and keeps next-start notices off JSON stdout",
     async (expectedSha256) => {

@@ -278,7 +278,14 @@ export function registerPluginsCli(program: Command) {
     .description("Refresh the configured OpenClaw marketplace feed snapshot")
     .option("--feed-profile <name>", "Configured marketplace feed profile to refresh")
     .option("--feed-url <url>", "Explicit hosted marketplace feed URL")
-    .option("--expected-sha256 <hash>", "Expected hosted feed SHA-256 payload checksum")
+    .option(
+      "--expected-sha256 <hash>",
+      "Expected hosted feed SHA-256 payload checksum",
+      (value) => {
+        if (!value.trim()) throw new InvalidArgumentError("--expected-sha256 must not be blank.");
+        return value;
+      },
+    )
     .option("--json", "Print JSON")
     .action(pluginAction((runtime) => runtime.runPluginMarketplaceRefreshCommand));
 
