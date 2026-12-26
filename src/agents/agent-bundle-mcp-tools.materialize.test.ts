@@ -516,6 +516,28 @@ describe("createBundleMcpToolRuntime", () => {
     ]);
   });
 
+  it("checks both the referenced enum and the length limit on an MCP argument", () => {
+    const inputSchema = {
+      type: "object",
+      $defs: { Locale: { type: "string", enum: ["en", "zh", "en-US"] } },
+      properties: { language: { $ref: "#/$defs/Locale", maxLength: 2 } },
+      required: ["language"],
+    };
+    const catalog = fixtureCatalog("docs", [{ toolName: "lookup", inputSchema }]);
+    const tool = firstTool({ tools: buildBundleMcpToolsFromCatalog({ catalog }) });
+    const validate = (language: string) =>
+      validateToolArguments(tool, {
+        type: "toolCall",
+        id: "lookup",
+        name: tool.name,
+        arguments: { language },
+      });
+
+    expect(validate("en")).toEqual({ language: "en" });
+    expect(() => validate("xx")).toThrow(/language/);
+    expect(() => validate("en-US")).toThrow(/language/);
+  });
+
   it("keeps root fields callable when an MCP input schema uses a root union (#128743)", async () => {
     const inputSchema = {
       type: "object",

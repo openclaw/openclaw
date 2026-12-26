@@ -168,9 +168,9 @@ it("inlines malformed and encoded references and removes unused definitions", ()
   }
 });
 
-it("retains Responses payload inlining", () => {
+it("keeps an enum beside $ref when inlining a Responses tool parameter", () => {
   const schema = {
-    ...closed({ value: { ...reference("value"), description: "Value" } }),
+    ...closed({ value: { ...reference("value"), description: "Value", enum: ["red", "blue"] } }),
     $defs: { value: { type: "string", maxLength: 10 } },
   };
   const normalized = normalize(schema, openai);
@@ -179,10 +179,43 @@ it("retains Responses payload inlining", () => {
   const [tool] = convertTools(tools, { strict: false });
   expect(tool).toMatchObject({
     strict: false,
-    parameters: object({ value: { type: "string", maxLength: 10, description: "Value" } }),
+    parameters: object({
+      value: { type: "string", maxLength: 10, description: "Value", enum: ["red", "blue"] },
+    }),
   });
   expect(JSON.stringify(tool)).not.toContain('"$ref"');
   expect(tool?.parameters).not.toHaveProperty("$defs");
+});
+
+it("validates fields from both the referenced object and the properties beside $ref", () => {
+  const parameters = normalize({
+    ...required({
+      weather: {
+        ...reference("place"),
+        properties: { unit: { ...reference("unit"), enum: ["C", "K"] } },
+        required: ["unit"],
+      },
+    }),
+    $defs: {
+      place: required({ city: { type: "string" } }),
+      unit: { type: "string", enum: ["C", "F"] },
+    },
+  });
+  const weather = { city: "Paris", unit: "C" };
+  expect(validate(parameters, { weather })).toEqual({ weather });
+  expect(() => validate(parameters, { weather: { unit: "C" } })).toThrow(/city/);
+  expect(() => validate(parameters, { weather: { city: "Paris" } })).toThrow(/unit/);
+  expect(() => validate(parameters, { weather: { ...weather, unit: "F" } })).toThrow(/unit/);
+  expect(() => validate(parameters, { weather: { ...weather, unit: "K" } })).toThrow(/unit/);
+});
+
+it("keeps additionalProperties scoped to fields declared alongside it", () => {
+  const parameters = normalize({
+    ...required({ filter: { ...reference("filter"), additionalProperties: false } }),
+    $defs: { filter: object({ city: { type: "string" } }) },
+  });
+  expect(validate(parameters, { filter: {} })).toEqual({ filter: {} });
+  expect(() => validate(parameters, { filter: { city: "Paris" } })).toThrow(/filter/);
 });
 
 it("keeps batch types through shared normalization and Codex projection", () => {

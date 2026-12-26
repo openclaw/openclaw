@@ -1,6 +1,11 @@
 import { parseLocalSchemaRefPointer } from "@openclaw/normalization-core/json-schema";
 import { isRecord as isSchemaRecord } from "@openclaw/normalization-core/record-coerce";
-import { SCHEMA_ARRAY_KEYS, SCHEMA_MAP_KEYS, SCHEMA_OBJECT_KEYS } from "./schema-walk.js";
+import {
+  SCHEMA_ARRAY_KEYS,
+  SCHEMA_MAP_KEYS,
+  SCHEMA_NESTED_KEYS,
+  SCHEMA_OBJECT_KEYS,
+} from "./schema-walk.js";
 import {
   MAX_TOOL_SCHEMA_DEPTH,
   inheritToolSchemaTruncation,
@@ -28,8 +33,10 @@ export type SchemaDefs = {
   definitions: Map<string, unknown>;
 };
 
+const SCHEMA_META_KEYS = new Set(["title", "description", "default"]);
+
 export function copySchemaMeta(from: Record<string, unknown>, to: Record<string, unknown>): void {
-  for (const key of ["title", "description", "default"] as const) {
+  for (const key of SCHEMA_META_KEYS) {
     if (key in from && from[key] !== undefined) {
       to[key] = from[key];
     }
@@ -107,6 +114,42 @@ function tryResolveLocalRef(
   return resolveJsonPointerPath(rootDocument, tokens);
 }
 
+function isScopeSensitiveKeyword(key: string): boolean {
+  return (
+    SCHEMA_MAP_KEYS.has(key) ||
+    SCHEMA_NESTED_KEYS.has(key) ||
+    key === "minContains" ||
+    key === "maxContains"
+  );
+}
+
+function mergeRefSiblings(target: Record<string, unknown>, siblings: Record<string, unknown>) {
+  if (target.nullable === true) {
+    siblings.nullable = true;
+  }
+  const keys = Object.keys(siblings);
+  const conflictingKeywords = keys.some(
+    (key) =>
+      Object.hasOwn(target, key) && target[key] !== siblings[key] && !SCHEMA_META_KEYS.has(key),
+  );
+  const separateScopes =
+    keys.some(isScopeSensitiveKeyword) && Object.keys(target).some(isScopeSensitiveKeyword);
+  if (!conflictingKeywords && !separateScopes) {
+    return { ...target, ...siblings };
+  }
+
+  const outer: Record<string, unknown> = {};
+  copySchemaMeta(target, outer);
+  if (target.type !== undefined) {
+    outer.type = target.type;
+  }
+  return {
+    ...outer,
+    ...siblings,
+    allOf: [target, ...(Array.isArray(siblings.allOf) ? siblings.allOf : [])],
+  };
+}
+
 function inlineLocalSchemaRefsWithDefs(
   schema: unknown,
   defs: SchemaDefs | undefined,
@@ -132,10 +175,8 @@ function inlineLocalSchemaRefsWithDefs(
   const nextDefs = extendSchemaDefs(defs, obj);
   const refValue = typeof obj.$ref === "string" ? obj.$ref : undefined;
 
-  if (refValue) {
-    if (refStack?.has(refValue)) {
-      return {};
-    }
+  let target: Record<string, unknown> | undefined;
+  if (refValue && !refStack?.has(refValue)) {
     const resolved = tryResolveLocalRef(refValue, nextDefs, rootDocument);
     if (resolved === undefined) {
       if (refValue.startsWith("#/") || parseLocalSchemaRefPointer(refValue)) {
@@ -153,20 +194,24 @@ function inlineLocalSchemaRefsWithDefs(
       rootDocument,
       depth + 1,
     );
-    if (!isSchemaRecord(inlined)) {
+    if (Object.keys(obj).length === 1) {
       return inlined;
     }
-    const result: Record<string, unknown> = { ...inlined };
-    copySchemaMeta(obj, result);
-    if (obj.nullable === true) {
-      result.nullable = true;
+    if (isSchemaRecord(inlined)) {
+      target = inlined;
+    } else if (inlined !== true) {
+      return inlined;
     }
-    return result;
   }
 
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj)) {
-    if (key === "$defs" || key === "definitions" || key === "components") {
+    if (
+      (refValue && key === "$ref") ||
+      key === "$defs" ||
+      key === "definitions" ||
+      key === "components"
+    ) {
       continue;
     }
     let next = value;
@@ -209,7 +254,7 @@ function inlineLocalSchemaRefsWithDefs(
       }
     }
   }
-  return result;
+  return target ? mergeRefSiblings(target, result) : result;
 }
 
 export function inlineLocalToolSchemaRefs(schema: unknown, toolName?: string): unknown {
