@@ -433,7 +433,7 @@ async function end(
     log.info(`result ${item.owed.id} was withheld (${cause})`);
   } else {
     log.warn(
-      `result ${item.owed.id} was withheld (${cause}); the chat still lists the output of every command in it, and process log has the full output while a command is kept`,
+      `result ${item.owed.id} was withheld (${cause}); process log has the output while a command is kept`,
     );
   }
   finish(waiting, item, false);

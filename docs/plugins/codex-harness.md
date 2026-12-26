@@ -124,17 +124,28 @@ For recordings on a shared Codex server, use a ChatGPT profile whose user and wo
 
 ## Threads and recovery
 
-| What happened                                                                                          | What to do                                                                                                                                                                                                         |
-| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| The native thread for a chat with history cannot be found                                              | OpenClaw reports an error instead of starting over. An unused thread is replaced with a warning.                                                                                                                   |
-| A config change is rejected because work still uses the thread                                         | OpenClaw doesn't switch models. Running turns are retried for a limited time. Background commands left by a finished turn block it, sometimes after a few seconds' wait. Wait or send `/stop`, then resend.        |
-| A provider-review acknowledgment is refused                                                            | It must continue the reviewed thread. Restore the original tools and config and retry from the original conversation. If the chat no longer points at that thread, reset it or start a new one.                    |
-| A managed turn exceeds the 32 MiB request limit                                                        | Your next message starts a new native thread with limited history. The failed turn is not replayed. Make a single oversized message or attachment smaller. Native-owned and supervised sessions keep their thread. |
-| <a id="parent-local-inference-connection-recovery"></a>`Codex parent-local inference transport failed` | Retry. The next attempt can resume the thread on a fresh connection.                                                                                                                                               |
+| What happened                                                                                          | What to do                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex can't find the thread of a chat with saved history                                               | It continues in a new thread with that history, or part of it if long. A supervised chat stops. With an app-server older than 0.180.0, it stops unless Codex has no record of the thread. In a `/codex bind` conversation, rebind and resend. |
+| A chat's thread is archived                                                                            | The message stops and the thread stays archived. The chat shows its ID; a supervised chat may show another error. [Restore it](#restore-an-archived-thread), then resend.                                                                     |
+| A config change is rejected because work still uses the thread                                         | OpenClaw doesn't switch models. Running turns are retried for a limited time. Background commands left by a finished turn block it, sometimes after a few seconds' wait. Wait or send `/stop`, then resend.                                   |
+| A provider-review acknowledgment is refused                                                            | It must continue the reviewed thread. Restore the original tools and config and retry from the original conversation. If the chat no longer points at that thread, reset it or start a new one.                                               |
+| A managed turn exceeds the 32 MiB request limit                                                        | Your next message starts a new native thread with limited history. The failed turn is not replayed. Make a single oversized message or attachment smaller. Native-owned and supervised sessions keep their thread.                            |
+| <a id="parent-local-inference-connection-recovery"></a>`Codex parent-local inference transport failed` | Retry. The next attempt can resume the thread on a fresh connection.                                                                                                                                                                          |
 
 Nothing stops automatically. `/stop` ends authorized session work, including background services and child tasks.
 
 See [Codex thread bindings and supervision](/plugins/codex-harness/threads) and [Codex process recovery](/plugins/codex-harness/recovery).
+
+### Restore an archived thread
+
+Use the thread ID and the Codex home that chat uses:
+
+```bash
+CODEX_HOME="/path/to/selected-native-home" codex unarchive <thread-id>
+```
+
+To find both, see [Inspect Codex threads locally](/plugins/codex-harness/commands#inspect-codex-threads-locally). A supervised chat uses your own Codex home.
 
 ### Diagnostics
 
