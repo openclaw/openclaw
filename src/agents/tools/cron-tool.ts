@@ -334,7 +334,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               sessionKey: callerSessionKey,
               name: isRecord(job) && typeof job.name === "string" ? job.name : id,
               change,
-              replyTo: opts?.currentDeliveryContext,
+              replyTo: opts?.currentChatType === "direct" ? opts.currentDeliveryContext : undefined,
             });
           }
         };

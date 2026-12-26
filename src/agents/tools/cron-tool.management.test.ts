@@ -37,7 +37,11 @@ async function withAdminTool(
   storedJob?: Record<string, unknown>,
   creatorOptions: Pick<
     CronToolOptions,
-    "config" | "creatorToolAllowlist" | "creatorToolAllowlistCaptureRef"
+    | "config"
+    | "creatorToolAllowlist"
+    | "creatorToolAllowlistCaptureRef"
+    | "currentDeliveryContext"
+    | "currentChatType"
   > = {},
 ) {
   const runId = "admin-management-tool-run";
@@ -293,6 +297,32 @@ it("tells the chat when it turns an automation off or deletes it", async () => {
     'Automation "existing-job" is finished and now off.\nTo start it again, ask here or turn it back on in Automations.',
     'Automation "Competitor prices" is finished and now deleted.',
   ]);
+});
+
+it.each([
+  ["direct", { channel: "telegram", to: "42" }],
+  ["group", undefined],
+] as const)("sends the chat notice out only from a private chat (%s)", async (chatType, onlyTo) => {
+  using _ = vi.spyOn(sessionNotice, "captureSessionGeneration").mockResolvedValue({
+    agentId: "main",
+    storePath: "/store",
+    sessionKey: "s",
+    sessionId: "id",
+    lifecycleRevision: null,
+  });
+  using post = vi
+    .spyOn(sessionNotice, "postSessionNotice")
+    .mockResolvedValue({ status: "posted", delivered: false });
+  await withAdminTool(
+    "channel-owner",
+    undefined,
+    async (tool) => {
+      await tool.execute("update", { action: "update", jobId, job: { enabled: false } });
+    },
+    undefined,
+    { currentChatType: chatType, currentDeliveryContext: { channel: "telegram", to: "42" } },
+  );
+  expect(post.mock.calls[0]?.[0].onlyTo).toEqual(onlyTo);
 });
 
 it("limits management authority to its admitted actions", async () => {
