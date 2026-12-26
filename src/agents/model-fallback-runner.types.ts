@@ -33,6 +33,7 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   run: ModelFallbackRunFn<T>;
   onError?: ModelFallbackErrorHandler;
   onFallbackStep?: ModelFallbackStepHandler;
+  startsOver?: () => Promise<boolean>;
   classifyResult?: ModelFallbackResultClassifier<T>;
   canFallbackAfterError?: (
     attempt: Parameters<ModelFallbackErrorHandler>[0],
