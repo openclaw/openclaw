@@ -262,7 +262,10 @@ export function lookupCronStandingGrantInDatabase(
     ) {
       return { outcome: "job-revision-changed" };
     }
-    if (jobRow.grant_definition_revision !== resolveCronJobGrantDefinitionRevision(job, saved && jobRow.job_json)) {
+    if (
+      jobRow.grant_definition_revision !==
+      resolveCronJobGrantDefinitionRevision(job, saved && jobRow.job_json)
+    ) {
       return { outcome: "job-revision-changed" };
     }
     if (jobRow.grant_definition_updated_at !== jobRow.updated_at) {

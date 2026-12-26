@@ -72,11 +72,9 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
 
 export function resolveCronJobGrantDefinitionRevision(
   job: CronStoredJob,
-  savedJson?: string | null,
+  saved?: string | null,
 ): string {
-  const storedDefinition = safeParseJsonRecord(
-    savedJson ?? JSON.stringify(stripJobRuntimeFields(job)),
-  );
+  const storedDefinition = safeParseJsonRecord(saved ?? JSON.stringify(stripJobRuntimeFields(job)));
   if (!storedDefinition) {
     throw new Error(`Cannot canonicalize cron job ${job.id} for grant revision`);
   }
