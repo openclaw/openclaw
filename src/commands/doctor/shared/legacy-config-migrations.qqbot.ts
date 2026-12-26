@@ -283,7 +283,12 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
   if (!groups) {
     return;
   }
-  const blockedGroups: Array<{ groupId: string; notice?: string }> = [];
+  const defaults = getRecord(groups["*"]);
+  const turnsDefaultOff =
+    defaults !== null &&
+    defaults.toolPolicy !== "none" &&
+    (Object.hasOwn(defaults, "toolsBySender") || mapTencentToolPolicy(defaults.tools) === "none");
+  const migratedGroups: Array<{ groupId: string; notice?: string }> = [];
   for (const [groupId, groupValue] of Object.entries(groups)) {
     const group = getRecord(groupValue);
     if (!group || (!Object.hasOwn(group, "tools") && !Object.hasOwn(group, "toolsBySender"))) {
@@ -319,34 +324,36 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
         `Removed ${groupPath}.toolsBySender; Tencent QQBot 2.0 cannot represent sender-specific tool policy, so the group policy was not broadened.`,
       );
     }
-    if (group.toolPolicy === "none") {
-      blockedGroups.push({ groupId, notice });
+    if (group.toolPolicy === "none" || (turnsDefaultOff && group.toolPolicy === "full")) {
+      migratedGroups.push({ groupId, notice });
     }
   }
-  for (const { groupId, notice } of blockedGroups) {
+  for (const { groupId, notice } of migratedGroups) {
+    const policy = getRecord(groups[groupId])?.toolPolicy;
+    const state = policy === "full" ? "on" : "off";
     const lowercaseId = groupId.toLowerCase();
     const lowercasePath = `${params.path}.groups.${lowercaseId}`;
     const lowercaseGroup = getRecord(groups[lowercaseId]);
     if (
       !Object.hasOwn(groups, lowercaseId) ||
-      (lowercaseGroup && lowercaseGroup.toolPolicy == null)
+      (policy === "none" && lowercaseGroup && lowercaseGroup.toolPolicy == null)
     ) {
-      groups[lowercaseId] = { ...lowercaseGroup, toolPolicy: "none" };
+      groups[lowercaseId] = { ...lowercaseGroup, toolPolicy: policy };
       params.changes.push(
-        `Added ${lowercasePath}.toolPolicy=none for ${params.path}.groups.${groupId}, because Tencent QQBot 2.0 looks up group tools by the lowercase ID. To change the tools later, change both entries.`,
+        `Added ${lowercasePath}.toolPolicy=${String(policy)} to keep all tools ${state} for ${params.path}.groups.${groupId}, because Tencent QQBot 2.0 looks up group tools by the lowercase ID. To change the tools later, change both entries.`,
       );
-    } else if (lowercaseGroup?.toolPolicy !== "none") {
+    } else if (lowercaseGroup?.toolPolicy !== policy) {
       params.changes.push(
-        `${lowercasePath} already exists and decides which tools ${params.path}.groups.${groupId} can use. To turn them off, change that entry to include toolPolicy "none".`,
+        `${lowercasePath} already exists and decides which tools ${params.path}.groups.${groupId} can use. To turn them ${state}, change that entry to include toolPolicy "${String(policy)}".`,
       );
       continue;
     }
-    if (notice) {
-      params.changes.push(notice);
+    if (policy === "none") {
+      params.changes.push(
+        ...(notice ? [notice] : []),
+        `Automations created in a group that uses ${params.path}.groups.${groupId} fail while its tools are off, even ones that only send text. To keep them, recreate them in another chat, or allow all tools for that group only: set toolPolicy "full" under its own ID, and under the lowercase ID too if it has uppercase letters.`,
+      );
     }
-    params.changes.push(
-      `Automations created in a group that uses ${params.path}.groups.${groupId} fail while its tools are off, even ones that only send text. To keep them, recreate them in another chat, or allow all tools for that group only: set toolPolicy "full" under its own ID, and under the lowercase ID too if it has uppercase letters.`,
-    );
   }
 }
 

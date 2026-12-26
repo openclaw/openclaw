@@ -358,7 +358,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
         g1: { toolPolicy: "none" },
       },
       true,
-      /Added channels\.qqbot\.groups\.g1\.toolPolicy=none for channels\.qqbot\.groups\.G1/,
+      /Added channels\.qqbot\.groups\.g1\.toolPolicy=none to keep all tools off for channels\.qqbot\.groups\.G1/,
     ],
     [
       "keeps an existing lowercase policy and says that it decides",
@@ -416,6 +416,65 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       ),
     ).toBe(saysOff);
     expect(migrate(config).changes).toEqual([]);
+  });
+
+  const denyList = { tools: { deny: ["exec", "read", "write"] } };
+  const allowAll = { tools: { allow: ["*"] } };
+  it.each<[string, Record<string, unknown>, Record<string, unknown>, RegExp | undefined]>([
+    [
+      "a deny list",
+      { "*": denyList, G1: allowAll, G2: denyList },
+      {
+        "*": { toolPolicy: "none" },
+        G1: { toolPolicy: "full" },
+        g1: { toolPolicy: "full" },
+        G2: { toolPolicy: "none" },
+        g2: { toolPolicy: "none" },
+      },
+      /Added channels\.qqbot\.groups\.g1\.toolPolicy=full to keep all tools on for channels\.qqbot\.groups\.G1/,
+    ],
+    [
+      "sender limits",
+      { "*": { toolsBySender: { M1: { deny: ["exec"] } } }, G1: allowAll },
+      { "*": { toolPolicy: "none" }, G1: { toolPolicy: "full" }, g1: { toolPolicy: "full" } },
+      /g1\.toolPolicy=full to keep all tools on for channels\.qqbot\.groups\.G1/,
+    ],
+    [
+      "a deny list beside an existing lowercase entry",
+      { G1: allowAll, g1: { name: "Room" }, "*": denyList },
+      { G1: { toolPolicy: "full" }, g1: { name: "Room" }, "*": { toolPolicy: "none" } },
+      /groups\.g1 already exists and decides which tools channels\.qqbot\.groups\.G1 can use/,
+    ],
+    [
+      "no tool settings",
+      { "*": { requireMention: false }, G1: allowAll },
+      { "*": { requireMention: false }, G1: { toolPolicy: "full" } },
+      undefined,
+    ],
+    [
+      "a deny list over a default that was already off",
+      { "*": { toolPolicy: "none", ...denyList }, G1: allowAll },
+      { "*": { toolPolicy: "none" }, G1: { toolPolicy: "full" } },
+      undefined,
+    ],
+  ])("handles an allowed group when the default has %s", (_name, groups, expected, message) => {
+    const { config, changes, qqbot } = migrateChannel({ groups });
+    expect(qqbot?.groups).toEqual(expected);
+    if (message) {
+      expect(changes.join("\n")).toMatch(message);
+    } else {
+      expect(changes.join("\n")).not.toContain("groups.g1");
+    }
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it("doesn't combine a group with another account's default", () => {
+    const { qqbot } = migrateChannel({
+      groups: { G1: allowAll },
+      accounts: { ops: { groups: { "*": denyList } } },
+    });
+    expect(qqbot?.groups).toEqual({ G1: { toolPolicy: "full" } });
+    expect(qqbot).toHaveProperty("accounts.ops.groups", { "*": { toolPolicy: "none" } });
   });
 
   it("leaves uppercase groups that were already converted alone", () => {
