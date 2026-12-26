@@ -38,11 +38,31 @@ API. OpenClaw supports it with the official `@openclaw/synthetic-provider` plugi
     ```
   </Step>
   <Step title="Verify the default model">
-    Onboarding sets the default model to `synthetic/hf:MiniMaxAI/MiniMax-M3`.
-    Confirm it is registered:
+    Onboarding sets the default model to `synthetic/syn:large:text`, an alias that
+    Synthetic keeps pointed at its recommended large text model. Confirm it is
+    registered:
 
     ```bash
-    openclaw models list --provider synthetic
+    openclaw models list --refresh --provider synthetic
+    ```
+
+    Earlier releases set `synthetic/hf:MiniMaxAI/MiniMax-M3`, which Synthetic no
+    longer lists. If your config still uses it, switch to the current default. If you
+    use a model allowlist, first add the full ref to `agents.defaults.modelPolicy.allow`,
+    or to `agents.entries.*.modelPolicy.allow` if that agent has its own list.
+    With `models.mode: "replace"`, first add `syn:large:text` to
+    `models.providers.synthetic.models`.
+
+    ```bash
+    openclaw models set synthetic/syn:large:text
+    ```
+
+    This changes the default for agents without their own model. If an agent sets
+    `agents.entries.<id>.model`, change that too. If it also lists fallbacks, set
+    `agents.entries.<id>.model.primary` instead:
+
+    ```bash
+    openclaw config set agents.entries.<id>.model synthetic/syn:large:text
     ```
 
   </Step>
@@ -60,8 +80,8 @@ OpenClaw appends `/v1` to the base URL automatically. Use
   env: { vars: { SYNTHETIC_API_KEY: "sk-..." } },
   agents: {
     defaults: {
-      model: { primary: "synthetic/hf:MiniMaxAI/MiniMax-M3" },
-      models: { "synthetic/hf:MiniMaxAI/MiniMax-M3": { alias: "MiniMax M3" } },
+      model: { primary: "synthetic/syn:large:text" },
+      models: { "synthetic/syn:large:text": { alias: "Synthetic" } },
     },
   },
   models: {
@@ -73,12 +93,11 @@ OpenClaw appends `/v1` to the base URL automatically. Use
         api: "anthropic-messages",
         models: [
           {
-            id: "hf:MiniMaxAI/MiniMax-M3",
-            name: "MiniMax M3",
+            id: "syn:large:text",
+            name: "Synthetic Large Text",
             reasoning: true,
             input: ["text", "image"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 262144,
+            contextWindow: 524288,
             maxTokens: 65536,
           },
         ],

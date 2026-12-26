@@ -199,13 +199,13 @@ Synthetic provides Anthropic-compatible models behind the `synthetic` provider:
 
 - Provider: `synthetic`
 - Auth: `SYNTHETIC_API_KEY`
-- Example model: `synthetic/hf:MiniMaxAI/MiniMax-M3`
+- Example model: `synthetic/syn:large:text`
 - CLI: `openclaw onboard --auth-choice synthetic-api-key`
 
 ```json5
 {
   agents: {
-    defaults: { model: { primary: "synthetic/hf:MiniMaxAI/MiniMax-M3" } },
+    defaults: { model: { primary: "synthetic/syn:large:text" } },
   },
   models: {
     mode: "merge",
@@ -214,7 +214,7 @@ Synthetic provides Anthropic-compatible models behind the `synthetic` provider:
         baseUrl: "https://api.synthetic.new/anthropic",
         apiKey: "${SYNTHETIC_API_KEY}",
         api: "anthropic-messages",
-        models: [{ id: "hf:MiniMaxAI/MiniMax-M3", name: "MiniMax M3" }],
+        models: [{ id: "syn:large:text", name: "Synthetic Large Text" }],
       },
     },
   },
