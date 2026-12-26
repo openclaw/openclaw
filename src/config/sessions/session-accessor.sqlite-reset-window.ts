@@ -701,6 +701,28 @@ export function* iterateBoundedVisibleMessageMetadata(
   }
 }
 
+export function readCachedVisibleTranscriptStats(
+  database: CurrentTranscriptProjection["database"],
+  sessionId: string,
+  version: CurrentTranscriptProjection["version"],
+): SessionTranscriptContextStats | undefined {
+  if (hasUncommittedSqliteWrites(database.db)) {
+    return undefined;
+  }
+  const cached = resetMessageWindowCache.get(`${database.path}\0${sessionId}\0context`);
+  const stats = cached && "window" in cached ? cached.stats : undefined;
+  if (
+    cached?.database === database.db &&
+    stats &&
+    stats.version.generation === version.generation &&
+    stats.version.rawSeq === version.rawSeq &&
+    stats.version.updatedAt === version.updatedAt
+  ) {
+    return stats.value;
+  }
+  return undefined;
+}
+
 export function readVisibleTranscriptStats(
   projection: CurrentTranscriptProjection,
 ): SessionTranscriptContextStats {
@@ -711,18 +733,13 @@ export function readVisibleTranscriptStats(
     const { eventCount, sizeBytes } = projection.contextMetadata;
     return { eventCount, sizeBytes, boundaryActivePosition: -1 };
   }
-  const key = `${projection.database.path}\0${projection.resolved.sessionId}\0context`;
-  const cacheable = !hasUncommittedSqliteWrites(projection.database.db);
-  const cached = cacheable ? resetMessageWindowCache.get(key) : undefined;
-  const stats = cached && "window" in cached ? cached.stats : undefined;
-  if (
-    cached?.database === projection.database.db &&
-    stats &&
-    stats.version.generation === projection.version.generation &&
-    stats.version.rawSeq === projection.version.rawSeq &&
-    stats.version.updatedAt === projection.version.updatedAt
-  ) {
-    return stats.value;
+  const cached = readCachedVisibleTranscriptStats(
+    projection.database,
+    projection.resolved.sessionId,
+    projection.version,
+  );
+  if (cached) {
+    return cached;
   }
   const window = findLatestResetMessageWindow(projection, "context");
   const kysely = getActiveTranscriptKysely(projection.database);
@@ -818,7 +835,8 @@ export function readVisibleTranscriptStats(
     sizeBytes: (row?.size_bytes ?? 0) + (window?.contextPrefixSizeBytes ?? 0),
     boundaryActivePosition: window?.boundaryActivePosition ?? -1,
   });
-  if (cacheable) {
+  if (!hasUncommittedSqliteWrites(projection.database.db)) {
+    const key = `${projection.database.path}\0${projection.resolved.sessionId}\0context`;
     cacheResetMessageWindow(key, {
       database: projection.database.db,
       generation: projection.generation,
