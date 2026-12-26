@@ -207,9 +207,47 @@ export function startBuzzDirectoryRelay(params: {
     return refreshInFlight;
   };
 
+  const roomRefreshes = new Map<string, Promise<void>>();
+
+  const refreshRoom = async (channelId: string, signal?: AbortSignal): Promise<void> => {
+    if (closed || params.signal?.aborted || signal?.aborted) {
+      return;
+    }
+    if (refreshInFlight) {
+      await refreshInFlight.catch(() => {});
+      if (closed || params.signal?.aborted || signal?.aborted) {
+        return;
+      }
+    }
+    const existing = roomRefreshes.get(channelId);
+    if (existing) {
+      return existing;
+    }
+    const querySignal =
+      params.signal && signal
+        ? AbortSignal.any([params.signal, signal])
+        : (signal ?? params.signal);
+    const pending = queryBuzzDirectoryRooms({
+      relay: params.relay,
+      relayPublicKey: params.relayPublicKey,
+      state: params.state,
+      channelIds: [channelId],
+      onRoomChanged: params.onRoomChanged,
+      onTimeout: reportError,
+      signal: querySignal,
+    }).finally(() => {
+      if (roomRefreshes.get(channelId) === pending) {
+        roomRefreshes.delete(channelId);
+      }
+    });
+    roomRefreshes.set(channelId, pending);
+    return pending;
+  };
+
   return {
     replaceProfilePublicKeys,
     refreshRooms,
+    refreshRoom,
     close: () => {
       closed = true;
       closeProfileSubscriptions(DIRECTORY_SHUTDOWN_REASON);

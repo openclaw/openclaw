@@ -553,63 +553,81 @@ export async function startBuzzBus(options: {
               if (!message || !isMember(message.channelId, event.pubkey)) {
                 return;
               }
-              const admission = (reservation ?? dispatchQueue).enqueue(async () => {
-                let handoffToFollowup: (() => void) | undefined;
-                const dispatchSlotReleased = new Promise<void>((resolve) => {
-                  handoffToFollowup = resolve;
-                });
-                const deliver = async () => {
-                  const assertCurrent = () => {
-                    roomSignal.throwIfAborted();
-                    if (!isMember(message.channelId, event.pubkey)) {
-                      throw new Error("Buzz sender is no longer a room member");
+              const enqueueDelivery = (
+                targetQueue: Pick<typeof dispatchQueue, "enqueue">,
+                deliveryMode: { allowInflightRetry: boolean; isReservation: boolean },
+              ) => {
+                const admission = targetQueue.enqueue(async () => {
+                  let handoffSlot: (() => void) | undefined;
+                  const dispatchSlotReleased = new Promise<void>((resolve) => {
+                    handoffSlot = resolve;
+                  });
+                  const deliver = async () => {
+                    const assertCurrent = () => {
+                      roomSignal.throwIfAborted();
+                      if (!isMember(message.channelId, event.pubkey)) {
+                        throw new Error("Buzz sender is no longer a room member");
+                      }
+                    };
+                    assertCurrent();
+                    let deferredSettlement: Promise<void> | undefined;
+                    await options.onMessage(
+                      message,
+                      bus,
+                      roomSignal,
+                      assertCurrent,
+                      (settlement) => {
+                        deferredSettlement = settlement;
+                        handoffSlot?.();
+                      },
+                    );
+                    if (deferredSettlement) {
+                      await deferredSettlement;
                     }
                   };
-                  assertCurrent();
-                  let deferredSettlement: Promise<void> | undefined;
-                  await options.onMessage(message, bus, roomSignal, assertCurrent, (settlement) => {
-                    deferredSettlement = settlement;
-                    handoffToFollowup?.();
-                  });
-                  if (deferredSettlement) {
-                    await deferredSettlement;
-                  }
-                };
-                const processGuardedMessage = () => replayGuard.processGuarded(event, deliver);
-                const runReplay = async () => {
-                  const result = await processGuardedMessage();
-                  if (reservation && result.kind === "inflight") {
-                    try {
-                      await result.pending;
-                    } catch (error) {
-                      if (error instanceof BuzzRoomArchivedError && !roomSignal.aborted) {
-                        await processGuardedMessage();
+                  const runReplay = async () => {
+                    const result = await replayGuard.processGuarded(event, deliver);
+                    if (deliveryMode.allowInflightRetry && result.kind === "inflight") {
+                      handoffSlot?.();
+                      try {
+                        await result.pending;
+                      } catch (error) {
+                        if (error instanceof BuzzRoomArchivedError && !roomSignal.aborted) {
+                          enqueueDelivery(dispatchQueue, {
+                            allowInflightRetry: true,
+                            isReservation: false,
+                          });
+                        }
                       }
                     }
-                  }
-                };
-                const pendingReplay = runReplay().catch((error: unknown) => {
-                  if (error instanceof BuzzRoomArchivedError) {
-                    return;
-                  }
-                  options.onMessageError?.(
-                    error instanceof Error ? error : new Error(String(error)),
-                  );
+                  };
+                  const pendingReplay = runReplay().catch((error: unknown) => {
+                    if (error instanceof BuzzRoomArchivedError) {
+                      return;
+                    }
+                    options.onMessageError?.(
+                      error instanceof Error ? error : new Error(String(error)),
+                    );
+                  });
+                  await Promise.race([pendingReplay, dispatchSlotReleased]);
                 });
-                await Promise.race([pendingReplay, dispatchSlotReleased]);
+                if (admission !== "overflow") {
+                  return;
+                }
+                if (deliveryMode.isReservation) {
+                  options.onHistoryError?.(
+                    new Error(
+                      `Buzz room ${message.channelId} returned more history than the ${BUZZ_REPLAY_DISPATCH_MAX_PENDING}-message pending limit allows`,
+                    ),
+                  );
+                  return;
+                }
+                droppedEvents.record(message.channelId, event.created_at);
+              };
+              enqueueDelivery(reservation ?? dispatchQueue, {
+                allowInflightRetry: Boolean(reservation),
+                isReservation: Boolean(reservation),
               });
-              if (admission !== "overflow") {
-                return;
-              }
-              if (reservation) {
-                options.onHistoryError?.(
-                  new Error(
-                    `Buzz room ${message.channelId} returned more history than the ${BUZZ_REPLAY_DISPATCH_MAX_PENDING}-message pending limit allows`,
-                  ),
-                );
-                return;
-              }
-              droppedEvents.record(message.channelId, event.created_at);
             },
             onFatalError: reportFatalError,
             onMembershipsChanged: (memberships) => {
@@ -617,7 +635,8 @@ export async function startBuzzBus(options: {
                 directoryRelay?.replaceProfilePublicKeys(directory.profilePublicKeys());
               }
             },
-            onRoomMetadataChanged: async (channelId) => directoryRelay?.refreshRooms([channelId]),
+            onRoomMetadataChanged: async (channelId, roomSignal) =>
+              directoryRelay?.refreshRoom(channelId, roomSignal),
             onDirectoryError: options.onDirectoryError,
             signal,
           })

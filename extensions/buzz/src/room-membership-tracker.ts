@@ -59,7 +59,7 @@ export async function createBuzzRoomMembershipTracker(params: {
   onRoomUnavailable?: (error: Error) => void;
   onMembershipsChanged?: (memberships: ReadonlyMap<string, BuzzRoomMembership>) => void;
   onDirectoryError?: (error: Error) => void;
-  onRoomMetadataChanged?: (channelId: string) => Promise<void>;
+  onRoomMetadataChanged?: (channelId: string, signal?: AbortSignal) => Promise<void>;
   signal: AbortSignal;
 }) {
   type ExpectedMembership = { present: boolean; createdAt: number; restored: boolean };
@@ -935,11 +935,11 @@ export async function createBuzzRoomMembershipTracker(params: {
     for (let attempt = 0; rooms.get(channelId) === room; attempt++) {
       let limit: BuzzRelayRateLimitError | undefined;
       try {
-        await params.onRoomMetadataChanged?.(channelId);
+        await params.onRoomMetadataChanged?.(channelId, room?.signal);
       } catch (error) {
         if (error instanceof BuzzRelayRateLimitError) {
           limit = error;
-        } else {
+        } else if (!room?.signal.aborted) {
           reportDirectoryError(error);
         }
       }

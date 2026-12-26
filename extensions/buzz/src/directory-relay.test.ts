@@ -120,3 +120,22 @@ it.each(["abort", "standalone", "active"])(
     expect(subscriptions[0]?.close).toHaveBeenCalledOnce();
   },
 );
+
+it("keeps the shared relay open when a room-local metadata refresh omits EOSE", async () => {
+  vi.useFakeTimers();
+  const relayClose = vi.fn();
+  const onFatalError = vi.fn();
+  const { start, subscriptions } = createProfileRelay(relayClose);
+  const directory = start(onFatalError);
+
+  const refresh = directory.refreshRoom(ROOM_IDS[0]!);
+  const rejection = expect(refresh).rejects.toThrow(TIMEOUT);
+  await vi.advanceTimersByTimeAsync(10_000);
+  await rejection;
+
+  expect(onFatalError).not.toHaveBeenCalled();
+  expect(relayClose).not.toHaveBeenCalled();
+  subscriptions[0]?.handlers.oneose?.();
+  expect(subscriptions[0]?.close).toHaveBeenCalledOnce();
+  directory.close();
+});
