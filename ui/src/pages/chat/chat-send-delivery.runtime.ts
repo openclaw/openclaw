@@ -751,7 +751,7 @@ export async function sendPreparedChatQueueItem(
               scope,
               retryDelayMs,
               chatOutboxDrainDependencies,
-              options?.offlineAdmission,
+              options?.retryGuard,
             ),
           { finishSending, isVisible, presentationSessionKey },
         );
