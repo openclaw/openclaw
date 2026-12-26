@@ -516,7 +516,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         if (!firedTrigger && !hadPotentialSideEffects && !replacementRejected) {
           throw error;
         }
-        rejectedBeforePayload = !firedTrigger && (Boolean(job.trigger) || replacementRejected);
+        rejectedBeforePayload = Boolean(job.trigger && !firedTrigger);
         return cronRunFailureOutcome(error);
       });
       if (result.status === "error") {
@@ -525,6 +525,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
           result.hadPotentialSideEffects = true;
         }
         if (replacementRejected && !runAbortController.signal.aborted && !result.executionStarted) {
+          rejectedBeforePayload = true;
           result.executionStarted = false;
           result.errorClassification = { kind: "transient-preflight" };
         }
