@@ -131,9 +131,9 @@ function mergeUsageSnapshots(
   }
   const billing = entries.size > 0 ? [...entries.values()] : undefined;
   const { resetCredits: _resetCredits, ...secondaryWithoutResetCredits } = secondary;
-  const resetCredits =
-    preferred.resetCredits ??
-    (hasVerifiedSameProfile(preferred, secondary) ? secondary.resetCredits : undefined);
+  const resetCredits = hasVerifiedSameProfile(preferred, secondary)
+    ? (candidate.resetCredits ?? existing.resetCredits)
+    : preferred.resetCredits;
   return {
     ...secondaryWithoutResetCredits,
     ...preferred,

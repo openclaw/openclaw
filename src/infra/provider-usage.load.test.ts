@@ -305,16 +305,22 @@ describe("provider-usage.load", () => {
     }
   });
 
-  it("respects an explicit undefined authProfileId from a plugin snapshot", async () => {
-    resolveProviderUsageSnapshotWithPluginMock.mockResolvedValueOnce({
+  it("respects an explicit undefined authProfileId and rejects it when a profile is required", async () => {
+    resolveProviderUsageSnapshotWithPluginMock.mockResolvedValue({
       provider: "openai",
       displayName: "OpenAI",
       windows: [{ label: "5h", usedPercent: 10 }],
       authProfileId: undefined,
     });
-    const summary = await load({
+    const unbound = await load({
       auth: [{ provider: "openai", token: "codex-app-server", authProfileId: "openai:work" }],
     });
-    expect(summary.providers[0]).not.toHaveProperty("authProfileId");
+    expect(unbound.providers[0]).not.toHaveProperty("authProfileId");
+
+    const required = await load({
+      requiredAuthProfileId: "openai:work",
+      auth: [{ provider: "openai", token: "codex-app-server", authProfileId: "openai:work" }],
+    });
+    expect(required.providers).toEqual([]);
   });
 });

@@ -283,9 +283,10 @@ describe("buildCodexAppServerUsageSnapshot", () => {
         },
       ],
     });
-    expect(buildCodexAppServerUsageSnapshot(payload).windows).toEqual([
-      { label: "5h", usedPercent: 35, resetAt: 1_900_000_000_000 },
-    ]);
+    expect(buildCodexAppServerUsageSnapshot(payload)).toMatchObject({
+      plan: "pro (13 credits)",
+      windows: [{ label: "5h", usedPercent: 35, resetAt: 1_900_000_000_000 }],
+    });
   });
 });
 

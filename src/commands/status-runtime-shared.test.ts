@@ -192,7 +192,7 @@ describe("status-runtime-shared", () => {
     },
   );
 
-  it("keeps WHAM windows and their reset count when native Codex only reports a count", async () => {
+  it("keeps WHAM windows with fresher same-profile native reset counts and isolates unbound counts", async () => {
     const wham = {
       ...openaiUsage(22),
       authProfileId: "openai:work",
@@ -202,10 +202,10 @@ describe("status-runtime-shared", () => {
       .mockResolvedValueOnce(usageSummary(1, [wham]))
       .mockResolvedValueOnce(
         usageSummary(2, [
-          { ...openaiUsage(), authProfileId: "openai:work", resetCredits: { availableCount: 1 } },
+          { ...openaiUsage(), authProfileId: "openai:work", resetCredits: { availableCount: 0 } },
         ]),
       );
-    const result = await resolveStatusUsageSummary(usageParams());
+    const sameProfileZero = await resolveStatusUsageSummary(usageParams());
     expect(mocks.loadProviderUsageSummary).toHaveBeenCalledTimes(2);
     expect(mocks.loadProviderUsageSummary).toHaveBeenNthCalledWith(
       2,
@@ -220,7 +220,18 @@ describe("status-runtime-shared", () => {
         ],
       }),
     );
-    expect(result.providers[0]).toMatchObject({
+    expect(sameProfileZero.providers[0]).toMatchObject({
+      windows: [{ label: "5h", usedPercent: 22 }],
+      resetCredits: { availableCount: 0 },
+    });
+
+    mocks.loadProviderUsageSummary
+      .mockResolvedValueOnce(usageSummary(1, [wham]))
+      .mockResolvedValueOnce(
+        usageSummary(2, [{ ...openaiUsage(), resetCredits: { availableCount: 1 } }]),
+      );
+    const unbound = await resolveStatusUsageSummary(usageParams());
+    expect(unbound.providers[0]).toMatchObject({
       windows: [{ label: "5h", usedPercent: 22 }],
       resetCredits: { availableCount: 2 },
     });

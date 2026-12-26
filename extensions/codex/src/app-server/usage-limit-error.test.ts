@@ -376,3 +376,30 @@ it("keeps model cooldown when one of two exhausted model buckets recovers while 
   expect(result?.message).not.toContain("does not report an exhausted limit");
   expect(result?.message).not.toMatch(/banked reset|redeem/i);
 });
+
+it("keeps an omitted failed model reset when another exhausted model bucket stays in the refresh", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const failedBoth = {
+    ordinaryUsageAllowed: false,
+    rateLimitsByLimitId: {
+      codex: { limitId: "codex", primary: { usedPercent: 10, resetsAt: nowSec + 3600 } },
+      model_a: { limitId: "model_a", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+      model_b: { limitId: "model_b", primary: { usedPercent: 100, resetsAt: nowSec + 6 * 3600 } },
+    },
+  };
+  const sparseRefresh = {
+    ordinaryUsageAllowed: true,
+    rateLimitsByLimitId: {
+      codex: { limitId: "codex", primary: { usedPercent: 10, resetsAt: nowSec + 3600 } },
+      model_b: { limitId: "model_b", primary: { usedPercent: 100, resetsAt: nowSec + 6 * 3600 } },
+    },
+    rateLimitResetCredits: { availableCount: 2 },
+  };
+  const { startup, read } = quotaFailure(sparseRefresh);
+  const result = await startup(failedBoth);
+  expect(read).toHaveBeenCalledOnce();
+  expect(result?.rateLimitsForProfile).toEqual(failedBoth);
+  expect(result?.message).toContain("Next reset in 5 hours");
+  expect(result?.message).not.toContain("Next reset in 6 hours");
+  expect(result?.message).not.toContain("does not report an exhausted limit");
+});

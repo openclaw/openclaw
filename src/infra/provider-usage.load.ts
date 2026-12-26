@@ -170,6 +170,9 @@ export async function loadProviderUsageSummary(
           const authProfileId = Object.hasOwn(snapshot, "authProfileId")
             ? snapshotAuthProfileId
             : auth.authProfileId;
+          if (opts.requiredAuthProfileId && authProfileId !== opts.requiredAuthProfileId) {
+            return undefined;
+          }
           return {
             ...rest,
             displayName: resolveProviderDisplayName(snapshot.provider, {

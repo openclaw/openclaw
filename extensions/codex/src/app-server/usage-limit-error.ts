@@ -337,11 +337,17 @@ async function refreshCodexUsageLimitError(params: {
     trustedBlockingIds.every((limitId) =>
       isCodexBlockingLimitConfirmedAvailable(rateLimits, limitId),
     );
+  const refreshedReplacesTrustedBlock =
+    refreshedBlock !== undefined &&
+    trustedBlock !== undefined &&
+    (refreshedBlock.limitId === trustedBlock.limitId ||
+      (trustedBlockingIds.includes(refreshedBlock.limitId) &&
+        isCodexBlockingLimitConfirmedAvailable(rateLimits, trustedBlock.limitId)));
   const preserveBlockingLimits =
     rateLimits !== undefined &&
     trustedBlock !== undefined &&
     !recoveredTrustedBucket &&
-    (refreshedBlock === undefined || !trustedBlockingIds.includes(refreshedBlock.limitId));
+    !refreshedReplacesTrustedBlock;
   const priorRateLimitReachedType =
     params.source.priorRateLimitReachedType ??
     readCodexRateLimitReachedType(params.source.rateLimits);

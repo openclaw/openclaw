@@ -107,6 +107,22 @@ describe("Codex app-server provider usage", () => {
       expect(readUsage).toHaveBeenLastCalledWith(expect.objectContaining({ authProfileId: null }));
       expect(external?.authProfileId).toBeUndefined();
       expect(external?.accountEmail).toBe("saved@example.com");
+
+      readUsage.mockClear();
+      const requiredExternal = await fetchCodexAppServerUsageSnapshot(
+        usageContext({
+          authProfileId: "openai:work",
+          requiredAuthProfileId: "openai:work",
+          config: { plugins: { entries: { codex: { config: { appServer } } } } },
+        }),
+      );
+      expect(readUsage).not.toHaveBeenCalled();
+      expect(requiredExternal).toEqual({
+        provider: "openai",
+        displayName: "OpenAI",
+        windows: [],
+        authProfileId: undefined,
+      });
     }
   });
 });

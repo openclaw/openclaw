@@ -61,6 +61,15 @@ describe("mergeUsageSummaries", () => {
     );
     expect(confirmedZero.providers[0]?.resetCredits).toEqual({ availableCount: 0 });
 
+    const windowlessConfirmedZero = mergeOpenAIUsage(
+      { ...week, authProfileId: "openai:work", resetCredits: { availableCount: 2 } },
+      { windows: [], authProfileId: "openai:work", resetCredits: { availableCount: 0 } },
+    );
+    expect(windowlessConfirmedZero.providers[0]).toMatchObject({
+      ...week,
+      resetCredits: { availableCount: 0 },
+    });
+
     const mismatchedEmail = mergeOpenAIUsage(
       {
         ...week,

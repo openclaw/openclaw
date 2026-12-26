@@ -430,22 +430,31 @@ export function buildCodexAppServerUsageSnapshot(
   const snapshots = collectCodexRateLimitSnapshots(value);
   const nonReserveSnapshots = snapshots.filter((entry) => !isReserveSnapshot(entry));
   const displayableNonReserve = nonReserveSnapshots.filter(snapshotHasDisplayableData);
+  const accountSnapshot =
+    snapshots.find(
+      (entry) =>
+        isCodexLimitSnapshot(entry) &&
+        (snapshotHasDisplayableData(entry) ||
+          Boolean(entry.planType) ||
+          entry.credits !== undefined),
+    ) ??
+    snapshots.find(isCodexLimitSnapshot) ??
+    snapshots[0];
   const snapshot = options.accountDetails
-    ? (snapshots.find(
-        (entry) =>
-          isCodexLimitSnapshot(entry) &&
-          (snapshotHasDisplayableData(entry) ||
-            Boolean(entry.planType) ||
-            entry.credits !== undefined),
-      ) ??
-      snapshots.find(isCodexLimitSnapshot) ??
-      snapshots[0])
+    ? accountSnapshot
     : (displayableNonReserve.find(isCodexLimitSnapshot) ??
       displayableNonReserve[0] ??
       nonReserveSnapshots.find(isCodexLimitSnapshot) ??
       snapshots.find(isCodexLimitSnapshot) ??
       nonReserveSnapshots[0] ??
       snapshots[0]);
+  const planSnapshot =
+    !options.accountDetails &&
+    accountSnapshot &&
+    isCodexLimitSnapshot(accountSnapshot) &&
+    (Boolean(accountSnapshot.planType) || accountSnapshot.credits !== undefined)
+      ? accountSnapshot
+      : snapshot;
   const entries = snapshot ? readWindowEntries(snapshot) : [];
   const windows = entries
     .map((entry) => readProviderUsageWindow(entry, entries))
@@ -457,7 +466,7 @@ export function buildCodexAppServerUsageSnapshot(
     provider: "openai",
     displayName: PROVIDER_LABELS.openai,
     windows,
-    ...(snapshot ? { plan: resolveCodexProviderUsagePlan(snapshot) } : {}),
+    ...(planSnapshot ? { plan: resolveCodexProviderUsagePlan(planSnapshot) } : {}),
     ...(availableCount !== undefined ? { resetCredits: { availableCount } } : {}),
   };
   if (options.accountDetails && snapshot) {

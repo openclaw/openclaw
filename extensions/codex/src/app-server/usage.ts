@@ -17,12 +17,20 @@ export async function fetchCodexAppServerUsageSnapshot(
   }
   const appServer = resolveCodexAppServerRuntimeOptions({
     pluginConfig: readCodexPluginConfig(
-      options.pluginConfig ?? ctx.config.plugins?.entries?.codex?.config,
+      ctx.config.plugins?.entries?.codex?.config ?? options.pluginConfig,
     ),
     env: ctx.env,
   });
   const ownsProcess =
     appServer.start.homeScope !== "user" && ownsCodexAppServerProcess(appServer.start);
+  if (!ownsProcess && ctx.requiredAuthProfileId) {
+    return {
+      provider: "openai",
+      displayName: "OpenAI",
+      windows: [],
+      authProfileId: undefined,
+    };
+  }
   const authProfileId = ownsProcess ? ctx.authProfileId : null;
   const usage = await readCodexAppServerUsage({
     timeoutMs: ctx.timeoutMs,
