@@ -523,6 +523,7 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
 
   it.each([
     { label: "a chat Stop", steps: ["stop"], quiet: true },
+    { label: "a chat Stop of this lookup's run", steps: ["stop-this-run"], quiet: true },
     { label: "a voice cancel", steps: ["voice"], quiet: false },
     { label: "a chat Stop, then a voice cancel", steps: ["stop", "voice"], quiet: true },
     { label: "a voice cancel, then a chat Stop", steps: ["voice", "stop"], quiet: true },
@@ -550,7 +551,9 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
       } else if (step === "stop-nothing") {
         transport.markConsultsStopped(null)();
       } else {
-        transport.markConsultsStopped(step === "stop" ? null : "other-run");
+        transport.markConsultsStopped(
+          step === "stop" ? null : step === "stop-this-run" ? "run-1" : "other-run",
+        );
       }
     }
     const responsesBeforeAbort = sent("response.create").length;
