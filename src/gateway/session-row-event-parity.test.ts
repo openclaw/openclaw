@@ -314,11 +314,13 @@ describe("session event privacy retained boundaries", () => {
         for (const { client } of peers) {
           connection.sessionEventSubscribers.subscribe(client.connId);
         }
+        const selections = vi.spyOn(projection, "selectEntries");
         await createLifecycleEventBroadcastHandler(connection)({
           sessionKey: key,
           agentId: "main",
           reason: "update",
         });
+        expect(selections).not.toHaveBeenCalled();
         for (const [index, peer] of peers.entries()) {
           const frame = peer.frame();
           expect(frame.event).toBe("sessions.changed");
@@ -367,6 +369,7 @@ describe("session event privacy retained boundaries", () => {
       using projection = await createTestProjection({ cfg, modelCatalog: [] });
       await projection.ensureMaterialized();
       const memberships = vi.spyOn(projection, "readMembership");
+      const membershipScans = vi.spyOn(projection, "needsMembershipPreparation");
       const publish = () =>
         withPreparedEventRow(projection, { agentId: "main", key: keys[1]! }, (read, ancestors) => {
           expect(ancestors?.map((row) => row.key)).toEqual([parent]);
@@ -383,6 +386,7 @@ describe("session event privacy retained boundaries", () => {
         await publish();
         expect(memberships.mock.calls.length).toBeLessThanOrEqual(40);
       }
+      expect(membershipScans).not.toHaveBeenCalled();
       const canRead = prepareLinkedSessionEntryFilter(
         projection,
         createProfileSessionEntryFilter({ profileId: member.identityId, sessionCap: "invited" }),

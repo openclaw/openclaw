@@ -45,6 +45,7 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import * as sharingFactsRead from "../session-sharing-facts-read.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { broadcastChatDelta } from "./chat-broadcast.js";
@@ -63,14 +64,11 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 type ReaderOptions = Pick<GatewayRequestHandlerOptions, "client">;
 
 const limitedConfig = (): OpenClawConfig => ({
-  gateway: {
-    roles: {
-      default: "limited",
-      definitions: {
-        limited: { sessions: { others: "none" }, agents: "*", scopes: ["operator.read"] },
-      },
-    },
-  },
+  gateway: gatewayWithRole("limited", {
+    sessions: { others: "none" },
+    agents: "*",
+    scopes: ["operator.read"],
+  }),
 });
 
 async function callCron(

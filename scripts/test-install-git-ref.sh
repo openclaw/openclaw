@@ -119,6 +119,7 @@ if [[ "$scenario" == branch || "$scenario" == main ]]; then
   [[ "$(command git -C "$repo" rev-parse HEAD)" == "$expected" ]] || exit 1
   if [[ "$scenario" == main ]]; then
     [[ "$(command git -C "$repo" symbolic-ref --short HEAD)" == main ]] || exit 1
+    [[ "$(command git -C "$repo" rev-parse --abbrev-ref '@{upstream}')" == origin/main ]] || exit 1
   elif [[ "$(command git -C "$repo" rev-parse refs/heads/release-test)" != "$local_head" ]]; then
     echo 'FAIL: reinstall moved the local release-test branch' >&2
     exit 1

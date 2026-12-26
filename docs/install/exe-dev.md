@@ -6,21 +6,19 @@ read_when:
 title: "exe.dev"
 ---
 
-**Goal:** OpenClaw Gateway running on an [exe.dev](https://exe.dev) VM, reachable at `https://<vm-name>.exe.xyz`.
-
-This guide assumes exe.dev's default **exeuntu** image. Map packages accordingly on other distros.
+Run the OpenClaw Gateway on an [exe.dev](https://exe.dev) VM, reachable at `https://<vm-name>.exe.xyz`. This guide uses exe.dev's default **exeuntu** image.
 
 ## What you need
 
 - exe.dev account
-- `ssh exe.dev` access to exe.dev VMs (optional, for manual setup)
+- `ssh exe.dev` access (only for manual setup)
 
 ## Beginner quick path
 
 1. Open [https://exe.new/openclaw](https://exe.new/openclaw)
 2. Fill in your auth key/token as needed
 3. Click "Agent" next to your VM and wait for Shelley to finish provisioning
-4. Open `https://<vm-name>.exe.xyz/` and authenticate with the configured shared secret (token auth by default; password auth also works if you switch `gateway.auth.mode`)
+4. Open `https://<vm-name>.exe.xyz/` and sign in with the Gateway token
 5. Approve pending device pairing requests with `openclaw devices approve <requestId>`
 
 ## Automated install with Shelley
@@ -48,7 +46,7 @@ Set up OpenClaw (https://docs.openclaw.ai/install) on this VM. Use the non-inter
     ```
 
     <Tip>
-    Keep this VM **stateful**. OpenClaw stores `openclaw.json`, shared and per-agent SQLite auth stores, sessions, and channel/provider state under `~/.openclaw/`, plus the workspace under `~/.openclaw/workspace/`.
+    Keep this VM. All OpenClaw data is in `~/.openclaw/`.
     </Tip>
 
   </Step>
@@ -99,41 +97,34 @@ Set up OpenClaw (https://docs.openclaw.ai/install) on this VM. Use the non-inter
     }
     ```
 
-    Overwrite forwarding headers instead of preserving client-supplied chains. OpenClaw trusts forwarded IP metadata only from explicitly configured proxies, and append-style `X-Forwarded-For` chains are treated as a hardening risk.
+    Set `X-Forwarded-For` to `$remote_addr` as shown. Do not append to the value the client sends.
 
   </Step>
 
   <Step title="Trust nginx and allow the public browser origin">
-    Configure the exact public origin and trust only the loopback nginx hop:
-
     ```bash
     openclaw config set gateway.controlUi.allowedOrigins '["https://<vm-name>.exe.xyz"]' --strict-json
     openclaw config set gateway.trustedProxies '["127.0.0.1"]' --strict-json
     openclaw gateway restart
     ```
 
-    The browser origin check rejects public hostnames that are not allowed. The proxy
-    allowlist lets OpenClaw use nginx's overwritten `X-Forwarded-For` value
-    instead of treating every request as if it originated from the loopback
-    proxy. Keep this list limited to proxies you control.
+    Use your exact public address. Trust only proxies you control.
 
   </Step>
 
   <Step title="Access OpenClaw and approve devices">
-    Open `https://<vm-name>.exe.xyz/` (see the Control UI output from onboarding). If it prompts for auth, paste the configured shared secret from the VM.
+    Open `https://<vm-name>.exe.xyz/` and paste the Gateway token. To see it, run `openclaw gateway auth-token --show` in an interactive terminal. If there is no token, run `openclaw doctor --generate-gateway-token` and restart the Gateway. With password auth, use the password (`gateway.auth.password` or `OPENCLAW_GATEWAY_PASSWORD`).
 
-    This guide uses token auth by default, so run `openclaw gateway auth-token --show` in an interactive terminal to retrieve the configured token. If no token is configured, generate one with `openclaw doctor --generate-gateway-token` and restart the Gateway. If you switched the gateway to password auth, use `gateway.auth.password` / `OPENCLAW_GATEWAY_PASSWORD` instead.
-
-    Approve devices with `openclaw devices list` and `openclaw devices approve <requestId>`. When in doubt, use Shelley from your browser.
+    Approve devices with `openclaw devices list` and `openclaw devices approve <requestId>`.
 
   </Step>
 </Steps>
 
 ## Remote channel setup
 
-For remote hosts, prefer one `config patch` call over many SSH calls to `config set`. Keep real tokens in the VM environment or `~/.openclaw/.env`, and put only SecretRefs in `openclaw.json`. See [Secrets management](/gateway/secrets) for the full SecretRef contract.
+You can set up channels from your own machine with one `config patch` call. Keep the real tokens on the VM and put only references in `openclaw.json`. See [Secrets management](/gateway/secrets).
 
-On the VM, make the service environment contain the secrets it needs:
+On the VM, add the secrets:
 
 ```bash
 cat >> ~/.openclaw/.env <<'EOF'
@@ -188,7 +179,7 @@ ssh <vm-name>.exe.xyz 'openclaw config patch --stdin' < ./openclaw.remote.patch.
 ssh <vm-name>.exe.xyz 'openclaw gateway restart && openclaw health'
 ```
 
-Use `--replace-path` when a nested allowlist should become exactly the patch value, for example replacing a Discord channel allowlist:
+A patch merges with existing values. To replace a whole value, such as a Discord channel allowlist, use `--replace-path`:
 
 ```bash
 ssh <vm-name>.exe.xyz 'openclaw config patch --stdin --replace-path "channels.discord.guilds[\"123\"].channels"' < ./discord.patch.json5
@@ -198,7 +189,7 @@ See [Discord](/channels/discord) and [Slack](/channels/slack) for full channel c
 
 ## Remote access
 
-exe.dev handles authentication for remote access. By default, HTTP traffic from port 8000 is forwarded to `https://<vm-name>.exe.xyz` with email auth.
+exe.dev forwards port 8000 to `https://<vm-name>.exe.xyz` and asks visitors to sign in by email.
 
 ## Updating
 

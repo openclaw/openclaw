@@ -166,11 +166,15 @@ describe("Google Interactions provider parity", () => {
     { id: "gemini-3.5-flash-lite", plan: true, streams: true },
     { id: "gemini-flash-lite-latest", plan: true, streams: false },
     { id: "gemini-helium", plan: true, streams: true },
-    { id: "gemini-4-neon", plan: false, streams: false },
-  ])("streams tool arguments for $id when plan=$plan: $streams", async ({ id, plan, streams }) => {
+    { id: "gemini-4-neon", plan: false, streams: true },
+    { id: "gemini-4-carbon", plan: false, streams: true },
+    { id: "gemini-flash-lite-latest", plan: false, streams: false },
+    { id: "gemini-4-neon", plan: false, streams: false, baseUrl: "https://proxy.example/v1beta" },
+  ])("streams tool arguments for $id when plan=$plan: $streams", async (route) => {
+    const { id, plan, streams, baseUrl } = route;
     const fetch = vi.fn<typeof globalThis.fetch>(async () => success());
     vi.stubGlobal("fetch", fetch);
-    const requestModel = { ...model, id };
+    const requestModel = { ...model, id, baseUrl: baseUrl ?? model.baseUrl };
     const streamFn = select(requestModel);
     assert(streamFn);
     await (

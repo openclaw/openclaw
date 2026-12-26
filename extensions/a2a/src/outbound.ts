@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
-import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
+import {
+  readProviderJsonResponse,
+  redactProviderResponseErrorText,
+} from "openclaw/plugin-sdk/provider-http";
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
@@ -11,6 +14,75 @@ import { DEFAULT_ACCOUNT_ID, resolveA2aChannelAccount } from "./accounts.js";
 import { a2aPeerScope, currentReceiptGeneration, recordAcceptedSend } from "./task-receipts.js";
 
 const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
+const A2A_CARD_TIMEOUT_MS = 1_000;
+const A2A_CARD_MAX_BYTES = 64 * 1024;
+
+const A2aLegacyAgentCardSchema = z.object({
+  protocolVersion: z.enum(["0.3", "0.3.0"]),
+  url: z.string(),
+  preferredTransport: z.string().default("JSONRPC"),
+  additionalInterfaces: z.array(z.object({ url: z.string(), transport: z.string() })).optional(),
+  supportedInterfaces: z.never().optional(),
+});
+
+async function peerAdvertisesLegacyJsonRpc(
+  url: string,
+  signal: AbortSignal,
+  assertCurrent?: () => void,
+): Promise<boolean> {
+  const endpoint = URL.parse(url);
+  if (!endpoint || !["http:", "https:"].includes(endpoint.protocol)) {
+    return false;
+  }
+  const discoverySignal = AbortSignal.any([signal, AbortSignal.timeout(A2A_CARD_TIMEOUT_MS)]);
+  let checkingAuthority = false;
+  try {
+    const { response, release } = await fetchWithSsrFGuard({
+      url: new URL("/.well-known/agent-card.json", endpoint.origin).href,
+      timeoutMs: A2A_CARD_TIMEOUT_MS,
+      signal: discoverySignal,
+      policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(url),
+      auditContext: "a2a.outbound_agent_card",
+      capture: false,
+      maxRedirects: 0,
+      beforeRequest: () => {
+        checkingAuthority = true;
+        assertCurrent?.();
+        checkingAuthority = false;
+      },
+      init: { method: "GET", credentials: "omit" },
+    });
+    try {
+      if (!response.ok) {
+        return false;
+      }
+      const card = A2aLegacyAgentCardSchema.safeParse(
+        await readProviderJsonResponse(response, "A2A Agent Card", {
+          maxBytes: A2A_CARD_MAX_BYTES,
+          signal: discoverySignal,
+        }),
+      );
+      if (!card.success) {
+        return false;
+      }
+      return (
+        (card.data.preferredTransport === "JSONRPC" &&
+          URL.parse(card.data.url)?.href === endpoint.href) ||
+        (card.data.additionalInterfaces?.some(
+          (entry) => entry.transport === "JSONRPC" && URL.parse(entry.url)?.href === endpoint.href,
+        ) ??
+          false)
+      );
+    } finally {
+      await release();
+    }
+  } catch (error) {
+    if (checkingAuthority || signal.aborted) {
+      throw error;
+    }
+    return false;
+  }
+}
 
 const A2aOutboundResponseSchema = z.object({
   jsonrpc: z.string().optional(),
@@ -113,9 +185,19 @@ export async function requestA2aPeer(
     outboundToken: peer.outboundToken,
   });
   const generation = params.receiptGeneration ?? currentReceiptGeneration();
+  const signal = AbortSignal.timeout(A2A_OUTBOUND_TIMEOUT_MS);
+  // An operator pin avoids discovery, including for cardless legacy peers.
+  // Otherwise choose the dialect using a read before issuing any task write.
+  const version = peer.outboundProtocolVersion;
+  const useLegacy =
+    version === "0.3" ||
+    (version === undefined &&
+      (await peerAdvertisesLegacyJsonRpc(peer.url, signal, params.assertCurrent)));
+  const legacyMethod = params.method === "SendMessage" ? "message/send" : "tasks/get";
+  const legacyParams = params.legacyRpcParams ?? params.rpcParams;
   const headers: Record<string, string> = {
     "content-type": "application/json",
-    "A2A-Version": "1.0",
+    "A2A-Version": useLegacy ? "0.3" : "1.0",
   };
   if (peer.outboundToken) {
     headers.authorization = `Bearer ${peer.outboundToken}`;
@@ -124,12 +206,12 @@ export async function requestA2aPeer(
   const request: { jsonrpc: string; id: string; method: string; params: unknown } = {
     jsonrpc: "2.0",
     id: randomUUID(),
-    method: params.method,
-    params: params.rpcParams,
+    method: useLegacy ? legacyMethod : params.method,
+    params: useLegacy ? legacyParams : params.rpcParams,
   };
-  const signal = AbortSignal.timeout(A2A_OUTBOUND_TIMEOUT_MS);
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    const canRetryLegacy = version === undefined && !useLegacy && attempt === 0;
     const { response, release } = await fetchWithSsrFGuard({
       url: peer.url,
       timeoutMs: A2A_OUTBOUND_TIMEOUT_MS,
@@ -161,7 +243,7 @@ export async function requestA2aPeer(
       if (
         !response.ok &&
         !(
-          attempt === 0 &&
+          canRetryLegacy &&
           parsed.success &&
           parsed.data.jsonrpc === "2.0" &&
           parsed.data.id === request.id &&
@@ -201,18 +283,20 @@ export async function requestA2aPeer(
       }
 
       if (parsed.data.error) {
-        if (attempt === 0 && [-32601, -32009].includes(parsed.data.error.code) && correlated) {
-          request.method = params.method === "SendMessage" ? "message/send" : "tasks/get";
+        if (canRetryLegacy && [-32601, -32009].includes(parsed.data.error.code) && correlated) {
+          request.method = legacyMethod;
           headers["A2A-Version"] = "0.3";
-          request.params = params.legacyRpcParams ?? params.rpcParams;
+          request.params = legacyParams;
           if (params.method === "SendMessage") {
             request.id = randomUUID();
           }
           continue;
         }
-        throw new Error(
-          `outbound A2A request to peer ${peerName} failed: ${params.method === "GetTask" ? `JSON-RPC error ${parsed.data.error.code}` : parsed.data.error.message}`,
-        );
+        const detail =
+          params.method === "GetTask"
+            ? `JSON-RPC error ${parsed.data.error.code}`
+            : redactProviderResponseErrorText(parsed.data.error.message, headers);
+        throw new Error(`outbound A2A request to peer ${peerName} failed: ${detail}`);
       }
 
       if (!Object.hasOwn(parsed.data, "result")) {

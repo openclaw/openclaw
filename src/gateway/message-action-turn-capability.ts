@@ -35,6 +35,7 @@ type ScheduledMessageActionAuthority = {
 };
 
 type MessageActionDeliveryAttempt = {
+  prepare?: () => Promise<void>;
   beforeAttempt: () => Promise<void>;
   assertCurrent: SessionSourceAssertion;
 };
@@ -247,6 +248,13 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
           assertSource();
         },
       ),
+      prepare: async () => {
+        assertActive();
+        deliveryAttempt.assertCurrent();
+        await deliveryAttempt.prepare?.();
+        assertActive();
+        deliveryAttempt.assertCurrent();
+      },
       beforeAttempt: async () => {
         assertActive();
         deliveryAttempt.assertCurrent();
@@ -416,8 +424,7 @@ export function advanceMessageActionPrompt(params: {
     capability.promptReactionBinding =
       source &&
       params.recorder &&
-      receipt &&
-      receipt.sessionId === params.sessionId &&
+      (!receipt || receipt.sessionId === params.sessionId) &&
       source.agentId === capability.agentId &&
       source.sessionKey === capability.sessionKey
         ? { source, recorder: params.recorder, react: source.createReaction(params.recorder) }

@@ -17,7 +17,7 @@ beforeAll(async () => {
   ({ resolveIMessageInboundDecision } = await import("./inbound-processing.js"));
 });
 
-function resolveDecision(overrides: Parameters<typeof createInboundDecisionParams>[0] = {}) {
+function resolveDecision(overrides: Parameters<typeof createInboundDecisionParams>[0]) {
   return resolveIMessageInboundDecision(createInboundDecisionParams(overrides));
 }
 
@@ -49,16 +49,21 @@ describe("iMessage inbound context and admission", () => {
     expect(actual).toMatchObject({ fromLabel, ctxPayload });
     expect(actual.ctxPayload.CommandSource).toBeUndefined();
   });
-  it("treats a failed pairing read as an empty allowlist", async () => {
+  const failingStore = {
+    dmPolicy: "pairing",
+    readStoreAllowFrom: async () => {
+      throw new Error("pairing store unavailable");
+    },
+  } as const;
+  it("rejects a pairing decision when the pairing read failed", async () => {
+    await expect(resolveDecision({ ...failingStore, allowFrom: [] })).rejects.toThrow(
+      "pairing store unavailable",
+    );
+  });
+  it("dispatches a configured sender while the pairing read fails", async () => {
     await expect(
-      resolveDecision({
-        allowFrom: [],
-        dmPolicy: "pairing",
-        readStoreAllowFrom: async () => {
-          throw new Error("pairing store unavailable");
-        },
-      }),
-    ).resolves.toEqual({ kind: "pairing", senderId: "+15555550123" });
+      resolveDecision({ ...failingStore, allowFrom: ["+15555550123"] }),
+    ).resolves.toMatchObject({ kind: "dispatch" });
   });
 
   it("does not auto-authorize DM commands in open mode without allowlists", async () => {

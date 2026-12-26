@@ -9,7 +9,6 @@ import {
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { GatewaySessionRow, SessionGoal } from "../../api/types.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
-import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import type {
@@ -23,6 +22,7 @@ import {
   isSessionsGoalClearParams,
   isSessionsGoalUpdateParams,
 } from "../../lib/protocol-validators.generated/session-input.js";
+import { t } from "../../lib/reactive/i18n.ts";
 import {
   scopedAgentIdForSession,
   scopedAgentListParamsForSession,
@@ -53,24 +53,6 @@ export type GoalParams = SessionsGoalUpdateParams | SessionsGoalClearParams;
 class GoalOperationOwner {
   private readonly pending = new Map<string, ChatGoalPending>();
   private readonly listeners = createChangeListeners();
-  private startedExecution?: {
-    goalId: string;
-    runId: string;
-    isCurrent: () => boolean;
-  };
-
-  recordStartedExecution(goalId: string, runId: string, isCurrent: () => boolean): void {
-    this.startedExecution = { goalId, runId, isCurrent };
-    this.publish();
-  }
-
-  confirmedRunId(goalId: string, currentRunId: string | null | undefined): string | undefined {
-    const execution = this.startedExecution;
-    return execution?.goalId === goalId && execution.runId === currentRunId && execution.isCurrent()
-      ? execution.runId
-      : undefined;
-  }
-
   readonly subscribe = this.listeners.subscribe;
 
   get(signature: string): ChatGoalPending | undefined {
@@ -100,26 +82,6 @@ export function chatGoalOperations(host: ChatHost): GoalOperationOwner {
     goalOperations.set(host, owner);
   }
   return owner;
-}
-
-type ChatGoalPresentation = {
-  value: SessionGoal;
-  executionConfirmed: boolean;
-  confirmedRunId?: string;
-};
-
-export function chatGoalPresentation(
-  host: ChatHost,
-  goal: SessionGoal | undefined,
-): ChatGoalPresentation | undefined {
-  if (!goal) {
-    return undefined;
-  }
-  const confirmedRunId =
-    goal.status === "active"
-      ? goalOperations.get(host)?.confirmedRunId(goal.id, host.chatRunId)
-      : undefined;
-  return { value: goal, executionConfirmed: confirmedRunId !== undefined, confirmedRunId };
 }
 
 export function rejectGoalOperation(host: ChatHost, message: string): false {
@@ -211,7 +173,7 @@ export function bindChatGoalActions(
       void mutateChatGoal(host, {
         goalId,
         expectedResumeStatus,
-        ...(action === "resume" ? { action, note } : { action }),
+        ...(action === "resume" && note ? { action, note } : { action }),
       });
     }
   };
@@ -238,6 +200,7 @@ export function chatGoalResumeBusy(host: ChatHost, row: GatewaySessionRow | unde
     !host.connected ||
     !host.currentSessionId ||
     row.sessionId !== host.currentSessionId ||
+    (row.goalRunState !== undefined && row.goalRunState !== "idle") ||
     row.hasActiveRun !== false ||
     row.activeRunIds?.length !== 0 ||
     row.status === "queued" ||
@@ -338,11 +301,10 @@ export async function mutateChatGoal(
     host.connectionEpoch === epoch &&
     (host.currentSessionId ?? undefined) === sessionId &&
     visibleSessionMatches(host, sessionKey, agentId);
-  const note = action.action === "resume" ? action.note : undefined;
+  const { expectedResumeStatus, ...request } = action;
   if (action.action === "resume") {
     const row = currentChatGoalSession(host);
     const goal = row?.goal;
-    const { expectedResumeStatus } = action;
     const goalChanged = row
       ? goal?.id !== action.goalId ||
         (expectedResumeStatus !== undefined && goal.status !== expectedResumeStatus)
@@ -368,20 +330,7 @@ export async function mutateChatGoal(
     operationId: generateUUID(),
     issuedAtMs: Date.now(),
   };
-  const params: GoalParams =
-    action.action === "clear"
-      ? identity
-      : action.action === "replace"
-        ? {
-            ...identity,
-            action: "replace",
-            objective: action.objective,
-            expectedRunId: action.expectedRunId,
-            expectedGoalUpdatedAt: action.expectedGoalUpdatedAt,
-          }
-        : action.action === "edit"
-          ? { ...identity, action: "edit", objective: action.objective }
-          : { ...identity, action: action.action, ...(note ? { note } : {}) };
+  const params: GoalParams = request.action === "clear" ? identity : { ...identity, ...request };
   const validate =
     action.action === "clear" ? isSessionsGoalClearParams : isSessionsGoalUpdateParams;
   if (!validate(params)) {
@@ -400,7 +349,6 @@ export async function mutateChatGoal(
       sessionId,
       rowAgentId,
       targetIsCurrent,
-      operations,
     });
   } catch (error) {
     if (targetIsCurrent()) {

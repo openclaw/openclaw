@@ -102,14 +102,19 @@ async function expectSinglePersistedInput() {
   ).toHaveLength(1);
 }
 
-function refreshPlacementBundle(bundleHash: string) {
-  const placement = activePlacement();
+function writeActivePlacement(placement: ReturnType<typeof activePlacement>) {
   runOpenClawStateWriteTransaction(
     ({ db }) => {
       db.prepare(
-        "UPDATE worker_session_placements SET worker_bundle_hash = ? WHERE session_id = ?",
-      ).run(bundleHash, worker.SESSION_ID);
-      publishPlacementTurnClaimState(db, { ...placement, workerBundleHash: bundleHash });
+        "UPDATE worker_session_placements SET worker_bundle_hash = ?, session_key = ?, agent_id = ?, execution_mode = ? WHERE session_id = ?",
+      ).run(
+        placement.workerBundleHash,
+        placement.sessionKey,
+        placement.agentId,
+        placement.executionMode,
+        worker.SESSION_ID,
+      );
+      publishPlacementTurnClaimState(db, placement);
     },
     { database: worker.database },
   );
@@ -248,7 +253,7 @@ async function createBuildRecoveryHarness(
             ...environment,
             bootstrapReceipt: { ...environment.bootstrapReceipt!, bundleHash: refreshedBundleHash },
           };
-          refreshPlacementBundle(refreshedBundleHash);
+          writeActivePlacement({ ...activePlacement(), workerBundleHash: refreshedBundleHash });
           replaced = true;
         } else {
           await dispatch.reconcileActive(environmentId);
@@ -368,7 +373,7 @@ async function createRefreshWaitHarness(fence = false) {
         ...environment,
         bootstrapReceipt: { ...environment.bootstrapReceipt!, bundleHash: refreshedBundleHash },
       };
-      refreshPlacementBundle(refreshedBundleHash);
+      writeActivePlacement({ ...activePlacement(), workerBundleHash: refreshedBundleHash });
       inFlight = false;
       settled.resolve();
     },
@@ -550,6 +555,22 @@ it.each([
     }
   },
 );
+
+it.each([
+  { sessionKey: "agent:main:other" },
+  { agentId: "other" },
+  { executionMode: "worker-turn" },
+] as const)("refuses a retry after refresh changes %j", async (change) => {
+  const harness = await createBuildRecoveryHarness({
+    refreshInPlace: true,
+    afterReconcile: () => writeActivePlacement({ ...activePlacement(), ...change }),
+  });
+
+  await expect(harness.execute()).rejects.toThrow(STALE_WORKER_BUILD_REASON);
+  expect(harness.attemptClaimIds).toHaveLength(1);
+  expectCalls(0, harness.redispatchPlacement, harness.runLocal, harness.onAdmitted);
+  expectNoClaim();
+});
 
 it("bounds reconnect admission by the caller's timeout", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });

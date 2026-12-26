@@ -1,6 +1,9 @@
 {
   "id": "kilocode",
   "categories": ["models"],
+  "homepage": "https://kilo.ai/gateway",
+  "privacyPolicyUrl": "https://kilo.ai/privacy",
+  "termsOfServiceUrl": "https://kilo.ai/terms",
   "activation": {
     "onStartup": false
   },

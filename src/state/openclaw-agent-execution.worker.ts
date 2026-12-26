@@ -219,7 +219,10 @@ function openAgentDatabaseBackend(
       expectDefined(shared, "Agent execution shared-state owner").db,
       input.agentId,
     ) !== "absent";
-  function* openClaimedWriterSteps(refreshSchema = false): Generator<
+  function* openClaimedWriterSteps(
+    refreshSchema = false,
+    transactionAdmissionFollows = false,
+  ): Generator<
     {
       lease: ReturnType<typeof prepareOpenClawAgentDatabaseWorkerLease>;
       observer: OpenClawAgentDatabaseRegistrationObserver;
@@ -307,18 +310,22 @@ function openAgentDatabaseBackend(
     if (refreshSchema && !validation) {
       validation = refreshOpenClawAgentDatabaseSchema(database, admitOpen);
     }
-    requestSqliteWorkerOperationAdmission({
-      stage: "prepare",
-      facts: {
-        identity,
-        validation,
-        ...(startup?.startupJournal ? { agentDeletionJournalPresent: readDeletionJournal() } : {}),
-      },
-    });
+    if (!transactionAdmissionFollows || validation !== undefined) {
+      requestSqliteWorkerOperationAdmission({
+        stage: "prepare",
+        facts: {
+          identity,
+          validation,
+          ...(startup?.startupJournal
+            ? { agentDeletionJournalPresent: readDeletionJournal() }
+            : {}),
+        },
+      });
+    }
     return database;
   }
-  const openClaimedWriter = (refreshSchema = false) => {
-    const steps = openClaimedWriterSteps(refreshSchema);
+  const openClaimedWriter = (refreshSchema = false, transactionAdmissionFollows = false) => {
+    const steps = openClaimedWriterSteps(refreshSchema, transactionAdmissionFollows);
     let step = steps.next();
     while (!step.done) {
       try {
@@ -357,12 +364,12 @@ function openAgentDatabaseBackend(
       startup = undefined;
     }
   };
-  const openWriter = (refreshSchema = false) =>
+  const openWriter = (refreshSchema = false, transactionAdmissionFollows = false) =>
     input.creationClaim
       ? withAgentCreationClaimWitness(input.creationClaim, admitOpen, () =>
-          openClaimedWriter(refreshSchema),
+          openClaimedWriter(refreshSchema, transactionAdmissionFollows),
         )
-      : openClaimedWriter(refreshSchema);
+      : openClaimedWriter(refreshSchema, transactionAdmissionFollows);
   const admit = (
     stage: "prepare" | "transaction" | "commit",
     publication?: unknown,
@@ -396,7 +403,7 @@ function openAgentDatabaseBackend(
     diagnosticContext?: SqliteTransactionOptions["diagnosticContext"],
     singleStatement = false,
   ): T => {
-    const opened = openWriter();
+    const opened = openWriter(false, !singleStatement);
     if (!singleStatement) {
       admit("transaction");
     }

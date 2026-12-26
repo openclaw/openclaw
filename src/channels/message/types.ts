@@ -303,6 +303,7 @@ export type ChannelMessageDeferredDeliveryAdmissionContext<TConfig = OpenClawCon
   to: string;
   accountId?: string | null;
   phase: "live" | "recovery";
+  priorFailure?: { message: string; preparedMessageId?: string };
 };
 
 type ChannelMessageSendLifecycleAdapter<

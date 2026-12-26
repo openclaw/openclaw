@@ -1,52 +1,73 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import {
-  enqueueBatchedSessionEventForHost as enqueueSessionEvent,
-  takeSessionEventBatchRetry,
-} from "../auto-reply/reply/session-event-batch.js";
 import type {
-  SessionEventOptions,
   SessionEventOutcome,
-  SessionEventReceipt,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-contract.js";
-import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../auto-reply/reply/session-event-handoff.js";
-import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
+import {
+  captureSessionEventTargetForHost as captureSessionEventTarget,
+  enqueueSessionEventForHost as enqueueSessionEvent,
+} from "../auto-reply/reply/session-event-handoff.js";
+import {
+  readSessionEventTargetOperatorAuthority,
+  renewSessionEventTargetForHost,
+} from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
+import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
-import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
-import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
+import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
+import {
+  restoreGatewayQueuedOperatorRecovery,
+  restoreScheduledAutomationOperator,
+} from "../gateway/operator-run-recovery.js";
 import type {
   GatewayContextResolver,
   GatewayRequestContext,
 } from "../gateway/server-methods/types.js";
+import { isAbortError } from "../infra/abort-signal.js";
+import { cronRunAcceptance } from "../infra/agent-run-registry.automation.js";
+import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
-import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
-import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
-import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import {
-  resolveSystemEventQueueKey,
-  withSystemEventOwner,
-} from "../infra/system-event-ownership.js";
+  execRequestAbortSignal,
+  readExecRequestOwners,
+  withExecRequestOwners,
+} from "../infra/exec-request-context.js";
+import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
+import {
+  GatewayOperatorAccessUnavailableError,
+  isOperatorAuthorityUnavailable,
+} from "../infra/operator-authority-error.js";
+import { withSystemEventOwner } from "../infra/system-event-ownership.js";
 import {
   enqueueSystemEventWithReceipt,
-  hasSystemEventWakeCapacity,
   SystemEventQueueFullError,
 } from "../infra/system-events.js";
 import { logInfo, logWarn } from "../logger.js";
 import {
   bindGatewayContextResolver,
+  getGatewayContextResolver,
   getInProcessGatewayRequestContext,
+  getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
-import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
+import { wrapExternalContent } from "../security/external-content.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
-import { owe, readPendingOwed, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
-import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
-import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
+import { owe, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
+import {
+  isCronRunSessionKey,
+  isOneShotRunSessionKey,
+  isSubagentSessionKey,
+} from "../sessions/session-key-utils.js";
+import {
+  resolvePendingInputEndCause,
+  resolveStoppedResultEndCause,
+} from "../sessions/user-turn-transcript-processing.js";
+import { openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   beginNotifyOnExit,
+  getExecYieldResume,
   hasExecYieldWake,
   listChatRunningSessions,
   listYieldAwaitableExecs,
@@ -55,6 +76,7 @@ import {
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
   settleNotifyOnExit,
+  tail,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import {
@@ -96,9 +118,17 @@ export function prepareExecExitNotification(
     runtimePolicySessionKey: targetKey === session.sessionKey ? runtimePolicySessionKey : undefined,
     retainRequesterOwner: true,
   }).then(
-    (target) => {
+    async (target) => {
       if (oneShot && sessionsYieldAvailable) {
         session.exitWakeAfterYield = true;
+      } else if (sessionsYieldAvailable && session.sessionKey) {
+        const childSessionKey = session.sessionKey;
+        const { getLatestLiveSubagentRunByChildSessionKey } =
+          await import("./subagents/registry/subagent-registry-read.js");
+        session.parentAwaitsReply = () => {
+          const run = getLatestLiveSubagentRunByChildSessionKey(childSessionKey, undefined, owner);
+          return run?.execution.status === "running" && run.expectsCompletionMessage === true;
+        };
       }
       bindGatewayContextResolver(target, gatewayContextResolver);
       session.notifySessionTarget = target;
@@ -114,17 +144,8 @@ export function prepareExecExitNotification(
   );
 }
 
-type ExecYieldResume = { awaited: Set<ProcessSession>; exits: string[]; changed?: () => void };
-const execYieldResumes = new Map<string, ExecYieldResume>();
-
-type ExecChat = { agentId: string; sessionKey: string };
-const execChatKey = (chat: ExecChat) => `${chat.agentId}\0${chat.sessionKey}`;
 const sessionKind = (sessionKey: string | undefined) =>
   isIncognitoSessionKey(sessionKey) ? "incognito" : "normal";
-const processChat = (session: ProcessSession) =>
-  session.sessionKey && session.agentId
-    ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
-    : undefined;
 
 function notificationOwners(session: ProcessSession) {
   return session.wakeOwners ?? readExecRequestOwners(session);
@@ -144,44 +165,13 @@ export async function awaitExecsForYield(
     if (write) {
       writes.push(write);
     }
-    const chat = processChat(session);
-    if (chat) {
-      execYieldResumes.get(chat)?.awaited.add(session);
-    }
+    getExecYieldResume(session)?.awaited.add(session);
   }
   await Promise.all(writes);
 }
 
-export function openExecYieldResume(chat: ExecChat) {
-  const key = execChatKey(chat);
-  const state: ExecYieldResume = { awaited: new Set(), exits: [] };
-  execYieldResumes.set(key, state);
-  return {
-    async next(signal?: AbortSignal): Promise<string | undefined> {
-      for (;;) {
-        if (state.exits.length > 0) {
-          return state.exits.splice(0).join("\n\n");
-        }
-        if (state.awaited.size === 0 || signal?.aborted) {
-          return undefined;
-        }
-        await new Promise<void>((resolve) => {
-          state.changed = resolve;
-          signal?.addEventListener("abort", () => resolve(), { once: true });
-        });
-      }
-    },
-    [Symbol.dispose]() {
-      if (execYieldResumes.get(key) === state) {
-        execYieldResumes.delete(key);
-      }
-    },
-  };
-}
-
 const EXEC_STALL_QUIET_MS = 15 * 60_000;
 const execStallDeadlines = new WeakMap<ProcessSession, NodeJS.Timeout>();
-const execStallNotices = new WeakMap<ProcessSession, SessionEventReceipt | null>();
 
 export function armExecStallNotice(session: ProcessSession, subagentSession: boolean) {
   const sessionKey = session.sessionKey?.trim();
@@ -196,7 +186,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
   const check = () => {
     execStallDeadlines.delete(session);
     if (
-      execStallNotices.has(session) ||
+      session.stallNotice !== undefined ||
       session.durable ||
       session.exitWakeAfterYield ||
       session.resumesYieldedRun !== undefined ||
@@ -211,7 +201,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
     if (!session.backgrounded || quietMs < EXEC_STALL_QUIET_MS) {
       return schedule(Math.max(EXEC_STALL_QUIET_MS - Math.max(quietMs, 0), 60_000));
     }
-    execStallNotices.set(session, null);
+    session.stallNotice = null;
     notifyExecStall(session, sessionKey, quietMs);
   };
   schedule(EXEC_STALL_QUIET_MS);
@@ -252,11 +242,10 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
             },
             notificationOwners(session),
           ),
-          "individual",
         );
-        execStallNotices.set(session, notice);
+        session.stallNotice = notice;
         void notice.settled.then((outcome) => {
-          execStallNotices.set(session, null);
+          session.stallNotice = null;
           if (outcome.status === "failed") {
             logWarn(
               `exec: stall notice ${session.id} was not delivered (${sessionKind(eventSessionKey)} session; ${outcome.error}).`,
@@ -276,21 +265,21 @@ export async function maybeNotifyOnExit(
   session: ProcessSession,
   status: "completed" | "failed",
   subagentSession: boolean,
-  resolveGatewayContext: GatewayContextResolver = getInProcessGatewayRequestContext,
+  resolveGatewayContext: GatewayContextResolver = getPluginRuntimeGatewayRequestScope()
+    ?.resolveGatewayContext ?? getInProcessGatewayRequestContext,
 ) {
-  const chat = processChat(session);
   clearTimeout(execStallDeadlines.get(session));
   execStallDeadlines.delete(session);
-  const stall = execStallNotices.get(session);
+  const stall = session.stallNotice;
   if (stall) {
-    execStallNotices.set(session, null);
+    session.stallNotice = null;
     try {
       stall.cancel();
     } catch {
       logWarn("exec: could not withdraw a pending stall notice on command exit");
     }
   }
-  const resume = chat ? execYieldResumes.get(chat) : undefined;
+  const resume = getExecYieldResume(session);
   if (!resume?.awaited.has(session)) {
     return notifyOnExit(session, status, subagentSession, resolveGatewayContext);
   }
@@ -345,22 +334,35 @@ function prepareExecExitWake(
     logSkipped("stopped by request");
     return undefined;
   }
-  const tail = session.tail;
-  const output = tail.trim();
   if (
     status === "completed" &&
     session.exitCode === 0 &&
-    !output &&
+    !session.hasNonWhitespaceOutput &&
     session.notifyOnExitEmptySuccess !== true
   ) {
     return undefined;
   }
-  const header = `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${
-    formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s"
-  })`;
+  if (session.mcpTask && session.exitReason === "spawn-error") {
+    return session.tail.trim();
+  }
+  const duration =
+    formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s";
+  const header = session.mcpTask
+    ? `MCP job ${status === "completed" ? "finished" : "did not return a result"} (${session.id}, ${duration})`
+    : `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${duration})`;
+  const recent = session.tail;
+  const present = (text: string) =>
+    text && session.mcpTask ? wrapExternalContent(text, { source: "api" }) : text;
+  const output = present(recent.trim());
   let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
-  if (output && session.totalOutputChars > tail.length) {
-    const preview = `${header}, last ${tail.length} of ${session.totalOutputChars} output chars`;
+  if (!output && session.hasNonWhitespaceOutput) {
+    const earlier = present(tail(session.aggregated.trimEnd()).trimStart());
+    const log = session.outputFile
+      ? renderExecOutputFile(session.outputFile)
+      : renderExecDroppedOutputNote(session).trimEnd() || "Use process log for the full output.";
+    summary = [header, earlier, log].filter(Boolean).join("\n");
+  } else if (output && session.totalOutputChars > recent.length) {
+    const preview = `${header}, last ${recent.length} of ${session.totalOutputChars} output chars`;
     if (session.outputFile) {
       summary = `${preview}:\n${output}\n${renderExecOutputFile(session.outputFile)}`;
     } else {
@@ -370,11 +372,14 @@ function prepareExecExitWake(
         : `${preview} (process log has the rest):\n${output}`;
     }
   }
+  if (session.mcpTaskImages) {
+    summary = `${summary}\n${session.mcpTaskImages}`;
+  }
   return appendExecTimeoutRetryGuidance(summary, session.exitReason);
 }
 
 export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
-  return captureQueuedOperatorRecoverySource(
+  return captureOrdinaryOperatorRecoverySource(
     target && readSessionEventTargetOperatorAuthority(target),
   );
 }
@@ -384,6 +389,7 @@ export async function captureOwedRequesterTarget(
   source: unknown,
   context: GatewayRequestContext | undefined,
   assertCurrent: () => void,
+  requester?: ReturnType<typeof readSessionEventTargetOperatorAuthority>,
 ): Promise<{ target: SessionEventTarget; release: () => void }> {
   if (!context) {
     throw new GatewayOperatorAccessUnavailableError();
@@ -391,10 +397,15 @@ export async function captureOwedRequesterTarget(
   // Load Gateway sharing policy only for owed wakes, before taking custody of the admission.
   const { prepareSessionPrincipalRunAuthority } =
     await import("../gateway/session-sharing-authorization-async.js");
-  const admitted = await restoreGatewayQueuedOperatorRecovery({
+  const scheduled = requester?.originStartGrant === "operator.cron";
+  const restore = scheduled
+    ? restoreScheduledAutomationOperator
+    : restoreGatewayQueuedOperatorRecovery;
+  const admitted = await restore({
     agentId: to.agentId,
     context,
     source,
+    liveAuthority: requester?.retain ? undefined : requester,
     assertCurrent,
   });
   let assertAuthorized = () => {};
@@ -411,6 +422,10 @@ export async function captureOwedRequesterTarget(
     admitted.release();
     throw error;
   }
+  bindGatewayContextResolver(target, context.resolveGatewayContext);
+  if (scheduled) {
+    return { target, release: admitted.release };
+  }
   const authorized = await prepareSessionPrincipalRunAuthority({
     ...to,
     sessionId: target.sessionId,
@@ -422,132 +437,106 @@ export async function captureOwedRequesterTarget(
     assertCurrent,
   });
   assertAuthorized = authorized.assertCurrent;
-  bindGatewayContextResolver(target, context.resolveGatewayContext);
   return { target, release: authorized.release };
 }
 
-export function wakeOwedExec(
-  owed: Owed,
-  options: Omit<SessionEventOptions, "agentId" | "sessionKey" | "source"> = {},
-  onWake?: (cancel: () => boolean) => void,
-  storedRetries?: 0 | 1,
-  onCompleted?: () => void,
-): Promise<void> {
-  const wakeAgain =
-    storedRetries === 1
-      ? (stored: Owed) => wakeOwedExec(stored, options, onWake, 0, onCompleted)
-      : undefined;
-  let receipt: ReturnType<typeof enqueueSessionEvent>;
-  try {
-    receipt = enqueueSessionEvent(
-      owed.text,
-      {
+const CRON_RETRY_MS = 1_000;
+
+/**
+ * One attempt, right now. For a result that could not be saved, and for a cron run: its chat ends
+ * with the run, so there is no later turn to wait for. A saved cron result does try again while the
+ * chat's queue is full or its turn is refused for now; the end of the run or a Stop ends that. The
+ * command itself never waits: the receipt is returned after the first attempt. Every attempt checks
+ * permission. Either result tries again while that check isn't possible.
+ */
+async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) {
+  // Does nothing when the turn read the result or the result was never saved.
+  const endUnread = (cause: SessionPendingInputEndCause) =>
+    withhold(owed, cause).catch((error: unknown) =>
+      logWarn(`exec: completion ${owed.id} stays owed (${formatErrorMessage(error)}).`),
+    );
+  // A Stop is a plain abort. A restart, lost access or the end of the run names its own cause.
+  const endCause = (error: unknown) => {
+    const cause = resolvePendingInputEndCause(undefined, error) ?? "failed";
+    return cause === "failed" && isAbortError(error)
+      ? (resolveStoppedResultEndCause(error) ?? "user-stop")
+      : cause;
+  };
+  const withdrawn = new AbortController();
+  const stopped = execRequestAbortSignal(readExecRequestOwners(options ?? {}), withdrawn.signal);
+  let admissions = openAdmissions();
+  /** Returns nothing while permission can't be checked or the chat's queue is full. */
+  const enqueue = async () => {
+    admissions.release();
+    admissions = openAdmissions();
+    try {
+      const target = await admissions.admit(admit);
+      stopped?.throwIfAborted();
+      return enqueueSessionEvent(owed.text, {
         ...options,
-        execResultStored: storedRetries !== undefined,
         agentId: owed.to.agentId,
         sessionKey: owed.to.sessionKey,
         source: "exec",
         sourceRunId: owed.originFacts?.sourceRunId,
+        mcpTask: owed.originFacts?.mcpTask,
+        execResultStored: stored,
         contextKey: owed.id,
         sourceTurnId: owed.id,
-      },
-      storedRetries === 0 ? "retry" : "shared",
-    );
-  } catch (error) {
-    const failure: SessionEventOutcome = {
-      status: "failed",
-      executionStarted: false,
-      delivered: false,
-      error: formatErrorMessage(error),
-    };
-    if (wakeAgain && error instanceof SystemEventQueueFullError) {
-      const ready = takeSessionEventBatchRetry(owed.to.agentId, owed.to.sessionKey);
-      let stopped = false;
-      if (ready) {
-        onWake?.(() => {
-          if (stopped) {
-            return false;
-          }
-          stopped = true;
-          ready.release();
-          return true;
-        });
-      }
-      return Promise.resolve(ready?.promise)
-        .then(() =>
-          settleOwedExecWake(owed, failure, (pending) => {
-            if (stopped) {
-              return withhold(pending, "user-stop");
-            }
-            const queueKey = resolveSystemEventQueueKey(pending.to.sessionKey, pending.to.agentId);
-            const retry = hasSystemEventWakeCapacity(queueKey)
-              ? wakeAgain(pending)
-              : withhold(pending, "failed");
-            ready?.release();
-            return retry;
-          }),
-        )
-        .finally(() => ready?.release());
-    }
-    return settleOwedExecWake(owed, failure, wakeAgain);
-  }
-  onWake?.(receipt.cancel);
-  return receipt.settled.then((outcome) => {
-    if (outcome.status === "completed") {
-      onCompleted?.();
-    } else if (outcome.status === "failed") {
-      const shared = receipt.retryFolded?.(async (target, bind) => {
-        let completed = false;
-        const retry = (stored: Owed) =>
-          wakeOwedExec(stored, { ...options, expectedTarget: target }, bind, 0, () => {
-            completed = true;
-          });
-        await settleOwedExecWake(owed, outcome, wakeAgain ? retry : undefined);
-        return completed;
+        expectedTarget: target,
       });
-      if (shared) {
-        return shared.then((completed) => {
-          if (completed) {
-            onCompleted?.();
-          }
-        });
+    } catch (error) {
+      const queueFull = stored && error instanceof SystemEventQueueFullError;
+      if (!queueFull && !isOperatorAuthorityUnavailable(error)) {
+        throw error;
       }
+      return undefined;
     }
-    return settleOwedExecWake(owed, outcome, wakeAgain);
-  });
-}
-
-async function settleOwedExecWake(
-  owed: Owed,
-  outcome: SessionEventOutcome,
-  wakeAgain?: (stored: Owed) => Promise<void>,
-) {
-  if (outcome.status === "failed") {
-    logWarn(
-      `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
-    );
-  } else if (outcome.status === "cancelled") {
-    logInfo(
-      `exec: completion ${owed.id} wake cancelled (${sessionKind(owed.to.sessionKey)} session; turn ${outcome.executionStarted ? "started" : "not started"}).`,
-    );
-  }
+  };
+  let receipt: Awaited<ReturnType<typeof enqueue>>;
   try {
-    const stored = isGatewayRestartDraining() ? undefined : await readPendingOwed(owed);
-    if (!stored) {
-      return;
-    }
-    if (outcome.status === "completed") {
-      await withhold(owed, "failed", "interrupted");
-    } else if (outcome.status === "failed" && wakeAgain) {
-      await wakeAgain(stored);
-    } else {
-      await withhold(owed, outcome.status === "cancelled" ? "user-stop" : "failed");
-    }
+    receipt = await enqueue();
   } catch (error) {
-    logWarn(
-      `exec: completion ${owed.id} stays owed (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(error)}).`,
-    );
+    admissions.release();
+    await endUnread(endCause(error));
+    throw error;
   }
+  const refusedForNow = (outcome: SessionEventOutcome) =>
+    stored && outcome.retryable === true && !outcome.executionStarted;
+  const deliver = async () => {
+    let outcome = await receipt?.settled;
+    while (!outcome || refusedForNow(outcome)) {
+      receipt = undefined;
+      await sleepWithAbort(CRON_RETRY_MS, stopped, { ref: false }).catch(() => {});
+      stopped?.throwIfAborted();
+      cronRunAcceptance(owed.to.sessionKey, undefined);
+      receipt = await enqueue();
+      outcome = await receipt?.settled;
+    }
+    if (outcome.status === "failed") {
+      logWarn(
+        `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
+      );
+    }
+    await endUnread(outcome.status === "cancelled" ? "user-stop" : "failed");
+    return outcome.status === "completed";
+  };
+  const settled = deliver()
+    .catch(async (error: unknown) => {
+      const cause = endCause(error);
+      if (cause !== "user-stop") {
+        logWarn(
+          `exec: completion was not admitted (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(error)}); inspect the result with process log.`,
+        );
+      }
+      await endUnread(cause);
+      return false;
+    })
+    .finally(() => admissions.release());
+  const withdraw = () => {
+    withdrawn.abort();
+    return receipt ? receipt.cancel() : true;
+  };
+  return { withdraw, settled };
 }
 
 async function notifyOnExit(
@@ -594,7 +583,11 @@ async function notifyOnExit(
         to: chatRef({ agentId, storePath: target.storePath, sessionKey: eventSessionKey }),
         kind: "exec",
         text: eventText,
-        originFacts: { operatorSource, sourceRunId: session.startedByRunId },
+        originFacts: {
+          operatorSource,
+          sourceRunId: session.startedByRunId,
+          mcpTask: session.mcpTask,
+        },
       };
       await runOutsideAsyncWorkScope(() =>
         runWithoutSessionActorStorage(async () => {
@@ -615,45 +608,78 @@ async function notifyOnExit(
             await retireOwedOutput(owed, target.sessionId, () => target.assertCurrent?.());
             return;
           }
-          let admitted: { target: SessionEventTarget; release: () => void } | undefined;
-          if (session.operatorSource) {
-            try {
-              admitted = await captureOwedRequesterTarget(
-                owed.to,
-                session.operatorSource,
-                resolveGatewayContext(),
-                () => target.assertCurrent?.(),
-              );
-            } catch (error) {
-              if (!stored) {
-                throw error;
-              }
-              await withhold(owed, resolvePendingInputEndCause(undefined, error) ?? "failed");
-              return;
-            }
-          }
-          const release =
-            admitted?.release ??
-            (stored ? readSessionEventTargetOperatorAuthority(target)?.retain?.() : undefined);
           if (session.resumesYieldedRun) {
             logInfo(
               `exec: delivering exit wake ${owed.id} for ${session.id} (${sessionKind(eventSessionKey)} session; yielded run ${session.yieldWaiterRunId ?? "none"}).`,
             );
           }
-          beginNotifyOnExit(session);
-          void wakeOwedExec(
+          const { operatorSource: savedSource } = session;
+          const authority = readSessionEventTargetOperatorAuthority(target);
+          const holdRequester = () => {
+            try {
+              return authority?.retain?.();
+            } catch {
+              return undefined;
+            }
+          };
+          const neverHadSource = !authority?.retain && isMissingOwedExecRequester(operatorSource);
+          const findGateway = () =>
+            resolveGatewayContext() ?? getGatewayContextResolver(target)?.();
+          const gateway = findGateway();
+          const admitRequester = (
+            source: unknown,
+            assertCurrent = () => {},
+            requester?: typeof authority,
+          ) =>
+            captureOwedRequesterTarget(
+              owed.to,
+              source,
+              gateway ?? findGateway(),
+              assertCurrent,
+              requester,
+            );
+          const wake: OwedWake = {
             owed,
-            {
-              ...eventOptions,
-              expectedTarget: admitted?.target ?? target,
-            },
-            (cancel) => recordNotifyOnExitRemoval(session, cancel),
-            stored ? 1 : undefined,
-            () => markExitNoticeAdopted(session),
-          ).finally(() => {
+            sessionId: target.sessionId,
+            requester: JSON.stringify(operatorSource),
+            admit: savedSource
+              ? () => admitRequester(savedSource, () => target.assertCurrent?.())
+              : async (share) => {
+                  const release = holdRequester();
+                  if (!authority || release || neverHadSource) {
+                    return { target, release };
+                  }
+                  const requester = await share(authority, () =>
+                    admitRequester(operatorSource, undefined, authority),
+                  );
+                  return { target: renewSessionEventTargetForHost(target, requester.target) };
+                },
+            options: eventOptions,
+          };
+          const release = holdRequester();
+          session.exitNoticeStored = stored;
+          beginNotifyOnExit(session);
+          const settle = () => {
             settleNotifyOnExit(session);
             release?.();
-          });
+          };
+          try {
+            const { withdraw, settled } =
+              stored && !isCronRunSessionKey(eventSessionKey)
+                ? wakeForOwed(wake)
+                : await deliverOnce(wake, stored);
+            recordNotifyOnExitRemoval(session, withdraw);
+            void settled
+              .then((read) => {
+                if (read) {
+                  markExitNoticeAdopted(session);
+                }
+              })
+              .finally(settle);
+          } catch (error) {
+            settle();
+            throw error;
+          }
         }),
       );
     } catch (error) {

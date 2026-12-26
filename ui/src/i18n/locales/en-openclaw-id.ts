@@ -3,6 +3,11 @@ import { en } from "./en.ts";
 
 const enOpenClawId = {
   openclawId: {
+    remoteUpgrade: "Upgrade remote access",
+    remoteSetup: "Set up remote access",
+    remoteResume: "Finish remote access setup",
+    remotePeople: "Reconnect people",
+
     errorApprovalSignIn: "Sign in with OpenClaw ID to approve another browser.",
     errorApprovalBrowser:
       "This browser cannot approve another browser. Use a different approved owner browser or your recovery kit.",
@@ -129,6 +134,11 @@ const enOpenClawId = {
     makeReachableAdminOnly: "Only an admin can turn on remote access for this claw.",
     needsLoaderDomain:
       "Remote access is not set up for this claw. Ask the person who manages it to finish setup.",
+    needsSettings: "An admin needs to add these OpenClaw ID settings first: {settings}.",
+    settingIssuerUrl: "issuer URL",
+    settingDiscoveryUrl: "discovery URL",
+    settingLoaderDomain: "loader domain",
+    settingRelayUrl: "relay URL",
     makeReachable: "Turn on remote access",
     roleOperator: "Operator",
     roleViewer: "Viewer",
@@ -142,7 +152,7 @@ const enOpenClawId = {
       "If you have the original key files, restore them on the computer running OpenClaw and restart the Gateway. Or use your recovery kit to move to new keys on that computer.",
     standbyHeldElsewhere: "Another copy of this claw is running",
     standbyHeldElsewhereDetail:
-      "Another Gateway is serving {hostname} right now, so remote access is off on this one.\nTwo running copies of one claw drift apart: chats, schedules and settings change in one and not the other, and scheduled work can run twice.\nStop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer; this one takes over automatically.",
+      "Another Gateway is serving {hostname} right now, so remote access is off on this one.\nTwo running copies of one claw drift apart: chats, schedules and settings change in one and not the other, and scheduled work can run twice.\nStop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer. This copy takes over automatically. If the old Gateway stopped without releasing its registration, you may need to wait up to 5 minutes.",
     standbyStale: "This copy of the claw is out of date",
     standbyStaleDetail:
       "Another copy of {hostname} has changes this one doesn't, usually because this copy was restored from an older backup.\nRemote access stays off here so people and devices removed since then can't get back in.\nStop this Gateway and keep using the current copy.",

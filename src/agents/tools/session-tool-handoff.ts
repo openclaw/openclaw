@@ -13,6 +13,7 @@ import {
   captureOperatorToolGatewayContinuationContext,
   captureOperatorToolGatewayRequestContinuationContext,
 } from "../../gateway/server-plugin-in-process-dispatch.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   execRequestAbortSignal,
@@ -139,6 +140,8 @@ export async function handoffSessionTool(
   if (pending.has(operation)) {
     throw new ToolInputError(`This turn already handed off a ${params.name.toLowerCase()}.`);
   }
+  const runId = caller.operationalRunInstance?.runId ?? params.runId;
+  const handoffLane = runId ? getAgentRunContext(runId)?.replyLane : undefined;
   pending.add(operation);
   const handoffSettled = createDeferredCore();
   let continuation:
@@ -348,6 +351,8 @@ export async function handoffSessionTool(
                     agentId: caller.agentId,
                     sessionKey: caller.sessionKey,
                     source: "tool_handoff",
+                    sourceRunId: runId,
+                    handoffLane,
                     contextKey,
                     ...(completedToolCall ? { completedToolCall } : {}),
                     expectedTarget: target,

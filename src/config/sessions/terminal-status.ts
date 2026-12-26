@@ -25,6 +25,24 @@ export function matchesPersistedClientRunId(stored: string, wire: string): boole
   return stored === wire || stored === wire.trim();
 }
 
+export function completedSilentReplyRunId(
+  session: {
+    lastRunId?: string;
+    status?: string;
+    hasActiveRun?: boolean;
+    activeLeafEntryId?: string | null;
+  },
+  reply: { runId: string; messageId: string },
+): string | undefined {
+  return session.status === "done" &&
+    session.hasActiveRun === false &&
+    session.activeLeafEntryId === reply.messageId &&
+    session.lastRunId &&
+    matchesPersistedClientRunId(reply.runId, session.lastRunId)
+    ? session.lastRunId
+    : undefined;
+}
+
 export function samePersistedSessionRun(
   before: SessionEntry | undefined,
   after: SessionEntry | undefined,

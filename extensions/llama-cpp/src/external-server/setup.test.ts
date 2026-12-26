@@ -236,9 +236,10 @@ it.each([
   const result = await detect({ config: {}, env: {} });
   expect(result?.modelRef ?? null).toBe(expected);
   if (failed) {
-    await expect(validate(nonInteractiveContext())).rejects.toThrow(
-      "No llama-server text models were found at http://localhost:8080.",
-    );
+    const diagnostic =
+      "llama-server reported a model load failure at http://localhost:8080. Check the server logs, then retry setup.";
+    await expect(runSetup(prompterFor())).rejects.toThrow(diagnostic);
+    await expect(validate(nonInteractiveContext())).rejects.toThrow(diagnostic);
     expectAuthUnchanged();
     await expect(validate(nonInteractiveContext({ customModelId: ids[0] }))).resolves.toBe(true);
   }

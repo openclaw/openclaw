@@ -97,7 +97,7 @@ function fixture() {
   vi.spyOn(fetchRuntime, "captureChannelReadAuthority").mockReturnValue(assertCurrent);
   const tasks = new Map<string, FixtureTask>();
   const methods: string[] = [];
-  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+  const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
     const rpc = JSON.parse(requestBodyText(init?.body)) as {
       id: string;
       method: string;
@@ -116,6 +116,12 @@ function fixture() {
     }
     return reply(rpc.id, tasks.get(rpc.params.id!));
   });
+  const cardFetch = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async () => new Response(null, { status: 404 }));
+  vi.spyOn(globalThis, "fetch").mockImplementation((url, init) =>
+    init?.method === "GET" ? cardFetch(url, init) : fetchMock(url, init),
+  );
   const read = (messageId = "task-1", overrides: Partial<ChannelMessageActionContext> = {}) =>
     handleA2aTaskAction({
       ...context,
@@ -129,6 +135,7 @@ function fixture() {
     tasks,
     methods,
     fetchMock,
+    cardFetch,
     assertCurrent,
     read,
     revoke: () => {
@@ -179,8 +186,10 @@ describe("A2A source-bound task reads", () => {
       readAvailable: false,
     });
     f.fetchMock.mockClear();
+    f.cardFetch.mockClear();
     await expect(f.read("uncorrelated-task")).rejects.toThrow("SendMessage receipt");
     expect(f.fetchMock).not.toHaveBeenCalled();
+    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("invalidates a prior delegated receipt when a legacy send reuses its task ID", async () => {
@@ -190,8 +199,10 @@ describe("A2A source-bound task reads", () => {
     const accepted = await handleA2aTaskAction(f.context);
     expect(accepted.details).toMatchObject({ messageId: "task-1", readAvailable: false });
     f.fetchMock.mockClear();
+    f.cardFetch.mockClear();
     await expect(f.read()).rejects.toThrow("SendMessage receipt");
     expect(f.fetchMock).not.toHaveBeenCalled();
+    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it.each(["mismatched", "malformed", "contradictory"] as const)(
@@ -212,8 +223,10 @@ describe("A2A source-bound task reads", () => {
       });
       await expect(handleA2aTaskAction({ ...f.context, sessionId: "other" })).rejects.toThrow();
       f.fetchMock.mockClear();
+      f.cardFetch.mockClear();
       await expect(f.read()).rejects.toThrow("SendMessage receipt");
       expect(f.fetchMock).not.toHaveBeenCalled();
+      expect(f.cardFetch).not.toHaveBeenCalled();
     },
   );
 
@@ -342,14 +355,17 @@ describe("A2A source-bound task reads", () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
     f.fetchMock.mockClear();
+    f.cardFetch.mockClear();
     await expect(f.read("task-1", overrides)).rejects.toThrow();
     expect(f.fetchMock).not.toHaveBeenCalled();
+    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("does not accept caller-authored identity or a task ID as read authority", async () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
     f.fetchMock.mockClear();
+    f.cardFetch.mockClear();
     await expect(
       f.read("task-1", {
         sessionId: "different",
@@ -364,12 +380,14 @@ describe("A2A source-bound task reads", () => {
     vi.mocked(fetchRuntime.captureChannelReadAuthority).mockReturnValue(undefined);
     await expect(f.read()).rejects.toThrow("exact agent/session");
     expect(f.fetchMock).not.toHaveBeenCalled();
+    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("invalidates receipts after restart/expiry or endpoint and credential changes", async () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
     f.fetchMock.mockClear();
+    f.cardFetch.mockClear();
     const peer = f.cfg.channels!.a2a!.peers!.alpha!;
     const token = peer.outboundToken;
     peer.outboundToken = "rotated-fixture";
@@ -385,6 +403,7 @@ describe("A2A source-bound task reads", () => {
     clearA2aTaskReadReceipts();
     await expect(f.read()).rejects.toThrow("do not resend");
     expect(f.fetchMock).not.toHaveBeenCalled();
+    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("retries only the legacy GetTask method with the same request binding", async () => {
@@ -633,6 +652,7 @@ describe("A2A source-bound task reads", () => {
       readAvailable: false,
     });
     f.fetchMock.mockClear();
+    f.cardFetch.mockClear();
     await expect(f.read()).rejects.toThrow("SendMessage receipt");
     await expect(
       handleA2aTaskAction({
@@ -643,6 +663,7 @@ describe("A2A source-bound task reads", () => {
       }),
     ).rejects.toThrow("SendMessage receipt");
     expect(f.fetchMock).not.toHaveBeenCalled();
+    expect(f.cardFetch).not.toHaveBeenCalled();
     expect(f.methods).toEqual(["SendMessage", "SendMessage"]);
   });
 
@@ -711,8 +732,10 @@ describe("A2A source-bound task reads", () => {
       readAvailable: false,
     });
     f.fetchMock.mockClear();
+    f.cardFetch.mockClear();
     await expect(f.read()).rejects.toThrow("SendMessage receipt");
     expect(f.fetchMock).not.toHaveBeenCalled();
+    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("revokes an earlier receipt when the replacement send cannot store its peer context", async () => {
@@ -733,8 +756,10 @@ describe("A2A source-bound task reads", () => {
       readAvailable: false,
     });
     f.fetchMock.mockClear();
+    f.cardFetch.mockClear();
     await expect(f.read()).rejects.toThrow("SendMessage receipt");
     expect(f.fetchMock).not.toHaveBeenCalled();
+    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("normalizes a conforming unknown state as nonterminal instead of rejecting the task", async () => {

@@ -7,6 +7,13 @@ export const COMMAND_PALETTE_DIALOG_STYLE =
 
 export type CommandPaletteMode = "search" | "compose";
 
+export type PaletteFilter = "all" | "sessions" | "messages";
+
+export function matchesFilter(item: { category: string }, filter: PaletteFilter): boolean {
+  const category = item.category === "archived" ? "chats" : item.category;
+  return filter === "all" || category === (filter === "sessions" ? "chats" : "messages");
+}
+
 export type CommandPaletteInputSnapshot = Pick<
   HTMLTextAreaElement,
   "value" | "selectionStart" | "selectionEnd" | "selectionDirection"

@@ -15,6 +15,7 @@ const owners = vi.hoisted(() => ({
   cleanup: vi.fn(),
   executeOperation: vi.fn(),
   assertIdentity: vi.fn(),
+  inspection: vi.fn(),
 }));
 // mock-isolation: The deferred copy owns synthetic paths; keep native SQLite backup and snapshot allocation outside the fake child.
 vi.mock("./sqlite-readonly-location.js", () => ({
@@ -46,12 +47,18 @@ vi.mock("./sqlite-worker-identity.js", () => ({
   assertExistingDatabaseIdentity: owners.assertIdentity,
 }));
 
+vi.mock("../state/artifact-preserving-state-reads.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/artifact-preserving-state-reads.js")>()),
+  withArtifactPreservingStateReads: (run: () => unknown) => owners.inspection(run),
+}));
+
 afterEach(() => vi.unstubAllGlobals());
 beforeEach(() => {
   vi.resetModules();
   for (const mock of Object.values(owners)) {
     mock.mockReset();
   }
+  owners.inspection.mockImplementation((run: () => unknown) => run());
 });
 
 async function openSession(ready = true) {
@@ -235,5 +242,83 @@ it.each(["close", "busy", "disconnect", "replacement", "rejection"] as const)(
     expect(owners.assertIdentity).toHaveBeenCalledTimes(
       boundary === "close" ? 3 : boundary === "replacement" ? 2 : 1,
     );
+  },
+);
+
+it.each([false, true])(
+  "settles artifact cleanup before starting the bounded transfer (failure: %s)",
+  async (fails) => {
+    const { SqliteSnapshotCleanupError } = await import("./sqlite-lifecycle-errors.js");
+    const { readSqliteReadOnlyWorkerValue } = await import("./sqlite-readonly-worker-protocol.js");
+    const entered = createDeferred();
+    const release = createDeferred();
+    const failure = new AggregateError(
+      [new Error("operation context"), new SqliteSnapshotCleanupError("cleanup denied")],
+      "cleanup failed",
+    );
+    owners.executeOperation.mockResolvedValue({ value: "settled metadata" });
+    owners.inspection.mockImplementation(async (run: () => unknown) => {
+      const value = await run();
+      entered.resolve();
+      await release.promise;
+      if (fails) {
+        throw failure;
+      }
+      return value;
+    });
+    const session = await openSession();
+    const command = { type: "startupMetadata.readCurrent", input: { type: "config.health.read" } };
+    session.events.emit("message", {
+      id: 1,
+      args: ["operation", "/source.sqlite"],
+      operation: {
+        expectedIdentity: "file:source",
+        artifactPreserving: true,
+        command: serialize(command).toString("base64"),
+      },
+    });
+    try {
+      await entered.promise;
+      expect(session.child.send).not.toHaveBeenCalled();
+      release.resolve();
+      const [message] = await session.sent;
+      if (fails) {
+        expect(message.result).toMatchObject({
+          ok: false,
+          cleanup: { messages: expect.arrayContaining(["operation context", "cleanup denied"]) },
+        });
+        expect(() =>
+          readSqliteReadOnlyWorkerValue(
+            { kind: "launched", stdout: JSON.stringify(message.result), stderr: "", status: 0 },
+            "operation",
+          ),
+        ).toThrow(SqliteSnapshotCleanupError);
+      } else {
+        const receiver = createSqliteOperationTransferReceiver(command.type);
+        let result = message.result;
+        for (;;) {
+          const reply = receiver.accept(result);
+          if ("value" in reply) {
+            expect(reply.value).toEqual({
+              operation: command.type,
+              value: { value: "settled metadata" },
+            });
+            break;
+          }
+          const sent = once(session.events, "sent");
+          session.events.emit("message", { id: 1, transfer: reply.request });
+          [result] = (await sent).map((entry) => entry.result);
+        }
+        session.events.emit("message", "close");
+      }
+      await session.disconnected;
+    } finally {
+      release.resolve();
+      if (session.child.connected) {
+        session.child.connected = false;
+        session.events.emit("disconnect");
+      }
+      await session.retired;
+    }
   },
 );

@@ -9,6 +9,7 @@ import {
   readMigrationArtifactIdentity,
   type MigrationArtifactVerification,
 } from "./session-sqlite-migration-artifact.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "./sqlite-database-admission.js";
 import { cleanupSnapshotOperations } from "./sqlite-readonly-location-cleanup.js";
 import * as retirement from "./sqlite-snapshot-retirement.js";
 import {
@@ -95,6 +96,12 @@ function mockUnavailableBirthtime(
 }
 
 it("closes the published image before removing its NFS staging directory", async () => {
+  durabilityTestState.transfer = async (options, publish) => {
+    expect([...captureSqliteDatabaseDescriptorCustodyLocations()]).not.toContain(
+      fsSync.realpathSync(options.sourcePath),
+    );
+    return publish(options);
+  };
   const open = fs.open;
   let targetOpen = false;
   vi.spyOn(fs, "open").mockImplementation(async (...args) => {
@@ -118,7 +125,16 @@ it("closes the published image before removing its NFS staging directory", async
     }
     return rmdir(...args);
   });
-  await fixture.expectSnapshotSuccess();
+  await fixture.expectSnapshotSuccess({
+    sourceAcquisition: {
+      mode: "isolated-process",
+      stagingRoot: tempDir,
+      preserveSourceArtifacts: true,
+    },
+  });
+  expect([...captureSqliteDatabaseDescriptorCustodyLocations()]).not.toContainEqual(
+    expect.stringContaining(path.join(fsSync.realpathSync(tempDir), ".sqlite-publish-")),
+  );
   expect((await fs.readdir(tempDir)).toSorted()).toEqual(["snapshot.sqlite", "source.sqlite"]);
 });
 

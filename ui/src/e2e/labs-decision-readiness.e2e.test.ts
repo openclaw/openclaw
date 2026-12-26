@@ -75,6 +75,17 @@ suite.define(() => {
         const decision = labs.getByRole("switch", { name: "Decision assistance" });
         await decision.waitFor();
         await page.evaluate(() => document.fonts.ready);
+        // Keep the wrapping fixture's content width equal with classic and overlay scrollbars.
+        const gutter = await page.locator("main.content").evaluate((content) => {
+          const style = getComputedStyle(content);
+          return (
+            content.getBoundingClientRect().width -
+            content.clientWidth -
+            Number.parseFloat(style.borderLeftWidth) -
+            Number.parseFloat(style.borderRightWidth)
+          );
+        });
+        await page.setViewportSize({ width: 390 + gutter, height: 844 });
         const strip = await link.evaluate((anchor) => {
           const bounds = anchor.getBoundingClientRect();
           const header = anchor.closest(".content-header")!.getBoundingClientRect();
@@ -146,8 +157,10 @@ suite.define(() => {
           ],
         },
       });
-      const alert = page.locator("openclaw-labs-page").getByRole("alert");
-      await alert.waitFor();
+      const failure = page
+        .getByRole("status")
+        .filter({ hasText: "Synthetic settings write refused" });
+      await failure.waitFor();
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         const artifacts = createControlUiE2eArtifactDir("labs-save-readiness-review");
         const frame = await takeControlUiScreenshotFrame(page, row, [row], {
@@ -160,9 +173,8 @@ suite.define(() => {
       expect(await row.textContent()).not.toContain("Couldn’t load this setting");
       await expect.poll(() => toggle.isChecked()).toBe(true);
       await gateway.deferNext("config.patch");
-      await toggle.uncheck();
+      await failure.getByRole("button", { name: "Retry" }).click();
       await gateway.waitForRequest("config.patch", { after: 1 });
-      await expect.poll(() => alert.count()).toBe(0);
       const updated = configSnapshot(
         { agents: { defaults: { experimental: { decisionAssistance: false } } } },
         "labs-review-2",
@@ -171,6 +183,8 @@ suite.define(() => {
       await gateway.resolveDeferred("config.patch", { ok: true, ...updated });
       await expect.poll(() => toggle.isChecked()).toBe(false);
       await expect.poll(() => toggle.getAttribute("aria-disabled")).not.toBe("true");
+      await failure.waitFor({ state: "hidden" });
+      expect(await page.locator("openclaw-labs-page").getByRole("alert").count()).toBe(0);
       expect(await gateway.getRequests("config.patch")).toHaveLength(2);
     });
   });

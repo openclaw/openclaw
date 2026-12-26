@@ -48,7 +48,10 @@ export async function sendDetachedCommandMessage(
           activeLeafChanged ? t("chat.sendErrors.activeLeafChanged") : formatConnectError(err),
         );
         if (activeLeafChanged) {
-          void Promise.all([loadChatHistory(host), refreshChatBranches(host)]);
+          void Promise.all([
+            loadChatHistory(host, { reconcileBeforeSend: true }),
+            refreshChatBranches(host),
+          ]);
         }
       }
     }

@@ -112,12 +112,12 @@ describe("A2A channel message adapter", () => {
           return await lookupFinished.promise;
         },
       );
-      vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementationOnce(
-        async (params) => await guardedFetch({ ...params, lookupFn }),
+      vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation((params) =>
+        guardedFetch(params.init?.method === "POST" ? { ...params, lookupFn } : params),
       );
       const fetchSpy = vi
         .spyOn(globalThis, "fetch")
-        .mockResolvedValue(new Response('{"jsonrpc":"2.0","result":{}}'));
+        .mockImplementation(async () => new Response(null, { status: 404 }));
       let current = true;
       const assertDirectAdapterHandoff = vi.fn(() => {
         if (!current) {
@@ -132,13 +132,19 @@ describe("A2A channel message adapter", () => {
 
       await expect(send).rejects.toThrow("source authority revoked");
       expect(lookupFn).toHaveBeenCalledOnce();
-      expect(assertDirectAdapterHandoff).toHaveBeenCalledOnce();
-      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(assertDirectAdapterHandoff).toHaveBeenCalledTimes(2);
+      expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(
+        "https://peer.example.test/.well-known/agent-card.json",
+        expect.objectContaining({ method: "GET", credentials: "omit" }),
+      );
     },
   );
 
   it("keeps authority current through preferred and legacy registered sends", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      if (init?.method === "GET") {
+        return new Response(null, { status: 404 });
+      }
       assert(typeof init?.body === "string", "expected a serialized A2A request body");
       const { id } = JSON.parse(init.body) as { id: string };
       return Response.json({ jsonrpc: "2.0", id, result: { task: { id: "task-42" } } });
@@ -150,8 +156,8 @@ describe("A2A channel message adapter", () => {
     const assertDirectAdapterHandoff = vi.fn();
 
     const result = await sender("preferred")(sendParams(assertDirectAdapterHandoff, "a2a:hermes"));
-    expect(fetchSpy).toHaveBeenCalledOnce();
-    const [url, request] = fetchSpy.mock.calls[0] ?? [];
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const [url, request] = fetchSpy.mock.calls[1] ?? [];
     expect(url).toBe("https://peer.example.test/a2a/v1");
     expect(request).toMatchObject({
       headers: { "content-type": "application/json", authorization: "Bearer test-outbound-token" },
@@ -178,14 +184,14 @@ describe("A2A channel message adapter", () => {
       messageId: "task-42",
       receipt: { parts: [expect.objectContaining({ kind: "text", platformMessageId: "task-42" })] },
     });
-    expect(assertDirectAdapterHandoff).toHaveBeenCalledOnce();
+    expect(assertDirectAdapterHandoff).toHaveBeenCalledTimes(2);
 
     const assertLegacyHandoff = vi.fn();
     fetchSpy.mockClear();
     await expect(
       sender("legacy")(sendParams(assertLegacyHandoff, "hermes", "legacy hello")),
     ).resolves.toMatchObject({ channel: "a2a", messageId: "task-42" });
-    expect(fetchSpy).toHaveBeenCalledOnce();
-    expect(assertLegacyHandoff).toHaveBeenCalledOnce();
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(assertLegacyHandoff).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { WizardNextResult } from "../../api/types.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   museCodeCapability,
@@ -15,10 +16,7 @@ import {
   submitCredential,
   unmountPage,
 } from "./model-providers-page.test-support.tsx";
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 it("shows distinct verification and activation phases before offering the named Muse starter", async () => {
   const { context, request, answer } = loginHarness({ capabilities: [museCodeCapability()] });
   const refresh = deferred();

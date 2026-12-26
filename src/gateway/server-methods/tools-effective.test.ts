@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -395,6 +396,10 @@ describe("tools.effective handler", () => {
     expect(runtimeMocks.resolveEffectiveToolInventory).toHaveBeenCalledTimes(2);
     const inventoryField = field === "sessionId" ? "sessionId" : "workspaceDir";
     expect(resolveEffectiveToolInventoryArg(1)?.[inventoryField]).toBe(value);
+    const root = path.resolve(field === "spawnedWorkspaceDir" ? value : "/tmp/workspace-main");
+    expect(resolveEffectiveToolInventoryArg(1)).toMatchObject({
+      conversationCapabilityProfile: { workspace: { workspaceRoot: root, runtimeRoot: root } },
+    });
   });
 
   it("updates returned web_search availability when only the saved override changes", async () => {

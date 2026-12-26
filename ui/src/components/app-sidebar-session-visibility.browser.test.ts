@@ -1,7 +1,8 @@
-import { expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
+import { installRunAnimationSync } from "../lib/run-animation-sync.ts";
 import {
   mountRoster,
   settleRoster,
@@ -18,7 +19,14 @@ import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
 
+const rosterView = vi.hoisted(() => Promise.withResolvers<void>());
+vi.mock("./sidebar-agent-roster.tsx", async (importOriginal) => {
+  await rosterView.promise;
+  return importOriginal<typeof import("./sidebar-agent-roster.tsx")>();
+});
+
 setupSidebarTest();
+beforeAll(installRunAnimationSync);
 
 it("windows operator-shaped categories without mounting overscan in offscreen sections", async () => {
   const groups = Array.from({ length: 97 }, (_, index) => `Category ${index}`);
@@ -89,12 +97,6 @@ const pair: Pick<GatewaySessionRow, "owner" | "participants" | "participantCount
   participants: [{ identity: { type: "profile", id: "bob" }, label: "Bob" }],
   participantCount: 1,
 };
-const offscreen = (indicator: Element) =>
-  indicator.classList.contains("session-run-indicator--offscreen");
-function expectIndicator(indicator: Element, hidden: boolean, animation: string) {
-  expect(offscreen(indicator)).toBe(hidden);
-  expect(getComputedStyle(indicator).animationPlayState).toBe(animation);
-}
 function sizeSidebar(sidebar: Parameters<typeof settleRoster>[0], height: number) {
   sidebar.style.cssText = `display:block;position:fixed;inset:0 auto auto 0;width:280px;height:${height}px`;
   const scroller = sidebar.querySelector<HTMLElement>(".sidebar-shell__body")!;
@@ -127,42 +129,9 @@ function runState(
   return state;
 }
 
-function visibilityProbe() {
-  const NativeObserver = IntersectionObserver;
-  const activeObservers = new Set<IntersectionObserver>();
-  const observed = new Set<Element>();
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class extends NativeObserver {
-      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
-        super(callback, options);
-        if (options?.root instanceof Element && options.root.matches(".sidebar-shell__body")) {
-          activeObservers.add(this);
-        }
-      }
-      override disconnect() {
-        activeObservers.delete(this);
-        super.disconnect();
-      }
-      override observe(target: Element) {
-        if (this.root instanceof Element && this.root.matches(".sidebar-shell__body")) {
-          observed.add(target);
-        }
-        super.observe(target);
-      }
-      override unobserve(target: Element) {
-        observed.delete(target);
-        super.unobserve(target);
-      }
-    },
-  );
-  return { activeObservers, observed };
-}
-
 it.each([32, 44])(
-  "restores offscreen session content and live indicators with %i px rows",
+  "restores offscreen session content and rests offscreen rings with %i px rows",
   async (rowFloor) => {
-    const probe = visibilityProbe();
     const harness = createSessionsHarness("main", []);
     const rows = runState({ icon: "🦞" });
     rows.result!.owners = [
@@ -193,8 +162,6 @@ it.each([32, 44])(
       expect(sidebar.querySelectorAll("[data-session-key]").length).toBeLessThan(40);
     });
     const first = row(0)!;
-    expectIndicator(ring(first), false, "running");
-    expect(probe.activeObservers.size).toBe(1);
     const totalHeight = scroller.scrollHeight;
     scroller.scrollTop = 25 * (rowFloor + 2);
     scroller.dispatchEvent(new Event("scroll"));
@@ -203,9 +170,24 @@ it.each([32, 44])(
       expect(row(29)).not.toBeNull();
     });
     expect(first.isConnected).toBe(false);
-    const last = row(29)!;
-    await waitForSolid(() => expect(offscreen(ring(last))).toBe(false));
     expect(scroller.scrollHeight).toBe(totalHeight);
+    const { top, bottom } = scroller.getBoundingClientRect();
+    const marks = (inView: boolean) =>
+      [...sidebar.querySelectorAll(".session-glyph__ring")]
+        .filter((element) => {
+          const box = element.getBoundingClientRect();
+          return (box.bottom > top && box.top < bottom) === inView;
+        })
+        .map((element) => element.getAnimations({ subtree: true })[0]!);
+    const times = (inView: boolean) => marks(inView).map((mark) => Number(mark.currentTime));
+    await expect
+      .poll(() => [...marks(true), ...marks(false)].every((mark) => mark.playbackRate === 0))
+      .toBe(true);
+    const [shown] = times(true);
+    const hidden = times(false);
+    expect(hidden.length).toBeGreaterThan(0);
+    await expect.poll(() => times(true)[0], { timeout: 3000 }).toBeGreaterThan(shown! + 800);
+    expect(times(false)).toEqual(hidden);
     const updateRows = async (patch: Partial<GatewaySessionRow>) => {
       const result = harness.sessions.state.result!;
       harness.publishList({
@@ -220,10 +202,9 @@ it.each([32, 44])(
     await waitForSolid(() =>
       expect(ring(row(29)!).classList.contains("session-glyph__ring--queued")).toBe(true),
     );
-    expectIndicator(ring(row(29)!), false, "paused");
+    expect(getComputedStyle(ring(row(29)!)).animationName).toBe("none");
     await updateRows({ status: "running", icon: "", ...pair });
-    await waitForSolid(() => expect(offscreen(trace(row(29)!))).toBe(false));
-    expectIndicator(trace(row(29)!), false, "running");
+    await waitForSolid(() => expect(trace(row(29)!).getAnimations()).toHaveLength(1));
     const viewportTop = scroller.getBoundingClientRect().top;
     const anchor = [...sidebar.querySelectorAll<HTMLElement>("[data-session-key]")].find(
       (element) => element.getBoundingClientRect().top >= viewportTop,
@@ -244,23 +225,16 @@ it.each([32, 44])(
     scroller.scrollTop = 0;
     scroller.dispatchEvent(new Event("scroll"));
     await waitForSolid(() => expect(row(0)).not.toBeNull());
-    await waitForSolid(() => expect(offscreen(trace(row(0)!))).toBe(false));
-    expectIndicator(trace(row(0)!), false, "running");
+    expect(trace(row(0)!).getAnimations()).toHaveLength(1);
     await updateRows({ hasActiveRun: false, status: "done" });
     expect(sidebar.querySelector(indicatorSelector)).toBeNull();
-    expect(probe.activeObservers.size).toBe(0);
     await updateRows({ hasActiveRun: true, status: "running" });
-    expect(probe.activeObservers.size).toBe(1);
-    const disconnect = vi.spyOn([...probe.activeObservers][0]!, "disconnect");
     sidebar.remove();
     await sidebar.updateComplete;
-    expect(disconnect).toHaveBeenCalledOnce();
-    expect(probe.activeObservers.size).toBe(0);
     provider.append(sidebar.hostElement);
     await settleRoster(sidebar);
     sizeSidebar(sidebar, 240);
     await waitForSolid(() => expect(row(0)).not.toBeNull());
-    expect(probe.activeObservers.size).toBe(1);
   },
 );
 
@@ -313,9 +287,8 @@ it("omits offscreen categories while retaining selected rows across scrolling", 
 });
 
 it.each(["chip", "roster"] as const)(
-  "preserves running animations through %s refreshes and retires their observations",
+  "preserves running animations through %s refreshes",
   async (mode) => {
-    const probe = visibilityProbe();
     const variants: Partial<GatewaySessionRow>[] = [{}, { icon: "🦞" }, { owner }, pair];
     const roster = runState(
       (index) => ({
@@ -335,11 +308,28 @@ it.each(["chip", "roster"] as const)(
       context,
     } = await mountRoster(agents, roster.result!.sessions);
     const scroller = sizeSidebar(sidebar, 900);
+    let earlyGroups: Element[] = [];
     if (mode === "roster") {
       sidebar.sessionOrganizer.saveCollapsedSessionSections(new Set(["agent:main:recent"]));
+      const frames: FrameRequestCallback[] = [];
+      const heldFrames = vi
+        .spyOn(globalThis, "requestAnimationFrame")
+        .mockImplementation((callback) => frames.push(callback));
+      sidebar.sidebarAgentsMode = mode;
+      await waitForSolid(() =>
+        expect(rosterActivityStore(context).snapshot.result?.sessions).toHaveLength(4),
+      );
+      rosterView.resolve();
+      await waitForSolid(() =>
+        expect(sidebar.querySelector("openclaw-sidebar-agent-roster")).not.toBeNull(),
+      );
+      earlyGroups = [...sidebar.querySelectorAll("[data-agent-group]")];
+      heldFrames.mockRestore();
+      frames.forEach((callback) => requestAnimationFrame(callback));
     }
     sidebar.sidebarAgentsMode = mode;
     await settleRoster(sidebar);
+    expect(earlyGroups.every((group) => group.isConnected)).toBe(true);
     const indicators = () => [
       ...sidebar.querySelectorAll<HTMLElement>(
         mode === "chip"
@@ -349,18 +339,16 @@ it.each(["chip", "roster"] as const)(
     ];
     await waitForSolid(() => expect(indicators()).toHaveLength(mode === "chip" ? 4 : 1));
     const original = indicators();
-    expect(probe.activeObservers.size).toBe(1);
     if (mode === "roster") {
       const aggregate = original[0]!.closest<HTMLElement>(".session-row-host")!;
-      expect(probe.observed.has(aggregate)).toBe(true);
-      expect(probe.observed.size).toBe(1);
       expect(aggregate.closest('[data-agent-group="main"]')).not.toBeNull();
       expect(aggregate.querySelector("[data-session-key]")).toBeNull();
       expect(aggregate.getBoundingClientRect().bottom).toBeLessThan(
         scroller.getBoundingClientRect().bottom,
       );
-      expectIndicator(original[0]!, false, "running");
     }
+    const rowSelector = ".session-row-host";
+    const originalRows = original.map((element) => element.closest<HTMLElement>(rowSelector)!);
     const keys = original.map((element) =>
       mode === "chip"
         ? element.closest<HTMLElement>("[data-session-key]")!.dataset.sessionKey
@@ -401,7 +389,18 @@ it.each(["chip", "roster"] as const)(
       );
       expect(current).toHaveLength(mode === "chip" ? 4 : 1);
       current.forEach((element, index) => {
-        expect(element).toBe(original[index]);
+        const failureContext =
+          element === original[index]
+            ? undefined
+            : JSON.stringify({
+                mode,
+                update,
+                key: keys[index],
+                originalConnected: original[index]?.isConnected,
+                rowConnected: originalRows[index]?.isConnected,
+                rowRetained: element?.closest(rowSelector) === originalRows[index],
+              });
+        expect(element, failureContext).toBe(original[index]);
         expect(element.getAnimations()[0]).toBe(animations[index]);
         expect(animations[index]!.currentTime).toBe(500);
       });
@@ -417,6 +416,5 @@ it.each(["chip", "roster"] as const)(
     }
     await settleRoster(sidebar);
     expect(indicators()).toHaveLength(0);
-    expect(probe.observed.size).toBe(0);
   },
 );

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { sessionPlacementRecoveryExactStorageKey } from "../../lib/sessions/session-placement-recovery-storage-key.ts";
@@ -9,6 +9,7 @@ import {
   writeSessionPlacementRecovery,
 } from "../../lib/sessions/session-placement-recovery.ts";
 import { advanceSessionPlacementDraft as advanceSessionPlacementDraftWithRecovery } from "../../lib/sessions/session-placement-submit.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 
 type AdvanceOptions = Partial<
   Omit<
@@ -91,10 +92,7 @@ const storageError = () => {
 
 describe("session placement draft advancement", () => {
   beforeEach(() => sessionStorage.clear());
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ unstubGlobals: true });
 
   it("preserves a recovered session when recovery storage becomes unavailable", async () => {
     const recovery = recoveryRecord("agent:cloud:recovered", "resume remotely", {

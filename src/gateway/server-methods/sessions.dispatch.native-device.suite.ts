@@ -220,7 +220,11 @@ export function registerNativeDeviceDispatchTests({
           expect.any(String),
           expect.objectContaining({ assertCurrent: expect.any(Function) }),
         );
-        expect(ensureNodeWorkerBundle).toHaveBeenCalledOnce();
+        expect(ensureNodeWorkerBundle).not.toHaveBeenCalled();
+        expect(store.list()[0]?.bootstrapReceipt).toMatchObject({
+          bundleHash: BUNDLE_ARTIFACT.bundleHash,
+          installKind: "bundle",
+        });
         expect(bootstrapWorker).not.toHaveBeenCalled();
         config.cloudWorkers.profiles["dedicated-native"].settings.inference = "worker";
         expect(store.list()[0]?.profileSnapshot.settings).toEqual({
@@ -240,6 +244,7 @@ export function registerNativeDeviceDispatchTests({
   });
 
   it("synthesizes the core device-provider target for a connected session-capable node", async () => {
+    openOpenClawStateDatabase();
     useDeviceSession();
     const dispatch = vi.fn().mockResolvedValue(activeDevicePlacement("device-1"));
     const respond = await invokeSessionDispatch(

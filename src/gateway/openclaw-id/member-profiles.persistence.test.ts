@@ -12,6 +12,7 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { markCronJobActive, noteActiveCronJobOperator } from "../../cron/active-jobs.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
@@ -53,6 +54,7 @@ import { createOpenClawIdAuthority } from "./authority.js";
 import { clawStoreRows, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
 import { createDiscoveryClient } from "./discovery-client.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import {
   linkedClaw,
@@ -81,13 +83,7 @@ function bobOperator(
   mail: Awaited<ReturnType<typeof bobMail>>,
   inviteId: string | null,
 ): MembershipTarget {
-  return {
-    op: "add",
-    account_id: "acct-bob",
-    role: "operator",
-    peer_keys: [mail.peerKey],
-    invite_id: inviteId,
-  };
+  return memberAddition("acct-bob", "operator", [mail.peerKey], inviteId);
 }
 
 async function registerInviteRpc(
@@ -114,13 +110,7 @@ async function registerInviteRpc(
 }
 
 function directMember(accountId: string, role: string): MembershipTarget {
-  return {
-    op: "add",
-    account_id: accountId,
-    role,
-    peer_keys: [formatIrohEndpointKey(randomBytes(32))],
-    invite_id: null,
-  };
+  return memberAddition(accountId, role, [formatIrohEndpointKey(randomBytes(32))], null);
 }
 
 function signCurrent(
@@ -538,13 +528,11 @@ it("folds an invite placeholder into its existing holder and settles reduced acc
     });
     expect(
       await authority.submit(
-        await signCurrent(claw, authority, {
-          op: "add",
-          account_id: "acct-bob",
-          role: "viewer",
-          peer_keys: [mail.peerKey],
-          invite_id: invite.inviteId,
-        }),
+        await signCurrent(
+          claw,
+          authority,
+          memberAddition("acct-bob", "viewer", [mail.peerKey], invite.inviteId),
+        ),
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
@@ -675,13 +663,7 @@ it("never binds an unlinked profile to an account that reports its email", async
   const { clawId } = claw;
   const mail = await redemptionMail({ clawId, ...invite, accountId: "ocid-other", email });
   await claw.authority.redeem(mail.message.payload.redemption, mail.message.from);
-  const add = {
-    op: "add" as const,
-    account_id: "ocid-other",
-    role: "operator",
-    peer_keys: [mail.peerKey],
-    invite_id: invite.inviteId,
-  };
+  const add = memberAddition("ocid-other", "operator", [mail.peerKey], invite.inviteId);
   expect(await claw.authority.submit(await claw.sign(add), "tunnel")).toMatchObject({ ok: true });
   expect(await claw.authority.resolvePeer(mail.peerKey)).toMatchObject({ kind: "member" });
   await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId: "ocid-other" });
@@ -774,13 +756,7 @@ it("assigns a new invitation's role when an existing member approves another dev
     ).toMatchObject({ ok: true });
     expect(
       await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: "repeat-member",
-          role,
-          peer_keys: [mail.peerKey],
-          invite_id: invite.inviteId,
-        }),
+        await claw.sign(memberAddition("repeat-member", role, [mail.peerKey], invite.inviteId)),
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
@@ -906,9 +882,12 @@ it("settles first-membership reductions even when the existing role name is unch
   }
 });
 
-it("settles a first-membership reduction after durable store publication is lost", async ({
-  state,
-}) => {
+const recoveredRoles = [
+  ["viewer", "requested"],
+  ["admin", undefined],
+] as const;
+
+it.for(recoveredRoles)("settles recovered membership as %s", async ([role, stop], { state }) => {
   state.applyEnv();
   const previous = getRuntimeConfigSnapshot();
   setRuntimeConfigSnapshot({ gateway: { roles: { definitions: MEMBER_ROLE_PRESETS } } });
@@ -936,14 +915,14 @@ it("settles a first-membership reduction after durable store publication is lost
       if (!armed) {
         return writeStoredClaw(record, assertCurrent, roles, onCommitted);
       }
-      expect(record.authority?.members[accountId]?.role).toBe("viewer");
+      expect(record.authority?.members[accountId]?.role).toBe(role);
       await writeStoredClaw(
         record,
         assertCurrent,
-        roles.map((role) => ({
-          assignment: role.assignment,
-          assertCurrent: role.assertCurrent,
-          settle: role.settle,
+        roles.map((prepared) => ({
+          assignment: prepared.assignment,
+          assertCurrent: prepared.assertCurrent,
+          settle: prepared.settle,
           onRoleCommitted(change: UserProfileRoleChange) {
             roleCommits.push(change);
           },
@@ -975,9 +954,9 @@ it("settles a first-membership reduction after durable store publication is lost
       async (id) => {
         expect(reconciledPostimage).toBe(true);
         expect(nativeCommits).toBe(1);
-        expect(roleCommits).toEqual([{ profileId: id, previousRole: "viewer", role: "viewer" }]);
-        expect(authority?.current()?.authority?.members[accountId]?.role).toBe("viewer");
-        expect((await prepareUserProfileRoleAuthority(id))?.role).toBe("viewer");
+        expect(roleCommits).toEqual([{ profileId: id, previousRole: "viewer", role }]);
+        expect(authority?.current()?.authority?.members[accountId]?.role).toBe(role);
+        expect((await prepareUserProfileRoleAuthority(id))?.role).toBe(role);
         stopped.push(id);
       },
     );
@@ -986,24 +965,25 @@ it("settles a first-membership reduction after durable store publication is lost
     releaseInvalidations = onOperatorRolePolicyChanged((change) => {
       if (armed && change.kind === "assignment") {
         expect(reconciledPostimage).toBe(true);
-        expect(authority?.current()?.authority?.members[accountId]?.role).toBe("viewer");
+        expect(authority?.current()?.authority?.members[accountId]?.role).toBe(role);
         invalidated.push(change.profileId);
       }
     });
-    const statement = await signCurrent(claw, authority, directMember(accountId, "viewer"));
+    const statement = await signCurrent(claw, authority, directMember(accountId, role));
     armed = true;
+    const automation = markCronJobActive("automation");
+    noteActiveCronJobOperator("automation", profile.id);
     expect(await authority.submit(statement, "local_operator")).toMatchObject({
       ok: true,
       status: "applied",
     });
     expect(nativeCommits).toBe(1);
-    expect(roleCommits).toEqual([
-      { profileId: profile.id, previousRole: "viewer", role: "viewer" },
-    ]);
+    expect(roleCommits).toEqual([{ profileId: profile.id, previousRole: "viewer", role }]);
     expect(reconciledPostimage).toBe(true);
     expect(invalidated).toEqual([profile.id]);
+    expect(automation?.cancellation?.kind).toBe(stop);
     expect(stopped).toEqual([profile.id]);
-    expect((await readStoredClaw())?.authority?.members[accountId]?.role).toBe("viewer");
+    expect((await readStoredClaw())?.authority?.members[accountId]?.role).toBe(role);
     armed = false;
     expectedPostimage = undefined;
     await closeOpenClawStateDatabaseByPathAsync(databasePath);
@@ -1015,8 +995,8 @@ it("settles a first-membership reduction after durable store publication is lost
       },
     );
     await reopened.load();
-    expect(reopened.current()?.authority?.members[accountId]?.role).toBe("viewer");
-    expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe("viewer");
+    expect(reopened.current()?.authority?.members[accountId]?.role).toBe(role);
+    expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe(role);
     expect(stopped).toEqual([profile.id]);
   } finally {
     releaseInvalidations?.();
@@ -1065,13 +1045,7 @@ it("commits signed roles and membership together across rejection, restart, and 
     expect(
       await service.submitStatement(
         "tunnel",
-        await sign({
-          op: "add",
-          account_id: "member",
-          role: "operator",
-          peer_keys: [peer],
-          invite_id: null,
-        }),
+        await sign(memberAddition("member", "operator", [peer], null)),
       ),
     ).toMatchObject({ ok: true });
     stopped.length = 0;
