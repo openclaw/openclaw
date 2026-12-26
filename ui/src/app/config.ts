@@ -59,30 +59,6 @@ function readOnlyConfigNotice(text = ""): ReadOnlyConfigNotice {
     : { message };
 }
 
-const LINK_FAVICON_SLOTS_STORAGE_PREFIX = "openclaw.control.link-favicons.v1:";
-
-function readStoredLinkFaviconSlots(resourceBasePath: string): boolean | null {
-  try {
-    const raw = getSafeLocalStorage()?.getItem(
-      `${LINK_FAVICON_SLOTS_STORAGE_PREFIX}${normalizeRouteBasePath(resourceBasePath)}`,
-    );
-    return raw === "1" ? true : raw === "0" ? false : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredLinkFaviconSlots(resourceBasePath: string, enabled: boolean): void {
-  try {
-    getSafeLocalStorage()?.setItem(
-      `${LINK_FAVICON_SLOTS_STORAGE_PREFIX}${normalizeRouteBasePath(resourceBasePath)}`,
-      enabled ? "1" : "0",
-    );
-  } catch {
-    // ignore storage quota/privacy errors
-  }
-}
-
 function readDocumentTerminalEnabled(): boolean | null {
   if (typeof document === "undefined") {
     return null;
@@ -247,12 +223,14 @@ export function createApplicationConfigCapability(params: {
   const sameOrigin = new URL(url, window.location.origin).origin === window.location.origin;
   const resolveAuth = () =>
     sameOrigin ? resolveControlUiAuthCandidates(params.getAuth?.() ?? {}) : [];
-  const storedLinkFaviconSlots = sameOrigin
-    ? readStoredLinkFaviconSlots(params.resourceBasePath)
-    : null;
-  if (storedLinkFaviconSlots !== null) {
-    current = { ...current, linkFaviconSlots: storedLinkFaviconSlots };
-  }
+  const storage = sameOrigin ? getSafeLocalStorage() : null;
+  const slotsKey = `openclaw.control.link-favicons.v1:${normalizeRouteBasePath(params.resourceBasePath)}`;
+  const rememberSlots = () => {
+    try {
+      storage?.setItem(slotsKey, current.linkFaviconSlots ? "1" : "0");
+    } catch {}
+  };
+  current = { ...current, linkFaviconSlots: storage?.getItem(slotsKey) === "1" };
   const embedded = sameOrigin
     ? document.documentElement.getAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE)
     : null;
@@ -264,7 +242,7 @@ export function createApplicationConfigCapability(params: {
       normalizeRouteBasePath(parsed.basePath) === normalizeRouteBasePath(params.resourceBasePath)
     ) {
       current = normalizeApplicationConfig(parsed);
-      writeStoredLinkFaviconSlots(params.resourceBasePath, current.automaticallyFetchFavicons);
+      rememberSlots();
       loadedAt = Date.now();
       seamColor = parsed.seamColor;
     }
@@ -345,9 +323,7 @@ export function createApplicationConfigCapability(params: {
           return next;
         }
         current = next;
-        if (sameOrigin) {
-          writeStoredLinkFaviconSlots(params.resourceBasePath, current.automaticallyFetchFavicons);
-        }
+        rememberSlots();
         const auth = params.getAuth?.() ?? {};
         preferenceAuthCandidates = resolveControlUiAuthCandidates({
           settings: auth.settings,

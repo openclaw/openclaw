@@ -59,21 +59,10 @@ async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigge
     return;
   }
   let pressed = false;
-  const stop = sidebar
-    ? listen(
-        target,
-        "pointerdown",
-        () => {
-          pressed = true;
-        },
-        true,
-      )
-    : undefined;
-  try {
-    await bootstrap.define();
-  } finally {
-    stop?.();
+  if (sidebar) {
+    listen(target, "pointerdown", () => (pressed = true), { capture: true, once: true });
   }
+  await bootstrap.define();
   if (
     pressed ||
     !(eventTarget instanceof EventTarget) ||
