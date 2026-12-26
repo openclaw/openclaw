@@ -5,6 +5,23 @@ import UIKit
 
 @MainActor
 struct RootSidebarShellInvalidationTests {
+    @Test(arguments: [true, false])
+    func `repeating an in-flight drawer request does not settle it`(target: Bool) async {
+        let presentation = RootSidebarPresentation(isPresented: !target)
+        presentation.isPresented = target
+
+        await withCheckedContinuation { continuation in
+            withAnimation(nil, completionCriteria: .removed) {
+                presentation.setPresented(target, animation: nil)
+            } completion: {
+                continuation.resume()
+            }
+        }
+
+        #expect(presentation.isPresented == target)
+        #expect(presentation.isSettledPresented == !target)
+    }
+
     private final class Counter {
         var detail = 0
         var sidebar = 0

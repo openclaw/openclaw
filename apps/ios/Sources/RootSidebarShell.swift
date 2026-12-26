@@ -28,6 +28,16 @@ final class RootSidebarPresentation {
         self.presented = isPresented
         self.isSettledPresented = isPresented
     }
+
+    @MainActor
+    func setPresented(_ presented: Bool, animation: Animation?) {
+        guard self.presented != presented else { return }
+        withAnimation(animation) {
+            self.isPresented = presented
+        } completion: {
+            self.isSettledPresented = self.isPresented
+        }
+    }
 }
 
 struct RootSidebarShell<Sidebar: View, Detail: View>: View {
