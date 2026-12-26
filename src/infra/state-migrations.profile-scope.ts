@@ -11,20 +11,26 @@ export function resolveLegacyProfileMigrationExceptions(params: {
 }): { profileWorkspace?: string; standaloneAgent?: string } {
   const env = params.env ?? process.env;
   const homedir = params.homedir ?? os.homedir;
-  const profileStateDir = resolveProfileStateDir(
-    env.OPENCLAW_PROFILE?.trim() || "default",
-    env,
-    homedir,
+  const rawProfile = env.OPENCLAW_PROFILE?.trim();
+  const profile = normalizeProfileName(rawProfile);
+  const hasInvalidProfileEnv = Boolean(
+    rawProfile && rawProfile.toLowerCase() !== "default" && !profile,
   );
-  const profile = normalizeProfileName(env.OPENCLAW_PROFILE);
+  const hasExplicitStateDir = Boolean(env.OPENCLAW_STATE_DIR?.trim());
+  const profileStateDir =
+    hasInvalidProfileEnv && hasExplicitStateDir
+      ? undefined
+      : resolveProfileStateDir(rawProfile || "default", env, homedir);
   const legacyStateDir = path.join(resolveRequiredOsHomeDir(env, homedir), ".openclaw");
   const standaloneAgent = path.join(legacyStateDir, "agent");
   const ownsStandaloneAgent =
-    (!profile && path.resolve(resolveStateDir(env, homedir)) === path.resolve(legacyStateDir)) ||
+    (!profile &&
+      !hasInvalidProfileEnv &&
+      path.resolve(resolveStateDir(env, homedir)) === path.resolve(legacyStateDir)) ||
     (params.configuredAgentDir !== undefined &&
       path.resolve(params.configuredAgentDir) === path.resolve(standaloneAgent));
   return {
-    ...(profile
+    ...(profile && profileStateDir
       ? {
           profileWorkspace: path.join(
             path.dirname(profileStateDir),

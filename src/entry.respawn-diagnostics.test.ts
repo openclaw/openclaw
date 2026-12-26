@@ -218,3 +218,40 @@ it("rejects malformed admission argv before runtime recovery or respawn", async 
   const compileCache = await import("./entry.compile-cache.js");
   expect(compileCache.enableOpenClawCompileCache).not.toHaveBeenCalled();
 });
+
+it.each([[["--profile", "bad name", "status"]], [["status", "--container"]]])(
+  "rejects invalid arguments %j without crashing on an invalid OPENCLAW_PROFILE",
+  async (args) => {
+    boundary.mode = "none";
+    boundary.trace = false;
+    vi.stubEnv("OPENCLAW_PROFILE", "my profile");
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_WORKSPACE_DIR", undefined);
+    process.argv = [process.execPath, "/fixture/openclaw/dist/entry.js", ...args];
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await import("./entry.js");
+
+    expect(process.exitCode).toBe(2);
+    expect(process.env.OPENCLAW_PROFILE).toBeUndefined();
+  },
+);
+
+it("replaces an invalid OPENCLAW_PROFILE with an explicit --profile", async () => {
+  boundary.mode = "none";
+  boundary.trace = false;
+  vi.stubEnv("OPENCLAW_PROFILE", "my profile");
+  vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+  process.argv = [
+    process.execPath,
+    "/fixture/openclaw/dist/entry.js",
+    "--profile",
+    "work",
+    "--version",
+  ];
+
+  await import("./entry.js");
+
+  expect(process.env.OPENCLAW_PROFILE).toBe("work");
+});

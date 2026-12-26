@@ -19,6 +19,7 @@ import {
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
 import { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
+import { withoutFileLogging } from "../logging/state.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
@@ -38,7 +39,11 @@ import {
   shouldSkipPluginCommandRegistration,
 } from "./command-registration-policy.js";
 import { resolveCliStartupPolicy as resolveCliStartupPolicyForArgv } from "./command-startup-policy.js";
-import { maybeRunCliInContainer, parseCliContainerArgs } from "./container-target.js";
+import {
+  maybeRunCliInContainer,
+  parseCliContainerArgs,
+  resolveActiveCliContainerTarget,
+} from "./container-target.js";
 import { tryRunGatewayServiceUpdateCapabilityProbe } from "./daemon-cli/update-capability.js";
 import { withCliFailureContext } from "./failure-context.js";
 import { shouldStartLocalOnboarding } from "./fresh-install-config.js";
@@ -56,7 +61,13 @@ import {
 } from "./json-output-mode.js";
 import { requestExitAfterOneShotOutput } from "./one-shot-exit.js";
 import { tryOutputPrecomputedCommandHelp } from "./precomputed-help.js";
-import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
+import {
+  applyCliProfileEnv,
+  dropInvalidCliProfileEnv,
+  parseCliProfileArgs,
+  resolveCliProfileEnvError,
+  resolveGatewayProfileEnvError,
+} from "./profile.js";
 import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors.js";
 import { getSubCliEntriesCore } from "./program/subcli-descriptors.js";
 import {
@@ -598,6 +609,11 @@ export async function runCli(
   if (await tryRunUpdateAdmissionBeforeStartup(originalInvocation)) {
     return;
   }
+  const activeContainer = resolveActiveCliContainerTarget(originalArgv);
+  const containerDispatchActive = activeContainer.ok && activeContainer.container !== null;
+  if (containerDispatchActive) {
+    dropInvalidCliProfileEnv();
+  }
   const builtInMachineOutput = resolveBuiltInMachineOutput(originalInvocation);
   const invoke = (resumeCapture?: () => void) =>
     withConsoleLogsRoutedToStderrForJson(
@@ -614,6 +630,7 @@ export async function runCli(
                     ...options,
                     runtimeRecoveryEnv,
                     builtInMachineOutput,
+                    containerDispatchActive,
                     harnessCleanup,
                     resumeCapture,
                     serviceInstallation,
@@ -680,6 +697,7 @@ async function runCliWithPreparedOutputMode(
   options: {
     additionalStartupTrace?: ReturnType<typeof createGatewayDispatchStartupTrace>;
     builtInMachineOutput: boolean;
+    containerDispatchActive: boolean;
     harnessCleanup?: CliHarnessCleanup;
     resumeCapture?: () => void;
     onGatewayResourcesSettled: (outcome: "drained" | "retained") => void;
@@ -688,11 +706,8 @@ async function runCliWithPreparedOutputMode(
   },
 ) {
   const startupTrace = createGatewayDispatchStartupTrace(originalArgv, "cli.main");
-  const earlyProfile = parseCliProfileArgs(originalArgv);
-  if (earlyProfile.ok && earlyProfile.profile) {
-    applyCliProfileEnv({ profile: earlyProfile.profile });
-  }
   const originalInvocation = resolveCliArgvInvocation(originalArgv);
+  const parsedContainer = parseCliContainerArgs(originalArgv);
   let consoleCaptureInstalled = false;
   const installConsoleCapture = async () => {
     if (consoleCaptureInstalled) {
@@ -708,7 +723,32 @@ async function runCliWithPreparedOutputMode(
       await configureGatewayStartupTraceConsoleFormatting(options.additionalStartupTrace);
     }
   };
-  const parsedContainer = parseCliContainerArgs(originalArgv);
+  const earlyProfile = parseCliProfileArgs(originalArgv);
+  let profileEnvError: string | null = null;
+  if (!earlyProfile.ok || !parsedContainer.ok) {
+    dropInvalidCliProfileEnv();
+  } else if (
+    isGatewayRunInvocationArgv(originalArgv) &&
+    !originalInvocation.hasHelpOrVersion &&
+    !options.containerDispatchActive
+  ) {
+    const isDevReset =
+      !earlyProfile.profile && resolveGatewayRunPreBootstrapOptions(originalArgv)?.reset;
+    profileEnvError = isDevReset ? resolveCliProfileEnvError() : resolveGatewayProfileEnvError();
+  }
+  if (profileEnvError) {
+    dropInvalidCliProfileEnv();
+    await installConsoleCapture();
+    await configureStartupTraces();
+    withoutFileLogging(() => console.error(`[openclaw] ${profileEnvError}`));
+    reportLauncherUsageError(2);
+    process.exitCode = 2;
+    return;
+  }
+  if (earlyProfile.ok && earlyProfile.profile) {
+    dropInvalidCliProfileEnv();
+    applyCliProfileEnv({ profile: earlyProfile.profile });
+  }
   if (!parsedContainer.ok) {
     await installConsoleCapture();
     await configureStartupTraces();

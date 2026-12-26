@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { prepareDoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
+import { isFileLoggingSuppressed } from "../logging/state.js";
 import {
   finalizeDebugProxyCaptureAsync,
   initializeDebugProxyCaptureAsync,
@@ -11,6 +12,7 @@ import { ExitError } from "../runtime.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
+import * as containerTarget from "./container-target.js";
 import { runCliWithExitFinalization } from "./one-shot-exit.js";
 
 const startup = vi.hoisted(() => ({
@@ -24,6 +26,17 @@ const startup = vi.hoisted(() => ({
   schemas: { incompatible: [], indeterminate: [] },
   prepareDoctorDatabasePreflight: vi.fn<typeof prepareDoctorDatabasePreflight>(),
   runDoctorHealthFlow: vi.fn(),
+  reportLauncherUsageError: vi.fn(),
+  selectGatewayRunEnvironment: vi.fn(async () => {}),
+}));
+
+vi.mock("./gateway-cli/pre-bootstrap.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./gateway-cli/pre-bootstrap.js")>()),
+  selectGatewayRunEnvironment: startup.selectGatewayRunEnvironment,
+}));
+vi.mock("../update/launcher-usage-error.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../update/launcher-usage-error.js")>()),
+  reportLauncherUsageError: startup.reportLauncherUsageError,
 }));
 
 vi.mock("../commands/doctor-database-preflight.js", () => ({
@@ -92,6 +105,7 @@ describe("runCli environment and passive startup", () => {
     "OPENCLAW_UPDATE_IN_PROGRESS",
     "OPENCLAW_PROFILE",
     "OPENCLAW_STATE_DIR",
+    "OPENCLAW_WORKSPACE_DIR",
     "OPENCLAW_CONFIG_PATH",
     "OPENCLAW_CONTAINER",
     "OPENCLAW_CLI_CONTAINER_BYPASS",
@@ -117,6 +131,121 @@ describe("runCli environment and passive startup", () => {
 
   afterEach(() => {
     envSnapshot.restore();
+  });
+
+  it.each([
+    [["gateway", "run"], undefined],
+    [["--profile", "work", "gateway"], undefined],
+    [["gateway", "--dev", "--reset"], undefined],
+    [["gateway", "run"], "workspace-only"],
+  ])(
+    "ends a launcher Gateway start once for an invalid OPENCLAW_PROFILE: %j (override: %s)",
+    async (args, override) => {
+      setTestEnvValue("OPENCLAW_PROFILE", "my profile");
+      deleteTestEnvValue("OPENCLAW_STATE_DIR");
+      deleteTestEnvValue("OPENCLAW_WORKSPACE_DIR");
+      if (override === "workspace-only") {
+        setTestEnvValue("OPENCLAW_WORKSPACE_DIR", tempDirs.make("cli-ws-only-"));
+      }
+      const originalExitCode = process.exitCode;
+      let suppressedDuringError = false;
+      const stderr = vi.spyOn(console, "error").mockImplementation(() => {
+        suppressedDuringError = isFileLoggingSuppressed();
+      });
+      try {
+        await runCli(["node", "openclaw", ...args]);
+        expect(process.exitCode).toBe(2);
+      } finally {
+        process.exitCode = originalExitCode;
+      }
+      expect(startup.reportLauncherUsageError.mock.calls).toEqual([[2]]);
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringContaining('Invalid OPENCLAW_PROFILE "my profile"'),
+      );
+      expect(suppressedDuringError).toBe(true);
+      expect(startup.route).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [["gateway", "run"], false],
+    [["--profile", "work", "gateway"], true],
+    [["--profile", "work", "gateway", "--dev", "--reset"], true],
+  ])(
+    "preserves Gateway starts with an explicit OPENCLAW_STATE_DIR despite an invalid OPENCLAW_PROFILE: %j",
+    async (args, replacesProfile) => {
+      setTestEnvValue("OPENCLAW_PROFILE", "my profile");
+      deleteTestEnvValue("OPENCLAW_WORKSPACE_DIR");
+      const stateDir = tempDirs.make("cli-explicit-state-");
+      setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
+      startup.selectGatewayRunEnvironment.mockRejectedValueOnce(new Error("state dir admission"));
+      await expect(runCli(["node", "openclaw", ...args])).rejects.toThrow("state dir admission");
+      expect(startup.reportLauncherUsageError).not.toHaveBeenCalled();
+      expect(startup.selectGatewayRunEnvironment).toHaveBeenCalledOnce();
+      expect(process.env.OPENCLAW_STATE_DIR).toBe(stateDir);
+      expect(process.env.OPENCLAW_PROFILE).toBe(replacesProfile ? "work" : "my profile");
+    },
+  );
+
+  it("preserves container dispatch for an invalid OPENCLAW_PROFILE", async () => {
+    setTestEnvValue("OPENCLAW_PROFILE", "my profile");
+    using containerSpy = vi
+      .spyOn(containerTarget, "maybeRunCliInContainer")
+      .mockReturnValueOnce({ handled: true, exitCode: 0 });
+    await runCli(["node", "openclaw", "--container", "demo", "gateway", "run"]);
+    expect(containerSpy).toHaveBeenCalledOnce();
+    expect(process.env.OPENCLAW_PROFILE).toBeUndefined();
+    expect(startup.reportLauncherUsageError).not.toHaveBeenCalled();
+  });
+
+  it("rejects an invalid OPENCLAW_PROFILE for a bypassed container gateway run", async () => {
+    setTestEnvValue("OPENCLAW_PROFILE", "my profile");
+    setTestEnvValue("OPENCLAW_CONTAINER", "demo");
+    setTestEnvValue("OPENCLAW_CLI_CONTAINER_BYPASS", "1");
+    const originalExitCode = process.exitCode;
+    let suppressedDuringError = false;
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {
+      suppressedDuringError = isFileLoggingSuppressed();
+    });
+    try {
+      await runCli(["node", "openclaw", "gateway", "run"]);
+      expect(process.exitCode).toBe(2);
+    } finally {
+      process.exitCode = originalExitCode;
+    }
+    expect(startup.reportLauncherUsageError.mock.calls).toEqual([[2]]);
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('Invalid OPENCLAW_PROFILE "my profile"'),
+    );
+    expect(suppressedDuringError).toBe(true);
+  });
+
+  it.each(["OPENCLAW_STATE_DIR", "OPENCLAW_WORKSPACE_DIR"])(
+    "leaves a dev reset with an explicit %s to the Gateway despite an invalid OPENCLAW_PROFILE",
+    async (key) => {
+      setTestEnvValue("OPENCLAW_PROFILE", "my profile");
+      deleteTestEnvValue("OPENCLAW_STATE_DIR");
+      deleteTestEnvValue("OPENCLAW_WORKSPACE_DIR");
+      setTestEnvValue(key, tempDirs.make("cli-dev-reset-"));
+      startup.selectGatewayRunEnvironment.mockRejectedValueOnce(new Error("reset admission"));
+      await expect(runCli(["node", "openclaw", "gateway", "--dev", "--reset"])).rejects.toThrow(
+        "reset admission",
+      );
+      expect(startup.reportLauncherUsageError).not.toHaveBeenCalled();
+      expect(startup.selectGatewayRunEnvironment).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ opts: { force: false, reset: true } }),
+      );
+    },
+  );
+
+  it.each([
+    [["--profile", "bad name", "gateway", "run"], "Invalid --profile"],
+    [["gateway", "run", "--container"], "--container requires a value"],
+  ])("reports invalid arguments before an invalid OPENCLAW_PROFILE: %j", async (args, message) => {
+    setTestEnvValue("OPENCLAW_PROFILE", "my profile");
+    await expect(runCli(["node", "openclaw", ...args])).rejects.toThrow(message);
+    expect(startup.reportLauncherUsageError.mock.calls).toEqual([[1]]);
+    expect(process.env.OPENCLAW_PROFILE).toBeUndefined();
   });
 
   it("defers capture before update, Doctor, and proxy dispatch with debug capture enabled", async () => {

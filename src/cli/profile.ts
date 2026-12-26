@@ -115,6 +115,33 @@ function selectPairCodeProfile(
   return { ok: true, profile: codeProfile, argv };
 }
 
+function readInvalidProfileEnv(env: NodeJS.ProcessEnv): string | null {
+  const profile = normalizeOptionalString(env.OPENCLAW_PROFILE);
+  return profile && !isValidProfileName(profile) ? profile : null;
+}
+
+export function dropInvalidCliProfileEnv(env: NodeJS.ProcessEnv = process.env): void {
+  if (readInvalidProfileEnv(env)) {
+    delete env.OPENCLAW_PROFILE;
+  }
+}
+
+export function resolveCliProfileEnvError(env: NodeJS.ProcessEnv = process.env): string | null {
+  return normalizeOptionalString(env.OPENCLAW_WORKSPACE_DIR)
+    ? null
+    : resolveGatewayProfileEnvError(env);
+}
+
+export function resolveGatewayProfileEnvError(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (normalizeOptionalString(env.OPENCLAW_STATE_DIR)) {
+    return null;
+  }
+  const profile = readInvalidProfileEnv(env);
+  return profile
+    ? `Invalid OPENCLAW_PROFILE ${JSON.stringify(profile)} (use up to 64 letters, numbers, "_" or "-", starting with a letter or number). Correct or unset it.`
+    : null;
+}
+
 export function applyCliProfileEnv(params: {
   profile: string;
   env?: NodeJS.ProcessEnv;

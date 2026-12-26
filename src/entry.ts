@@ -8,14 +8,23 @@ import {
   watchCliRespawnParent,
 } from "../node-runtime-recovery.mjs";
 import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
-import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
-import { hasFlag, isRootHelpInvocation } from "./cli/argv.js";
-import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
+import { normalizeRootHelpTargetArgv, resolveCliArgvInvocation } from "./cli/argv-invocation.js";
+import { hasFlag, isRootHelpInvocation, normalizeRootNoColorArgv } from "./cli/argv.js";
+import {
+  parseCliContainerArgs,
+  resolveActiveCliContainerTarget,
+  resolveCliContainerTarget,
+} from "./cli/container-target.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { CliArgumentError } from "./cli/expected-cli-error.js";
 import { shouldPreserveGatewayProcessArgv } from "./cli/gateway-run-argv.js";
 import { tryOutputPrecomputedCommandHelp } from "./cli/precomputed-help.js";
-import { applyCliProfileEnv, parseCliProfileArgs } from "./cli/profile.js";
+import {
+  applyCliProfileEnv,
+  dropInvalidCliProfileEnv,
+  parseCliProfileArgs,
+  resolveCliProfileEnvError,
+} from "./cli/profile.js";
 import { isNativeHookRelayArgv } from "./cli/respawn-policy.js";
 import {
   isUpdateAdmissionInvocation,
@@ -57,6 +66,7 @@ const ENTRY_WRAPPER_PAIRS = [
 ] as const;
 
 async function writeCapturedCliArgumentError(message: string): Promise<void> {
+  dropInvalidCliProfileEnv();
   const { loadCliDotEnv } = await import("./cli/dotenv.js");
   loadCliDotEnv();
   await configureGatewayStartupTraceConsoleFormatting(gatewayEntryStartupTrace);
@@ -146,6 +156,7 @@ async function runEntryMain(): Promise<void> {
   process.argv = normalizeWindowsArgv(process.argv);
   const earlyProfile = parseCliProfileArgs(process.argv);
   if (earlyProfile.ok && earlyProfile.profile) {
+    dropInvalidCliProfileEnv();
     applyCliProfileEnv({ profile: earlyProfile.profile });
   }
   const startupEnv = { ...fsSafeEnvInput(process.env) };
@@ -272,6 +283,14 @@ async function runEntryMain(): Promise<void> {
   }
 }
 
+async function normalizeHelpArgv(argv: string[]): Promise<string[]> {
+  const { shouldUseRootHelpFastPath } = await import("./cli/run-main-policy.js");
+  const normalized = normalizeRootHelpTargetArgv(normalizeRootNoColorArgv(argv));
+  return !resolveCliContainerTarget(argv) && shouldUseRootHelpFastPath(normalized)
+    ? [...argv.slice(0, 2), "--help"]
+    : normalized;
+}
+
 export async function tryHandleRootHelpFastPath(argv: string[]): Promise<boolean> {
   const env = process.env;
   if (
@@ -385,14 +404,30 @@ export async function runMainOrRootHelp(
         requestExitAfterOneShotOutput(defaultRuntime, exitCode);
         return;
       }
-      if (await tryHandleRootHelpFastPath(argv)) {
+      const activeContainer = resolveActiveCliContainerTarget(argv);
+      const containerDispatchActive = activeContainer.ok && activeContainer.container !== null;
+      const profileEnvError = containerDispatchActive ? null : resolveCliProfileEnvError();
+      let helpArgv = argv;
+      if (containerDispatchActive || profileEnvError) {
+        dropInvalidCliProfileEnv();
+      }
+      if (profileEnvError) {
+        helpArgv = await normalizeHelpArgv(argv);
+      }
+      if (await tryHandleRootHelpFastPath(helpArgv)) {
         await flushEntryStartupTraceForEarlyReturn(argv);
         requestExitAfterOneShotOutput(defaultRuntime);
         return;
       }
-      if (await tryHandlePrecomputedCommandHelpFastPath(argv)) {
+      if (await tryHandlePrecomputedCommandHelpFastPath(helpArgv)) {
         await flushEntryStartupTraceForEarlyReturn(argv);
         requestExitAfterOneShotOutput(defaultRuntime);
+        return;
+      }
+      if (profileEnvError) {
+        await writeCapturedCliArgumentError(profileEnvError);
+        process.exitCode = 2;
+        requestExitAfterOneShotOutput(defaultRuntime, 2);
         return;
       }
       const { runCli } = await gatewayEntryStartupTrace.measure(
