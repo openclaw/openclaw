@@ -41,6 +41,7 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
     await composer.fill("/stop");
     await composer.press("Enter");
   } else {
+    await page.waitForTimeout(750);
     await stop.click();
   }
   const abort = await gateway.waitForRequest("sessions.abort");

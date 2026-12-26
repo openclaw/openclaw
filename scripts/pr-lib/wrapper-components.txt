@@ -491,6 +491,7 @@ src/infra/database-engine/index-hint.ts
 src/infra/database-engine/json-values.ts
 src/infra/database-engine/observation.ts
 src/infra/database-engine/open.ts
+src/infra/database-engine/owned-read-snapshot.ts
 src/infra/database-engine/physical-facts-contract.ts
 src/infra/database-engine/physical-facts.ts
 src/infra/database-engine/physical-store-inspection.ts
@@ -550,6 +551,7 @@ src/agents/worktrees/run-lease-store.kernel.ts
 src/agents/worktrees/run-lease-store.ts
 src/agents/worktrees/run-lease.ts
 src/agents/worktrees/service-preparation.ts
+src/agents/worktrees/source-inspection-failures.ts
 src/agents/worktrees/storage-root.ts
 src/agents/worktrees/snapshot-exact-state.ts
 src/agents/worktrees/snapshot-index-objects.ts
@@ -1480,6 +1482,8 @@ src/infra/sqlite-wal-checksum.ts
 src/infra/sqlite-wal-filesystem.ts
 src/infra/sqlite-wal-reclamation.ts
 src/infra/sqlite-wal-split-brain.ts
+src/infra/sqlite-wal-tick.ts
+src/infra/sqlite-wal-tick.worker.ts
 src/infra/sqlite-wal-write-admission.ts
 src/infra/sqlite-wal.ts
 src/infra/sqlite-worker-admission-retry.ts
@@ -2684,6 +2688,7 @@ src/config/sessions/session-transcript-append-postimage.ts
 src/config/sessions/session-transcript-active-facts.ts
 src/config/sessions/session-transcript-fts.ts
 src/config/sessions/session-transcript-index-postgres.ts
+src/config/sessions/session-deleted-state-key.ts
 src/config/sessions/session-transcript-index.ts
 src/config/sessions/session-transcript-projection-append.ts
 src/config/sessions/session-transcript-projection-rebuild.ts
@@ -2989,6 +2994,7 @@ src/config/sessions/permission-selection.ts
 src/config/sessions/provider-review-store.ts
 src/config/sessions/session-accessor.sqlite-normalize.ts
 src/config/sessions/session-accessor.sqlite-parent-fork.ts
+src/config/sessions/session-parent-fork-completion.ts
 src/config/sessions/session-accessor.sqlite-replacement-worker.ts
 src/config/sessions/session-accessor.sqlite-visible-cursor.ts
 src/config/sessions/session-actor-memory-closed-turn.ts
@@ -3038,6 +3044,7 @@ src/config/sessions/session-actor-memory-turn-prepare.ts
 src/config/sessions/session-actor-memory-usage.ts
 src/config/sessions/session-actor-memory-worker-transcript.ts
 src/config/sessions/session-actor-memory.ts
+src/config/sessions/session-archive-undo.ts
 src/config/sessions/session-actor-phase.ts
 src/config/sessions/session-actor-receipt.ts
 src/config/sessions/session-actor-read-error.ts

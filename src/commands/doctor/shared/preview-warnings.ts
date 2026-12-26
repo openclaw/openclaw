@@ -516,6 +516,7 @@ export async function collectDoctorPreviewNotes(params: {
     const { collectOpenPolicyAllowFromWarnings, maybeRepairOpenPolicyAllowFrom } =
       await import("./open-policy-allowfrom.js");
     const allowFromScan = maybeRepairOpenPolicyAllowFrom(params.cfg);
+    warnings.push(...(allowFromScan.warnings ?? []));
     if (allowFromScan.changes.length > 0) {
       warnings.push(
         collectOpenPolicyAllowFromWarnings({

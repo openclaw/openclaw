@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { bindReplyAdmissionRelease } from "../../../auto-reply/reply/reply-turn-admission-lifecycle.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
@@ -18,11 +19,13 @@ import { convertToLlm } from "../../sessions/messages.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { killSessionSubagentRuns } from "../registry/subagent-control-kill.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { createSubagentRegistryRestorer } from "../registry/subagent-registry-restore.js";
 import {
   restoreSavedChildStatuses,
   settleSubagentCompletionInHistory,
+  waitForSubagentHistorySaves,
 } from "./subagent-completion-admission.store.js";
 import {
   armRequesterWake,
@@ -168,6 +171,34 @@ it("tells an idle parent's chat that a refused child result missed it, without t
     await expectIdleParentNotice(scope);
   }));
 
+it.each([
+  {
+    name: "a stall",
+    error: "the agent made no progress, so OpenClaw stopped it",
+    status: "killed: the agent made no progress, so OpenClaw stopped it",
+  },
+  { name: "another stop", error: "subagent run terminated", status: "killed" },
+])("saves why a child was stopped for the parent's next turn: $name", ({ error, status }) =>
+  withOpenClawTestState({ label: "child-status-stopped" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = {
+      ...completedChild(scope),
+      endedReason: "subagent-killed" as const,
+    };
+    child.execution = { ...child.execution, outcome: { status: "error", error } };
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    await settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "direct", error: refusal },
+    });
+    const [saved] = await customRows(scope, "subagent-completion");
+    expect(String(saved?.content).split("\n")).toContainEqual(
+      expect.stringMatching(new RegExp(`run child-run\\): ${status}$`)),
+    );
+  }),
+);
+
 it("saves an expired announce without exposing the task or implying an AI service sign-in failure", () =>
   withOpenClawTestState({ label: "child-status-notice-announce" }, async (state) => {
     const scope = await seedRequester(state);
@@ -222,6 +253,105 @@ it.each(["delete", "private completion", "private input", "incognito"] as const)
       expect(saved?.content).toContain("PARSER FIXED");
     }),
 );
+
+it.each(["write", "lookup"] as const)(
+  "makes Stop wait for a save held up in its %s, then leaves the result out",
+  (stage) =>
+    withOpenClawTestState({ label: "child-status-stop" }, async (state) => {
+      const scope = await seedRequester(state);
+      await SessionManager.openAsync(scope);
+      const child = completedChild(scope);
+      child.delivery = { status: "pending" };
+      seedSubagentCompletionOwner({ subagent: child });
+      const saving = createDeferred();
+      const releaseSave = createDeferred();
+      const append = sessionAccessor.appendSessionTranscriptReport;
+      const lookup = sessionEntryRead.readSessionEntryReadOnlyInWorker;
+      using observers = new DisposableStack();
+      if (stage === "write") {
+        observers.use(
+          vi
+            .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+            .mockImplementationOnce(async (...args) => {
+              saving.resolve();
+              await releaseSave.promise;
+              return append(...args);
+            }),
+        );
+      } else {
+        observers.use(
+          vi
+            .spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker")
+            .mockImplementationOnce(async (...args) => {
+              saving.resolve();
+              await releaseSave.promise;
+              return lookup(...args);
+            }),
+        );
+      }
+      const save = settleSubagentCompletionInHistory({ subagent: child });
+      await saving.promise;
+      let stopped = false;
+      const onSaveWait = vi.fn();
+      const stopping = killSessionSubagentRuns({
+        cfg: {},
+        sessionKey: scope.sessionKey,
+        agentId: scope.agentId,
+        onSaveWait,
+      }).finally(() => {
+        stopped = true;
+      });
+      try {
+        await vi.waitFor(
+          () => expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("not_required"),
+          { timeout: 30_000 },
+        );
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 50);
+        });
+        expect(stopped).toBe(false);
+        expect(onSaveWait).toHaveBeenCalledTimes(stage === "write" ? 1 : 0);
+      } finally {
+        releaseSave.resolve();
+        await Promise.allSettled([save, stopping]);
+      }
+      await expect(save).resolves.toBe(false);
+      await expect(stopping).resolves.toMatchObject({ status: "ok", unaddedResults: 1 });
+      expect(await customRows(scope, "subagent-completion")).toEqual([]);
+    }),
+);
+
+it("waits for a result that a refused group delivery is still saving", () =>
+  withOpenClawTestState({ label: "child-status-group-save" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    const saving = createDeferred();
+    const releaseSave = createDeferred();
+    const append = sessionAccessor.appendSessionTranscriptReport;
+    using observer = vi.spyOn(sessionAccessor, "appendSessionTranscriptReport");
+    observer.mockImplementationOnce(async (...args) => {
+      saving.resolve();
+      await releaseSave.promise;
+      return append(...args);
+    });
+    const settling = settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "direct", error: refusal },
+    });
+    await saving.promise;
+    let waited = false;
+    const waiting = waitForSubagentHistorySaves([child.runId]).then(() => {
+      waited = true;
+    });
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(waited).toBe(false);
+    releaseSave.resolve();
+    await Promise.all([settling, waiting]);
+  }));
 
 function setPendingGeneration(runId: string, generation: number) {
   return updateCompletionOwner(runId, (current) => ({

@@ -192,8 +192,7 @@ export async function startOtelServiceWithHostUsage(
         Parameters<typeof emitTrustedDiagnosticEventWithPrivateData>[0],
         { type: "worker.request" | "diagnostic.phase.completed" }
       >,
-      data: OtelDiagnosticEventPrivateData &
-        Required<Pick<OtelDiagnosticEventPrivateData, "postgres">>,
+      data: OtelDiagnosticEventPrivateData,
     ) {
       listener({ ...event, seq: 1, ts: Date.now() }, { trusted: true }, data);
     },

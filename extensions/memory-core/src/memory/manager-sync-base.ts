@@ -757,8 +757,9 @@ export abstract class MemoryManagerSyncBase {
     alias?: string,
     sourcesOverride?: MemorySource[],
     excludedSessionPaths?: readonly string[],
+    excludedMemoryPaths?: readonly string[],
   ): MemorySourceFilter {
     const sources = sourcesOverride ?? Array.from(this.sources);
-    return buildMemorySourceFilter(alias, sources, excludedSessionPaths);
+    return buildMemorySourceFilter(alias, sources, excludedSessionPaths, excludedMemoryPaths);
   }
 }

@@ -69,8 +69,9 @@ For [oMLX](/providers/omlx), set `provider: "omlx"` and an embedding model ID fr
 Changing the embedding provider, model, provider settings, sources, scope,
 chunking, or tokenizer can make the existing index incompatible.
 
-- **Scope-only change:** the next memory search rebuilds the index before it
-  returns results. This can re-embed content and incur provider costs.
+- **Scope-only change:** the next memory search starts a background rebuild
+  and returns indexed notes that are still in scope. This can re-embed content
+  and incur provider costs.
 - **Any other change:** vector search pauses with a warning until you rebuild.
 
 Inspect with `openclaw memory status --index --agent <id>`. Rebuild with
