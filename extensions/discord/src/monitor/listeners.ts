@@ -623,7 +623,13 @@ export class DiscordThreadUpdateListener {
         }
         const threadName = "name" in data && typeof data.name === "string" ? data.name : undefined;
         if (threadName) {
-          await renameDiscordThreadSessions({ cfg: this.cfg, threadId, threadName });
+          try {
+            await renameDiscordThreadSessions({ cfg: this.cfg, threadId, threadName });
+          } catch (err) {
+            logger.warn(danger(`discord thread title update failed: ${String(err)}`), {
+              threadId,
+            });
+          }
         }
         if (this.rejoinClaims.has(threadId)) {
           return;

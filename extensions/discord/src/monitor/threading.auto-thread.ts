@@ -11,6 +11,7 @@ import {
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { ChannelType, createThread, getChannelMessage } from "../internal/discord.js";
 import { resolveDiscordMessageChannelId } from "./message-channel-info.js";
+import { renameDiscordThreadSessions } from "./thread-session-rename.js";
 import { resolveDiscordReplyDeliveryPlan, sanitizeDiscordThreadName } from "./threading.starter.js";
 import type {
   DiscordAutoThreadContext,
@@ -109,7 +110,7 @@ export function resolveDiscordAutoThreadContext(params: {
 
   return {
     createdThreadId,
-    ...(normalizeOptionalString(params.createdThreadName)
+    ...(inheritsDistinctParent && normalizeOptionalString(params.createdThreadName)
       ? { createdThreadName: normalizeOptionalString(params.createdThreadName) }
       : {}),
     From: `${params.channel}:channel:${createdThreadId}`,
@@ -295,6 +296,27 @@ export async function maybeCreateDiscordAutoThread(
           await client.rest.patch(Routes.channel(createdId), {
             body: { name: nextName },
           });
+          if (params.groupScope !== "main") {
+            for (let attempt = 0; attempt < 15; attempt += 1) {
+              const renamed = await renameDiscordThreadSessions({
+                cfg,
+                threadId: createdId,
+                threadName: nextName,
+              }).catch((err: unknown) => {
+                logVerbose(
+                  `discord: autoThread session rename failed for ${createdId}: ${String(err)}`,
+                );
+                return 0;
+              });
+              if (renamed > 0) {
+                break;
+              }
+              await new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, 2_000);
+                timer.unref?.();
+              });
+            }
+          }
         } catch (err) {
           logVerbose(`discord: autoThread rename failed for ${createdId}: ${String(err)}`);
         }

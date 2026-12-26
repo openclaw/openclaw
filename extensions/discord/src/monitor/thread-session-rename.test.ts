@@ -1,6 +1,9 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { renameDiscordThreadSessions } from "./thread-session-rename.js";
+import {
+  consumePendingDiscordThreadName,
+  renameDiscordThreadSessions,
+} from "./thread-session-rename.js";
 
 type ResolveStorePath = typeof import("openclaw/plugin-sdk/session-store-runtime").resolveStorePath;
 
@@ -72,6 +75,9 @@ describe("renameDiscordThreadSessions", () => {
       topicName: "Slow nightly backup",
     });
     expect(store["agent:main:discord:channel:111"].topicName).toBeUndefined();
+    expect(hoisted.prepareSessionEntryPatch).toHaveBeenCalledWith(
+      expect.objectContaining({ preserveActivity: true }),
+    );
   });
 
   it("updates the title on a later manual rename", async () => {
@@ -82,10 +88,12 @@ describe("renameDiscordThreadSessions", () => {
     expect(store[MATCHED_KEY].topicName).toBe("New name");
   });
 
-  it("is a silent no-op when no session exists for the thread", async () => {
+  it("remembers the name when the rename arrives before the first session write", async () => {
     setupStore({});
     expect(await rename("Slow nightly backup")).toBe(0);
     expect(hoisted.prepareSessionEntryPatch).not.toHaveBeenCalled();
+    expect(consumePendingDiscordThreadName(THREAD_ID)).toBe("Slow nightly backup");
+    expect(consumePendingDiscordThreadName(THREAD_ID)).toBeUndefined();
   });
 
   it("does not write for empty or unchanged names", async () => {

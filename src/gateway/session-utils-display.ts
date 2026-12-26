@@ -39,8 +39,10 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
   }
   const parsed = parseGroupKey(key);
   const isGroupSession = isGroupOrChannelDisplaySession(entry, parsed);
-  const groupTitle = isGroupSession ? buildGroupDisplayTitle(entry ?? {}) : undefined;
   const channel = sessionDeliveryChannel(entry) ?? parsed?.channel;
+  const groupTitle = isGroupSession
+    ? buildGroupDisplayTitle({ ...(entry ?? {}), provider: channel })
+    : undefined;
   if (groupTitle !== undefined && channel !== "x") {
     return groupTitle;
   }
@@ -52,7 +54,7 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
     origin.chatType === "direct" &&
     origin.threadId != null &&
     normalizeOptionalString(entry?.topicName) !== undefined
-      ? buildGroupDisplayTitle({ topicName: entry?.topicName })
+      ? buildGroupDisplayTitle({ provider: "telegram", topicName: entry?.topicName })
       : undefined;
   if (privateTelegramTopicTitle !== undefined) {
     return privateTelegramTopicTitle;

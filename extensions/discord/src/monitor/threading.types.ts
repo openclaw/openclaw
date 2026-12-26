@@ -79,4 +79,5 @@ export type MaybeCreateDiscordAutoThreadParams = {
   combinedBody: string;
   cfg: OpenClawConfig;
   agentId: string;
+  groupScope?: "main" | "per-group";
 };

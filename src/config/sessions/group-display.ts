@@ -5,6 +5,7 @@ import {
 import { normalizeHyphenSlug } from "@openclaw/normalization-core/string-normalization";
 
 export function buildGroupDisplayTitle(params: {
+  provider?: string;
   subject?: string;
   topicName?: string;
   groupChannel?: string;
@@ -14,7 +15,7 @@ export function buildGroupDisplayTitle(params: {
   const topicName = normalizeOptionalString(params.topicName);
   const groupChannel = normalizeOptionalString(params.groupChannel);
   const space = normalizeOptionalString(params.space);
-  if (topicName) {
+  if (topicName && normalizeOptionalLowercaseString(params.provider) === "discord") {
     return [subject && !subject.startsWith("#") ? subject : undefined, topicName]
       .filter(Boolean)
       .join(" / ");
@@ -23,7 +24,7 @@ export function buildGroupDisplayTitle(params: {
     const channelLabel = groupChannel.startsWith("#") ? groupChannel : `#${groupChannel}`;
     return space ? `${space} ${channelLabel}` : channelLabel;
   }
-  return subject ?? space;
+  return [subject ?? space, topicName].filter(Boolean).join(" / ") || undefined;
 }
 
 export function buildGroupDisplayName(params: {
@@ -38,9 +39,13 @@ export function buildGroupDisplayName(params: {
   const providerKey = normalizeOptionalLowercaseString(params.provider) ?? "group";
   const groupChannel = normalizeOptionalString(params.groupChannel);
   const space = normalizeOptionalString(params.space);
-  const subject = buildGroupDisplayTitle({ subject: params.subject, topicName: params.topicName });
+  const subject = buildGroupDisplayTitle({
+    provider: params.provider,
+    subject: params.subject,
+    topicName: params.topicName,
+  });
   const detail =
-    (normalizeOptionalString(params.topicName)
+    (providerKey === "discord" && normalizeOptionalString(params.topicName)
       ? subject
       : groupChannel && space
         ? `${space}${groupChannel.startsWith("#") ? "" : "#"}${groupChannel}`

@@ -26,12 +26,17 @@ const lifecycle = vi.hoisted(() => {
   const unbindThread = vi.fn();
   return {
     closeDiscordThreadSessions: vi.fn(async () => 1),
+    renameDiscordThreadSessions: vi.fn(async () => 1),
     unbindThread,
     getThreadBindingManager: vi.fn(() => ({ unbindThread })),
   };
 });
 vi.mock("./thread-session-close.js", () => ({
   closeDiscordThreadSessions: lifecycle.closeDiscordThreadSessions,
+}));
+vi.mock("./thread-session-rename.js", () => ({
+  renameDiscordThreadSessions: lifecycle.renameDiscordThreadSessions,
+  consumePendingDiscordThreadName: vi.fn(() => undefined),
 }));
 vi.mock("./thread-bindings.manager.js", () => ({
   getThreadBindingManager: lifecycle.getThreadBindingManager,
@@ -358,6 +363,22 @@ describe("Discord monitor dispatch", () => {
     });
     await update();
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejoins even when the thread title update fails", async () => {
+    const { client, fetch, logger } = createHarness();
+    lifecycle.renameDiscordThreadSessions.mockRejectedValueOnce(new Error("store unavailable"));
+    await client.dispatchGatewayEvent("THREAD_UPDATE", { ...thread(false), name: "Renamed" });
+    expect(lifecycle.renameDiscordThreadSessions).toHaveBeenCalledWith({
+      cfg: {},
+      threadId: "thread-42",
+      threadName: "Renamed",
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("discord thread title update failed"),
+      { threadId: "thread-42" },
+    );
   });
 
   it("keeps membership claims independent for two account clients", async () => {

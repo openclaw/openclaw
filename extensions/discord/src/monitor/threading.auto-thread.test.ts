@@ -15,6 +15,14 @@ vi.mock("openclaw/plugin-sdk/reply-dispatch-runtime", async (importOriginal) => 
   generateConversationLabel: generateConversationLabelMock,
 }));
 
+const { renameDiscordThreadSessionsMock } = vi.hoisted(() => ({
+  renameDiscordThreadSessionsMock: vi.fn(async () => 1),
+}));
+vi.mock("./thread-session-rename.js", () => ({
+  renameDiscordThreadSessions: renameDiscordThreadSessionsMock,
+  consumePendingDiscordThreadName: vi.fn(() => undefined),
+}));
+
 const postMock = vi.fn();
 const getMock = vi.fn();
 const patchMock = vi.fn();
@@ -73,6 +81,7 @@ beforeEach(() => {
   getMock.mockReset();
   patchMock.mockReset();
   generateConversationLabelMock.mockReset();
+  renameDiscordThreadSessionsMock.mockReset().mockResolvedValue(1);
 });
 
 function mockThreadCreation() {
@@ -128,6 +137,9 @@ describe("maybeCreateDiscordAutoThread", () => {
         "Channel: openclaw\n\nChannel description: OpenClaw development coordination and release planning\n\nMessage:\nNeed help with deploy rollout",
     });
     expectRestBodyField(patchMock, "name", "Deploy rollout summary");
+    expect(renameDiscordThreadSessionsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: "thread1", threadName: "Deploy rollout summary" }),
+    );
   });
 
   it("does not block thread creation while title summary is pending", async () => {
