@@ -404,10 +404,15 @@ it.each([0, 96])(
   },
 );
 
-it.each([1, 2])(
-  "confirms an understated near-limit command with %i PIDs before stopping a smaller peer",
-  async (count) => {
+it.each([
+  { count: 1, rss: 127 },
+  { count: 2, rss: 63 },
+  { count: 2, rss: 65 },
+])(
+  "confirms an understated command with $count PIDs at $rss kB each before stopping a smaller peer",
+  async ({ count, rss }) => {
     const peer = createDeferred<string>();
+    const tree = createDeferred<string>();
     procfs.readdir.mockImplementation(async (dir) =>
       count === 2 && dir === "/proc/100/task" ? ["100"] : [],
     );
@@ -418,14 +423,15 @@ it.each([1, 2])(
       if (file.startsWith("/proc/200/")) {
         return file.endsWith("/status") ? "VmRSS: 131 kB\n" : peer.promise;
       }
-      return file.endsWith("/status")
-        ? `VmRSS: ${Math.floor(127 / count)} kB\n`
-        : `rollup\nPss: ${132 / count} kB\n`;
+      return file.endsWith("/status") ? `VmRSS: ${rss} kB\n` : tree.promise;
     });
     const larger = watch(100);
     const smaller = watch(200);
     await vi.advanceTimersByTimeAsync(1000);
-    peer.resolve("rollup\nPss: 129 kB\n");
+    peer.resolve(`rollup\nPss: ${rss === 65 ? 131 : 129} kB\n`);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(smaller.onLimit).not.toHaveBeenCalled();
+    tree.resolve(`rollup\nPss: ${132 / count} kB\n`);
     await vi.advanceTimersByTimeAsync(0);
     expect(larger.onLimit).toHaveBeenCalledOnce();
     expect(smaller.onLimit).not.toHaveBeenCalled();

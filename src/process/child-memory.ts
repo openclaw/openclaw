@@ -524,10 +524,18 @@ function assess() {
           }
           const estimate = watch.usage[confirmedDimension];
           const limit = budget[confirmedDimension];
-          return (
+          if (
             estimate > confirmedLargest ||
             (estimate > 0 && estimate >= limit / 2 && estimate <= limit)
-          );
+          ) {
+            return true;
+          }
+          for (const charge of watch.snapshot.pids.values()) {
+            if (charge.exact === false && nearBudget(charge, budget)) {
+              return true;
+            }
+          }
+          return false;
         });
       }
       if (!confirmedDimension || needsRankConfirmation) {
