@@ -138,21 +138,27 @@ describe("handleAbortChat", () => {
       settled: ["run-1", true, true],
     },
   ])("tells the voice call how Stop settled when $label", async ({ runId, response, settled }) => {
-    const request = vi.fn(async () => {
+    const order: string[] = [];
+    const request = vi.fn(async (method: string) => {
+      order.push(method);
       if (response instanceof Error) {
         throw response;
       }
       return response;
     });
     const settle = vi.fn();
-    const beginTalkStop = vi.fn(() => settle);
+    const beginTalkStop = vi.fn(() => {
+      order.push("begin");
+      return settle;
+    });
     const host = makeAbortHost({
       client: createTestGatewayClient(request),
       chatRunId: runId ?? null,
       beginTalkStop,
     });
     await handleAbortChat(host, { preserveDraft: true, scope: runId ? undefined : "session" });
-    expect(beginTalkStop).toHaveBeenCalledExactlyOnceWith("agent:main");
+    expect(beginTalkStop).toHaveBeenCalledExactlyOnceWith("agent:main", runId ?? null);
+    expect(order[0]).toBe("begin");
     expect(settle).toHaveBeenCalledOnce();
     const [stoppedRunId, result] = settle.mock.calls[0]!;
     expect([stoppedRunId, result.ok, ...(result.ok ? [result.refreshHistory] : [])]).toEqual(
