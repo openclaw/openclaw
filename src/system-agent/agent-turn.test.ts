@@ -5,6 +5,7 @@ import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { listAgentEntries } from "../agents/agent-scope-config.js";
 import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
 import * as cliRunner from "../agents/cli-runner.js";
+import { extractToolResultText } from "../agents/embedded-agent-tool-results.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import { createSystemAgentTool } from "../agents/tools/system-agent-tool.js";
 import * as configModule from "../config/config.js";
@@ -171,6 +172,43 @@ afterEach(() => {
 });
 
 describe("runSystemAgentTurn", () => {
+  it.each(["embedded", "cli"])(
+    "hands unnamed setup to the host but keeps named help as a read in %s turns",
+    async (route) => {
+      const { session } = await createVerifiedSession(
+        defaultConfig(route === "cli" ? "claude-cli/claude-opus-4-8@claude-cli:ops" : undefined),
+      );
+      try {
+        for (const provider of ["fireworks", undefined]) {
+          const args = { action: "configure_model_provider", provider };
+          if (route === "cli") {
+            mockCliRunner().mockImplementationOnce(async ({ runId }) => {
+              const tool = createSystemAgentTool({ surface: "gateway" });
+              const result = extractToolResultText(await tool.execute("setup", args));
+              emitAgentEvent({
+                runId: expectDefined(runId, "missing CLI run id"),
+                stream: "tool",
+                data: { phase: "result", name: "mcp__openclaw", args, result },
+              });
+              return cliResult();
+            });
+          } else {
+            mocks.runEmbeddedAgent.mockImplementationOnce(async ({ systemAgentTool }) => {
+              const tool = createSystemAgentTool(expectDefined(systemAgentTool, "missing tool"));
+              await tool.execute("setup", args);
+              return { meta: { durationMs: 0, finalAssistantVisibleText: "ready" } };
+            });
+          }
+          const reply = await runSystemAgentTurn(turnParams(session));
+          expect(reply?.text).toBe("ready");
+          expect(reply?.directive).toEqual(provider ? undefined : { kind: "model-setup" });
+        }
+      } finally {
+        await cleanupSystemAgentSession(session);
+      }
+    },
+  );
+
   it.each(["embedded", "cli"])(
     "separates config errors and credential refusals in %s turns",
     async (route) => {

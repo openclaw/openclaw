@@ -358,8 +358,6 @@ export async function runSystemAgentTurn(
     if (!text) {
       throw new SystemAgentInferenceUnavailableError("agent-turn");
     }
-    // A rejected credential is absent from the surviving proposal. Replace
-    // model prose for this turn only, leaving approval and navigation intact.
     let reply = text;
     if (directiveRef.rejectedConfig?.credential === "corrected" && !directiveRef.current) {
       reply = "The corrected change is pending approval. Review it before saving.";

@@ -357,8 +357,6 @@ export function resolveModelProviderCapabilities(
       const capability = capabilities.get(provider);
       if (quickChoices.has(id)) {
         const configured = resolveConfiguredProviderCatalogBaseUrl(params.config, provider);
-        // Regional variants share the same key option. Connect preserves the
-        // URL, so only a different endpoint needs the regional setup wizard.
         if (
           configured &&
           isSetupKey(choice) &&
@@ -384,8 +382,6 @@ export function resolveModelProviderCapabilities(
       if (capability?.loginOptions?.some((option) => option.id === id)) {
         return "connect";
       }
-      // The Models card replaces only this endpoint's regional options.
-      // Its siblings in the same group may still need a region choice.
       return capability?.quickApiKeySetup &&
         loginOptions.get(provider)?.some((option) => option.id === id && option.requiresSetup)
         ? "configured"
@@ -465,8 +461,6 @@ export function resolveProviderChannelLoginChoice(
     matches: ProviderAuthChoiceMetadata[],
     byProvider = false,
   ): ProviderChannelLoginResolution => {
-    // A provider family can mix server discovery and account sign-in.
-    // Inspect app capabilities only for selected methods that need them.
     let capabilities: ReturnType<typeof resolveModelProviderCapabilities> | undefined;
     const choices = matches.flatMap((match) => {
       const choice = project(match);
@@ -477,8 +471,6 @@ export function resolveProviderChannelLoginChoice(
         capabilities ??= resolveModelProviderCapabilities(params);
         const surface = capabilities.setupSurface(match);
         if (setupKey && byProvider && surface === "configured") {
-          // Reuse the endpoint once for the whole provider. An explicit
-          // regional method still needs the wizard to change that endpoint.
           if (choice.methodId !== "api-key") {
             return [];
           }
@@ -508,8 +500,6 @@ export function resolveProviderChannelLoginChoice(
     return select(matches);
   }
   if (purpose === "model-setup") {
-    // Chat spellings and picker groups can span separate accounts. An exact
-    // provider owns setup, including local and cloud options on its own plugin.
     const id = raw.toLowerCase();
     const providers = metadata.filter((choice) => choice.providerId.toLowerCase() === id);
     if (providers.length) {
@@ -534,8 +524,6 @@ export function resolveProviderChannelLoginChoice(
         choice.providerId === params?.fallbackProviderId &&
         (!params?.fallbackPluginId || choice.pluginId === params.fallbackPluginId),
     );
-    // The auth alias index also contains retired choice IDs. They still
-    // identify one method, even when a different region is configured.
     const renamed = fallback.filter((choice) =>
       choice.deprecatedChoiceIds?.some((alias) => alias.toLowerCase() === id),
     );

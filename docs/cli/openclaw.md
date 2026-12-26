@@ -126,8 +126,10 @@ prompt. On the Gateway host, run
 intended agent's ID. Other agents can inherit credentials saved for `main`. Saving a key this way
 keeps your model selection. Completing a setup wizard can change it.
 
-If the Gateway already has the credential, use a [SecretRef](/gateway/secrets/secretref-contract).
-This example points Fireworks at a key in the Gateway’s shared secret store.
+To [rotate a key](/cli/models#replace-an-api-key), update the credential the agent uses.
+A saved profile or environment key can [take precedence](/auth-credential-semantics#which-credential-a-request-uses)
+over a new [SecretRef](/gateway/secrets/secretref-contract). This example points Fireworks at a key in
+the Gateway’s shared secret store. Check the active account after approval.
 
 ```text
 config set-ref models.providers.fireworks.apiKey store FIREWORKS_API_KEY provider default

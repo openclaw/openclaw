@@ -108,8 +108,6 @@ export async function resolveSystemAgentOperation(
     }
     throw new SystemAgentInferenceUnavailableError("planner");
   }
-  // Both planner fields can repeat private resolver details. Project the
-  // operation before logging either field or allowing a one-shot approval.
   const review = describeSystemAgentConfigApproval(planned);
   if (review && "unavailable" in review) {
     return { kind: "none", message: formatSystemAgentConfigApprovalRefusal(planned, review.retry) };

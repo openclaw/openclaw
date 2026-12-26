@@ -618,6 +618,11 @@ describe("openclaw tool", () => {
         ["directive:", "copy-only memory import"],
       ],
       [
+        { action: "configure_model_provider" },
+        { kind: "model-setup" },
+        ["directive:", "protected Models sign-in guidance"],
+      ],
+      [
         { action: "manage_model_accounts" },
         { kind: "model-accounts" },
         ["Nothing has changed yet"],

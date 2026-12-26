@@ -576,8 +576,6 @@ export class SystemAgentChatEngine {
         applied: false,
       };
     }
-    // A handoff cancels a staged write in either tool order. Keep the proposal
-    // for review until the model's accompanying text is safe to record.
     const proposed = this.inferenceRuntime.session.proposalRef.operation;
     if (loopReply.directive) {
       this.clearPendingProposals();
@@ -593,8 +591,6 @@ export class SystemAgentChatEngine {
     ) {
       const review = describeSystemAgentConfigApproval(proposed);
       if (!review || "unavailable" in review) {
-        // The Gateway still owns the decision, including preauthorized changes.
-        // Keep the proposal intact and replace only the unreviewable reply.
         if (this.options.operatorApprovalOnly) {
           return {
             text: "The Gateway will check this proposed configuration change.",
@@ -696,8 +692,6 @@ export class SystemAgentChatEngine {
       return await this.startWizard(this.wizard.startMemoryImport());
     }
     if (recordedOperation.kind === "model-setup") {
-      // Starting generic setup retires the previous proposal. A named lookup
-      // is a read, so decorateReply repeats the pending approval question.
       if (!recordedOperation.provider) {
         this.clearPendingProposals();
       }

@@ -4,6 +4,7 @@ import {
   resolveProviderEntryApiKeyProfileReference,
   shouldPreferExplicitConfigApiKeyAuth,
 } from "../agents/model-auth-provider-config.js";
+import { resolveApiKeyForProviderCore } from "../agents/model-auth-provider.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -421,6 +422,35 @@ it("resolves an installed provider alias to its canonical key path and protected
   );
   expect(message).toContain("inherit credentials saved for `main`");
   expect(message).not.toContain("plugin install");
+});
+
+it("explains why a saved profile can still win after a provider SecretRef is saved", async () => {
+  const provider = "fireworks";
+  const profileId = "fireworks:existing";
+  const cfg: OpenClawConfig = {
+    models: {
+      providers: {
+        fireworks: {
+          baseUrl: "https://models.example.test/v1",
+          models: [],
+          apiKey: { source: "store", provider: "default", id: "SAVED_KEY" },
+        },
+      },
+    },
+  };
+  const reply = guidance(provider, cfg);
+  const selected = await resolveApiKeyForProviderCore({
+    cfg,
+    provider,
+    store: {
+      version: 1,
+      profiles: { [profileId]: { type: "api_key", provider, key: "synthetic-original" } },
+    },
+  });
+  expect(selected.profileId).toBe(profileId);
+  expect(reply).toContain("saved profile or environment key can take precedence");
+  expect(reply).toContain("update the credential in use");
+  expect(reply).not.toMatch(/synthetic-original|SAVED_KEY|fireworks:existing/u);
 });
 
 it("keeps an alias with its own key separate from the shared account", async () => {

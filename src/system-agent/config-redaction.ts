@@ -621,7 +621,6 @@ export function isSystemAgentConfigTextTarget(path: string, value: string): bool
   if (metadata.isSecretTargetPath(tokens)) {
     return false;
   }
-  // Walk the parsed path so a quoted key containing dots stays one segment.
   const parts = tokens.map(String);
   let schema = asSchemaObject(metadata.schema.schema);
   for (const part of parts) {
@@ -629,7 +628,6 @@ export function isSystemAgentConfigTextTarget(path: string, value: string): bool
   }
   const type = schema?.type;
   if (type === undefined) {
-    // A union of resolver objects has no top-level type but cannot accept text.
     return !isConfigSchemaStructuredValueMismatch(metadata.schema, parts, value);
   }
   return type === "string" || (Array.isArray(type) && type.includes("string"));
@@ -836,8 +834,6 @@ function describeConfigApproval(
       provider: operation.provider ?? "default",
       id: operation.id,
     };
-    // An explicit reference stays private even if the planner picked a
-    // destination whose schema doesn't recognize a SecretRef.
     if (!isReviewableConfigSecretRef(ref)) {
       return hiddenTarget();
     }

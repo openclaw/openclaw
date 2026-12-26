@@ -45,14 +45,11 @@ function setupAlias(
     ) {
       return "ambiguous";
     }
-    // Some endpoint-specific auth aliases name a provider in another plugin.
     const [pluginId, other] = lookup.metadataSnapshot.owners.providers.get(owner) ?? [];
     return pluginId && !other
       ? { fallbackProviderId: owner, fallbackPluginId: pluginId }
       : "ambiguous";
   }
-  // Catalog aliases share model names. Only an explicit auth alias above
-  // can share sign-in across different endpoints or APIs.
   const [pluginId, other] = lookup.metadataSnapshot.owners.modelCatalogProviders.get(id) ?? [];
   if (other) {
     return "ambiguous";
@@ -106,8 +103,6 @@ function signInSteps(choices: ProviderChannelLoginChoice[]): string {
   return steps.join(" ");
 }
 
-// A configured key can name a saved profile even without an explicit auth mode.
-// Check the same binding as the credential writer without reading the profile store.
 function hasKeyBinding(config: OpenClawConfig | undefined, id: string): boolean {
   const { providerConfig, ref } = resolveProviderConfigSecretInput(config, id);
   return (ref ?? providerConfig?.apiKey) !== undefined;
@@ -131,13 +126,10 @@ function providerSteps(input: string): string {
   const lookup = { config, metadataSnapshot, includeUntrustedWorkspacePlugins: false };
   const alias = setupAlias(id, lookup, official?.id);
   const result = resolveProviderChannelLoginChoice(
-    // Qualified login references contain a case-sensitive manifest choice id.
     input.includes("/") ? input : id,
     {
       ...lookup,
       ...(typeof alias === "string" ? {} : alias),
-      // A matching choice id from another service cannot claim a configured
-      // endpoint or a missing official provider.
       providerOnly: Boolean(
         configured ||
         official ||
@@ -153,8 +145,6 @@ function providerSteps(input: string): string {
   if (result.status === "resolved" || result.status === "ambiguous") {
     const choices = result.status === "resolved" ? [result.choice] : result.choices;
     const [key, secondKey] = choices.filter((choice) => choice.quickApiKeySetup);
-    // A family can group separate local and cloud providers. Only name a
-    // credential destination when every option agrees on the same owner.
     if (
       !key ||
       secondKey ||
@@ -166,8 +156,6 @@ function providerSteps(input: string): string {
       return signInSteps(choices);
     }
     const { providerId } = key;
-    // Config writes are case-sensitive. Login and runtime can select different
-    // entries when multiple keys normalize to the same provider.
     const [stored, duplicate] = matches(providerId);
     if (duplicateRequest || duplicate) {
       return "Multiple provider entries match. Check their endpoints in Settings → Models before choosing where to sign in.";
@@ -178,8 +166,6 @@ function providerSteps(input: string): string {
     const method = configured?.auth;
     const auth = method && method !== "api-key" ? method : stored && providers?.[stored]?.auth;
     if (auth && auth !== "api-key") {
-      // Onboarding uses the exact setup-token method. Regional API key
-      // choices can also mention tokens and must not replace a pinned token.
       const matching = choices.filter((choice) =>
         auth === "oauth"
           ? choice.mode === "chat" || choice.mode === "sign-in"
@@ -196,12 +182,10 @@ function providerSteps(input: string): string {
     const path = formatConcreteConfigPath(["models", "providers", stored ?? providerId, "apiKey"]);
     const reference =
       stored || isBuiltInModelProviderOverlayId(providerId)
-        ? ` To reuse a saved key across the Gateway, set \`${path}\` to its SecretRef.`
+        ? ` A saved profile or environment key can take precedence over a new SecretRef. To rotate a key, update the credential in use. For a shared Gateway key, set \`${path}\` to its SecretRef.`
         : "";
     return `${signInSteps(choices)}${reference} For masked input on the Gateway host, run \`openclaw models auth paste-api-key --provider ${providerId} --agent AGENT_ID\`. Replace AGENT_ID with the intended agent’s id. Other agents can inherit credentials saved for \`main\`.`;
   }
-  // A saved URL can outlive the official plugin. Only independent endpoints
-  // should bypass the canonical provider's install and policy checks.
   if (alias === "endpoint" && official?.id !== id) {
     return "This connection needs its own endpoint. Check the provider’s endpoint and credential source in Settings → Models before changing its key.";
   }

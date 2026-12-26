@@ -96,6 +96,48 @@ describe("SystemAgentChatEngine operations", () => {
     expect(runAgentTurn).not.toHaveBeenCalled();
   });
 
+  it.each(["host", "tool"])(
+    "retires a %s proposal when the assistant starts unnamed model setup",
+    async (origin) => {
+      const apply = vi.fn<typeof nativeExecuteOperation>(async () => ({ applied: false }));
+      mockApprovedOperation(apply);
+      const runAgentTurn = vi.fn<SystemAgentTurnRunner>(
+        async ({ surface, session, approvalArmed }) => {
+          const directiveRef: { current?: SystemAgentTurnDirective } = {};
+          const tool = createSystemAgentTool({
+            surface,
+            approvalArmed,
+            directiveRef,
+            proposalRef: session.proposalRef,
+          });
+          await tool.execute("setup", { action: "configure_model_provider" });
+          return { text: "Here are your choices.", directive: directiveRef.current };
+        },
+      );
+      const engine = createEngine({ runAgentTurn });
+      if (origin === "host") {
+        engine.propose({ kind: "gateway-stop" });
+      } else {
+        runAgentTurn.mockImplementationOnce(async ({ surface, session }) => {
+          const tool = createSystemAgentTool({ surface, proposalRef: session.proposalRef });
+          await tool.execute("stage", { action: "gateway_stop" });
+          return { text: "Please review the change." };
+        });
+        await engine.handle("prepare a change");
+      }
+      expect(engine.getPendingOperatorProposal()?.operation.kind).toBe("gateway-stop");
+      const reply = await engine.handle("show me the provider choices");
+      expect(reply.question).toBeUndefined();
+      expect(engine.getPendingOperatorProposal()).toBeNull();
+      expect(reply.text).toContain("Settings → Models");
+      expect(engine.decorateRejoinReply({ text: "", action: "none" }).question).toBeUndefined();
+      runAgentTurn.mockResolvedValueOnce({ text: "No pending change." });
+      expect((await engine.handle("yes")).text).toContain("No pending change");
+      expect(runAgentTurn.mock.calls.at(-1)?.[0].approvalArmed).toBe(false);
+      expect(apply).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps a utility-only agent handoff in setup", async () => {
     const agentId = "helper";
     const engine = createEngine({
@@ -143,6 +185,7 @@ describe("SystemAgentChatEngine operations", () => {
 
   it.each([
     ["model setup", 0, "select Connect", undefined],
+    ["show me the provider choices", 1, "select Connect", undefined],
     ["configure model provider fireworks", 0, "Fireworks", undefined],
     ["help me set up Fireworks AI", 1, "Fireworks", "fireworks-ai"],
     ["connect kilo", 0, "--provider kilocode ", undefined],

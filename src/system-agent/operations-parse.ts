@@ -312,8 +312,6 @@ export function parseSystemAgentOperation(input: string): SystemAgentOperation {
   if (connect?.id) {
     const id = connect.id.toLowerCase();
     if (!connect.prefix && !connect.suffix) {
-      // A one-shot CLI may have no active Gateway snapshot. Resolve the same
-      // manifests as provider setup before treating an ambiguous name as a channel.
       const config = selectLiveRuntimeConfig();
       const { owners } = loadManifestMetadataSnapshot({ config });
       if (

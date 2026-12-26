@@ -62,6 +62,7 @@ export type SystemAgentToolDirectiveRef = {
 
 export type SystemAgentToolDirective =
   | SystemAgentNavigationOperation
+  | Extract<SystemAgentOperation, { kind: "model-setup" }>
   | { kind: "template-operation"; operation: SystemAgentTemplateOperation }
   | { kind: "approved-operation"; operation: SystemAgentOperation };
 
@@ -70,6 +71,13 @@ const SYSTEM_AGENT_APPROVAL_MISMATCH_PREFIX = "approval-mismatch:";
 const SYSTEM_AGENT_PROPOSAL_CONFLICT_PREFIX = "proposal-conflict:";
 const SYSTEM_AGENT_DIRECTIVE_PREFIX = "directive:";
 const SYSTEM_AGENT_APPROVED_OPERATION_PREFIX = `${SYSTEM_AGENT_DIRECTIVE_PREFIX}approved-operation:`;
+
+function toolHandoff(operation: SystemAgentOperation, operatorApprovalOnly = false) {
+  if (operation.kind === "model-setup") {
+    return !operation.provider && !operatorApprovalOnly ? operation : null;
+  }
+  return isSystemAgentNavigationOperation(operation) ? operation : null;
+}
 
 export function resolveSystemAgentDirectiveTransition(params: {
   args: Record<string, unknown>;
@@ -92,7 +100,7 @@ export function resolveSystemAgentDirectiveTransition(params: {
     ) {
       return { kind: "approved-operation", operation };
     }
-    return isSystemAgentNavigationOperation(operation) ? operation : null;
+    return toolHandoff(operation);
   } catch {
     return null;
   }
@@ -130,8 +138,6 @@ function recordConfigCorrection(
   turn: SystemAgentToolDirectiveRef | undefined,
   operation: SystemAgentOperation,
 ) {
-  // Only a later accepted edit can correct a rejection. Keep model prose
-  // private even after a valid correction to a credential.
   if (
     (operation.kind === "config-set" || operation.kind === "config-set-ref") &&
     turn?.rejectedConfig?.invalidPath === operation.path
@@ -333,8 +339,6 @@ function requireParam(params: Record<string, unknown>, name: string): string {
 
 function requireConfigWritePath(params: Record<string, unknown>, value?: string): string {
   const configPath = requireParam(params, "path");
-  // The tool already separated the value from the path. Preserve literal text,
-  // but never propose a CLI builder as a key or a preview as a typed setting.
   const literal = value?.includes("--") && isSystemAgentConfigTextTarget(configPath, value);
   const error = configWriteFlagError(configPath, literal ? undefined : value);
   if (error) {
@@ -600,8 +604,6 @@ export function createSystemAgentTool(options: SystemAgentToolOptions): AnyAgent
     ].join(" "),
     parameters: SystemAgentToolSchema,
     prepareArguments(args) {
-      // Embedded validation can reject a credential before execute runs.
-      // Protect this turn without copying its arguments into proposal state.
       if (
         options.directiveRef &&
         isRecord(args) &&
@@ -636,7 +638,7 @@ export function createSystemAgentTool(options: SystemAgentToolOptions): AnyAgent
           {},
         );
       }
-      const directive = isSystemAgentNavigationOperation(operation) ? operation : null;
+      const directive = toolHandoff(operation, options.operatorApprovalOnly);
       if (directive) {
         if (options.operatorApprovalOnly) {
           return textResult(SYSTEM_AGENT_OPERATOR_NAVIGATION_HANDOFF, {});
@@ -661,15 +663,17 @@ export function createSystemAgentTool(options: SystemAgentToolOptions): AnyAgent
                   ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host chat now starts guided local Gateway configuration with the user. Tell the user the Gateway setup questions come next; never ask for or repeat a credential yourself.`
                   : directive.kind === "memory-import"
                     ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host chat now starts guided copy-only memory import with the user. Tell the user the detected local-agent memory choices come next; do not describe steps yourself.`
-                    : directive.kind === "open-tui"
-                      ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host now hands the user over to their normal agent. Say goodbye briefly.`
-                      : directive.target === "channels"
-                        ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host now opens channel setup${directive.channel ? ` for ${directive.channel}` : ""}. Tell the user the channel setup questions come next.`
-                        : directive.target === "search"
-                          ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host now opens masked terminal web search setup. Tell the user the terminal wizard comes next.`
-                          : directive.target === "gateway"
-                            ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host now opens masked terminal Gateway setup. Tell the user the terminal wizard comes next.`
-                            : `${SYSTEM_AGENT_DIRECTIVE_PREFIX} ${directive.target} setup cannot run inside OpenClaw because it may change the active inference route. Tell the user to exit OpenClaw and run \`openclaw onboard\`.`,
+                    : directive.kind === "model-setup"
+                      ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host returns protected Models sign-in guidance next. Nothing has changed; do not ask for provider credentials or describe steps yourself.`
+                      : directive.kind === "open-tui"
+                        ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host now hands the user over to their normal agent. Say goodbye briefly.`
+                        : directive.target === "channels"
+                          ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host now opens channel setup${directive.channel ? ` for ${directive.channel}` : ""}. Tell the user the channel setup questions come next.`
+                          : directive.target === "search"
+                            ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host now opens masked terminal web search setup. Tell the user the terminal wizard comes next.`
+                            : directive.target === "gateway"
+                              ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host now opens masked terminal Gateway setup. Tell the user the terminal wizard comes next.`
+                              : `${SYSTEM_AGENT_DIRECTIVE_PREFIX} ${directive.target} setup cannot run inside OpenClaw because it may change the active inference route. Tell the user to exit OpenClaw and run \`openclaw onboard\`.`,
           {},
         );
       }
