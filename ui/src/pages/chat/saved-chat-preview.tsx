@@ -4,20 +4,31 @@ import { LoadingSkeleton } from "../../components/solid/loading-skeleton.tsx";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { peekPrewarmedChatSnapshot } from "./chat-snapshot-prewarm.ts";
 import { resetThreadPresentation } from "./components/chat-thread-interactions.ts";
 import { ChatThread } from "./components/chat-thread-view.tsx";
 import { createChatTranscript } from "./components/chat-transcript-controller.ts";
 import type { ChatRouteData } from "./route-loader.ts";
 import { projectChatAvatarSources } from "./session-message-cache.ts";
 import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-events.ts";
+import { resolveChatSnapshotScopeKey } from "./session-snapshot-key.ts";
 
 const PREVIEW_PANE_ID = "saved-chat-preview";
 
 export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "preview" }> }) {
-  const gateway = projectGateway(useApplication().gateway);
-  const refused = createMemo<boolean>(
-    (previous) => previous === true || Boolean(gateway.read().snapshot.lastErrorAuthReason),
-  );
+  const application = useApplication();
+  const gateway = projectGateway(application.gateway);
+  const retired = createMemo<boolean>((previous) => {
+    const { lastErrorAuthReason, client } = gateway.read().snapshot;
+    const { cacheKey } = props.data;
+    return (
+      previous === true ||
+      Boolean(lastErrorAuthReason) ||
+      !cacheKey.startsWith(
+        `${resolveChatSnapshotScopeKey({ settings: application.gateway.connection, client })}\u0000`,
+      )
+    );
+  });
   const [retiredKey, setRetiredKey] = createSignal<string>();
   const transcript = createChatTranscript(() => PREVIEW_PANE_ID);
   onSettled(() => {
@@ -30,6 +41,9 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
         setRetiredKey(cacheKey);
       }
     });
+    if (peekPrewarmedChatSnapshot()?.cacheKey !== props.data.cacheKey) {
+      setRetiredKey(props.data.cacheKey);
+    }
     const composer = bootComposerElement();
     const unqueue = () => composer?.removeAttribute("data-submit-queued");
     unqueue();
@@ -50,7 +64,7 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
         composer
         header={false}
         renderContent={() => (
-          <Show when={!refused() && retiredKey() !== props.data.cacheKey}>
+          <Show when={!retired() && retiredKey() !== props.data.cacheKey}>
             <div class="chat saved-chat-preview" data-saved-chat-preview="">
               <ChatThread
                 transcript={transcript}

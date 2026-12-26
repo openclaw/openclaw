@@ -189,6 +189,7 @@ export function readShellView(host: ShellViewHost) {
   const mergedChatChrome =
     !initialGatewayConnection &&
     !host.routeState.routeFailed &&
+    !host.routeState.renderedPreview &&
     shouldMergeChatChrome({
       mobileNavLayout,
       routeId: activeRoute,

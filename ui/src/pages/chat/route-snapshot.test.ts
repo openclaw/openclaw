@@ -333,6 +333,7 @@ it.each([
       kind: "preview",
       sessionKey: sessionRouteKey,
     });
+    expect(selectShellRouteState(router.getState()).committedPreview).toBe(true);
     const resolves = request.mock.calls.filter(([method]) => method === "sessions.resolve");
     expect(resolves).toHaveLength(1);
     expect(resolves[0]?.[1]).toEqual({
@@ -345,5 +346,6 @@ it.each([
     await vi.dynamicImportSettled();
     expect(router.getState().matches[0]?.data).toMatchObject(expected);
     expect(router.getState().matches[0]?.data).not.toHaveProperty("sessionResolutionFromCache");
+    expect(selectShellRouteState(router.getState()).committedPreview).toBe(false);
   },
 );

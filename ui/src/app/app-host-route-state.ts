@@ -7,12 +7,19 @@ export type ShellRouteState = {
   routeId?: RouteId;
   routeFailed?: boolean;
   renderedSessionKey?: string | null;
+  renderedPreview?: boolean;
   location?: RouteLocation;
   committedRouteId?: RouteId;
   committedLocation?: RouteLocation;
   committedSessionKey?: string;
+  committedPreview?: boolean;
   sessionUrlPending?: boolean;
 };
+
+function isPreviewRouteData(routeId: RouteId, data: unknown): boolean {
+  // SAFETY: Chat and Dashboard share the canonical session route loader.
+  return isSessionRouteId(routeId) && (data as ChatRouteData | undefined)?.kind === "preview";
+}
 
 function sessionFromRouteData(
   routeId: RouteId,
@@ -47,6 +54,10 @@ export function selectShellRouteState(routerState: RouterState<RouteId>): ShellR
     committedRouteId: committedMatch?.routeId,
     committedLocation: committedMatch?.location,
     committedSessionKey,
+    renderedPreview: match !== undefined && isPreviewRouteData(match.routeId, match.data),
+    committedPreview:
+      committedMatch !== undefined &&
+      isPreviewRouteData(committedMatch.routeId, committedMatch.data),
     sessionUrlPending:
       routerState.pendingMatches.length > 0 ||
       Boolean(committedSession?.canonicalLocationReady) ||
@@ -59,9 +70,11 @@ export function equalShellRouteState(previous: ShellRouteState, next: ShellRoute
     previous.routeId === next.routeId &&
     previous.routeFailed === next.routeFailed &&
     previous.renderedSessionKey === next.renderedSessionKey &&
+    previous.renderedPreview === next.renderedPreview &&
     sameRouteLocation(previous.location, next.location) &&
     previous.committedRouteId === next.committedRouteId &&
     sameRouteLocation(previous.committedLocation, next.committedLocation) &&
-    previous.committedSessionKey === next.committedSessionKey
+    previous.committedSessionKey === next.committedSessionKey &&
+    previous.committedPreview === next.committedPreview
   );
 }

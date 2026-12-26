@@ -451,6 +451,14 @@ suite.define(() => {
           "Budget review",
           2,
         );
+        await page.locator(".topbar-nav-toggle").click();
+        await page.locator(".shell-nav").filter({ visible: true }).waitFor();
+        expect(
+          await page
+            .locator(".shell-nav")
+            .evaluate((element) => element.closest("[inert]") === null),
+        ).toBe(true);
+        expect(await preview.isVisible()).toBe(true);
         const answer = { ok: false, candidates: [row, other] };
         await gateway.setMethodResponse("sessions.resolve", answer);
         await gateway.resolveDeferred("sessions.resolve", answer);
