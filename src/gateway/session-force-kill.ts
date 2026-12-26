@@ -37,7 +37,7 @@ export type SessionForceKillResult =
 function collectSubagentTree(sessionKey: string) {
   const keys = new Set([sessionKey]);
   const runs = new Set<SubagentRunRecord>();
-  for (let grew = true; grew; ) {
+  for (let grew = true; grew;) {
     grew = false;
     for (const entry of subagentRuns.values()) {
       if (

@@ -13,7 +13,9 @@ export const sessionForceKillHandlers: GatewayRequestHandlers = {
   "sessions.forceKill": async (options) => {
     const { params, respond, context } = options;
     const requestAuthority = readGatewayRequestMutationAuthority(options);
-    if (!assertValidParams(params, validateSessionsForceKillParams, "sessions.forceKill", respond)) {
+    if (
+      !assertValidParams(params, validateSessionsForceKillParams, "sessions.forceKill", respond)
+    ) {
       return;
     }
     const cfg = context.getRuntimeConfig();
