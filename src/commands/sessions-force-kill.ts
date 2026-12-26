@@ -66,7 +66,7 @@ export async function sessionsForceKillCommand(
     [
       `Force-killed session ${sanitizeTerminalText(result.sessionKey)}.`,
       `Turns ended: ${result.turnsAborted}. Queued messages dropped: ${result.queuedCancelled}. Subagents told to stop: ${result.subagentsSignalled}.`,
-      `Finished subagent results not yet in the chat: ${result.resultsPending}. Cleanup drops them in the background.`,
+      `Finished subagent results not yet in the chat: ${result.resultsPending}. Cleanup tries to drop them in the background.`,
       ...(result.turnsFinishing > 0
         ? [
             "A turn could not be ended because it is already finishing. The session takes new messages once it finishes. If it stays stuck, restart the Gateway.",

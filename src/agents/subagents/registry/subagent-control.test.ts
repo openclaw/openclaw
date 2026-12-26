@@ -2440,13 +2440,16 @@ describe("killSubagentRunAdmin", () => {
       ...owner,
       ...pendingCompletion(Date.now() - 1_000),
     });
-    publishSystemEventStoreResolver(() => run.requesterStorePath ?? storePath);
+    publishSystemEventStoreResolver(
+      () => run.controllerStorePath ?? run.requesterStorePath ?? storePath,
+    );
     onTestFinished(() => publishSystemEventStoreResolver(undefined));
     const earlierStore = await addRun(
       runFixture("force-kill-earlier-store", {
         ...owner,
         ...pendingCompletion(Date.now() - 1_000),
         requesterStorePath: "/other/store.sqlite",
+        controllerStorePath: "/other/store.sqlite",
       }),
     );
 

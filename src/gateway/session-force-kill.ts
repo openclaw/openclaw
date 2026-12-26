@@ -5,15 +5,12 @@ import {
   isUndeliveredSubagentResult,
   listUndeliveredSubagentResults,
 } from "../agents/subagents/registry/subagent-control-drop-results.js";
-import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
-import { resolveControllerSessionKey } from "../agents/subagents/registry/subagent-registry-read-topology.js";
-import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
+import { collectSessionSubagentTree } from "../agents/subagents/registry/subagent-session-tree.js";
 import { markSubagentsStopping } from "../agents/subagents/registry/subagent-stop-mark.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { isSystemEventStoreCurrent } from "../infra/system-event-ownership.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../sessions/session-controller.state.js";
 import {
@@ -21,7 +18,6 @@ import {
   stopSession,
   type SessionControllerStopCapture,
 } from "../sessions/session-controller.stop.js";
-import { isDashboardSessionKey } from "../sessions/session-key-utils.js";
 import { resolveSessionStoreKey } from "./session-store-key.js";
 
 const log = createSubsystemLogger("gateway/force-kill");
@@ -44,54 +40,6 @@ export type SessionForceKillResult = {
   cleanup: Promise<void>;
 };
 
-function controllerAgentId(entry: SubagentRunRecord): string | undefined {
-  const agentId =
-    parseAgentSessionKey(resolveControllerSessionKey(entry))?.agentId ?? entry.requesterAgentId;
-  return agentId ? normalizeAgentId(agentId) : undefined;
-}
-
-function isControllerStoreCurrent(entry: SubagentRunRecord): boolean {
-  const storePath = entry.controllerSessionKey?.trim()
-    ? entry.controllerStorePath
-    : entry.requesterStorePath;
-  return (
-    storePath === undefined ||
-    isSystemEventStoreCurrent(
-      resolveControllerSessionKey(entry),
-      storePath,
-      controllerAgentId(entry),
-    )
-  );
-}
-
-function collectSubagentTree(sessionKey: string, agentId: string | undefined) {
-  const keys = new Set([sessionKey]);
-  const runs = new Set<SubagentRunRecord>();
-  const belongs = (entry: SubagentRunRecord) => {
-    const controller = resolveControllerSessionKey(entry);
-    return controller === sessionKey
-      ? (!agentId || controllerAgentId(entry) === agentId) && isControllerStoreCurrent(entry)
-      : keys.has(controller);
-  };
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const entry of subagentRuns.values()) {
-      if (!runs.has(entry) && belongs(entry) && !isDashboardSessionKey(entry.childSessionKey)) {
-        runs.add(entry);
-        keys.add(entry.childSessionKey);
-        grew = true;
-      }
-    }
-  }
-  const live = [...runs].filter((entry) => entry.execution.status !== "terminal");
-  return {
-    runs,
-    live,
-    liveKeys: new Set([sessionKey, ...live.map((entry) => entry.childSessionKey)]),
-    roots: [...runs].filter((entry) => resolveControllerSessionKey(entry) === sessionKey),
-  };
-}
-
 export function forceKillSession(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -107,7 +55,7 @@ export function forceKillSession(params: {
     sessionKey: params.sessionKey,
     storeAgentId: agentId,
   });
-  const tree = collectSubagentTree(sessionKey, agentId);
+  const tree = collectSessionSubagentTree({ key: sessionKey, agentId });
   const candidates = captureSessionControllerStopCandidates().filter(
     (candidate) =>
       [...tree.liveKeys].some((key) => candidate.aliases.has(key)) &&
