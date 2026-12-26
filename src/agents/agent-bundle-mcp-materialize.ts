@@ -63,6 +63,7 @@ import {
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { neutralizePromptControlMarkers } from "./sanitize-for-prompt.js";
 import type { AnyAgentTool } from "./tools/common.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 const MAX_MCP_SERVER_INSTRUCTIONS_CHARS = 2_000;
 
@@ -434,10 +435,15 @@ export async function materializeBundleMcpToolsForRun(params: {
       if (!runtime.sessionKey) {
         return invoke();
       }
+      const caller = getGatewayToolCallerIdentity();
       return runWithMcpElicitationHandler(
         createMcpClientElicitationHandler({
           sessionKey: runtime.sessionKey,
           agentId: params.agentId,
+          runId:
+            caller?.sessionKey === runtime.sessionKey
+              ? caller.operationalRunInstance?.runId
+              : undefined,
           delivery: params.questionDelivery,
           prepareResourceContext:
             runtime.isRequesterScopedServer?.(serverName) && !appRequester

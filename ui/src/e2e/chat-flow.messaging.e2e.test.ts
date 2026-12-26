@@ -25,6 +25,7 @@ import {
   requireRecord,
   requireString,
 } from "./chat-flow.test-support.ts";
+import { questionRecord, showQuestion } from "./question-flow.test-support.ts";
 import { openProgressHomeDock } from "./session-progress-home.test-support.ts";
 import { openHomeFullPage } from "./sidebar-navigation.test-support.ts";
 
@@ -66,6 +67,79 @@ const userPrecedesReply = (
   );
 
 suite.define(() => {
+  it("keeps the first streamed response below a typed question answer", async () => {
+    const { page, gateway } = await chatFixture(suite, {
+      historyMessages: [],
+      deferredMethods: ["chat.send"],
+    });
+    await page.goto(`${suite.server.baseUrl}chat`);
+    await sendMessage(page, "Start the copy");
+    const runId = await runIdFrom(gateway);
+    await emitSession(
+      gateway,
+      timedText("user", "Start the copy"),
+      "initial-user",
+      1,
+      sessionState([runId], true, "running"),
+      { clientRunId: runId },
+    );
+    await gateway.resolveDeferred("chat.send", { runId, status: "started" });
+    await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+    await showQuestion(page, gateway, {
+      ...questionRecord("copy-question", { question: "How long should copies be kept?" }),
+      sessionKey: "agent:main:main",
+      runId,
+    });
+    const answerText = "45 days, please";
+    await gateway.deferNext("chat.send");
+    await chatComposer(page).fill(answerText);
+    await chatComposer(page).press("Enter");
+    await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
+    const answerRequest = requireRecord((await gateway.getRequests("chat.send"))[1]?.params);
+    expect(answerRequest).toMatchObject({ message: answerText });
+    const answerId = requireString(answerRequest.idempotencyKey, "answer request");
+    await emitSession(
+      gateway,
+      timedText("user", answerText),
+      "typed-answer",
+      2,
+      sessionState([runId], true, "running"),
+      { clientRunId: answerId },
+    );
+    await expectCount(page.locator(".chat-group.user", { hasText: answerText }), 1);
+    const message = persistedText("user", answerText, {
+      id: "typed-answer",
+      idempotencyKey: `${answerId}:user`,
+      seq: 2,
+      steerTargetRunId: runId,
+    });
+    await emitSession(gateway, message, "typed-answer", 2, sessionState([runId], true, "running"), {
+      clientRunId: answerId,
+    });
+    await gateway.resolveDeferred("chat.send", { runId: answerId, status: "started" });
+    await gateway.emitGatewayEvent("question.resolved", {
+      id: "copy-question",
+      status: "answered",
+      answers: { answers: {} },
+    });
+    await emitDelta(gateway, runId, "I kept the copies you asked for.");
+    await streamingText(page, "I kept the copies you asked for.").waitFor();
+    if (captureUiProofEnabled) {
+      await page.screenshot({
+        path: path.join(suite.artifactDir, "typed-answer-order.png"),
+        animations: "disabled",
+      });
+    }
+    expect(
+      await userPrecedesReply(
+        page,
+        answerText,
+        ".chat-bubble.streaming",
+        "I kept the copies you asked for.",
+      ),
+    ).toBe(true);
+  });
+
   it("shows only recoverable cancelled messages in the Home dock and full page", async () => {
     const sessionKey = "agent:main:main";
     const otherKey = "agent:main:other";

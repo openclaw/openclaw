@@ -9,6 +9,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
+import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { log as embeddedAgentLog } from "../embedded-agent-runner/logger.js";
 import {
@@ -138,6 +139,243 @@ describe("gateway harness questions", () => {
       cleanup();
     }),
   );
+  it.each(["acknowledged", "response lost"] as const)(
+    "waits for the accepted typed answer's run marker before resuming the asking run (%s)",
+    async (response) => {
+      const sessionKey = "agent:main:answer-order";
+      const answer = createDeferred<Answer & { resolutionId: string }>();
+      const markerRelease = createDeferred();
+      const gatewayCall = gatewayStub({
+        "question.request": (params) => ({ id: (params as { id: string }).id }),
+        "question.waitAnswer": () => answer.promise,
+        "question.resolve": (params) => {
+          const { answers, resolutionId } = params as {
+            answers: Answer["answers"];
+            resolutionId: string;
+          };
+          const result = { status: "answered" as const, answers, resolutionId };
+          answer.resolve(result);
+          if (response === "response lost") {
+            throw new Error("connection lost after acceptance");
+          }
+          return result;
+        },
+      });
+      const confirm = vi.fn(async () => {
+        await markerRelease.promise;
+      });
+      const sourceRecorder = {
+        persistApproved: async () => undefined,
+        confirmSteerTargetRunIdForPersistence: confirm,
+      } as unknown as UserTurnTranscriptRecorder;
+      const delivered = vi.fn();
+      const run = startQuestion(sessionKey, gatewayCall, delivered, { runId: "asking-run" });
+      let resumed = false;
+      void run.then(() => {
+        resumed = true;
+      });
+      let claimed: Promise<boolean> | undefined;
+      try {
+        await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+        claimed = claimPendingAgentQuestionAnswer({ sessionKey, text: "Continue", sourceRecorder });
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith("asking-run"));
+        expect(resumed).toBe(false);
+        markerRelease.resolve();
+        await expect(claimed).resolves.toBe(true);
+        await expect(run).resolves.toEqual(answerResult("Continue"));
+      } finally {
+        markerRelease.resolve();
+        await claimed;
+        await run;
+      }
+    },
+  );
+  it("waits for the marker when timeout cancellation finds the accepted answer", async () => {
+    const sessionKey = "agent:main:cancel-answer-order";
+    const waiting = createDeferred<{ status: "pending" }>();
+    const markerRelease = createDeferred();
+    const cancelCalled = vi.fn();
+    let accepted: (Answer & { resolutionId: string }) | undefined;
+    let waitCount = 0;
+    const gatewayCall = gatewayStub({
+      "question.request": (params) => ({ id: (params as { id: string }).id }),
+      "question.waitAnswer": (raw) => {
+        if (waitCount++ === 0) {
+          return waiting.promise;
+        }
+        const { includeResolutionId } = raw as { includeResolutionId?: boolean };
+        return includeResolutionId ? accepted : { ...accepted, resolutionId: undefined };
+      },
+      "question.resolve": (raw) => {
+        const params = raw as {
+          cancel?: boolean;
+          answers: Answer["answers"];
+          resolutionId: string;
+        };
+        if (params.cancel) {
+          cancelCalled();
+          throw gatewayError("already answered", "QUESTION_ALREADY_TERMINAL");
+        }
+        accepted = {
+          status: "answered",
+          answers: params.answers,
+          resolutionId: params.resolutionId,
+        };
+        return accepted;
+      },
+    });
+    const confirm = vi.fn(async () => markerRelease.promise);
+    const sourceRecorder = {
+      persistApproved: async () => undefined,
+      confirmSteerTargetRunIdForPersistence: confirm,
+    } as unknown as UserTurnTranscriptRecorder;
+    const delivered = vi.fn();
+    const run = startQuestion(sessionKey, gatewayCall, delivered, { runId: "asking-run" });
+    let resumed = false;
+    void run.then(() => {
+      resumed = true;
+    });
+    let claimed: Promise<boolean> | undefined;
+    try {
+      await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+      claimed = claimPendingAgentQuestionAnswer({ sessionKey, text: "Continue", sourceRecorder });
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith("asking-run"));
+      waiting.resolve({ status: "pending" });
+      await vi.waitFor(() => expect(cancelCalled).toHaveBeenCalledOnce());
+      await Promise.resolve();
+      expect(resumed).toBe(false);
+      markerRelease.resolve();
+      await expect(claimed).resolves.toBe(true);
+      await expect(run).resolves.toEqual(answerResult("Continue"));
+    } finally {
+      waiting.resolve({ status: "pending" });
+      markerRelease.resolve();
+      await claimed;
+      await run;
+    }
+  });
+
+  it.each(["QUESTION_INVALID_ANSWER", "QUESTION_ALREADY_TERMINAL"] as const)(
+    "does not mark an answer that was not accepted (%s)",
+    async (reason) => {
+      const sessionKey = "agent:main:answer-not-accepted";
+      const error = Object.assign(gatewayError("answer rejected", reason), {
+        gatewayCode: "INVALID_REQUEST",
+      });
+      const confirm = vi.fn();
+      const sourceRecorder = {
+        persistApproved: async () => undefined,
+        confirmSteerTargetRunIdForPersistence: confirm,
+      } as unknown as UserTurnTranscriptRecorder;
+      const reservation = registerPendingAgentQuestion({
+        questionId,
+        sessionKey,
+        runId: "asking-run",
+        questions,
+        gatewayCall: gatewayStub({
+          "question.resolve": () => {
+            throw error;
+          },
+        }),
+        answer: Promise.resolve({ status: "pending" }),
+      });
+      try {
+        const claim = claimPendingAgentQuestionAnswer({
+          sessionKey,
+          text: "Continue",
+          sourceRecorder,
+        });
+        if (reason === "QUESTION_ALREADY_TERMINAL") {
+          await expect(claim).resolves.toBe(false);
+        } else {
+          await expect(claim).rejects.toBe(error);
+        }
+        expect(confirm).not.toHaveBeenCalled();
+      } finally {
+        reservation.dispose();
+      }
+    },
+  );
+  it("does not delay a question answer when there is no transcript marker to write", async () => {
+    const sessionKey = "agent:main:answer-without-marker";
+    const answer = createDeferred<Answer & { resolutionId: string }>();
+    const releaseResponse = createDeferred();
+    const gatewayCall = gatewayStub({
+      "question.request": (params) => ({ id: (params as { id: string }).id }),
+      "question.waitAnswer": () => answer.promise,
+      "question.resolve": async (params) => {
+        const { answers, resolutionId } = params as {
+          answers: Answer["answers"];
+          resolutionId: string;
+        };
+        const result = { status: "answered" as const, answers, resolutionId };
+        answer.resolve(result);
+        await releaseResponse.promise;
+        return result;
+      },
+    });
+    const delivered = vi.fn();
+    const run = startQuestion(sessionKey, gatewayCall, delivered, { runId: "asking-run" });
+    let claim: Promise<boolean> | undefined;
+    try {
+      await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+      claim = claimPendingAgentQuestionAnswer({ sessionKey, text: "Continue" });
+      await expect(run).resolves.toEqual(answerResult("Continue"));
+    } finally {
+      releaseResponse.resolve();
+      await claim;
+      await run;
+    }
+  });
+  it("persists the asking run on the accepted answer's real transcript record", async () => {
+    const sessionKey = "agent:main:answer-marker";
+    const target = createTestUserTurnTranscriptTarget({
+      sessionId: "answer-marker",
+      sessionKey,
+      storePath: path.join(tempDirs.make("answer-marker-"), "sessions.sqlite"),
+    });
+    await replaceSessionEntry(target, { sessionId: "answer-marker", updatedAt: Date.now() });
+    const sourceRecorder = createUserTurnTranscriptRecorder({
+      target,
+      input: { text: "Continue", idempotencyKey: "answer-marker-input:user" },
+      onPersistenceError: () => {},
+    });
+    expect(
+      await sourceRecorder.stageApproved?.({
+        runId: "answer-marker-input",
+        assertCurrent: () => {},
+      }),
+    ).toBe(true);
+    const answer = createDeferred<Answer & { resolutionId: string }>();
+    const gatewayCall = gatewayStub({
+      "question.request": (params) => ({ id: (params as { id: string }).id }),
+      "question.waitAnswer": () => answer.promise,
+      "question.resolve": (params) => {
+        const { answers, resolutionId } = params as {
+          answers: Answer["answers"];
+          resolutionId: string;
+        };
+        const result = { status: "answered" as const, answers, resolutionId };
+        answer.resolve(result);
+        return result;
+      },
+    });
+    const delivered = vi.fn();
+    const run = startQuestion(sessionKey, gatewayCall, delivered, { runId: "asking-run" });
+    try {
+      await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+      await expect(
+        claimPendingAgentQuestionAnswer({ sessionKey, text: "Continue", sourceRecorder }),
+      ).resolves.toBe(true);
+      await expect(run).resolves.toEqual(answerResult("Continue"));
+      expect(sourceRecorder.getPersistedMessage?.()?.["__openclaw"]?.steerTargetRunId).toBe(
+        "asking-run",
+      );
+    } finally {
+      sourceRecorder.finishPendingInput?.("interrupted", "failed");
+      await run;
+    }
+  });
   it("does not capture an ordinary follow-up while the channel answer is being persisted", async ({
     signal,
   }) => {
@@ -665,6 +903,49 @@ describe("gateway harness questions", () => {
       await expect(run).rejects.toBe(error);
     } else {
       await expect(run).resolves.toEqual(answerResult("Continue"));
+    }
+  });
+
+  it.each([
+    { text: "1: Lisbon\n\n2: 2000", headers: ["Destination", "Budget"], marked: true },
+    { text: "1: Lisbon\n2: 2000\nBook a hotel", headers: ["Destination", "Budget"], marked: false },
+    { text: "Lisbon\n\n2000", headers: ["Destination", "Budget"], marked: false },
+    { text: "yes", closed: true, marked: true },
+    { text: "yes, but only for Friday", closed: true, marked: false },
+    { text: "1, no", closed: true, multiSelect: true, marked: true },
+    { text: "yes, call me first", closed: true, multiSelect: true, marked: false },
+  ])("marks the source only when the full answer reaches the run: $text", async (reply) => {
+    const sessionKey = "agent:main:whole-reply";
+    const question = registerPendingAgentQuestion({
+      questionId,
+      sessionKey,
+      runId: "asking-run",
+      questions: (reply.headers ?? ["Refundable"]).map((header) => ({
+        id: header.toLowerCase(),
+        header,
+        question: `${header}?`,
+        isOther: !reply.closed,
+        options: reply.closed ? [{ label: "Yes" }, { label: "No" }] : [],
+        multiSelect: reply.multiSelect,
+      })),
+      gatewayCall: async () => ({}),
+    });
+    question.attachRegistration(Promise.resolve());
+    const markRun = vi.fn(async () => undefined);
+    try {
+      await expect(
+        claimPendingAgentQuestionAnswer({
+          sessionKey,
+          text: reply.text,
+          sourceRecorder: {
+            persistApproved: async () => undefined,
+            confirmSteerTargetRunIdForPersistence: markRun,
+          } as unknown as UserTurnTranscriptRecorder,
+        }),
+      ).resolves.toBe(true);
+      expect(markRun).toHaveBeenCalledTimes(reply.marked ? 1 : 0);
+    } finally {
+      question.dispose();
     }
   });
 

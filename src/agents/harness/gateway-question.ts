@@ -47,6 +47,7 @@ import {
   buildAskUserAnswers,
   deliverAgentHarnessQuestionPrompt,
   deliverAgentHarnessUserInputPrompt,
+  parseAgentHarnessUserInput,
   type RunAgentHarnessGatewayQuestionParams,
 } from "./user-input-bridge.js";
 import type { AgentHarnessUserInputQuestion } from "./user-input-types.js";
@@ -57,6 +58,7 @@ type PendingAgentGatewayQuestion = {
   kind: "gateway";
   questionId: string;
   sessionKey: string;
+  runId?: string;
   answerAuthority?: PreparedQuestionAnswerAuthority;
 
   questions: readonly AgentHarnessUserInputQuestion[];
@@ -66,6 +68,7 @@ type PendingAgentGatewayQuestion = {
   rejectRegistration: (error: unknown) => void;
   attachRegistration: (promise: Promise<unknown>) => void;
   answer?: Promise<QuestionWaitAnswerResult>;
+  answerSettlement?: { resolutionId: string; ready: Promise<void> };
   cancelRequested: boolean;
   onCancel?: (resolvedBy: string) => void;
   isAskUser?: boolean;
@@ -156,6 +159,7 @@ export function registerPendingAgentQuestion(params: {
   channelAnswerScope?: string;
   questionId: string;
   sessionKey: string;
+  runId?: string;
   agentId?: string;
   questions: readonly AgentHarnessUserInputQuestion[];
   gatewayCall?: AgentHarnessQuestionGatewayCall | AgentQuestionDispatcher;
@@ -164,7 +168,8 @@ export function registerPendingAgentQuestion(params: {
   isAskUser?: boolean;
 }): {
   attachRegistration: (promise: Promise<unknown>) => void;
-  setAnswer: (answer: Promise<QuestionWaitAnswerResult>) => void;
+  setAnswer: (answer: Promise<QuestionWaitAnswerResult>) => Promise<QuestionWaitAnswerResult>;
+  settleAnswer: (answer: QuestionWaitAnswerResult) => Promise<QuestionWaitAnswerResult>;
   isCancellationRequested: () => boolean;
   dispose: () => void;
 } {
@@ -197,11 +202,26 @@ export function registerPendingAgentQuestion(params: {
   };
   const releaseFormResources = reserveMcpFormQuestion({ ...params, sessionKey });
   pendingAgentQuestions.set(sessionKey, state);
+  const settleAnswer = async (result: QuestionWaitAnswerResult) => {
+    const settlement = state.answerSettlement;
+    if (
+      settlement &&
+      result.status === "answered" &&
+      result.resolutionId === settlement.resolutionId
+    ) {
+      await settlement.ready;
+    }
+    return result;
+  };
   return {
     attachRegistration: state.attachRegistration,
     setAnswer: (answer) => {
       state.answer = answer;
+      const settledAnswer = answer.then(settleAnswer);
+      void settledAnswer.catch(() => undefined);
+      return settledAnswer;
     },
+    settleAnswer,
     isCancellationRequested: () => state.cancelRequested,
     dispose: () => {
       releaseFormResources();
@@ -440,51 +460,67 @@ async function claimQuestionAnswer(
       return consumed;
     }
     state.answerAuthority?.admitTranscriptAnswer?.(sourceRecorder);
-    const buildAnswers = state.isAskUser ? buildAskUserAnswers : buildAgentHarnessUserInputAnswers;
-    const parsed = buildAnswers(state.questions, params.text);
+    const parseAnswers = state.isAskUser ? buildAskUserAnswers : parseAgentHarnessUserInput;
+    const parsed = parseAnswers(state.questions, params.text);
     const answers = buildAgentQuestionAnswers(parsed);
     const resolutionId = randomBytes(16).toString("hex");
+    const markRunId = parsed.usedWholeText ? state.runId : undefined;
+    const settlement =
+      markRunId && sourceRecorder?.confirmSteerTargetRunIdForPersistence
+        ? createDeferredCore()
+        : undefined;
+    if (settlement) {
+      state.answerSettlement = { resolutionId, ready: settlement.promise };
+    }
     try {
-      await state.gatewayCall(
-        "question.resolve",
-        {},
-        { id: state.questionId, answers, resolvedBy: "plain-text", resolutionId },
-        ...(reservation.extra ? ([reservation.extra] as const) : []),
-      );
-      consumed = true;
-    } catch (error) {
-      if (reservation.wasRefused()) {
-        throw error;
-      }
-      if (isTerminalQuestionResolveError(error)) {
-        retainReservation = true;
-        return false;
-      }
-      const rejection = readQuestionRejection(error);
-      if (rejection?.code === "INVALID_REQUEST" || rejection?.code === "FORBIDDEN") {
-        if (
-          rejection.code === "INVALID_REQUEST" &&
-          rejection.reason === "QUESTION_INVALID_ANSWER"
-        ) {
-          options.onAnswerProcessed?.();
+      try {
+        await state.gatewayCall(
+          "question.resolve",
+          {},
+          { id: state.questionId, answers, resolvedBy: "plain-text", resolutionId },
+          ...(reservation.extra ? ([reservation.extra] as const) : []),
+        );
+        consumed = true;
+      } catch (error) {
+        if (reservation.wasRefused()) {
+          throw error;
         }
-        throw error;
+        if (isTerminalQuestionResolveError(error)) {
+          retainReservation = true;
+          return false;
+        }
+        const rejection = readQuestionRejection(error);
+        if (rejection?.code === "INVALID_REQUEST" || rejection?.code === "FORBIDDEN") {
+          if (
+            rejection.code === "INVALID_REQUEST" &&
+            rejection.reason === "QUESTION_INVALID_ANSWER"
+          ) {
+            options.onAnswerProcessed?.();
+          }
+          throw error;
+        }
+        const answer = await state.answer?.catch(() => undefined);
+        retainReservation = true;
+        if (
+          !answer ||
+          answer.status === "pending" ||
+          (answer.status === "answered" && answer.resolutionId === undefined)
+        ) {
+          throw new QuestionAnswerUnconfirmedError(error);
+        }
+        consumed = answer.status === "answered" && answer.resolutionId === resolutionId;
       }
-      const answer = await state.answer?.catch(() => undefined);
-      retainReservation = true;
-      if (
-        !answer ||
-        answer.status === "pending" ||
-        (answer.status === "answered" && answer.resolutionId === undefined)
-      ) {
-        throw new QuestionAnswerUnconfirmedError(error);
+      if (consumed) {
+        if (markRunId) {
+          await sourceRecorder?.confirmSteerTargetRunIdForPersistence?.(markRunId);
+        }
+        options.onAnswerProcessed?.();
       }
-      consumed = answer.status === "answered" && answer.resolutionId === resolutionId;
+      return consumed;
+    } finally {
+      state.answerSettlement = undefined;
+      settlement?.resolve();
     }
-    if (consumed) {
-      options.onAnswerProcessed?.();
-    }
-    return consumed;
   } finally {
     reservation.finish(consumed || retainReservation);
   }
@@ -633,6 +669,7 @@ async function runScopedAgentHarnessQuestion(
     channelAnswerScope: params.delivery.channelAnswerScope,
     questionId,
     sessionKey: params.sessionKey,
+    runId: params.runId,
     agentId: params.agentId,
     questions: params.questions,
     gatewayCall: params.gatewayCall,
@@ -659,11 +696,12 @@ async function runScopedAgentHarnessQuestion(
   const cancel = async (resolvedBy: string): Promise<QuestionWaitAnswerResult | undefined> => {
     prompt.close();
     try {
-      return (await gatewayCall(
+      const result = (await gatewayCall(
         "question.resolve",
         { timeoutMs: QUESTION_RPC_GRACE_MS },
         { id: questionId, cancel: true, resolvedBy },
       )) as QuestionWaitAnswerResult;
+      return await claim.settleAnswer(result);
     } catch (error) {
       if (!isTerminalQuestionResolveError(error)) {
         throw error;
@@ -672,9 +710,9 @@ async function runScopedAgentHarnessQuestion(
         const result = (await gatewayCall(
           "question.waitAnswer",
           { timeoutMs: QUESTION_RPC_GRACE_MS },
-          { id: questionId, timeoutMs: 1_000 },
+          { id: questionId, timeoutMs: 1_000, includeResolutionId: true },
         )) as QuestionWaitAnswerResult;
-        return result.status === "answered" ? result : undefined;
+        return result.status === "answered" ? await claim.settleAnswer(result) : undefined;
       } catch {
         return undefined;
       }
@@ -711,13 +749,14 @@ async function runScopedAgentHarnessQuestion(
         return !claim.isCancellationRequested();
       },
     });
-    const answer = gatewayCall(
-      "question.waitAnswer",
-      { timeoutMs: params.timeoutMs + QUESTION_RPC_GRACE_MS },
-      { id: questionId, timeoutMs: params.timeoutMs, includeResolutionId: true },
-      params.signal ? { signal: params.signal } : undefined,
-    ).finally(prompt.close) as Promise<QuestionWaitAnswerResult>;
-    claim.setAnswer(answer);
+    const answer = claim.setAnswer(
+      gatewayCall(
+        "question.waitAnswer",
+        { timeoutMs: params.timeoutMs + QUESTION_RPC_GRACE_MS },
+        { id: questionId, timeoutMs: params.timeoutMs, includeResolutionId: true },
+        params.signal ? { signal: params.signal } : undefined,
+      ).finally(prompt.close) as Promise<QuestionWaitAnswerResult>,
+    );
     const answerOutcome = answer.then((result) => ({ kind: "answer" as const, result }));
     const finishAnswer = async (result: QuestionWaitAnswerResult) => {
       const terminal =

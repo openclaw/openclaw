@@ -1492,6 +1492,61 @@ describe("agent event handler", () => {
     },
   );
 
+  it.each([true, false])(
+    "holds resumed deltas until the marked answer settles (published=%s)",
+    async (published) => {
+      const runId = "run-held-user-answer";
+      const sessionKey = "session-held-user-answer";
+      const publication = createDeferred<boolean>();
+      const h = createHarness({ now: 10_000, resolveSessionKeyForRun: () => sessionKey });
+      h.register(runId, sessionKey, runId, { chatSend: true, senderConnId: "sender" });
+      try {
+        h.handler.retireTranscript(
+          {
+            sessionKey,
+            message: {
+              role: "user",
+              content: "Synthetic answer",
+              __openclaw: { steerTargetRunId: runId },
+            },
+          },
+          publication.promise,
+        );
+        await h.emit(runId, "assistant", { text: "Resumed reply", delta: "Resumed reply" });
+        expect(h.chat()).toEqual([]);
+        publication.resolve(published);
+        await h.handler.dispose();
+        expect(h.chat()).toHaveLength(1);
+        expect(h.chat()[0]?.[1]).toMatchObject({ runId, state: "delta" });
+      } finally {
+        publication.resolve(true);
+        await h.handler.dispose();
+      }
+    },
+  );
+
+  it("does not hold deltas for an answer from another session", async () => {
+    const runId = "run-unrelated-answer";
+    const sessionKey = "session-unrelated-answer";
+    const publication = createDeferred<boolean>();
+    const h = createHarness({ now: 10_000, resolveSessionKeyForRun: () => sessionKey });
+    h.register(runId, sessionKey, runId, { chatSend: true, senderConnId: "sender" });
+    try {
+      h.handler.retireTranscript(
+        {
+          sessionKey: "another-session",
+          message: { role: "user", content: "Unrelated", __openclaw: { steerTargetRunId: runId } },
+        },
+        publication.promise,
+      );
+      await h.emit(runId, "assistant", { text: "Unblocked reply", delta: "Unblocked reply" });
+      expect(h.chat()).toHaveLength(1);
+    } finally {
+      publication.resolve(true);
+      await h.handler.dispose();
+    }
+  });
+
   it.each([false, true])(
     "keeps a failure terminal behind transcript publication after persistence settles (owned=%s)",
     async (owned) => {

@@ -111,6 +111,7 @@ function registerNodeToolElicitation(
   const handle = createMcpClientElicitationHandler({
     sessionKey,
     agentId: caller.agentId,
+    runId: caller.operationalRunInstance.runId,
     assertCurrent: () => stopSignal.throwIfAborted(),
   });
   const release = registry.mcpElicitation.register({ id, node, signal: stopSignal, handle });
