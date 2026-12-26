@@ -40,6 +40,38 @@ public enum OpenClawChatSessionSnooze: Sendable {
             guard let activityWake, activityWake.expiresAt != consumed else { return rowWake }
             return rowWake.map { min($0, activityWake.local) } ?? activityWake.local
         }
+
+        func localPresentationWake(
+            in entries: [OpenClawChatSessionEntry],
+            at local: Date,
+            calendar: Calendar = .current) -> Date?
+        {
+            let gatewayNow = self.gatewayDate(at: local)
+            let gatewayNowMs = gatewayNow.timeIntervalSince1970 * 1000
+            let statusWake = entries.lazy
+                .compactMap { entry -> Double? in
+                    guard let expiresAt = entry.agentStatus?.expiresAt,
+                          expiresAt.isFinite,
+                          expiresAt > gatewayNowMs
+                    else { return nil }
+                    return expiresAt
+                }
+                .min()
+                .map { Date(timeIntervalSince1970: $0 / 1000).addingTimeInterval(-self.offset) }
+            let hasFutureDaySnooze = entries.contains { entry in
+                guard entry.isSnoozed(at: gatewayNow), let until = entry.snoozedUntil else { return false }
+                let wakeAt = Date(timeIntervalSince1970: until / 1000)
+                return !calendar.isDate(wakeAt, inSameDayAs: gatewayNow)
+            }
+            let dayWake = hasFutureDaySnooze
+                ? calendar.nextDate(
+                    after: gatewayNow,
+                    matching: DateComponents(hour: 0, minute: 0),
+                    matchingPolicy: .nextTime)?
+                .addingTimeInterval(-self.offset)
+                : nil
+            return [statusWake, dayWake].compactMap(\.self).min()
+        }
     }
 
     public struct Preset: Sendable {

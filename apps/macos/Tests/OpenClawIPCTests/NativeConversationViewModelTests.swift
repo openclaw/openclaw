@@ -146,20 +146,146 @@ struct NativeConversationViewModelTests {
         }
     }
 
+    @Test func `static sidebar attention expires without another model update`() async throws {
+        try await AppKitTestSupport.startApplication()
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        fixture.model.load()
+        await fixture.model.bootstrapTask?.value
+        let expires = Date.now.addingTimeInterval(10)
+        let preview = "Static sidebar expiry fixture"
+        let request = OpenClawChatAttentionRequest(
+            id: "static-expiry",
+            kind: .approval,
+            sessionKey: Fixture.session,
+            agentID: "main",
+            createdAtMs: Date.now.timeIntervalSince1970 * 1000,
+            expiresAtMs: expires.timeIntervalSince1970 * 1000,
+            preview: preview)
+        let initialRosterCount = await fixture.transport.rosterCount
+        let window = fixture.showSidebar(attentionRequests: [request])
+        defer { window.close() }
+        try await fixture.settleSidebar(after: initialRosterCount)
+        _ = try await AppKitTestSupport.waitForAccessibilityElement(
+            in: window, description: "the static approval badge")
+        { elements in
+            elements.first {
+                $0.accessibilityIdentifier?() == "sidebar-attention-approval" &&
+                    Self.accessibilityText($0).contains { $0.contains(preview) }
+            }
+        }
+        try #require(Date.now < expires)
+        let counts = await fixture.transport.requestCounts
+        let title = try ChatSessionSidebarModel.sidebarDisplayName(for: #require(fixture.model.sessions.first))
+        try await Task.sleep(for: .seconds(max(0, expires.timeIntervalSinceNow) + 1))
+        let elements = try await Self.sidebarElements(in: window)
+        #expect(!elements.contains { Self.accessibilityText($0).contains { $0.contains(preview) } })
+        #expect(elements.contains { Self.accessibilityText($0).contains(title) })
+        #expect(fixture.model.sessionKey == Fixture.session)
+        #expect(await fixture.transport.requestCounts == counts)
+    }
+
+    @Test func `snooze label crosses the rolling week without rebuilding the roster`() async throws {
+        try await AppKitTestSupport.startApplication()
+        let crossing = Date.now.addingTimeInterval(10)
+        let wakeAt = try #require(Calendar.current.date(byAdding: .day, value: 7, to: crossing))
+        let fixture = try Fixture(snoozedUntil: wakeAt)
+        defer { fixture.close() }
+        fixture.defaults.set("all", forKey: "openclaw.chat.sidebar.status")
+        fixture.model.load()
+        await fixture.model.bootstrapTask?.value
+        let initial = Self.wakeLabel(wakeAt, now: .now)
+        let expected = Self.wakeLabel(wakeAt, now: crossing.addingTimeInterval(1))
+        try #require(initial != expected)
+        let initialRosterCount = await fixture.transport.rosterCount
+        let window = fixture.showSidebar()
+        defer { window.close() }
+        try await fixture.settleSidebar(after: initialRosterCount)
+        _ = try await AppKitTestSupport.waitForAccessibilityElement(
+            in: window, description: "the month and day snooze label")
+        { elements in
+            elements.first { Self.accessibilityText($0).contains(initial) }
+        }
+        try #require(Date.now < crossing)
+        let counts = await fixture.transport.requestCounts
+        try await Task.sleep(for: .seconds(max(0, crossing.timeIntervalSinceNow) + 35))
+        let elements = try await Self.sidebarElements(in: window)
+        #expect(elements.contains { Self.accessibilityText($0).contains(expected) })
+        #expect(!elements.contains { Self.accessibilityText($0).contains(initial) })
+        #expect(fixture.model.sessionKey == Fixture.session)
+        #expect(await fixture.transport.requestCounts == counts)
+    }
+
+    private static func sidebarElements(in window: NSWindow) async throws -> [AnyObject] {
+        let sidebar = try await AppKitTestSupport.waitForAccessibilityElement(
+            in: window, description: "the sidebar list")
+        { elements in
+            elements.first {
+                let role = $0.accessibilityRole?()
+                return role == .outline || role == .table || role == .list
+            }
+        }
+        return try await AppKitTestSupport.accessibilityElements(in: sidebar)
+    }
+
+    private static func accessibilityText(_ element: AnyObject) -> [String] {
+        [
+            element.accessibilityLabel?(),
+            AppKitTestSupport.accessibilityTitle(of: element),
+            element.accessibilityValue?() as? String,
+        ].compactMap(\.self)
+    }
+
+    private static func wakeLabel(_ wakeAt: Date, now: Date) -> String {
+        String(
+            format: String(localized: "Wakes %@"),
+            OpenClawChatSessionSnooze.wakeDescription(wakeAt, now: now))
+    }
+
     @MainActor
     private final class Fixture {
         static let session = "agent:main:thread"
         let suiteName = "NativeConversationViewModelTests.\(UUID().uuidString)"
         let defaults: UserDefaults
         let owner = OpenClawWebConversation()
-        let transport = NativeConversationTestTransport()
+        let transport: NativeConversationTestTransport
         let model: OpenClawChatViewModel
 
-        init() throws {
+        init(snoozedUntil: Date? = nil) throws {
+            self.transport = NativeConversationTestTransport(snoozedUntil: snoozedUntil)
             self.defaults = try #require(UserDefaults(suiteName: self.suiteName))
             self.model = OpenClawChatViewModel(
-                sessionKey: Self.session, transport: self.transport, webConversation: self.owner,
-                activeAgentId: "main", modelPickerStore: ChatModelPickerStore(defaults: self.defaults))
+                sessionKey: Self.session,
+                transport: self.transport,
+                webConversation: self.owner,
+                activeAgentId: "main",
+                modelPickerStore: ChatModelPickerStore(defaults: self.defaults))
+        }
+
+        func settleSidebar(after rosterCount: Int) async throws {
+            try await TestWait.state("the initial sidebar roster refresh") {
+                await self.transport.rosterCount > rosterCount
+            }
+            await self.model.fetchSessions(limit: 200)
+        }
+
+        func showSidebar(attentionRequests: [OpenClawChatAttentionRequest] = []) -> NSWindow {
+            let hosting = NSHostingController(rootView: OpenClawChatWindowShell(
+                viewModel: self.model,
+                detailHost: AnyView(Color.clear),
+                attentionRequests: attentionRequests)
+                .defaultAppStorage(self.defaults))
+            let size = NSSize(width: 1000, height: 700)
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled, .closable, .resizable],
+                backing: .buffered,
+                defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = hosting
+            window.setContentSize(size)
+            window.makeKeyAndOrderFront(nil)
+            return window
         }
 
         func close() {
@@ -171,6 +297,16 @@ struct NativeConversationViewModelTests {
 }
 
 private actor NativeConversationTestTransport: OpenClawChatTransport {
+    private let snoozedUntil: Date?
+
+    init(snoozedUntil: Date? = nil) {
+        self.snoozedUntil = snoozedUntil
+    }
+
+    var requestCounts: [Int] {
+        [self.historyCount, self.sendCount, self.subscriptionCount, self.rosterCount, self.readAckCount]
+    }
+
     private(set) var historyCount = 0
     private(set) var sendCount = 0
     private(set) var subscriptionCount = 0
@@ -194,9 +330,11 @@ private actor NativeConversationTestTransport: OpenClawChatTransport {
         limit _: Int?, search _: String?, archived _: Bool) async throws -> OpenClawChatSessionsListResponse
     {
         self.rosterCount += 1
-        return try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: Data("""
+        var response = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: Data("""
         {"sessions":[{"key":"agent:main:thread","agentId":"main","unread":true,"updatedAt":1700000001000}]}
         """.utf8))
+        response.sessions[0].snoozedUntil = self.snoozedUntil.map { $0.timeIntervalSince1970 * 1000 }
+        return response
     }
 
     func patchSession(
