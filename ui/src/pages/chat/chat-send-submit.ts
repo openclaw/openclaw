@@ -148,12 +148,14 @@ export async function handleSendChat(
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
   const draftMentions = fromComposer ? previousMentions : opts.mentionsOverride;
+  let rawParsedCommand = intent ? null : parseSlashCommand(rawMessage);
   const draftAttachments = fromComposer ? host.chatAttachments : opts.attachmentsOverride;
   const attachmentsToSend =
     !intent && !widgetPrompt && isChatStopCommand(rawMessage)
       ? []
       : snapshotChatAttachments(draftAttachments ?? []);
-  const draft = foldPastedTextAttachments(rawMessage, attachmentsToSend);
+  const helpCommand = !widgetPrompt && rawParsedCommand?.command.key === "help";
+  const draft = foldPastedTextAttachments(rawMessage, helpCommand ? [] : attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
   const submittedAtMs = performance.now();
@@ -188,7 +190,7 @@ export async function handleSendChat(
           attachmentsToSend,
           previousMentions,
           previousReplyTarget,
-          retainAttachments,
+          helpCommand ? "draft" : retainAttachments,
           sentReplyTarget,
         )
       : {};
@@ -218,7 +220,9 @@ export async function handleSendChat(
   const editIsCurrent = () =>
     !inlineEdit ||
     (activeQueuedMessageEdit(host) === inlineEdit && inlineEdit.revision === editRevision);
-  let rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
+  if (userMessage !== rawMessage) {
+    rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
+  }
   if (submitted.mentions?.length && rawParsedCommand) {
     setChatError(host, t("chat.mentions.unsupported"));
     return undefined;
