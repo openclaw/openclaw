@@ -93,7 +93,7 @@ export function deferFormerStoreImports(
   targets: SessionStoreTarget[],
   params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv; mode: DoctorSessionSqliteMode },
 ): SessionStoreTarget[] {
-  if (!["import", "dry-run", "validate"].includes(params.mode)) {
+  if (!["import", "dry-run", "validate", "recover"].includes(params.mode)) {
     return targets;
   }
   const resolveFolderOwner = createDatabaseFolderOwnerResolver(params.cfg, params.env);
@@ -107,7 +107,7 @@ export function deferFormerStoreImports(
       return true;
     }
     note(
-      `Did not import ${target.storePath}: its database belongs to another agent. The file is unchanged.`,
+      `Did not import or recover ${target.storePath}: its database belongs to another agent. The file is unchanged.`,
       "Doctor warnings",
     );
     return false;

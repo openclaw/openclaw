@@ -93,15 +93,16 @@ it("ignores a broken registry row when there is no former database", () => {
   ]);
 });
 
-it("leaves former databases alone during an update", () => {
+it("includes former databases during an update", () => {
   const { env } = createFormerDatabase();
   const updating = { ...env, OPENCLAW_UPDATE_IN_PROGRESS: "1" };
 
-  expect(listExistingAgentDatabaseTargets(scribeOnly, updating, includeFormer)).toEqual([]);
+  expect(listExistingAgentDatabaseTargets(scribeOnly, updating, includeFormer)).toHaveLength(1);
 });
 
 it.each([
   ["import", 0],
+  ["recover", 0],
   ["restore", 1],
 ] as const)("limits the JSON store next to a former database for %s", (mode, kept) => {
   const { env, stateDir } = createFormerDatabase();

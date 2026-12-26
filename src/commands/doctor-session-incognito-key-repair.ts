@@ -6,7 +6,6 @@ import { publishSessionEntryCacheInvalidation } from "../config/sessions/session
 import { attachSessionEntrySnapshots } from "../config/sessions/session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "../config/sessions/session-entry-snapshots.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isTruthyEnvValue } from "../infra/env.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -88,13 +87,13 @@ export async function repairReservedIncognitoSessionKeys(params: {
 }): Promise<ReservedIncognitoKeyRepairReport> {
   const signal = resolveSqliteInspectionSignal();
   signal?.throwIfAborted();
-  const withOptions = (target: ExistingAgentDatabaseTarget) => ({
+  const targets = [
+    ...(params.targets ?? listExistingAgentDatabaseTargets(params.cfg, params.env)),
+    ...listFormerAgentDatabaseTargets(params.cfg, params.env),
+  ].map((target) => ({
     target,
     databaseOptions: resolveTargetSqliteOptions(target, params.env),
-  });
-  const targets = (params.targets ?? listExistingAgentDatabaseTargets(params.cfg, params.env)).map(
-    withOptions,
-  );
+  }));
   const sharedState = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
     (database) => readReservedIncognitoKeyRepairState(database.db),
     { env: params.env },
@@ -103,8 +102,8 @@ export async function repairReservedIncognitoSessionKeys(params: {
   const occupiedKeys = sharedState?.occupiedKeys ?? new Set<string>();
   let hasPostgresAgent = agentEngineInput() !== undefined;
   let inspectionFailed = false;
-  const heldKeys = new Set<string>();
-  const inspect = async ({ target, databaseOptions }: (typeof targets)[number]) => {
+  const blockedPaths: string[] = [];
+  for (const { target, databaseOptions } of targets) {
     const operation = await runDoctorAgentDatabaseOperationAsync({
       agentId: target.agentId,
       path: target.sqlitePath,
@@ -112,52 +111,22 @@ export async function repairReservedIncognitoSessionKeys(params: {
         await prepareArtifactPreservingSqliteRead(target.sqlitePath, signal);
         return withOpenClawAgentDatabaseReadOnly((database) => {
           hasPostgresAgent ||= isPostgresSqlConnection(database.db);
-          const held = executeSqliteQuerySync(
-            database.db,
-            getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
-              .selectFrom("session_nodes")
-              .select("session_key"),
-          ).rows.map((row) => row.session_key);
-          return { held, keys: collectOccupiedSessionKeys(database.db) };
+          return {
+            keys: collectOccupiedSessionKeys(database.db),
+            blocked: holdsRenameDestination(database.db, journalRenames),
+          };
         }, databaseOptions);
       },
     });
     signal?.throwIfAborted();
     if (!operation.ok) {
       inspectionFailed = true;
-      return undefined;
-    }
-    if (!operation.value.found) {
-      return undefined;
-    }
-    for (const key of operation.value.value.keys) {
-      occupiedKeys.add(key);
-    }
-    return operation.value.value;
-  };
-  const holdKeys = (read: Awaited<ReturnType<typeof inspect>>) => {
-    for (const key of read?.held ?? []) {
-      heldKeys.add(key);
-    }
-  };
-  for (const target of targets) {
-    holdKeys(await inspect(target));
-  }
-  let skippedFormer = false;
-  const isUpdate = isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS);
-  if (!isUpdate) {
-    for (const target of listFormerAgentDatabaseTargets(params.cfg, params.env).map(withOptions)) {
-      const read = await inspect(target);
-      const keys = read?.keys;
-      if (journalRenames.some((rename) => keys?.has(rename.from) && keys.has(rename.to))) {
-        skippedFormer = true;
-        note(
-          `Did not replay saved session-key renames in ${target.target.sqlitePath}: it already holds a destination key. The file is unchanged.`,
-          "Doctor warnings",
-        );
-      } else {
-        holdKeys(read);
-        targets.push(target);
+    } else if (operation.value.found) {
+      if (operation.value.value.blocked) {
+        blockedPaths.push(target.sqlitePath);
+      }
+      for (const key of operation.value.value.keys) {
+        occupiedKeys.add(key);
       }
     }
   }
@@ -181,28 +150,39 @@ export async function repairReservedIncognitoSessionKeys(params: {
     return { found: 0, repaired: 0 };
   }
 
+  for (const { agentId, sqlitePath } of listUnconfirmedFormerDatabaseTargets(
+    params.cfg,
+    params.env,
+  )) {
+    try {
+      const read = withOpenClawAgentDatabaseReadOnly(
+        (database) => collectOccupiedSessionKeys(database.db),
+        { agentId, env: params.env, path: sqlitePath },
+      );
+      if (read.found && [...pendingKeys].some((key) => read.value.has(key))) {
+        blockedPaths.push(sqlitePath);
+      }
+    } catch {
+      blockedPaths.push(sqlitePath);
+    }
+  }
+  if (blockedPaths.length > 0) {
+    note(
+      `Did not rename reserved session keys or their references. These databases cannot take part: ${blockedPaths.join(", ")}. Nothing was changed.`,
+      "Doctor warnings",
+    );
+    return { found: pendingKeys.size, repaired: 0 };
+  }
+
   for (const rename of journalRenames) {
     occupiedKeys.add(rename.to);
   }
   const journalSources = new Set(journalRenames.map((rename) => rename.from));
-  const unconfirmed = listUnconfirmedFormerDatabaseTargets(params.cfg, params.env);
-  const formerExcluded =
-    skippedFormer ||
-    unconfirmed.length > 0 ||
-    (isUpdate && listFormerAgentDatabaseTargets(params.cfg, params.env).length > 0);
-  const unplanned = [...reservedKeys].filter((key) => !journalSources.has(key));
-  const planned = formerExcluded ? unplanned.filter((key) => heldKeys.has(key)) : unplanned;
-  if (planned.length < unplanned.length) {
-    note(
-      "Kept reserved session keys that only a former agent database may hold, and the references to them.",
-      "Doctor warnings",
-    );
-  }
-  const newRenames = planReservedIncognitoKeyRenames(planned.toSorted(), occupiedKeys);
+  const newRenames = planReservedIncognitoKeyRenames(
+    [...reservedKeys].filter((key) => !journalSources.has(key)).toSorted(),
+    occupiedKeys,
+  );
   const renames = [...journalRenames, ...newRenames];
-  if (renames.length === 0) {
-    return { found: pendingKeys.size, repaired: 0 };
-  }
   const renameMap = new Map(renames.map((item) => [item.from, item.to]));
   runOpenClawStateWriteTransaction(
     (database) => writeRepairJournal(database.db, renames),
@@ -253,33 +233,34 @@ export async function repairReservedIncognitoSessionKeys(params: {
       }
     }
   }
-  const unsettled = unconfirmed.some(({ agentId, sqlitePath }) => {
-    if (isUpdate) {
-      return true;
-    }
-    try {
-      const read = withOpenClawAgentDatabaseReadOnly(
-        (database) => collectOccupiedSessionKeys(database.db),
-        { agentId, env: params.env, path: sqlitePath },
-      );
-      return read.found && renames.some((rename) => read.value.has(rename.from));
-    } catch {
-      return true;
-    }
-  });
-  if (
-    unsettled ||
-    skippedFormer ||
-    (isUpdate && listFormerAgentDatabaseTargets(params.cfg, params.env).length > 0)
-  ) {
-    return { found: pendingKeys.size, repaired: renames.length };
-  }
   runOpenClawStateWriteTransaction(
     (database) => deleteRepairJournal(database.db),
     { env: params.env },
     { operationLabel: "doctor.complete-reserved-incognito-session-keys" },
   );
   return { found: pendingKeys.size, repaired: renames.length };
+}
+
+function holdsRenameDestination(
+  database: EngineConnection,
+  renames: readonly ReservedKeyRename[],
+): boolean {
+  if (renames.length === 0) {
+    return false;
+  }
+  const rows = executeSqliteQuerySync(
+    database,
+    getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database)
+      .selectFrom("session_nodes")
+      .select("session_key")
+      .where(
+        "session_key",
+        "in",
+        renames.flatMap((rename) => [rename.from, rename.to]),
+      ),
+  ).rows;
+  const held = new Set(rows.map((row) => row.session_key));
+  return renames.some((rename) => held.has(rename.from) && held.has(rename.to));
 }
 
 function planReservedIncognitoKeyRenames(

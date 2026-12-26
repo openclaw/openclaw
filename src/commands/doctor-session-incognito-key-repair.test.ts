@@ -237,57 +237,37 @@ describe("doctor reserved incognito session key repair", () => {
     },
   );
 
-  it("renames keys in a former database, but not during an update", async () => {
+  it("renames keys and references across a former database during an update", async () => {
     const { stateDir, env } = createState("openclaw-doctor-incognito-former-");
     const former = path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite");
-    const database = openAgentDatabase({ agentId: "scribe", env, path: former });
-    const sql = sessionSqlFixture(database.db);
+    const sql = sessionSqlFixture(openAgentDatabase({ agentId: "scribe", env, path: former }).db);
     const oldKey = "agent:scribe:dashboard:incognito-former";
     const newKey = "agent:scribe:dashboard:legacy-incognito-former";
+    const childKey = "agent:main:dashboard:child";
     sql`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (${oldKey}, 'former-session', ${JSON.stringify({ sessionId: "former-session", updatedAt: 1 })}, 1)`.run();
     sql`INSERT INTO session_windows (session_id, session_key, session_scope, created_at, updated_at) VALUES ('former-session', ${oldKey}, 'conversation', 1, 1)`.run();
+    const current = sessionSqlFixture(openAgentDatabase({ agentId: "main", env }).db);
+    current`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at, parent_session_key) VALUES (${childKey}, 'child', ${JSON.stringify({ sessionId: "child" })}, 1, ${oldKey})`.run();
     await closeAgentDatabases(stateDir);
     closeAgentHandles(stateDir);
     const cfg = { agents: { entries: { main: {}, scribe: {} } } };
-    const updating = { ...env, OPENCLAW_UPDATE_IN_PROGRESS: "1" };
 
-    const childKey = "agent:main:dashboard:child";
-    const currentKey = "agent:main:dashboard:incognito-current";
-    const current = sessionSqlFixture(openAgentDatabase({ agentId: "main", env }).db);
-    current`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at, parent_session_key) VALUES (${childKey}, 'child', ${JSON.stringify({ sessionId: "child" })}, 1, ${oldKey})`.run();
-    current`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (${currentKey}, 'current', ${JSON.stringify({ sessionId: "current" })}, 1)`.run();
+    await repairKeys({ apply: true, cfg, env: { ...env, OPENCLAW_UPDATE_IN_PROGRESS: "1" } });
 
-    await repairKeys({ apply: true, cfg, env: updating });
-    const keysOf = (agentId: string, pathname?: string) =>
-      sessionSqlFixture(
-        openAgentDatabase({ agentId, env, path: pathname }).db,
-      )`SELECT session_key FROM session_nodes ORDER BY session_key`.all();
-    expect(keysOf("scribe", former)).toEqual([{ session_key: oldKey }]);
     expect(
       sessionSqlFixture(
         openAgentDatabase({ agentId: "main", env }).db,
       )`SELECT parent_session_key FROM session_nodes WHERE session_key = ${childKey}`.get(),
-    ).toEqual({ parent_session_key: oldKey });
-    expect(keysOf("main")).toContainEqual({
-      session_key: "agent:main:dashboard:legacy-incognito-current",
-    });
-    expect(
-      sessionSqlFixture(
-        openStateDatabase({ env }).db,
-      )`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get(),
-    ).toBeDefined();
-    await closeAgentDatabases(stateDir);
-    closeAgentHandles(stateDir);
-
-    await repairKeys({ apply: true, cfg, env });
-    const child = sessionSqlFixture(openAgentDatabase({ agentId: "main", env }).db);
-    expect(
-      child`SELECT parent_session_key FROM session_nodes WHERE session_key = ${childKey}`.get(),
     ).toEqual({ parent_session_key: newKey });
     const reopened = openAgentDatabase({ agentId: "scribe", env, path: former });
     expect(sessionSqlFixture(reopened.db)`SELECT session_key FROM session_nodes`.all()).toEqual([
       { session_key: newKey },
     ]);
+    expect(
+      sessionSqlFixture(
+        openStateDatabase({ env }).db,
+      )`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get(),
+    ).toBeUndefined();
   });
 
   it("keeps a saved rename when a restored former database holds both keys", async () => {
@@ -308,9 +288,19 @@ describe("doctor reserved incognito session key repair", () => {
     stateSql`INSERT INTO state_leases (scope, lease_key, owner, payload_json, created_at, updated_at) VALUES ('doctor-session-key-migration', 'reserved-incognito-v1', 'openclaw-doctor', ${JSON.stringify({ version: 1, renames: [{ from, to }] })}, 1, 1)`.run();
     await closeAgentDatabases(stateDir);
     closeAgentHandles(stateDir);
-    const cfg = { agents: { entries: { scribe: {} } } };
+    const cfg = { agents: { entries: { main: {}, scribe: {} } } };
+    const childKey = "agent:main:dashboard:child";
+    sessionSqlFixture(
+      openAgentDatabase({ agentId: "main", env }).db,
+    )`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at, parent_session_key) VALUES (${childKey}, 'child', ${JSON.stringify({ sessionId: "child" })}, 1, ${from})`.run();
 
     await repairKeys({ apply: true, cfg, env });
+
+    expect(
+      sessionSqlFixture(
+        openAgentDatabase({ agentId: "main", env }).db,
+      )`SELECT parent_session_key FROM session_nodes WHERE session_key = ${childKey}`.get(),
+    ).toEqual({ parent_session_key: from });
 
     expect(
       sessionSqlFixture(
@@ -346,6 +336,25 @@ describe("doctor reserved incognito session key repair", () => {
         openStateDatabase({ env }).db,
       )`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get(),
     ).toBeDefined();
+  });
+
+  it("replays a saved rename whose row moved before its references", async () => {
+    const { env } = createState("openclaw-doctor-incognito-half-");
+    const sql = sessionSqlFixture(openAgentDatabase({ agentId: "main", env }).db);
+    const from = "agent:main:dashboard:incognito-half";
+    const to = "agent:main:dashboard:legacy-incognito-half";
+    sql`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (${to}, 'half', ${JSON.stringify({ sessionId: "half", updatedAt: 1, parentSessionKey: from })}, 1)`.run();
+    sql`INSERT INTO session_windows (session_id, session_key, session_scope, created_at, updated_at) VALUES ('half', ${to}, 'conversation', 1, 1)`.run();
+    sql`UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ${to}`.run();
+    const stateSql = sessionSqlFixture(openStateDatabase({ env }).db);
+    stateSql`INSERT INTO state_leases (scope, lease_key, owner, payload_json, created_at, updated_at) VALUES ('doctor-session-key-migration', 'reserved-incognito-v1', 'openclaw-doctor', ${JSON.stringify({ version: 1, renames: [{ from, to }] })}, 1, 1)`.run();
+
+    expect(await repairKeys({ apply: true, cfg: {}, env })).toEqual({ found: 1, repaired: 1 });
+    expect(
+      sessionSqlFixture(
+        openStateDatabase({ env }).db,
+      )`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get(),
+    ).toBeUndefined();
   });
 
   it("rewrites dense incognito references in bounded batches without changing payloads", async () => {
