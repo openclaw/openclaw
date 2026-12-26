@@ -262,7 +262,10 @@ export async function executePreparedCliRun(
     ? { prompt, imagePaths: [] }
     : await prepareCliPromptImagePayload({
         backend,
-        prompt,
+        prompt:
+          params.cliToolAvailability && backend.imageArg === "@"
+            ? prompt.replace(/(?<!\\)@(?=\S)/gu, "\\@")
+            : prompt,
         imagePrompt: params.imagePrompt,
         workspaceDir: context.workspaceDir,
         agentId: params.agentId,
