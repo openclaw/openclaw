@@ -128,6 +128,14 @@ it.each([
   },
 );
 
+it("keeps the Telegram voice duration in milliseconds on the matching attachment", async () => {
+  const ctx = await build({
+    message: { chat: directChat, text: undefined, voice: { ...file, duration: 9 } },
+    allMedia: [{ kind: "audio", fileUniqueId: file.file_unique_id, contentType: "audio/ogg" }],
+  });
+  expect(ctx?.media).toMatchObject([{ kind: "audio", durationMs: 9000 }]);
+});
+
 it("keeps mixed aggregate media out of command text and preserves voice modality", async () => {
   const ctx = await build({
     message: {
@@ -135,7 +143,7 @@ it("keeps mixed aggregate media out of command text and preserves voice modality
       text: undefined,
       voice: { ...file, duration: 1 },
     },
-    allMedia: [{ kind: "audio" }, { kind: "image" }, { kind: "document" }],
+    allMedia: [{ kind: "audio", fileUniqueId: "other" }, { kind: "image" }, { kind: "document" }],
     historyLimit: 5,
   });
   expect(ctx).toMatchObject({
@@ -145,6 +153,7 @@ it("keeps mixed aggregate media out of command text and preserves voice modality
     SourceModality: "voice",
   });
   expect(ctx?.CommandSource).toBeUndefined();
+  expect(ctx?.media?.[0]).not.toHaveProperty("durationMs");
   expect(ctx?.media?.map((fact) => fact.kind)).toEqual(["audio", "image", "document"]);
 });
 
