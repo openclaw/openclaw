@@ -153,6 +153,7 @@ function parseTelegramLegacyMarkdown(markdown: string, tableMode?: MarkdownTable
     assistantTranscriptRoleHeaders: true,
     linkify: true,
     enableSpoilers: true,
+    separateTableText: true,
     headingStyle: "none",
     blockquotePrefix: "",
     tableMode: tableMode === "block" ? "code" : tableMode,

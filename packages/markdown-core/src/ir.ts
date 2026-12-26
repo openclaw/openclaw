@@ -209,6 +209,7 @@ export type MarkdownParseOptions = {
   enableSpoilers?: boolean;
   enableHtmlUnderline?: boolean;
   enableTaskLists?: boolean;
+  separateTableText?: boolean;
   headingStyle?: "none" | "bold" | "rich";
   blockquotePrefix?: string;
   autolink?: boolean;
@@ -235,6 +236,46 @@ function appendHeadingSeparator(state: RenderState, nextBlockStart: number | und
   state.headingLineEnd = undefined;
 }
 
+function moveTextBelowTables(state: StateCore): void {
+  const lines = state.src.split("\n");
+  const tokens: typeof state.tokens = [];
+  let tableStart = 0;
+  let isRow = false;
+  let textStart = Infinity;
+  for (const token of state.tokens) {
+    tokens.push(token);
+    if (token.type === "table_open") {
+      tableStart = tokens.length - 1;
+    } else if (token.type === "tbody_open") {
+      textStart = Infinity;
+    } else if (token.type === "tr_open") {
+      isRow = lines[token.map?.[0] ?? 0]?.includes("|") ?? false;
+    } else if (token.children?.some((child) => child.type === RAW_HTML_TOKEN_TYPE)) {
+      isRow = true;
+    } else if (token.type === "tr_close" && isRow) {
+      textStart = tokens.length;
+    } else if (token.type === "table_close") {
+      const table = tokens[tableStart];
+      const headers = tokens.slice(tableStart, textStart).filter((t) => t.type === "th_open");
+      const rows = tokens.slice(textStart, -2);
+      const cells = rows.filter((_, at) => rows[at - 2]?.type === "tr_open");
+      if (headers.length > 1 && table?.map && rows[0]?.map && cells.length > 0) {
+        const open = new state.Token("paragraph_open", "p", 1);
+        const close = new state.Token("paragraph_close", "p", -1);
+        open.level = close.level = table.level;
+        open.map = [rows[0].map[0], table.map[1]];
+        table.map[1] = open.map[0];
+        const text = cells.flatMap((cell) => [new state.Token("softbreak", "br", 0), cell]);
+        tokens.splice(textStart, rows.length);
+        for (const moved of [open, ...text.slice(1), close]) {
+          tokens.push(moved);
+        }
+      }
+    }
+  }
+  state.tokens = tokens;
+}
+
 const markdownParsers = new Map<number, MarkdownItParser>();
 
 function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
@@ -246,7 +287,8 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
     (options.enableSpoilers ? 16 : 0) |
     (options.tableMode && options.tableMode !== "off" ? 32 : 0) |
     (options.autolink === false ? 64 : 0) |
-    (options.allowAllLinkSchemes ? 128 : 0);
+    (options.allowAllLinkSchemes ? 128 : 0) |
+    (options.separateTableText ? 256 : 0);
   const prepared = markdownParsers.get(key);
   if (prepared) {
     return prepared;
@@ -282,6 +324,9 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
   md.enable("strikethrough");
   if (options.tableMode && options.tableMode !== "off") {
     md.enable("table");
+    if (options.separateTableText) {
+      md.core.ruler.after("inline", "markdown_core_table_text", moveTextBelowTables);
+    }
     md.block.ruler.before("table", "markdown_core_table_source", (state, line, _end, silent) => {
       // SAFETY: markdownToIRWithMeta creates and passes this parser's RenderEnv.
       const env = state.env as RenderEnv;
