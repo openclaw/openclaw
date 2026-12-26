@@ -206,11 +206,14 @@ that authority. Direct operator reads use the host's explicit operator authority
 Receipts are in memory, retained for up to 24 hours with a maximum of 500 entries,
 and cleared when the channel stops. After restart, expiry, reset, eviction, or
 peer credential/endpoint changes, agent reads fail closed: an operator must
-reconcile the old task. Do not resend work to recreate a receipt. Sends without a
-remote task ID, correlated JSON-RPC response, or trusted source session return
-`readAvailable: false`; raw
-transport, forced core-queue delivery, and one-shot CLI sends do not mint a
-message-tool read receipt. This is not durable execution or an exactly-once guarantee.
+reconcile the old task. A peer can also remove the task before your receipt expires.
+If the peer reports `-32001`, ask an operator to check the original task with the peer.
+For a temporary network failure, retry reading the same ID. Do not resend the work.
+
+Sends without a remote task ID, correlated JSON-RPC response, or trusted source
+session return `readAvailable: false`. Raw transport, forced core-queue delivery,
+and one-shot CLI sends do not mint a message-tool read receipt. This is not durable
+execution or an exactly-once guarantee.
 
 ## Configuration reference
 

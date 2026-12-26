@@ -19,6 +19,15 @@ import {
   recordAcceptedSend,
 } from "./task-receipts.js";
 
+export class A2aPeerReadError extends Error {
+  constructor(
+    message: string,
+    readonly retryable = false,
+  ) {
+    super(message);
+  }
+}
+
 const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
 const A2A_CARD_TIMEOUT_MS = 1_000;
 const A2A_CARD_MAX_BYTES = 64 * 1024;
@@ -266,9 +275,14 @@ export async function requestA2aPeer(
     });
     try {
       if (!response.ok && response.status !== 400) {
-        throw new Error(
-          `outbound A2A request to peer ${peerName} failed (HTTP ${response.status})`,
-        );
+        const message = `outbound A2A request to peer ${peerName} failed (HTTP ${response.status})`;
+        if (params.method === "GetTask") {
+          throw new A2aPeerReadError(
+            message,
+            [408, 429, 500, 502, 503, 504].includes(response.status),
+          );
+        }
+        throw new Error(message);
       }
 
       const raw = await readProviderJsonResponse(response, `peer ${peerName} A2A response`, {
@@ -328,14 +342,16 @@ export async function requestA2aPeer(
           }
           continue;
         }
-        const detail =
-          params.method === "GetTask"
-            ? `JSON-RPC error ${parsed.data.error.code}`
-            : redactProviderResponseErrorText(parsed.data.error.message, headers);
+        if (params.method === "GetTask") {
+          const { code } = parsed.data.error;
+          // Only a correlated failure can describe this task. Never expose the peer's message.
+          const reason =
+            code === -32001 ? "A2A task is unavailable from the peer" : "A2A task read rejected";
+          throw new A2aPeerReadError(`${reason} (JSON-RPC error ${code})`);
+        }
+        const detail = redactProviderResponseErrorText(parsed.data.error.message, headers);
         const hint =
-          params.method === "SendMessage" &&
-          !pin &&
-          [-32601, -32009].includes(parsed.data.error.code)
+          !pin && [-32601, -32009].includes(parsed.data.error.code)
             ? " Check the task status before sending again. For future sends, set channels.a2a.peers.<name>.outboundProtocolVersion to the peer's supported version."
             : "";
         throw new Error(`outbound A2A request to peer ${peerName} failed: ${detail}${hint}`);

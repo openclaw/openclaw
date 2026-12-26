@@ -457,24 +457,51 @@ describe("A2A source-bound task reads", () => {
     expect(requests[1]!.params).toEqual(requests[0]!.params);
   });
 
-  it("gives a safe read-only next action for a peer RPC error", async () => {
-    const f = fixture();
-    await handleA2aTaskAction(f.context);
-    f.fetchMock.mockImplementationOnce(async (_url, init) => {
-      const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string };
-      return Response.json({
-        jsonrpc: "2.0",
-        id: rpc.id,
-        error: { code: -32001, message: "private peer detail" },
+  it.each([-32001, -32602])(
+    "requires reconciliation for a rejected task read (%i)",
+    async (code) => {
+      const f = fixture();
+      await handleA2aTaskAction(f.context);
+      f.fetchMock.mockClear().mockImplementationOnce(async (_url, init) => {
+        const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string; method: string };
+        expect(rpc.method).toBe("GetTask");
+        return Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          error: { code, message: "private peer detail" },
+        });
       });
-    });
-    const error = await f.read().catch((failure: unknown) => failure);
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain("JSON-RPC error -32001");
-    expect((error as Error).message).toContain("Retry reading the same task ID; do not resend");
-    expect((error as Error).message).not.toContain("private peer detail");
-    expect(f.methods).toEqual(["SendMessage"]);
-  });
+      const error = await f.read().catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(Error);
+      const message = (error as Error).message;
+      if (code === -32001) {
+        expect(message).toMatch(/task is unavailable/i);
+      }
+      expect(message).toContain(`JSON-RPC error ${code}`);
+      expect(message).toMatch(/operator to reconcile.*do not resend/i);
+      expect(message).not.toMatch(/retry|private peer detail/i);
+      expect(f.fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([403, 503])(
+    "reserves read retry guidance for transient HTTP failures (%i)",
+    async (status) => {
+      const f = fixture();
+      await handleA2aTaskAction(f.context);
+      f.fetchMock
+        .mockClear()
+        .mockResolvedValueOnce(new Response("private peer detail", { status }));
+      const error = await f.read().catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(Error);
+      const message = (error as Error).message;
+      expect(message).toContain(`HTTP ${status}`);
+      expect(message).toContain("do not resend");
+      expect(message).not.toContain("private peer detail");
+      expect(message.includes("Retry reading the same task ID")).toBe(status === 503);
+      expect(f.fetchMock).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each(["rpc-id", "task-id", "context-id", "invalid-state"])(
     "rejects mismatched %s without exposing task content",

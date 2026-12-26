@@ -1,8 +1,9 @@
 import { jsonResult, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import { captureChannelReadAuthority } from "openclaw/plugin-sdk/fetch-runtime";
+import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import { z } from "zod";
-import { requestA2aPeer, resolveA2aOutboundPeer } from "./outbound.js";
+import { A2aPeerReadError, requestA2aPeer, resolveA2aOutboundPeer } from "./outbound.js";
 import { extractA2aMessageText } from "./protocol.js";
 import {
   a2aPeerScope,
@@ -104,10 +105,14 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   } catch (error) {
     // Preserve an authority failure rather than suggesting a retry without access.
     assertCurrent();
-    throw new Error(
-      `${error instanceof Error ? error.message : "A2A task read failed"}. Retry reading the same task ID; do not resend the task. If access is unavailable, ask an operator to reconcile.`,
-      { cause: error },
-    );
+    const retryable =
+      error instanceof A2aPeerReadError ? error.retryable : isTransientNetworkError(error);
+    const hint = retryable
+      ? "Retry reading the same task ID; do not resend the task."
+      : "Ask an operator to reconcile the task; do not resend it.";
+    throw new Error(`${error instanceof Error ? error.message : "A2A task read failed"}. ${hint}`, {
+      cause: error,
+    });
   } finally {
     pending?.release();
   }
