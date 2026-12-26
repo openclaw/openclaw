@@ -67,9 +67,10 @@ describe("routed transcript prewarm", () => {
   it.each([
     { viewport: 1000, wide: true, details: true, loads: 0 },
     { viewport: 2200, wide: true, details: true, loads: 1 },
+    { viewport: 2200, wide: true, details: true, loads: 1, joinDetails: true },
     { viewport: 2200, wide: false, details: true, loads: 0 },
     { viewport: 2200, wide: true, details: false, loads: 0 },
-  ])("prewarms wide Details only in its saved viewport: $viewport/$wide", async (scenario) => {
+  ])("prewarms wide Details without blocking a fresh chat: %j", async (scenario) => {
     vi.stubGlobal("innerWidth", scenario.viewport);
     const module = createDeferred<never>();
     void module.promise.catch(() => undefined);
@@ -88,13 +89,20 @@ describe("routed transcript prewarm", () => {
     };
     writeSnapshotFixture(writer, key, snapshot);
     await writer.flush();
-    await prewarmChatSnapshot(key);
-    const admission = snapshots.waitForPrewarmedChatSnapshot(key);
-    expect(Boolean(admission)).toBe(scenario.loads > 0);
-    module.reject(new Error("Stopped at the module boundary"));
-    await admission;
+    const warming = prewarmChatSnapshot(key, { joinDetails: scenario.joinDetails });
+    const opening = snapshots.waitForPrewarmedChatSnapshot(key);
+    await warming;
     expect(load).toHaveBeenCalledTimes(scenario.loads);
-    expect(await writer.read(key)).toEqual(snapshot);
+    const ready = snapshots.waitForPrewarmedChatSnapshot(key);
+    if (scenario.joinDetails) {
+      expect(ready).toBeDefined();
+    } else {
+      expect(ready).toBeUndefined();
+      await opening;
+    }
+    module.reject(new Error("Stopped at the module boundary"));
+    await Promise.all([ready, opening]);
+    expect(writer.readReady(key)).toEqual(snapshot);
   });
 
   it("publishes scoped invalidation before database cleanup settles", async () => {

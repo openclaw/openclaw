@@ -101,32 +101,32 @@
           system: "claw:system",
         };
         var s, settingsKey;
+        function readSettings(scope) {
+          settingsKey = "openclaw.control.settings.v1:" + scope;
+          return JSON.parse(localStorage.getItem(settingsKey));
+        }
         try {
           var bootScope = location.origin.replace("http", "ws") + bootBase;
           var selected = localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
-          function readSettings(scope) {
-            settingsKey = "openclaw.control.settings.v1:" + scope;
-            return JSON.parse(localStorage.getItem(settingsKey));
-          }
           if (selected) {
             var target = new URL(selected, location.href);
             s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
           }
           if (!s) s = readSettings(bootScope);
+          var bootRecord = "openclaw.control.bootRecord.v1:" + bootScope;
           if (
             bootRoute === "chat" &&
-            (localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope) ||
-              localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope + "#token"))
+            window.navigation?.activation?.navigationType === "reload" &&
+            (localStorage.getItem(bootRecord) || localStorage.getItem(bootRecord + "#token"))
           ) {
-            root.setAttribute("data-openclaw-warm-frame", "holding");
+            var warmFrame = "data-openclaw-warm-frame";
             var warmDeadline = performance.now() + 450;
-            function expireWarmFrame() {
-              if (root.getAttribute("data-openclaw-warm-frame") !== "holding") return;
-              if (performance.now() >= warmDeadline)
-                root.setAttribute("data-openclaw-warm-frame", "fallback");
-              else requestAnimationFrame(expireWarmFrame);
-            }
-            requestAnimationFrame(expireWarmFrame);
+            root.setAttribute(warmFrame, "holding");
+            requestAnimationFrame(function expireWarmFrame() {
+              if (!root.hasAttribute(warmFrame)) return;
+              if (performance.now() < warmDeadline) requestAnimationFrame(expireWarmFrame);
+              else root.setAttribute(warmFrame, "fallback");
+            });
           }
           if (s && typeof s.navWidth === "number" && s.navWidth >= 240 && s.navWidth <= 400) {
             root.style.setProperty("--openclaw-boot-nav-width", s.navWidth + "px");

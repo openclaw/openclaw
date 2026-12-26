@@ -93,6 +93,7 @@ it.each([
     if (expected) {
       expect(startRead).toHaveBeenCalledExactlyOnceWith(
         `scope:${JSON.stringify([record.scope, "account-a"])}\u0000${expected}`,
+        { joinDetails: url.startsWith("/dashboard/") },
       );
     } else {
       expect(startRead).not.toHaveBeenCalled();
