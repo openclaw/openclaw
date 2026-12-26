@@ -291,10 +291,9 @@ export async function runReclamationWorkerPort(
   let lease: OpenClawAgentDatabaseWorkerLeaseReceipt | undefined;
   let operationId = pooledTask?.operationId ?? 0;
   let failureCleanup: Awaited<ReturnType<typeof settleReclamationDatabase>> | undefined;
-  let checkpointResultOwnedByRequest = false;
   const checkpointPath = sqliteReaderDatabasePathKey(databaseOptions.path);
   const stopCheckpointRelay = onSqliteWalCheckpoint(({ databasePath, ...snapshot }) => {
-    if (!checkpointResultOwnedByRequest && databasePath === checkpointPath && claim?.isCurrent()) {
+    if (databasePath === checkpointPath && claim?.isCurrent()) {
       port.postMessage({
         type: "checkpoint",
         operationId,
@@ -303,7 +302,6 @@ export async function runReclamationWorkerPort(
     }
   });
   const closeDatabase = async () => {
-    checkpointResultOwnedByRequest = false;
     const cleanup = await settleReclamationDatabase(databaseOptions.path);
     claim?.release();
     claim = undefined;
@@ -429,8 +427,6 @@ export async function runReclamationWorkerPort(
                     validation: getOpenClawAgentDatabaseValidation(database),
                   } satisfies SqliteReclamationPreparation;
                 }
-                checkpointResultOwnedByRequest =
-                  request.type === "reclaim" && request.plan.kind === "maintenance-pages";
                 const conversationPublication: ConversationPublication[] = [];
                 const reclaimed =
                   request.type === "canonical-validation"
@@ -490,7 +486,6 @@ export async function runReclamationWorkerPort(
                   ? { ...reclaimed, conversationPublication }
                   : reclaimed;
               } finally {
-                checkpointResultOwnedByRequest = false;
                 clearNodeSqliteKyselyCacheForDatabase(sqlPublicationAnchor(database.db));
               }
             },
