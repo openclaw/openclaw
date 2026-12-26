@@ -30,6 +30,8 @@ node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts \
 | `--bundle-dir`, `--compare-bundle-dir` | `dist/control-ui`, none                      | Base and optional head bundle. With both, samples alternate order each pair.         |
 | `--pairs`                              | 1                                            | Samples per bundle. Each sample uses a fresh browser and handoff.                    |
 | `--messages`                           | 30000                                        | Seeded transcript rows in the measured session.                                      |
+| `--selected-stream`                    | off                                          | Start a fresh Gateway turn against a loopback text fixture for each sample.          |
+| `--hold-page`                          | off                                          | Hold each older response until wheel input settles and sample a selected line.       |
 | `--pages`                              | 0 (all)                                      | Stop after this many older pages.                                                    |
 | `--early-pages`                        | 5                                            | Width of the early and late windows in the summary.                                  |
 | `--skills`                             | 0                                            | Workspace `SKILL.md` files written before Gateway start.                             |
@@ -64,6 +66,26 @@ counts, long tasks, and every `chat.history` read sent with its latency, respons
 bytes and message count; it also records JS heap and rendered rows. After paging, the runner checks that loaded messages have
 unique ids and strictly ascending transcript sequence numbers; `complete` reports
 whether every seeded row loaded.
+
+For a matched live/idle comparison, run with `--hold-page --pairs 10` at each depth,
+then repeat with `--selected-stream`. Both runs end the seeded history with the same
+question. Each live traversal seeds a fresh session and submits the question through
+`chat.send`. The loopback provider starts with `Part 1.` and emits one more
+numbered fragment per page, at release for held pages. The browser checks the
+exact answer before paging and after each fragment. The runner aborts that turn
+before the next sample, including on failure. This measures controlled text
+updates, not continuous generation at a fixed token rate. Automatic compaction is
+off because the fixture answers the turn but cannot summarize it. A normal Gateway
+compacts a history of this size before the model request.
+
+In held mode the probe delays delivery to the pane, not the Gateway request. After
+the opening page it wheels back down 4,800 px to read outside the join. It selects
+text near the viewport center before releasing the response. `results.json` records
+`arrivalScriptMs` from release through settlement, `frameGapMs` (largest animation
+frame interval), `streamChars` (text growth), `selectionKept`, and `lineShiftPx`
+for the same row key and text. A missing line is null, not zero. Keep the opening
+page separate: it has too few turns to establish a stable middle and may load the
+incremental code. Wheel times include the intentional hold.
 
 The summary prints medians for the early and late windows, their late/early
 ratio, a per-page table, and host load. Profiled pages are excluded from the
