@@ -193,6 +193,7 @@ export async function prepareToolExecutionEnd(
     meta,
     replaySafe: !executionStarted || callSummary.replaySafe,
     isError: observerIsError,
+    ...(executionStarted ? {} : { executionStarted: false }),
     ...(terminate ? { terminate: true } : {}),
     ...(asyncStarted ? { asyncStarted: true, ...asyncTaskIds } : {}),
     ...(codeModeSuspended ? { codeModeSuspended: true } : {}),

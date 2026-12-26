@@ -3,9 +3,12 @@ import type { InlineCodeState } from "../../packages/markdown-core/src/code-span
 import type { FenceScanState } from "../../packages/markdown-core/src/fences.js";
 import type { ReplyMediaAttachment } from "../auto-reply/reply-payload.js";
 import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
+import { findReplyEnvelope } from "../auto-reply/reply/tagged-reply-control.js";
 import type { ReasoningLevel } from "../auto-reply/thinking.js";
 import type { AgentItemEventData } from "../infra/agent-activity-events.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
+import { resolveRawAssistantAnswerText } from "../shared/assistant-answer-text.js";
+import { extractAssistantTextForPhase } from "../shared/chat-message-content.js";
 import type { AcceptedSessionSpawn } from "./accepted-session-spawn.js";
 import type { LiveEditDiffProgressState } from "./embedded-agent-live-edit-diff.js";
 import type {
@@ -88,16 +91,38 @@ export type StreamBlockState = {
 
 export type CompletedAssistantAnswer = { assistant: AssistantHistoryMessage; messageIndex: number };
 
+type AnswerSegment = {
+  textEnd: number;
+  messageEnd: number;
+  finalMessageStart: number;
+  lastAssistant: AssistantHistoryMessage;
+  keptAnswer?: CompletedAssistantAnswer;
+  sourceReplyDeliveryState?: ReplyDeliveryState;
+};
+
+export function endsInToolNarration(
+  { keptAnswer, lastAssistant }: Pick<AnswerSegment, "keptAnswer" | "lastAssistant">,
+  toolMetas: EmbeddedRunAttemptResult["toolMetas"],
+): boolean {
+  return (
+    !keptAnswer &&
+    lastAssistant.stopReason === "toolUse" &&
+    !extractAssistantTextForPhase(lastAssistant, { phase: "final_answer" }) &&
+    !findReplyEnvelope(resolveRawAssistantAnswerText(lastAssistant)) &&
+    lastAssistant.content.some(
+      (block) =>
+        block.type === "toolCall" &&
+        toolMetas.some(
+          (meta) =>
+            meta.toolCallId === block.id && meta.executionStarted !== false && !meta.terminate,
+        ),
+    )
+  );
+}
+
 export class EmbeddedAgentSubscribeState {
   assistantTexts: string[] = [];
-  answerSegments: Array<{
-    textEnd: number;
-    messageEnd: number;
-    finalMessageStart: number;
-    lastAssistant: AssistantHistoryMessage;
-    keptAnswer?: CompletedAssistantAnswer;
-    sourceReplyDeliveryState?: ReplyDeliveryState;
-  }> = [];
+  answerSegments: AnswerSegment[] = [];
   declare inputAnswer?: CompletedAssistantAnswer;
   declare keptAnswer?: CompletedAssistantAnswer;
   toolMetas: Array<

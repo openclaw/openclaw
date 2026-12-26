@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
+  appendReplyMediaFailures,
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  hasReplyPayloadSpeechContent,
   markReplyPayloadForSourceSuppressionDelivery,
   setReplyPayloadMetadata,
   shouldKeepPayloadDuringSilentTurn,
@@ -29,6 +31,7 @@ import type {
   AssistantStreamData,
   EmbeddedAgentSubscribeContext,
 } from "./embedded-agent-subscribe.handlers.types.js";
+import { endsInToolNarration } from "./embedded-agent-subscribe.run-state.js";
 import type { EmbeddedAgentEvent } from "./embedded-agent-subscribe.shared-types.js";
 import type { SubscribeEmbeddedAgentSessionParams } from "./embedded-agent-subscribe.types.js";
 import type { AgentMessage } from "./runtime/index.js";
@@ -504,13 +507,21 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     emitBlockReplySafely(taggedPayload, { pendingToolMedia, autoDeliveryMediaUrls });
   };
   const releaseDeferredReplies = () => {
-    const isSuperseded = (index: number | undefined) => {
-      if (index === undefined) {
-        return false;
-      }
-      const segment = state.answerSegments.find((candidate) => index <= candidate.messageEnd);
-      return index < (segment?.finalMessageStart ?? state.assistantMessageStartIndex);
+    const segmentOf = (index: number) =>
+      state.answerSegments.find((candidate) => index <= candidate.messageEnd);
+    const narrationOf = (index: number | undefined) => {
+      const segment = index === undefined ? undefined : segmentOf(index);
+      return segment &&
+        index !== undefined &&
+        index >= segment.finalMessageStart &&
+        endsInToolNarration(segment, state.toolMetas)
+        ? segment
+        : undefined;
     };
+    const isSuperseded = (index: number | undefined) =>
+      index !== undefined &&
+      (narrationOf(index) !== undefined ||
+        index < (segmentOf(index)?.finalMessageStart ?? state.assistantMessageStartIndex));
     for (const scope of deferredAssistantScopes) {
       const delivery = scope.delivery;
       if (delivery && isSuperseded(delivery.blockIndex)) {
@@ -532,17 +543,31 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       }
     }
     const replies = state.deferredBlockReplies.splice(0);
+    const spokenSegments = new Set<object>();
     for (const payload of replies) {
-      const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
+      const metadata = getReplyPayloadMetadata(payload);
+      const index = metadata?.assistantMessageIndex;
+      if (!payload.isReasoning && index !== undefined && segmentOf(index)) {
+        setReplyPayloadMetadata(payload, { precedingInputAnswer: true });
+      }
       if (!payload.isReasoning && isSuperseded(index)) {
-        payload.text = undefined;
-        setReplyPayloadMetadata(payload, { blockSourceText: undefined });
+        const narration = narrationOf(index);
+        const facts = narration?.lastAssistant.openclawDelivery?.tts;
+        const tts =
+          narration && !spokenSegments.has(narration) && facts?.text?.trim() ? facts : undefined;
+        if (narration) {
+          spokenSegments.add(narration);
+        }
+        payload.text = narration
+          ? appendReplyMediaFailures(tts?.visibleText, metadata?.assistantMediaFailures ?? [])
+          : undefined;
+        setReplyPayloadMetadata(payload, { blockSourceText: undefined, tts });
       }
     }
     state.deferBlockReplyDelivery = false;
     flushAssistantStream();
     for (const payload of replies) {
-      if (!hasAssistantVisibleReply(payload)) {
+      if (!hasAssistantVisibleReply(payload) && !hasReplyPayloadSpeechContent(payload)) {
         continue;
       }
       const deferredToolMedia = deferredToolMediaReplies.get(payload);

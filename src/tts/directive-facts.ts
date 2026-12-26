@@ -17,6 +17,10 @@ function resolveTtsDirectiveBody(body: string): string | undefined {
   return text && !text.includes("=") && text.toLowerCase() !== "text" ? text : undefined;
 }
 
+export function joinVisibleSpeech(...texts: Array<string | undefined>): string | undefined {
+  return texts.filter(Boolean).join("\n") || undefined;
+}
+
 export function extractTtsDirectiveFacts(text: string): {
   cleanedText: string;
   facts?: AssistantDeliveryTtsFacts;
@@ -58,6 +62,24 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
     }
     return "";
   });
+
+  replaceOutsideCodeRegionParts(
+    parts.map((part) => part.cleanedText),
+    /\[\[\s*tts\s*\]\]([\s\S]*?)\[\[\s*\/\s*tts\s*\]\]|\[\[\s*tts\s*:\s*([^\]]+)\]\]/gi,
+    (match, [wrapped, inline], _offset, _source, partIndex) => {
+      const visible =
+        typeof wrapped === "string"
+          ? extractTtsDirectiveFacts(wrapped).cleanedText.trim()
+          : resolveTtsDirectiveBody(String(inline));
+      if (visible) {
+        const facts = (expectDefined(parts[partIndex], "TTS directive start part").facts ??= {
+          tagged: true,
+        });
+        facts.visibleText = joinVisibleSpeech(facts.visibleText, visible);
+      }
+      return match;
+    },
+  );
 
   const plainBlockRegex = /\[\[\s*tts\s*\]\]([\s\S]*?)\[\[\s*\/\s*tts\s*\]\]/gi;
   replaceStage(plainBlockRegex, ([inner], next) => {

@@ -5,7 +5,7 @@ import type { AssistantDeliveryTtsFacts, AssistantHistoryMessage } from "../../l
 import { readAssistantTextBlocksForPhase } from "../../shared/chat-message-content.js";
 import { createTextPartCodeRegionResolver } from "../../shared/text/code-regions.js";
 import { trimTextPreservingCode } from "../../shared/text/text-projection.js";
-import { extractTtsDirectiveParts } from "../../tts/directive-facts.js";
+import { extractTtsDirectiveParts, joinVisibleSpeech } from "../../tts/directive-facts.js";
 import {
   parseInlineDirectiveParts,
   stripInlineDirectivePartsForDelivery,
@@ -46,9 +46,11 @@ function mergeTtsFacts(
   current: AssistantDeliveryTtsFacts | undefined,
   next: AssistantDeliveryTtsFacts,
 ): AssistantDeliveryTtsFacts {
+  const visibleText = joinVisibleSpeech(current?.visibleText, next.visibleText);
   return {
     tagged: true,
     ...((current?.text ?? next.text) != null ? { text: current?.text ?? next.text } : {}),
+    ...(visibleText ? { visibleText } : {}),
     ...(current?.directives || next.directives
       ? { directives: [...(current?.directives ?? []), ...(next.directives ?? [])] }
       : {}),

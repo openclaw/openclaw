@@ -299,6 +299,8 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     pendingBlock?: boolean;
     queuedFinal: boolean;
     routedFinalCount: number;
+    wasSpoken?: () => boolean;
+    caption?: string;
     suppressionReason?: NormalizeReplySkipReason;
     dispatcherOutcome?: Promise<ReplyDispatchDeliveryOutcome>;
     routedOutcome?: ReplyDispatchDeliveryOutcome;
@@ -483,6 +485,10 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
             normalizedPayload,
           )
         : undefined);
+    let spoken =
+      appliedTtsPayload !== ttsInputPayload &&
+      Boolean(appliedTtsPayload.spokenText) &&
+      resolveSendableOutboundReplyParts(normalizedPayload).hasMedia;
     const routeFinalPayload = (finalPayload: ReplyPayload) =>
       state.routeReplyToOriginating(finalPayload, {
         abortSignal,
@@ -502,6 +508,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
           ? normalizeOptionalString(normalizedPayload.text)
           : undefined;
       if (fallbackText && shouldRetryReplyDispatch(routedOutcome)) {
+        spoken = false;
         result =
           (await routeFinalPayload(
             copyReplyPayloadMetadata(normalizedPayload, { text: fallbackText }),
@@ -519,6 +526,8 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         pendingBlock,
         queuedFinal: result.ok,
         routedFinalCount: routedOutcome === "delivered" ? 1 : 0,
+        wasSpoken: () => spoken,
+        caption: deferredVisibleText,
         routedOutcome,
         ...(result.reason === "channel_transform"
           ? { suppressionReason: "channel_transform" as const }
@@ -527,7 +536,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     }
     throwIfFinalDeliveryAborted();
     markInboundDedupeReplayUnsafe();
-    const { queued: queuedFinal, outcome: dispatcherOutcome } = sendReplyWithTranscriptMirror({
+    const delivery = sendReplyWithTranscriptMirror({
       dispatcher,
       cfg,
       metadata: transcriptMirror,
@@ -539,11 +548,17 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         return turnLedger.sendQueued("final", reply);
       },
     });
+    const { queued: queuedFinal, outcome: dispatcherOutcome } = delivery;
     return {
       blockDeliveryOutcome: sourceRecovery ? blockDeliveryOutcome : undefined,
       pendingBlock,
       queuedFinal,
       routedFinalCount: 0,
+      wasSpoken: () => {
+        const attempted = delivery.getAttemptedPayload?.();
+        return spoken && (!attempted || resolveSendableOutboundReplyParts(attempted).hasMedia);
+      },
+      caption: deferredVisibleText,
       ...(queuedFinal && dispatcherOutcome ? { dispatcherOutcome } : {}),
     };
   };

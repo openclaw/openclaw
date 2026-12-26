@@ -37,6 +37,9 @@ function readAssistantDeliveryFacts(value: unknown): AssistantDeliveryFacts | un
     if (typeof value.tts.text === "string") {
       tts.text = value.tts.text;
     }
+    if (typeof value.tts.visibleText === "string") {
+      tts.visibleText = value.tts.visibleText;
+    }
     if (Array.isArray(value.tts.directives)) {
       tts.directives = value.tts.directives.flatMap((directive) => {
         if (!isRecord(directive) || !isRecord(directive.values)) {

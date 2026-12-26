@@ -9,6 +9,7 @@ import type { ReplyToMode } from "../../config/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { extractTtsDirectiveFacts } from "../../tts/directive-facts.js";
 import { stripHeartbeatToken } from "../heartbeat.js";
 import {
   copyReplyPayloadMetadata,
@@ -233,6 +234,35 @@ export async function buildReplyPayloads(params: {
   const retryBlockedDirectPayloads = (params.directBlockDeliveries ?? [])
     .filter((delivery) => delivery.pending || !shouldRetryReplyDispatch(delivery.outcome))
     .map((delivery) => delivery.payload);
+  const normalizeSpokenSource = (text: string) =>
+    extractTtsDirectiveFacts(text).cleanedText.replace(/\s+/g, "");
+  dedupedPayloads = dedupedPayloads.flatMap((payload) => {
+    const metadata = getReplyPayloadMetadata(payload);
+    if (!metadata?.precedingInputSourceText) {
+      return [payload];
+    }
+    const directText = retryBlockedDirectPayloads
+      .filter(
+        (sent) =>
+          isReplyPayloadTerminalContent(sent) &&
+          getReplyPayloadMetadata(sent)?.assistantMessageIndex === metadata.assistantMessageIndex,
+      )
+      .map((sent) => sent.text ?? "")
+      .join("");
+    const source = normalizeSpokenSource(metadata.precedingInputSourceText);
+    if (
+      ![directText, ...(params.blockReplyPipeline?.getSentSourceTexts?.(payload) ?? [])].some(
+        (text) => normalizeSpokenSource(text) === source,
+      )
+    ) {
+      return [payload];
+    }
+    const unsent = setReplyPayloadMetadata(
+      copyReplyPayloadMetadata(payload, { ...payload, text: undefined }),
+      { tts: metadata.tts && { ...metadata.tts, visibleText: undefined } },
+    );
+    return isRenderablePayload(unsent) ? [unsent] : [];
+  });
   for (const payload of dedupedPayloads) {
     const assistantMessageIndex = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
     const direct = (params.directBlockDeliveries ?? []).filter(

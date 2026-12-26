@@ -18,6 +18,7 @@ import { isToolResultPrompt } from "./dispatch-from-config.payloads.js";
 import { loadGetReplyFromConfigRuntime } from "./dispatch-from-config.runtime-loaders.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
 import type { InternalGetReplyFromConfig } from "./get-reply.types.js";
+import type { ReplyDispatchDeliveryOutcome } from "./reply-dispatch-outcome.types.js";
 import { waitForReplyDispatcherIdle } from "./reply-dispatcher.js";
 import { resolveRunTypingPolicy } from "./typing-policy.js";
 
@@ -82,6 +83,16 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
   const progressState = {
     accumulatedBlockText: "",
     accumulatedBlockTtsText: "",
+    blockTtsRanges: [] as Array<{
+      assistantMessageIndex: number | undefined;
+      payload: ReplyPayload;
+      sends: Array<{
+        spoken: boolean;
+        outcome: ReplyDispatchDeliveryOutcome | Promise<ReplyDispatchDeliveryOutcome>;
+      }>;
+      start: number;
+      end: number;
+    }>,
     acceptedReplyPayload: false,
     channelTransformSuppressed: false,
     pendingDirectBlockReplyDelivery: Promise.resolve(),
