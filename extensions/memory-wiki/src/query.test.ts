@@ -332,6 +332,17 @@ describe("searchMemoryWiki", () => {
     expect(await searchPaths("cron定时任务没发消息")).toEqual(["entities/exact.md"]);
   });
 
+  it("keeps the top mixed-script title match after compiling the vault", async () => {
+    const { config, writeNote, searchPaths } = await createQueryVault();
+    const query = "cron定时任务没发消息";
+    await writeNote("entities/alias.md", "Schedule", "Notes", { aliases: [query] });
+    await writeNote("entities/jobs.md", "Cron 定时任务没发消息", "Notes");
+    const top = () => searchPaths(query, { maxResults: 1 });
+    expect(await top()).toEqual(["entities/jobs.md"]);
+    await compileMemoryWikiVault(config);
+    expect(await top()).toEqual(["entities/jobs.md"]);
+  });
+
   it("backfills a stale compiled alias before accepting a partial match", async () => {
     const { config, writeNote, searchPaths } = await createQueryVault();
     const query = "定时任务没发消息为什么";

@@ -36,6 +36,12 @@ the SDK helpers they use. Part of the [Plugin SDK overview](/plugins/sdk-overvie
 | `api.registerNodeInvokePolicy(policy)`            | Allowlist/approval policy for node-invoked commands                    |
 | `api.registerSecurityAuditCollector(collector)`   | Findings collector for `openclaw security audit`                       |
 
+`api.registerMemoryCorpusSupplement(adapter)` accepts search results with an
+optional `fallbackOnly` flag. Set it to `true` for partial matches that should
+fill only the slots left after regular results. The search applies this priority
+before the result limit, even if a partial match has a higher score. Omit the
+flag or set it to `false` to keep normal ranking.
+
 `api.registerLearnContribution(...)` adds a plugin to `/learn` turns:
 
 | Field                                      | Contract                                                                                                                                                                                                                                                                                         |

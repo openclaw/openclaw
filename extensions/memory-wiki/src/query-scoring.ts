@@ -249,7 +249,11 @@ function buildQueryTokens(queryLower: string): string[] {
   ];
 }
 
-function splitCjkTerms(tokens: readonly string[]): string[] {
+function buildSearchTokens(queryLower: string, mode: WikiSearchMode): string[] {
+  const tokens = buildQueryTokens(queryLower);
+  if (mode !== "auto") {
+    return tokens;
+  }
   return tokens.flatMap((token) =>
     token
       .split(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]+)/u)
@@ -415,7 +419,7 @@ export function buildDigestCandidatePaths(params: {
   mode: WikiSearchMode;
 }): string[] {
   const queryLower = normalizeWikiSearchText(params.query);
-  const queryTokens = buildQueryTokens(queryLower);
+  const queryTokens = buildSearchTokens(queryLower, params.mode);
   const claimsByPage = new Map<string, MemoryWikiCompiledClaim[]>();
   for (const claim of params.snapshot.claims) {
     const current = claimsByPage.get(claim.pagePath) ?? [];
@@ -640,8 +644,7 @@ export function toWikiSearchResult(
   mode: WikiSearchMode,
 ): WikiSearchResult {
   const queryLower = normalizeWikiSearchText(query);
-  const tokens = buildQueryTokens(queryLower);
-  const queryTokens = mode === "auto" ? splitCjkTerms(tokens) : tokens;
+  const queryTokens = buildSearchTokens(queryLower, mode);
   const matchingClaims = getMatchingClaims(page.claims, queryLower, queryTokens, (claim) =>
     scoreClaimMatch({
       ...claim,
