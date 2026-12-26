@@ -94,6 +94,7 @@ export class ClientVoiceTranscriptQueue {
       return {
         ...entry,
         order: reservation.order,
+        ...(reservation.previousItemId ? { previousItemId: reservation.previousItemId } : {}),
         ...(entry.final && reservation.order !== undefined
           ? { transcriptId: voiceTranscriptEventId(this.voiceSessionId, String(reservation.order)) }
           : {}),

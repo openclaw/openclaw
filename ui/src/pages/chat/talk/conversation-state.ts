@@ -6,6 +6,7 @@ export type RealtimeTalkConversationEntry = {
   text: string;
   isStreaming: boolean;
   order?: number;
+  previousItemId?: string;
   transcriptId?: string;
   pendingCall?: symbol;
   afterMessageId?: string | null;

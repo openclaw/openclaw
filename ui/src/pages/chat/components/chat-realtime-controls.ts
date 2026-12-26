@@ -32,8 +32,9 @@ function savedCaptionPosition(
   positions: ReadonlyMap<string, number>,
   id: string,
 ) {
+  const capturedAt = positions.get(id)!;
   const capturedLater = (previous: string | null | undefined) =>
-    previous && (positions.get(previous) ?? -1) > positions.get(id)!;
+    previous && (positions.get(previous) ?? -1) > capturedAt;
   let to = from;
   while (to > 0) {
     const row = result[to - 1];
@@ -46,7 +47,21 @@ function savedCaptionPosition(
       to--;
       continue;
     }
-    if (previous && (previous.startsWith("voice:") || positions.has(previous))) {
+    if (previous && positions.has(previous)) {
+      // As for live speech, follow adjacent earlier captions even when the
+      // reply started before the question saved and has a different anchor.
+      for (let index = to - 2; index >= 0; index--) {
+        const before = persistedMessageEntryId(result[index]);
+        if (before === anchor) {
+          return to;
+        }
+        if (!before || (positions.get(before) ?? capturedAt) >= capturedAt) {
+          return from;
+        }
+      }
+      return anchor === null ? to : from;
+    }
+    if (previous?.startsWith("voice:")) {
       return from;
     }
     if (isTalkConsultRun(transcriptRunId(row))) {

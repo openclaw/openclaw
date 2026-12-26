@@ -57,6 +57,7 @@ function createCall(
     return method === "talk.client.create"
       ? {
           provider: "openai",
+          model: "gpt-live-1",
           transport: "webrtc",
           voiceSessionId: `voice-${++nextVoiceSession}`,
           clientSecret: "test-secret",
@@ -94,7 +95,12 @@ function createCall(
     requests,
     onStatus,
     listeners,
-    gatewayFinal: (role: "user" | "assistant", text: string, voiceSessionId = "voice-1") => {
+    gatewaySpeech: (
+      role: "user" | "assistant",
+      text: string,
+      isFinal: boolean,
+      voiceSessionId = "voice-1",
+    ) => {
       for (const listener of listeners) {
         listener({
           event: "talk.event",
@@ -102,12 +108,12 @@ function createCall(
             voiceSessionId,
             talkEvent: {
               sessionId: voiceSessionId,
-              type: role === "user" ? "transcript.done" : "output.text.done",
-              final: true,
+              type: `${role === "user" ? "transcript" : "output.text"}.${isFinal ? "done" : "delta"}`,
+              final: isFinal,
               payload: {
                 ...(role === "user" ? { role } : {}),
                 text,
-                transcriptId: `voice:${voiceSessionId}:gateway-${role}`,
+                transcriptId: isFinal ? `voice:${voiceSessionId}:gateway-${role}` : undefined,
               },
             },
           },
@@ -202,18 +208,9 @@ describe("browser Talk provider item ordering", () => {
       await call.session.start();
       const peer = requirePeer();
       for (let index = 0; index < user.length; index += 1) {
-        emit(peer, {
-          type: "session.input_transcript.delta",
-          delta: user[index],
-          start_ms: index * 100,
-          end_ms: index * 100 + 100,
-        });
-        emit(peer, {
-          type: "session.output_transcript.delta",
-          delta: assistant[index],
-          start_ms: index * 100,
-          end_ms: index * 100 + 100,
-        });
+        emit(peer, { type: "session.input_transcript.delta", delta: user[index] });
+        call.gatewaySpeech("user", user[index]!, false);
+        call.gatewaySpeech("assistant", assistant[index]!, false);
       }
       expect(call.entries()).toEqual([
         { role: "user", text: expected[0] },
@@ -221,11 +218,13 @@ describe("browser Talk provider item ordering", () => {
       ]);
       expect(call.entryStates().every((entry) => entry.isStreaming)).toBe(true);
       expect(transcripts.every((entry) => !entry.final && entry.itemId === undefined)).toBe(true);
-      call.gatewayFinal("user", "Other call", "voice-2");
+      call.gatewaySpeech("user", "Other call", true, "voice-2");
       expect(call.texts()).toEqual(expected);
-      call.gatewayFinal("assistant", expected[1]!);
-      call.gatewayFinal("user", expected[0]!);
-      call.gatewayFinal("assistant", expected[1]!);
+      call.gatewaySpeech("assistant", expected[1]!, true);
+      call.gatewaySpeech("user", expected[0]!, true);
+      // The media channel can trail the saved final or lead its first fragment.
+      emit(peer, { type: "session.output_transcript.delta", delta: assistant[0] });
+      call.gatewaySpeech("assistant", expected[1]!, true);
       expect(call.entryStates().map(({ text, transcriptId }) => [text, transcriptId])).toEqual([
         [expected[0], "voice:voice-1:gateway-user"],
         [expected[1], "voice:voice-1:gateway-assistant"],
@@ -462,14 +461,14 @@ describe("browser Talk provider item ordering", () => {
     final(call.peer, "a1", "assistant", "known answer");
     expect(call.close).not.toHaveBeenCalled();
     expect(call.writes()).toEqual([]);
-    expect(call.texts()).toEqual(["next answer", "known answer"]);
+    expect(call.texts()).toEqual(["known answer", "next answer"]);
     void call.session.stop();
     await waitForFast(() => expect(call.requests.at(-1)?.method).toBe("talk.client.close"));
     expect(call.saved()).toEqual(["known answer", "next answer"]);
     // The late order determines storage IDs without swapping captions already on screen.
     expect(call.entryStates().map(({ text, transcriptId }) => [text, transcriptId])).toEqual([
-      ["next answer", "voice:voice-1:2"],
       ["known answer", "voice:voice-1:1"],
+      ["next answer", "voice:voice-1:2"],
     ]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("unfinished transcript"));
     item(call.peer, "missing-user", "user", null);
