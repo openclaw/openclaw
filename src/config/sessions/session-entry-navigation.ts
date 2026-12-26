@@ -355,11 +355,18 @@ export class SessionEntryNavigation<T extends SessionNavigationEntry> {
   protected projectBranch<R>(fromId: string | undefined, select: (entry: T) => R | undefined): R[] {
     const startId = fromId ?? this.leafId;
     const path: R[] = [];
-    let remaining = this.byId.size + this.opaqueParentsById.size + 1;
+    let checkpointId: string | null = null;
+    let sinceCheckpoint = 0;
+    let checkpointSpan = 1;
     let currentId = startId;
     while (currentId) {
-      if (remaining-- === 0) {
+      if (currentId === checkpointId) {
         return this.projectCyclicBranch(startId, select);
+      }
+      if (++sinceCheckpoint === checkpointSpan) {
+        checkpointId = currentId;
+        sinceCheckpoint = 0;
+        checkpointSpan *= 2;
       }
       const entry = this.byId.get(currentId);
       if (!entry) {

@@ -39,6 +39,7 @@ import {
 import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
 import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcript-write.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
+import type { HeldTranscriptEntries } from "./session-transcript-hydration.types.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection as waitProjection } from "./session-transcript-reconcile.js";
 import { transcriptMessage } from "./transcript-message.test-support.js";
@@ -519,6 +520,35 @@ it.for(["identity", "compressed"] as const)(
     }
   },
 );
+
+it("leaves out payloads the caller already holds", async ({ scope }) => {
+  const marker = "synthetic-held-payload:";
+  await persist(scope, [
+    user("a", null, "first"),
+    assistant("b", "a", `${marker}b`),
+    user("c", "b", "latest"),
+  ]);
+  let held: HeldTranscriptEntries | undefined;
+  const full = boundedContext(scope, {
+    maxBytes: 16_384,
+    maxEvents: 10,
+    onRead: (projection, rows) => {
+      held = {
+        version: projection.version,
+        ranges: rows.map(({ rawSeq }) => [rawSeq, rawSeq]),
+      };
+    },
+  });
+  expect(eventIds(full.events)).toEqual([scope.sessionId, "a", "b", "c"]);
+  const { db } = openOpenClawAgentDatabase({ agentId: scope.agentId });
+  let reused: typeof full | undefined;
+  const acquisition = observePayloadAcquisition(db, marker, () => {
+    reused = boundedContext(scope, { maxBytes: 16_384, maxEvents: 10, held });
+  });
+  expect(acquisition).toMatchObject({ acquiredBytes: 0, decodedRows: 0 });
+  expect(reused?.events).toEqual([full.events[0], full.events[1], undefined, full.events[3]]);
+  expect(reused?.serializedBytes).toBe(full.serializedBytes);
+});
 
 it.for(["header", "compaction"] as const)(
   "bounds oversized %s before acquiring its payload",
