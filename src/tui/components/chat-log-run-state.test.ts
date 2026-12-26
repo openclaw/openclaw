@@ -89,6 +89,116 @@ describe("ChatLog run state", () => {
     expect(chatLog.countPendingUsers()).toBe(1);
   });
 
+  it("keeps the saved segment above a steering prompt when the continuation replaces the stream", () => {
+    chatLog.updateAssistant("First segment before steering.", "run");
+    chatLog.addPendingUser("steer-send", "Steering prompt.");
+    chatLog.commitAssistantSegment("run", {
+      messageId: "saved-first",
+      text: "First segment before steering.",
+    });
+    chatLog.updateAssistant("Continuation after steering.", "run");
+    chatLog.updateAssistant("Continuation after steering, finished.", "run");
+
+    let rendered = render();
+    for (const text of [
+      "First segment before steering.",
+      "Steering prompt.",
+      "Continuation after steering, finished.",
+    ]) {
+      expect(rendered.split(text)).toHaveLength(2);
+    }
+    expectOrder(rendered, "First segment before steering.", "Steering prompt.");
+    expectOrder(rendered, "Steering prompt.", "Continuation after steering, finished.");
+
+    chatLog.finalizeAssistant("Continuation after steering, finished.", "run");
+    rendered = render();
+    expectOrder(rendered, "First segment before steering.", "Steering prompt.");
+    expectOrder(rendered, "Steering prompt.", "Continuation after steering, finished.");
+  });
+
+  it("keeps the saved segment above a steering prompt when only the final continuation arrives", () => {
+    chatLog.updateAssistant("First segment before steering.", "run");
+    chatLog.addPendingUser("steer-send", "Steering prompt.");
+    chatLog.commitAssistantSegment("run", {
+      messageId: "saved-first",
+      text: "First segment before steering.",
+    });
+    chatLog.finalizeAssistant("Final continuation after steering.", "run");
+
+    const rendered = render();
+    expectOrder(rendered, "First segment before steering.", "Steering prompt.");
+    expectOrder(rendered, "Steering prompt.", "Final continuation after steering.");
+  });
+
+  it("keeps extending the streaming segment above a pending steering prompt", () => {
+    chatLog.updateAssistant("First segment", "run");
+    chatLog.addPendingUser("steer-send", "Steering prompt.");
+    chatLog.updateAssistant("First segment still streaming.", "run");
+
+    const rendered = render();
+    expect(rendered.split("First segment still streaming.")).toHaveLength(2);
+    expectOrder(rendered, "First segment still streaming.", "Steering prompt.");
+    expect(chatLog.children).toHaveLength(2);
+  });
+
+  it("keeps the saved reply visible through an empty replacement gap", () => {
+    chatLog.updateAssistant("Saved A.", "run");
+    chatLog.addPendingUser("steer-send", "Steering prompt.");
+    chatLog.commitAssistantSegment("run", { messageId: "saved-a", text: "Saved A." });
+    chatLog.updateAssistant("", "run");
+
+    let rendered = render();
+    expect(rendered.split("Saved A.")).toHaveLength(2);
+    expectOrder(rendered, "Saved A.", "Steering prompt.");
+
+    chatLog.commitAssistantSegment("run", { messageId: "saved-a", text: "Saved A." });
+    chatLog.updateAssistant("Tail.", "run");
+    rendered = render();
+    expect(rendered.split("Saved A.")).toHaveLength(2);
+    expect(rendered.split("Tail.")).toHaveLength(2);
+    expectOrder(rendered, "Saved A.", "Steering prompt.");
+    expectOrder(rendered, "Steering prompt.", "Tail.");
+  });
+
+  it("replaces a genuine revision in place while a follow-up is only pending", () => {
+    chatLog.updateAssistant("Draft.", "run");
+    chatLog.addPendingUser("followup-send", "Queued follow-up.");
+    chatLog.updateAssistant("Final.", "run");
+
+    const rendered = render();
+    expect(rendered).not.toContain("Draft.");
+    expect(rendered.split("Final.")).toHaveLength(2);
+    expectOrder(rendered, "Final.", "Queued follow-up.");
+    expect(chatLog.children).toHaveLength(2);
+  });
+
+  it("restores the saved reply when its identity arrives after the empty replacement", () => {
+    chatLog.updateAssistant("Saved A.", "run");
+    chatLog.addPendingUser("steer-send", "Steering prompt.");
+    chatLog.updateAssistant("", "run");
+    chatLog.commitAssistantSegment("run", { messageId: "saved-a", text: "Saved A." });
+    chatLog.updateAssistant("Tail.", "run");
+
+    const rendered = render();
+    expect(rendered.split("Saved A.")).toHaveLength(2);
+    expectOrder(rendered, "Saved A.", "Steering prompt.");
+    expectOrder(rendered, "Steering prompt.", "Tail.");
+  });
+
+  it("renders saved text only once when the final carries the whole reply", () => {
+    chatLog.updateAssistant("Saved A.", "run");
+    chatLog.addPendingUser("steer-send", "Steering prompt.");
+    chatLog.commitAssistantSegment("run", { messageId: "saved-a", text: "Saved A." });
+    chatLog.updateAssistant("Tail.", "run");
+    chatLog.finalizeAssistant("Saved A.\n\nTail.", "run");
+
+    const rendered = render();
+    expect(rendered.split("Saved A.")).toHaveLength(2);
+    expect(rendered.split("Tail.")).toHaveLength(2);
+    expectOrder(rendered, "Saved A.", "Steering prompt.");
+    expectOrder(rendered, "Steering prompt.", "Tail.");
+  });
+
   it("re-keys a pending user in place without moving its position", () => {
     chatLog.addPendingUser("local", "queued hello");
     chatLog.updateAssistant("hi there", "r-accepted");

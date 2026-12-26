@@ -1088,6 +1088,21 @@ describe("tui-event-handlers: handleAgentEvent", () => {
   });
 
   describe("session.message history reload", () => {
+    it("hands a saved assistant segment to the chat log by identity", () => {
+      const h = createHarness({ activeChatRunId: "run-1" });
+      h.handleSessionMessageEvent({
+        message: {
+          ...textMessage("Saved A."),
+          __openclaw: { id: "saved-a", runId: "run-1", seq: 2 },
+        },
+      });
+      expect(h.log.commitAssistantSegment).toHaveBeenCalledExactlyOnceWith(
+        "run-1",
+        expect.objectContaining({ messageId: "saved-a", text: "Saved A." }),
+      );
+      expect(h.log.addLiveUser).not.toHaveBeenCalled();
+    });
+
     it("retains a requester command reply through history and retires it on disconnect", () => {
       const h = createHarness({ activeChatRunId: "pair-run" });
       const canonical = {

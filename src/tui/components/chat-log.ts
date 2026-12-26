@@ -19,6 +19,7 @@ export type ChatLogOperations = {
       | "addPendingSystem"
       | "dismissPendingSystem"
       | "updateAssistant"
+      | "commitAssistantSegment"
       | "finalizeAssistant"
       | "dropAssistant"
   ]: (...args: Parameters<ChatLog[Method]>) => void;
@@ -38,8 +39,11 @@ type TrackedTool = {
 
 type TrackedAssistantRun = {
   streaming?: MarkdownMessageComponent;
+  streamingText?: string;
   frozen: Set<MarkdownMessageComponent>;
   finalized: Set<MarkdownMessageComponent>;
+  saved: Map<string, MarkdownMessageComponent>;
+  savedTexts: string[];
   committedText?: string;
   latestText?: string;
 };
@@ -107,9 +111,15 @@ export class ChatLog extends Container {
         for (const [runId, run] of this.assistantRuns.entries()) {
           if (run.streaming === oldest) {
             run.streaming = undefined;
+            run.streamingText = undefined;
           }
           run.frozen.delete(oldest);
           run.finalized.delete(oldest);
+          for (const [messageId, segment] of run.saved) {
+            if (segment === oldest) {
+              run.saved.delete(messageId);
+            }
+          }
           this.releaseAssistantRunIfEmpty(runId, run);
         }
       }
@@ -261,7 +271,11 @@ export class ChatLog extends Container {
     const protectedComponents = new Set<Component>([component]);
     if (options.runId) {
       const run = this.assistantRuns.get(options.runId);
-      for (const segment of [...(run?.frozen ?? []), ...(run?.finalized ?? [])]) {
+      for (const segment of [
+        ...(run?.frozen ?? []),
+        ...(run?.finalized ?? []),
+        ...(run?.saved.values() ?? []),
+      ]) {
         protectedComponents.add(segment);
       }
       if (run?.streaming) {
@@ -383,6 +397,8 @@ export class ChatLog extends Container {
       run = {
         frozen: new Set(),
         finalized: new Set(),
+        saved: new Map(),
+        savedTexts: [],
       };
       this.assistantRuns.set(runId, run);
     }
@@ -394,6 +410,8 @@ export class ChatLog extends Container {
       !run.streaming &&
       run.frozen.size === 0 &&
       run.finalized.size === 0 &&
+      run.saved.size === 0 &&
+      run.savedTexts.length === 0 &&
       run.committedText === undefined &&
       run.latestText === undefined
     ) {
@@ -415,18 +433,40 @@ export class ChatLog extends Container {
     return streamingRunId;
   }
 
+  private stripSavedSegments(run: TrackedAssistantRun, text: string) {
+    let rest = text;
+    for (const savedText of run.savedTexts) {
+      if (rest === savedText) {
+        return "";
+      }
+      if (!rest.startsWith(savedText)) {
+        break;
+      }
+      const next = rest.slice(savedText.length);
+      if (!/^\s*\n/u.test(next)) {
+        break;
+      }
+      rest = next.replace(/^(?:\r?\n)+/u, "");
+    }
+    return rest;
+  }
+
   private resolveAssistantSegment(runId: string, text: string) {
     const run = this.assistantRuns.get(runId);
-    const committed = run?.committedText;
-    if (!run || !committed) {
+    if (!run) {
       return text;
     }
-    if (text.startsWith(committed)) {
-      return text.slice(committed.length).replace(/^(?:\r?\n)+/u, "");
+    const unsaved = this.stripSavedSegments(run, text);
+    const committed = run.committedText;
+    if (!committed) {
+      return unsaved;
+    }
+    if (unsaved.startsWith(committed)) {
+      return unsaved.slice(committed.length).replace(/^(?:\r?\n)+/u, "");
     }
 
-    if (!run.frozen.size) {
-      return text;
+    if (!run.frozen.size || run.savedTexts.length > 0) {
+      return unsaved;
     }
     for (const component of run.frozen) {
       this.removeChild(component);
@@ -435,9 +475,10 @@ export class ChatLog extends Container {
     if (run.streaming) {
       this.removeChild(run.streaming);
       run.streaming = undefined;
+      run.streamingText = undefined;
     }
     run.committedText = undefined;
-    return text;
+    return unsaved;
   }
 
   reserveAssistantSlot(runId = "default") {
@@ -450,20 +491,53 @@ export class ChatLog extends Container {
     this.updateAssistantSegment(text, runId, false);
   }
 
+  commitAssistantSegment(runId: string, saved: { messageId: string; text: string }) {
+    const run = this.assistantRuns.get(runId);
+    const streaming = run?.streaming;
+    if (!run || !streaming || run.saved.has(saved.messageId) || !saved.text) {
+      return;
+    }
+    const current = run.streamingText ?? run.latestText ?? "";
+    const matches =
+      !current ||
+      current === saved.text ||
+      current.startsWith(saved.text) ||
+      saved.text.startsWith(current) ||
+      saved.text.endsWith(current);
+    if (!matches) {
+      return;
+    }
+    const segmentOnly =
+      current && saved.text !== current && saved.text.endsWith(current) && run.frozen.size > 0;
+    streaming.setText(segmentOnly ? current : saved.text);
+    run.saved.set(saved.messageId, streaming);
+    run.savedTexts.push(saved.text);
+    run.streaming = undefined;
+    run.streamingText = undefined;
+    run.committedText = undefined;
+    run.latestText = undefined;
+  }
+
   private updateAssistantSegment(text: string, runId: string, reserveEmpty: boolean) {
     const run = this.getAssistantRun(runId);
     run.latestText = text;
     const segmentText = this.resolveAssistantSegment(runId, text);
     if (run.streaming) {
       run.streaming.setText(segmentText);
+      run.streamingText = segmentText;
       return;
     }
-    if (!reserveEmpty && !segmentText && run.committedText !== undefined) {
+    if (
+      !reserveEmpty &&
+      !segmentText &&
+      (run.committedText !== undefined || run.savedTexts.length > 0)
+    ) {
       return;
     }
     run.finalized.clear();
     const component = this.newMessage("assistant", segmentText, true);
     run.streaming = component;
+    run.streamingText = segmentText;
     this.appendNonSystem(component);
   }
 
@@ -472,7 +546,7 @@ export class ChatLog extends Container {
     const run = this.getAssistantRun(effectiveRunId);
     const segmentText = this.resolveAssistantSegment(effectiveRunId, text);
     const existing = run.streaming;
-    const finalized = new Set([...run.finalized, ...run.frozen]);
+    const finalized = new Set([...run.finalized, ...run.frozen, ...run.saved.values()]);
     let lastAssistant: MarkdownMessageComponent | undefined;
     run.frozen.clear();
     run.committedText = undefined;
@@ -489,6 +563,7 @@ export class ChatLog extends Container {
       this.removeChild(existing);
     }
     run.streaming = undefined;
+    run.streamingText = undefined;
 
     if (lastAssistant) {
       lastAssistant.setImages(images);
@@ -519,10 +594,15 @@ export class ChatLog extends Container {
     for (const component of run.frozen) {
       this.removeChild(component);
     }
+    run.frozen.clear();
     if (run.streaming) {
       this.removeChild(run.streaming);
+      run.streaming = undefined;
+      run.streamingText = undefined;
     }
-    this.assistantRuns.delete(effectiveRunId);
+    run.committedText = undefined;
+    run.latestText = undefined;
+    this.releaseAssistantRunIfEmpty(effectiveRunId, run);
   }
 
   retireAssistantDisplay(runId: string, text: string) {
@@ -531,7 +611,12 @@ export class ChatLog extends Container {
       return;
     }
     const segments = [
-      ...new Set([...run.finalized, ...run.frozen, ...(run.streaming ? [run.streaming] : [])]),
+      ...new Set([
+        ...run.finalized,
+        ...run.frozen,
+        ...run.saved.values(),
+        ...(run.streaming ? [run.streaming] : []),
+      ]),
     ];
     const last = segments.at(-1);
     for (const segment of segments) {
@@ -606,6 +691,7 @@ export class ChatLog extends Container {
       run.frozen.add(run.streaming);
       run.committedText = run.latestText ?? "";
       run.streaming = undefined;
+      run.streamingText = undefined;
     }
     const component = new ToolExecutionComponent(
       toolName,

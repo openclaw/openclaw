@@ -475,9 +475,11 @@ export function createEventHandlers(context: EventHandlerContext) {
     const unboundDisplayedRunIds = [...finalizedRunsWithDisplay.keys()].filter(
       (runId) => !persistedTerminalRunIds.has(runId),
     );
-    const authoritativeRunId = projectTuiSessionMessage(state, evt, unboundDisplayedRunIds);
-    if (authoritativeRunId) {
-      runCoordinator.notePersistedRun(authoritativeRunId);
+    const savedAssistant = projectTuiSessionMessage(state, evt, unboundDisplayedRunIds);
+    if (savedAssistant) {
+      runCoordinator.notePersistedRun(savedAssistant.runId);
+      chatLog.commitAssistantSegment(savedAssistant.runId, savedAssistant);
+      tui.requestRender();
     }
     const liveUserMessage = readTuiSessionUserMessage(evt);
     if (liveUserMessage) {
@@ -496,7 +498,7 @@ export function createEventHandlers(context: EventHandlerContext) {
     }
 
     if (
-      runCoordinator.routeSessionMessageRefresh(Boolean(liveUserMessage || authoritativeRunId)) &&
+      runCoordinator.routeSessionMessageRefresh(Boolean(liveUserMessage || savedAssistant)) &&
       !(evt.session && applySessionEventRow?.(evt.session))
     ) {
       void refreshSessionInfo?.();
