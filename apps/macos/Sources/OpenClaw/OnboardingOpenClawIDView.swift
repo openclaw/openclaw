@@ -493,11 +493,12 @@ struct OnboardingOpenClawIDContent: View {
             self.problemHeading(
                 "Too many devices",
                 detail: """
-                Your account has as many devices as \(claw) allows. Remove one you no longer use, \
-                then try again.
+                Your account has as many devices as \(claw) allows. On a device that’s already connected, \
+                open Remote access and remove one you no longer use under Your devices. If you can’t, ask \
+                the claw’s owner.
                 """,
                 icon: "laptopcomputer.trianglebadge.exclamationmark")
-            Button("Try again") { self.action(.retry) }.buttonStyle(.borderedProminent)
+            Button("Start over") { self.action(.back) }.buttonStyle(.borderedProminent)
         case let .expired(claw):
             self.problemHeading(
                 "The request expired",
