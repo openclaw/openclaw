@@ -58,6 +58,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     runtime,
     attemptTools,
     historyState,
+    readCompleteHistory,
     hookContext,
     workspaceBootstrapContext,
     buildActiveContextEngineRuntimeContext,
@@ -340,6 +341,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
                   { toolResults: true },
                 )
             : undefined,
+        ...(historyState.complete ? {} : { readCompleteHistory }),
         baseDeveloperInstructions,
         assertCurrent: assertProjectionCurrent,
       });
@@ -639,11 +641,35 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     }
     return false;
   };
+  const bindingBeforeStartup = mutable.startupBinding;
   const applyNoContextEngineContinuityProjection = async (
     action: "started" | "resumed" | "forked",
     binding?: NonNullable<typeof mutable.startupBinding>,
   ) => {
     nativeThreadAction = action;
+    if (action === "started") {
+      try {
+        await readCompleteHistory();
+      } catch (error) {
+        if (
+          bindingBeforeStartup?.threadId &&
+          binding?.threadId &&
+          binding.threadId !== bindingBeforeStartup.threadId
+        ) {
+          await bindingStore.mutate(
+            bindingIdentity,
+            {
+              kind: "replace-thread",
+              expectedThreadId: binding.threadId,
+              binding: bindingBeforeStartup,
+            },
+            connection.assertCurrent,
+            connection.authority,
+          );
+        }
+        throw error;
+      }
+    }
     return (
       (await applyThreadContinuityProjection(action, binding)) ||
       resolveContinuity().state !== reportedContinuity?.state
@@ -672,6 +698,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       config: params.config,
       contextEngineActive: Boolean(activeContextEngine),
       expectedSessionRuntimeOwnership: params.expectedSessionRuntimeOwnership,
+      beforeClear: readCompleteHistory,
       projectedTurnTokens: estimateCodexAppServerProjectedTurnTokens({
         prompt: turnState.codexTurnPromptText,
         developerInstructions: buildRenderedCodexDeveloperInstructions(),

@@ -8,6 +8,7 @@ import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import { persistCodexContextCompactionActivity } from "./context-compaction-activity.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 import {
@@ -33,6 +34,22 @@ import {
 } from "./sqlite-session.test-helpers.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
+
+const fullRead = vi.hoisted(() => ({ fails: false }));
+vi.mock("./attempt-context.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./attempt-context.js")>();
+  return {
+    ...actual,
+    readMirroredSessionHistoryMessages: async (
+      params: Parameters<typeof actual.readMirroredSessionHistoryMessages>[0],
+    ) => {
+      if (fullRead.fails && !params.startAtSecondNewest) {
+        throw new Error("FULL_READ_FAILED");
+      }
+      return await actual.readMirroredSessionHistoryMessages(params);
+    },
+  };
+});
 
 setupRunAttemptTestHooks();
 
@@ -551,6 +568,136 @@ it("delivers turns another model answered to a reused host-seeded thread", async
   const delivered = JSON.stringify(selectedItems(resumed));
   expect(delivered).toContain("OFF_THREAD_QUESTION");
   expect(delivered.split("OFF_THREAD_ANSWER")).toHaveLength(2);
+});
+
+it.each([
+  { setup: "default", hostSeed: false, why: "for new tools", by: "tools", readFails: false },
+  { setup: "host-seeded", hostSeed: true, why: "for new tools", by: "tools", readFails: false },
+  {
+    setup: "default",
+    hostSeed: false,
+    why: "when the next message fills it",
+    by: "full",
+    readFails: false,
+  },
+  {
+    setup: "default",
+    hostSeed: false,
+    why: "for a new proxy after a failed read",
+    by: "proxy",
+    readFails: true,
+  },
+  {
+    setup: "default",
+    hostSeed: false,
+    why: "when full after a failed read",
+    by: "full",
+    readFails: true,
+  },
+])("skips compacted rows until a $setup thread is replaced $why", async (row) => {
+  const { hostSeed, by, readFails } = row;
+  const { params, previous } = hostSeedParams();
+  params.contextTokenBudget = 200_000;
+  if (!hostSeed) {
+    params.hostCapabilities = { ...params.hostCapabilities, prepareBoundedSeed: undefined };
+  }
+  await attachSqliteSessionTarget(params, path.join(tempDir, "compacted.sqlite"), params.sessionId);
+  let replacing = false;
+  const beforePromptBuild = vi.fn(async (event: unknown) =>
+    replacing && JSON.stringify(event).includes("ORIGINAL_GOAL")
+      ? { appendSystemContext: "HOOK_SAW_GOAL" }
+      : undefined,
+  );
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([{ hookName: "before_prompt_build", handler: beforePromptBuild }]),
+  );
+  await appendSqliteHistoryMessage(params, userMessage("ORIGINAL_GOAL", 1));
+  await appendSqliteHistoryMessage(params, previous("FIRST_ANSWER", 2));
+  await appendSqliteHistoryMessage(params, userMessage("界".repeat(30_000), 2));
+  await appendSqliteHistoryMessage(params, previous("SECOND_ANSWER", 2));
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  for (const [itemId, text] of [
+    ["first", "SECOND_WINDOW"],
+    ["second", "THIRD_WINDOW"],
+  ] as const) {
+    await persistCodexContextCompactionActivity({
+      sessionTarget: params.sessionTarget,
+      threadId: "thread-selected-1",
+      turnId: "turn-1",
+      itemId,
+      timestamp: 3,
+    });
+    await appendSqliteHistoryMessage(params, userMessage(text, 4));
+  }
+  await runTurn(params, harness, "codex-compacted");
+  beforePromptBuild.mockClear();
+  const later = Date.now() + 60_000;
+  await appendSqliteHistoryMessage(params, userMessage("OFF_THREAD_QUESTION", later));
+  await appendSqliteHistoryMessage(params, previous("OFF_THREAD_ANSWER", later + 1));
+  const resumed = await runTurn(params, harness, "codex-healthy");
+  expect(resumed.some(({ method }) => method === "thread/start")).toBe(false);
+  expect(JSON.stringify(resumed)).toContain("OFF_THREAD_ANSWER");
+  expect(JSON.stringify(resumed)).not.toContain("ORIGINAL_GOAL");
+  const hookInput = JSON.stringify(beforePromptBuild.mock.calls[0]?.[0]);
+  expect(hookInput).toContain("SECOND_WINDOW");
+  expect(hookInput).not.toContain("ORIGINAL_GOAL");
+
+  const muchLater = later + 120_000;
+  await appendSqliteHistoryMessage(params, userMessage("LATER_QUESTION", muchLater));
+  await appendSqliteHistoryMessage(params, previous("LATER_ANSWER", muchLater + 1));
+  if (by === "full") {
+    const rollout = path.join(
+      params.agentDir!,
+      "codex-home",
+      "sessions",
+      "rollout-thread-selected-1.jsonl",
+    );
+    await fs.mkdir(path.dirname(rollout), { recursive: true });
+    const usage = { total_token_usage: { total_tokens: 479_000 }, model_context_window: 500_000 };
+    await fs.writeFile(
+      rollout,
+      JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: usage } }),
+    );
+  } else {
+    const binding = await readCodexAppServerBinding(params.sessionFile);
+    await writeCodexAppServerBinding(
+      params.sessionFile,
+      by === "proxy"
+        ? { ...binding!, networkProxyConfigFingerprint: "retired-proxy" }
+        : { ...binding!, dynamicToolsFingerprint: JSON.stringify([{ name: "retired-tool" }]) },
+    );
+  }
+  replacing = true;
+  params.prompt = `LATER_PROMPT ${"y".repeat(40_000)}`;
+  if (readFails) {
+    fullRead.fails = true;
+    await expect(
+      runCodexAppServerAttempt({ ...params, runId: "codex-read-fails" }),
+    ).rejects.toThrow("FULL_READ_FAILED");
+    fullRead.fails = false;
+    expect((await readCodexAppServerBinding(params.sessionFile))?.threadId).toBe(
+      "thread-selected-1",
+    );
+    const offset = harness.requests.length;
+    const next = runCodexAppServerAttempt({ ...params, runId: "codex-after-failure" });
+    await next.waitForTurnAccepted();
+    const sent = harness.requests.slice(offset);
+    const turn = sent.find(({ method }) => method === "turn/start");
+    const threadId = isJsonObject(turn?.params) ? turn.params.threadId : undefined;
+    await harness.completeTurn("completed", typeof threadId === "string" ? threadId : "");
+    await next;
+    expect(JSON.stringify(sent)).toContain("ORIGINAL_GOAL");
+    return;
+  }
+  const replaced = await runTurn(params, harness, "codex-replaced", "thread-selected-2");
+  const threadStart = replaced.find(({ method }) => method === "thread/start");
+  expect(threadStart).toBeDefined();
+  expect(JSON.stringify(replaced)).toContain("ORIGINAL_GOAL");
+  expect(JSON.stringify(replaced)).toContain("LATER_ANSWER");
+  if (by === "full") {
+    expect(JSON.stringify(threadStart)).toContain("HOOK_SAW_GOAL");
+  }
 });
 
 it("fails a resume whose missed turns fit in no form instead of dropping them", async () => {

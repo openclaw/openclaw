@@ -14,6 +14,7 @@ import type {
   SessionTranscriptTargetParams,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { resolveSessionTranscriptIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
+import type { codexCompactedHistoryStart } from "./context-compaction-activity.js";
 import {
   consumeCodexHistory,
   readCodexNativeHistory,
@@ -94,6 +95,7 @@ export async function readCodexMirroredSessionHistoryMessages(
   admission?: TranscriptTurnAdmission,
   signal?: AbortSignal,
   mode: "prompt" | "writable" = "writable",
+  startAtSecondNewest?: ReturnType<typeof codexCompactedHistoryStart>,
 ): Promise<AgentMessage[] | undefined> {
   signal?.throwIfAborted();
   let result: AgentMessage[] | undefined;
@@ -103,7 +105,11 @@ export async function readCodexMirroredSessionHistoryMessages(
   if (resolved.kind === "sqlite") {
     result = await readCodexBoundedSessionHistory(
       resolved.target,
-      { admission, signal, limits: resolveAgentHarnessHistoryLimits() },
+      {
+        admission,
+        signal,
+        limits: { ...resolveAgentHarnessHistoryLimits(), startAtSecondNewest },
+      },
       mode,
       (messages, header) =>
         consumeCodexHistory(

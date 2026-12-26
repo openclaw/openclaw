@@ -20,6 +20,7 @@ import type {
 } from "../config/sessions/session-accessor.types.js";
 import { getSessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
 import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
+import type { SessionHistoryReadLimits } from "../config/sessions/session-history-read.types.js";
 import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { SessionTranscriptContextProjectionSource } from "../config/sessions/session-transcript-context-read.js";
 import type { SessionTranscriptContextReader } from "../config/sessions/session-transcript-context-reader.js";
@@ -75,7 +76,12 @@ export { readSessionTranscriptContextProjectionAsync as readCodexSessionContextP
 
 export async function readCodexBoundedSessionHistory<T>(
   target: SessionTranscriptRuntimeTarget,
-  options: NonNullable<Parameters<typeof SessionManager.openModelContextAsync>[1]>,
+  options: Omit<
+    NonNullable<Parameters<typeof SessionManager.openModelContextAsync>[1]>,
+    "limits"
+  > & {
+    limits?: SessionHistoryReadLimits;
+  },
   mode: "prompt" | "writable",
   consume: (messages: Iterable<AgentMessage>, header: unknown) => T,
 ): Promise<T> {

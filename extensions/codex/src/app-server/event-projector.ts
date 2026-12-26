@@ -438,7 +438,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       if (!this.isCompactionProjectionActive() || !this.activeCompactionItemIds.has(itemId)) {
         return;
       }
-      const messages = await this.toolTranscriptProjection.readMirroredSessionMessages(
+      const messages = await this.toolTranscriptProjection.readCompactingSessionMessages(
         this.options.runAbortSignal,
       );
       if (!this.isCompactionProjectionActive() || !this.activeCompactionItemIds.has(itemId)) {
@@ -516,7 +516,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       if (!this.isCompactionProjectionActive()) {
         return;
       }
-      const messages = await this.toolTranscriptProjection.readMirroredSessionMessages(
+      const messages = await this.toolTranscriptProjection.readCompactingSessionMessages(
         this.options.runAbortSignal,
       );
       if (!this.isCompactionProjectionActive()) {
