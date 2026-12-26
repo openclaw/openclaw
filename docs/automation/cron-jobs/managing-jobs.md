@@ -98,6 +98,7 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 
 - When `tools.gatewayPolicy.automations.scope` is `"caller"`, agent turns stay limited to the caller's own jobs, even for administrators. `allowCommandJobs: false` also blocks agent changes to and runs of command jobs. See [Gateway tool policy](/gateway/config-tools/tool-policy#automation-scope-and-command-jobs).
 - Create command jobs through the CLI or Gateway API, not in chat.
+- If someone else pauses, turns on, reschedules or renames an automation you made in chat, it keeps running with your sign-in. If they change its instructions, it runs with theirs. With some sign-ins, such as OpenClaw ID, that change is refused until you make it yourself or hand over ownership.
 - An agent-turn job needs `operator.write` authority to run. If it is missing, save or enable the job while signed in as its owner with that scope.
 - Owner status is checked again before each change. If access is denied or expires, ask again as an owner or administrator, or use the **Automations** page.
 

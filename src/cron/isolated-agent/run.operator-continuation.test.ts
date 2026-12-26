@@ -509,20 +509,20 @@ it.each([
   let modelAdmissions = 0;
   let offered: unknown;
   let admittedOperator = false;
+  let prompt: string | undefined;
   const results: unknown[] = [];
   let rejected: string | undefined;
   let nextCheckDefinition: string | undefined;
   runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
     entered++;
-    if (ownerEdit || recurring || managerRename || captureRace) {
+    prompt = params.prompt;
+    if (ownerEdit || recurring || captureRace) {
       expect(params.prompt).toContain(
         ownerEdit
           ? "Land the refreshed reviewed PR"
           : recurring
             ? "CI passed"
-            : managerRename
-              ? "Manager-authored instructions"
-              : "Manager replacement payload",
+            : "Manager replacement payload",
       );
     }
     const admitted = await expectDefined(params.preparedRunAdmission, "scheduled admission").admit(
@@ -768,7 +768,18 @@ it.each([
       expect(modelAdmissions, "Refused authority must not reach model admission").toBe(0);
       return;
     }
-    if (managerRename || captureRace) {
+    if (managerRename) {
+      expect(state.lastRunStatus, state.lastError).toBe("ok");
+      expect(admittedOperator).toBe(true);
+      expect(prompt).not.toContain("Manager-authored instructions");
+      expect(prompt).toContain("Finish authorized landing");
+      expect((await fixture.read())[0]).toMatchObject({
+        name: "Finish authorized landing",
+        displayName: "Manager-authored instructions",
+        operatorSource: expect.anything(),
+      });
+    }
+    if (captureRace) {
       expect(admittedOperator).toBe(false);
       expect((await fixture.read())[0]?.operatorSource).toBeUndefined();
     }
@@ -778,12 +789,7 @@ it.each([
       expect(merged).toBe(false);
       return;
     }
-    if (
-      scenario === "legacy attribution" ||
-      scenario === "foreign target" ||
-      managerRename ||
-      captureRace
-    ) {
+    if (scenario === "legacy attribution" || scenario === "foreign target" || captureRace) {
       // #218407 (bc30a9e8): inspect needs session write; merge still needs operator write.
       expect(reads).toBe(1);
       expect(results).toHaveLength(1);
@@ -927,6 +933,7 @@ it.each([
         scenario === "session edited" ||
         scenario === "session replaced" ||
         ownerEdit ||
+        managerRename ||
         recurring
       ) {
         expect(rejected).toBeUndefined();
@@ -980,6 +987,7 @@ it.each([
       !roleDefinitionEdited &&
       scenario !== "session replaced" &&
       !ownerEdit &&
+      !managerRename &&
       !recurring &&
       scenario !== "role revoked during merge"
     ) {

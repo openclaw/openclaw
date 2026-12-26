@@ -754,7 +754,7 @@ export function startCronEdit(state: CronState, job: CronJob) {
   const form = jobToForm(job, state.cronForm);
   state.cronEditingDisplayName =
     !isReadOnlyCronPayload(job.payload) &&
-    !(state.canExecuteJob?.(job) ?? canExecuteCronJob(null, job));
+    (Boolean(job.displayName) || !(state.canExecuteJob?.(job) ?? canExecuteCronJob(null, job)));
   if (state.cronEditingDisplayName) {
     form.name = job.displayName ?? job.name;
   }

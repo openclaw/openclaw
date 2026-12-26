@@ -79,7 +79,9 @@ import {
   assertHumanCronTargetAccess,
   captureHumanCronAccess,
   cronViewerAccess,
+  editsAnotherRequesterCronJob,
   humanCronUpdatePatch,
+  keepPromptName,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
 import {
@@ -498,7 +500,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           toolsAllowExecTarget: callerScope?.toolsAllowExecTarget,
         };
       }
-      const nextJob = await validateUpdate(currentJob);
+      let nextJob = await validateUpdate(currentJob);
       const agentTurnRenamed =
         nextJob.payload.kind === "agentTurn" && nextJob.name !== currentJob.name;
       const scriptExecutionChanged = () =>
@@ -524,6 +526,27 @@ export const cronHandlers: GatewayRequestHandlers = {
           nextJob.enabled = false;
         }
       }
+      const keepsRequester =
+        !changingOwner &&
+        !transferredCreator &&
+        !scriptExecutionChanged() &&
+        editsAnotherRequesterCronJob(currentJob, editorProfileId);
+      if (keepsRequester) {
+        keepExecutionSource = true;
+        if (nextJob.name !== currentJob.name) {
+          keepPromptName(currentJob, definitionPatch);
+          nextJob = await validateUpdate(currentJob);
+        }
+      }
+      if (
+        (callerScope || keepsRequester) &&
+        currentJob.displayName &&
+        patch.name !== undefined &&
+        definitionPatch.displayName === undefined &&
+        (singleField || nextJob.name !== currentJob.name)
+      ) {
+        definitionPatch.displayName = null;
+      }
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       if (
         sharedOffer &&
@@ -535,7 +558,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         );
       }
       const sealed = currentJob.operatorSource;
-      if (passiveHost && sealed) {
+      if ((passiveHost || keepsRequester) && sealed) {
         if (sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) {
           throw new AutomationEditError("changed");
         }

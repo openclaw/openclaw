@@ -100,6 +100,19 @@ function editJob(
   return { request, state, submit };
 }
 
+it.each([
+  ["Bob's label", {}],
+  ["Alice watch", { displayName: null }],
+  ["Morning brief", { displayName: "Morning brief" }],
+])("saves %j from the name a labeled automation shows", async (name, expected) => {
+  const { state, submit } = editJob(makeJob({ name: "Alice watch", displayName: "Bob's label" }));
+  expect(state.cronForm.name).toBe("Bob's label");
+  state.cronForm.name = name;
+  const patch = requireRecord((await submit()).patch, "cron.update patch");
+  const renamed = Object.entries(patch).filter(([key]) => key === "name" || key === "displayName");
+  expect(Object.fromEntries(renamed)).toEqual(expected);
+});
+
 it("shows a successful edit warning only as feedback for the saved job", async () => {
   const job = makeJob();
   const { request, state, submit } = editJob(job);
