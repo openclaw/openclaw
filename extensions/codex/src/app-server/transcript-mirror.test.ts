@@ -382,6 +382,28 @@ describe("mirrorTranscript", () => {
     expect(publishTranscript.mock.calls[1]?.[0].update.message).toMatchObject(saved);
   });
 
+  it("keeps a spoken-only reply in rebuilt Codex history", async () => {
+    const target = await createTarget("openclaw-codex-mirror-spoken-");
+    await settleSnapshot(target, [
+      mirroredUser("Is it confirmed?", "turn-1:prompt"),
+      mirroredAssistant("[[tts:text]]Delivery confirmed.[[/tts:text]]", "turn-1:assistant"),
+    ]);
+    const saved = (await readTranscriptMessages(target)) as AgentMessage[];
+
+    expect(saved[1]).toMatchObject({ content: fixture.text("") });
+    expect(
+      projectBoundedCodexVisibleSessionHistory(
+        saved.map((message, seq) => ({
+          entryId: `entry-${seq}`,
+          parentId: seq === 0 ? null : `entry-${seq - 1}`,
+          seq,
+          role: message.role,
+          message,
+        })),
+      ),
+    ).toMatchObject([{}, { content: [{ type: "output_text", text: "Delivery confirmed." }] }]);
+  });
+
   it("keeps the tagged source fingerprint and replay identity when saving a clean reply", async () => {
     const target = await createTarget("openclaw-codex-mirror-reply-fingerprint-");
     const sourceText = "[[reply_to:message-7]] The delivery is confirmed.";
