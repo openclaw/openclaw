@@ -34,3 +34,17 @@ it.each([null, { suspended: 2, retained: 0 }])(
     expect(body).toEqual({ gatewayKeyId: "gateway", expiresAtMs: 1000, impact: counts });
   },
 );
+
+it.each([
+  [{ ok: false, reason: "denied" }, [{ ok: false, reason: "denied" }, { ok: false }]],
+  [{ ok: true }, [{ ok: true }]],
+])("sends %j to a Discovery that doesn't know reasons", async (result, sent) => {
+  const bodies: unknown[] = [];
+  const relay = createCeremonyRelay("https://discovery.example.test", async (_, init) => {
+    const body = JSON.parse(String(init?.body));
+    bodies.push(body);
+    return new Response(null, { status: "reason" in body ? 400 : 204 });
+  });
+  await relay.postResult("claw", "holder", "request", result, new AbortController().signal);
+  expect(bodies).toEqual(sent);
+});

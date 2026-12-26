@@ -70,10 +70,11 @@ export function createDeviceEnrollment(inputs: {
   /** When each request first met a cause that usually passes. */
   const waiting = new Map<string, number>();
   /** What was already logged for each request, which Discovery lists again every second. */
-  const logged = new Map<string, string>();
+  const logged = new Map<string, Set<string>>();
   function note(requestId: string, message: string) {
-    if (logged.get(requestId) !== message) {
-      logged.set(requestId, message);
+    const messages = logged.get(requestId) ?? new Set();
+    if (!messages.has(message)) {
+      logged.set(requestId, messages.add(message));
       log.warn(message);
     }
   }

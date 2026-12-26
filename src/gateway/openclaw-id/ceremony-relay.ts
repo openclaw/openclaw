@@ -320,17 +320,14 @@ export function createCeremonyRelay(
       return json.proof ?? null;
     },
     async postResult(clawId, holder, requestId, result, signal) {
-      expect(
-        await call(
-          "POST",
-          `${claw(clawId)}/enroll-requests/${encodeURIComponent(requestId)}/result`,
-          signal,
-          holder,
-          result,
-        ),
-        [204],
-        "enrollment result",
-      );
+      const path = `${claw(clawId)}/enroll-requests/${encodeURIComponent(requestId)}/result`;
+      const { reason, ...plain } = result;
+      let answer = await call("POST", path, signal, holder, result);
+      // An older Discovery accepts a refusal only without its reason.
+      if (answer.status === 400 && reason !== undefined) {
+        answer = await call("POST", path, signal, holder, plain);
+      }
+      expect(answer, [204], "enrollment result");
     },
   };
 }

@@ -10,6 +10,12 @@ import type { EnrollmentRefusal } from "./client-recovery-operations.js";
 import type { ClientTrust, DeliveryHead } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
 
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock("../../logging/subsystem.js", async (original) => ({
+  ...(await original<typeof import("../../logging/subsystem.js")>()),
+  createSubsystemLogger: () => ({ warn }),
+}));
+
 const binary = (length = 32) => bytesToBase64url(randomBytes(length));
 const signal = new AbortController().signal;
 
@@ -233,5 +239,22 @@ it("answers during a reset that does not finish", async () => {
   await enrollment.serve(signal);
   expect(answers(postResult)).toEqual([
     ["relay-request", { ok: false, reason: "gateway_not_ready" }],
+  ]);
+});
+
+it("logs each cause once however often Discovery lists the request", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  warn.mockClear();
+  const { enrollment, trust, postResult, prepare } = restartedAfterCommit();
+  trust.subjects[0]!.devices = [];
+  prepare.mockRejectedValue(new Error("busy"));
+  postResult.mockRejectedValue(new Error("offline"));
+  for (const ms of [0, 45_000, 1_000, 1_000]) {
+    vi.setSystemTime(Date.now() + ms);
+    await enrollment.serve(signal);
+  }
+  expect(warn.mock.calls.flat()).toEqual([
+    "openclaw-id: a browser setup request failed: Error: busy",
+    "openclaw-id: refused a browser setup request: gateway_not_ready",
   ]);
 });
