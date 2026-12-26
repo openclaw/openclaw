@@ -375,6 +375,7 @@ describe("createModelExecAutoReviewer", () => {
     { name: "ACP agent", primary: "acp-worker/chat", acp: true },
     { name: "shared native primary", primary: "acp-worker/chat", acp: true, shared: true },
     { name: "missing primary" },
+    { name: "unreadable primary", primary: "fixture/@work" },
     { name: "catalog model as last resort", primary: "acp-worker/chat", acp: true, catalog: true },
     { name: "CLI primary", primary: "claude-cli/default" },
     { name: "CLI runtime without credentials", primary: keyless, cli: true },
@@ -410,9 +411,9 @@ describe("createModelExecAutoReviewer", () => {
 
   it("tries the next fallback when preparing one throws", async () => {
     const prepare = vi
-      .fn(async (_request: { modelRef?: string }) => preparedModel())
+      .fn(async (_request: { modelRef?: string; bindAuthOwner?: boolean }) => preparedModel())
       .mockRejectedValueOnce(new Error("token exchange failed"));
-    const model = { fallbacks: ["fixture/broken", "fixture/usable"] };
+    const model = { fallbacks: ["fixture/broken", "fixture/usable@fixture:default"] };
     const reviewer = withCompletion(
       prepare,
       vi.fn(async () => response()),
@@ -421,6 +422,7 @@ describe("createModelExecAutoReviewer", () => {
 
     await expect(reviewer(input)).resolves.toMatchObject({ decision: "allow-once" });
     expect(prepare.mock.calls.map(([request]) => request.modelRef)).toEqual(model.fallbacks);
+    expect(prepare.mock.calls.map(([request]) => request.bindAuthOwner)).toEqual([false, true]);
   });
 
   it.each([

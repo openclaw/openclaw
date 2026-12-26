@@ -19,9 +19,12 @@ import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { assertOperatorModelAllowed } from "./admitted-run-context.js";
 import { resolveAmbientOwnerAgentId, resolveNativeModelPrimary } from "./agent-scope-config.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveRunEntryCliRuntime } from "./embedded-agent-runner/run-entry-runtime.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveIndependentFallbackRoutes } from "./model-fallback-routes.js";
+import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
 import type {
   acquireSimpleCompletionModelForAgent as prepareModel,
   completeWithPreparedSimpleCompletionModel as complete,
@@ -307,7 +310,16 @@ async function acquireDefaultReviewer(
   request: Parameters<typeof prepareModel>[0],
 ): ReturnType<typeof prepareModel> {
   const { cfg, agentId } = request;
-  const primary = resolveNativeModelPrimary(cfg, agentId) ? await acquire(request) : undefined;
+  const raw = resolveNativeModelPrimary(cfg, agentId);
+  const hasPrimary =
+    raw &&
+    resolveModelRefWithConfiguredAliases({
+      cfg,
+      agentId,
+      raw: splitTrailingAuthProfile(raw).model,
+      defaultProvider: DEFAULT_PROVIDER,
+    });
+  const primary = hasPrimary ? await acquire(request) : undefined;
   if (primary) {
     if (!("error" in primary)) {
       return primary;
@@ -338,7 +350,11 @@ async function acquireDefaultReviewer(
     const profile = route.configuredFallbackProfileId;
     const modelRef = `${route.provider}/${route.model}${profile ? `@${profile}` : ""}`;
     // Some providers throw while preparing credentials; the next fallback may still work.
-    const fallback = await acquire({ ...guarded, modelRef }).catch(() => undefined);
+    const fallback = await acquire({
+      ...guarded,
+      modelRef,
+      bindAuthOwner: Boolean(profile),
+    }).catch(() => undefined);
     if (fallback && !("error" in fallback)) {
       return fallback;
     }
