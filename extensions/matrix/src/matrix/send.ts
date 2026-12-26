@@ -68,16 +68,23 @@ async function readMatrixThreadRoot(
   { cfg, accountId }: MatrixSendOpts,
 ): Promise<string | undefined> {
   const { withAuthorizedMatrixReadTarget } = await loadMatrixReadPolicy();
-  const event = await withAuthorizedMatrixReadTarget({
+  return await withAuthorizedMatrixReadTarget({
     cfg,
     accountId,
     roomId,
     opts: { cfg, accountId, client },
-    run: (target) => target.client.getEvent(target.roomId, threadId),
+    run: async (target) => {
+      const readInRoom = async (eventId: string) => {
+        const event = await target.client.getEvent(target.roomId, eventId);
+        return event.event_id === eventId && event.room_id === roomId ? event : undefined;
+      };
+      const event = await readInRoom(threadId);
+      const rootId = event && resolveMatrixThreadRootId(event.content);
+      return rootId && rootId !== threadId && /^\$\S+$/u.test(rootId) && (await readInRoom(rootId))
+        ? rootId
+        : undefined;
+    },
   });
-  return event.event_id === threadId && (!event.room_id || event.room_id === roomId)
-    ? resolveMatrixThreadRootId(event.content)
-    : undefined;
 }
 
 async function sendToMatrixThread<T>(
@@ -94,7 +101,7 @@ async function sendToMatrixThread<T>(
       threadId && asOptionalObjectRecord(error)?.httpStatus === 400
         ? await readMatrixThreadRoot(client, roomId, threadId, opts).catch(() => undefined)
         : undefined;
-    if (!rootId || !/^\$\S+$/u.test(rootId) || rootId === threadId) {
+    if (!rootId) {
       throw error;
     }
     throw new Error(
