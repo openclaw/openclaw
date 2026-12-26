@@ -4,6 +4,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import type { AssistantMessage } from "../llm/types.js";
 import { buildEmbeddedRunPayloads } from "./embedded-agent-runner/run/payloads.js";
+import { recordEmbeddedToolReceipt } from "./embedded-agent-runner/tool-send-receipts.js";
 import {
   createSubscribedSessionHarness,
   emitAssistantTextDelta,
@@ -45,7 +46,7 @@ function setup({ deferred = false, ...options }: Partial<Options> & { deferred?:
   const onBlockReply = vi.fn(options.onBlockReply);
   const onPartialReply = vi.fn(options.onPartialReply);
   const onAgentEvent = vi.fn(options.onAgentEvent);
-  const { emit, subscription } = createSubscribedSessionHarness({
+  const { emit, session, subscription } = createSubscribedSessionHarness({
     runId: "terminal-delivery",
     blockReplyBreak: "message_end",
     ...(deferred ? { onBeforeTerminalDelivery: async () => undefined } : {}),
@@ -92,6 +93,7 @@ function setup({ deferred = false, ...options }: Partial<Options> & { deferred?:
     emit({ type: "agent_end", messages, willRetry: false });
   return {
     emit,
+    session,
     subscription,
     message,
     tool,
@@ -250,6 +252,48 @@ it.each(["release", "abort", "unsubscribe"] as const)(
     }
   },
 );
+
+it("settles persisted user input behind an approval without presenting after unsubscribe", async () => {
+  const notice = createEnteredGate();
+  const h = setup({ deferred: true, onToolResult: notice.hold });
+  h.message(answer("Already answered."), false);
+  const tool = { toolName: "message", toolCallId: "accepted" };
+  h.emit({
+    type: "tool_execution_start",
+    ...tool,
+    args: { action: "send", message: "Already answered.", final: true },
+  });
+  recordEmbeddedToolReceipt(
+    h.session.sessionManager,
+    tool.toolCallId,
+    {
+      messageDelivery: {
+        status: "settled",
+        sourceReplyDelivered: true,
+        partialDelivery: false,
+        createdThreadIds: [],
+      },
+    },
+    true,
+  );
+  h.emit({ type: "tool_execution_end", ...tool, isError: false, result: { content: [] } });
+  await h.drain();
+  expect(h.subscription.getSourceReplyDeliveryState()).toBe("delivered");
+  h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+  await notice.entered;
+  h.rawMessage(user("Next question"));
+  h.end();
+  h.subscription.unsubscribe();
+  notice.release();
+  await h.drain();
+  expect(h.subscription.answerSegments).toMatchObject([
+    { sourceReplyDeliveryState: "delivered", approvalDeliveryUnconfirmed: true },
+  ]);
+  expect(h.subscription.getSourceReplyDeliveryState()).toBe("missing");
+  expect(h.subscription.getLastToolError()).toBeUndefined();
+  expectNoReplies(h);
+  expect(h.lifecycleEnded()).toBe(false);
+});
 
 it("does not start a terminal channel flush after unsubscribing during media delivery", async () => {
   const media = createEnteredGate();

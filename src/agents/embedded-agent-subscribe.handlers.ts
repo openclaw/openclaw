@@ -37,7 +37,8 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
       if (
         ctx.state.unsubscribed &&
         evt.type !== "tool_execution_end" &&
-        evt.type !== "tool_execution_start"
+        evt.type !== "tool_execution_start" &&
+        !(evt.type === "message_end" && evt.message.role === "user")
       ) {
         return undefined;
       }
