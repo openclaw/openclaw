@@ -132,13 +132,18 @@ suite.define(() => {
 
   it("ignores unrelated session churn and reflects its own inventory changes", async () => {
     const { page, gateway, fixture } = await client("settings/agents/main/tools");
-    await page
-      .locator(".agent-tools-runtime-chip")
-      .filter({ hasText: "Initial fixture tool" })
-      .waitFor();
+    const sessionKey = "agent:main:main";
+    const chips = page.locator(".agent-tools-runtime-chip");
+    const expectInventory = async (label: string, after: number) => {
+      const request = await gateway.waitForRequest("tools.effective", { after });
+      expect(request.params).toMatchObject({ agentId: "main", sessionKey });
+      await chips.filter({ hasText: label }).waitFor();
+      expect(await chips.count()).toBe(1);
+      expect(await gateway.getRequests("tools.effective")).toHaveLength(after + 1);
+    };
+    await expectInventory("Initial fixture tool", 0);
     await page.clock.install();
     await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 5_000);
-    const before = (await gateway.getRequests("tools.effective")).length;
     const row = fixture.scenario.sessions?.[1];
     if (!row) {
       throw new Error("Expected unrelated fixture session");
@@ -160,7 +165,7 @@ suite.define(() => {
       await page.clock.fastForward(1_000);
     }
     await page.clock.fastForward(5_000);
-    expect(await gateway.getRequests("tools.effective")).toHaveLength(before);
+    expect(await gateway.getRequests("tools.effective")).toHaveLength(1);
     for (let index = 0; index < 60; index++) {
       await gateway.emitGatewayEvent("chat.metadata.changed", {
         agentId: "main",
@@ -170,7 +175,8 @@ suite.define(() => {
       });
       await page.clock.fastForward(1_000);
     }
-    expect(await gateway.getRequests("tools.effective")).toHaveLength(before);
+    expect(await gateway.getRequests("tools.effective")).toHaveLength(1);
+    await page.clock.resume();
     await gateway.setMethodResponse("tools.effective", inventory("Updated catalog fixture tool"));
     await gateway.emitGatewayEvent("chat.metadata.changed", {
       agentId: "main",
@@ -178,27 +184,17 @@ suite.define(() => {
       authChanged: true,
       commandsChanged: false,
     });
-    await page.clock.runFor(100);
-    await page
-      .locator(".agent-tools-runtime-chip")
-      .filter({ hasText: "Updated catalog fixture tool" })
-      .waitFor();
-    expect(await gateway.getRequests("tools.effective")).toHaveLength(before + 1);
+    await expectInventory("Updated catalog fixture tool", 1);
     await gateway.setMethodResponse(
       "tools.effective",
       inventory("Discovered fixture MCP tool", "mcp"),
     );
     await gateway.emitGatewayEvent("sessions.changed", {
-      sessionKey: "agent:main:main",
+      sessionKey,
       agentId: "main",
       reason: "patch",
-      session: { key: "agent:main:main", agentId: "main", toolOverrides: { webSearch: false } },
+      session: { key: sessionKey, agentId: "main", toolOverrides: { webSearch: false } },
     });
-    await page.clock.runFor(100);
-    await page
-      .locator(".agent-tools-runtime-chip")
-      .filter({ hasText: "Discovered fixture MCP tool" })
-      .waitFor();
-    expect(await gateway.getRequests("tools.effective")).toHaveLength(before + 2);
+    await expectInventory("Discovered fixture MCP tool", 2);
   });
 });
