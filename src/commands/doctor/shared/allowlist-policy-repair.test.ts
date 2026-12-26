@@ -29,13 +29,16 @@ describe("doctor allowlist-policy repair", () => {
     readChannelAllowFromStoreMock.mockReset();
   });
 
-  it("does not replace text with paired senders", async () => {
-    readChannelAllowFromStoreMock.mockResolvedValue(["@bob:example.org"]);
-    const dm = { policy: "allowlist", allowFrom: "@alice:example.org,@eve:example.org" };
-    const config = { channels: { matrix: { accounts: { bot2: { dm } } } } } as never;
+  it.each(["@alice:example.org,@eve:example.org", " "])(
+    "does not replace text %j",
+    async (text) => {
+      readChannelAllowFromStoreMock.mockResolvedValue(["@bob:example.org"]);
+      const dm = { policy: "allowlist", allowFrom: text };
+      const config = { channels: { matrix: { accounts: { bot2: { dm } } } } } as never;
 
-    expect(await maybeRepairAllowlistPolicyAllowFrom(config)).toEqual({ config, changes: [] });
-  });
+      expect(await maybeRepairAllowlistPolicyAllowFrom(config)).toEqual({ config, changes: [] });
+    },
+  );
 
   it.each([
     ["inherited policy", [], {}, true],

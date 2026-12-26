@@ -52,7 +52,7 @@ export async function maybeRepairAllowlistPolicyAllowFrom(cfg: OpenClawConfig): 
       if (
         dmPolicy !== "allowlist" ||
         hasAllowFromEntries(allowFrom) ||
-        readTextDmAllowFrom({ ...params, mode })
+        readTextDmAllowFrom({ ...params, mode }) !== undefined
       ) {
         return;
       }

@@ -70,7 +70,13 @@ describe("matrix doctor text dm.allowFrom", () => {
     expect(repair(["@alice:example.org"]).changes).toEqual([]);
   });
 
-  it.each(["@alice:example.org,@bob:example.org", "alice"])("names other text: %s", (text) => {
+  it.each([
+    "@alice:example.org,@bob:example.org",
+    "alice",
+    "   ",
+    "@alice:example.org/path",
+    "@alice:example.org:badport",
+  ])("names other text: %s", (text) => {
     const result = repair(text);
     expect(result.config.channels?.matrix).toEqual({
       dm: dm(text),

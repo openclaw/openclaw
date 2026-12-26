@@ -42,6 +42,8 @@ const streamingAliasMigration = defineChannelAliasMigration<MatrixStreamingMode>
 export const legacyConfigRules: ChannelDoctorLegacyConfigRule[] =
   streamingAliasMigration.legacyConfigRules;
 
+const MATRIX_USER_ID = /^@[^\s:,@]+:(?:\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::\d{1,5})?$/i;
+
 function repairTextDmAllowFrom(source: OpenClawConfig, changes: string[], warnings: string[]) {
   const cfg = structuredClone(source);
   const matrix: unknown = cfg.channels?.matrix;
@@ -51,11 +53,11 @@ function repairTextDmAllowFrom(source: OpenClawConfig, changes: string[], warnin
     ...Object.entries(accounts).map(([id, account]) => [`channels.matrix.accounts.${id}`, account]),
   ]) {
     const dm = isRecord(entry) ? entry.dm : undefined;
-    const text = isRecord(dm) && typeof dm.allowFrom === "string" ? dm.allowFrom.trim() : "";
-    if (isRecord(dm) && /^@[^\s:,@]+:[^\s,@]+$/.test(text)) {
+    const text = isRecord(dm) && typeof dm.allowFrom === "string" ? dm.allowFrom.trim() : undefined;
+    if (isRecord(dm) && text && MATRIX_USER_ID.test(text)) {
       dm.allowFrom = [text];
       changes.push(`Changed ${String(prefix)}.dm.allowFrom from text to a list with one entry.`);
-    } else if (text && !(isRecord(dm) && dm.policy === "open" && text === "*")) {
+    } else if (text !== undefined && !(isRecord(dm) && dm.policy === "open" && text === "*")) {
       warnings.push(`- ${String(prefix)}.dm.allowFrom is text. Write it as a list of user IDs.`);
     }
   }

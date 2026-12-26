@@ -153,12 +153,15 @@ describe("doctor open-policy allowFrom repair", () => {
     });
   });
 
-  it("keeps text in an account list", () => {
-    const dm = { policy: "open", allowFrom: "@alice:example.org,@bob:example.org" };
-    const config = { channels: { matrix: { accounts: { bot2: { dm } } } } } as never;
+  it.each(["@alice:example.org,@bob:example.org", " "])(
+    "keeps text in an account list: %j",
+    (text) => {
+      const dm = { policy: "open", allowFrom: text };
+      const config = { channels: { matrix: { accounts: { bot2: { dm } } } } } as never;
 
-    expect(maybeRepairOpenPolicyAllowFrom(config)).toEqual({ config, changes: [] });
-  });
+      expect(maybeRepairOpenPolicyAllowFrom(config)).toEqual({ config, changes: [] });
+    },
+  );
 
   it.each([{ allowFrom: [] }, {}])("still opens an empty or missing list", (list) => {
     const first = maybeRepairOpenPolicyAllowFrom({
