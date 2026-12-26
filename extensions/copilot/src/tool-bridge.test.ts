@@ -349,6 +349,26 @@ describe("createCopilotToolBridge", () => {
     warn.mockRestore();
   });
 
+  it("forwards messageWaitRegistered and execWakeArmed from onYield to onYieldDetected", async () => {
+    const abort = vi.fn();
+    const onYieldDetected = vi.fn();
+    const opts = await captureOptions({
+      onYieldDetected,
+      sessionRef: { current: { abort } },
+    });
+
+    const onYield = expectDefined(opts.onYield, "yield callback");
+    onYield("waiting for background exec", "Working on it", true, { execWakeArmed: true });
+
+    expect(onYieldDetected).toHaveBeenCalledWith(
+      "waiting for background exec",
+      "Working on it",
+      true,
+      { execWakeArmed: true },
+    );
+    expect(abort).toHaveBeenCalledTimes(1);
+  });
+
   it("forwards an explicit sandbox and spawnWorkspaceDir verbatim to createOpenClawCodingTools", async () => {
     const sandbox = {
       enabled: true,
