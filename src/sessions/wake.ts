@@ -52,6 +52,8 @@ const MAX_RETRY_MS = 60_000;
 const MAX_TURN_CHARS = 8_000;
 
 type Admission = { target: SessionEventTarget; release?: () => void };
+/** Results of one requester that need a new permission check share it within an attempt. */
+type ShareAdmission = (requester: object, check: () => Promise<Admission>) => Promise<Admission>;
 
 export type OwedWake = {
   owed: Owed;
@@ -61,7 +63,7 @@ export type OwedWake = {
    * Checks permission and returns where the turn may run. Called again for every attempt.
    * Results that pass the same function share one check.
    */
-  admit: () => Promise<Admission>;
+  admit: (share: ShareAdmission) => Promise<Admission>;
   options?: Pick<SessionEventOptions, "deliveryContext">;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
@@ -90,6 +92,26 @@ type Waiting = Omit<OwedWake, "admit"> & {
   taken?: boolean;
   cancelTurn?: () => boolean;
 };
+
+/** The permissions one attempt holds. */
+export function openAdmissions() {
+  const held: Admission[] = [];
+  const shared = new Map<object, Promise<Admission>>();
+  const hold = async (check: Promise<Admission>) => {
+    const admission = await check;
+    held.push(admission);
+    return admission;
+  };
+  const share: ShareAdmission = (requester, check) => {
+    const admission = shared.get(requester) ?? hold(check());
+    shared.set(requester, admission);
+    return admission;
+  };
+  return {
+    admit: async (admit: OwedWake["admit"]) => (await hold(admit(share))).target,
+    release: () => held.splice(0).forEach((admission) => admission.release?.()),
+  };
+}
 
 const log = createSubsystemLogger("sessions/wake");
 /** Loops by Gateway start: a restart inside this process must not join a loop of the old Gateway. */
@@ -197,7 +219,7 @@ async function wakeOnce(
   gateway: AbortSignal,
   onHandedOver: () => void,
 ): Promise<void> {
-  const admissions: Admission[] = [];
+  const admissions = openAdmissions();
   try {
     if (!(await refresh(waiting, head))) {
       return;
@@ -242,9 +264,7 @@ async function wakeOnce(
     }
     await end(waiting, head, cause);
   } finally {
-    for (const admission of admissions) {
-      admission.release?.();
-    }
+    admissions.release();
   }
 }
 
@@ -281,15 +301,13 @@ function combine(targets: readonly SessionEventTarget[]): SessionEventTarget {
 async function gather(
   waiting: Waiting[],
   head: Waiting,
-  admissions: Admission[],
+  admissions: ReturnType<typeof openAdmissions>,
   gateway: AbortSignal,
 ): Promise<SessionEventTarget | undefined> {
   const ask = async (admits: Iterable<OwedWake["admit"]>) => {
     const targets: SessionEventTarget[] = [];
     for (const admit of admits) {
-      const admission = await admit();
-      admissions.push(admission);
-      targets.push(admission.target);
+      targets.push(await admissions.admit(admit));
     }
     return targets;
   };
