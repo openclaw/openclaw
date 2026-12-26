@@ -27,3 +27,16 @@ export function sameSessionTranscriptContextVersion(
     left.updatedAt === right.updatedAt
   );
 }
+
+/** Counts rows appended since `before`. A rewrite or suffix replacement rotates the generation. */
+export function countAppendedTranscriptRows(
+  before: SessionTranscriptContextVersion,
+  after: SessionTranscriptContextVersion,
+): number | undefined {
+  return before.generation === after.generation &&
+    before.rawSeq !== null &&
+    after.rawSeq !== null &&
+    after.rawSeq > before.rawSeq
+    ? after.rawSeq - before.rawSeq
+    : undefined;
+}

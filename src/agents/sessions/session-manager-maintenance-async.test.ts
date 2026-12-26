@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage as userMessage } from "../../../test/helpers/user-message.js";
 import {
+  appendTranscriptMessage,
   loadSessionEntry,
   loadTranscriptEvents,
   resolveSessionTranscriptDatabasePath,
@@ -224,6 +225,46 @@ it.each(["read", "receipt"] as const)(
     }
   },
 );
+
+it("rejects a trim when another notice commits after the first was checked", async () => {
+  const { scope, manager } = await openSession();
+  await appendUser(manager, "keep");
+  const removed = await appendUser(manager, "temporary");
+  await appendTranscriptMessage(scope, {
+    eventId: "first",
+    message: { role: "custom", customType: "notice", content: "first", display: false },
+  });
+  const other = SessionManager.open(scope);
+  let second: string | undefined;
+  let suffixReads = 0;
+  const prepareHydration = transcriptHydration.prepareSessionTranscriptHydration;
+  const interception = vi
+    .spyOn(transcriptHydration, "prepareSessionTranscriptHydration")
+    .mockImplementation((...args) => {
+      const prepared = prepareHydration(...args);
+      return {
+        ...prepared,
+        readMaintenance: async (request) => {
+          const facts = await prepared.readMaintenance(request);
+          if (request.operation === "suffix" && suffixReads++ === 0) {
+            // The trim holds the write queue, so commit the way another process would.
+            second = other.appendCustomMessageEntry("notice", "second", false);
+          }
+          return facts;
+        },
+      };
+    });
+  await withRestoredMocks([interception], () =>
+    expect(manager.removeTrailingEntriesAsync((entry) => entry.id === removed)).rejects.toThrow(
+      "changed while preparing suffix removal",
+    ),
+  );
+  expect(suffixReads).toBe(1);
+  const reopened = await SessionManager.openAsync(scope);
+  expect(reopened.getBranch().map((entry) => entry.id)).toEqual(
+    expect.arrayContaining([removed, "first", second]),
+  );
+});
 
 it.each(["same", "independent"] as const)(
   "commits awaited rewrites and fences stale %s writers",

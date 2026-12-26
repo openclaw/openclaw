@@ -1,8 +1,12 @@
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import {
+  appendTranscriptMessage,
+  loadTranscriptEvents,
   loadTranscriptEventsSync,
+  updateSessionEntry,
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
 import {
@@ -10,6 +14,8 @@ import {
   toDatabaseOptions,
 } from "../../../config/sessions/session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "../../../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../../../config/sessions/session-message-rewrite.js";
+import { admitSessionShellCall } from "../../../config/sessions/session-shell-call.js";
 import { sessionTranscriptIndexNeedsReconcile } from "../../../config/sessions/session-transcript-index.js";
 import {
   openOpenClawAgentDatabase,
@@ -112,6 +118,155 @@ it.each([
       } finally {
         session.dispose();
       }
+    });
+  },
+);
+
+const exitNotice = {
+  role: "custom",
+  customType: "openclaw:shell-approval-outcome",
+  details: { toolCallId: "background-call", kind: "exited", exitCode: 0 },
+};
+
+/** Seeds a yielded turn whose background command exit commits behind the live session view. */
+async function withYieldedExitRace(
+  bounded: boolean,
+  run: (fixture: Awaited<ReturnType<typeof seedYieldedExitRace>>) => Promise<void>,
+) {
+  await withOpenClawTestState({ label: "yield-exit-race" }, async (state) => {
+    const fixture = await seedYieldedExitRace(
+      path.join(state.agentDir(), "openclaw-agent.sqlite"),
+      state.workspaceDir,
+      bounded,
+    );
+    try {
+      await run(fixture);
+    } finally {
+      fixture.session.dispose();
+    }
+  });
+}
+
+async function seedYieldedExitRace(storePath: string, cwd: string, bounded: boolean) {
+  const runId = "yielding-run";
+  const target = {
+    agentId: "main",
+    sessionId: "yield-exit-race",
+    sessionKey: "agent:main:yield-exit-race",
+    storePath,
+    expectedWriterRunId: runId,
+    expectedLifecycleRevision: "revision",
+  };
+  await upsertSessionEntryCore(target, {
+    sessionId: target.sessionId,
+    updatedAt: 1,
+    activeWriterRunId: runId,
+    lifecycleRevision: target.expectedLifecycleRevision,
+  });
+  const limits = bounded ? { maxBytes: 64_000, maxEvents: 20 } : undefined;
+  const reopen = () => SessionManager.openAsync(target, cwd, limits);
+  const manager = await reopen();
+  const { session } = await createTestSession({ sessionManager: manager });
+  const user: AgentMessage = { role: "user", content: "Continue the task", timestamp: 1 };
+  const toolResult = makeTextToolResult("yield-call", "sessions_yield", "yielded", false, 2);
+  const aborted = createAssistant(testModel, "", "aborted");
+  const userId = (await manager.appendMessageWithTranscriptAnchorAsync(user)).entryId;
+  const yielded = await manager.appendMessageWithTranscriptAnchorAsync(toolResult);
+  const receipt = await admitSessionShellCall({
+    target,
+    fallbackFence: target,
+    runId,
+    callId: exitNotice.details.toolCallId,
+    captureNotice: async () => undefined,
+  });
+  const abortedId = (await manager.appendMessageWithTranscriptAnchorAsync(aborted)).entryId;
+  session.agent.state.messages = [user, toolResult, aborted];
+  await receipt.recordDeferredOutcome(
+    { kind: "exited", exitCode: 0 },
+    { requireAdmittingWriter: true },
+  );
+  const events = () => loadTranscriptEvents(target);
+  // The recorder logs and swallows failures, so prove the row that the race depends on.
+  expect((await events()).at(-1)).toMatchObject({ parentId: abortedId, message: exitNotice });
+  expect(manager.getLeafId()).toBe(abortedId);
+  const cleanup = () =>
+    handleEmbeddedAttemptPromptError({
+      activeSession: session,
+      attempt: { runId, sessionId: target.sessionId },
+      error: new Error("aborted", { cause: SESSIONS_YIELD_ABORT_REASON }),
+      markYieldAborted: vi.fn(),
+      withOwnedTranscriptWrite: async (operation) => await operation(),
+      yieldAbortSettled: null,
+      yieldDetected: true,
+      yieldMessage: "Continue after the child completes",
+    });
+  return { abortedId, cleanup, events, manager, reopen, session, target, userId, yielded };
+}
+
+it.each([false, true])(
+  "keeps a background command exit recorded before yield cleanup (bounded=%s)",
+  async (bounded) => {
+    await withYieldedExitRace(bounded, async (fixture) => {
+      const { abortedId, cleanup, events, manager, reopen, session, yielded } = fixture;
+      await expect(cleanup()).resolves.toEqual({});
+      const stored = (await events()).filter(isRecord);
+      expect(stored.map((event) => event.id)).not.toContain(abortedId);
+      const notice = stored.find(
+        (event) => isRecord(event.message) && event.message.customType === exitNotice.customType,
+      );
+      expect(notice).toMatchObject({ parentId: yielded.entryId, message: exitNotice });
+      expect(stored.at(-1)).toMatchObject({
+        type: "custom_message",
+        customType: "openclaw.sessions_yield",
+        parentId: notice?.id,
+      });
+      const context = (await reopen()).buildSessionContext();
+      expect(context.messages.map((message) => message.role)).toEqual([
+        "user",
+        "toolResult",
+        "custom",
+        "custom",
+      ]);
+      expect(manager.buildSessionContext()).toEqual(context);
+      expect(session.messages.some((message) => message.role === "assistant")).toBe(false);
+    });
+  },
+);
+
+it.each(["user", "assistant", "compaction", "reset", "rewrite", "writer"] as const)(
+  "rejects yield cleanup when a %s change follows the background command exit",
+  async (change) => {
+    await withYieldedExitRace(true, async (fixture) => {
+      const { abortedId, cleanup, events, reopen, session, target, userId, yielded } = fixture;
+      if (change === "user" || change === "assistant") {
+        await appendTranscriptMessage(target, {
+          message:
+            change === "user"
+              ? { role: "user", content: "new request", timestamp: 3 }
+              : createAssistant(testModel, "another reply"),
+        });
+      } else if (change === "compaction") {
+        await (await reopen()).appendCompactionAsync("summary", userId, 1);
+      } else if (change === "reset") {
+        await (await reopen()).appendResetBoundaryAsync("reset");
+      } else if (change === "rewrite") {
+        const { anchor } = yielded;
+        expect(
+          anchor &&
+            (await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
+              ...yielded.message,
+              content: [{ type: "text", text: "rewritten" }],
+            }))),
+        ).toBeTruthy();
+      } else {
+        await updateSessionEntry(target, () => ({ activeWriterRunId: "replacement" }));
+      }
+      const before = await events();
+      const messages = [...session.messages];
+      await expect(cleanup()).rejects.toThrow();
+      expect(await events()).toEqual(before);
+      expect(before.filter(isRecord).map((event) => event.id)).toContain(abortedId);
+      expect(session.messages).toEqual(messages);
     });
   },
 );
