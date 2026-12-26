@@ -26,7 +26,11 @@ import {
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outcome.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
-import { projectAudioUploads, transcribeAudioUploads } from "../../audio-upload-fallback.js";
+import {
+  overlayTurnRecordings,
+  projectAudioUploads,
+  transcribeAudioUploads,
+} from "../../audio-upload-fallback.js";
 import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-search-core.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
@@ -595,7 +599,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
     : undefined;
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
-    (messages) => {
+    (saved) => {
+      const messages = overlayTurnRecordings(saved, {
+        idempotencyKey: attempt.userTurnTranscriptRecorder?.message?.idempotencyKey,
+        media: attempt.media,
+      });
       const projected = supportsNativeAudio
         ? messages
         : projectAudioUploads(messages, audioUploadTranscripts);

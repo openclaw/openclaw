@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { MediaFact } from "../media/media-facts.js";
-import { withAudioUploadPrompt } from "./audio-upload-fallback.js";
+import { readRuntimePromptMediaFacts, type MediaFact } from "../media/media-facts.js";
+import { overlayTurnRecordings, withAudioUploadPrompt } from "./audio-upload-fallback.js";
 
 const understand = vi.hoisted(() => vi.fn());
 vi.mock("../auto-reply/reply/get-reply-preprocessing.js", async (importOriginal) => ({
@@ -27,5 +27,58 @@ describe("withAudioUploadPrompt", () => {
     expect(result.prompt).toBe("[Audio]\nTranscript:\nhello");
     expect(result.media?.[0]?.nativeAudio).toBeUndefined();
     expect(understand).not.toHaveBeenCalled();
+  });
+});
+
+describe("overlayTurnRecordings", () => {
+  const upload = { url: "media://inbound/voice.ogg", contentType: "audio/ogg", kind: "audio" };
+  const wav = {
+    url: "media://inbound/tone.wav",
+    contentType: "audio/wav",
+    kind: "audio",
+    nativeAudio: true,
+    audioUpload: true,
+  };
+  const converted: MediaFact = {
+    url: "media://inbound/voice.mp3",
+    contentType: "audio/mpeg",
+    kind: "audio",
+    nativeAudio: true,
+    audioUpload: true,
+    audioTurnOnly: true,
+  };
+  const user = (idempotencyKey: string, media: object[]) =>
+    ({
+      role: "user",
+      content: "listen",
+      timestamp: 1,
+      idempotencyKey,
+      __openclaw: { media },
+    }) as never;
+
+  it("adds converted recordings to the current message only", () => {
+    const messages = [user("old", [upload]), user("now", [wav, upload]), user("later", [upload])];
+    const result = overlayTurnRecordings(messages, {
+      idempotencyKey: "now",
+      media: [wav as MediaFact, converted],
+    });
+    expect(result[0]).toBe(messages[0]);
+    expect(result[2]).toBe(messages[2]);
+    expect(readRuntimePromptMediaFacts(result[1] ?? {})).toMatchObject([
+      { url: wav.url },
+      { url: converted.url, audioTurnOnly: true },
+    ]);
+    expect(messages[1]).toHaveProperty("__openclaw.media.1.url", upload.url);
+    expect(readRuntimePromptMediaFacts(messages[1] ?? {})).toBeUndefined();
+  });
+
+  it("leaves messages alone when the recordings do not match", () => {
+    const messages = [user("now", [upload])];
+    expect(overlayTurnRecordings(messages, { idempotencyKey: "other", media: [converted] })).toBe(
+      messages,
+    );
+    expect(
+      overlayTurnRecordings(messages, { idempotencyKey: "now", media: [converted, converted] }),
+    ).toBe(messages);
   });
 });
