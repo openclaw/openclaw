@@ -20,6 +20,7 @@ import {
 import { CodexAppServerRpcError, isCodexAppServerOverloadError } from "./client.js";
 import { seedCodexHistory } from "./context-engine-history.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
+import { resolveCodexExplicitAppEnablement } from "./plugin-thread-app-admission.js";
 import {
   attestCodexThreadToolSurface,
   discardUnattestedCodexPluginThread,
@@ -30,7 +31,7 @@ import {
   assertCodexThreadStartResponse,
   resolveCodexThreadRolloutPath,
 } from "./protocol-validators.js";
-import type { CodexThreadResumeParams } from "./protocol.js";
+import { isJsonObject, type CodexThreadResumeParams } from "./protocol.js";
 import { instructionPathKey } from "./remote-workspace-path.js";
 import {
   CodexAppServerScopedRequestRejectedError,
@@ -104,19 +105,24 @@ export type CodexStartThreadContext = CodexThreadRequestContext & {
 function lostAdmittedApps(
   previous: CodexAppServerThreadBinding | undefined,
   current: CodexPluginThreadConfig,
-  applied?: CodexPluginThreadConfig,
+  nativeConfig: CodexStartOrResumeThreadParams["nativeConfig"],
 ): boolean {
-  return (
-    !current.diagnostics.some((item) => item.code === "plugin_config_timeout") &&
-    Object.entries(previous?.pluginAppPolicyContext?.apps ?? {}).some(
-      ([id, app]) =>
-        !Object.hasOwn(current.policyContext.apps, id) &&
-        !current.explicitlyDisabledAppIds?.includes(id) &&
-        // A disabled app can be absent entirely from the resumed thread's inventory.
-        !applied?.explicitlyDisabledAppIds?.includes(id) &&
-        (app.source === "account" ||
-          current.policyContext.pluginAppIds[app.configKey]?.includes(id)),
-    )
+  const admitted = previous?.pluginAppPolicyContext?.apps;
+  if (!admitted || current.diagnostics.some((item) => item.code === "plugin_config_timeout")) {
+    return false;
+  }
+  const layers =
+    nativeConfig?.layers?.flatMap((layer) =>
+      isJsonObject(layer) && layer.disabledReason == null && isJsonObject(layer.config)
+        ? [layer.config]
+        : [],
+    ) ?? [];
+  return Object.entries(admitted).some(
+    ([id, app]) =>
+      !Object.hasOwn(current.policyContext.apps, id) &&
+      (app.source === "account" ||
+        current.policyContext.pluginAppIds[app.configKey]?.includes(id)) &&
+      resolveCodexExplicitAppEnablement(layers, id) !== false,
   );
 }
 
@@ -284,7 +290,7 @@ export async function resumeExistingCodexThread(
         (pluginThreadConfig?.fingerprint ?? resumeBinding.pluginAppsFingerprint) ||
         (ordinaryResume &&
           !resumeBinding.preserveNativeModel &&
-          lostAdmittedApps(resumeBinding, loadedPluginThreadConfig, pluginThreadConfig)))
+          lostAdmittedApps(resumeBinding, loadedPluginThreadConfig, params.nativeConfig)))
     ) {
       ordinaryAppConfigChanged = ordinaryResume;
       throw new Error("Codex thread app policy changed; a fresh thread configuration is required");
@@ -547,7 +553,7 @@ export async function startFreshCodexThread(
   } = context;
   const lostApps =
     prebuiltPluginThreadConfig &&
-    lostAdmittedApps(replacementPredecessor, prebuiltPluginThreadConfig);
+    lostAdmittedApps(replacementPredecessor, prebuiltPluginThreadConfig, params.nativeConfig);
   const provider = params.pluginThreadConfig;
   let pluginThreadConfig = provider?.enabled ? prebuiltPluginThreadConfig : undefined;
   if (provider?.enabled && (!pluginThreadConfig || lostApps)) {

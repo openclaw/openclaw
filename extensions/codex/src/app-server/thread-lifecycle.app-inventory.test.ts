@@ -143,6 +143,7 @@ describe("Codex app inventory across physical process restart", () => {
       const abort = new AbortController();
       const faults: {
         missingInventoryThreadId?: string;
+        missingAccountInventory?: boolean;
         accountSnapshotCallable: boolean;
         beforeAccountRefresh?: () => Promise<void>;
         beforeInventory?: () => Promise<void>;
@@ -263,7 +264,10 @@ describe("Codex app inventory across physical process restart", () => {
                 },
               ],
             };
-            const rows = threadId && threadId === faults.missingInventoryThreadId ? [] : [row];
+            const missing = threadId
+              ? threadId === faults.missingInventoryThreadId
+              : faults.missingAccountInventory;
+            const rows = missing ? [] : [row];
             if (method === "app/installed") {
               return codexAppInventoryResponse(
                 method,
@@ -806,11 +810,13 @@ describe("Codex app inventory across physical process restart", () => {
   });
 
   it.each([
-    { source: "plugin", missing: false },
-    { source: "plugin", missing: true },
-    { source: "account", missing: false },
+    { source: "plugin", missing: "neither" },
+    { source: "plugin", missing: "thread" },
+    { source: "plugin", missing: "both" },
+    { source: "account", missing: "neither" },
+    { source: "account", missing: "both" },
   ])(
-    "keeps the cold thread after a native $source app denial (missing from thread: $missing)",
+    "keeps the cold thread after a native $source app denial (missing inventory: $missing)",
     async ({ source, missing }) => {
       const f = await continuation(
         false,
@@ -818,9 +824,10 @@ describe("Codex app inventory across physical process restart", () => {
         source === "account" ? codexPluginConfig({ allow_all_plugins: true }) : pluginConfig,
       );
       f.nativeApp.enabled = false;
-      if (missing) {
+      if (missing !== "neither") {
         f.process.faults.missingInventoryThreadId = f.first.threadId;
       }
+      f.process.faults.missingAccountInventory = missing === "both";
       const boundary = f.calls.length;
       const second = await f.process.run();
       expect(second.threadId).toBe(f.first.threadId);
@@ -837,7 +844,7 @@ describe("Codex app inventory across physical process restart", () => {
         calls
           .filter(({ method, params }) => method === "app/installed" && !params.threadId)
           .map(({ params }) => params.forceRefresh),
-      ).toEqual([source === "account"]);
+      ).toEqual(source === "account" ? [true] : missing === "both" ? [false, true] : [false]);
     },
   );
 
