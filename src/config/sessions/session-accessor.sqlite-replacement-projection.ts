@@ -298,16 +298,26 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     admission ??
     (isMainThread ? await prepareSqliteScope(target, params.signal) : resolveSqliteScope(target));
   scope.path ??= resolveOpenClawAgentSqlitePath(toDatabaseOptions(scope));
-  // A label claim must serialize with both its chat and competitors for that label.
+  const absentCreation =
+    creation &&
+    creation.creationSnapshot.existingEntry === undefined &&
+    creation.creationSnapshot.targetEntry === undefined &&
+    creation.creationSnapshot.legacyKeys.length === 0;
   const selected = uniqueStrings(params.sessionKeys ?? []);
-  const chatKeys =
-    !creation &&
-    params.skipMaintenance &&
-    !params.includeSessionWindowOwner &&
-    params.includeLabelOwners &&
-    selected.length === 1
-      ? [selected[0]!, "label:" + params.includeLabelOwners]
-      : undefined;
+  let chatKeys: string[] | undefined;
+  if (selected.length === 1 && !params.includeSessionWindowOwner) {
+    if (
+      absentCreation &&
+      params.skipMaintenance !== false &&
+      !params.creationOperation &&
+      !params.labelClaim
+    ) {
+      chatKeys = selected;
+    } else if (!creation && params.skipMaintenance && params.includeLabelOwners) {
+      // A label claim must serialize with both its chat and competitors for that label.
+      chatKeys = [selected[0]!, "label:" + params.includeLabelOwners];
+    }
+  }
   const preparedWrite = await runPreparedSqliteSessionWrite(
     scope,
     async (preparedScope) => {
@@ -336,11 +346,6 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
           ...readSessionEntryReplacementState(database, params),
           databaseIdentity: readOpenClawAgentDatabaseIdentity(database).identity,
         }));
-      const absentCreation =
-        creation &&
-        creation.creationSnapshot.existingEntry === undefined &&
-        creation.creationSnapshot.targetEntry === undefined &&
-        creation.creationSnapshot.legacyKeys.length === 0;
       const snapshot: SessionEntryReplacementState & {
         databaseIdentity?: OpenClawAgentDatabaseIdentity;
       } = absentCreation

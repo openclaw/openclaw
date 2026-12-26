@@ -153,7 +153,7 @@ async function readPendingInputRows(
       const { captureSessionEntryNativeMutationWitness } =
         await import("./session-entry-read-ordered.js");
       return runOpenClawAgentWriteAdmission(
-        databaseOptions,
+        { ...databaseOptions, admissionScope: { chatKeys: [resolved.sessionKey] } },
         async (_identity, assertOwner) => {
           const assertNative = captureSessionEntryNativeMutationWitness([
             { ...databaseOptions, env: captured.env },

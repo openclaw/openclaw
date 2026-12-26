@@ -113,7 +113,10 @@ async function withAvailableWriter<T>(
   }
 }
 
-type AdmissionScope = "store" | { chatKeys: readonly string[] } | { resource: "preparation" };
+type AdmissionScope =
+  | "store"
+  | { chatKeys: readonly string[] }
+  | { resource: "preparation" | "usage-cache" };
 type ScopedDatabase = OpenClawAgentDatabaseOptions & { admissionScope?: AdmissionScope };
 
 // Unknown operations and maintenance are barriers. Resource keys never alias chat keys.

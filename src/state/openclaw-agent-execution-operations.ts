@@ -433,8 +433,17 @@ async function loadAgentPendingInputOperations() {
     ) => pending.readPendingInput(open(), input),
     "session.pendingInputs.mutate": (
       input: Parameters<typeof pending.mutatePendingInput>[0],
-      context,
-    ) => void pending.mutatePendingInput(input, context, deferSqliteWorkerCommitReceipt),
+      { admit, writeTransaction },
+    ) =>
+      void pending.mutatePendingInput(
+        input,
+        {
+          admit,
+          writeTransaction: (label, owner, run, diagnostics, singleStatement) =>
+            writeTransaction(label, owner, run, diagnostics, singleStatement, input.sessionKey),
+        },
+        deferSqliteWorkerCommitReceipt,
+      ),
     "session.pendingInputs.withdraw": (
       input: Parameters<typeof kernel.discardSessionPendingInputInWorker>[2],
       { open, options, admit },
