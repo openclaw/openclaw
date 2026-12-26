@@ -361,19 +361,19 @@ export function readRecentIndex(
     }
     add(id);
   }
-  // Pages with recent claims take the places that saved pages left free.
-  for (const entity of linked) {
-    const page = pages.size < MAX_PAGES && records.resolve(entity);
-    if (page) {
-      add(page.id);
-    }
-  }
   // Another recent record may lie behind the limits.
   if (
     (claims.size < MAX_CLAIMS || pages.size < MAX_PAGES) &&
     (records.full || (newest.length === HISTORY_ROWS && isRecent(rows.at(-1)!.at, asOf)))
   ) {
     throw new ScanRequired();
+  }
+  // Pages with recent claims take the places that saved pages left free.
+  for (const entity of linked) {
+    const page = pages.size < MAX_PAGES && records.resolve(entity);
+    if (page) {
+      add(page.id);
+    }
   }
   if (!pages.size && !claims.size) {
     throw new ScanRequired();
