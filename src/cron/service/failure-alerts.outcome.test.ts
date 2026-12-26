@@ -1178,7 +1178,7 @@ describe("cron failure incident startup recovery", () => {
         failureAlertIncident: { scope: priorPayloadFailure ? "run" : "trigger" },
       });
       replay("ok");
-      expect(job.state.consecutiveErrors).toBe(priorPayloadFailure ? 2 : 0);
+      expect(job.state.consecutiveErrors).toBe(priorPayloadFailure ? 1 : 0);
       expect(job.state.failureAlertIncident?.scope).toBe(priorPayloadFailure ? "run" : undefined);
       expect(deferredNotifications).toEqual([]);
     },

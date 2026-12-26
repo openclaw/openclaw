@@ -21,7 +21,7 @@ import type {
 import {
   finalizeAutomationChecks,
   finalizeCronFailureNotifications,
-  resolveFailureIncident,
+  resolveTriggerFailures,
   resolveFailureAlert,
 } from "./failure-alerts.js";
 import {
@@ -701,14 +701,7 @@ export function applyTriggerNoFireResult(
   job.updatedAtMs = result.endedAt;
   if (opts.triggerOwnership !== "stale") {
     applyTriggerEvaluationState(job, result.triggerEval, result.endedAt);
-    if (job.state.failureAlertIncident?.scope === "trigger") {
-      resolveFailureIncident(job, { triggerOnly: true });
-      job.state.consecutiveErrors = 0;
-      delete job.state.lastStatus;
-      delete job.state.lastRunStatus;
-      delete job.state.lastError;
-      delete job.state.lastErrorReason;
-    }
+    resolveTriggerFailures(job);
   }
   if (opts.scheduleMode === "immediate-preserve" || opts.scheduleMode === "stale-preserve") {
     job.state.nextRunAtMs = previousNextRunAtMs;

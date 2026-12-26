@@ -324,6 +324,8 @@ export type CronJobState = Omit<
   failureAlertIncident?: {
     signature?: string;
     scope: "run" | "trigger";
+    /** Failures counted before the latest trigger failures, which a healthy check takes off. */
+    countBeforeTrigger?: number;
   };
   lastFailureNotificationId?: string;
   scheduleErrorCount?: number;

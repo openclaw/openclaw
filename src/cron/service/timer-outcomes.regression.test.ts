@@ -496,8 +496,8 @@ const evalTimeout = {
 
 it.each([
   ["payload failure", false, false, 1],
-  ["payload failure followed by a trigger timeout", false, true, 2],
-  ["required delivery failure followed by a trigger timeout", true, true, 1],
+  ["payload failure followed by a trigger timeout", false, true, 1],
+  ["required delivery failure followed by a trigger timeout", true, true, 0],
 ] as const)("a quiet tick preserves a %s", (_label, delivery, timeout, errors) => {
   const { job, finish, tick } = triggerOutcomeFixture();
   tick(true);
@@ -532,6 +532,34 @@ it.each([
   expect(job.state.consecutiveErrors).toBe(errors + 1);
 });
 
+it("does not add up trigger timeouts across quiet ticks after a payload failure", () => {
+  const { job, finish, tick } = triggerOutcomeFixture();
+  finish({
+    status: "error",
+    error: "payload failed",
+    triggerEval: { fired: true, stateChanged: false },
+  });
+  for (let round = 0; round < 3; round += 1) {
+    finish(evalTimeout);
+    expect(job.state.consecutiveErrors).toBe(2);
+    tick(false);
+    expect(job.state.consecutiveErrors).toBe(1);
+  }
+});
+
+it("keeps a later skipped run as the last status after the trigger recovers", () => {
+  const { job, finish, tick } = triggerOutcomeFixture();
+  finish(evalTimeout);
+  finish({
+    status: "skipped",
+    error: "outside active hours",
+    triggerEval: { fired: true, stateChanged: false },
+  });
+  tick(false);
+  expect(job.state).toMatchObject({ lastStatus: "skipped", lastRunStatus: "skipped" });
+  expect(job.state.failureAlertIncident).toBeUndefined();
+});
+
 it("recovers a live trigger failure without notification detail on the next quiet tick", () => {
   const { job, finish, tick, deferredNotifications } = triggerOutcomeFixture();
   finish({
@@ -545,6 +573,26 @@ it("recovers a live trigger failure without notification detail on the next quie
   tick(false);
   expect.soft(job.state.failureAlertIncident).toBeUndefined();
   expect(job.state.consecutiveErrors).toBe(0);
+});
+
+it("clears owner-unavailable failures on a quiet check before the next timeout", () => {
+  const { job, finish, tick } = triggerOutcomeFixture();
+  for (let count = 1; count <= 5; count += 1) {
+    finish({
+      status: "error",
+      error: "owner sign-in ended",
+      executionStarted: false,
+      failureNotificationDetail: { kind: "human-owner-unavailable", catalogUnavailable: false },
+    });
+    expect(job.state.consecutiveErrors).toBe(count);
+  }
+  tick(false);
+  expect.soft(job.state.consecutiveErrors).toBe(0);
+  expect.soft(job.state.failureAlertIncident).toBeUndefined();
+  expect.soft(job.state.lastStatus).toBeUndefined();
+  finish(evalTimeout);
+  expect.soft(job.state.consecutiveErrors).toBe(1);
+  expect(job.state.nextRunAtMs! - job.state.lastRunAtMs! - job.state.lastDurationMs!).toBe(30_000);
 });
 
 it("only a current quiet evaluation recovers a trigger-only incident", () => {
