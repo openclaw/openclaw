@@ -299,6 +299,7 @@ export async function setupGatewayDesktop(params: {
     await prompter.note(policyDenied, title);
     return config;
   }
+  let modelIssue: string | undefined;
   if (model) {
     const { loadManifestModelCatalog, overlayConfiguredModelCatalog } =
       await import("../agents/model-catalog.js");
@@ -311,17 +312,21 @@ export async function setupGatewayDesktop(params: {
     });
     const runtimeModel = findModelInCatalog(catalog, model.provider, model.model);
     if (!modelSupportsInput(runtimeModel, "image")) {
-      const configure = await formatUserCliCommand("configure --section model");
       const selected = terminalText`${agentId}’s model (${model.provider}/${model.model})`;
-      const reason = runtimeModel?.input
+      modelIssue = runtimeModel?.input
         ? `${selected} does not support image input.`
         : `OpenClaw could not verify image input for ${selected}.`;
-      await prompter.note(
-        `${reason} The computer tool needs to see screenshots. Run ${configure} to choose a model that accepts images for this agent, then retry with ${resume}. No desktop settings changed.`,
-        title,
-      );
-      return config;
     }
+  } else {
+    modelIssue = terminalText`No model is configured for ${agentId}.`;
+  }
+  if (modelIssue) {
+    const configure = await formatUserCliCommand("configure --section model");
+    await prompter.note(
+      `${modelIssue} The computer tool needs to see screenshots. Run ${configure} to choose a model that accepts images for this agent, then retry with ${resume}. No desktop settings changed.`,
+      title,
+    );
+    return config;
   }
   const { resolveBundledDesktopProvider } = await import("../gateway/desktop/computer-provider.js");
   for (;;) {
