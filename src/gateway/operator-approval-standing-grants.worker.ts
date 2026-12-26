@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Selectable } from "kysely";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
-import { resolveCronJobGrantDefinitionRevision } from "../cron/store/job-config-codec.js";
+import {
+  hashStoredGrantDefinition,
+  resolveCronJobGrantDefinitionRevision,
+} from "../cron/store/job-config-codec.js";
 import {
   hashCronJobConfig,
   loadedCronStoreFromRows,
@@ -127,9 +130,9 @@ export function mintCronStandingGrantLocked(
   ) {
     return;
   }
-  const grantDefinitionRevision = resolveCronJobGrantDefinitionRevision(
-    readJobWithSavedLogin(jobRow) ?? job,
-  );
+  const grantDefinitionRevision = readJobWithSavedLogin(jobRow)
+    ? hashStoredGrantDefinition(JSON.parse(jobRow.job_json))
+    : resolveCronJobGrantDefinitionRevision(job);
   let jobDefinitionGeneration = decodeDefinitionGeneration(jobRow.grant_definition_generation);
   const projectionStale =
     jobRow.grant_definition_revision !== grantDefinitionRevision ||

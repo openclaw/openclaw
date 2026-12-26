@@ -75,6 +75,10 @@ export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): strin
   if (!storedDefinition) {
     throw new Error(`Cannot canonicalize cron job ${job.id} for grant revision`);
   }
+  return hashStoredGrantDefinition(storedDefinition);
+}
+
+export function hashStoredGrantDefinition(storedDefinition: Record<string, unknown>): string {
   const {
     enabled: _enabled,
     state: _state,
