@@ -89,7 +89,16 @@ suite.define(() => {
           (key) => JSON.parse(localStorage.getItem(key) ?? "{}"),
           settingsKey,
         );
-        expect(settings.sidebarSessionLayouts[homeKey].mainPanelId).toBe(mainSlot);
+        const layout = settings.sidebarSessionLayouts[homeKey];
+        expect(layout).not.toHaveProperty("mainPanelId");
+        expect(layout.open).toBe(true);
+        expect(layout.columns).toEqual([
+          {
+            ...savedLayout.columns[0],
+            panels: [{ id: mainSlot, slot: mainSlot }],
+            activePanelId: mainSlot,
+          },
+        ]);
       });
     },
   );

@@ -377,15 +377,15 @@ suite.define(() => {
             expect(await note.inputValue()).toBe("State survives rerenders");
           };
           await note.fill("State survives rerenders");
-          await boardNote.fill("Dashboard state survives swaps");
-          for (const region of ["main", "side"]) {
-            await selectChatLayoutAction(page, /^Swap /);
+          await boardNote.fill("Dashboard state survives expansion");
+          for (const action of ["Expand Dashboard", "Restore split"]) {
+            await selectChatLayoutAction(page, action);
             await expect
               .poll(() => page.locator('[data-panel-slot="dashboard"]').getAttribute("data-region"))
-              .toBe(region);
+              .toBe("side");
             await expectRetainedNote();
             expect(await retainedBoardFrame?.evaluate((frame) => frame.isConnected)).toBe(true);
-            expect(await boardNote.inputValue()).toBe("Dashboard state survives swaps");
+            expect(await boardNote.inputValue()).toBe("Dashboard state survives expansion");
           }
           const originalHeight = (await outer.boundingBox())?.height ?? 0;
           await click(inline, "Toggle details");

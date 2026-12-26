@@ -294,12 +294,10 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
       const mounted = mountSolid(() => (
         <DesktopFrameControls
           layout={openSlot({ columns: [] }, "subagents")}
-          panelDefinitions={sidebarPanelDefinitions()}
           callbacks={createSidebarRegionCallbackMocks({ togglePanelExpanded, setDock })}
           onCloseAll={() => Promise.resolve()}
           closing={false}
           closable={false}
-          hasConversation={false}
         />
       ));
       const controls = page.elementLocator(mounted.container);

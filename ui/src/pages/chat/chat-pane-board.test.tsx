@@ -41,10 +41,9 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import {
   closeSlot,
   openSlot,
-  promoteSidebarPanel,
+  setSidebarExpanded,
   setSidebarDock,
   sidebarActivePanel,
-  sidebarMainPanel,
 } from "./sidebar-layout.ts";
 
 // mock-isolation: isolate board data and presentation without registering the real board renderer.
@@ -351,7 +350,7 @@ describe("chat pane board shell", () => {
   });
 
   it.each(["terminal", "dashboard"] as const)(
-    "applies a focused dashboard link over saved %s main only once",
+    "applies a focused dashboard link over saved %s tab only once",
     (slot) => {
       const pane = createTestPane(undefined, "agent:main:expanded-route");
       Object.defineProperty(pane, "isConnected", { configurable: true, value: false });
@@ -359,7 +358,7 @@ describe("chat pane board shell", () => {
       pane.routeFace = "dashboard";
       pane.dashboardExpanded = true;
       const savedLayout = {
-        ...promoteSidebarPanel(openSlot({ columns: [] }, slot), slot),
+        ...openSlot({ columns: [] }, slot),
         open: false,
       };
       pane.state.sidebarLayout = savedLayout;
@@ -371,16 +370,14 @@ describe("chat pane board shell", () => {
       expect(pane.conversationPresented).toBe(false);
       expect(pane.state.sidebarLayout.expanded).toBe(true);
       expect(pane.state.sidebarLayout.open).toBe(true);
-      expect(sidebarMainPanel(pane.state.sidebarLayout)?.slot).toBe("dashboard");
-      expect(sidebarActivePanel(pane.state.sidebarLayout)?.slot).toBe(
-        slot === "dashboard" ? "conversation" : "terminal",
-      );
+      expect(sidebarActivePanel(pane.state.sidebarLayout)?.slot).toBe("dashboard");
+      expect(slots(pane)).toContain(slot);
 
-      pane.state.sidebarLayout = { ...pane.state.sidebarLayout, expanded: false };
+      pane.state.sidebarLayout = setSidebarExpanded(pane.state.sidebarLayout, false);
       pane.prepareRender();
       pane.commitRender();
       expect(pane.state.sidebarLayout.expanded).toBe(false);
-      expect(pane.conversationPresented).toBe(slot === "dashboard");
+      expect(pane.conversationPresented).toBe(true);
     },
   );
 
@@ -390,14 +387,9 @@ describe("chat pane board shell", () => {
     pane.routeFace = "dashboard";
     pane.onFaceChange = vi.fn();
     const savedLayout = {
-      ...setSidebarDock(
-        promoteSidebarPanel(
-          openSlot(openSlot({ columns: [] }, "dashboard"), "terminal"),
-          "terminal",
-        ),
-        "left",
-      ),
+      ...setSidebarDock(openSlot(openSlot({ columns: [] }, "dashboard"), "terminal"), "left"),
       open: false,
+      expanded: false,
     };
     pane.state.sidebarLayout = savedLayout;
     patchSettings({ sidebarSessionLayouts: { [pane.sessionKey]: savedLayout } });
@@ -674,11 +666,10 @@ describe("chat pane board shell", () => {
 
     provider.emitCommand({ kind: "set_chat_dock", dock: "hidden" });
     expect(pane.state.sidebarLayout.expanded).toBe(true);
-    expect(sidebarMainPanel(pane.state.sidebarLayout)?.slot).toBe("dashboard");
-    expect(sidebarActivePanel(pane.state.sidebarLayout)?.slot).toBe("conversation");
+    expect(sidebarActivePanel(pane.state.sidebarLayout)?.slot).toBe("dashboard");
+    expect(pane.state.sidebarLayout.expandedSide).toBe(true);
     provider.emitCommand({ kind: "set_chat_dock", dock: "right" });
-    expect(sidebarMainPanel(pane.state.sidebarLayout)?.slot).toBe("dashboard");
-    expect(sidebarActivePanel(pane.state.sidebarLayout)?.slot).toBe("conversation");
+    expect(sidebarActivePanel(pane.state.sidebarLayout)?.slot).toBe("dashboard");
     expect(pane.state.sidebarLayout.expanded).toBe(false);
     expect(pane.onFaceChange).toHaveBeenLastCalledWith(pane.paneId, pane.sessionKey, "dashboard");
     unsubscribe();

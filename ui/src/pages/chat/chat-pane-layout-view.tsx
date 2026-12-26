@@ -10,7 +10,7 @@ import "./chat-pane-header-presence.css";
 import { usePanePresentation } from "./chat-pane-presentation.ts";
 import { SidebarRegionView } from "./chat-pane-sidebar-view.tsx";
 import type { SubagentReaderHeader } from "./chat-subagent-reader-header.tsx";
-import { renderChatTopbarNotices } from "./chat-view-notices.tsx";
+import { renderChatTopbarNotices, type ChatViewNoticesProps } from "./chat-view-notices.tsx";
 import { ChatView, type ChatProps } from "./chat-view.tsx";
 import type { ComposerQuestions } from "./components/chat-composer-questions.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
@@ -29,7 +29,6 @@ const ChatBoardResetConfirmation = lazy(() => import("./chat-board-reset-confirm
 
 function PaneHeaderContent(props: {
   header: ChatPaneHeaderPresentation;
-  notice?: Parameters<typeof renderChatTopbarNotices>[0];
   sessionKey: string;
   agentId: string;
   presentation: PresentationValue;
@@ -38,7 +37,6 @@ function PaneHeaderContent(props: {
   return (
     <>
       <PaneHeaderView {...props.header} />
-      {props.notice ? renderChatTopbarNotices(props.notice) : undefined}
       <openclaw-plugin-contributions
         prop:kind="session-header"
         prop:sessionKey={props.sessionKey}
@@ -51,7 +49,7 @@ function PaneHeaderContent(props: {
 
 export type PaneLayoutData = {
   region: SidebarRegionViewProps;
-  header: Parameters<typeof PaneHeaderContent>[0] | null;
+  header: (Parameters<typeof PaneHeaderContent>[0] & { notice?: ChatViewNoticesProps }) | null;
   subagentHeader:
     | ({ component: typeof SubagentReaderHeader } & Parameters<typeof SubagentReaderHeader>[0])
     | null;
@@ -107,6 +105,7 @@ function PaneContent(props: {
       <SidebarRegionView
         {...props.data.region}
         header={header}
+        notice={props.data.header?.notice && renderChatTopbarNotices(props.data.header.notice)}
         primary={primary}
         background={background}
       />

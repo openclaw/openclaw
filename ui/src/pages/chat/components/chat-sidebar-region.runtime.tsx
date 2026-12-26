@@ -14,7 +14,6 @@ import { sidebarPanelDefinitions } from "../chat-pane-embedded-panels.ts";
 import { SidebarPanel as SidebarPanelView } from "../chat-pane-embedded-view.tsx";
 import {
   isSidebarNewTabActive,
-  sidebarMainPanel,
   sidebarSidePanels,
   sidebarActivePanel,
   isSidebarSlotVisible,
@@ -163,7 +162,6 @@ function Region(props: RegionProps, host: RegionElement) {
     const provisional = !fileBack && isSidebarNewTabActive(props.layout);
     if (
       (!active && !provisional) ||
-      (props.presentation === "desktop" && active?.slot === "conversation") ||
       !surface?.isConnected ||
       surface.closest(".sidebar-region") !== props.elements?.shell ||
       (!fileBack && !surface.matches('[data-region="side"], [data-region-header="side"]')) ||
@@ -186,7 +184,7 @@ function Region(props: RegionProps, host: RegionElement) {
       return;
     }
     event.preventDefault();
-    const header = active && active.id === props.layout.mainPanelId ? null : (sideHeader ?? null);
+    const header = sideHeader ?? null;
     focusedSurface = header;
     const restoreFocus = () => {
       if (props.layout.open && focusedSurface === header && header?.isConnected) {
@@ -342,9 +340,7 @@ function Region(props: RegionProps, host: RegionElement) {
   function Body() {
     const panels = () =>
       props.panelDefinitions.flatMap((definition) =>
-        (props.layout.columns[0]?.panels ?? []).filter(
-          (panel) => panel.slot === definition.slot && panel.slot !== "conversation",
-        ),
+        (props.layout.columns[0]?.panels ?? []).filter((panel) => panel.slot === definition.slot),
       );
     return (
       <div
@@ -362,7 +358,7 @@ function Region(props: RegionProps, host: RegionElement) {
                 role="region"
                 aria-label={sidebarPanelType(props.panelDefinitions, panel().slot).label}
                 data-panel-slot={panel().slot}
-                data-region={panel().id === props.layout.mainPanelId ? "main" : "side"}
+                data-region="side"
                 hidden={!isSidebarSlotVisible(props.layout, panel().slot)}
                 inert={!isSidebarSlotVisible(props.layout, panel().slot)}
               >
@@ -414,8 +410,7 @@ function Region(props: RegionProps, host: RegionElement) {
       Boolean(props.layout.columns[0]) &&
       (previous ||
         (props.layout.open === true &&
-          (!props.layout.expanded || props.layout.expandedSide === true)) ||
-        (sidebarMainPanel(props.layout)?.slot ?? "conversation") !== "conversation"),
+          (!props.layout.expanded || props.layout.expandedSide === true))),
   );
   function Panel() {
     return (
@@ -636,7 +631,6 @@ export const ChatSidebarRegion = defineSolidBridge<RegionProps, RegionMethods>(
       onScrollPortRef: { default: undefined, attribute: false },
       presentation: { default: undefined, attribute: false },
       panelIdPrefix: { default: "", attribute: false },
-      conversationTab: { default: undefined, attribute: false },
       layout: { default: { columns: [] }, attribute: false },
       panelDefinitions: { default: sidebarPanelDefinitions(), attribute: false },
       fetchFavicon: { default: undefined, attribute: false },

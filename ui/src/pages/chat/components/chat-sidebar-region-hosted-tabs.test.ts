@@ -17,13 +17,7 @@ import { sidebarPanelDefinitions } from "../chat-pane-embedded-panels.ts";
 import { createMountedPanes } from "../chat-pane-mounted.test-support.ts";
 import { getPaneTestRuntime } from "../chat-pane.test-support.ts";
 import type { LinkFaviconFetcher } from "../link-favicon-cache.ts";
-import {
-  activatePanel,
-  openSlot,
-  closeSlot,
-  promoteSidebarPanel,
-  type SidebarSlotId,
-} from "../sidebar-layout.ts";
+import { activatePanel, openSlot, closeSlot, type SidebarSlotId } from "../sidebar-layout.ts";
 import "./chat-sidebar-region.runtime.tsx";
 
 const shells: HTMLElement[] = [];
@@ -231,7 +225,7 @@ it("claims native Back only while a file is active, even without panel focus", a
   expect(panel.closeHostedTab).toHaveBeenCalledExactlyOnceWith(firstTab.id);
   await layout(openSlot(region.layout, "dashboard"));
   expect(back()).toBe(true);
-  await layout(promoteSidebarPanel(region.layout, "workspace"));
+  await layout(activatePanel(region.layout, "workspace"));
   const preview = { id: firstTab.id, content: { kind: "file" }, catalogVisible: true };
   const view = { workspaceState: { activePreviewId: preview.id, previews: [preview] } };
   Object.assign(

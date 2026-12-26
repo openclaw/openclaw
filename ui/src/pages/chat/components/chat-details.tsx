@@ -81,9 +81,7 @@ export type ChatDetailsViewProps = {
   onRequestDetails?: () => void;
   deferDiscovery?: boolean;
   conversationVisible?: boolean;
-  conversationMain?: boolean;
   emptySidebar?: boolean;
-  externalTrigger?: boolean;
   triggerContent?: Element;
 };
 export type ChatDetails = {
@@ -98,12 +96,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   let host!: HTMLElement;
   const isPresented = usePanePresentation(() => props.presentation);
   const isMobile = createMemo(() => props.mobile);
-  const isConversationAnchor = createMemo(
-    () =>
-      props.conversationVisible !== false &&
-      (props.nativePresentation !== "desktop" || props.conversationMain !== false),
-  );
-  const hasExternalTrigger = createMemo(() => props.externalTrigger ?? false);
+  const isConversationAnchor = createMemo(() => props.conversationVisible !== false);
   const layoutElements = createMemo(() => props.elements);
   const presentation = createMemo(
     () =>
@@ -232,16 +225,8 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     setProcessReturn(request);
   };
   let opener: { presentation: ReturnType<typeof presentation>; element: HTMLElement } | undefined;
-  const focusSource = (
-    mobile: boolean,
-    externalTrigger: boolean,
-    currentPresentation = presentation(),
-  ) =>
-    mobile || externalTrigger
-      ? opener?.presentation === currentPresentation
-        ? opener.element
-        : undefined
-      : trigger;
+  const focusSource = (mobile: boolean, currentPresentation = presentation()) =>
+    mobile ? (opener?.presentation === currentPresentation ? opener.element : undefined) : trigger;
   let progressMenu: MenuHandle | undefined;
   const isDesktopWaitingForDetails = () =>
     desktop() && isPresented() && !props.contentPending && wantsPanel() && !available();
@@ -252,7 +237,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       docked(),
       isMobile(),
       isConversationAnchor(),
-      hasExternalTrigger(),
       Boolean(props.mobileHost),
       props.mobileHost?.detailsMount,
       desktop(),
@@ -266,8 +250,8 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const mountSurface = (layout: ReturnType<typeof readLayout>) => {
     const mobile = layout[3];
     const conversationVisible = layout[4];
-    const detailsMount = layout[7];
-    const elements = layout[10];
+    const detailsMount = layout[6];
+    const elements = layout[9];
     const parent =
       detailsMount ??
       (mobile ? host : conversationVisible ? (elements?.frame ?? host) : (elements?.pane ?? host));
@@ -302,7 +286,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       ,
       mobile,
       conversationVisible,
-      externalTrigger,
       mobileHost,
       ,
       isDesktop,
@@ -316,7 +299,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     if (
       isDesktop &&
       !open &&
-      !layout[14] &&
+      !layout[13] &&
       conversationVisible &&
       props.emptySidebar &&
       pane &&
@@ -358,7 +341,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
           conversationVisible,
           elements,
           docked,
-          () => focusSource(mobile, externalTrigger, currentPresentation),
+          () => focusSource(mobile, currentPresentation),
         )
       : undefined;
     return () => {
@@ -385,7 +368,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     hide();
     setIntent("closed", manual);
     if (restoreFocus && host.isConnected) {
-      focusSource(props.mobile, props.externalTrigger ?? false)?.focus({ preventScroll: true });
+      focusSource(props.mobile)?.focus({ preventScroll: true });
     }
   };
   const toggle = (event: MouseEvent) => {
@@ -470,7 +453,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       dock,
       mobile,
       conversationVisible,
-      externalTrigger,
       mobileHost,
       ,
       isDesktop,
@@ -484,12 +466,12 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       manualChange &&
       previous &&
       identity === previous[0] &&
-      presented === previous[9] &&
+      presented === previous[8] &&
       open !== previous[1];
     manualChange = false;
-    const samePane = previous && identity === previous[0] && presented && previous[9];
-    const liveArrival = samePane && open && previous[13];
-    const liveRemoval = samePane && previous[1] && layout[13];
+    const samePane = previous && identity === previous[0] && presented && previous[8];
+    const liveArrival = samePane && open && previous[12];
+    const liveRemoval = samePane && previous[1] && layout[12];
     const arriving = open && (liveArrival || (entrancePending && !props.chat?.cachedDetails));
     if (open && contentOpened) {
       entrancePending = false;
@@ -501,7 +483,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
         (identity !== previous[0] ||
           dock !== previous[2] ||
           mobile !== previous[3] ||
-          mobileHost !== previous[6]))
+          mobileHost !== previous[5]))
     ) {
       hide();
     }
@@ -509,7 +491,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       mountSurface(layout);
     }
     panel.hidden = !open;
-    if (!layout[14] && previous?.[14] && presented && detailsFocus === identity) {
+    if (!layout[13] && previous?.[13] && presented && detailsFocus === identity) {
       detailsFocus = undefined;
       elements?.focusComposer?.();
     }
@@ -534,7 +516,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     if (open && (!isDesktop || !conversationVisible) && !dock && !mobileHost) {
       if (!panel.matches(":popover-open")) {
         panel.showPopover({
-          source: focusSource(mobile, externalTrigger, identity),
+          source: focusSource(mobile, identity),
         });
       }
     }
@@ -555,8 +537,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       open: openFrom,
       close: () => close(true),
       focusReturnedProcess,
-      focusTrigger: () =>
-        focusSource(props.mobile, props.externalTrigger ?? false)?.focus({ preventScroll: true }),
+      focusTrigger: () => focusSource(props.mobile)?.focus({ preventScroll: true }),
     });
     const pane = layoutElements()?.pane;
     const stopLayout = observeChatDetailsDestination(
@@ -664,7 +645,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       <button
         ref={(element) => (trigger = element)}
         class="chat-details-toggle"
-        hidden={props.mobile || props.externalTrigger || !available()}
+        hidden={props.mobile || !available()}
         type="button"
         aria-label={t("chat.sessionDetails.title")}
         title={props.triggerContent ? t("chat.sessionDetails.title") : undefined}
@@ -698,7 +679,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
           role={docked() ? "complementary" : "dialog"}
           aria-label={t("chat.sessionDetails.title")}
         >
-          <Show when={!props.mobileHost && (props.mobile || props.externalTrigger)}>
+          <Show when={!props.mobileHost && props.mobile}>
             <div class="chat-details__toolbar">
               <span>{t("chat.sessionDetails.title")}</span>
               <button

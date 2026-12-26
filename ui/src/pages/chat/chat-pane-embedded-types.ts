@@ -67,12 +67,9 @@ export type SidebarPanelDefinitionParams = {
   themeMode: "dark" | "light";
   agentId: string | null;
   browserPresented: PresentationValue;
-  browserTabsInHeader: boolean;
   linkReaders?: readonly ControlUiLinkReaderDescriptor[];
   linkReaderPresented?: PresentationValue;
-  linkReaderTabsInHeader?: boolean;
   onCloseLinkReader?: () => void;
-  terminalTabsInHeader: boolean;
   onCloseTerminal?: () => void;
   browserRefreshOnPresentation: boolean;
   preferredBrowserTab?: BrowserTabSelection;

@@ -22,11 +22,7 @@ import { projectSessionPeople } from "../chat-mobile-people.ts";
 import { PaneHeaderPresence, PaneSubagentStop } from "../chat-pane-header-view.tsx";
 import { hasOfflineChatDevice } from "../chat-pane-placement.ts";
 import { ChatDetails } from "./chat-details.tsx";
-import {
-  ChatPanelHeaderActions,
-  ChatDashboardMenu,
-  ChatPaneLayoutMenu,
-} from "./chat-header-panel-actions.tsx";
+import { ChatDashboardMenu, ChatPaneLayoutMenu } from "./chat-header-panel-actions.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { AgentCrumb, IdentityCrumbs } from "./chat-pane-header-identity.tsx";
 import type { ChatPaneHeaderPresentation, ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
@@ -328,31 +324,6 @@ function ChatPaneHeaderChrome(
         )}
       </Show>
       <div class="chat-pane__header-trailing">
-        <Show when={props.panelActionDestinations?.main}>
-          <ChatPanelHeaderActions
-            {...props.panelDefinitions?.find(
-              (definition) =>
-                definition.slot ===
-                props.sidebarLayout?.columns[0]?.panels.find(
-                  (panel) => panel.id === props.sidebarLayout?.mainPanelId,
-                )?.slot,
-            )}
-          />
-        </Show>
-        <Show when={props.onToggleConversation}>
-          <button
-            type="button"
-            class="btn btn--ghost chat-pane__chat-toggle"
-            aria-pressed={props.conversationVisible ? "true" : "false"}
-            title={t(
-              props.conversationVisible ? "chat.sidePanel.hideChat" : "chat.sidePanel.showChat",
-            )}
-            onClick={() => props.onToggleConversation?.()}
-          >
-            <Icon name="messageSquare" />
-            <span>{t("chat.sidePanel.conversation")}</span>
-          </button>
-        </Show>
         <div class="chat-pane__actions">
           <Show when={!props.mergedChrome}>
             <Show
@@ -442,13 +413,7 @@ function ChatPaneHeaderChrome(
           </Show>
           {props.details}
           {}
-          <Show
-            when={
-              !props.session &&
-              (props.mergedChrome || props.detailsControl?.externalTrigger) &&
-              props.onOpenDetails
-            }
-          >
+          <Show when={!props.session && props.mergedChrome && props.onOpenDetails}>
             <button
               type="button"
               class="chat-details-toggle"

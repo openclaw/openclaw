@@ -2,7 +2,6 @@ import {
   clampWidth,
   clampHeight,
   sidebarDock,
-  sidebarMainPanel,
   sidebarSidePanels,
   sidebarActivePanel,
   isSidebarSlotVisible,
@@ -24,7 +23,6 @@ export type {
 
 export {
   sidebarDock,
-  sidebarMainPanel,
   sidebarSidePanels,
   sidebarActivePanel,
   isSidebarSlotVisible,
@@ -65,23 +63,17 @@ export function sidebarDashboardPresentation(
   if (!isSidebarSlotVisible(layout, "dashboard")) {
     return undefined;
   }
-  return layout.expanded || layout.open !== true ? "expanded" : "split";
+  return layout.expanded ? "expanded" : "split";
 }
 
 export function openDashboardPresentation(
   layout: SidebarLayout,
   presentation: "split" | "expanded",
 ): SidebarLayout {
-  let next = openSlot(layout, "dashboard");
-  if (presentation === "expanded") {
-    const dashboard = next.columns[0]?.panels.find((panel) => panel.slot === "dashboard");
-    if (dashboard) {
-      next = promoteSidebarPanel(next, dashboard.id);
-    }
-  } else if (sidebarMainPanel(next)?.slot === "dashboard") {
-    next = openSlot(next, "conversation");
-  }
-  return setSidebarExpanded(next, presentation === "expanded");
+  const next = openSlot(layout, "dashboard");
+  return presentation === "expanded"
+    ? toggleSidebarPanelExpanded(next)
+    : setSidebarExpanded(next, false);
 }
 
 function nextPanelId(layout: SidebarLayout, slot: string): string {
@@ -119,43 +111,13 @@ function removePanel(layout: SidebarLayout, panelId: string, sideIds: string[]):
   }
   const sideIndex = sideIds.indexOf(panelId);
   column.panels.splice(panelIndex, 1);
-  const remainingSideIds = sideIds.filter((id) => id !== panelId && id !== layout.mainPanelId);
+  const remainingSideIds = sideIds.filter((id) => id !== panelId);
   if (layout.newTab) {
     layout.newTab.index = remainingSideIds.indexOf(layout.newTab.id);
   }
   if (column.activePanelId === panelId) {
     column.activePanelId = remainingSideIds[Math.min(sideIndex, remainingSideIds.length - 1)] ?? "";
   }
-}
-
-export function ensureSidebarConversation(layout: SidebarLayout): SidebarLayout {
-  const next = editSidebarLayout(layout);
-  const column = (next.columns[0] ??= createSidebarColumn());
-  let conversation = column.panels.find((panel) => panel.slot === "conversation");
-  if (!conversation) {
-    conversation = { id: nextPanelId(next, "conversation"), slot: "conversation" };
-    column.panels.push(conversation);
-  }
-  next.mainPanelId = sidebarMainPanel(next)?.id ?? conversation.id;
-  if (column.activePanelId === next.mainPanelId) {
-    column.activePanelId = sidebarSidePanels(next)[0]?.id ?? "";
-  }
-  return next;
-}
-
-export function promoteSidebarPanel(layout: SidebarLayout, panelId: string): SidebarLayout {
-  const target = layout.columns[0]?.panels.find((panel) => panel.id === panelId);
-  if (!target || sidebarMainPanel(layout)?.id === panelId) {
-    return layout;
-  }
-  const next = ensureSidebarConversation(layout);
-  const previousMainId = next.mainPanelId!;
-  next.mainPanelId = panelId;
-  next.columns[0]!.activePanelId = previousMainId;
-  next.open = true;
-  next.expanded = false;
-  delete next.expandedSide;
-  return next;
 }
 
 function selectPanel(layout: SidebarLayout, column: SidebarColumn, panelId: string): void {
@@ -171,16 +133,17 @@ export function openSidebarNewTab(
   layout: SidebarLayout,
   options?: { returnPanelId?: string },
 ): SidebarLayout {
-  const next = ensureSidebarConversation(layout);
+  const next = editSidebarLayout(layout);
+  const column = (next.columns[0] ??= createSidebarColumn());
   next.newTab ??= {
     id: nextPanelId(next, "new-tab"),
     index: sidebarSidePanels(next).length,
   };
-  const origin = next.columns[0]!.panels.find((panel) => panel.id === options?.returnPanelId);
+  const origin = column.panels.find((panel) => panel.id === options?.returnPanelId);
   if (origin) {
     next.newTab.returnPanelId = origin.id;
   }
-  selectPanel(next, next.columns[0]!, next.newTab.id);
+  selectPanel(next, column, next.newTab.id);
   return next;
 }
 
@@ -230,7 +193,7 @@ export function replaceSidebarNewTab(
 }
 
 export function finishSidebarCloseAll(layout: SidebarLayout): SidebarLayout | null {
-  if (sidebarSidePanels(layout).some((panel) => panel.slot !== "conversation")) {
+  if (sidebarSidePanels(layout).length > 0) {
     return null;
   }
   return setSidebarOpen(closeSidebarNewTab(layout), true);
@@ -238,7 +201,7 @@ export function finishSidebarCloseAll(layout: SidebarLayout): SidebarLayout | nu
 
 export function openSlot(layout: SidebarLayout, slot: SidebarSlotId): SidebarLayout {
   const next = editSidebarLayout(layout);
-  if ((sidebarMainPanel(next)?.slot ?? "conversation") === slot) {
+  if (slot === "conversation") {
     return next.expandedSide ? setSidebarExpanded(next, false) : next;
   }
   const column = (next.columns[0] ??= createSidebarColumn());
@@ -263,18 +226,7 @@ export function closeSlot(layout: SidebarLayout, slot: SidebarSlotId): SidebarLa
     if (next.expandedSide && panel.id === sidebarActivePanel(next)?.id) {
       next = setSidebarExpanded(next, false);
     }
-    if (slot === "conversation") {
-      if (panel.id !== next.mainPanelId) {
-        next.open = false;
-      }
-      return next;
-    }
-    const sideIds = sidebarSideTabIds(next);
-    if (panel.id === next.mainPanelId) {
-      next = ensureSidebarConversation(next);
-      next.mainPanelId = next.columns[0]!.panels.find((entry) => entry.slot === "conversation")!.id;
-    }
-    removePanel(next, panel.id, sideIds);
+    removePanel(next, panel.id, sidebarSideTabIds(next));
     const column = next.columns[0];
     if (column && !sidebarActivePanel(next) && !isSidebarNewTabActive(next)) {
       column.activePanelId = sidebarSidePanels(next)[0]?.id ?? "";
@@ -294,8 +246,7 @@ export function activatePanel(layout: SidebarLayout, panelId: string): SidebarLa
   const column = next.columns[0];
   if (
     column &&
-    (column.panels.some((panel) => panel.id === panelId) || next.newTab?.id === panelId) &&
-    panelId !== next.mainPanelId
+    (column.panels.some((panel) => panel.id === panelId) || next.newTab?.id === panelId)
   ) {
     selectPanel(next, column, panelId);
   }
@@ -313,7 +264,7 @@ export function reorderPanel(
   if (!panels || panelId === targetPanelId) {
     return next;
   }
-  if (next.newTab && panelId !== next.mainPanelId && targetPanelId !== next.mainPanelId) {
+  if (next.newTab) {
     const ids = sidebarSideTabIds(next);
     const index = ids.indexOf(panelId);
     if (index < 0 || !ids.includes(targetPanelId)) {
@@ -324,10 +275,7 @@ export function reorderPanel(
     next.newTab.index = ids.indexOf(next.newTab.id);
     const ordered = ids.filter((id) => id !== next.newTab!.id);
     const byId = new Map(panels.map((panel) => [panel.id, panel]));
-    let sideIndex = 0;
-    next.columns[0]!.panels = panels.map((panel) =>
-      panel.id === next.mainPanelId ? panel : byId.get(ordered[sideIndex++]!)!,
-    );
+    next.columns[0]!.panels = ordered.map((id) => byId.get(id)!);
     return next;
   }
   const panelIndex = panels.findIndex((panel) => panel.id === panelId);
@@ -376,10 +324,7 @@ export function toggleSidebarPanelExpanded(layout: SidebarLayout, panelId?: stri
     return setSidebarExpanded(layout, false);
   }
   const next =
-    panelId === undefined
-      ? ensureSidebarConversation(layout)
-      : activatePanel(ensureSidebarConversation(layout), panelId);
-  next.open = true;
+    panelId === undefined ? setSidebarOpen(layout, true) : activatePanel(layout, panelId);
   next.expanded = true;
   next.expandedSide = true;
   return next;

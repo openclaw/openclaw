@@ -21,16 +21,13 @@ import {
 } from "./dashboard-presentation-defaults.test-support.ts";
 import {
   closeSlot,
-  ensureSidebarConversation,
   isSidebarSlotVisible,
   normalizeSidebarLayout,
   openDashboardPresentation,
   openSlot,
-  promoteSidebarPanel,
   setSidebarDock,
   setSidebarExpanded,
   toggleSidebarPanelExpanded,
-  sidebarMainPanel,
   sidebarActivePanel,
 } from "./sidebar-layout.ts";
 
@@ -83,7 +80,7 @@ describe("dashboard default activation and personal layout persistence", () => {
   it.each(["split", "expanded-side"] as const)(
     "keeps a live %s dashboard when focus adopts its face after the shared default changes",
     (presentation) => {
-      const split = openSlot(ensureSidebarConversation({ columns: [] }), "dashboard");
+      const split = openSlot({ columns: [] }, "dashboard");
       const h = createDashboardHarness({
         savedLayout: {
           ...(presentation === "split" ? split : toggleSidebarPanelExpanded(split, "dashboard")),
@@ -99,7 +96,9 @@ describe("dashboard default activation and personal layout persistence", () => {
 
       expect(h.pane.routeFace).toBe("dashboard");
       expect(h.state.sidebarLayout).toEqual(layout);
-      expect(sidebarMainPanel(h.state.sidebarLayout)?.slot).toBe("conversation");
+      expect(isSidebarSlotVisible(h.state.sidebarLayout, "conversation")).toBe(
+        presentation === "split",
+      );
       expect(sidebarActivePanel(h.state.sidebarLayout)?.slot).toBe("dashboard");
     },
   );
@@ -111,11 +110,7 @@ describe("dashboard default activation and personal layout persistence", () => {
     const resolveBoard = vi.spyOn(pane, "resolveBoardView").mockReturnValue(board);
     const expanded = openDashboardPresentation({ columns: [] }, "expanded");
     expect(pane.pageBoardWidgetMenu(expanded)?.widget.name).toBe("source-map");
-    expect(
-      pane.pageBoardWidgetMenu(openDashboardPresentation(expanded, "split"))?.widget.name,
-    ).toBe("source-map");
-    const split = openDashboardPresentation(expanded, "split");
-    const side = promoteSidebarPanel(ensureSidebarConversation(split), "conversation");
+    const side = openDashboardPresentation(expanded, "split");
     expect(pane.pageBoardWidgetMenu(side)?.widget.name).toBe("source-map");
     expect(pane.pageBoardWidgetMenu(openSlot(side, "workspace"))).toBeUndefined();
     expect(pane.pageBoardWidgetMenu(closeSlot(side, "dashboard"))).toBeUndefined();
@@ -220,7 +215,7 @@ describe("dashboard default activation and personal layout persistence", () => {
     expect(h.saved()?.dashboardPresentationOverride).toBe("split");
     expect(h.state.sidebarLayout.dashboardPresentationOverride).toBe("split");
     h.revisit();
-    expect(sidebarMainPanel(h.state.sidebarLayout)?.slot).toBe("dashboard");
+    expect(isSidebarSlotVisible(h.state.sidebarLayout, "conversation")).toBe(true);
     expect(h.state.sidebarLayout.expanded).toBe(false);
     expect(isSidebarSlotVisible(h.state.sidebarLayout, "workspace")).toBe(true);
   });
@@ -384,6 +379,32 @@ describe("dashboard default activation and personal layout persistence", () => {
     expectPresentation(h.state.sidebarLayout, false);
   });
 
+  it.each(["shared default", "agent request", "personal choice"])(
+    "stays out of full size after Panels and a reload: %s",
+    (source) => {
+      const row = session({
+        boardPresentation: source === "shared default" ? "expanded" : "split",
+      });
+      const h = createDashboardHarness({ row });
+      h.sync();
+      const callbacks = () => expectDefined(h.pane.render().layout, "Pane layout").region.callbacks;
+      if (source === "agent request") {
+        h.pane.handleBoardCommand({
+          sessionKey: key,
+          command: { kind: "set_chat_dock", dock: "hidden" },
+        });
+      } else if (source === "personal choice") {
+        callbacks().togglePanelExpanded("dashboard");
+      }
+      expectPresentation(h.state.sidebarLayout, true);
+      callbacks().setOpen(false);
+      const reloaded = createDashboardHarness({ savedLayout: h.saved(), row });
+      reloaded.sync();
+      expect(isSidebarSlotVisible(reloaded.state.sidebarLayout, "conversation")).toBe(true);
+      expect(isSidebarSlotVisible(reloaded.state.sidebarLayout, "dashboard")).toBe(false);
+    },
+  );
+
   it("records and clears a personal choice through the dashboard panel focus control", () => {
     const h = createDashboardHarness();
     h.sync();
@@ -408,7 +429,7 @@ describe("dashboard default activation and personal layout persistence", () => {
     { name: "focused Chat inheriting shared default", override: null, focused: true },
   ])("restores a $name across revisits and recreation", ({ override, focused }) => {
     const split = openDashboardPresentation({ columns: [] }, "split");
-    const side = openSlot(ensureSidebarConversation(split), "companion");
+    const side = openSlot(split, "companion");
     const savedLayout = normalizeSidebarLayout({
       ...(focused ? setSidebarExpanded(side, true) : setSidebarDock(side, "left")),
       dashboardPresentationOverride: override,
@@ -419,7 +440,7 @@ describe("dashboard default activation and personal layout persistence", () => {
     if (focused) {
       expect(h.state.sidebarLayout).toEqual(savedLayout);
     } else {
-      expect(sidebarMainPanel(h.state.sidebarLayout)?.slot).toBe("conversation");
+      expect(isSidebarSlotVisible(h.state.sidebarLayout, "conversation")).toBe(true);
       expect(sidebarActivePanel(h.state.sidebarLayout)?.slot).toBe("companion");
     }
     h.revisit();
@@ -478,13 +499,7 @@ describe("dashboard default activation and personal layout persistence", () => {
     "preserves an unmarked legacy layout verbatim, including open=%s, across revisits",
     (open) => {
       const savedLayout = normalizeSidebarLayout({
-        ...setSidebarDock(
-          promoteSidebarPanel(
-            openSlot(openSlot({ columns: [] }, "dashboard"), "terminal"),
-            "terminal",
-          ),
-          "left",
-        ),
+        ...setSidebarDock(openSlot(openSlot({ columns: [] }, "dashboard"), "terminal"), "left"),
         open,
       });
       const h = createDashboardHarness({ savedLayout, metadataPending: true });
@@ -498,7 +513,7 @@ describe("dashboard default activation and personal layout persistence", () => {
       const resized = structuredClone(h.state.sidebarLayout);
       h.revisit();
       expect(h.state.sidebarLayout).toEqual(resized);
-      expect(sidebarMainPanel(h.state.sidebarLayout)?.slot).toBe("terminal");
+      expect(sidebarActivePanel(h.state.sidebarLayout)?.slot).toBe("terminal");
     },
   );
 });

@@ -24,12 +24,7 @@ import {
 } from "./chat-pane-session-panel-toggle.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { createPageState } from "./chat-state-page.ts";
-import {
-  ensureSidebarConversation,
-  isSidebarSlotVisible,
-  openSlot,
-  setSidebarDock,
-} from "./sidebar-layout.ts";
+import { isSidebarSlotVisible, openSlot, setSidebarDock } from "./sidebar-layout.ts";
 
 const reader: ControlUiLinkReaderDescriptor = {
   pluginId: "forge",
@@ -153,17 +148,14 @@ it.each([
 it("expands in place and restores the selected panel and dock", () => {
   const slot = "browser";
   const f = fixture();
-  const layout = setSidebarDock(
-    openSlot(openSlot(ensureSidebarConversation({ columns: [] }), "workspace"), slot),
-    "bottom",
-  );
+  const layout = setSidebarDock(openSlot(openSlot({ columns: [] }, "workspace"), slot), "bottom");
   f.state.sidebarLayout = layout;
   const show = (expanded: boolean) =>
     toggle(BROWSER_PANEL_TOGGLE_EVENT, { sessionKey: f.state.sessionKey, open: true, expanded });
   show(true);
   expect(isSidebarSlotVisible(f.state.sidebarLayout, slot)).toBe(true);
   expect(isSidebarSlotVisible(f.state.sidebarLayout, "conversation")).toBe(false);
-  expect(f.state.sidebarLayout.mainPanelId).toBe(layout.mainPanelId);
+  expect(f.state.sidebarLayout.columns).toEqual(layout.columns);
   show(true);
   expect(isSidebarSlotVisible(f.state.sidebarLayout, "conversation")).toBe(false);
   show(false);

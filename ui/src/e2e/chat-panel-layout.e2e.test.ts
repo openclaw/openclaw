@@ -104,8 +104,8 @@ async function layoutAndWait(
   await hidden?.waitFor({ state: "hidden" });
 }
 
-async function expectSideConversationFits(page: Page) {
-  const chat = page.locator('.sidebar-region__primary[data-region="side"]');
+async function expectConversationFits(page: Page) {
+  const chat = page.locator('.sidebar-region__primary[data-region="main"]');
   await expect
     .poll(() =>
       chat.evaluate((element) => {
@@ -360,9 +360,10 @@ suite.define(() => {
     }
   });
 
-  it("opens this dashboard's chat and details independently without losing either draft", async () => {
+  it.each([1440, 390])("restores a saved full-size dashboard at %i px", async (width) => {
+    const height = width === 390 ? 844 : 960;
     await suite.withPage(
-      { viewport: { width: 1440, height: 960 }, permissions: ["local-network-access"] },
+      { viewport: { width, height }, permissions: ["local-network-access"] },
       async ({ page }) => {
         const gateway = await installBoardGateway(page, {
           sessions: [
@@ -393,29 +394,39 @@ suite.define(() => {
           .locator(".sidebar-region__panels-toggle")
           .getByRole("button", { name: "Panels", exact: true });
         const composer = page.locator(".agent-chat__composer-combobox textarea");
+        if (width === 390) {
+          const sheet = page.locator(".chat-mobile-host");
+          await layoutAndWait(page, "Minimize side panel", composer, sheet);
+          await page.getByText("The release overview is ready.").waitFor();
+          return;
+        }
         await panels.waitFor();
-        expect(await panels.getAttribute("aria-expanded")).toBe("false");
+        const canvas = page.locator(".board-session-surface__board");
+        const canvasHeight = await regionSize(canvas, "height");
+        const frameHeight = await regionSize(page.locator(".board-widget__frame"), "height");
+        expect(frameHeight).toBeGreaterThan(canvasHeight - 32);
+        expect(await panels.getAttribute("aria-expanded")).toBe("true");
         await expect.poll(() => composer.isVisible()).toBe(false);
+        await layoutAndWait(page, "Restore split", composer);
+        await page.locator('.sidebar-region__primary[data-region="main"]').waitFor();
+        const dashboard = page.locator('[data-panel-slot="dashboard"]');
+        expect(await dashboard.getAttribute("data-region")).toBe("side");
         const details = await openChatDetails(page);
         expect(await details.getAttribute("role")).toBe("dialog");
-        await expect.poll(() => composer.isVisible()).toBe(false);
+        expect(await composer.isVisible()).toBe(true);
         await closeChatDetails(page);
-        await panels.click();
         await composer.fill("Let's review the eight remaining changes.");
         await page.getByText("The release overview is ready.", { exact: false }).waitFor();
         expect(await panels.getAttribute("aria-expanded")).toBe("true");
         expect(await input.isVisible()).toBe(true);
-        const canvasHeight = await regionSize(
-          page.locator(".board-session-surface__board"),
-          "height",
-        );
-        expect(await regionSize(page.locator(".board-widget__frame"), "height")).toBeGreaterThan(
-          canvasHeight - 32,
-        );
+        await layoutAndWait(page, "Expand Dashboard", dashboard, composer);
+        await layoutAndWait(page, "Restore split", composer);
+        expect(await input.inputValue()).toBe("Keep the release note while discussing changes");
         await panels.click();
-        await composer.waitFor({ state: "hidden" });
+        await input.waitFor({ state: "hidden" });
+        expect(await composer.isVisible()).toBe(true);
         await panels.click();
-        await composer.waitFor();
+        await input.waitFor();
         expect(await composer.inputValue()).toBe("Let's review the eight remaining changes.");
         await page.setViewportSize({ width: 390, height: 844 });
         const mobileHeader = page.locator(".agent-chat__header--mobile");
@@ -461,7 +472,7 @@ suite.define(() => {
     });
   });
 
-  it("associates split-pane tabs with their own content after swapping Chat and Dashboard", async () => {
+  it("associates split-pane tabs with their own content through expansion", async () => {
     await suite.withPage({ viewport: { width: 2200, height: 1000 } }, async ({ page }) => {
       await installMockGateway(page, {
         sessionKey,
@@ -503,34 +514,33 @@ suite.define(() => {
             };
           }),
         );
-      const expectTargets = (actual: Awaited<ReturnType<typeof targets>>, label: string) => {
+      const expectTargets = (actual: Awaited<ReturnType<typeof targets>>) => {
         for (const target of actual) {
           expect(target).toMatchObject({
             withinPane: true,
             role: "region",
-            label,
-            hasComposer: label === "Chat",
-            dashboardPanel: label === "Dashboard",
+            label: "Dashboard",
+            hasComposer: false,
+            dashboardPanel: true,
           });
-        }
-      };
-      const swapPanes = async (region: "main" | "side") => {
-        for (const pane of await panes.all()) {
-          await pane.locator(".agent-chat__composer-combobox textarea").click();
-          await selectChatLayoutAction(pane, /^Swap /);
-          await pane.locator(`.sidebar-region__primary[data-region="${region}"]`).waitFor();
         }
       };
       const original = await targets();
       expect(await page.getByRole("region", { name: "Side panel", exact: true }).count()).toBe(0);
       expect(new Set(original.map((target) => target.tabId)).size).toBe(2);
       expect(new Set(original.map((target) => target.targetId)).size).toBe(2);
-      expectTargets(original, "Dashboard");
-      await swapPanes("side");
-      const swapped = await targets();
-      expect(new Set(swapped.map((target) => target.targetId)).size).toBe(2);
-      expectTargets(swapped, "Chat");
-      await swapPanes("main");
+      expectTargets(original);
+      for (const pane of await panes.all()) {
+        const composer = pane.locator(".agent-chat__composer-combobox textarea");
+        await composer.click();
+        await layoutAndWait(
+          pane,
+          "Expand Dashboard",
+          pane.locator('[data-panel-slot="dashboard"]'),
+          composer,
+        );
+        await layoutAndWait(pane, "Restore split", composer);
+      }
       expect(await targets()).toEqual(original);
       for (const root of roots) {
         expect(
@@ -609,40 +619,17 @@ suite.define(() => {
         await layoutAndWait(paneHeader, "Minimize side panel", chat, dashboard);
         await layoutAndWait(paneHeader, /^(Side panel|Minimize side panel)$/, dashboard);
         await expectContinuity();
-        await chat.evaluate((element) => {
-          const initialWidth = element.getBoundingClientRect().width;
-          element.parentElement!.addEventListener("openclaw-sidebar-geometry-commit", (event) => {
-            if (element.getBoundingClientRect().width !== initialWidth) {
-              element.setAttribute(
-                "data-swap-width-invalidated",
-                element.getAttribute("data-swap-width-invalidated") ??
-                  String((event as CustomEvent).detail.widthChanged),
-              );
-            }
-          });
-        });
-        await selectChatLayoutAction(paneHeader, /^Swap /);
-        await expect.poll(() => dashboard.getAttribute("data-region")).toBe("main");
-        await expect.poll(() => regionSize(chat)).toBeCloseTo(width, 0);
-        await expectSideConversationFits(page);
-        await expect.poll(() => chat.getAttribute("data-swap-width-invalidated")).toBe("true");
-        await expectPaneHeaderGeometry(page, "right");
         for (const dock of ["left", "bottom", "right"] as const) {
           await dockChatSidePanel(page, dock);
           await expectPaneHeaderGeometry(page, dock);
           const icon = dock === "bottom" ? iconData.panelBottomOpen : iconData.sessionPanelsActive;
           const iconPath = page.locator(".chat-pane__panels-toggle svg path").last();
           expect(await iconPath.getAttribute("d")).toBe(icon.children.at(-1)?.[1].d);
-          await expectSideConversationFits(page);
+          await expectConversationFits(page);
           if (dock !== "bottom") {
-            expect(await regionSize(chat)).toBeCloseTo(width, 0);
+            expect(await regionSize(dashboard)).toBeCloseTo(width, 0);
           }
-          await selectChatLayoutAction(paneHeader, /^Swap /);
           await expect.poll(() => chat.getAttribute("data-region")).toBe("main");
-          await expectPaneHeaderGeometry(page, dock);
-          await expectContinuity();
-          await selectChatLayoutAction(paneHeader, /^Swap /);
-          await expect.poll(() => dashboard.getAttribute("data-region")).toBe("main");
           await expectPaneHeaderGeometry(page, dock);
           await expectContinuity();
           await layoutAndWait(paneHeader, "Focus", dashboard, chat);
@@ -654,38 +641,38 @@ suite.define(() => {
         const divider = page.getByRole("separator", { name: "Resize side panel" });
         await divider.focus();
         await page.keyboard.press("ArrowRight");
-        await expect.poll(() => regionSize(chat)).toBeGreaterThan(width);
+        await expect.poll(() => regionSize(dashboard)).toBeGreaterThan(width);
         await waitForPanelGeometry(page);
-        const resizedWidth = await regionSize(chat);
-        await expectSideConversationFits(page);
-        await layoutAndWait(paneHeader, "Minimize side panel", dashboard, chat);
+        const resizedWidth = await regionSize(dashboard);
+        await expectConversationFits(page);
+        await layoutAndWait(paneHeader, "Minimize side panel", chat, dashboard);
         await expectContinuity();
-        await layoutAndWait(paneHeader, /^(Side panel|Minimize side panel)$/, chat);
+        await layoutAndWait(paneHeader, /^(Side panel|Minimize side panel)$/, dashboard);
         await expectContinuity();
-        await expect.poll(() => regionSize(chat)).toBeCloseTo(resizedWidth, 0);
+        await expect.poll(() => regionSize(dashboard)).toBeCloseTo(resizedWidth, 0);
 
         await page.reload();
         await page
-          .locator('.sidebar-region--left [data-panel-slot="dashboard"][data-region="main"]')
+          .locator('.sidebar-region--left [data-panel-slot="dashboard"][data-region="side"]')
           .waitFor();
-        await expect.poll(() => regionSize(chat)).toBeCloseTo(resizedWidth, 0);
+        await expect.poll(() => regionSize(dashboard)).toBeCloseTo(resizedWidth, 0);
         await input.waitFor();
         await expectPaneHeaderGeometry(page, "left");
-        await expectSideConversationFits(page);
+        await expectConversationFits(page);
         await openChatSidePanelType(page, "Terminal");
         const terminal = page.locator('[data-panel-slot="terminal"] openclaw-terminal-panel');
         await terminal.locator(".tp-host canvas").waitFor();
         await expect.poll(() => gateway.getRequests("terminal.open")).toHaveLength(1);
-        await layoutAndWait(page, "Expand Terminal", terminal, dashboard);
-        await layoutAndWait(page, "Restore split", dashboard);
+        await layoutAndWait(page, "Expand Terminal", terminal, chat);
+        await layoutAndWait(page, "Restore split", chat);
         expect(await gateway.getRequests("terminal.open")).toHaveLength(1);
         const terminalCanvas = await terminal.locator(".tp-host canvas").elementHandle();
         await dockChatSidePanel(page, "left");
-        await layoutAndWait(page, "Expand Terminal", terminal, dashboard);
-        await layoutAndWait(page, "Restore split", dashboard);
+        await layoutAndWait(page, "Expand Terminal", terminal, chat);
+        await layoutAndWait(page, "Restore split", chat);
         await dockChatSidePanel(page, "bottom");
-        await layoutAndWait(page, "Expand Terminal", terminal, dashboard);
-        await layoutAndWait(page, "Restore split", dashboard);
+        await layoutAndWait(page, "Expand Terminal", terminal, chat);
+        await layoutAndWait(page, "Restore split", chat);
         await dockChatSidePanel(page, "right");
         expect(await terminalCanvas?.evaluate((canvas) => canvas.isConnected)).toBe(true);
         await terminalCanvas?.dispose();
@@ -695,7 +682,7 @@ suite.define(() => {
     );
   }, 120_000);
 
-  it("retains an existing main Terminal through docking, keyboard selection and mobile round trips", async () => {
+  it("retains a formerly main Terminal through docking, keyboard selection and mobile round trips", async () => {
     await suite.withPage(
       {
         viewport: { width: 1440, height: 1000 },
@@ -746,37 +733,39 @@ suite.define(() => {
         const terminal = terminalPanel.locator("openclaw-terminal-panel");
         const canvas = terminal.locator(".tp-host canvas");
         await canvas.waitFor();
-        expect(await terminalPanel.getAttribute("data-region")).toBe("main");
+        expect(await terminalPanel.getAttribute("data-region")).toBe("side");
         const mountedCanvas = await canvas.elementHandle();
         const input = widgetInput(page);
+        const side = page.locator('[data-region-header="side"]');
+        const terminalTab = side.locator('.tabstrip-tab[data-tab-value^="hosted:terminal:"]');
+        const dashboardTab = side.locator('.tabstrip-tab[data-tab-value="dashboard"]');
+        await dashboardTab.click();
         await input.fill("Retained alongside main Terminal");
         const identity = await documentIdentity(input);
-        const side = page.locator('[data-region-header="side"]');
-        const chatTab = side.locator('.tabstrip-tab[data-tab-value="conversation"]');
-        const dashboardTab = side.locator('.tabstrip-tab[data-tab-value="dashboard"]');
-        await chatTab.click();
+        await terminalTab.click();
         const composer = page.locator(".agent-chat__composer-combobox textarea");
         await composer.fill("Retained chat beside main Terminal");
-        await chatTab.focus();
-        await page.keyboard.press("ArrowLeft");
+        await terminalTab.focus();
+        await page.keyboard.press("ArrowRight");
         await input.waitFor();
-        expect(await terminal.isVisible()).toBe(true);
+        await terminal.waitFor({ state: "hidden" });
         await page.keyboard.press("Enter");
-        expect(await terminal.isVisible()).toBe(true);
+        expect(await terminal.isVisible()).toBe(false);
         for (const dock of ["left", "bottom", "right"] as const) {
           await dockChatSidePanel(page, dock);
           await layoutAndWait(
             page,
             "Expand Dashboard",
             page.locator('[data-panel-slot="dashboard"]'),
-            terminal,
+            composer,
           );
-          await layoutAndWait(page, "Restore split", terminal);
+          await layoutAndWait(page, "Restore split", composer);
           expect(await documentIdentity(input)).toBe(identity);
           expect(await input.inputValue()).toBe("Retained alongside main Terminal");
           expect(await composer.inputValue()).toBe("Retained chat beside main Terminal");
           expect(await mountedCanvas?.evaluate((element) => element.isConnected)).toBe(true);
         }
+        await terminalTab.click();
         await page.setViewportSize({ width: 400, height: 900 });
         await openChatPanels(page, "mobile");
         const host = page.locator(".chat-mobile-host");
@@ -797,7 +786,7 @@ suite.define(() => {
         await terminal.waitFor();
         await page.setViewportSize({ width: 1440, height: 1000 });
         await terminalPanel.locator(".tp-host canvas").waitFor();
-        await expect.poll(() => terminalPanel.getAttribute("data-region")).toBe("main");
+        await expect.poll(() => terminalPanel.getAttribute("data-region")).toBe("side");
         expect(await mountedCanvas?.evaluate((element) => element.isConnected)).toBe(true);
         expect(await canvas.count()).toBe(1);
         expect(await gateway.getRequests("terminal.open")).toHaveLength(1);

@@ -3,14 +3,12 @@ import {
   SIDEBAR_MIN_WIDTH_PX,
   activatePanel,
   closeSlot,
-  ensureSidebarConversation as withConversation,
   fitSidebarLayout as fitLayout,
   initializeBrowserSidebarWidth as initBrowserWidth,
   isSidebarSlotVisible,
   normalizeSidebarLayout as normalize,
   openSlot,
   presentNarrowSidebarLayout as narrow,
-  promoteSidebarPanel as promotePanel,
   reorderPanel,
   resizeSidebarPanel as resizePanel,
   setSidebarDock,
@@ -18,7 +16,6 @@ import {
   toggleSidebarPanelExpanded as toggleExpanded,
   setSidebarOpen,
   sidebarActivePanel as activePanel,
-  sidebarMainPanel as mainPanel,
   sidebarSidePanels as sidePanels,
   type SidebarLayout,
   type SidebarSlotId,
@@ -55,11 +52,8 @@ function openAll(): SidebarLayout {
 it.each(["dashboard", undefined])(
   "restores the original right split after focusing the side with panelId=%s",
   (panelId) => {
-    const split = normalize(
-      withConversation(setSidebarDock(activatePanel(openAll(), "dashboard"), "right")),
-    );
+    const split = normalize(setSidebarDock(activatePanel(openAll(), "dashboard"), "right"));
     const focused = toggleExpanded(split, panelId);
-    expect(mainPanel(focused)).toEqual(mainPanel(split));
     expect(focused.columns).toEqual(split.columns);
     expectVisible(focused, "dashboard", "conversation");
     expect(toggleExpanded(normalize(focused), panelId)).toEqual(split);
@@ -79,13 +73,12 @@ it.each(["left", "right", "bottom"] as const)(
       columnId,
       410,
     );
-    const split = normalize(withConversation(setSidebarDock(sized, dock)));
+    const split = normalize(setSidebarDock(sized, dock));
     const before = structuredClone(split);
     const focused = toggleExpanded(split);
     expect(focused).toMatchObject({ open: true, expanded: true, expandedSide: true, dock });
     expect(sidePanels(focused)).toEqual([]);
     expect(activePanel(focused)).toBeUndefined();
-    expect(mainPanel(focused)).toEqual({ id: "conversation", slot: "conversation" });
     expect(focused.columns).toEqual(before.columns);
     expect(split).toEqual(before);
     const restored = toggleExpanded(normalize(focused));
@@ -112,10 +105,9 @@ it("retains stored expansion of an empty container and restores the chat", () =>
 });
 
 it("expands inactive tabs and exits side focus on normal activation or closing its tab", () => {
-  const split = normalize(withConversation(openAll()));
+  const split = normalize(openAll());
   const focused = toggleExpanded(split, "dashboard");
   expect(activePanel(focused)?.slot).toBe("dashboard");
-  expect(mainPanel(focused)).toEqual(mainPanel(split));
   expect(activatePanel(focused, "detail")).toEqual(split);
   expect(isSidebarSlotVisible(openSlot(focused, "conversation"), "conversation")).toBe(true);
   const closed = closeSlot(focused, "dashboard");
@@ -123,7 +115,7 @@ it("expands inactive tabs and exits side focus on normal activation or closing i
   expectVisible(closed, "conversation");
   expectVisible(closed, "detail");
   expect(toggleExpanded(split, "missing")).toEqual(split);
-  expect(toggleExpanded(split, split.mainPanelId!)).toEqual(split);
+  expect(toggleExpanded(split, "conversation")).toEqual(split);
 });
 
 it("does not hide the main view when stored side focus has no surviving side panel", () => {
@@ -150,43 +142,20 @@ it("shows a narrow pane's open background panel in place of the main view, and n
   }
 });
 
-it.each([false, true])(
-  "presents mobile tools without changing the desktop (promoted=%s)",
-  (promoted) => {
-    const base = withConversation(
-      promoted ? openSlot({ columns: [] }, "dashboard") : { columns: [] },
-    );
-    const layout = promoted ? promotePanel(base, "dashboard") : base;
-    const main = promoted ? "dashboard" : "conversation";
-    const slots: SidebarSlotId[] = promoted
-      ? ["workspace", "terminal"]
-      : ["workspace", "terminal", "browser", "dashboard", "subagents", "processes"];
-    for (const slot of slots) {
-      const saved = openSlot(layout, slot);
-      const before = structuredClone(saved);
-      const shown = narrow(saved, { allPanels: true });
-      expectVisible(shown, slot, main);
-      expect(mainPanel(shown)?.slot).toBe(main);
-      expect(narrow(saved, { allPanels: true })).toBe(shown);
-      expect(saved).toEqual(before);
-      expectVisible(saved, main);
-      const closed = setSidebarOpen(saved, false);
-      expect(narrow(closed, { allPanels: true })).toBe(closed);
-    }
+it.each(["workspace", "terminal", "browser", "dashboard", "subagents", "processes"] as const)(
+  "presents mobile %s without changing the desktop",
+  (slot) => {
+    const saved = openSlot({ columns: [] }, slot);
+    const before = structuredClone(saved);
+    const shown = narrow(saved, { allPanels: true });
+    expectVisible(shown, slot, "conversation");
+    expect(narrow(saved, { allPanels: true })).toBe(shown);
+    expect(saved).toEqual(before);
+    expectVisible(saved, "conversation");
+    const closed = setSidebarOpen(saved, false);
+    expect(narrow(closed, { allPanels: true })).toBe(closed);
   },
 );
-
-it("presents Chat over a promoted page on mobile without changing the desktop split", () => {
-  const split = withConversation(openSlot({ columns: [] }, "dashboard"));
-  const promoted = promotePanel(split, activePanel(split)!.id);
-  expect(mainPanel(promoted)?.slot).toBe("dashboard");
-  const mobile = narrow(promoted, { allPanels: true });
-  expectVisible(mobile, "conversation", "dashboard");
-  expect(narrow(promoted)).toBe(promoted);
-  expectVisible(narrow(closeSlot(promoted, "conversation"), { allPanels: true }), "dashboard");
-  expectVisible(promoted, "dashboard");
-  expectVisible(promoted, "conversation");
-});
 
 it("reorders tabs without changing the active surface", () => {
   const layout = openAll();
@@ -212,39 +181,32 @@ it("collapses the panel after its final tab closes", () => {
 });
 
 it("focuses main independently and restores the side selection when reopened", () => {
-  const layout = promotePanel(openAll(), "dashboard");
+  const layout = activatePanel(openAll(), "dashboard");
   const focused = setSidebarExpanded(layout, true);
-  expectVisible(focused, "dashboard", "conversation");
-  expect(openSlot(focused, "dashboard")).toEqual(focused);
+  expectVisible(focused, "conversation", "dashboard");
+  expect(openSlot(focused, "conversation")).toEqual(focused);
 
   const minimized = setSidebarOpen(focused, false);
-  expectVisible(minimized, "dashboard");
+  expectVisible(minimized, "conversation");
   const reopened = setSidebarOpen(minimized, true);
   expectVisible(reopened, "conversation");
-  expect(mainPanel(reopened)?.slot).toBe("dashboard");
+  expectVisible(reopened, "dashboard");
   const openedDetail = openSlot(focused, "detail");
   expectVisible(openedDetail, "detail");
-  expect(mainPanel(openedDetail)?.slot).toBe("dashboard");
-  expect(promotePanel(focused, "detail").expanded).toBe(false);
+  expectVisible(openedDetail, "conversation");
+  expect(openedDetail.expanded).toBe(false);
 });
 
-it("restores conversation when main closes and retains the other side tabs", () => {
-  const layout = promotePanel(openAll(), "dashboard");
-  const withoutConversation = closeSlot(layout, "conversation");
-  expect(withoutConversation.open).toBe(false);
-  expect(withoutConversation.columns[0]?.panels).toEqual(layout.columns[0]?.panels);
-
+it("restores conversation when an expanded tab closes and retains the other tabs", () => {
+  const layout = toggleExpanded(openAll(), "dashboard");
   const closed = closeSlot(layout, "dashboard");
-  expect(mainPanel(closed)?.slot).toBe("conversation");
+  expectVisible(closed, "conversation");
   expect(sidePanels(closed).map((panel) => panel.slot)).toEqual(["discussion", "detail"]);
-  expect(activePanel(closed)?.slot).toBe("discussion");
+  expect(activePanel(closed)?.slot).toBe("detail");
   expect(closed.open).toBe(true);
   expect(closeSlot(closed, "conversation")).toEqual(closed);
 
-  const finalPanel = closeSlot(
-    promotePanel(openSlot({ columns: [] }, "dashboard"), "dashboard"),
-    "dashboard",
-  );
+  const finalPanel = closeSlot(toggleExpanded(openSlot({ columns: [] }, "dashboard")), "dashboard");
   expectVisible(finalPanel, "conversation");
   expect(finalPanel.open).toBe(false);
 });
@@ -260,7 +222,7 @@ it("clamps and fits the single inherited resizable column", () => {
 });
 
 it("keeps panel identities and prior layouts intact while fitting, resizing, and changing tabs", () => {
-  const layout = withConversation(openAll());
+  const layout = openAll();
   const original = structuredClone(layout);
   const source = layout.columns[0]!;
   source.panels.forEach(Object.freeze);
@@ -310,32 +272,59 @@ it("persists and resizes the same panel at the bottom", () => {
   expect(fitLayout(resized, 560)).toEqual(resized);
 });
 
-it.each([true, false])(
-  "migrates a legacy expanded dashboard with open=%s without changing visible content",
-  (open) => {
-    const legacyColumn = column([], { activePanelId: "chat", height: 520, width: 640 });
-    const legacyPanels = [tab("chat"), tab("terminal")];
+it.each([true, false])("restores chat focus with a legacy expanded dashboard (open=%s)", (open) => {
+  const legacyColumn = column([], { activePanelId: "chat", height: 520, width: 640 });
+  const legacyPanels = [tab("chat"), tab("terminal")];
+  const layout = normalize({
+    columns: [{ ...legacyColumn, panels: legacyPanels }],
+    dock: "bottom",
+    open,
+    expanded: true,
+  });
+  expect(layout).toEqual({
+    columns: [
+      {
+        ...legacyColumn,
+        panels: [tab("dashboard", "chat"), tab("terminal")],
+        activePanelId: "chat",
+      },
+    ],
+    dock: "bottom",
+    open,
+    expanded: true,
+  });
+  expectVisible(layout, "conversation", "dashboard");
+  expectVisible(setSidebarExpanded(layout, false), "dashboard");
+  expect(normalize(layout)).toEqual(layout);
+});
+
+it.each([
+  ["dashboard", "conversation", true, false, false, "dashboard", "split"],
+  ["dashboard", "terminal", true, false, false, "dashboard", "split"],
+  ["dashboard", "conversation", false, false, false, "dashboard", "panel"],
+  ["dashboard", "terminal", true, true, true, "terminal", "panel"],
+  ["dashboard", "conversation", true, true, true, "dashboard", "chat"],
+  ["conversation", "terminal", true, false, false, "terminal", "split"],
+] as const)(
+  "reads saved %s main with %s active (open=%s expanded=%s side=%s)",
+  (mainPanelId, activePanelId, open, expanded, expandedSide, active, view) => {
+    const panels = [tab("terminal"), tab("dashboard")];
+    const saved = column([...panels, tab("conversation")], { width: 620, activePanelId });
     const layout = normalize({
-      columns: [{ ...legacyColumn, panels: legacyPanels }],
-      dock: "bottom",
+      columns: [saved],
+      mainPanelId,
       open,
-      expanded: true,
+      expanded,
+      expandedSide,
+      dock: "left",
     });
     expect(layout).toEqual({
-      columns: [
-        {
-          ...legacyColumn,
-          panels: [tab("dashboard", "chat"), tab("terminal"), tab("conversation")],
-          activePanelId: open ? "conversation" : "chat",
-        },
-      ],
-      mainPanelId: open ? "chat" : "conversation",
-      dock: "bottom",
-      open,
-      expanded: true,
+      columns: [{ ...saved, panels, activePanelId: active }],
+      dock: "left",
+      open: true,
+      expanded: view !== "split",
+      ...(view === "panel" ? { expandedSide: true } : {}),
     });
-    expect(isSidebarSlotVisible(layout, "dashboard")).toBe(open);
-    expect(isSidebarSlotVisible(layout, "conversation")).toBe(!open);
     expect(normalize(layout)).toEqual(layout);
   },
 );
@@ -373,12 +362,12 @@ it("deduplicates slots and repairs untrusted persisted values", () => {
     }),
   ).toEqual({
     columns: [
-      column(
-        [tab("detail", "same-panel"), tab("discussion", "same-panel-2"), tab("conversation")],
-        { id: "same", activePanelId: "same-panel-2", width: 1_200 },
-      ),
+      column([tab("detail", "same-panel"), tab("discussion", "same-panel-2")], {
+        id: "same",
+        activePanelId: "same-panel-2",
+        width: 1_200,
+      }),
     ],
-    mainPanelId: "conversation",
     dock: "right",
     open: false,
     expanded: true,

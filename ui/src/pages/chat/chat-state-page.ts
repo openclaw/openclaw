@@ -457,7 +457,8 @@ export function createPageState(
     }
     const presentation =
       options?.dashboardPresentation === "personal"
-        ? sidebarDashboardPresentation(normalized)
+        ? (sidebarDashboardPresentation(normalized) ??
+          (sidebarDashboardPresentation(previous) && "split"))
         : undefined;
     if (presentation) {
       const row = selectedChatSessionRow(state);

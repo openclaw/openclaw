@@ -6,15 +6,7 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
 import type { MenuEntry } from "../../../components/solid/menu.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
-import {
-  ensureSidebarConversation,
-  isSidebarSlotVisible,
-  openSlot,
-  promoteSidebarPanel,
-  setSidebarExpanded,
-  sidebarMainPanel,
-  toggleSidebarPanelExpanded,
-} from "../sidebar-layout.ts";
+import { setSidebarExpanded, toggleSidebarPanelExpanded } from "../sidebar-layout.ts";
 import {
   chatPaneLayoutModel,
   ChatPaneLayoutHeaderActions,
@@ -28,38 +20,9 @@ export function ChatDashboardMenuContent(inputs: ChatPanelMenuContentProps) {
     const layout = props.sidebarLayout;
     const result: ChatQuickAction[] = [];
     if (!props.mobile && layout && props.onLayoutChange) {
-      const main = sidebarMainPanel(layout);
       const dashboard = layout.columns
         .flatMap((column) => column.panels)
         .find((panel) => panel.slot === "dashboard");
-      if (dashboard && layout.open && !layout.expanded) {
-        result.push({
-          id: "dashboard-swap",
-          label: t("chat.sidePanel.swap", {
-            main: t("chat.sidePanel.conversation"),
-            side: t("chat.sidePanel.dashboard"),
-          }),
-          icon: "arrowLeftRight",
-          onActivate: () => {
-            const next = ensureSidebarConversation(layout);
-            const target =
-              main?.slot === "dashboard"
-                ? next.columns
-                    .flatMap((column) => column.panels)
-                    .find((panel) => panel.slot === "conversation")
-                : dashboard;
-            if (target) {
-              props.onLayoutChange?.(
-                openSlot(
-                  promoteSidebarPanel(next, target.id),
-                  main?.slot === "dashboard" ? "dashboard" : "conversation",
-                ),
-                { dashboardPresentation: "personal" },
-              );
-            }
-          },
-        });
-      }
       if (dashboard) {
         result.push({
           id: "dashboard-expand",
@@ -69,22 +32,11 @@ export function ChatDashboardMenuContent(inputs: ChatPanelMenuContentProps) {
           icon: layout.expanded ? "minimize" : "maximize",
           onActivate: () =>
             props.onLayoutChange?.(
-              main?.slot === "dashboard" || layout.expanded
-                ? setSidebarExpanded(layout, !layout.expanded)
+              layout.expanded
+                ? setSidebarExpanded(layout, false)
                 : toggleSidebarPanelExpanded(layout, dashboard.id),
               { dashboardPresentation: "personal" },
             ),
-        });
-      }
-      if (!isSidebarSlotVisible(layout, "conversation")) {
-        result.push({
-          id: "dashboard-show-chat",
-          label: t("chat.sidePanel.showChat"),
-          icon: "messageSquare",
-          onActivate: () =>
-            props.onLayoutChange?.(openSlot(ensureSidebarConversation(layout), "conversation"), {
-              dashboardPresentation: "personal",
-            }),
         });
       }
     }

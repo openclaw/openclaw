@@ -34,7 +34,6 @@ import { resolveSessionDiffSidebarContent } from "./components/chat-session-work
 import type { SidebarPanelDefinition } from "./components/chat-sidebar-region-types.ts";
 import {
   sidebarActivePanel,
-  sidebarMainPanel,
   isSidebarSlotVisible,
   isSidebarNewTabActive,
   type SidebarLayout,
@@ -168,14 +167,8 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     nativeHeader.externalPanelsToggle = externalPanelsToggle;
     const desktopFrame =
       this.sessionPresentation === "desktop" && !catalog && !this.compact && !this.subagentReader;
-    const main = sidebarMainPanel(sidebarLayout);
     const side = sidebarActivePanel(sidebarLayout);
     const destinations = {
-      main:
-        desktopFrame &&
-        Boolean(
-          main && main.slot !== "conversation" && isSidebarSlotVisible(sidebarLayout, main.slot),
-        ),
       side:
         desktopFrame &&
         sidebarLayout.open === true &&
@@ -185,8 +178,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     };
     const showDashboardControls =
       this.dashboardControls !== undefined &&
-      ((destinations.main && main?.slot === "dashboard") ||
-        (destinations.side && side?.slot === "dashboard") ||
+      ((destinations.side && side?.slot === "dashboard") ||
         (this.usesMobileHost && isSidebarSlotVisible(sidebarLayout, "dashboard")));
     nativeHeader.panelActionDestinations = destinations;
     nativeHeader.setDashboardControls = this.setDashboardControls;
@@ -281,8 +273,6 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
       !selectedSession?.sessionId || selectedSession.sessionId === state.currentSessionId
         ? captureChatDetailsSnapshot(state)
         : undefined;
-    const mainSlot = sidebarMainPanel(sidebarLayout)?.slot ?? "conversation";
-    const conversationMain = mainSlot === "conversation";
     const toolGrantRevoke = selectedSession ? this.sessionToolGrantRevoke(selectedSession) : {};
     const headerDetails: ChatDetailsViewProps | undefined = ownsSubagentsPanel
       ? {
@@ -432,12 +422,10 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             chatHistoryRequests(state).initialSnapshotHydration?.titlePending === true,
           presentation:
             this.sessionPresentation === "desktop"
-              ? isSidebarSlotVisible(sidebarLayout, mainSlot) && headerPresentation
+              ? conversationVisible && headerPresentation
               : panePresentation,
           conversationVisible,
-          conversationMain,
           emptySidebar: !sidebarLayout.open && !sidebarLayout.columns.length,
-          externalTrigger: !conversationMain,
           setRef: (details) => {
             this.headerDetailsRef.value = details;
           },

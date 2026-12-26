@@ -259,17 +259,6 @@ async function selectNativeLayoutAction(pane: Locator, name: string | RegExp): P
     }
     return;
   }
-  if (matches("Swap Chat and Dashboard") || (name instanceof RegExp && name.test("Swap "))) {
-    const dashboard = pane.locator(".chat-dashboard-menu").filter({ visible: true });
-    if (await dashboard.isVisible()) {
-      await selectMenuItem(await openChatDashboardMenu(pane), /^Swap /);
-    } else {
-      await button(side, "Panel position").click();
-      await pane.getByRole("menuitem", { name, exact: true }).click();
-      await pane.locator(".side-panel-position-menu:visible").waitFor({ state: "hidden" });
-    }
-    return;
-  }
   if (matches("Use current view as default")) {
     await selectMenuItem(await openChatDashboardMenu(pane), name);
     return;

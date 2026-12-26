@@ -23,7 +23,7 @@ import {
   closeSlot,
   isSidebarSlotVisible,
   openSlot,
-  promoteSidebarPanel,
+  toggleSidebarPanelExpanded,
   setSidebarExpanded,
 } from "./sidebar-layout.ts";
 
@@ -95,10 +95,7 @@ it.each([true, false])(
     installTranscriptDomMocks();
     onTestFinished(resetTranscriptTestDom);
     const { pane, state } = createTestChatPane();
-    const hidden = setSidebarExpanded(
-      promoteSidebarPanel(openSlot({ columns: [] }, "terminal"), "terminal"),
-      true,
-    );
+    const hidden = toggleSidebarPanelExpanded(openSlot({ columns: [] }, "terminal"));
     pane.presented = panePresented;
     state.updateSidebarLayout(panePresented ? hidden : setSidebarExpanded(hidden, false));
     connectPaneTestView(pane);
@@ -164,20 +161,16 @@ it.each([undefined, "processes", "subagents"] as const)(
   },
 );
 
-it("persists tab selection without changing the chosen main content", () => {
-  const stored = promoteSidebarPanel(
-    openSlot(openSlot({ columns: [] }, "terminal"), "dashboard"),
-    "dashboard",
-  );
+it("persists tab selection beside the conversation", () => {
+  const stored = openSlot(openSlot({ columns: [] }, "terminal"), "dashboard");
   const h = dashboard({ savedLayout: stored });
   h.sync();
 
   const layout = expectDefined(h.pane.render().layout, "Dashboard pane layout");
   layout.region.callbacks.activatePanel("terminal");
 
-  expect(h.state.sidebarLayout.mainPanelId).toBe("dashboard");
+  expect(isSidebarSlotVisible(h.state.sidebarLayout, "conversation")).toBe(true);
   expect(h.state.sidebarLayout.columns[0]?.activePanelId).toBe("terminal");
-  expect(h.saved()?.mainPanelId).toBe("dashboard");
   expect(h.saved()?.columns[0]?.activePanelId).toBe("terminal");
 });
 

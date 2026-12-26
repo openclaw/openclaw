@@ -52,7 +52,6 @@ function props(overrides: Partial<ChatDetailsProps> = {}): ChatDetailsProps {
 async function fixture(
   value = props(),
   width = 600,
-  fullscreen = false,
   nativePresentation?: ChatDetailsViewProps["nativePresentation"],
   contentPending?: boolean,
 ) {
@@ -75,22 +74,15 @@ async function fixture(
   pane.style.setProperty("--desktop-side-reserve", "0px");
   pane.style.setProperty("--desktop-divider-reserve", "0px");
   pane.append(frame);
-  frame.hidden = fullscreen;
-  const header = document.createElement("div");
-  if (fullscreen) {
-    pane.prepend(header);
-  }
   document.body.append(pane);
   let details: ChatDetails | undefined;
   const [current, setCurrent] = createSignal<ChatDetailsViewProps>({
     chat: value,
-    elements: { pane, frame, footer, header: fullscreen ? header : undefined },
+    elements: { pane, frame, footer },
     presentation: true,
     mobile: false,
     nativePresentation,
     contentPending,
-    conversationVisible: !fullscreen,
-    externalTrigger: fullscreen,
     setRef: (handle) => (details = handle),
   });
   const update = (patch: Partial<ChatDetailsViewProps>) =>
@@ -101,7 +93,7 @@ async function fixture(
         ChatDetails,
         merge(() => current()),
       ),
-    { container: fullscreen ? header : frame },
+    { container: frame },
   );
   const element = view.container.querySelector("openclaw-chat-details")!;
   conversation.append(footer);
@@ -172,7 +164,6 @@ describe("chat Details presentation", () => {
           },
         }),
         1320,
-        false,
         "desktop",
         true,
       );
@@ -205,7 +196,6 @@ describe("chat Details presentation", () => {
         },
       }),
       600,
-      false,
       "desktop",
       true,
     );
@@ -236,7 +226,6 @@ describe("chat Details presentation", () => {
     const { element } = await fixture(
       props({ progressCard: undefined, environment: { onRequestUncommitted: observe } }),
       600,
-      false,
       "desktop",
     );
     if (idle) {
@@ -277,7 +266,6 @@ describe("chat Details presentation", () => {
       const view = await fixture(
         props({ connected: false, onDetailsSnapshot: captureChatDetailsSnapshot(host)!.write }),
         1320,
-        false,
         "desktop",
         true,
       );
@@ -302,7 +290,7 @@ describe("chat Details presentation", () => {
 
   it("keeps unchanged resize targets and observes replaced refs in the same layout object", async () => {
     await page.viewport(1700, 900);
-    const view = await fixture(props(), 1320, false, "desktop", true);
+    const view = await fixture(props(), 1320, "desktop", true);
     onTestFinished(observeResize([view.frame], () => {}));
     const settle = () =>
       new Promise<void>((resolve) => {
@@ -388,13 +376,7 @@ describe("chat Details presentation", () => {
       stubResizeObserver();
       try {
         await page.viewport(1700, 900);
-        const { conversation, panel } = await fixture(
-          props(),
-          1320,
-          false,
-          nativePresentation,
-          true,
-        );
+        const { conversation, panel } = await fixture(props(), 1320, nativePresentation, true);
         expect(panel.hidden).toBe(false);
         expect(getComputedStyle(conversation).right).toBe(
           nativePresentation === "desktop" ? "313px" : "300px",
@@ -416,7 +398,6 @@ describe("chat Details presentation", () => {
       const { update, open, conversation, trigger, panel } = await fixture(
         props(),
         1320,
-        false,
         "desktop",
         true,
       );
@@ -738,49 +719,6 @@ describe("chat Details presentation", () => {
     expect(panel.matches(":popover-open")).toBe(false);
   });
 
-  it("opens fullscreen Details within the visible pane and returns focus to its external trigger", async () => {
-    await page.viewport(1700, 900);
-    const { open, pane, frame, trigger, panel } = await fixture(props(), 1320, true);
-    const source = document.createElement("button");
-    source.textContent = "Session actions";
-    pane.prepend(source);
-    expect(frame.checkVisibility()).toBe(false);
-    expect(trigger.hidden).toBe(true);
-    expect(panel.matches(":popover-open")).toBe(false);
-    open(source);
-    flush();
-    expect(panel.matches(":popover-open")).toBe(true);
-    expect(panel.checkVisibility()).toBe(true);
-    expect(frame.contains(panel)).toBe(false);
-    expect(pane.contains(panel)).toBe(true);
-    expect(panel.getAttribute("role")).toBe("dialog");
-    const bounds = panel.getBoundingClientRect();
-    const paneBounds = pane.getBoundingClientRect();
-    expect(bounds.width).toBe(300);
-    expect(bounds.height).toBeGreaterThan(40);
-    expect(bounds.left).toBeGreaterThanOrEqual(paneBounds.left);
-    expect(bounds.right).toBeLessThanOrEqual(paneBounds.right);
-    expect(bounds.top).toBeGreaterThanOrEqual(source.getBoundingClientRect().bottom);
-    expect(bounds.bottom).toBeLessThanOrEqual(paneBounds.bottom);
-    const close = panel.querySelector<HTMLButtonElement>(".chat-details__toolbar button")!;
-    expect(close.checkVisibility()).toBe(true);
-    expect(close.getAttribute("aria-label")).toBe("Close details");
-    close.focus();
-    close.click();
-    flush();
-    expect(panel.matches(":popover-open")).toBe(false);
-    expect(document.activeElement).toBe(source);
-    open(source);
-    flush();
-    close.focus();
-    document.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-    );
-    flush();
-    expect(panel.matches(":popover-open")).toBe(false);
-    expect(document.activeElement).toBe(source);
-  });
-
   it("keeps its child menu open through chat updates and closes Details after it closes", async () => {
     const { trigger, panel, progress, updateChat } = await fixture();
     trigger.click();
@@ -848,7 +786,6 @@ describe("chat Details presentation", () => {
         },
       }),
       700,
-      false,
       "desktop",
     );
     const togglePanel = () => {

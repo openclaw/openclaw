@@ -106,10 +106,9 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
       .flatMap((column) => column.panels)
       .find((entry) => entry.slot === slot);
     if (detail.open && panel && typeof detail.expanded === "boolean") {
-      layout =
-        detail.expanded && panel.id !== layout.mainPanelId
-          ? toggleSidebarPanelExpanded(layout, panel.id)
-          : setSidebarExpanded(layout, detail.expanded);
+      layout = detail.expanded
+        ? toggleSidebarPanelExpanded(layout, panel.id)
+        : setSidebarExpanded(layout, detail.expanded);
     }
     options.updateSidebarLayout(layout);
     if (detail.open) {
@@ -167,10 +166,9 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
       delete panel.portalId;
     }
     if (panel && typeof detail?.expanded === "boolean") {
-      layout =
-        detail.expanded && panel.id !== layout.mainPanelId
-          ? toggleSidebarPanelExpanded(layout, panel.id)
-          : setSidebarExpanded(layout, detail.expanded);
+      layout = detail.expanded
+        ? toggleSidebarPanelExpanded(layout, panel.id)
+        : setSidebarExpanded(layout, detail.expanded);
     }
     if (slot === "terminal") {
       const intent = terminalToggleIntent(event, resolveChatAgentId(owner.state));

@@ -25,12 +25,8 @@ export function sidebarDock(layout: SidebarLayout): SidebarDock {
   return layout.dock === "bottom" || layout.dock === "left" ? layout.dock : "right";
 }
 
-export function sidebarMainPanel(layout: SidebarLayout): SidebarPanel | undefined {
-  return layout.columns[0]?.panels.find((panel) => panel.id === layout.mainPanelId);
-}
-
 export function sidebarSidePanels(layout: SidebarLayout): SidebarPanel[] {
-  return layout.columns[0]?.panels.filter((panel) => panel.id !== layout.mainPanelId) ?? [];
+  return layout.columns[0]?.panels ?? [];
 }
 
 export function sidebarActivePanel(layout: SidebarLayout): SidebarPanel | undefined {
@@ -41,7 +37,7 @@ export function isSidebarSlotVisible(layout: SidebarLayout, slot: SidebarSlotId)
   if (layout.expanded && layout.expandedSide) {
     return layout.open === true && sidebarActivePanel(layout)?.slot === slot;
   }
-  if ((sidebarMainPanel(layout)?.slot ?? "conversation") === slot) {
+  if (slot === "conversation") {
     return true;
   }
   return layout.open === true && !layout.expanded && sidebarActivePanel(layout)?.slot === slot;
@@ -89,7 +85,6 @@ export function initializeBrowserSidebarWidth(
     !layout.open ||
     layout.expanded ||
     sidebarDock(layout) === "bottom" ||
-    (sidebarMainPanel(layout)?.slot ?? "conversation") !== "conversation" ||
     sidebarActivePanel(layout)?.slot !== "browser" ||
     !Number.isFinite(availableWidth) ||
     availableWidth < SIDEBAR_NARROW_BREAKPOINT_PX ||

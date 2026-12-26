@@ -30,7 +30,6 @@ import {
   type ChatDetailsElements,
 } from "./components/chat-details-geometry.ts";
 import type { SidebarRegionCallbacks } from "./components/chat-sidebar-region-types.ts";
-import { resolveAssistantDisplayAvatar } from "./components/chat-welcome.ts";
 import { resolveChatLinkFaviconFetcher } from "./link-favicon-loader.ts";
 import {
   SIDEBAR_NARROW_BREAKPOINT_PX,
@@ -38,13 +37,10 @@ import {
   closeSidebarNewTab,
   replaceSidebarNewTab,
   finishSidebarCloseAll,
-  promoteSidebarPanel,
   setSidebarDock,
   activatePanel,
   sidebarActivePanel,
-  sidebarMainPanel,
   sidebarSidePanels,
-  setSidebarExpanded,
   isSidebarSlotVisible,
   reorderPanel,
   toggleSidebarPanelExpanded,
@@ -355,14 +351,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         }
       : { ...sessionWorkspace, onScrollPortRef: this.mobileScrollFades.register };
     const desktopPanel = savedLayout.columns[0]?.panels.find((panel) => panel.slot === "desktop");
-    const desktopIsMain = desktopPanel !== undefined && desktopPanel.id === savedLayout.mainPanelId;
     const desktopExpanded =
       savedLayout.expanded === true &&
-      (desktopIsMain
-        ? !savedLayout.expandedSide
-        : savedLayout.expandedSide === true &&
-          desktopPanel !== undefined &&
-          savedLayout.columns[0]?.activePanelId === desktopPanel.id);
+      savedLayout.expandedSide === true &&
+      desktopPanel !== undefined &&
+      savedLayout.columns[0]?.activePanelId === desktopPanel.id;
     const panelDefinitions = sidebarPanelDefinitions({
       onScrollPortRef: this.mobileScrollFades.register,
       paneId: this.paneId,
@@ -385,12 +378,9 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       themeMode: this.context.theme.resolvedMode,
       agentId: currentAgentId,
       browserPresented: slotPresentation("browser", "active"),
-      browserTabsInHeader: sidebarMainPanel(sidebarLayout)?.slot !== "browser",
       linkReaders: availableLinkReaders(this.context.gateway.snapshot),
       linkReaderPresented: slotPresentation("link-reader"),
-      linkReaderTabsInHeader: sidebarMainPanel(sidebarLayout)?.slot !== "link-reader",
       onCloseLinkReader: () => closePanelSlot("link-reader"),
-      terminalTabsInHeader: sidebarMainPanel(sidebarLayout)?.slot !== "terminal",
       onCloseTerminal: () => closePanelSlot("terminal"),
       browserRefreshOnPresentation: !this.pendingPanelToggles.requests.has("browser"),
       preferredBrowserTab: [...latestBrowserTabs.values()].at(-1),
@@ -398,14 +388,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       desktopPresented,
       desktopExpanded,
       onToggleDesktopExpanded: () => {
-        if (!desktopPanel) {
-          return;
-        }
-        if (desktopIsMain) {
-          state.updateSidebarLayout(setSidebarExpanded(savedLayout, !desktopExpanded), {
-            dashboardPresentation: "personal",
-          });
-        } else {
+        if (desktopPanel) {
           nativeCallbacks.togglePanelExpanded(desktopPanel.id);
         }
       },
@@ -496,8 +479,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         }
         state.updateSidebarActivePanel(panelId);
       },
-      promotePanel: (panelId) =>
-        state.updateSidebarLayout(promoteSidebarPanel(savedLayout, panelId)),
       togglePanelExpanded: (panelId) => {
         state.updateSidebarLayout(toggleSidebarPanelExpanded(savedLayout, panelId), {
           dashboardPresentation: "personal",
@@ -509,10 +490,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       setDock: (dock) =>
         state.updateSidebarLayout(setSidebarDock(savedLayout, dock), { geometryOnly: true }),
       closeSlot: (slot) => {
-        if (slot === "conversation") {
-          this.setChatSidePanelOpen(false, savedLayout);
-          return;
-        }
         if (slot === "discussion") {
           this.sessionDiscussion.forgetOpenUrl(state.sessionKey.trim());
         }
@@ -644,10 +621,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       presentation: this.compact || this.subagentReader ? undefined : this.sessionPresentation,
       mobileHost,
       externalPanelsToggle,
-      conversationTab: {
-        label: chatProps.assistantName,
-        avatar: resolveAssistantDisplayAvatar(chatProps),
-      },
+      headerLabel: paneHeader?.header.agent?.name ?? paneHeader?.header.title,
       get availableWidth() {
         return paneWidth();
       },

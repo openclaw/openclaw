@@ -13,13 +13,7 @@ import {
   getPaneTestRuntime,
 } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
-import {
-  ensureSidebarConversation,
-  isSidebarSlotVisible,
-  openSlot,
-  promoteSidebarPanel,
-  sidebarMainPanel,
-} from "./sidebar-layout.ts";
+import { isSidebarSlotVisible, openSlot, toggleSidebarPanelExpanded } from "./sidebar-layout.ts";
 import { insertPane, singlePaneLayout } from "./split-layout.ts";
 
 const panelCases = [
@@ -86,12 +80,10 @@ describe("chat pane sidebar toggles", () => {
     });
     const { pane } = shortcutPane();
     pane.routeFace = "chat";
-    const layout = ensureSidebarConversation(openSlot({ columns: [] }, "dashboard"));
-    const dashboard = layout.columns[0]!.panels.find((panel) => panel.slot === "dashboard")!;
-    const saved = { ...promoteSidebarPanel(layout, dashboard.id), open: true, expanded: true };
+    const saved = toggleSidebarPanelExpanded(openSlot({ columns: [] }, "dashboard"));
     const restored = pane.restorePaneSidebarLayout(saved);
     expect(restored).toMatchObject({ open: false, expanded: false });
-    expect(sidebarMainPanel(restored)?.slot).toBe("conversation");
+    expect(restored.expandedSide).toBeUndefined();
     expect(saved.expanded).toBe(true);
     pane.routeFace = "dashboard";
     expect(pane.restorePaneSidebarLayout(saved)).toBe(saved);

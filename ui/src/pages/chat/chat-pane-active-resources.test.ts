@@ -11,10 +11,8 @@ import { ChatPaneActiveResources, type ActiveResourceOwner } from "./chat-pane-a
 import { normalizeSidebarLayout } from "./sidebar-layout-normalize.ts";
 import {
   closeSlot,
-  ensureSidebarConversation,
   isSidebarSlotVisible,
   openSlot,
-  promoteSidebarPanel,
   sidebarActivePanel,
   type SidebarLayout,
 } from "./sidebar-layout.ts";
@@ -197,7 +195,7 @@ describe("session active resource discovery", () => {
     const f = fixture();
     await f.sync();
     f.setLayout({
-      ...closeSlot(promoteSidebarPanel(f.owner.layout(), "desktop"), "browser"),
+      ...closeSlot(f.owner.layout(), "browser"),
       resourceAutoOpenDismissed: true,
     });
     await f.sync();
@@ -223,26 +221,21 @@ describe("session active resource discovery", () => {
     expect(f.commit).toHaveBeenCalledOnce();
   });
 
-  it.each(["after-resource-swap", "focused-workspace"])(
+  it.each(["after-resource-close", "focused-workspace"])(
     "discovers resources while preserving the %s layout",
     async (kind) => {
       const f = fixture();
       const workspace = kind.endsWith("workspace");
-      let layout = workspace
+      const layout = workspace
         ? openSlot(f.owner.layout(), "workspace")
-        : ensureSidebarConversation(f.owner.layout());
-      if (kind === "after-resource-swap") {
-        layout = closeSlot(promoteSidebarPanel(openSlot(layout, "desktop"), "desktop"), "desktop");
-      }
+        : closeSlot(openSlot(f.owner.layout(), "desktop"), "desktop");
       f.setLayout(
         workspace
           ? { ...layout, expanded: true, expandedSide: true }
           : normalizeSidebarLayout({ ...layout, open: false }),
       );
       await f.sync();
-      expect(f.slots().toSorted()).toEqual(
-        workspace ? ["desktop", "workspace"] : ["conversation", "desktop"],
-      );
+      expect(f.slots().toSorted()).toEqual(workspace ? ["desktop", "workspace"] : ["desktop"]);
       if (kind === "focused-workspace") {
         expect(isSidebarSlotVisible(f.owner.layout(), "workspace")).toBe(true);
         expect(isSidebarSlotVisible(f.owner.layout(), "conversation")).toBe(false);

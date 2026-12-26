@@ -24,10 +24,9 @@ import {
   openSidebarNewTab,
   closeSidebarNewTab,
   closeSlot,
-  promoteSidebarPanel,
   setSidebarOpen,
   setSidebarDock,
-  setSidebarExpanded,
+  toggleSidebarPanelExpanded,
   SIDEBAR_GEOMETRY_COMMIT_EVENT,
   type SidebarLayout,
   type SidebarSlotId,
@@ -192,38 +191,6 @@ describe("chat sidebar region", () => {
     expect(region.callbacks?.togglePanelExpanded).toHaveBeenCalledOnce();
   });
 
-  it("updates the conversation tab identity without relabeling other panels or their controls", async () => {
-    const layout = slots("dashboard", "workspace");
-    const dashboard = layout.columns[0]!.panels.find((panel) => panel.slot === "dashboard")!;
-    const region = await createRegion(promoteSidebarPanel(layout, dashboard.id));
-    const tab = '.tabstrip-tab[data-tab-value="conversation"]';
-    const label = () => query(region, `${tab} .tabstrip-tab__label`)?.textContent;
-    expect(label()).toBe("Chat");
-
-    const rename = (name: string, id: string, textAvatar: string) =>
-      update(region, { conversationTab: { label: name, avatar: { id, textAvatar } } });
-    await rename("Research assistant", "research-assistant", "🦉");
-    expect(label()).toBe("Research assistant");
-    expect(query(region, tab)?.title).toBe("Research assistant");
-    const avatar = () =>
-      query(region, `${tab} .identity-avatar__text`)?.getAttribute("data-avatar");
-    expect(avatar()).toBe("🦉");
-    expect(query(region, 'button[aria-label="Close Chat"]')).not.toBeNull();
-    expect(
-      [...root(region).querySelectorAll(".tabstrip-tab__label")].map((node) => node.textContent),
-    ).toContain("Files");
-
-    await rename("", "research-assistant", "🦉");
-    expect(label()).toBe("Chat");
-    expect(query(region, tab)?.title).toBe("Chat");
-
-    await rename("Planning assistant", "planning-assistant", "🦊");
-    expect(label()).toBe("Planning assistant");
-    expect(avatar()).toBe("🦊");
-    await update(region, { conversationTab: undefined });
-    expect(label()).toBe("Chat");
-  });
-
   it("coalesces unchanged geometry and retires disconnected measurements", async () => {
     fakeAnimationFrames();
     const region = await createRegion();
@@ -333,19 +300,6 @@ describe("chat sidebar region", () => {
     nativeClose();
     await waitForSolid(() => expect(mobileHost().open).toBe(false));
     expect(region.layout.newTab).toBeUndefined();
-  });
-
-  it("uses current main/side roles and closes through the conversation owner", async () => {
-    const layout = promoteSidebarPanel(slots("conversation", "detail"), "detail");
-    const region = await createRegion(layout);
-    const main = query(region, '[data-panel-slot="detail"]')!;
-    pointerFocus(main);
-    nativeClose(false);
-    const conversation = query(region, ".sidebar-region__primary")!;
-    conversation.dataset.region = "side";
-    pointerFocus(conversation);
-    nativeClose();
-    expect(region.callbacks!.closeSlot).toHaveBeenCalledExactlyOnceWith("conversation");
   });
 
   it("routes native Browser focus by its presentation scope, not stale page focus", async () => {
@@ -584,14 +538,14 @@ describe("chat sidebar region", () => {
     root(region).querySelector<HTMLButtonElement>('button[aria-label="Close Review"]')!.click();
     expect(region.callbacks?.closeSlot).toHaveBeenCalledWith("detail");
     await update(region, {
-      layout: setSidebarExpanded(promoteSidebarPanel(region.layout, "detail"), true),
+      layout: toggleSidebarPanelExpanded(region.layout, "detail"),
     });
     expect(query(region, '[data-region-header="main"]')).toBeNull();
     expect(
       Array.from(root(region).querySelectorAll(".tabstrip-tab__label"), (node) =>
         node.textContent?.trim(),
       ),
-    ).toEqual(["Chat"]);
+    ).toEqual(["Review"]);
   });
 
   it("docks and resizes the same panel across left, right, and bottom layouts", async () => {

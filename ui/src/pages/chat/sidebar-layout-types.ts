@@ -33,7 +33,6 @@ export type SidebarColumn = {
 export type SidebarLayout = {
   columns: SidebarColumn[];
   newTab?: { id: string; index: number; returnPanelId?: string };
-  mainPanelId?: string;
   dock?: SidebarDock;
   open?: boolean;
   expanded?: boolean;

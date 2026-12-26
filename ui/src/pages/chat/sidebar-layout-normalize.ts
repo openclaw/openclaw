@@ -24,7 +24,6 @@ function normalizeSlotId(value: unknown): SidebarSlotId | null {
     value === "link-reader" ||
     value === "companion" ||
     value === "context" ||
-    value === "conversation" ||
     value === "dashboard" ||
     value === "desktop" ||
     value === "detail" ||
@@ -117,25 +116,13 @@ export function normalizeSidebarLayout(value: unknown): SidebarLayout {
         ? clampHeight(rawColumn.height)
         : height;
   }
-  let conversation = panels.find((panel) => panel.slot === "conversation");
-  if (value.mainPanelId === undefined && value.expanded === true && value.open !== false) {
-    mainPanelId = panels.find((panel) => panel.id === activePanelId)?.id ?? panels[0]?.id;
-  }
-  if (mainPanelId || conversation || requestedMainId !== undefined || value.expanded === true) {
-    if (!conversation) {
-      conversation = {
-        id: uniqueId("conversation", usedPanelIds),
-        slot: "conversation",
-      };
-      panels.push(conversation);
-    }
-    mainPanelId ??= conversation.id;
-  }
-  const activeSidePanel =
-    panels.find((panel) => panel.id === activePanelId && panel.id !== mainPanelId) ??
-    (conversation && conversation.id !== mainPanelId
-      ? conversation
-      : panels.find((panel) => panel.id !== mainPanelId));
+  const formerMain = panels.find((panel) => panel.id === mainPanelId);
+  const selected = panels.find((panel) => panel.id === activePanelId);
+  const sideAlone = value.expanded === true && value.expandedSide === true && value.open !== false;
+  const mainAlone =
+    formerMain !== undefined && !sideAlone && (value.expanded === true || value.open === false);
+  const activeSidePanel = (sideAlone ? selected : undefined) ?? formerMain ?? selected ?? panels[0];
+  const expandedSide = mainAlone || (sideAlone && Boolean(formerMain ? selected : columnId));
   const columns =
     columnId || panels.length > 0 || value.open === true
       ? [
@@ -152,21 +139,16 @@ export function normalizeSidebarLayout(value: unknown): SidebarLayout {
       : [];
   return {
     columns,
-    ...(mainPanelId ? { mainPanelId } : {}),
     dock: value.dock === "bottom" || value.dock === "left" ? value.dock : "right",
-    open: typeof value.open === "boolean" ? value.open : columns.length > 0,
-    expanded: value.expanded === true,
+    open:
+      Boolean(formerMain) || (typeof value.open === "boolean" ? value.open : columns.length > 0),
+    expanded: value.expanded === true || mainAlone,
     ...(value.dashboardPresentationOverride === null ||
     value.dashboardPresentationOverride === "split" ||
     value.dashboardPresentationOverride === "expanded"
       ? { dashboardPresentationOverride: value.dashboardPresentationOverride }
       : {}),
-    ...(value.expanded === true &&
-    value.expandedSide === true &&
-    value.open !== false &&
-    (activeSidePanel || columnId)
-      ? { expandedSide: true }
-      : {}),
+    ...(expandedSide ? { expandedSide: true } : {}),
     ...(value.resourceAutoOpenDismissed === true ? { resourceAutoOpenDismissed: true } : {}),
   };
 }

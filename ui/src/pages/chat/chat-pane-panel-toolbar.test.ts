@@ -18,10 +18,8 @@ import {
 } from "./components/chat-pane-header.test-support.ts";
 import type { SidebarPanelDefinition } from "./components/chat-sidebar-region-types.ts";
 import {
-  ensureSidebarConversation,
   openSlot,
-  promoteSidebarPanel,
-  setSidebarExpanded,
+  toggleSidebarPanelExpanded,
   setSidebarOpen,
   isSidebarSlotVisible,
 } from "./sidebar-layout.ts";
@@ -74,7 +72,7 @@ it("opens Discussion in the current presentation after a retained desktop header
     "session.discussion.open",
   ]);
   pane.sessionDiscussion.record(state.sessionKey, "available");
-  state.sidebarLayout = ensureSidebarConversation({ columns: [] });
+  state.sidebarLayout = { columns: [] };
   const workspace = createPaneHeaderWorkspaceFixture(state);
   const row = { key: state.sessionKey, kind: "direct" as const, updatedAt: 0 };
   const definitions = sidebarPanelDefinitions();
@@ -107,7 +105,7 @@ it.each([
   { slot: "dashboard", mode: "expanded" },
   { slot: "dashboard", mode: "closed" },
 ] as const)(
-  "retains $slot main when Panels toggles from $mode and reopens offline",
+  "retains $slot when Panels toggles from $mode and reopens offline",
   ({ slot, mode }) => {
     const { pane, state } = createToolbarPane();
     const definitions: SidebarPanelDefinition[] = [
@@ -122,12 +120,9 @@ it.each([
         empty: { description: "No notes" },
       },
     ];
-    state.sidebarLayout = promoteSidebarPanel(
-      openSlot(ensureSidebarConversation({ columns: [] }), slot),
-      slot,
-    );
+    state.sidebarLayout = openSlot({ columns: [] }, slot);
     if (mode === "expanded") {
-      state.sidebarLayout = setSidebarExpanded(state.sidebarLayout, true);
+      state.sidebarLayout = toggleSidebarPanelExpanded(state.sidebarLayout);
     } else if (mode === "closed") {
       state.sidebarLayout = setSidebarOpen(state.sidebarLayout, false);
     }
@@ -150,7 +145,6 @@ it.each([
             presentation: true,
             mobile: false,
             setRef: () => {},
-            externalTrigger: true,
             conversationVisible: isSidebarSlotVisible(state.sidebarLayout, "conversation"),
           },
         ),
@@ -164,9 +158,6 @@ it.each([
     )!;
     expect(container.querySelectorAll(".chat-pane__header")).toHaveLength(1);
     expect(trigger).not.toBeNull();
-    expect(container.querySelectorAll(".chat-pane__chat-toggle")).toHaveLength(
-      slot === "dashboard" ? 0 : 1,
-    );
     expect(trigger.getAttribute("aria-expanded")).toBe(mode === "split" ? "true" : "false");
     if (mode !== "split") {
       trigger.click();
@@ -184,7 +175,7 @@ it.each([
     trigger.click();
     flush();
     expect(state.sidebarLayout.open).toBe(true);
-    expect(state.sidebarLayout.mainPanelId).toBe(slot);
+    expect(isSidebarSlotVisible(state.sidebarLayout, slot)).toBe(true);
     expect(state.sidebarLayout.columns).toEqual(columns);
     expect(isSidebarSlotVisible(state.sidebarLayout, "conversation")).toBe(true);
   },
@@ -241,24 +232,4 @@ it("retains focused session menu controls through header refresh and restores fo
   expect(document.activeElement).toBe(trigger);
   expect(focusAtSplit).toEqual([trigger]);
   expect(onSplitRight).toHaveBeenCalledExactlyOnceWith("pane-1");
-});
-
-it("renders a native external link in the main panel header", () => {
-  const panelDefinitions = sidebarPanelDefinitions();
-  panelDefinitions.find((definition) => definition.slot === "workspace")!.headerLink = {
-    href: "https://example.test/panel",
-    label: "Open panel",
-  };
-  const mounted = mountChatPaneHeader([], {
-    sidebarLayout: promoteSidebarPanel(openSlot({ columns: [] }, "workspace"), "workspace"),
-    panelDefinitions,
-    panelActionDestinations: { main: true, side: false },
-  });
-  onTestFinished(mounted.unmount);
-  const link = mounted.container.querySelector<HTMLAnchorElement>('a[aria-label="Open panel"]')!;
-  expect(link).not.toBeNull();
-  expect(link.href).toBe("https://example.test/panel");
-  expect(link.target).toBe("_blank");
-  expect(link.rel).toBe("noopener");
-  expect(link.closest(".chat-pane__header")).not.toBeNull();
 });

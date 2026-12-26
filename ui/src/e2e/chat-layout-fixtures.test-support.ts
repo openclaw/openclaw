@@ -51,7 +51,7 @@ export function dashboardLayout(
     ],
     open: true,
     expanded,
-    ...(expanded ? { mainPanelId: panelId } : {}),
+    ...(expanded ? { expandedSide: true } : {}),
   };
 }
 

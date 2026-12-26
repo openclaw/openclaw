@@ -419,8 +419,8 @@ suite.define(() => {
         await expect.poll(() => page.locator(".sidebar-region--expanded").count()).toBe(0);
         await task.locator(".chat-thread").waitFor();
         await selectChatLayoutAction(page, "Minimize side panel");
-        await page.locator(".board-session-surface").waitFor();
-        await task.locator(".chat-thread").waitFor({ state: "hidden" });
+        await page.locator(".board-session-surface").waitFor({ state: "hidden" });
+        await task.locator(".chat-thread").waitFor();
 
         await page.setViewportSize({ width: 390, height: 844 });
         await page.goto(`${suite.server.baseUrl}dashboards`);

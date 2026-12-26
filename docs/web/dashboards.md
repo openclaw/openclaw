@@ -26,9 +26,8 @@ choices stay in the browser.
 
 | Control                                                   | Effect                                                                 |
 | --------------------------------------------------------- | ---------------------------------------------------------------------- |
-| **Swap** (task toolbar)                                   | Exchange the main view and the active side-panel tab.                  |
 | **Layout** (task toolbar)                                 | Move the side panel left, right, or below. Drag the divider to resize. |
-| **Focus** (task toolbar)                                  | Give the main view the full area.                                      |
+| **Focus** (task toolbar)                                  | Give the chat the full area.                                           |
 | **Expand** (beside **×**), or click the **Dashboard** tab | Give the side-panel tab the full area.                                 |
 | **Restore split**                                         | Return to the earlier layout.                                          |
 

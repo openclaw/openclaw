@@ -656,12 +656,7 @@ openclaw-board-widget-cell {
   padding-left: 16px;
 }
 
-:is(
-    .sidebar-region--expanded,
-    .sidebar-region:not(.sidebar-region--open),
-    .sidebar-region [data-region="main"],
-    .board-document__content
-  )
+:is(.sidebar-region--expanded, .sidebar-region:not(.sidebar-region--open), .board-document__content)
   openclaw-board-view:has(> .board-view--single-full-width),
 .board-session-surface__board > openclaw-board-view:has(> .board-view--plugin-page) {
   padding: 0;

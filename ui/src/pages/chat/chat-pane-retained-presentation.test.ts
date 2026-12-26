@@ -53,12 +53,7 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
-import {
-  isSidebarSlotVisible,
-  openSlot,
-  promoteSidebarPanel,
-  sidebarMainPanel,
-} from "./sidebar-layout.ts";
+import { isSidebarSlotVisible, openSlot } from "./sidebar-layout.ts";
 
 describe("chat pane retained presentation lifecycle", () => {
   afterEach(() => {
@@ -615,10 +610,7 @@ describe("chat pane retained presentation lifecycle", () => {
         client,
         sessions: createSessionCapabilityFixture(),
       });
-      const layout = promoteSidebarPanel(
-        openSlot(openSlot({ columns: [] }, "workspace"), "terminal"),
-        "terminal",
-      );
+      const layout = openSlot(openSlot({ columns: [] }, "workspace"), "terminal");
       patchSettings({ sidebarSessionLayouts: { [state.sessionKey]: layout } });
       const presentation = pane as TestChatPane & {
         compact: boolean;
@@ -629,9 +621,6 @@ describe("chat pane retained presentation lifecycle", () => {
       pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, phase: "reconnecting" });
 
       expect(state.sidebarLayout.columns[0]?.panels).toEqual(layout.columns[0]?.panels);
-      expect(sidebarMainPanel(state.sidebarLayout)?.slot).toBe(
-        compact ? "conversation" : "terminal",
-      );
       expect(state.sidebarLayout.open).toBe(!compact);
       expect(isSidebarSlotVisible(state.sidebarLayout, "terminal")).toBe(!compact);
       expect(isSidebarSlotVisible(state.sidebarLayout, "conversation")).toBe(true);

@@ -81,7 +81,7 @@ suite.define(() => {
           await expect.poll(() => composerA.isDisabled()).toBe(true);
         }
         if (!composerVisible) {
-          await paneA.locator('[data-panel-slot="dashboard"][data-region="main"]').waitFor();
+          await paneA.locator('[data-panel-slot="dashboard"][data-region="side"]').waitFor();
           await expect.poll(() => composerA.isVisible()).toBe(false);
         }
         if (editable) {

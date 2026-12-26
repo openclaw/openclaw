@@ -16,9 +16,8 @@ import {
   closeSlot,
   fitSidebarLayout,
   openSlot,
-  ensureSidebarConversation,
-  promoteSidebarPanel,
   isSidebarNewTabActive,
+  setSidebarOpen,
   type SidebarLayout,
 } from "./sidebar-layout.ts";
 
@@ -49,18 +48,12 @@ export function presentMobileSidebarLayout(
   layout: SidebarLayout,
   mobile: ChatMobileHost,
 ): SidebarLayout {
-  const next = ensureSidebarConversation(layout);
-  const conversation = next.columns[0]!.panels.find((panel) => panel.slot === "conversation")!;
-  const shown =
-    next.mainPanelId === conversation.id ? next : promoteSidebarPanel(next, conversation.id);
+  const shown = setSidebarOpen(layout, true);
+  shown.columns[0] = { ...shown.columns[0]! };
   const panels = layout.columns[0]?.panels;
   const selected =
-    panels?.find(
-      (panel) => panel.slot === mobile.destination.slot && panel.slot !== "conversation",
-    ) ??
-    panels?.find(
-      (panel) => panel.id === layout.columns[0]?.activePanelId && panel.slot !== "conversation",
-    );
+    panels?.find((panel) => panel.slot === mobile.destination.slot) ??
+    panels?.find((panel) => panel.id === layout.columns[0]?.activePanelId);
   if (!mobile.destination.slot && isSidebarNewTabActive(layout)) {
     shown.columns[0]!.activePanelId = layout.newTab!.id;
   } else if (selected) {

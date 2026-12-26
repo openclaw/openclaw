@@ -4,7 +4,6 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { createBoardWidget } from "../lib/board/widget.test-support.ts";
 import { isChatHistoryState } from "../lib/protocol-validators.generated/history-state.js";
-import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import {
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
@@ -111,14 +110,13 @@ suite.define(() => {
             .frameLocator("iframe")
             .getByText("All systems ready")
             .waitFor();
-          await selectChatLayoutAction(page, /^Swap /);
           await expect
             .poll(() =>
               page
                 .locator("openclaw-board-view")
                 .evaluate((view) => view.closest("[data-region]")?.getAttribute("data-region")),
             )
-            .toBe("main");
+            .toBe("side");
           const readSnapshots = () =>
             page.evaluate(async () => {
               const boot = Object.keys(localStorage).some((key) =>
@@ -292,8 +290,8 @@ suite.define(() => {
                 title,
                 empty: false,
                 board: true,
-                boardRegion: "main",
-                transcriptRegion: "side",
+                boardRegion: "side",
+                transcriptRegion: "main",
               });
               if (!delayTranscriptValidation) {
                 expect(transcript).toBe(true);

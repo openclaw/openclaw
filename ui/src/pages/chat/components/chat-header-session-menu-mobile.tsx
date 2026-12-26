@@ -74,7 +74,6 @@ export function createHeaderMenuPresentation(
     <Show when={view()?.kind === "mobile"}>
       <ChatPaneLayoutHeaderActions
         model={model()!}
-        omitMain={view()?.header.panelActionDestinations?.main}
         omitSide={view()?.header.panelActionDestinations?.side}
       />
     </Show>
