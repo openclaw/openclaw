@@ -195,10 +195,10 @@ it.each([
   const projectRoot = path.join(stateDir, "registered-project");
   if (scopedOperator) {
     execFileSync("git", ["init", "--quiet", projectRoot]);
-    execFileSync("git", [
-      ...["-C", projectRoot, "-c", "user.name=Test", "-c", "user.email=test@example.test"],
-      ...["commit", "--quiet", "--allow-empty", "--message", "Initial"],
-    ]);
+    const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test"];
+    execFileSync("git", [...identity, "commit", "--quiet", "--allow-empty", "-m", "Initial"], {
+      cwd: projectRoot,
+    });
   }
   const project = scopedOperator ? await registerProjectRegistry({ path: projectRoot }) : undefined;
   const toolDefaults = {
