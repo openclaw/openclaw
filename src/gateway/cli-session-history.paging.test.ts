@@ -516,18 +516,22 @@ it("reads only the new part of Claude's file when it grows, and all of it when i
       const call = [{ type: "tool_use", id: "tool-1", name: "Bash", input: {} }];
       const result = [{ type: "tool_result", tool_use_id: "tool-1", content: "done" }];
       const resultRow = native("tool-result", result, 1008, "user");
+      const importedResult = () =>
+        imports.mock.calls
+          .map(([message]) => (message as { content?: unknown }).content)
+          .flatMap((content) => (Array.isArray(content) ? content : []))
+          .find((block) => block.tool_use_id === "tool-1");
       const beforeCall = turns("tools", 36);
       await fs.writeFile(
         filePath,
         `${beforeCall}${native("tool-call", call, 1007)}\n${resultRow}\n`,
       );
       await read();
-      expect(JSON.stringify(imports.mock.calls)).toContain("Bash");
+      expect(importedResult()).toMatchObject({ name: "Bash" });
       const longer = native("longer", "longer ".padEnd(1024, "x"), 1009);
       await fs.writeFile(filePath, `${beforeCall}${resultRow}\n${longer}\n`);
       expect((await read()).imported).toBeLessThan(15);
-      expect(JSON.stringify(imports.mock.calls)).toContain("tool-1");
-      expect(JSON.stringify(imports.mock.calls)).not.toContain("Bash");
+      expect(importedResult()).toEqual({ ...result[0], is_error: false });
     });
   });
 });
