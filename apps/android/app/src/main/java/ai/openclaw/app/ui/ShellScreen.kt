@@ -168,30 +168,6 @@ fun ShellScreen(
       val chatSessionKey by viewModel.chatSessionKey.collectAsState()
       val gatewayConnectionDisplay by viewModel.gatewayConnectionDisplay.collectAsState()
 
-      // Android restores this shell (including the open tab) after ending the app in
-      // the background, but the chat session itself restarts as "main". Save the last
-      // chat selection alongside the shell and restore it once on entry, then keep it
-      // updated (including switching back to "main") for the next process death.
-      var lastChatSessionKey by rememberSaveable { mutableStateOf<String?>(null) }
-      var lastChatOwnerAgentId by rememberSaveable { mutableStateOf<String?>(null) }
-      var lastChatRestoreAttempted by remember { mutableStateOf(false) }
-      LaunchedEffect(Unit) {
-        val restoredKey = lastChatSessionKey
-        if (
-          restoredKey != null &&
-            (restoredKey != chatSessionKey || lastChatOwnerAgentId != chatSessionOwnerAgentId)
-        ) {
-          viewModel.switchChatSession(restoredKey, lastChatOwnerAgentId)
-        }
-        lastChatRestoreAttempted = true
-      }
-      LaunchedEffect(chatSessionKey, chatSessionOwnerAgentId) {
-        if (lastChatRestoreAttempted) {
-          lastChatSessionKey = chatSessionKey
-          lastChatOwnerAgentId = chatSessionOwnerAgentId
-        }
-      }
-
       LaunchedEffect(requestedHomeDestination) {
         val destination = requestedHomeDestination ?: return@LaunchedEffect
         // HomeDestination is a one-shot command from launch intents and settings

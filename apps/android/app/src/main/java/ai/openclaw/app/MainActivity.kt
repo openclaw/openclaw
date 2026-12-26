@@ -20,6 +20,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -61,6 +62,14 @@ class MainActivity : AppCompatActivity() {
 
     setContent {
       var activeViewModel by remember { mutableStateOf<MainViewModel?>(null) }
+      // Last open chat, saved across process death. Restored below, before
+      // activateViewModel routes the launch intent, so a tapped notification or a
+      // shared text is handled in (or overrides) the restored chat instead of the
+      // shell switching chats afterwards and overruling it. The gateway id guards
+      // against applying one gateway's session key to another.
+      var lastChatGatewayId by rememberSaveable { mutableStateOf<String?>(null) }
+      var lastChatSessionKey by rememberSaveable { mutableStateOf<String?>(null) }
+      var lastChatOwnerAgentId by rememberSaveable { mutableStateOf<String?>(null) }
 
       LaunchedEffect(Unit) {
         withFrameNanos { }
@@ -69,6 +78,9 @@ class MainActivity : AppCompatActivity() {
         }
         val readyViewModel = viewModel
         screenshotScene?.let(readyViewModel::enterScreenshotFixtureMode)
+        lastChatSessionKey
+          ?.takeIf { lastChatGatewayId == readyViewModel.activeGatewayStableId.value }
+          ?.let { readyViewModel.switchChatSession(it, lastChatOwnerAgentId) }
         activateViewModel(readyViewModel)
         activeViewModel = readyViewModel
       }
@@ -81,6 +93,16 @@ class MainActivity : AppCompatActivity() {
       } else {
         val appearanceThemeMode by currentViewModel.appearanceThemeMode.collectAsState()
         val appearanceTextScale by currentViewModel.appearanceTextScale.collectAsState()
+        val chatGatewayId by currentViewModel.activeGatewayStableId.collectAsState()
+        val chatSessionKey by currentViewModel.chatSessionKey.collectAsState()
+        val chatOwnerAgentId by currentViewModel.chatSessionOwnerAgentId.collectAsState()
+        // Keep the saved selection current (including switching back to "main")
+        // for the next process death.
+        LaunchedEffect(chatGatewayId, chatSessionKey, chatOwnerAgentId) {
+          lastChatGatewayId = chatGatewayId
+          lastChatSessionKey = chatSessionKey
+          lastChatOwnerAgentId = chatOwnerAgentId
+        }
         OpenClawTheme(themeMode = appearanceThemeMode, textScale = appearanceTextScale) {
           RootScreen(viewModel = currentViewModel)
         }

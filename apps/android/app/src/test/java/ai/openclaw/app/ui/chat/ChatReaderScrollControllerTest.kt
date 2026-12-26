@@ -252,6 +252,31 @@ class ChatReaderScrollControllerTest {
   }
 
   @Test
+  fun savedPlaceFindsItsMessageInANewProcess() {
+    // Message ids are regenerated each process, so the saved reading key cannot
+    // match after death; the saved stable version must find the same message in
+    // both the cached copy (no entryId) and the loaded history copy.
+    val before =
+      timeline(user("user-1"), assistant("before", text = "answer").copy(entryId = "entry"), user("user-2"))
+    val saver = createChatReaderStateSaver("session", before::itemVersion)
+    val reading =
+      ChatReaderState(
+        ownerSessionKey = "session",
+        initialized = true,
+        readingItemKey = "message:before",
+        readingOffset = 40,
+      )
+    val restored = requireNotNull(saver.restore(requireNotNull(with(saver) { SaverScope { true }.save(reading) })))
+    val cached = timeline(user("user-1"), assistant("cached", text = "answer"), user("user-2"))
+    val loaded =
+      timeline(user("user-1"), assistant("loaded", text = "answer").copy(entryId = "entry"), user("user-2"))
+
+    assertEquals("message:cached", chatTimelineItemKey(cached.items[cached.readingIndex(restored)]))
+    assertEquals("message:loaded", chatTimelineItemKey(loaded.items[loaded.readingIndex(restored)]))
+    assertEquals(-1, timeline(user("user-2")).readingIndex(restored))
+  }
+
+  @Test
   fun restoredReaderRebindsRegeneratedMessageIds() {
     val before =
       timeline(

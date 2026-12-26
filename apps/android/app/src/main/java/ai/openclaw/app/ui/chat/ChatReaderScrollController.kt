@@ -48,47 +48,54 @@ internal data class ChatReaderState(
   val latestContentVersion: String? = null,
   val readingItemKey: String? = null,
   val readingOffset: Int = 0,
+  // Stable version of the reading message, resolved at save time: message ids are
+  // regenerated each process, so the saved key alone never matches after death.
+  val readingItemVersion: String? = null,
 )
 
-internal fun createChatReaderStateSaver(expectedSessionKey: String? = null) =
-  listSaver<ChatReaderState, Any>(
-    save = { state ->
-      listOf(
-        state.ownerSessionKey != null,
-        state.ownerSessionKey.orEmpty(),
-        state.initialized,
-        state.followTarget?.name.orEmpty(),
-        state.hasNewerContent,
-        state.latestUserMessageId != null,
-        state.latestUserMessageId.orEmpty(),
-        state.latestUserMessageVersion != null,
-        state.latestUserMessageVersion.orEmpty(),
-        state.latestContentVersion != null,
-        state.latestContentVersion.orEmpty(),
-        state.readingItemKey.orEmpty(),
-        state.readingOffset,
+internal fun createChatReaderStateSaver(
+  expectedSessionKey: String? = null,
+  itemVersion: (String) -> String? = { null },
+) = listSaver<ChatReaderState, Any>(
+  save = { state ->
+    listOf(
+      state.ownerSessionKey != null,
+      state.ownerSessionKey.orEmpty(),
+      state.initialized,
+      state.followTarget?.name.orEmpty(),
+      state.hasNewerContent,
+      state.latestUserMessageId != null,
+      state.latestUserMessageId.orEmpty(),
+      state.latestUserMessageVersion != null,
+      state.latestUserMessageVersion.orEmpty(),
+      state.latestContentVersion != null,
+      state.latestContentVersion.orEmpty(),
+      state.readingItemKey.orEmpty(),
+      state.readingOffset,
+      state.readingItemKey?.let(itemVersion).orEmpty(),
+    )
+  },
+  restore = { saved ->
+    val restored =
+      ChatReaderState(
+        ownerSessionKey = (saved[1] as String).takeIf { saved[0] as Boolean },
+        initialized = saved[2] as Boolean,
+        followTarget =
+          (saved[3] as String).takeIf(String::isNotEmpty)?.let(ChatScrollFollowTarget::valueOf),
+        hasNewerContent = saved[4] as Boolean,
+        latestUserMessageId = (saved[6] as String).takeIf { saved[5] as Boolean },
+        latestUserMessageVersion = (saved[8] as String).takeIf { saved[7] as Boolean },
+        latestContentVersion = (saved[10] as String).takeIf { saved[9] as Boolean },
+        readingItemKey = (saved.getOrNull(11) as? String)?.takeIf(String::isNotEmpty),
+        readingOffset = saved.getOrNull(12) as? Int ?: 0,
+        readingItemVersion = (saved.getOrNull(13) as? String)?.takeIf(String::isNotEmpty),
       )
-    },
-    restore = { saved ->
-      val restored =
-        ChatReaderState(
-          ownerSessionKey = (saved[1] as String).takeIf { saved[0] as Boolean },
-          initialized = saved[2] as Boolean,
-          followTarget =
-            (saved[3] as String).takeIf(String::isNotEmpty)?.let(ChatScrollFollowTarget::valueOf),
-          hasNewerContent = saved[4] as Boolean,
-          latestUserMessageId = (saved[6] as String).takeIf { saved[5] as Boolean },
-          latestUserMessageVersion = (saved[8] as String).takeIf { saved[7] as Boolean },
-          latestContentVersion = (saved[10] as String).takeIf { saved[9] as Boolean },
-          readingItemKey = (saved.getOrNull(11) as? String)?.takeIf(String::isNotEmpty),
-          readingOffset = saved.getOrNull(12) as? Int ?: 0,
-        )
-      // rememberSaveable stores this result in a non-null ChatReaderState, so a saved
-      // place from another session must become a fresh state for this session, never null.
-      restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
-        ?: ChatReaderState(ownerSessionKey = expectedSessionKey)
-    },
-  )
+    // rememberSaveable stores this result in a non-null ChatReaderState, so a saved
+    // place from another session must become a fresh state for this session, never null.
+    restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
+      ?: ChatReaderState(ownerSessionKey = expectedSessionKey)
+  },
+)
 
 internal data class ChatReaderTransition(
   val state: ChatReaderState,
@@ -218,7 +225,8 @@ internal fun rememberChatReaderScrollController(
   val targetTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
   val currentTimeline by rememberUpdatedState(timeline)
   val currentItemIndexOffset by rememberUpdatedState(itemIndexOffset)
-  val readerStateSaver = remember(sessionKey) { createChatReaderStateSaver(sessionKey) }
+  val readerStateSaver =
+    remember(sessionKey) { createChatReaderStateSaver(sessionKey) { currentTimeline.itemVersion(it) } }
   var readerState by
     rememberSaveable(sessionKey, stateSaver = readerStateSaver) {
       mutableStateOf(ChatReaderState(ownerSessionKey = sessionKey))
@@ -294,12 +302,16 @@ internal fun rememberChatReaderScrollController(
   // updates during recreation. Restore a stable row key before resuming observation.
   LaunchedEffect(sessionKey, timeline, historyLoading) {
     if (!restoring || timeline.items.isEmpty()) return@LaunchedEffect
-    val index = timeline.items.indexOfFirst { chatTimelineItemKey(it) == readerState.readingItemKey }
+    val index = timeline.readingIndex(readerState)
     if (index >= 0) {
       navigation
         .launch(this, automatic = true) {
           listState.scrollToItem(index + currentItemIndexOffset, readerState.readingOffset)
         }.join()
+    } else if (!historyLoading) {
+      // Saved row is gone (or was not a message): land at the newest message
+      // instead of leaving the reader uninitialized.
+      applyTransition(initialChatReaderTransition(timeline, ownerSessionKey = sessionKey))
     }
     if (index >= 0 || !historyLoading) restoring = false
   }
@@ -388,6 +400,14 @@ internal fun rememberChatReaderScrollController(
     navigation = navigation,
     nestedScrollConnection = nestedScroll,
   )
+}
+
+// The saved key matches within one process; after process death message ids are
+// regenerated, so fall back to the saved stable message version.
+internal fun ChatTimeline.readingIndex(state: ChatReaderState): Int {
+  val index = items.indexOfFirst { chatTimelineItemKey(it) == state.readingItemKey }
+  if (index >= 0 || state.readingItemVersion == null) return index
+  return items.indexOfFirst { chatTimelineItemVersion(it) == state.readingItemVersion }
 }
 
 internal fun initialChatReaderTransition(

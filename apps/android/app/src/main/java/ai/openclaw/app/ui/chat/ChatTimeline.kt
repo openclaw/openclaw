@@ -418,6 +418,14 @@ internal fun ChatTimeline.containsUserMessageVersion(version: String): Boolean =
     message.role.trim().equals("user", ignoreCase = true) && stableMessageVersion(message) == version
   }
 
+// entryId is stripped so the version matches both the cached copy (no entryId yet)
+// and the loaded history copy of the same message.
+internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? =
+  (item as? ChatTimelineItem.Message)?.message?.let { stableMessageVersion(it.copy(entryId = null)) }
+
+internal fun ChatTimeline.itemVersion(key: String): String? =
+  items.firstOrNull { chatTimelineItemKey(it) == key }?.let(::chatTimelineItemVersion)
+
 internal fun ChatTimeline.withTurnRecap(recap: TurnRecap?): ChatTimeline {
   if (recap == null) return this
   // reverseLayout makes index 0 the newest visual edge. The recap replaces the terminal
