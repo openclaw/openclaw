@@ -34,11 +34,13 @@ export function chatSubmitKey(
   message: string,
   attachments: ChatAttachment[],
   mentions?: readonly HumanMention[],
+  replyToId?: string,
 ): string {
   return JSON.stringify([
     kind,
     host.sessionKey,
     chatAttachmentDraftSignature(message.trim(), attachments, undefined, mentions),
+    replyToId,
   ]);
 }
 

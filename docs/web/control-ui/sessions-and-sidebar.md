@@ -35,8 +35,8 @@ hide or show the list.
 activity link. Their card shows their device and how they connect: **Web**, **App**,
 **Terminal**, or **Command line**.
 
-**Search.** Choose a message excerpt to open the original message. Messages from
-before you cleared the chat open in **Review**. If search fails, try again.
+**Search.** Open messages from excerpts. Messages from before clearing a chat open in **Review**.
+Up to three archived chats appear, with archived message matches last.
 
 **Account menu.** Switch gateways, open **Gateway settings**, choose **Set as
 primary**, or open **Updates**. In the Mac app, Command-click a gateway to open it in
