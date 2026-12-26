@@ -11,9 +11,48 @@ import {
   type ComputerActParams,
   type ScreenSnapshotParams,
 } from "../../plugins/computer-use-contract.js";
-import { openReadinessWindow } from "./computer-readiness-window.js";
+import { markerBits, openReadinessWindow } from "./computer-readiness-window.js";
 import type { GatewayComputerService } from "./computer-service.js";
 import { openNativeReadinessWindow } from "./native-computer-launch.js";
+
+function containsMarker(pixels: Uint8Array, width: number, bits: string) {
+  const rgba = new DataView(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+  const cyan = (i: number) =>
+    rgba.getUint8(i + 3) > 200 &&
+    rgba.getUint8(i) < 100 &&
+    rgba.getUint8(i + 1) > 155 &&
+    rgba.getUint8(i + 2) > 155;
+  for (let row = 0; row < pixels.length; row += width * 4) {
+    let previous = -1;
+    for (let x = 0; x < width; x++) {
+      if (!cyan(row + x * 4)) {
+        continue;
+      }
+      const start = x;
+      while (x + 1 < width && cyan(row + (x + 1) * 4)) {
+        x++;
+      }
+      const center = (start + x) / 2;
+      const pitch = (center - previous) / (bits.length + 1);
+      if (previous >= 0 && pitch >= 2) {
+        let matched = true;
+        for (let bit = 0; bit < bits.length; bit++) {
+          const p = row + 4 * Math.round(previous + (bit + 1) * pitch);
+          const light = rgba.getUint8(p) + rgba.getUint8(p + 1) + rgba.getUint8(p + 2);
+          if (rgba.getUint8(p + 3) < 200 || (bits[bit] === "1" ? light > 300 : light < 465)) {
+            matched = false;
+            break;
+          }
+        }
+        if (matched) {
+          return true;
+        }
+      }
+      previous = center;
+    }
+  }
+  return false;
+}
 
 type Step =
   | "provider"
@@ -152,7 +191,16 @@ export async function checkGatewayComputerReadiness(options: {
       if (!bytes || !format || (await processor.probe(bytes))?.format !== format) {
         throw new Error("Invalid desktop image");
       }
-      await processor.encode(bytes, { format: "png", resize: { maxSide: 1 }, signal });
+      const { default: photon } = await import("@silvia-odwyer/photon-node");
+      assertCurrent();
+      const image = photon.PhotonImage.new_from_byteslice(bytes);
+      try {
+        if (!containsMarker(image.get_raw_pixels(), image.get_width(), markerBits(field))) {
+          throw new Error("Test window not visible");
+        }
+      } finally {
+        image.free();
+      }
     };
     const seen = new Set<string>();
     const observe = async (expected: string) => {

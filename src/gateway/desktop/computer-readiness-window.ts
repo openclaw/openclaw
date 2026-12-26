@@ -1,11 +1,29 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { encodePngRgba } from "rastermill";
 import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { resolveSystemBin } from "../../infra/resolve-system-bin.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 
+export function markerBits(field: string) {
+  return Number.parseInt(field.slice(0, 6), 16).toString(2).padStart(24, "0");
+}
+
+function markerImage(field: string) {
+  const tiles = "C" + markerBits(field) + "C";
+  const width = tiles.length * 9;
+  const pixels = new Uint8Array(width * 22 * 4).fill(255);
+  for (let i = 0; i < pixels.length; i += 4) {
+    const tile = tiles[Math.floor(((i / 4) % width) / 9)];
+    if (tile !== "0") {
+      pixels.fill(0, i, i + (tile === "C" ? 1 : 3));
+    }
+  }
+  return encodePngRgba(pixels, width, 22).toString("base64");
+}
+
 const gtk = String.raw`
-import ctypes as c, os, select, sys, time
+import base64, ctypes as c, os, select, sys, time
 g = c.CDLL('libgtk-3.so.0')
 g.gtk_init(None, None)
 g.gtk_builder_new_from_string.restype = g.gtk_builder_get_object.restype = c.c_void_p
@@ -14,13 +32,25 @@ builder = c.c_void_p(g.gtk_builder_new_from_string(b'''
 <interface><object class="GtkWindow" id="window">
   <property name="border-width">20</property>
   <child><object class="GtkBox">
+    <property name="orientation">vertical</property>
     <property name="spacing">12</property>
-    <child><object class="GtkButton" id="cancel"><property name="label">Cancel</property></object></child>
-    <child><object class="GtkEntry" id="entry"/></child>
+    <child><object class="GtkImage" id="marker"/></child>
+    <child><object class="GtkBox">
+      <property name="spacing">12</property>
+      <child><object class="GtkButton" id="cancel"><property name="label">Cancel</property></object></child>
+      <child><object class="GtkEntry" id="entry"/></child>
+    </object></child>
   </object></child>
 </object></interface>''', -1))
 def widget(name): return c.c_void_p(g.gtk_builder_get_object(builder, name))
 w, entry = widget(b'window'), widget(b'entry')
+g.gdk_pixbuf_loader_new.restype = g.gdk_pixbuf_loader_get_pixbuf.restype = c.c_void_p
+loader = c.c_void_p(g.gdk_pixbuf_loader_new())
+image = base64.b64decode(sys.argv[3])
+g.gdk_pixbuf_loader_write(loader, image, c.c_size_t(len(image)), None)
+g.gdk_pixbuf_loader_close(loader, None)
+g.gtk_image_set_from_pixbuf(widget(b'marker'), c.c_void_p(g.gdk_pixbuf_loader_get_pixbuf(loader)))
+g.g_object_unref(loader)
 g.gtk_window_set_title(w, sys.argv[1].encode())
 g.gtk_widget_get_accessible.restype = c.c_void_p
 g.atk_object_set_name(c.c_void_p(g.gtk_widget_get_accessible(entry)), sys.argv[2].encode())
@@ -79,7 +109,11 @@ $field = New-Object Windows.Forms.TextBox
 $field.Width = 200
 $field.Top = 40
 $field.AccessibleName = $fixture.field
-$form.Controls.AddRange(@($cancel, $field))
+$marker = New-Object Windows.Forms.PictureBox
+$marker.Top = 80
+$marker.SizeMode = 'AutoSize'
+$marker.Image = [Drawing.Image]::FromStream([IO.MemoryStream]::new([Convert]::FromBase64String($fixture.marker)))
+$form.Controls.AddRange(@($cancel, $field, $marker))
 $form.ActiveControl = $cancel
 $form.Add_Shown({if ($cancel.Focused) { [Console]::WriteLine('ready') }})
 $form.Add_Deactivate({$form.Close()})
@@ -120,7 +154,12 @@ function run(args) {
   const cancel = alert.addButtonWithTitle('Cancel')
   const field = $.NSTextField.alloc.initWithFrame($.NSMakeRect(0, 0, 240, 26))
   field.setAccessibilityLabel(args[1])
-  alert.accessoryView = field
+  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, 240, 60))
+  const marker = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 36, 234, 22))
+  marker.image = $.NSImage.alloc.initWithData($.NSData.alloc.initWithBase64EncodedStringOptions(args[2], 0))
+  view.addSubview(marker)
+  view.addSubview(field)
+  alert.accessoryView = view
   alert.layout
   const w = alert.window
   w.title = args[0]
@@ -169,6 +208,7 @@ export function openReadinessWindow({
   env: NodeJS.ProcessEnv;
 }) {
   const env: NodeJS.ProcessEnv = resolveDiagnosticProcessEnv(session);
+  const marker = markerImage(field);
   const launch = () => {
     switch (process.platform) {
       case "linux":
@@ -183,11 +223,15 @@ export function openReadinessWindow({
         ]) {
           env[name] = session[name];
         }
-        return spawn("/usr/bin/python3", ["-I", "-c", gtk, title, field], { env });
+        return spawn("/usr/bin/python3", ["-I", "-c", gtk, title, field, marker], { env });
       case "darwin":
-        return spawn("/usr/bin/osascript", ["-l", "JavaScript", "-e", appKit, title, field], {
-          env,
-        });
+        return spawn(
+          "/usr/bin/osascript",
+          ["-l", "JavaScript", "-e", appKit, title, field, marker],
+          {
+            env,
+          },
+        );
       case "win32": {
         const shell = resolveSystemBin("powershell.exe");
         if (!shell) {
@@ -218,7 +262,7 @@ export function openReadinessWindow({
   child.stdin.on("error", () => lost.abort());
   child.stderr.resume();
   if (process.platform === "win32") {
-    child.stdin.write(JSON.stringify({ title, field }) + "\n");
+    child.stdin.write(JSON.stringify({ title, field, marker }) + "\n");
   }
   createInterface({ input: child.stdout }).on("line", (line) => {
     if (line === "ready") {

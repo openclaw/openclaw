@@ -24,11 +24,28 @@ afterEach(() => {
 });
 
 const png = encodePngRgba(new Uint8Array(100 * 30 * 4).fill(255), 100, 30);
-const jpeg = (
-  await createRastermill({ execution: "internal" }).encode(png, { format: "jpeg" })
-).data.toString("base64");
+const processor = createRastermill({ execution: "internal" });
 
-function windowImage(fault?: string) {
+function capture(field: string, size: number, stale: boolean) {
+  const width = 26 * size + 37;
+  const pixels = new Uint8Array(width * 40 * 4).fill(255);
+  const bits = Number.parseInt(field.slice(0, 6), 16) ^ (stale ? 1 : 0);
+  for (let x = 0; x < 26 * size; x++) {
+    const tile = Math.floor(x / size);
+    const color =
+      tile === 0 || tile === 25
+        ? [0, 255, 255]
+        : bits & (1 << (24 - tile))
+          ? [0, 0, 0]
+          : [255, 255, 255];
+    for (let y = 9; y < 29; y++) {
+      pixels.set(color, (y * width + 13 + x) * 4);
+    }
+  }
+  return encodePngRgba(pixels, width, 40);
+}
+
+function windowImage(field: string, fault?: string) {
   switch (fault) {
     case "image":
       return undefined;
@@ -36,8 +53,10 @@ function windowImage(fault?: string) {
       return "aW1hZ2U=";
     case "truncated":
       return png.subarray(0, 33).toString("base64");
-    default:
+    case "white-window":
       return png.toString("base64");
+    default:
+      return capture(field, 8, fault === "stale-window").toString("base64");
   }
 }
 
@@ -92,6 +111,17 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
       if (fault === "desktop") {
         throw new Error("Desktop capture unavailable");
       }
+      const desktop =
+        fault === "black-desktop"
+          ? encodePngRgba(
+              new Uint8Array(100 * 30 * 4).fill(0).map((_, i) => (i % 4 === 3 ? 255 : 0)),
+              100,
+              30,
+            )
+          : capture(field, 4, fault === "stale-desktop");
+      const jpeg = (await processor.encode(desktop, { format: "jpeg", quality: 80 })).data.toString(
+        "base64",
+      );
       return {
         format: "jpeg",
         base64: fault === "format" ? png.toString("base64") : jpeg,
@@ -122,7 +152,7 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
           observation: {
             kind: "window",
             format: "png",
-            base64: params.includeScreenshot ? windowImage(fault) : undefined,
+            base64: params.includeScreenshot ? windowImage(field, fault) : undefined,
             observationId: fault === "stale" ? "old" : String(revision),
             elements: [
               {
@@ -370,6 +400,10 @@ it.each(["foreground", "no-snapshot"])(
 
 it.each([
   ["session", "window", 0],
+  ["white-window", "capture", 0],
+  ["black-desktop", "capture", 0],
+  ["stale-window", "capture", 0],
+  ["stale-desktop", "capture", 0],
   ["image", "capture", 0],
   ["text", "capture", 0],
   ["truncated", "capture", 0],
