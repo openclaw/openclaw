@@ -98,7 +98,7 @@ it.each(["refused", "history error", "serialization error", "write error"])(
   },
 );
 
-it.each(["abort", "timeout", "pong"])("cleans up a pipelined write on %s", (end) => {
+it.each(["abort", "timeout", "written"])("cleans up a pipelined write on %s", (end) => {
   const { client, controller, wire, hello, refresh, gate } = setup(false);
   hello?.();
   vi.advanceTimersByTime(1500);
@@ -112,21 +112,18 @@ it.each(["abort", "timeout", "pong"])("cleans up a pipelined write on %s", (end)
   const complete = subscription?.observeResponse(success)?.(10);
   subscription?.settle();
   expect(refresh).not.toHaveBeenCalled();
-  complete?.();
-  expect(wire.ping).toHaveBeenCalledTimes(1);
-  const onPong = wire.once.mock.calls[0]?.[1];
-  expect(onPong).toBeTypeOf("function");
-  onPong(Buffer.from("unrelated"));
-  expect(wire.once).toHaveBeenCalledTimes(2);
-  expect(refresh).not.toHaveBeenCalled();
   if (end === "abort") {
     controller.abort();
-  } else if (end === "pong") {
-    onPong(Buffer.from("presence-drain"));
+  } else if (end === "written") {
+    complete?.();
     expect(refresh).toHaveBeenCalledExactlyOnceWith(client);
   }
   vi.advanceTimersByTime(2 * FIRST_REPLY_TIMEOUT_MS);
   expect(refresh).toHaveBeenCalledTimes(end === "abort" ? 0 : 1);
-  expect(wire.off).toHaveBeenCalledExactlyOnceWith("pong", onPong);
+  complete?.();
+  expect(refresh).toHaveBeenCalledTimes(end === "abort" ? 0 : 1);
+  expect(wire.ping).not.toHaveBeenCalled();
+  expect(wire.once).not.toHaveBeenCalled();
   expect(gate.exclude(refresh)).toBeUndefined();
+  expect(vi.getTimerCount()).toBe(0);
 });

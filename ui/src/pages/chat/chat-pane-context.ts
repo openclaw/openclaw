@@ -638,10 +638,17 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         startupSessionKey,
         historyRefresh.then(() => getChatHistoryLoadState(state).phase === "committed"),
       );
+      const authVersion = state.modelAuthStatusRequestVersion;
       void historyRefresh.finally(() => {
+        if (
+          clientIsCurrent() &&
+          state.sessionKey === startupSessionKey &&
+          state.modelAuthStatusRequestVersion === authVersion
+        ) {
+          void refreshChatModelAuthStatus(state);
+        }
         void finishStartup();
       });
-      void refreshChatModelAuthStatus(state);
       void state.loadAssistantIdentity();
       this.syncSessionSuggestionTarget(
         resolveChatAgentId(state) ?? "main",

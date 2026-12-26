@@ -49,6 +49,18 @@ function createModelState(client: ReturnType<typeof createTestGatewayClient>) {
 
 const voiceReads = ["talk.catalog", "talk.config"];
 
+it("reads provider status for a saved failure without waiting for idle discovery", async () => {
+  const { client, reads, present } = openChat();
+  const state = createModelState(client);
+  state.chatRunError = { runId: "failed", summary: "Provider rejected the API key" };
+  present(false);
+  const status = refreshChatModelAuthStatus(state);
+  expect(reads()).toEqual(["models.authStatus"]);
+  await status;
+  await vi.advanceTimersByTimeAsync(500);
+  expect(reads()).toEqual(["models.authStatus", ...voiceReads]);
+});
+
 it("rechecks the chat connection before requesting held model status", async () => {
   const { picker, client, reads, present } = openChat();
   picker.dispose();

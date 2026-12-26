@@ -5,6 +5,7 @@ import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/
 import type { RequestFrame } from "../../../../packages/gateway-protocol/src/schema/frames.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import * as assistantIdentity from "../../app/assistant-identity.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
@@ -1977,7 +1978,7 @@ describe("refreshChatMetadata", () => {
     }
   });
 
-  it("keeps provider recovery available during auth refresh only on the same binding", async () => {
+  it("keeps provider recovery available before and during auth refresh only on the same binding", async () => {
     const request = vi.fn(async (method: string) =>
       method === "models.authStatus" ? { ts: 1, providers: [] } : { models: [] },
     );
@@ -1987,8 +1988,10 @@ describe("refreshChatMetadata", () => {
     });
     try {
       await refreshChatMetadata(state, { startup: true });
-      expect(isChatModelSettingsReady(state)).toBe(false);
-      await refreshChatModelAuthStatus(state);
+      const pending = refreshChatModelAuthStatus(state);
+      expect(state.modelAuthStatusResult).toBeNull();
+      expect(isChatModelSettingsReady(state)).toBe(true);
+      await pending;
       expect(state.modelAuthStatusResult?.ts).toBe(1);
       state.modelAuthStatusResult = null;
       expect(isChatModelSettingsReady(state)).toBe(true);
@@ -2036,6 +2039,7 @@ describe("refreshChatMetadata", () => {
             maxChars: 1,
             toolResultMaxChars: 1,
           },
+          { signal: expect.any(AbortSignal) },
         ],
       ]);
       expect(requestCalls(request, "models.list")).toHaveLength(2);
@@ -2049,6 +2053,59 @@ describe("refreshChatMetadata", () => {
       state.sessions.dispose();
     }
   });
+
+  it.each(["recover", "retire"])(
+    "handles retryable worker policy refusal without re-entry: %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      let attempts = 0;
+      let pendingSignal: AbortSignal | undefined;
+      const request = vi.fn(
+        async (method: string, _params?: unknown, options?: { signal: AbortSignal }) => {
+          if (method !== "chat.startup") {
+            return { models: [] };
+          }
+          if (++attempts === 1) {
+            pendingSignal = options?.signal;
+            throw new GatewayRequestError({
+              code: "UNAVAILABLE",
+              message: "Session database is preparing",
+              details: { method: "chat.startup" },
+              retryable: true,
+              retryAfterMs: 750,
+            });
+          }
+          return { messages: [], metadata: { requiredWorkerInferenceProfileId: "coding" } };
+        },
+      );
+      const state = createMetadataState(request);
+      const client = state.client!;
+      Object.assign(client, {
+        hello: { features: { capabilities: ["chat-startup-commands-on-demand"] } },
+      });
+      try {
+        await refreshChatMetadata(state, { startup: true });
+        invalidateChatMetadataStore(client);
+        await vi.advanceTimersByTimeAsync(749);
+        expect(attempts).toBe(1);
+        if (outcome === "retire") {
+          retireChatMetadataRequests(state);
+          expect(pendingSignal?.aborted).toBe(true);
+        }
+        await vi.advanceTimersByTimeAsync(1);
+        expect(attempts).toBe(outcome === "recover" ? 2 : 1);
+        expect(readChatRequiredWorkerInferenceProfileId(state)).toBe(
+          outcome === "recover" ? "coding" : undefined,
+        );
+        expect(requestCalls(request, "chat.metadata")).toHaveLength(0);
+        expect(requestCalls(request, "commands.list")).toHaveLength(0);
+      } finally {
+        retireChatMetadataRequests(state);
+        state.sessions.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(["coding", undefined])(
     "retries a refused lean worker refresh and publishes the confirmed profile (%s)",

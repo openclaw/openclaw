@@ -1,7 +1,6 @@
 import path from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { afterEach, expect, test, vi } from "vitest";
-import { WebSocket } from "ws";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   connectReq,
@@ -16,19 +15,7 @@ import {
 installGatewayTestHooks({ scope: "suite" });
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function waitForPresencePing(socket: WebSocket): Promise<Buffer> {
-  return new Promise((resolve) => {
-    const onPing = (data: Buffer) => {
-      if (data.toString() === "presence-drain") {
-        socket.off("ping", onPing);
-        resolve(data);
-      }
-    };
-    socket.on("ping", onPing);
-  });
-}
-
-test("releases the roster on refusal and holds only the joining browser through a successful history drain", async () => {
+test("releases the joining browser's roster on refusal or after history without waiting for a pong", async () => {
   await withGatewayServer(async ({ port }) => {
     const origin = `http://127.0.0.1:${port}`;
     const join = (instanceId: string, caps: string[] = []) => ({
@@ -80,10 +67,8 @@ test("releases the roster on refusal and holds only the joining browser through 
           events.push(frame.event ?? frame.payload.type ?? "history");
         }
       });
-      const sendPong = browser.pong.bind(browser);
       using pong = vi.spyOn(browser, "pong").mockImplementation(() => {});
-      const ping = waitForPresencePing(browser);
-      expect(pong).not.toHaveBeenCalled();
+      const roster = onceMessage(browser, (frame) => frame.event === "presence");
       const hello = await connectReq(browser, join("joining", caps));
       expect(hello.ok).toBe(true);
       const subscription = await rpcReq(browser, "sessions.messages.subscribe", {
@@ -95,16 +80,9 @@ test("releases the roster on refusal and holds only the joining browser through 
         payload: { subscribed: true, initialHistory: { ok: true } },
       });
       await published;
-      expect(events).toEqual(["hello-ok", "history"]);
-      const data = await ping;
       expect((await rpcReq(browser, "health", {})).ok).toBe(true);
-      expect(events).toEqual(["hello-ok", "history"]);
-      const roster = onceMessage(browser, (frame) => frame.event === "presence");
-      sendPong(Buffer.from("chat-drain"));
-      expect((await rpcReq(browser, "health", {})).ok).toBe(true);
-      expect(events).toEqual(["hello-ok", "history"]);
-      sendPong(data);
       expect(await roster).toMatchObject({ payload: { reset: true } });
+      expect(pong).not.toHaveBeenCalled();
       expect(events).toEqual(["hello-ok", "history", "presence"]);
     } finally {
       browser.close();

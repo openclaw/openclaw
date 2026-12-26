@@ -37,6 +37,7 @@ import { refreshChatAvatar, resolveAgentIdForSession } from "./chat-avatar.ts";
 import { cacheChatComposerSnapshot } from "./chat-composer-snapshot.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
+import { retryChatHistoryRead } from "./chat-history-retry.ts";
 import type { ChatHistoryResult, ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { flushChatQueueAfterIdleSessionReconciliation } from "./chat-queue-reconnect.ts";
@@ -50,6 +51,7 @@ import {
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import {
+  chatFailureRunId,
   reconcileChatRunFromCurrentSessionRow,
   reconcileChatRunFromSessionRow,
 } from "./run-lifecycle.ts";
@@ -77,7 +79,7 @@ type ChatMetadataBinding = {
   catalogResult?: ModelCatalogResult;
   requiredWorkerInferenceProfileId?: string;
   workerProfileInvalidated?: boolean;
-  modelAuthReady?: boolean;
+  workerProfileRequest?: AbortController;
   sessionRefreshPending?: boolean;
   sessionFactsRetryPending?: boolean;
   sessionFactsRequest?: { version: number; promise: Promise<void> };
@@ -89,10 +91,7 @@ type ChatMetadataBinding = {
 const metadataBindings = new WeakMap<ChatPageHost, ChatMetadataBinding>();
 
 export function isChatModelSettingsReady(host: ChatPageHost) {
-  const binding = metadataBindings.get(host);
-  return Boolean(
-    binding?.isCurrent() && (host.modelAuthStatusResult !== null || binding.modelAuthReady),
-  );
+  return metadataBindings.get(host)?.isCurrent() === true;
 }
 
 export function readChatRequiredWorkerInferenceProfileId(host: ChatPageHost): string | undefined {
@@ -100,13 +99,19 @@ export function readChatRequiredWorkerInferenceProfileId(host: ChatPageHost): st
   return binding?.isCurrent() ? binding.requiredWorkerInferenceProfileId : undefined;
 }
 
+export function disposeChatMetadataBinding(host: ChatPageHost): void {
+  const binding = metadataBindings.get(host);
+  metadataBindings.delete(host);
+  binding?.unsubscribe();
+  binding?.catalogRequest?.controller.abort();
+  binding?.workerProfileRequest?.abort();
+}
+
 export function retireChatMetadataRequests(
   host: ChatPageHost,
   options?: { keepPresentation?: boolean },
 ): void {
-  metadataBindings.get(host)?.catalogRequest?.controller.abort();
-  metadataBindings.get(host)?.unsubscribe();
-  metadataBindings.delete(host);
+  disposeChatMetadataBinding(host);
   host.modelAuthStatusRequestVersion += 1;
   host.modelAuthStatusResult = null;
   if (!options?.keepPresentation) {
@@ -336,6 +341,7 @@ export async function refreshChatMetadata(
   if (binding.refreshPending?.refresh === refresh) {
     return binding.refreshPending.promise;
   }
+  binding.workerProfileRequest?.abort();
   binding.catalogRequest = undefined;
   host.chatModelsLoading =
     !freshCatalog &&
@@ -383,16 +389,39 @@ export async function refreshChatMetadata(
     }
     const publication = beginChatMetadataPublication(binding.client, binding.scope);
     const version = binding.version;
-    const { metadata } = await binding.client.request<ChatHistoryResult>("chat.startup", {
-      ...binding.scope,
-      knownState: {},
-      limit: 1,
-      maxBytes: 1024,
-      maxChars: 1,
-      toolResultMaxChars: 1,
-    });
-    if (metadata && ownsRefresh() && binding.version === version) {
-      publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
+    const controller = new AbortController();
+    binding.workerProfileRequest = controller;
+    const isCurrent = () =>
+      ownsRefresh() &&
+      binding.version === version &&
+      binding.workerProfileInvalidated === true &&
+      publication.isCurrent();
+    try {
+      const { metadata } = await retryChatHistoryRead({
+        method: "chat.startup",
+        controller,
+        isCurrent,
+        request: (signal) =>
+          binding.client.request<ChatHistoryResult>(
+            "chat.startup",
+            {
+              ...binding.scope,
+              knownState: {},
+              limit: 1,
+              maxBytes: 1024,
+              maxChars: 1,
+              toolResultMaxChars: 1,
+            },
+            { signal },
+          ),
+      });
+      if (metadata && isCurrent()) {
+        publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
+      }
+    } finally {
+      if (binding.workerProfileRequest === controller) {
+        binding.workerProfileRequest = undefined;
+      }
     }
   });
   const promise = Promise.allSettled([workerProfile, catalog]).then(() => {
@@ -463,14 +492,20 @@ export async function refreshChatModelAuthStatus(host: ChatPageHost, runId?: str
   const agentId = resolveChatAgentId(host);
   const sessionKey = host.sessionKey;
   const requestVersion = ++host.modelAuthStatusRequestVersion;
+  const binding = metadataBindings.get(host);
   const ownsRequest = () =>
     connectionIsCurrent() &&
+    (!binding || binding.isCurrent()) &&
     host.modelAuthStatusRequestVersion === requestVersion &&
     host.sessionKey === sessionKey &&
     resolveChatAgentId(host) === agentId;
   try {
     const startup = !runId && pendingInitialTranscript(client);
-    if (startup && (!(await startup) || !ownsRequest())) {
+    if (
+      startup &&
+      !chatFailureRunId(host.chatRunError, selectedChatSessionRow(host)) &&
+      (!(await startup) || !ownsRequest())
+    ) {
       return;
     }
     const reply = pendingReconnectReply(client);
@@ -480,10 +515,6 @@ export async function refreshChatModelAuthStatus(host: ChatPageHost, runId?: str
     const result = await loadModelAuthStatus(client, { agentId, refreshUsage: Boolean(runId) });
     if (!ownsRequest()) {
       return;
-    }
-    const binding = metadataBindings.get(host);
-    if (binding?.isCurrent()) {
-      binding.modelAuthReady = true;
     }
     host.modelAuthStatusResult = result;
   } catch {
@@ -630,6 +661,7 @@ export async function refreshChatModelCatalogOnDemand(host: ChatPageHost): Promi
     return;
   }
   if (binding) {
+    binding.workerProfileRequest?.abort();
     binding.refreshPending = undefined;
     retireChatMetadataRefresh(binding.client, binding.scope);
   }

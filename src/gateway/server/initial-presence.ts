@@ -8,7 +8,6 @@ import type { GatewayWsClient } from "./ws-types.js";
 const log = createSubsystemLogger("gateway/presence");
 const CHAT_BOOT_GRACE_MS = 5_000;
 const INITIAL_PRESENCE_RETIRE_MS = 2 * FIRST_REPLY_TIMEOUT_MS;
-const PRESENCE_DRAIN = "presence-drain";
 type HeldPresence = {
   refresh?: (client: GatewayWsClient) => void;
   finish: () => void;
@@ -65,7 +64,6 @@ export class InitialPresence {
       return undefined;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let removePong = () => {};
     const finish = () => {
       if (this.#held.get(client) !== state) {
         return;
@@ -74,7 +72,6 @@ export class InitialPresence {
       state.claim = undefined;
       signal.removeEventListener("abort", finish);
       clearTimeout(timer);
-      removePong();
       if (!signal.aborted && !client.invalidated) {
         state.refresh?.(client);
       }
@@ -86,47 +83,11 @@ export class InitialPresence {
       state.claim = undefined;
       clearTimeout(timer);
       timer = setTimeout(() => {
-        log.warn("releasing initial presence after subscription drain timeout");
+        log.warn("releasing initial presence after subscription write timeout");
         finish();
       }, INITIAL_PRESENCE_RETIRE_MS);
       timer.unref();
-      let observed = false;
-      return (error) => {
-        if (observed || signal.aborted || this.#held.get(client) !== state) {
-          return;
-        }
-        observed = true;
-        if (error) {
-          finish();
-          return;
-        }
-        const socket = client.webSocket;
-        if (!socket) {
-          log.warn("initial presence remains held: WebSocket drain is unavailable");
-          return;
-        }
-        const onPong = (data: Buffer) => {
-          if (signal.aborted || this.#held.get(client) !== state) {
-            return;
-          }
-          if (data.equals(Buffer.from(PRESENCE_DRAIN))) {
-            finish();
-          } else {
-            socket.once("pong", onPong);
-          }
-        };
-        removePong = () => socket.off("pong", onPong);
-        socket.once("pong", onPong);
-        try {
-          socket.ping(PRESENCE_DRAIN, undefined, (pingError) => {
-            if (pingError && !signal.aborted && this.#held.get(client) === state) {
-              log.warn("initial presence remains held after a failed drain ping");
-            }
-          });
-        } catch {
-          log.warn("initial presence remains held after a failed drain ping");
-        }
-      };
+      return finish;
     };
     return () => {
       if (state.claim) {
