@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
+import { readTranscriptExportSnapshotReadOnlySync } from "../src/config/sessions/session-accessor.sqlite-export-read.js";
 import { writeToolCall } from "../src/gateway/gateway-provider-fixture.test-support.js";
 import { createSubagentModelConfig } from "../src/gateway/server.subagent-stop-settlement.product.test-support.js";
 import { openNodeSqliteDatabase } from "../src/infra/node-sqlite.js";
-import { restartToolNames } from "./gateway-restart.test-support.js";
+import { readRestartSession, restartToolNames } from "./gateway-restart.test-support.js";
 import { connectGatewayStatusClient } from "./helpers/gateway-e2e-harness.js";
 import { readRequestText } from "./helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "./helpers/openai-responses-model-fixture.js";
@@ -16,19 +16,24 @@ import {
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 import { createDeferred } from "./helpers/promise.js";
 
-const chat = (name: string) => `agent:main:${name}`;
 const WAITING = "MESSAGE-THAT-WAITED";
 const STARTED = "MESSAGE-WHOSE-TURN-STARTED";
 
-it.skipIf(process.platform === "win32")(
-  "tells the sending chat once when its queued message is not delivered after a restart",
+it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"] as const)(
+  "tells the sender once when its unread %s is dropped at restart and allows resending",
   { timeout: 600_000 },
-  async () => {
+  async (variant) => {
+    const global = variant === "steer-global";
+    const recipientAgentId = global ? "reviewer" : "main";
+    const mode = global ? "steer" : variant;
+    const chat = (name: string) =>
+      global && name === "busy" ? "agent:reviewer:main" : `agent:main:${name}`;
     const release = createDeferred();
     let holding = true;
     let step = 0;
+    let resendNotices = 0;
     const sendRunIds: string[] = [];
-    const requests: Array<{ at: number; busy: boolean; waiting: number; started: number }> = [];
+    const requests: Array<{ busy: boolean; waiting: number; started: number }> = [];
     const count = (body: string, text: string) => body.split(text).length - 1;
     const model = await startOpenAiResponsesModelServer({
       modelId: "session-message",
@@ -68,16 +73,27 @@ it.skipIf(process.platform === "win32")(
             writeToolCall(response, "sessions_send", {
               sessionKey: chat(step === 1 ? "busy" : "idle"),
               message: step === 1 ? WAITING : STARTED,
-              mode: "followup",
+              mode: step === 1 ? mode : "followup",
               timeoutSeconds: 0,
             });
             return;
+          }
+          if (body.includes("RESEND-CORRECTION")) {
+            resendNotices = count(body, "did not deliver a message this chat sent");
+            if (step === 4) {
+              writeToolCall(response, "sessions_send", {
+                sessionKey: chat("busy"),
+                message: WAITING,
+                mode: "followup",
+                timeoutSeconds: 0,
+              });
+              return;
+            }
           }
           reply("Sent.");
           return;
         }
         requests.push({
-          at: Date.now(),
           busy: body.includes("BUSY-TASK"),
           waiting: count(body, WAITING),
           started: count(body, STARTED),
@@ -94,8 +110,17 @@ it.skipIf(process.platform === "win32")(
       runtime: true,
     });
     delete config.agents!.defaults!.workspace;
+    if (global) {
+      config.session = { scope: "global" };
+      config.agents!.ownership = "explicit";
+      config.agents!.entries = { main: {}, reviewer: {} };
+    }
     config.messages = { queue: { mode: "followup", debounceMsByChannel: { webchat: 0 } } };
-    config.tools = { ...config.tools, sessions: { visibility: "all" } };
+    config.tools = {
+      ...config.tools,
+      sessions: { visibility: "all" },
+      ...(global ? { agentToAgent: { enabled: true, allow: ["*"] } } : {}),
+    };
     const instance = await createOpenClawTestInstance({
       name: "session-message-restart",
       config: config as Record<string, unknown>,
@@ -106,39 +131,34 @@ it.skipIf(process.platform === "win32")(
     });
     const inputs = () => {
       const database = openNodeSqliteDatabase(
-        path.join(instance.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
+        path.join(instance.stateDir, "agents", recipientAgentId, "agent", "openclaw-agent.sqlite"),
       );
       try {
         return database
           .prepare(
-            `SELECT session_key, state, end_cause, consumed_event_id IS NOT NULL AS consumed,
-               origin_source_json IS NOT NULL AS has_source, message_json FROM session_pending_inputs ORDER BY seq`,
+            `SELECT state, end_cause, consumed_event_id IS NOT NULL AS consumed,
+               message_json FROM session_pending_inputs ORDER BY seq`,
           )
           .all()
           .map((row) => {
             const input = row as {
-              session_key: string;
               state: string;
               end_cause: string | null;
               consumed: number;
-              has_source: number;
               message_json: string;
             };
             const text = input.message_json;
             const provenance = JSON.parse(text).provenance;
             return {
-              session_key: input.session_key,
               state: input.state,
               end_cause: input.end_cause,
               consumed: input.consumed,
-              has_source: input.has_source,
               kind: text.includes(WAITING)
                 ? "waited"
                 : text.includes(STARTED)
                   ? "started"
                   : "other",
               provenance: provenance?.sourceTool,
-              sourceSessionKey: provenance?.sourceSessionKey,
             };
           });
       } finally {
@@ -147,13 +167,26 @@ it.skipIf(process.platform === "win32")(
     };
     const connect = () => connectGatewayStatusClient(instance, 60_000);
     let client: Awaited<ReturnType<typeof connect>> | undefined;
+    const isNotice = (text: string) => text.includes("did not deliver a message this chat sent");
     const undeliveredNotices = async () => {
       const history = await client!.request<{ messages?: unknown[] }>("chat.history", {
         sessionKey: chat("sender"),
       });
-      return (history.messages ?? [])
-        .map((message) => JSON.stringify(message))
-        .filter((text) => text.includes("did not deliver a message this chat sent"));
+      expect((history.messages ?? []).map((message) => JSON.stringify(message))).toEqual(
+        expect.arrayContaining([expect.stringContaining("SENDER-TASK")]),
+      );
+      expect(
+        (history.messages ?? []).filter((message) => isNotice(JSON.stringify(message))),
+      ).toEqual([]);
+      const agentDir = instance.state.agentDir("main");
+      const session = readRestartSession(agentDir, chat("sender"));
+      const saved = readTranscriptExportSnapshotReadOnlySync({
+        agentId: "main",
+        sessionKey: chat("sender"),
+        sessionId: session!.sessionId as string,
+        storePath: path.join(agentDir, "openclaw-agent.sqlite"),
+      });
+      return (saved?.events ?? []).map((event) => JSON.stringify(event)).filter(isNotice);
     };
     const send = (name: string, message: string) =>
       client!.request("chat.send", {
@@ -165,6 +198,12 @@ it.skipIf(process.platform === "win32")(
     try {
       await instance.startGateway();
       client = await connect();
+      for (const name of ["idle", "busy", "sender"]) {
+        await client.request("sessions.create", {
+          key: chat(name),
+          agentId: name === "busy" ? recipientAgentId : "main",
+        });
+      }
       await send("idle", "IDLE-TASK: a short first turn.");
       await vi.waitUntil(() => requests.length > 0, { timeout: 90_000 });
       await send("busy", "BUSY-TASK: a long turn.");
@@ -172,67 +211,88 @@ it.skipIf(process.platform === "win32")(
       await send("sender", "SENDER-TASK: tell the two other chats.");
       await vi.waitUntil(() => step >= 3, { timeout: 90_000 });
       await vi.waitUntil(() => requests.some((entry) => entry.started > 0), { timeout: 90_000 });
-      await delay(2_000);
       const waited = inputs().filter((input) => input.kind === "waited");
-      expect(waited).toMatchObject([{ state: "queued", consumed: 0, provenance: "sessions_send" }]);
+      if (mode === "steer") {
+        expect(waited).toEqual([]);
+      } else {
+        expect(waited).toMatchObject([
+          { state: "queued", consumed: 0, provenance: "sessions_send" },
+        ]);
+      }
 
       await client.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
+      const stopped = instance.child;
       await instance.stopGateway();
+      expect(stopped?.exitCode).toBe(0);
+      expect(stopped?.signalCode).toBeNull();
       const before = requests.length;
       holding = false;
       release.resolve();
       await instance.startGateway();
       client = await connect();
-      // Recovery has settled once the dropped row is cancelled and the busy chat has run again.
-      await vi.waitUntil(
-        () =>
-          inputs().some((input) => input.kind === "waited" && input.state === "cancelled") &&
-          requests.slice(before).some((entry) => entry.busy),
+      await vi.waitFor(
+        async () => {
+          expect(requests.slice(before).some((entry) => entry.busy)).toBe(true);
+          expect(await undeliveredNotices()).toHaveLength(1);
+          expect(inputs().filter((input) => input.kind === "waited")).toMatchObject(
+            mode === "steer" ? [] : [{ state: "cancelled", end_cause: "restart-unrecoverable" }],
+          );
+        },
         { timeout: 60_000 },
       );
-      await delay(5_000);
       const after = requests.slice(before);
       // The dropped message never reaches the target.
       expect(after.every((entry) => entry.waiting === 0)).toBe(true);
       // The started message is in the history once, so no request may show it twice.
       expect(Math.max(...after.map((entry) => entry.started), 0)).toBeLessThanOrEqual(1);
-      expect(inputs().filter((input) => input.kind === "waited")).toMatchObject([
-        { state: "cancelled", end_cause: "restart-unrecoverable" },
-      ]);
       // The sender learns once that its message did not arrive, without its text or a new turn.
       expect(await undeliveredNotices()).toEqual([expect.stringContaining(chat("busy"))]);
       // The notice names the runId the sender got back for the dropped message.
-      expect(sendRunIds.length).toBeGreaterThan(0);
+      expect(sendRunIds).toHaveLength(2);
       expect((await undeliveredNotices())[0]).toContain(`runId ${sendRunIds[0]}`);
+      expect((await undeliveredNotices())[0]).not.toContain(`runId ${sendRunIds[1]}`);
       expect(step).toBe(3);
       expect((await undeliveredNotices()).join("")).not.toContain(WAITING);
 
-      // A crash between the notice and the cancel leaves the notice written and the row queued.
       await client.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
       await instance.stopGateway();
-      const database = openNodeSqliteDatabase(
-        path.join(instance.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
-      );
-      try {
-        database
-          .prepare(
-            "UPDATE session_pending_inputs SET state = 'queued', end_cause = NULL WHERE instr(message_json, ?) > 0",
-          )
-          .run(WAITING);
-      } finally {
-        database.close();
+      if (mode === "followup") {
+        // A crash between the notice and the cancel leaves the notice written and the row queued.
+        const database = openNodeSqliteDatabase(
+          path.join(instance.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
+        );
+        try {
+          database
+            .prepare(
+              "UPDATE session_pending_inputs SET state = 'queued', end_cause = NULL WHERE instr(message_json, ?) > 0",
+            )
+            .run(WAITING);
+        } finally {
+          database.close();
+        }
       }
-      expect(inputs().filter((input) => input.kind === "waited")).toMatchObject([
-        { state: "queued" },
-      ]);
+      expect(inputs().filter((input) => input.kind === "waited")).toMatchObject(
+        mode === "steer" ? [] : [{ state: "queued" }],
+      );
       await instance.startGateway();
       client = await connect();
-      await vi.waitUntil(
-        () => inputs().some((input) => input.kind === "waited" && input.state === "cancelled"),
-        { timeout: 60_000 },
-      );
+      if (mode === "followup") {
+        await vi.waitUntil(
+          () => inputs().some((input) => input.kind === "waited" && input.state === "cancelled"),
+          { timeout: 60_000 },
+        );
+      }
       expect(await undeliveredNotices()).toHaveLength(1);
       expect(step).toBe(3);
+      const resendStart = requests.length;
+      await send("sender", "RESEND-CORRECTION: it still matters; send it again.");
+      await vi.waitUntil(
+        () => step === 5 && requests.slice(resendStart).some((entry) => entry.waiting === 1),
+        { timeout: 60_000 },
+      );
+      expect(resendNotices).toBe(1);
+      expect(Math.max(...requests.slice(resendStart).map((entry) => entry.waiting))).toBe(1);
+      expect(await undeliveredNotices()).toHaveLength(1);
     } finally {
       holding = false;
       release.resolve();

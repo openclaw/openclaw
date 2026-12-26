@@ -35,6 +35,17 @@ export class CodexThreadBackgroundCommandError extends AgentHarnessPreflightErro
   }
 }
 
+export class CodexThreadArchivedError extends AgentHarnessPreflightError {
+  constructor(threadId: string, cause: unknown) {
+    super(`Codex thread is archived: ${threadId}`, {
+      cause,
+      userMessage: `This chat's Codex thread is archived, so your message did not run. To restore it, run codex unarchive ${threadId} in the Codex home this chat uses, then resend your message. Steps: https://docs.openclaw.ai/plugins/codex-harness#restore-an-archived-thread`,
+      summaryAsTitle: true,
+    });
+    this.name = "CodexThreadArchivedError";
+  }
+}
+
 const NATIVE_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
 
 export class CodexThreadBusyError extends AgentHarnessPreflightError {

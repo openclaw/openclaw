@@ -1,5 +1,5 @@
 import { isStringObject } from "node:util/types";
-import { promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
+import { isMessagesWebSearchTool, promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
@@ -215,14 +215,14 @@ export type SessionForkRequest = {
 /** Invalidate saved instructions and wire replay together before the fork builds its tools. */
 export function selectCompatibleSessionFork(
   fork: SessionForkRequest,
-  model: Partial<ForkModelTarget> & { compat?: unknown },
+  model: Partial<ForkModelTarget> & { wireModelId?: string; compat?: unknown },
 ): SessionForkRequest {
   const enabled = supportsModelTools(model);
   // Both a settled checkpoint and a live request may predate retargeting
   // of the same alias. Neither can supply instructions for a different model.
   const changed = (target?: ForkModelTarget) =>
     target !== undefined &&
-    (target.id !== model.id ||
+    (target.id !== (model.wireModelId ?? model.id) ||
       (target.api !== undefined && target.api !== model.api) ||
       (target.baseUrl !== undefined && target.baseUrl !== (model.baseUrl ?? null)));
   const modelChanged = changed(fork.pin?.target) || changed(fork.liveTarget);
@@ -327,15 +327,49 @@ export function listSessionForkTools(
 export function applySessionForkRequest(
   payload: Record<string, unknown>,
   fork: SessionForkRequest,
-  run: { api: Model["api"]; allowedTools: readonly string[] },
+  run: {
+    api: Model["api"];
+    allowedTools: readonly string[];
+    nativeWebSearchAllowedByToolPolicy?: boolean;
+  },
 ): void {
   const { api, allowedTools } = run;
   const prepared = fork.preparedRequest;
+  const changedTarget =
+    prepared !== undefined && payload.model !== undefined && prepared.model !== payload.model;
+  if (changedTarget && fork.cachePrewarm) {
+    throw promptCachePrewarmRefusal("a changed model route");
+  }
+  if (changedTarget && fork.cachedReply) {
+    throw new Error(
+      "Session model changed. Start a regular turn before reusing this session's cached prompt.",
+    );
+  }
   const toolFree = allowedTools.length === 0;
   const listed = prepared && !toolFree ? requestToolNames(prepared) : undefined;
   const optional = new Set(fork.optionalTools);
   const required = allowedTools.filter((name) => !optional.has(name));
-  if (prepared && (toolFree || required.every((name) => listed?.has(name)))) {
+  const freshTools = Array.isArray(payload.tools) ? payload.tools : [];
+  const freshSearch = freshTools.filter(isMessagesWebSearchTool);
+  const admittedSearch = run.nativeWebSearchAllowedByToolPolicy === true ? freshSearch : [];
+  if (freshSearch.length && !admittedSearch.length) {
+    const allowed = freshTools.filter((tool) => !isMessagesWebSearchTool(tool));
+    if (allowed.length) {
+      payload.tools = allowed;
+    } else {
+      delete payload.tools;
+      delete payload.tool_choice;
+    }
+    if (isRecord(payload.tool_choice) && payload.tool_choice.name === "web_search") {
+      delete payload.tool_choice;
+    }
+  }
+  if (
+    prepared &&
+    !changedTarget &&
+    sameToolParameters(requestTools(prepared).filter(isMessagesWebSearchTool), admittedSearch) &&
+    (toolFree || required.every((name) => listed?.has(name)))
+  ) {
     const own = OUTPUT_LIMIT_KEYS.map((key) => [key, payload[key]] as const);
     replayPreparedRequest(payload, prepared);
     if (fork.ownOutputLimit) {
@@ -424,11 +458,15 @@ export function readLiveSessionForkRequest(params: {
   const prepared = live.preparedRequest;
   return {
     // The key can already exist before the first request body. Admit both against the wire ID.
-    liveTarget: { id: live.model.id, api: live.model.api, baseUrl: live.model.baseUrl ?? null },
+    liveTarget: {
+      id: live.model.wireModelId ?? live.model.id,
+      api: live.model.api,
+      baseUrl: live.model.baseUrl ?? null,
+    },
     livePromptCacheKey: live.promptCacheKey,
     ...(prepared &&
     prepared.model.provider === live.model.provider &&
-    prepared.model.id === live.model.id
+    (prepared.model.wireModelId ?? prepared.model.id) === (live.model.wireModelId ?? live.model.id)
       ? {
           preparedRequest: prepared.body,
           preparedModelToolsEnabled: supportsModelTools(prepared.model),

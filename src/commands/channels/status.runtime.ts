@@ -1,3 +1,5 @@
+import { realpath } from "node:fs/promises";
+import path from "node:path";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import {
   normalizeOptionalLowercaseString,
@@ -22,6 +24,10 @@ import { getConfiguredChannelsCommandSecretTargetIds } from "../../cli/command-s
 import { formatUnknownChannelMessage } from "../../cli/error-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { prepareCliGatewayStateAccess } from "../../cli/gateway-rpc.runtime.js";
+import { readConfigFileSnapshot } from "../../config/config.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { GatewayRequestFunction } from "../../gateway/call-options.js";
+import { isImplicitLocalGatewayTarget } from "../../gateway/call.js";
 import { collectChannelStatusIssues } from "../../infra/channels-status-issues.js";
 import { formatDurationCompact } from "../../infra/format-time/format-duration.js";
 import { formatTimeAgo } from "../../infra/format-time/format-relative.ts";
@@ -30,8 +36,13 @@ import {
   listConfiguredAnnounceChannelIdsForConfig,
   listExplicitConfiguredChannelIdsForConfig,
 } from "../../plugins/channel-plugin-ids.js";
+import { normalizePluginsConfig } from "../../plugins/config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "../../plugins/control-plane-workspace.js";
-import { resolveMissingOfficialExternalChannelPluginRepairHints } from "../../plugins/official-external-plugin-repair-hints.js";
+import { resolveManifestOwnerBasePolicyBlock } from "../../plugins/manifest-owner-policy.js";
+import {
+  resolveMissingOfficialExternalChannelPluginRepairHints,
+  resolveOfficialExternalPluginRepairHint,
+} from "../../plugins/official-external-plugin-repair-hints.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { resolveTrustedChannelCatalogInput } from "../channel-setup/trusted-catalog.js";
 import { requireValidConfigFileSnapshot } from "../config-validation.js";
@@ -45,7 +56,7 @@ import {
   type ChatChannel,
   NO_CONFIGURED_CHAT_CHANNELS_LINE,
 } from "./shared.js";
-import type { ChannelsStatusOptions } from "./status.js";
+import type { ChannelsStatusOptions, MissingPluginStatusLine } from "./status.js";
 
 function formatEventLoopBits(value: unknown): string | null {
   if (!value || typeof value !== "object") {
@@ -77,7 +88,122 @@ function formatEventLoopBits(value: unknown): string | null {
     .join(" ");
 }
 
-export function formatGatewayChannelsStatusLines(payload: Record<string, unknown>): string[] {
+function formatChannelStatusHints(
+  heading: string,
+  hints: readonly MissingPluginStatusLine[],
+): string[] {
+  return [theme.warn(heading), ...hints.map((hint) => `- ${hint.label}: ${hint.repairHint}`)];
+}
+
+export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
+  payload: Record<string, unknown>,
+  request: GatewayRequestFunction,
+  signal: AbortSignal,
+): Promise<MissingPluginStatusLine[]> {
+  const isLocal = await isImplicitLocalGatewayTarget({});
+  signal.throwIfAborted();
+  if (!isLocal) {
+    return [];
+  }
+  await prepareCliGatewayStateAccess();
+  signal.throwIfAborted();
+  const snapshot = await readConfigFileSnapshot({ observe: false });
+  signal.throwIfAborted();
+  if (!snapshot.valid) {
+    return [];
+  }
+  const { config } = snapshot;
+  const reportedAccounts = new Map<string, unknown>(
+    Object.entries(payload.channelAccounts ?? {}).map(([id, accounts]) => [
+      id.toLowerCase(),
+      accounts,
+    ]),
+  );
+  // channelOrder also names channels whose status failed and has no channelAccounts entry.
+  const gatewayChannelIds = new Set(
+    [
+      ...(Array.isArray(payload.channelOrder) ? payload.channelOrder : []),
+      ...reportedAccounts.keys(),
+    ].map((id) => String(id).toLowerCase()),
+  );
+  const channelIds = listExplicitConfiguredChannelIdsForConfig(config).filter((id) => {
+    const accounts = reportedAccounts.get(id.toLowerCase());
+    return accounts === undefined || (Array.isArray(accounts) && accounts.length === 0);
+  });
+  const candidates = channelIds.flatMap((channelId) => {
+    const hint = resolveOfficialExternalPluginRepairHint(channelId);
+    return hint?.channelId === channelId ? [hint] : [];
+  });
+  if (!candidates.length) {
+    return [];
+  }
+  const gatewayConfig = await request<{
+    path?: string;
+    configRevisionHash?: string | null;
+    appliedConfigHash?: string | null;
+    runtimeConfig?: Pick<OpenClawConfig, "plugins">;
+  }>("config.get", {}, { signal });
+  signal.throwIfAborted();
+  if (
+    typeof gatewayConfig?.path !== "string" ||
+    !path.isAbsolute(gatewayConfig.path) ||
+    typeof gatewayConfig.configRevisionHash !== "string" ||
+    !gatewayConfig.configRevisionHash ||
+    gatewayConfig.configRevisionHash !== gatewayConfig.appliedConfigHash ||
+    !gatewayConfig.runtimeConfig
+  ) {
+    return [];
+  }
+  if (snapshot.path !== gatewayConfig.path) {
+    const [localPath, gatewayPath] = await Promise.all([
+      realpath(snapshot.path),
+      realpath(gatewayConfig.path),
+    ]);
+    signal.throwIfAborted();
+    if (localPath !== gatewayPath) {
+      return [];
+    }
+  }
+  // The Gateway may resolve ${VAR} entries differently from this shell, so use its plugin policy.
+  const normalizedConfig = normalizePluginsConfig(gatewayConfig.runtimeConfig.plugins);
+  const missing = new Set(
+    resolveMissingOfficialExternalChannelPluginRepairHints({
+      config,
+      channelIds: channelIds.filter((id) => !gatewayChannelIds.has(id.toLowerCase())),
+    }).map((hint) => hint.pluginId),
+  );
+  return candidates.map((hint) => {
+    const noAccount = {
+      label: hint.label,
+      repairHint: "Configured, but the Gateway reported no account.",
+    };
+    // The Gateway already has a plugin for this channel, so install and policy advice do not apply.
+    if (gatewayChannelIds.has((hint.channelId ?? "").toLowerCase())) {
+      return noAccount;
+    }
+    // Installing a plugin also adds it to plugins.allow, so an allowlist does not block the advice.
+    const block = resolveManifestOwnerBasePolicyBlock({
+      plugin: { id: hint.pluginId },
+      normalizedConfig,
+      allowRestrictiveAllowlistBypass: true,
+    });
+    if (!block) {
+      return missing.has(hint.pluginId) ? hint : noAccount;
+    }
+    const setting =
+      block === "plugins-disabled"
+        ? "plugins.enabled=false"
+        : block === "plugin-disabled"
+          ? `plugins.entries.${hint.pluginId}.enabled=false`
+          : "plugins.deny";
+    return { label: hint.label, repairHint: `Configured, but blocked by ${setting}.` };
+  });
+}
+
+export function formatGatewayChannelsStatusLines(
+  payload: Record<string, unknown>,
+  missingHints: readonly MissingPluginStatusLine[] = [],
+): string[] {
   const lines: string[] = [];
   lines.push(theme.success("Gateway reachable."));
   const eventLoopLine = formatEventLoopBits(payload.eventLoop);
@@ -179,7 +305,14 @@ export function formatGatewayChannelsStatusLines(payload: Record<string, unknown
       lines.push(...accountLines(channelId, accounts));
     }
   }
-  if (lines.length === accountLinesStart) {
+  if (missingHints.length > 0) {
+    if (lines.length > accountLinesStart) {
+      lines.push("");
+    }
+    lines.push(
+      ...formatChannelStatusHints("Configured channels without reported accounts:", missingHints),
+    );
+  } else if (lines.length === accountLinesStart) {
     lines.push(theme.muted(NO_CONFIGURED_CHAT_CHANNELS_LINE));
   }
 
@@ -332,10 +465,7 @@ export async function renderChannelsStatusFallback(params: {
     channelIds: missingChannelIds,
   });
   if (missingHints.length > 0) {
-    lines.push("", theme.warn("Missing official external plugins:"));
-    for (const hint of missingHints) {
-      lines.push(`- ${hint.label}: ${hint.repairHint}`);
-    }
+    lines.push("", ...formatChannelStatusHints("Missing official external plugins:", missingHints));
   }
   if (lines.length === statusLinesStart) {
     lines.push(theme.muted(NO_CONFIGURED_CHAT_CHANNELS_LINE));

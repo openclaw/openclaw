@@ -490,6 +490,15 @@ describe("resident update launcher", () => {
     expect(run.stdout()).toContain("STOP");
   });
 
+  it.skipIf(process.platform === "win32")("stops its Gateway on SIGQUIT", async () => {
+    const { launcher } = await fixture("");
+    const run = start(launcher);
+    await output(run.child, "READY", run.stdout);
+    run.child.kill("SIGQUIT");
+    expect(await run.exited).toEqual([23, null]);
+    expect(run.stdout()).toContain("STOP");
+  });
+
   it.skipIf(process.platform === "win32")(
     "restarts through the service's Node link after its old target is removed",
     async () => {

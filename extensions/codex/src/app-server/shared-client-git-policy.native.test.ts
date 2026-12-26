@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { createCodexNativeTestState } from "./native-app-server.test-support.js";
@@ -28,7 +29,12 @@ it(
   "resumes a loaded native thread when catalog and turn Git policy preparation differ",
   { timeout: 60_000 },
   async (context) => {
-    const tempDirs = useAutoCleanupTempDirTracker(context.onTestFinished);
+    const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+      context.onTestFinished(async () => {
+        await closeOpenClawStateDatabaseAsync();
+        cleanup();
+      }),
+    );
     const root = await fs.realpath(tempDirs.make("codex-shared-git-policy-"));
     const native = await createCodexNativeTestState(root);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));

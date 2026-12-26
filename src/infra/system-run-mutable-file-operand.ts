@@ -5,12 +5,13 @@ import {
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
-import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
+import { resolveProgramFile } from "./command-analysis/inline-eval.js";
+import { detectInlineEvalArgv } from "./command-analysis/risks.js";
 import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
-import { isPosixScriptShell } from "./exec-command-resolution.js";
+import { isPosixScriptShell, resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
 import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
@@ -58,11 +59,14 @@ import {
 
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
 
+const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
+const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
+
 const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
   /^(?:node|nodejs)$/,
   /^perl$/,
   /^php$/,
-  /^python(?:\d+(?:\.\d+)*)?$/,
+  PYTHON_EXECUTABLE,
   /^ruby$/,
 ] as const;
 
@@ -198,11 +202,8 @@ function resolveOptionFilteredPositionalIndex(params: {
 }): number | null {
   let afterDoubleDash = false;
   for (let i = params.startIndex; i < params.argv.length; i += 1) {
-    const token = readTrimmedArgToken(params.argv, i);
-    if (!token) {
-      continue;
-    }
-    if (afterDoubleDash) {
+    const token = params.argv[i] ?? "";
+    if (afterDoubleDash || !token || token !== token.trim()) {
       return i;
     }
     if (token === "--") {
@@ -226,14 +227,22 @@ function resolveOptionFilteredPositionalIndex(params: {
 async function resolveGenericInterpreterScriptOperandIndex(params: {
   argv: string[];
   cwd: string | undefined;
+  optionsWithValue?: ReadonlySet<string>;
   optionsWithFileValue?: ReadonlySet<string>;
 }): Promise<number | null> {
   let afterDoubleDash = false;
   const hits: number[] = [];
   for (let i = 1; i < params.argv.length; i += 1) {
-    const token = readTrimmedArgToken(params.argv, i);
-    if (!token) {
-      continue;
+    const token = params.argv[i] ?? "";
+    if (!hits.length && (!token || token !== token.trim())) {
+      if (
+        !afterDoubleDash &&
+        detectInlineEvalArgv(params.argv.slice(0, i)) &&
+        !(await resolvesToExistingFile(token, params.cwd))
+      ) {
+        continue;
+      }
+      return i;
     }
     if (!afterDoubleDash && token === "--") {
       afterDoubleDash = true;
@@ -243,6 +252,10 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
       return null;
     }
     if (!afterDoubleDash && token.startsWith("-")) {
+      if (params.optionsWithValue?.has(token)) {
+        i += 1;
+        continue;
+      }
       const option = parseInlineOptionToken(token);
       const flag = option.name;
       const inlineValue = option.hasInlineValue ? option.inlineValue : undefined;
@@ -364,15 +377,7 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
   ) {
     return false;
   }
-  if (
-    detectInlineEvalInSegments([
-      {
-        raw: unwrapped.argv.join(" "),
-        argv: unwrapped.argv,
-        resolution: null,
-      },
-    ])
-  ) {
+  if (detectInlineEvalArgv(unwrapped.argv)) {
     return true;
   }
   return (
@@ -425,8 +430,8 @@ async function resolveMutableFileOperandIndex(
     return operand === null ? null : unwrapped.baseIndex + operand.index;
   }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
-    const operand = readTrimmedArgToken(unwrapped.argv, 1);
-    if (operand && operand !== "-" && !operand.startsWith("-")) {
+    const operand = unwrapped.argv[1];
+    if (operand !== undefined && !operand.startsWith("-")) {
       return unwrapped.baseIndex + 1;
     }
   }
@@ -460,6 +465,7 @@ async function resolveMutableFileOperandIndex(
   const genericIndex = await resolveGenericInterpreterScriptOperandIndex({
     argv: unwrapped.argv,
     cwd,
+    optionsWithValue: PYTHON_EXECUTABLE.test(executable) ? PYTHON_VALUE_OPTIONS : undefined,
     optionsWithFileValue:
       executable === "node" || executable === "nodejs" ? NODE_OPTIONS_WITH_FILE_VALUE : undefined,
   });
@@ -675,11 +681,28 @@ export type SystemRunBindingFailure = {
   reason?: "unsupported-command-shape";
 };
 
+export const UNBOUND_INTERPRETER = {
+  ok: false,
+  reason: "unsupported-command-shape",
+  message: "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
+} as const;
+
+export const PROGRAM_SEARCH_DENIED = {
+  ok: false,
+  message:
+    "SYSTEM_RUN_DENIED: approval cannot verify AWKPATH. Use an explicit path such as -f ./rules.awk.",
+} as const;
+
 export async function resolveSystemRunMutableFileOperandTarget(params: {
   argv: string[];
+  env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
   shellCommand: string | null;
-}): Promise<{ ok: true; argvIndex: number | null } | SystemRunBindingFailure> {
+  parsedPayload?: boolean;
+  expansions?: ReadonlySet<number>;
+}): Promise<
+  { ok: true; argvIndex: number | null; programFile?: string } | SystemRunBindingFailure
+> {
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
   if (unwrapped.uncertainCwd) {
     return {
@@ -700,6 +723,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       argv: params.argv,
       executable,
       env: process.env,
+      parsedPayload: params.parsedPayload,
     })
   ) {
     return {
@@ -720,6 +744,40 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   }
   if (unwrapped.unboundLauncher) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  const mawk =
+    executable === "mawk"
+      ? await resolveCommandResolutionFromArgv(
+          params.argv,
+          params.cwd,
+          params.env,
+          process.platform,
+          {
+            useCache: false,
+            literalArgv: true,
+          },
+        )
+      : null;
+  const program = resolveProgramFile(unwrapped.argv, executable, {
+    resolvedExecutable:
+      mawk && !mawk.policyBlocked
+        ? path.basename(mawk.execution.resolvedRealPath ?? "")
+        : undefined,
+    expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
+    sourceArgv: params.argv,
+    env: params.env,
+  });
+  if (program !== null) {
+    if (program === "search") {
+      return PROGRAM_SEARCH_DENIED;
+    }
+    if (typeof program === "string" || unwrapped.opaqueMultiplexerSeen) {
+      return {
+        ok: false,
+        message: "SYSTEM_RUN_DENIED: approval requires a single verifiable program file",
+      };
+    }
+    return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
   const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd, unwrapped);
   if (argvIndex === null) {

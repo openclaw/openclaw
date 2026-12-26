@@ -40,10 +40,10 @@ A paired node can host a chat as soon as it connects. It runs its own installed 
 
 ### Node and Gateway versions
 
-| Device status                          | Action                                                                            |
-| -------------------------------------- | --------------------------------------------------------------------------------- |
-| **Update required** in the picker      | Run `openclaw update` and `openclaw node restart` on the node, then reconnect it. |
-| Devices shows the node needs an update | Update and reconnect it to restore requester-scoped background-process Stop.      |
+| Device status                          | Action                                                                                                                              |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Update required** in the picker      | [Update the node by hand](/install/updating/automatic-updates#update-a-node-by-hand), or select **Update** if the picker offers it. |
+| Devices shows the node needs an update | Update and reconnect it to restore requester-scoped background-process Stop.                                                        |
 
 Update the node and Gateway to the same release where you can. Older combinations keep working without some newer features.
 
