@@ -1874,6 +1874,26 @@ class ChatComposerLayoutTest {
       assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
     }
     waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      ReflectionHelpers.callInstanceMethod<Unit>(runtime, "completeOperatorConnection")
+      assertTrue(runtime.gatewayConnectionDisplay.value.isConnected)
+      assertFalse(viewModel.chatHealthOk.value)
+      assertEquals(AndroidScreenshotFixture.mainSessionKey, viewModel.chatSessionKey.value)
+      assertTrue(
+        viewModel.chatSessions.value
+          .single { it.key == AndroidScreenshotFixture.mainSessionKey }
+          .hasActiveSubagentRun == true,
+      )
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+      controllerFlow<Boolean>("_healthOk").value = true
+    }
+    waiting.assertIsDisplayed()
   }
 
   @Test
