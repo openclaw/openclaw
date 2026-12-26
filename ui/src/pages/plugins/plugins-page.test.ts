@@ -929,3 +929,25 @@ it.each(["settled", "navigated", "hub-adopted"] as const)(
     expect(find('[aria-label="Uninstall Calendar"]')).toBeNull();
   },
 );
+
+it("links from plugin settings to the plugins catalog", async () => {
+  const plugin = createPlugin({ enabled: true, state: "enabled" });
+  const result = createResult(plugin);
+  const fixture = pageFixture({
+    "plugins.list": () => result,
+  });
+  const { page } = await fixture.mount("/settings/plugins", result);
+
+  await waitForText(page, "Plugins", "h1");
+  const toolbar = page.querySelector<HTMLElement>(".plugins-settings-toolbar");
+  expect(toolbar?.querySelector(".plugins-settings-tabs")).not.toBeNull();
+  const exploreLink = toolbar?.querySelector<HTMLAnchorElement>("a.plugins-settings-explore");
+  expect(exploreLink?.textContent?.trim()).toBe("Explore plugins");
+  expect(exploreLink?.getAttribute("href")).toBe("/plugins");
+
+  exploreLink?.click();
+  expect(fixture.context.navigate).toHaveBeenCalledWith("plugins", {
+    pathname: "/plugins",
+    search: "",
+  });
+});
