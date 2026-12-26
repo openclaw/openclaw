@@ -433,6 +433,9 @@ describe("Teams partial streams with formatted Markdown", () => {
     ["escape", String.raw`Ready \*at last\*!`],
     ["nested", "**Ready _to_ [deploy](https://example.test)**"],
     ["code", "Ready `**literal`!"],
+    ["escaped-code", "Done \\`literal"],
+    ["nested-link", "Done [read](https://example.test/a(b))"],
+    ["escaped-separator", String.raw`Done [read]\(later`],
     ["ordered", "1. First\n2. Second"],
   ])("settles complete Markdown with an attachment (%s)", async (kind, text) => {
     const scenario = "prefix-list-" + kind;
@@ -495,10 +498,13 @@ describe("Teams partial streams with formatted Markdown", () => {
   });
 
   it.each([
+    ["code", "Done `run later", "Done"],
+    ["mismatched", "Done ``run `later`", "Done"],
+    ["link", "Done [read](https://example.test/a(b)", "Done"],
     ["emoji", "Done **✅ pending", "Done"],
     ["punctuation", "Done __!pending", "Done"],
     ["escaped", String.raw`Done \*\*✅ pending`, String.raw`Done \*\*✅ pending`],
-  ])("keeps unfinished emphasis out of attachment replies (%s)", async (kind, text, expected) => {
+  ])("keeps unfinished markup out of attachment replies (%s)", async (kind, text, expected) => {
     const scenario = "prefix-attachment-" + kind;
     const { controller } = await acknowledgedController(scenario, text, "Done");
     const image = { mediaUrl: "https://example.test/image.png" };

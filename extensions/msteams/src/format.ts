@@ -347,10 +347,29 @@ function prepareMSTeamsMarkdown(
 
 export function isCompleteMSTeamsAttachmentText(markdown: string): boolean {
   const { blocks, codeProtected } = prepareMSTeamsMarkdown(markdown, "off", false);
-  return (
-    !blocks?.some((block) => block.codeClosed === false) &&
-    !/(?:^|\s)(?:\*\*|__|~~)(?=\S)/u.test(codeProtected.text)
-  );
+  const { text } = codeProtected;
+  if (
+    blocks?.some((block) => block.codeClosed === false) ||
+    /`|(?:^|\s)(?:\*\*|__|~~)(?=\S)/u.test(text)
+  ) {
+    return false;
+  }
+  let labels = 0;
+  let destination = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (destination > 0) {
+      destination += text[index] === "(" ? 1 : text[index] === ")" ? -1 : 0;
+    } else if (text[index] === "[") {
+      labels += 1;
+    } else if (text[index] === "]" && labels > 0) {
+      labels -= 1;
+      if (text[index + 1] === "(") {
+        destination = 1;
+        index += 1;
+      }
+    }
+  }
+  return destination === 0;
 }
 
 export function formatMSTeamsMarkdown(
