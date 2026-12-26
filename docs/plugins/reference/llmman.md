@@ -20,6 +20,7 @@ Adds llmman model provider support to OpenClaw.
 ## Surface
 
 - Providers: `llmman`
+- Contracts: `mediaUnderstandingProviders`
 
 ## Related docs
 

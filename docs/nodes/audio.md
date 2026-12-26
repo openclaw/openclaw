@@ -29,6 +29,8 @@ If you have not configured models and `tools.media.audio.enabled` is not `false`
 
 ClawRouter is used only when it is listed under `models.providers` or `tools.media.models`. [Google Vertex AI](/providers/google-vertex#audio-transcription) is never picked automatically; it needs an entry in `tools.media.models` with `capabilities: ["audio"]`. Gemini CLI and Antigravity are not auto-detected.
 
+llmman is never auto-detected. It runs only for a `tools.media.models` entry or `--model llmman/<model>`.
+
 To choose a provider or CLI yourself, add an entry to `tools.media.models`. To turn off auto-detection, set `tools.media.audio.enabled: false`.
 
 ### Audio transcription providers
@@ -49,6 +51,7 @@ Run `openclaw infer audio providers` to see providers on this host.
 | `google`        | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-3-flash-preview`        |
 | `google-vertex` | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-2.5-flash`              |
 | `groq`          | [groq](/plugins/reference/groq)             | [Install separately](/plugins/reference/groq#distribution)      | `whisper-large-v3-turbo`        |
+| `llmman`        | [llmman](/plugins/reference/llmman)         | Included in OpenClaw                                            | Not declared                    |
 | `mistral`       | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution)   | `voxtral-mini-latest`           |
 | `openai`        | [openai](/plugins/reference/openai)         | Included in OpenClaw                                            | `gpt-transcribe`                |
 | `openrouter`    | [openrouter](/plugins/reference/openrouter) | Included in OpenClaw                                            | `openai/whisper-large-v3-turbo` |
@@ -233,6 +236,7 @@ Do not set `models.providers.openai.apiKey` only for transcription if you use Ch
 - **Prompt:** use it for context or spelling, in the language of the audio. It is not an instruction to the agent.
 - **Echo:** `echoTranscript` is off by default. `echoFormat` needs the `{transcript}` placeholder, or nothing is echoed. Chat apps get the echo as a separate message. WebChat and the mobile apps add it to your own message.
 - **CLI file path:** use `{{AttachmentPath}}` in `args`. `{{MediaPath}}` is a deprecated alias. `openclaw doctor --fix` converts old `audio.transcription` settings and `{input}` placeholders.
+- **llmman:** runs speech models on your own server (`provider: "llmman"` with a `model`). See [llmman](/providers/llmman-speech).
 - **Cheaper OpenAI model:** set `model: "gpt-4o-mini-transcribe"`.
 
 ### Proxy environment support

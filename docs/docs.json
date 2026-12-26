@@ -3095,6 +3095,7 @@
                       "providers/ds4",
                       "providers/llama",
                       "providers/llmman",
+                      "providers/llmman-speech",
                       "providers/lmstudio",
                       "providers/ollama",
                       {

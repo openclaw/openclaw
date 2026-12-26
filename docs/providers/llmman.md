@@ -12,6 +12,7 @@ any registry or Hugging Face and serves them through upstream engines:
 `llama-server` for GGUF, `vllm` or `mlx-lm` for safetensors. One daemon exposes
 Ollama-, OpenAI-, and Anthropic-compatible APIs and can forward requests to
 hosted providers. OpenClaw uses the `openai-completions` adapter on `/v1`.
+See [speech to text](/providers/llmman-speech).
 
 | Mode              | What it uses                                                                                          |
 | ----------------- | ----------------------------------------------------------------------------------------------------- |
