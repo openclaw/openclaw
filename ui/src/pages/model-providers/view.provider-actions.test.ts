@@ -87,8 +87,8 @@ it.each([
     }
     setPresented(true);
     flush();
-    const local = container.querySelector<HTMLButtonElement>(
-      ".model-providers__local-section button",
+    const local = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Local runtime",
     )!;
     const remote = () =>
       container.querySelector<HTMLButtonElement>('[data-models-catalog-provider="demo"] button')!;
@@ -162,11 +162,7 @@ it("keeps llama.cpp Manage focused and managed setup available through external 
     expect(text(action("llama-cpp"))).toBe("Set up model");
     expect(text(action("llama-cpp-existing-server"))).toBe("Connect server");
     expect(
-      text(
-        container.querySelector(
-          ".model-providers__catalog-heading .model-providers__catalog-connected",
-        ),
-      ),
+      text(container.querySelector(".model-providers__catalog-heading .settings-status--ok")),
     ).toBe("1 connected");
   };
   expectChoices();

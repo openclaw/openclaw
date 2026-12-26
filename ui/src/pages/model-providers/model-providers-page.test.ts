@@ -1358,7 +1358,7 @@ it("finishes loading with a system-only roster and keeps global defaults editabl
     expect(page.querySelector(".model-providers__loading")).toBeNull();
     expect(page.renderRoot.textContent).toContain("No agents");
     expect(page.querySelector("openclaw-model-setup-page")).toBeNull();
-    expect(page.querySelector('.model-providers__local-section [aria-busy="true"]')).toBeNull();
+    expect(page.querySelector('[data-models-catalog] [aria-busy="true"]')).toBeNull();
     expect(page.querySelector<HTMLButtonElement>("[data-models-login-discover]")?.disabled).toBe(
       true,
     );

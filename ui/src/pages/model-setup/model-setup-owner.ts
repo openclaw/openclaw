@@ -220,7 +220,9 @@ export function createModelSetup(
     if (state.wizardState.phase !== "idle") {
       wizardDialog?.setReturnFocusTarget(wizardReturnFocus);
     }
-    iconLoader.reconcile();
+    if (!props.inlineCatalog || props.discoveryOpen) {
+      iconLoader.reconcile();
+    }
     firstRun.start();
     const next = {
       unresolved: firstRun.unresolved,
@@ -310,9 +312,6 @@ export function createModelSetup(
     currentRoute: ModelSetupRouteData,
   ) {
     if (props.inlineCatalog && connection.agentId && !props.discoveryOpen) {
-      if (!isGatewayMethodAdvertised(connection, "openclaw.setup.options")) {
-        return detect(currentRoute, true);
-      }
       const loaded = await context.runtimeConfig.ensureLoaded().then(
         () => !context.runtimeConfig.state.configReadFailed,
         () => false,
@@ -644,6 +643,9 @@ export function createModelSetup(
       credentialChoices: props.credentialChoices ?? [],
       onClose: closeDiscovery,
       onDiscoveryOpen: () => {
+        if (props.inlineCatalog) {
+          iconLoader.reconcile();
+        }
         if (needsDiscovery) {
           void detect();
         }

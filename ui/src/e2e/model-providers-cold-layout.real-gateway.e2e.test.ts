@@ -11,7 +11,7 @@ import { assertServedUi } from "./chat-lifecycle.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import * as ui from "./control-ui-e2e-suite.test-support.ts";
 import { createModelGatewayFixture } from "./model-gateway.test-support.ts";
-import { createProviderProofCapture } from "./model-providers.test-support.ts";
+import { createProviderProofCapture, observeModelsEntry } from "./model-providers.test-support.ts";
 import { installWarmConnectSocketTrace } from "./warm-connect-socket.test-support.ts";
 
 const root = path.resolve("dist/control-ui");
@@ -27,15 +27,13 @@ type Action = keyof typeof targets;
 const modelKey = "cold-layout-fixture";
 const modelRef = `lmstudio/${modelKey}`;
 const listing = JSON.stringify({
-  models: [
-    {
-      type: "llm",
-      key: modelKey,
-      capabilities: { trained_for_tool_use: true },
-      max_context_length: 65536,
-      loaded_instances: [{ id: modelKey, config: { context_length: 32768 } }],
-    },
-  ],
+  models: Array.from({ length: 120 }, (_, index) => ({
+    type: "llm",
+    key: index === 119 ? modelKey : `example-${index}`,
+    capabilities: { trained_for_tool_use: true },
+    max_context_length: 65536,
+    loaded_instances: index === 119 ? [{ id: modelKey, config: { context_length: 32768 } }] : [],
+  })),
 });
 let modelListGets = 0;
 const saved = createModelGatewayFixture({
@@ -182,6 +180,19 @@ function trackTarget(page: Page, target: string) {
   }, target);
 }
 
+async function enterModels(page: Page, fixture: typeof saved, entry: string, width: number) {
+  const url = await fixture.open(entry === "direct" ? models : profile);
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  if (entry === "profile-nav") {
+    await waitForControlUiRoute(page, { pathname: profile, routeId: "profile" });
+    if (width < 1280) {
+      await page.locator(".topbar-nav-toggle").click();
+    }
+    await page.getByRole("link", { name: "Models", exact: true }).click();
+  }
+  await page.waitForURL((u) => u.pathname === models && !u.search);
+}
+
 async function measure(
   page: Page,
   entry: string,
@@ -225,16 +236,7 @@ async function measure(
     frames.push(name);
   };
   try {
-    const url = await fixture.open(entry === "direct" ? models : profile);
-    await page.goto(url, { waitUntil: "domcontentloaded" });
-    if (entry === "profile-nav") {
-      await waitForControlUiRoute(page, { pathname: profile, routeId: "profile" });
-      if (width < 1280) {
-        await page.locator(".topbar-nav-toggle").click();
-      }
-      await page.getByRole("link", { name: "Models", exact: true }).click();
-    }
-    await page.waitForURL((u) => u.pathname === models && !u.search);
+    await enterModels(page, fixture, entry, width);
     await control.waitFor();
     await expect.poll(() => control.isEnabled()).toBe(true);
     await assertServedUi(page, suite.server.baseUrl);
@@ -361,6 +363,59 @@ function defineLayoutCases({ suite }: typeof saved, actions: Action[]) {
   suite.define(() => {
     const media = { colorScheme: "light", reducedMotion: "reduce", deviceScaleFactor: 1 } as const;
     const defaults = { ...ui.createControlUiE2eContextOptions(), ...media };
+    if (suite === saved.suite) {
+      it.each([400, 820, 1280])(
+        "settles the undelayed provider inventory at %i px",
+        async (width) => {
+          const height = width === 400 ? 844 : width === 820 ? 1180 : 900;
+          const before = await readFile(saved.instance.configPath);
+          for (const entry of ["direct", "profile-nav"]) {
+            for (let visit = 1; visit <= 3; visit++) {
+              await suite.withPage(
+                { ...defaults, viewport: { width, height } },
+                async ({ page }) => {
+                  await page.addInitScript(observeModelsEntry, [
+                    targets.connect,
+                    targets.remove,
+                    '[data-models-catalog-provider="lmstudio"] button',
+                    '[data-models-catalog-provider="ollama"] button',
+                  ]);
+                  const reads = modelListGets;
+                  await enterModels(page, saved, entry, width);
+                  const ready = await page.waitForFunction(() => {
+                    const measurement = performance.getEntriesByName("models-ready", "measure")[0];
+                    if (measurement instanceof PerformanceMeasure) {
+                      const shifts: unknown = measurement.detail;
+                      return { ms: measurement.duration, shifts };
+                    }
+                    return null;
+                  });
+                  const result = await ready.jsonValue();
+                  if (!result || !Array.isArray(result.shifts)) {
+                    throw new Error("Missing Models readiness or layout measurement");
+                  }
+                  console.log(
+                    "[models-real-ready]",
+                    JSON.stringify({ entry, width, visit, ...result }),
+                  );
+                  expect(result.ms).toBeGreaterThan(0);
+                  for (const name of ["LM Studio", "Ollama"]) {
+                    const group = page.locator(".model-providers__catalog-group").filter({
+                      has: page.getByRole("button", { name: "Refresh local models", exact: true }),
+                    });
+                    await group.getByRole("heading", { name, exact: true }).waitFor();
+                  }
+                  expect(modelListGets).toBeGreaterThan(reads);
+                  await assertServedUi(page, suite.server.baseUrl);
+                  expect((await readFile(saved.instance.configPath)).equals(before)).toBe(true);
+                },
+              );
+            }
+          }
+        },
+        120_000,
+      );
+    }
     for (const entry of ["direct", "profile-nav"]) {
       for (const width of [400, 820, 1280]) {
         const height = width === 400 ? 844 : width === 820 ? 1180 : 900;

@@ -30,8 +30,10 @@ suite.define(() => {
           const local = "ollama/example-local";
           const kind = "provider-auto:ollama";
           const role = target === "utility" ? { modelTarget: "utility" as const } : {};
+          const icon = "https://example.test/provider.png";
           const initial = setup.makeDetection({
             setupComplete: true,
+            authOptions: entry === "advanced" ? [{ ...setup.providerLogin, icon }] : [],
             configuredModel: current,
             prepareOptions: [{ id: "ollama", label: "Ollama", ...role }],
           });
@@ -61,7 +63,19 @@ suite.define(() => {
             await page.goto(suite.server.baseUrl + "settings/model-providers");
             await page.locator('[data-models-catalog-provider="ollama"] button').click();
           } else {
-            await openModelSetup(page, suite.server.baseUrl);
+            let iconReads = 0;
+            await page.route(
+              (url) => url.pathname.endsWith("/catalog-icon/" + encodeURIComponent(icon)),
+              (route) => {
+                iconReads++;
+                return route.fulfill({ status: 404 });
+              },
+            );
+            await page.goto(suite.server.baseUrl + "settings/model-setup");
+            await page.locator('[data-models-catalog-provider="ollama"] button').waitFor();
+            expect(iconReads).toBe(0);
+            await openModelSetup(page);
+            await expect.poll(() => iconReads).toBe(1);
             await page.locator('[data-prepare-choice="ollama"] button').click();
           }
           expect((await gateway.waitForRequest(rpc.prepare)).params).toMatchObject({
@@ -193,7 +207,7 @@ suite.define(() => {
     },
   );
 
-  it("searches the full inline catalog and scans without activating a model", async () => {
+  it("discovers both catalogs without advertised options on a fresh install and searches without activating", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const detection = setup.makeDetection({
         setupComplete: true,
@@ -207,7 +221,7 @@ suite.define(() => {
         ],
       });
       const gateway = await installSetupGateway(page, {
-        featureMethods: [rpc.detect, "openclaw.setup.options", rpc.prepare, rpc.next],
+        featureMethods: [rpc.detect, rpc.prepare, rpc.next],
         methodResponses: {
           "config.get": sourceConfigSnapshot({}),
           "openclaw.setup.options": setup.makeDetection({
@@ -233,6 +247,10 @@ suite.define(() => {
       const localCard = page.locator('[data-models-catalog-provider="local-extra"]');
       const remoteCard = page.locator('[data-models-catalog-provider="openrouter"]');
       await localCard.getByText("Detected", { exact: true }).waitFor();
+      expect((await gateway.waitForRequest("openclaw.setup.options")).params).toEqual({
+        agentId: "main",
+      });
+      expect(await gateway.getRequests(rpc.detect)).toHaveLength(1);
       expect(await page.locator("[data-models-catalog]").getByRole("tab").count()).toBe(0);
       expect(await remoteCard.isVisible()).toBe(false);
       expect(await search.getAttribute("placeholder")).toBe("Search providers…");

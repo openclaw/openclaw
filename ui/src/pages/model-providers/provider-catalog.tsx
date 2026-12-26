@@ -9,6 +9,7 @@ import {
   SettingsEmpty,
   SettingsLoadingSkeleton,
   SettingsSectionHeader,
+  SettingsStatus,
 } from "../../components/solid/settings-ui.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
@@ -47,9 +48,9 @@ function CatalogGroup(props: {
   const open = () => (props.query ? matchesExpanded() : expanded());
   return (
     <Show when={props.visible} fallback={props.fallback}>
-      <div class="model-providers__catalog-group">
-        <div class="model-providers__catalog-heading">
-          <h3>
+      <div class="plugin-catalog-section model-providers__catalog-group">
+        <div class="model-providers__profiles-heading model-providers__catalog-heading">
+          <h3 class="settings-section__heading">
             <button
               type="button"
               class="btn btn--ghost btn--sm"
@@ -61,12 +62,19 @@ function CatalogGroup(props: {
               {props.title} <span class="muted">{props.count}</span>
             </button>
           </h3>
-          <Show when={props.connected > 0}>
-            <span class="model-providers__catalog-connected">
-              {t("modelProviders.catalog.connectedCount", { count: String(props.connected) })}
-            </span>
+          <Show when={props.connected > 0 || props.actions}>
+            <div class="filters">
+              <Show when={props.connected > 0}>
+                <SettingsStatus
+                  kind="ok"
+                  label={t("modelProviders.catalog.connectedCount", {
+                    count: String(props.connected),
+                  })}
+                />
+              </Show>
+              {props.actions}
+            </div>
           </Show>
-          {props.actions}
         </div>
         <div id={id} hidden={!open()}>
           {props.children}
@@ -100,19 +108,14 @@ function CatalogCard(props: {
             </div>
             <p class="installed-plugins-card__summary">
               <Show when={props.status}>
-                <span
-                  class={
-                    props.status === "connected"
-                      ? "model-providers__catalog-connected"
-                      : "model-providers__catalog-detected"
-                  }
-                >
-                  {t(
+                <SettingsStatus
+                  kind={props.status === "connected" ? "ok" : "warn"}
+                  label={t(
                     props.status === "connected"
                       ? "modelProviders.catalog.connected"
                       : "modelProviders.catalog.detected",
                   )}
-                </span>
+                />
                 {props.description ? " · " : ""}
               </Show>
               {props.description}
@@ -251,16 +254,14 @@ export function ProviderCatalog(props: {
   const [localSettled, setLocalSettled] = createSignal(false);
   const local = (
     <Show keyed when={props.renderLocal}>
-      {(renderLocal) => (
-        <div class="model-providers__local-section">
-          {renderLocal({
-            get query() {
-              return needle();
-            },
-            onSettled: () => setLocalSettled(true),
-          })}
-        </div>
-      )}
+      {(renderLocal) =>
+        renderLocal({
+          get query() {
+            return needle();
+          },
+          onSettled: () => setLocalSettled(true),
+        })
+      }
     </Show>
   );
   const localFirst = createMemo<boolean | undefined>((placed) => {

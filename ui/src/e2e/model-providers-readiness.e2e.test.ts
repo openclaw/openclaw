@@ -15,6 +15,7 @@ import {
   keyCapabilities,
   providerPageOptions,
 } from "./model-catalog-fixtures.test-support.ts";
+import { observeModelsEntry } from "./model-providers.test-support.ts";
 import {
   localPrepareOptions,
   localSetupFeatures,
@@ -24,54 +25,6 @@ import {
 import { installSetupGateway } from "./model-setup.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Models provider inventory readiness" });
-
-function observeModelsEntry() {
-  const modelsPath = "/settings/model-providers";
-  const controls = [
-    "[data-models-catalog-search]",
-    "[data-models-login-discover]",
-    'button[aria-label="Refresh local models"]',
-    ...["openrouter", "ollama", "llama-cpp", "lmstudio"].map(
-      (id) => `[data-models-catalog-provider="${id}"] button`,
-    ),
-  ];
-  const start = (from: number) => {
-    let previous = "";
-    const sample = () => {
-      const boxes = controls.map((selector) => {
-        const el = document.querySelector<HTMLElement>(selector);
-        return el?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
-          !el.matches(":disabled") &&
-          el.offsetWidth > 0 &&
-          el.offsetHeight > 0
-          ? el.getBoundingClientRect()
-          : null;
-      });
-      const current =
-        location.pathname === modelsPath && boxes.every(Boolean) ? JSON.stringify(boxes) : "";
-      if (current && current === previous) {
-        performance.measure("models-ready", { start: from, end: performance.now() });
-        return;
-      }
-      previous = current;
-      requestAnimationFrame(sample);
-    };
-    requestAnimationFrame(sample);
-  };
-  if (location.pathname === modelsPath) {
-    start(0);
-  } else {
-    document.addEventListener(
-      "click",
-      (event) => {
-        if (event.target instanceof Element && event.target.closest("a")?.pathname === modelsPath) {
-          start(performance.now());
-        }
-      },
-      true,
-    );
-  }
-}
 
 suite.define(() => {
   it.each([400, 820, 1280])(
@@ -115,7 +68,12 @@ suite.define(() => {
                   loadedSetup = true;
                 }
               });
-              await page.addInitScript(observeModelsEntry);
+              await page.addInitScript(
+                observeModelsEntry,
+                ["openrouter", "ollama", "llama-cpp", "lmstudio"].map(
+                  (id) => `[data-models-catalog-provider="${id}"] button`,
+                ),
+              );
               await page.goto(
                 suite.server.baseUrl +
                   (entry === "direct" ? "settings/model-providers" : "settings/profile"),

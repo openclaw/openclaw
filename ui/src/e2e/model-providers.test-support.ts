@@ -6,6 +6,98 @@ import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import type { MockGatewayControls, MockGatewayRequest } from "../test-helpers/control-ui-e2e.ts";
 
+export function observeModelsEntry(required: string[]) {
+  if (!PerformanceObserver.supportedEntryTypes.includes("layout-shift")) {
+    throw new Error("Models readiness requires Chromium layout-shift observation");
+  }
+  const modelsPath = "/settings/model-providers";
+  const controls = [
+    "[data-models-catalog-search]",
+    "[data-models-login-discover]",
+    'button[aria-label="Refresh local models"]',
+    ...required,
+  ];
+  const shifts: { at: number; value: number; input: boolean; sources: string[] }[] = [];
+  const record = (records: PerformanceEntry[]) => {
+    for (const entry of records) {
+      const shift = entry as PerformanceEntry & {
+        value: number;
+        hadRecentInput: boolean;
+        sources: { node: Node | null }[];
+      };
+      shifts.push({
+        at: shift.startTime,
+        value: shift.value,
+        input: shift.hadRecentInput,
+        sources: shift.sources.map(({ node }) => {
+          const element = node instanceof Element ? node : node?.parentElement;
+          return element?.classList.item(0) ?? element?.localName ?? "detached";
+        }),
+      });
+    }
+  };
+  const observer = new PerformanceObserver((list) => record(list.getEntries()));
+  observer.observe({ type: "layout-shift", buffered: true });
+  const start = (from: number) => {
+    let previous = "";
+    const sample = () => {
+      const local = document
+        .querySelector('button[aria-label="Refresh local models"]')
+        ?.closest(".model-providers__catalog-group");
+      const choices = Array.from(
+        local?.querySelectorAll<HTMLElement>("[data-models-catalog-provider] button") ?? [],
+      );
+      const boxes = [
+        ...controls.map((selector) => document.querySelector<HTMLElement>(selector)),
+        ...choices,
+      ].map((el) => {
+        return el?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+          !el.matches(":disabled") &&
+          el.offsetWidth > 0 &&
+          el.offsetHeight > 0
+          ? el.getBoundingClientRect()
+          : null;
+      });
+      const current =
+        location.pathname === modelsPath && choices.length > 0 && boxes.every(Boolean)
+          ? JSON.stringify([
+              boxes,
+              choices.map((el) => el.closest("article")?.dataset.modelsCatalogProvider),
+            ])
+          : "";
+      if (current && current === previous) {
+        const end = performance.now();
+        record(observer.takeRecords());
+        observer.disconnect();
+        performance.measure("models-ready", {
+          start: from,
+          end,
+          detail: shifts
+            .filter((shift) => shift.at >= from && shift.at <= end)
+            .map(({ at, value, input, sources }) => ({ at: at - from, value, input, sources })),
+        });
+        return;
+      }
+      previous = current;
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  };
+  if (location.pathname === modelsPath) {
+    start(0);
+  } else {
+    document.addEventListener(
+      "click",
+      (event) => {
+        if (event.target instanceof Element && event.target.closest("a")?.pathname === modelsPath) {
+          start(performance.now());
+        }
+      },
+      true,
+    );
+  }
+}
+
 export async function openTencentTokenHubKeyForm(page: Page) {
   await page.locator("[data-models-catalog-search]").fill("tencent-tokenhub");
   await page.getByRole("button", { name: "Connect: Tencent Cloud", exact: true }).click();
