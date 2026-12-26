@@ -127,7 +127,7 @@ export function collectChannelDmPolicyDependencyWarnings(
             : "";
         const message =
           violation === "open_requires_wildcard"
-            ? `${policyPath}="open" but ${allowFromSubject} does not include "*"; DMs from unlisted senders will be dropped. Add "*" to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or set ${policyPath} to ${policyAlternatives}.`
+            ? `${policyPath}="open" but ${allowFromSubject} has no plain "*", so that list decides who can DM (on some channels, a prefixed "*" also matches everyone). Add "*" to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or set ${policyPath} to ${policyAlternatives}.`
             : `${policyPath}="allowlist" but ${allowFromSubject} is empty; all DMs will be dropped. Add at least one sender ID to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or change ${policyPath}.`;
         warnings.push({ path: allowFromPath, message });
       }

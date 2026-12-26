@@ -45,7 +45,10 @@ type ReadScopeTarget = {
   validation?: OpenClawAgentDatabaseReadValidation;
   assertSourceCurrent?: () => void;
 };
-type SnapshotHold = { database?: OpenClawAgentReadOnlyDatabaseHandle; end?: () => void };
+type SnapshotHold = {
+  database?: OpenClawAgentReadOnlyDatabaseHandle;
+  end?: (success: boolean) => void;
+};
 const readOnlyScope = resolveGlobalSingleton(
   Symbol.for("openclaw.agentDatabaseReadOnlyScopeStorage"),
   () =>
@@ -174,20 +177,26 @@ export class OpenClawAgentDatabaseReadOnlyScope {
   async runInSnapshot<T>(operation: () => Promise<T>): Promise<T> {
     const hold: SnapshotHold = {};
     this.snapshotHold = hold;
+    let success = false;
     try {
-      return await operation();
+      const result = await operation();
+      success = true;
+      return result;
     } finally {
       this.snapshotHold = undefined;
-      this.endSnapshotHold(hold);
+      this.endSnapshotHold(hold, success);
     }
   }
 
-  private endSnapshotHold(hold: SnapshotHold): void {
+  private endSnapshotHold(hold: SnapshotHold, success: boolean): void {
     const { database, end } = hold;
     hold.database = hold.end = undefined;
     if (database) {
-      end?.();
-      this.releaseBorrow(database);
+      try {
+        end?.(success);
+      } finally {
+        this.releaseBorrow(database);
+      }
     }
   }
 
@@ -323,7 +332,7 @@ export class OpenClawAgentDatabaseReadOnlyScope {
     this.borrowers++;
     try {
       if (hold && hold.database !== database && isPostgresSqlConnection(database.db)) {
-        this.endSnapshotHold(hold);
+        this.endSnapshotHold(hold, true);
         hold.end = beginPostgresReadOnlyTransaction(database.db);
         hold.database = database;
         this.borrowers++;
@@ -335,7 +344,7 @@ export class OpenClawAgentDatabaseReadOnlyScope {
           );
     } catch (error) {
       if (hold?.database === database) {
-        this.endSnapshotHold(hold);
+        this.endSnapshotHold(hold, false);
       }
       if (this.cached && this.borrowers === 1) {
         this.discardConnection();

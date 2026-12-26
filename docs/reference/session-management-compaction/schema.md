@@ -34,7 +34,9 @@ ACP sessions are an exception: when a chat message triggers a daily or idle rese
 
 ### Forks
 
-- **Automatic forks** for threads and subagents copy the active branch. If that branch is over 100K tokens, the child starts with isolated context instead. This limit is not configurable.
+- **Automatic forks** are used for threads and subagents. If the active branch is over 100K tokens, the child starts with isolated context instead. This limit is not configurable.
+  - New channel threads and visible subagents copy the whole active branch.
+  - Other subagents, including those bound to a chat thread, and voice consults copy only the current model context: the latest compaction summary or reset, any messages it kept, and everything after it. Earlier messages stay in the parent session. The whole branch is copied when it cannot be shortened safely, for example if it has no compaction or reset, if a plugin context engine is selected, if the session is incognito, or if imported messages are stored out of order.
 - **Operator forks**: `sessions.create { parentSessionKey, fork: true }` branches from the parent's current state.
   - It is refused while the parent has an active run. Add `forkFrom: "last-completed"` to copy only through the last completed assistant message.
   - Add `surface: "side-chat"` to copy only the current model context: the latest compaction summary or reset, any messages it kept, and everything after it. The whole branch is copied when it cannot be shortened safely, for example if it has no compaction or reset, if the session is incognito, or if imported messages are stored out of order.
