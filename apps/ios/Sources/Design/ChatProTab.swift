@@ -54,6 +54,8 @@ struct ChatProTab: View {
     @State private var sideChatDraft: ChatSideChatDraft?
     /// The sheet is closing for a reconnect: keep its unsent draft.
     @State private var keepsSideChatDraft = false
+    /// The shared voice-note recorder holds a note started in Side chat. The parent chat never shows or sends it.
+    @State private var sideChatOwnsVoiceNote = false
     @State private var sideChatRequest: UUID?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
@@ -76,6 +78,7 @@ struct ChatProTab: View {
             }
             self.sideChatDraft = nil
         }
+        self.discardSideChatVoiceNote()
         visit.model.detachTransport()
     }
 
@@ -83,7 +86,21 @@ struct ChatProTab: View {
         guard let draft = self.sideChatDraft else { return }
         self.sideChatDraft = nil
         self.keepsSideChatDraft = false
-        if self.sideChat?.id != draft.visit.id { draft.visit.model.detachTransport() }
+        guard self.sideChat?.id != draft.visit.id else { return }
+        self.discardSideChatVoiceNote()
+        draft.visit.model.detachTransport()
+    }
+
+    private func discardSideChatVoiceNote() {
+        guard self.sideChatOwnsVoiceNote else { return }
+        self.sideChatOwnsVoiceNote = false
+        self.appModel.voiceNoteRecorder.cancel()
+    }
+
+    /// Side chat gets the recorder unless the parent chat holds a note in it.
+    private var sideChatVoiceNoteControl: OpenClawChatVoiceNoteControl? {
+        self.appModel.voiceNoteRecorder.ownsPendingChatAttachment && !self.sideChatOwnsVoiceNote
+            ? nil : self.voiceNoteControl
     }
 
     private var openSideChat: (() -> Void)? {
@@ -663,8 +680,12 @@ struct ChatProTab: View {
                     assistantName: self.agentDisplayName,
                     options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible),
                     dictationControl: Self.dictationControl(appModel: self.appModel),
-                    voiceNoteControl: self.voiceNoteControl,
+                    voiceNoteControl: self.sideChatVoiceNoteControl,
                     onClose: { self.closeSideChat(visit) })
+            }
+            .onChange(of: self.appModel.voiceNoteRecorder.ownsPendingChatAttachment) { _, owns in
+                self.sideChatOwnsVoiceNote = ChatSideChat.ownsVoiceNote(
+                    recorderBusy: owns, sheetOpen: self.sideChat != nil, ownedBefore: self.sideChatOwnsVoiceNote)
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
                 // A reconnect closes the sheet; an unsent draft stays for the same Gateway and person.
@@ -872,7 +893,7 @@ struct ChatProTab: View {
                     isCaptureInFlight: self.appModel.isChatDictationPending || self.appModel.isChatDictationActive)
                     ? Self.dictationControl(appModel: self.appModel)
                     : nil,
-                voiceNoteControl: self.voiceNoteControl,
+                voiceNoteControl: self.sideChatOwnsVoiceNote ? nil : self.voiceNoteControl,
                 speech: self.speech,
                 mediaPlaybackAllowed: {
                     !self.appModel.talkMode.isEnabled &&

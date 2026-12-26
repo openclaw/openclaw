@@ -444,7 +444,7 @@ extension OpenClawChatViewModel {
         }
 
         if let opener = self.sessionOpener, opener.key == draft.session.key {
-            guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session, inline: true),
+            guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session),
                   self.isCurrentSession(draft.session), self.isAwaitingSessionOpen
             else { return false }
             return await self.deliverOpeningSend(self.beginLiveSend(draft, tracksRun: false), open: opener.open)
@@ -941,10 +941,14 @@ extension OpenClawChatViewModel {
             let response = try await open(turn)
             haptics.perform(.messageSent)
             self.finishAcceptedComposerSend(attempt.draft)
-            if response.runId != attempt.runId {
+            // Loading the created chat starts from no pending runs; the reply the Gateway just started stays
+            // Stop's target, and the sent message takes its ID so the loaded history doesn't show it twice.
+            let echo = self.pendingLocalUserEchoMessageIDsByRunID[attempt.runId]
+            self.finishSessionOpen()
+            if response.status == "started", response.runId != attempt.runId {
+                self.pendingLocalUserEchoMessageIDsByRunID[attempt.runId] = echo
                 _ = self.adoptRemoteRunID(response.runId, replacing: attempt.runId)
             }
-            self.finishSessionOpen()
             return true
         } catch let rejected as OpenClawChatOpeningTurnRejected {
             await self.handleLiveSendFailure(rejected, attempt: attempt)

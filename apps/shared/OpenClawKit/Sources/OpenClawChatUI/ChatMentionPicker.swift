@@ -79,6 +79,9 @@ extension OpenClawChatViewModel {
             return
         }
         let session = self.currentSessionSnapshot()
+        // A chat that doesn't exist yet asks the agent's directory, as a new chat does; the session's own
+        // directory answers once it exists.
+        let isDraft = self.isAwaitingSessionOpen
         let transport = self.transport
         presence.mentionTask?.cancel()
         presence.mentionTask = Task { [weak presence] in
@@ -86,8 +89,12 @@ extension OpenClawChatViewModel {
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, let lease = await transport.acquireCollaborationRouteLease(),
                   lease.supports("users.mentionable") else { return }
-            var params = ["sessionKey": AnyCodable(session.key), "query": AnyCodable(query)]
-            if let agentID = session.deliveryAgentID { params["agentId"] = AnyCodable(agentID) }
+            var params = ["query": AnyCodable(query)]
+            if !isDraft { params["sessionKey"] = AnyCodable(session.key) }
+            let agentID = isDraft
+                ? session.deliveryAgentID ?? OpenClawChatSessionKey.agentID(from: session.key)
+                : session.deliveryAgentID
+            if let agentID { params["agentId"] = AnyCodable(agentID) } else if isDraft { return }
             struct Result: Decodable { let users: [OpenClawChatMentionCandidate] }
             let request = OpenClawChatGatewayRequest(method: "users.mentionable", params: params, timeoutMs: 10000)
             guard let result = try? await lease.request(request, as: Result.self), !Task.isCancelled else { return }

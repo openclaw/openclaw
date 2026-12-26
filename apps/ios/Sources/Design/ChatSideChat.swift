@@ -120,8 +120,17 @@ struct ChatSideChatDraft {
     }
 }
 
-/// Sends the request that creates one side chat. When a create may have landed without a reply, the next send
-/// repeats that exact request, so the Gateway answers from its stored result instead of forking again.
+extension ChatSideChat {
+    /// Whether the app's shared voice-note recorder holds a note started in Side chat. While the sheet is open the
+    /// parent's composer is behind it, so a note that starts then is Side chat's until the recorder is free.
+    static func ownsVoiceNote(recorderBusy: Bool, sheetOpen: Bool, ownedBefore: Bool) -> Bool {
+        recorderBusy && (sheetOpen || ownedBefore)
+    }
+}
+
+/// Sends the request that creates one side chat. When a create may have landed without a reply, every later send
+/// repeats that exact request until the Gateway answers it, so the Gateway replies from its stored result instead
+/// of forking again. Closing the side chat abandons the request with its reserved key.
 @MainActor
 final class ChatSideChatOpening {
     let key: String
@@ -147,7 +156,9 @@ final class ChatSideChatOpening {
             self.unconfirmed = nil
             throw rejected
         } catch {
-            self.unconfirmed = Self.reachedGateway(error) ? (request, sent) : nil
+            // Once a create may have reached the Gateway, only its answer settles it: a replay that fails, even
+            // before dispatch or with a refusal, is repeated again rather than replaced by a new create.
+            self.unconfirmed = (replay != nil || Self.reachedGateway(error)) ? (request, sent) : nil
             throw error
         }
         self.unconfirmed = nil

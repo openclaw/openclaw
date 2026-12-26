@@ -64,7 +64,8 @@ private actor GatewayCallLog {
     }
 }
 
-/// A Gateway several people sign in to, whose route-bound directory lists Ana.
+/// A Gateway several people sign in to, whose route-bound directory lists Ana. Like the Gateway, it doesn't know
+/// the reserved key of a chat that doesn't exist yet: only the agent's draft directory answers for it.
 private struct MentionDirectoryTransport: OpenClawChatTransport {
     let log: GatewayCallLog
 
@@ -79,6 +80,12 @@ private struct MentionDirectoryTransport: OpenClawChatTransport {
             isCurrent: { true },
             send: { request in
                 await log.record(request.method)
+                guard request.params["sessionKey"] == nil, request.params["agentId"]?.value as? String == "main"
+                else {
+                    throw GatewayResponseError(
+                        method: request.method, code: "INVALID_REQUEST", message: "Session was not found",
+                        details: nil)
+                }
                 return Data(#"{"users":[{"profileId":"ana","displayName":"Ana"}]}"#.utf8)
             })
     }
@@ -119,15 +126,17 @@ private struct MentionDirectoryTransport: OpenClawChatTransport {
 
 @MainActor
 private final class OpeningGate {
-    private var waiter: CheckedContinuation<Void, Never>?
+    private var waiters: [CheckedContinuation<Void, Never>] = []
     private var entered: CheckedContinuation<Void, Never>?
     private var isEntered = false
+    private var isReleased = false
 
     func wait() async {
         self.isEntered = true
         self.entered?.resume()
         self.entered = nil
-        await withCheckedContinuation { self.waiter = $0 }
+        guard !self.isReleased else { return }
+        await withCheckedContinuation { self.waiters.append($0) }
     }
 
     func waitUntilEntered() async {
@@ -136,8 +145,12 @@ private final class OpeningGate {
     }
 
     func release() {
-        self.waiter?.resume()
-        self.waiter = nil
+        self.isReleased = true
+        let waiters = self.waiters
+        self.waiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
     }
 }
 
@@ -290,6 +303,25 @@ struct ChatViewModelSessionOpenerTests {
         #expect(!vm.isAwaitingSessionOpen)
     }
 
+    @Test func `Stop targets the opening run while the created chat loads`() async throws {
+        let gate = OpeningGate()
+        let transport = TestChatTransport(historyResponses: [], requestHistoryHook: { _ in await gate.wait() })
+        let vm = OpenClawChatViewModel(sessionKey: Self.key, transport: transport, activeAgentId: "main")
+        defer {
+            gate.release()
+            vm.detachTransport()
+        }
+        vm.opensSessionOnFirstSend { _ in OpenClawChatSendResponse(runId: "server-run", status: "started") }
+
+        vm.input = "What changed?"
+        let send = try #require(vm.send())
+        await send.value
+
+        #expect(!vm.isAwaitingSessionOpen)
+        #expect(vm.abortableRunIDs == ["server-run"])
+        #expect(vm.messages.filter { $0.role == "user" }.count == 1)
+    }
+
     @Test func `the unopened composer picks people from the route-bound directory without presence`() async throws {
         let log = GatewayCallLog()
         let vm = OpenClawChatViewModel(
@@ -343,5 +375,6 @@ struct ChatViewModelSessionOpenerTests {
         #expect(opened == 0)
         #expect(vm.attachments.count == 1)
         #expect(vm.isAwaitingSessionOpen)
+        #expect(vm.errorText?.contains("Send a message, then add the video") == true)
     }
 }

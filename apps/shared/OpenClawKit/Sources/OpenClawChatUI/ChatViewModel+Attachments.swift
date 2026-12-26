@@ -179,18 +179,13 @@ extension OpenClawChatViewModel {
         self.preparingAttachments[index].failureIsTransient = transient
     }
 
-    /// `inline`: every attachment travels in the request itself, so videos get no separate upload allowance.
     func validateAttachmentBudgetForSend(
         _ draftAttachments: [OpenClawPendingAttachment],
-        session: SessionSnapshot,
-        inline: Bool = false) async -> Bool
+        session: SessionSnapshot) async -> Bool
     {
         guard !draftAttachments.isEmpty else { return self.isCurrentSession(session) }
-        var limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
+        let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
         guard self.isCurrentSession(session) else { return false }
-        if inline {
-            limits = GatewayAttachmentLimits(maxBytes: limits.maxBytes, maxImageBytes: limits.maxImageBytes)
-        }
         return self.validateAttachmentBudget(draftAttachments, limits: limits)
     }
 
@@ -199,20 +194,29 @@ extension OpenClawChatViewModel {
         limits: GatewayAttachmentLimits,
         preparation: UUID? = nil) -> Bool
     {
-        // Original video bytes travel separately. Non-video selections must still fit the chat frame.
+        // Original video bytes travel separately. Non-video selections must still fit the chat frame. A chat that
+        // doesn't exist yet sends everything inside the request that creates it.
+        let uploadLimit = self.isAwaitingSessionOpen ? nil : limits.maxVideoUploadBytes
         var remainingInline = limits.maxBytes
-        var remaining = limits.maxVideoUploadBytes ?? limits.maxBytes
+        var remaining = uploadLimit ?? limits.maxBytes
         for attachment in candidates {
-            let separate = limits.maxVideoUploadBytes != nil && attachment.mimeType.hasPrefix("video/")
+            let separate = uploadLimit != nil && attachment.mimeType.hasPrefix("video/")
             let available = separate ? remaining : min(remaining, remainingInline)
-            let individualLimit = separate ? (limits.maxVideoUploadBytes ?? limits.maxBytes) : limits.maxBytes
+            let individualLimit = separate ? (uploadLimit ?? limits.maxBytes) : limits.maxBytes
             guard attachment.data.count <= available else {
                 // The chat error keeps the file name; a tile says what a person calls it.
                 let name = preparation == nil ? attachment.fileName : Self.displayName(attachment)
+                let uploadsLater = self.isAwaitingSessionOpen && attachment.mimeType.hasPrefix("video/") &&
+                    limits.maxVideoUploadBytes.map { attachment.data.count <= $0 } == true
                 // On a tile, say whether the file is too large on its own or only with what is already attached.
-                let message = preparation != nil && attachment.data.count <= individualLimit
-                    ? String(format: String(localized: "%@ is too large to send with the other attachments."), name)
-                    : Self.tooLargeMessage(name, preparation: preparation)
+                let message = if uploadsLater {
+                    String(format: String(
+                        localized: "%@ is too large for the first message. Send a message, then add the video."), name)
+                } else if preparation != nil, attachment.data.count <= individualLimit {
+                    String(format: String(localized: "%@ is too large to send with the other attachments."), name)
+                } else {
+                    Self.tooLargeMessage(name, preparation: preparation)
+                }
                 self.reportAttachmentFailure(message, preparation: preparation)
                 return false
             }

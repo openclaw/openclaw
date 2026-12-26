@@ -210,6 +210,40 @@ struct ChatSideChatTests {
             return created
         }
         #expect(sent.last == again.idempotencyKey)
+
+        // A replay that fails, before dispatch or with a refusal, never gives way to a new create.
+        let stuck = ChatSideChatOpening(key: opening.key)
+        let first2 = turn("Keep this one")
+        await #expect(throws: URLError.self) {
+            try await stuck.open(first2) { request(first2) } send: { _ in throw URLError(.timedOut) }
+        }
+        let replayFailures: [any Error] = [
+            GatewayNodeSessionRequestError.routeChangedBeforeDispatch,
+            OpenClawChatTransportSendError.notDispatched,
+            GatewayResponseError(method: "sessions.create", code: "UNAVAILABLE", message: "busy", details: nil),
+        ]
+        for failure in replayFailures {
+            let retry2 = turn("Keep this one")
+            await #expect(throws: (any Error).self) {
+                try await stuck.open(retry2) { request(retry2) } send: {
+                    _ = record($0)
+                    throw failure
+                }
+            }
+        }
+        let last = turn("Keep this one")
+        _ = try await stuck.open(last) { request(last) } send: {
+            _ = record($0)
+            return created
+        }
+        #expect(Array(sent.suffix(4)) == Array(repeating: first2.idempotencyKey, count: 4))
+    }
+
+    @Test func `a voice note started in Side chat stays Side chat's until the recorder is free`() {
+        #expect(ChatSideChat.ownsVoiceNote(recorderBusy: true, sheetOpen: true, ownedBefore: false))
+        #expect(ChatSideChat.ownsVoiceNote(recorderBusy: true, sheetOpen: false, ownedBefore: true))
+        #expect(!ChatSideChat.ownsVoiceNote(recorderBusy: true, sheetOpen: false, ownedBefore: false))
+        #expect(!ChatSideChat.ownsVoiceNote(recorderBusy: false, sheetOpen: true, ownedBefore: true))
     }
 
     @Test func `a partial incognito row stays private without a flag`() throws {
