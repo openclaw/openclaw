@@ -488,7 +488,13 @@ export type AssistantMessageEvent =
     }
   | { type: "text_end"; contentIndex: number; content: string; partial: AssistantMessage }
   | { type: "thinking_start"; contentIndex: number; partial: AssistantMessage }
-  | { type: "thinking_delta"; contentIndex: number; delta: string; partial: AssistantMessage }
+  | {
+      type: "thinking_delta";
+      contentIndex: number;
+      delta: string;
+      partial: AssistantMessage;
+      buffered?: true;
+    }
   | { type: "thinking_end"; contentIndex: number; content: string; partial: AssistantMessage }
   | { type: "toolcall_start"; contentIndex: number; partial: AssistantMessage }
   | {

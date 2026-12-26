@@ -6,11 +6,86 @@ import {
   collectStream,
   replyContext,
   startSse,
+  streamFixture,
   withServer,
   writeSse,
 } from "./openai-completions-suite.test-support.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
-import { makeCompletionsChunk, makeCompletionsModel } from "./openai-completions.test-support.js";
+import {
+  makeCompletionsChunk,
+  makeCompletionsModel,
+  makeCompletionsToolDelta,
+} from "./openai-completions.test-support.js";
+
+it("marks a complete message inside an SSE frame as buffered", async () => {
+  await withServer(
+    (_request, response) => {
+      startSse(response);
+      writeSse(response, {
+        id: "sample",
+        choices: [
+          { index: 0, message: { role: "assistant", content: "reply" }, finish_reason: "stop" },
+        ],
+      });
+      response.end("data: [DONE]\n\n");
+    },
+    async (baseUrl) => {
+      const { events, result } = await collectStream(
+        createOpenAICompletionsTransportStreamFn()(
+          makeCompletionsModel({ baseUrl }),
+          replyContext(),
+          { apiKey: "synthetic" },
+        ),
+      );
+      expect(result.stopReason).toBe("stop");
+      expect(events.find((event) => event.type === "text_delta")).toMatchObject({
+        delta: "reply",
+        buffered: true,
+      });
+    },
+  );
+});
+
+it.each([
+  ["text_delta", { content: "later" }],
+  ["thinking_delta", { reasoning_content: "later" }],
+] as const)("marks %s replayed after a tool call as buffered", async (type, part) => {
+  const { run, events } = streamFixture(makeCompletionsModel({ reasoning: true }));
+  await run([
+    makeCompletionsChunk(makeCompletionsToolDelta("call_a", "lookup", "")),
+    makeCompletionsChunk(part),
+    makeCompletionsChunk({}, "tool_calls"),
+  ]);
+  expect(events.find((event) => event.type === type)).toMatchObject({
+    delta: "later",
+    buffered: true,
+  });
+});
+
+it("distinguishes live text from arguments held until legacy tool confirmation", async () => {
+  const { run, events } = streamFixture();
+  await run([
+    makeCompletionsChunk({ content: "live" }),
+    makeCompletionsChunk({ function_call: { name: "lookup", arguments: "{}" } }),
+    makeCompletionsChunk({}, "function_call"),
+  ]);
+  const first = events.find((event) => event.type === "text_delta");
+  expect(first?.delta).toBe("live");
+  expect(first).not.toHaveProperty("buffered");
+  expect(events.find((event) => event.type === "toolcall_delta")).toMatchObject({
+    delta: "{}",
+    buffered: true,
+  });
+});
+
+it("marks text released only by the final parser flush as buffered", async () => {
+  const { text, events } = streamFixture();
+  await text(["<thi"]);
+  expect(events.find((event) => event.type === "text_delta")).toMatchObject({
+    delta: "<thi",
+    buffered: true,
+  });
+});
 
 it.each([undefined, "application/vnd.api+json"])(
   "marks JSON decoding as buffered regardless of its content type (%s)",

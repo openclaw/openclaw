@@ -217,8 +217,12 @@ export async function processCompletionsStream(
   let finishReason: string | undefined;
   let sawNativeToolCallDelta = false;
   let chunkPushedEvent = false;
+  let bufferedOutput = false;
   const pushStreamEvent = (event: AssistantMessageEvent) => {
     chunkPushedEvent = true;
+    if (bufferedOutput && "delta" in event) {
+      event.buffered = true;
+    }
     stream.push(detachPartialSnapshot(event));
   };
   const appendBlock = (block: TextBlock | ThinkingBlock | ToolCallBlock) => {
@@ -310,9 +314,12 @@ export async function processCompletionsStream(
       return;
     }
     currentBlock = null;
+    const wasBuffered = bufferedOutput;
+    bufferedOutput = true;
     for (const delta of pendingPostToolCallDeltas) {
       appendContentDelta(delta);
     }
+    bufferedOutput = wasBuffered;
     pendingPostToolCallDeltas.length = 0;
     pendingPostToolCallBytes = 0;
     pendingHighSurrogate = false;
@@ -522,6 +529,7 @@ export async function processCompletionsStream(
       continue;
     }
     for (const normalizedDelta of normalizeToolCallDeltas(rawChoiceDelta, choice.finish_reason)) {
+      bufferedOutput = !choice.delta || normalizedDelta.buffered === true;
       const choiceDelta = normalizedDelta.delta;
       const deltaFields = choiceDelta as Record<string, unknown>;
       if (typeof deltaFields.reasoning_opaque === "string" && deltaFields.reasoning_opaque) {
@@ -651,6 +659,7 @@ export async function processCompletionsStream(
   // Managed streams can end on a clean [DONE] without a finish_reason; settle
   // there too so a call that only ever carried `null` keeps its typed error.
   normalizeToolCallDeltas.settle();
+  bufferedOutput = true;
   flushGemmaToolCallRecoverer();
   flushReasoningTagTextPartitioner();
   appendRecoveredParts(deepSeekToolCallRecoverer?.flush() ?? []);
