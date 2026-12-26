@@ -353,3 +353,29 @@ it.each([undefined, { agentRuntime: { id: "auto", source: "implicit" as const } 
     expect(profile?.thinkingLevels?.map(({ id }) => id)).toEqual(["low", "medium"]);
   },
 );
+
+it.each([
+  { configured: "high", expected: "high" },
+  { configured: "xhigh", expected: "medium" },
+])(
+  "recovers choices for a session that supplies only the default $configured",
+  ({ configured, expected }) => {
+    const entry = model({
+      thinkingLevels: ["low", "medium", "high"].map((id) => ({ id, label: id })),
+      thinkingDefault: "medium",
+    });
+    const session = { ...sessionFor(entry), thinkingDefault: configured };
+    const state = select({
+      catalog: [entry],
+      sessionsResult: roster(session, {
+        ...sessionFor(entry),
+        thinkingLevels: [
+          { id: "medium", label: "medium", fallback: true },
+          { id: "ultra", label: "ultra" },
+        ],
+      }),
+    });
+    expect(state.options.map(({ value }) => value)).toEqual(["low", "medium", "high"]);
+    expect(state.inherited.value).toBe(expected);
+  },
+);

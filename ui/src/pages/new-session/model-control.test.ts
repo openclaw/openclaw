@@ -598,6 +598,54 @@ it.each(["switch", "failed refresh", "roster reload"])(
   },
 );
 
+it("keeps a saved effort out after a reload on a model without effort metadata", async () => {
+  const { control, load, request, stored, save } = setupRemembered();
+  request.mockResolvedValue({
+    models: [...rememberedCatalog(["low", "high"]), testModel("demo", "unknown", {})],
+  });
+  save({ model: "demo/unknown", thinkingLevel: "high" });
+
+  load();
+
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  expect(control.selected).toBe("demo/unknown");
+  expect(control.thinkingLevel).toBe("");
+  expect(stored()).toBe("high");
+});
+
+it("validates effort against the personal account model after the agent default changes", async () => {
+  const agent = { ...rememberedAgent, model: { primary: "openai/gpt-5.6-sol" } };
+  const { control, load, publish, stored, save } = setupRemembered(agent);
+  save({ thinkingLevel: "high" });
+  load();
+  await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+  await control["selectDraftAccount"](
+    { authProfileId: "personal:fixture", provider: "openai" } as UserModelAccount,
+    "openai/gpt-5.6-sol",
+  );
+  agent.model.primary = "demo/deep";
+
+  await publish([...rememberedCatalog(["low", "medium"]), ...effortModels]);
+
+  await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+  expect(control.modelForSubmission()).toBe("openai/gpt-5.6-sol@personal:fixture");
+  expect(stored()).toBe("high");
+});
+
+it("validates a saved draft that arrives after the catalog read failed", async () => {
+  const { control, context, load, request } = setupRemembered();
+  context.config.current.newSessionModelDefaults = "configured";
+  request.mockRejectedValue(new Error("unavailable"));
+  load();
+  await waitForFast(() => expect(request).toHaveBeenCalled());
+  await waitForFast(() => expect(control.hostedEnvironmentsLoading()).toBe(false));
+
+  control.restoreDraftSelection({ agentId: "main", model: "", thinkingLevel: "high" });
+
+  expect(control.thinkingLevel).toBe("");
+  expect(control.draftSelection("main")?.thinkingLevel).toBe("high");
+});
+
 it("remembers an effort that a restricted catalog withdraws", async () => {
   const { control, load, request, emitCatalogChanged, choose, stored, save } = setupRemembered();
   const restricted = (ids: string[]) => ({
@@ -730,7 +778,7 @@ it("does not restore a stale preference when picker-open recovery succeeds", asy
 
 it("drops a stored model and reasoning when manual selection is denied", async () => {
   const { control, context, request, changed } = setup([
-    sol,
+    { ...sol, thinkingLevels: levels(["low", "high"]) },
     testModel("anthropic", "retired-model", { manualSelectionAllowed: false }),
   ]);
   control.load(context, "main", true, {
@@ -908,6 +956,7 @@ describe("configured defaults", () => {
     testModel("openai", id, {
       reasoning: true,
       supportsFastMode: true,
+      thinkingLevels: levels(["low", "high"]),
     }),
   );
   const agent = { id: "main", model: { primary: "openai/default-model" }, thinkingDefault: "high" };

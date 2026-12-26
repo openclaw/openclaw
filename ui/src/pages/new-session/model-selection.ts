@@ -131,10 +131,6 @@ export abstract class NewSessionModelSelection {
     return this.thinkingLevel || this.withheldThinkingLevel;
   }
 
-  protected get effortWithheld(): boolean {
-    return !this.thinkingLevel && Boolean(this.withheldThinkingLevel);
-  }
-
   constructor(
     private readonly onSelectionChange: ModelSelectionChange,
     private readonly changed: () => void,
@@ -316,7 +312,6 @@ export abstract class NewSessionModelSelection {
       agentRuntime: preference.agentRuntime,
       thinkingLevel: preference.thinkingLevel ?? "",
       fastMode: preference.fastMode,
-      requireOfferedThinking: this.effortWithheld,
       ...options,
     });
     const accessChanged = this.cyberAccessProgram !== preference.cyberAccessProgram;
@@ -336,21 +331,21 @@ export abstract class NewSessionModelSelection {
       Parameters<typeof reconcileDraftModelSelection>[0],
       "model" | "agentRuntime" | "thinkingLevel" | "fastMode"
     >,
+    model = this.selected,
   ): void {
     const remembered = this.rememberedThinkingLevel;
     const unlisted =
-      this.selected &&
-      !resolveDraftModelTarget(this.selected, undefined, options.catalog, this.agentRuntime)?.entry;
+      model &&
+      !resolveDraftModelTarget(model, undefined, options.catalog, this.agentRuntime)?.entry;
     if (!remembered || unlisted) {
       return;
     }
     const { thinkingLevel } = reconcileDraftModelSelection({
       ...options,
-      model: this.selected,
+      model,
       agentRuntime: this.agentRuntime,
       thinkingLevel: remembered,
       confirmedThinkingOnly: true,
-      requireOfferedThinking: this.effortWithheld,
     });
     this.thinkingLevel = thinkingLevel;
     this.withheldThinkingLevel = thinkingLevel ? "" : remembered;
@@ -373,7 +368,6 @@ export abstract class NewSessionModelSelection {
       fastMode: this.fastMode,
       ...options,
       modelSwitch: model !== effectiveModel || agentRuntime !== this.agentRuntime,
-      requireOfferedThinking: this.effortWithheld,
     });
     if (
       selection.model === effectiveModel &&

@@ -89,26 +89,27 @@ export function resolveThinkingProfileForSession(
       : undefined,
     catalogEntry,
   ];
-  const profiles = candidates.filter(
-    (candidate) =>
-      candidate?.thinkingLevels !== undefined ||
-      candidate?.thinkingOptions !== undefined ||
-      candidate?.thinkingDefault !== undefined,
+  const hasChoices = (candidate: (typeof candidates)[number]) =>
+    candidate?.thinkingLevels !== undefined || candidate?.thinkingOptions !== undefined;
+  const first = candidates.find(
+    (candidate) => hasChoices(candidate) || candidate?.thinkingDefault !== undefined,
   );
-  const first = profiles[0];
-  const profile = first?.thinkingLevels?.some((level) => level.fallback)
-    ? (profiles.find((candidate) => hasConfirmedThinkingLevels(candidate?.thinkingLevels)) ?? first)
-    : first;
+  const supplier = candidates.find(hasChoices);
+  const recovered = supplier?.thinkingLevels?.some((level) => level.fallback)
+    ? candidates.find((candidate) => hasConfirmedThinkingLevels(candidate?.thinkingLevels))
+    : undefined;
+  const profile = recovered ?? first;
   if (!profile) {
     return undefined;
   }
-  const choices =
-    profile === first
-      ? candidates.find(
-          (candidate) =>
-            candidate?.thinkingLevels !== undefined || candidate?.thinkingOptions !== undefined,
-        )
-      : profile;
+  const choices = recovered ?? supplier;
+  const configured =
+    !hasChoices(first) &&
+    recovered?.thinkingLevels?.some(
+      (level) => !level.fallback && level.id === first?.thinkingDefault,
+    )
+      ? first?.thinkingDefault
+      : undefined;
   return {
     agentRuntime: profile.agentRuntime,
     thinkingLevels:
@@ -118,8 +119,9 @@ export function resolveThinkingProfileForSession(
         label,
       })),
     thinkingDefault:
+      configured ??
       profile.thinkingDefault ??
-      (profile.thinkingLevels?.some((level) => level.id !== "ultra")
+      (hasChoices(first) && profile.thinkingLevels?.some((level) => level.id !== "ultra")
         ? first?.thinkingDefault
         : undefined),
     reasoning: catalogEntry?.reasoning,

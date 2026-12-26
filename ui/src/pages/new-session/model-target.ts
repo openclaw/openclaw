@@ -368,7 +368,6 @@ export function reconcileDraftModelSelection(params: {
   fastMode?: FastMode;
   modelSwitch?: boolean;
   confirmedThinkingOnly?: boolean;
-  requireOfferedThinking?: boolean;
   agent?: GatewayAgentRow;
   defaults?: SessionsListResult["defaults"];
   catalog: ModelCatalogEntry[];
@@ -447,7 +446,7 @@ export function reconcileDraftModelSelection(params: {
       normalizeThinkingOptionValue(level.id) === normalizedThinking,
   );
   const rejected =
-    params.requireOfferedThinking || authoritativeLevels !== undefined
+    authoritativeLevels !== undefined || (params.confirmedThinkingOnly && targetEntry)
       ? !supported
       : targetEntry?.reasoning === false;
   if (rejected) {

@@ -169,9 +169,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
               } else if (this.pendingPreference) {
                 this.selected = this.pendingPreference.model ?? "";
                 this.agentRuntime = this.pendingPreference.agentRuntime;
-                this.thinkingLevel = this.effortWithheld
-                  ? ""
-                  : (this.pendingPreference.thinkingLevel ?? "");
+                this.thinkingLevel = this.pendingPreference.thinkingLevel ?? "";
                 this.fastMode = this.pendingPreference.fastMode;
                 this.cyberAccessProgram = this.pendingPreference.cyberAccessProgram;
               }
@@ -531,12 +529,15 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     if (this.metadataState.retired) {
       return;
     }
-    this.reconcileThinkingLevel({
-      agent: this.pendingAgent,
-      defaults: this.pendingContext?.sessions.state.result?.defaults,
-      modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
-      catalog: this.catalog,
-    });
+    this.reconcileThinkingLevel(
+      {
+        agent: this.pendingAgent,
+        defaults: this.pendingContext?.sessions.state.result?.defaults,
+        modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
+        catalog: this.catalog,
+      },
+      this.effectiveModel,
+    );
   }
 
   private restorePreference() {
@@ -605,6 +606,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.pendingSelectionGeneration = this.selectionGeneration;
     if (this.metadataState.status === "ready") {
       this.restorePreference();
+    } else if (this.metadataState.status === "error") {
+      this.reconcileCurrentThinking();
     }
     this.notify();
   }
