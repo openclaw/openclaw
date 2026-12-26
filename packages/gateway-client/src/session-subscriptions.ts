@@ -715,7 +715,14 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const { opening, signal } = owner ?? {};
     const early = entry.earlyApproval;
     entry.earlyApproval = undefined;
-    if (early?.request && signal === early.signal && !initialHistory && owner?.includeApprovals) {
+    if (
+      early?.request &&
+      signal === early.signal &&
+      !initialHistory &&
+      owner?.includeApprovals &&
+      entry.mode === subscription?.mode &&
+      entry.includeLiveToolOutput === includeLiveToolOutput
+    ) {
       return early.request.catch((error: unknown) => {
         if (this.#retired || signal.aborted || !entry.pending.has(owner)) {
           throw error;
@@ -745,6 +752,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
                 mode: subscription.mode,
                 includeLiveToolOutput: subscription.includeLiveToolOutput,
                 includeApprovals: true,
+                owner: { signal },
                 background: true,
               });
               const replay: SessionMessageSubscriptionEntry["earlyApproval"] = { signal, request };
@@ -787,7 +795,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       },
       {
         timeoutMs: bounded && initialHistory ? timeoutMs : Math.min(timeoutMs, limit),
-        ...(bounded && signal ? { signal, retainSentResultOnAbort: true } : {}),
+        ...((bounded || background) && signal ? { signal, retainSentResultOnAbort: true } : {}),
         ...(bounded || background ? { background: true } : {}),
         ...(bounded && (start || signal) ? { onSent } : {}),
         ...(initialHistory ? { initialHistoryResponseWindow } : {}),
