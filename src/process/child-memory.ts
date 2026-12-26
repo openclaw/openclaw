@@ -522,15 +522,12 @@ function assess() {
           if (watch.confirmFailed || watch === confirmedWinner) {
             return false;
           }
-          if (watch.usage[confirmedDimension] > confirmedLargest) {
-            return true;
-          }
-          for (const usage of watch.snapshot.pids.values()) {
-            if (usage.exact === false && nearBudget(usage, budget)) {
-              return true;
-            }
-          }
-          return false;
+          const estimate = watch.usage[confirmedDimension];
+          const limit = budget[confirmedDimension];
+          return (
+            estimate > confirmedLargest ||
+            (estimate > 0 && estimate >= limit / 2 && estimate <= limit)
+          );
         });
       }
       if (!confirmedDimension || needsRankConfirmation) {
