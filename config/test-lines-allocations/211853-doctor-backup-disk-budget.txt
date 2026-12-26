@@ -1,0 +1,3 @@
+Change: exclude Doctor startup-migration recovery images from session disk-budget usage.
+Test-only growth: +67 lines in src/config/sessions/disk-budget.test.ts.
+Purpose: three regressions for #211853 — (1) Doctor recovery backups (full + restart-recovery) beside the session store no longer inflate measureSessionPhysicalDiskUsage or trigger budget eviction while an unrelated database's same-pattern backup still counts; (2) recovery images named after the physical database target (symlink alias) are excluded while a lexically-named non-alias image still counts; (3) backups of unrecognized sibling databases keep counting.
