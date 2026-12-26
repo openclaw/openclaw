@@ -349,3 +349,151 @@ it("offline allowlist hint covers aliases and method labels", async () => {
     }),
   ).toBeUndefined();
 });
+
+it("offline allowlist diagnostic names an alias with an explicit method", async () => {
+  const root = fs.realpathSync(tempDirs.makeTempDir());
+  const pluginDir = path.join(root, "provider");
+  fs.mkdirSync(pluginDir);
+  writeFixtureJsonSync(path.join(pluginDir, "openclaw.plugin.json"), {
+    id: "allowlist-alias-method-fixture",
+    providers: ["fixture-qwen", "fixture-qwencloud"],
+    setup: { providers: [{ id: "fixture-qwen", envVars: ["FIXTURE_QWEN_API_KEY"] }] },
+    providerAuthChoices: [
+      {
+        provider: "fixture-qwen",
+        method: "standard-api-key",
+        choiceId: "fixture-qwen-standard",
+        appGuidedSecret: true,
+      },
+      {
+        provider: "fixture-qwen",
+        method: "api-key",
+        choiceId: "fixture-qwen-key",
+        appGuidedSecret: true,
+      },
+    ],
+    configSchema: { type: "object" },
+  });
+  fs.writeFileSync(
+    path.join(pluginDir, "index.cjs"),
+    `module.exports = {
+      id: "allowlist-alias-method-fixture",
+      register(api) {
+        api.registerProvider({
+          id: "fixture-qwen",
+          label: "Fixture Qwen",
+          aliases: ["fixture-qwencloud"],
+          auth: [{
+            id: "standard-api-key", label: "Standard API Key", kind: "custom",
+            async run() { throw new Error("Auth must not start"); }
+          }]
+        });
+      }
+    };`,
+  );
+  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+  setActivePluginRegistry(createEmptyPluginRegistry());
+  const config = {
+    agents: { entries: { main: { workspace: root } } },
+    plugins: {
+      allow: ["some-other-plugin"],
+      load: { paths: [pluginDir] },
+    },
+  };
+  const hint = resolveAllowlistBlockedProviderHint({
+    provider: "fixture-qwencloud",
+    method: "standard-api-key",
+    config,
+    workspaceDir: root,
+    mode: "offline",
+  });
+  expect(hint).toMatch(
+    /installed but blocked by `plugins\.allow`.*"allowlist-alias-method-fixture"/,
+  );
+  expect(hint).not.toMatch(/to enable sign-in/);
+  expect(
+    resolveAllowlistBlockedProviderHint({
+      provider: "fixture-qwencloud",
+      method: "no-such-method",
+      config,
+      workspaceDir: root,
+      mode: "offline",
+    }),
+  ).toBeUndefined();
+  expect(
+    resolveAllowlistBlockedProviderHint({
+      provider: "fixture-qwencloud",
+      method: " api-key ",
+      config,
+      workspaceDir: root,
+      mode: "offline",
+    }),
+  ).toBeUndefined();
+});
+
+it("offline allowlist diagnostic names a catalog-only provider", async () => {
+  const root = fs.realpathSync(tempDirs.makeTempDir());
+  const pluginDir = path.join(root, "provider");
+  fs.mkdirSync(pluginDir);
+  writeFixtureJsonSync(path.join(pluginDir, "openclaw.plugin.json"), {
+    id: "allowlist-catalog-fixture",
+    providers: ["fixture-byteplus", "fixture-byteplus-plan"],
+    providerAuthAliases: { "fixture-byteplus-plan": "fixture-byteplus" },
+    setup: { providers: [{ id: "fixture-byteplus", envVars: ["FIXTURE_BYTEPLUS_API_KEY"] }] },
+    providerAuthChoices: [
+      {
+        provider: "fixture-byteplus",
+        method: "api-key",
+        choiceId: "fixture-byteplus-api-key",
+        appGuidedSecret: true,
+      },
+    ],
+    configSchema: { type: "object" },
+  });
+  fs.writeFileSync(
+    path.join(pluginDir, "index.cjs"),
+    `module.exports = {
+      id: "allowlist-catalog-fixture",
+      register(api) {
+        api.registerProvider({
+          id: "fixture-byteplus",
+          label: "Fixture BytePlus",
+          auth: [{
+            id: "api-key", label: "API Key", kind: "custom",
+            async run() { throw new Error("Auth must not start"); }
+          }]
+        });
+      }
+    };`,
+  );
+  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+  setActivePluginRegistry(createEmptyPluginRegistry());
+  const config = {
+    agents: { entries: { main: { workspace: root } } },
+    plugins: {
+      allow: ["some-other-plugin"],
+      load: { paths: [pluginDir] },
+    },
+  };
+  await expect(
+    runModelsAuthLoginFlowCore({
+      provider: "fixture-byteplus-plan",
+      agent: "main",
+      config,
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      prompter: createWizardPrompter({}),
+    }),
+  ).rejects.toThrow(/installed but blocked by `plugins\.allow`.*"allowlist-catalog-fixture"/);
+  expect(
+    resolveAllowlistBlockedProviderHint({
+      provider: "fixture-byteplus-plan",
+      config,
+      workspaceDir: root,
+      mode: "offline",
+    }),
+  ).not.toMatch(/to enable sign-in/);
+});

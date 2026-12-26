@@ -1,6 +1,7 @@
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { resolveSharedMainAuthLoginTarget } from "../../agents/auth-profiles/shared-login-target.js";
 import { normalizeProviderId } from "../../agents/model-ref-shared.js";
+import { isCliProvider } from "../../agents/model-selection-cli.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/config.js";
 import { normalizePluginsConfig } from "../../plugins/config-state.js";
@@ -157,6 +158,7 @@ export function resolveAllowlistBlockedProviderHint(params: {
     }
     const allowedWithOwners = [...new Set([...normalizedConfig.allow, ...policyIds])];
     const method = params.method?.trim().toLowerCase();
+    const rawMethodHasWhitespace = /\s/u.test(params.method ?? "");
     const choiceLookup = {
       config: {
         ...params.config,
@@ -166,31 +168,28 @@ export function resolveAllowlistBlockedProviderHint(params: {
       includeUntrustedWorkspacePlugins: false,
       includeWorkspacePlugins: false,
     };
-    const choices = resolveManifestDeclaredProviderAuthChoices(choiceLookup).filter(
+    const allChoices = resolveManifestDeclaredProviderAuthChoices(choiceLookup);
+    const choices = allChoices.filter(
       (choice) => normalizeProviderId(choice.providerId) === normalized,
     );
+    const startableChoices = choices.filter(isProviderCliLoginChoiceStartable);
     const entries = policyIds.map((id) => `"${id}"`).join(", ");
     const hint = `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\` to enable sign-in.`;
+    const blockOnlyHint = `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\` and retry.`;
     if (params.mode === "gateway") {
-      return choices.some(
-        (choice) =>
-          isProviderCliLoginChoiceStartable(choice) &&
-          (!method || matchesProviderLoginMethod(choice, method)),
+      return startableChoices.some(
+        (choice) => !method || matchesProviderLoginMethod(choice, method),
       )
         ? hint
         : undefined;
     }
-    // Offline login accepts registered provider aliases and runtime method labels that the
-    // manifest does not declare (for example `qwencloud` or `--method "GitHub device login"`).
-    // When the blocked owner can start a CLI login, name the policy block without promising the
-    // exact requested method; credential-only setup providers (declared authMethods, no CLI
-    // choice) still cannot sign in after allowlisting and keep the generic error.
-    const blockedOwnerHasStartableChoice = resolveManifestDeclaredProviderAuthChoices(
-      choiceLookup,
-    ).some(
-      (choice) =>
-        blockedOwners.includes(choice.pluginId) && isProviderCliLoginChoiceStartable(choice),
-    );
+    if (
+      rawMethodHasWhitespace &&
+      method &&
+      allChoices.some((c) => c.methodId.toLowerCase() === method)
+    ) {
+      return undefined;
+    }
     const isCredentialOnlySetupProvider = blockedOwners.some((id) =>
       (snapshot.byPluginId.get(id)?.setup?.providers ?? []).some(
         (setup) =>
@@ -198,28 +197,13 @@ export function resolveAllowlistBlockedProviderHint(params: {
           (setup.authMethods?.length ?? 0) > 0,
       ),
     );
-    if (
-      choices.length === 0 &&
-      (!blockedOwnerHasStartableChoice || isCredentialOnlySetupProvider)
-    ) {
+    if (isCredentialOnlySetupProvider) {
       return undefined;
-    }
-    if (!method) {
-      return hint;
-    }
-    if (
-      choices.some(
-        (choice) =>
-          choice.methodId.toLowerCase() === method ||
-          choice.choiceLabel.toLowerCase() === method,
-      )
-    ) {
-      return hint;
     }
     if (method === "device-code") {
       const ambiguousMethods = [
         ...new Set(
-          choices
+          startableChoices
             .filter((choice) => matchesProviderLoginMethod(choice, method))
             .map((choice) => choice.methodId.toLowerCase()),
         ),
@@ -231,11 +215,31 @@ export function resolveAllowlistBlockedProviderHint(params: {
       if (ambiguousMethods.length === 1) {
         return hint;
       }
+      return undefined;
     }
-    if (/\s/u.test(params.method ?? "")) {
+    const methodConfirmed =
+      !method ||
+      startableChoices.some((choice) => matchesProviderLoginMethod(choice, method)) ||
+      startableChoices.some((choice) => choice.choiceLabel.toLowerCase() === method);
+    if (
+      startableChoices.length > 0 &&
+      methodConfirmed &&
+      !isCliProvider(normalized, params.config, snapshot)
+    ) {
       return hint;
     }
-    return undefined;
+    const blockedOwnerHasStartableChoice = allChoices.some(
+      (choice) =>
+        blockedOwners.includes(choice.pluginId) && isProviderCliLoginChoiceStartable(choice),
+    );
+    const blockedOwnerHasAuthSetup = blockedOwners.some((id) => {
+      const plugin = snapshot.byPluginId.get(id);
+      return Boolean(plugin?.setup?.providers?.length || plugin?.providerAuthAliases);
+    });
+    return blockedOwnerHasStartableChoice &&
+      (startableChoices.length > 0 || blockedOwnerHasAuthSetup)
+      ? blockOnlyHint
+      : undefined;
   } catch {
     return undefined;
   }
