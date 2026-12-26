@@ -4,15 +4,17 @@ import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope.js";
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import {
   promptCacheKeepWarmState,
   type PromptCacheIdleCompaction,
 } from "../agents/prompt-cache-keep-warm-candidates.js";
+import { startEarlySummary } from "../agents/prompt-cache-keep-warm.js";
 import * as sessionFork from "../agents/session-fork-run.js";
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 
@@ -250,19 +252,53 @@ it("keeps the provider available when messages arrive while the summary starts",
   }
 }, 300_000);
 
-it("writes the summary after the next reply when the first one failed before it was sent", async () => {
+it.each(["before it was sent", "by a local request policy"])(
+  "writes the summary after the next reply when the first one failed %s",
+  async (failure) => {
+    await start();
+    const key = "agent:main:unsent";
+    vi.spyOn(sessionFork, "runSessionFork").mockImplementationOnce((params, settle) => {
+      if (failure === "before it was sent") {
+        return settle({
+          ok: false,
+          error: new Error("Session transcript changed"),
+          cancelled: false,
+        });
+      }
+      params.onExecutionPhase?.({ phase: "runner_entered" });
+      params.onExecutionPhase?.({ phase: "model_call_started" });
+      return settle({
+        ok: false,
+        error: new AgentHarnessModelRequestPolicyError(),
+        cancelled: false,
+      });
+    });
+    await fill(key, ABOVE_EARLY_MARK);
+    await until(() => expect(sessionFork.runSessionFork).toHaveBeenCalled());
+    await settled();
+    expect(requests).toEqual(["answer"]);
+    expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+    await send(key, "Next question", ABOVE_EARLY_MARK);
+    await until(() => expect(held).toHaveLength(1));
+  },
+  180_000,
+);
+
+it("uses the smaller window that the chat selected", async () => {
+  summaries = "write";
   await start();
-  const key = "agent:main:unsent";
-  vi.spyOn(sessionFork, "runSessionFork").mockImplementationOnce((_params, settle) =>
-    settle({ ok: false, error: new Error("Session transcript changed"), cancelled: false }),
-  );
-  await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(sessionFork.runSessionFork).toHaveBeenCalled());
-  await settled();
-  expect(requests).toEqual(["answer"]);
-  expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
-  await send(key, "Next question", ABOVE_EARLY_MARK);
-  await until(() => expect(held).toHaveLength(1));
+  const sessionKey = "agent:main:smaller-window";
+  await fill(sessionKey, 100_000);
+  const candidate = {
+    agentId: "main",
+    sessionKey,
+    storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+  };
+  const signal = AbortSignal.timeout(60_000);
+  expect(await startEarlySummary(candidate, signal)).toBe(false);
+  await patchSessionEntryCore(candidate, () => ({ contextTokens: 120_000 }));
+  expect(await startEarlySummary(candidate, signal)).toBe(true);
+  expect(requests).toEqual(["answer", "summary"]);
 }, 180_000);
 
 it("waits for the running summary instead of writing a second one", async () => {

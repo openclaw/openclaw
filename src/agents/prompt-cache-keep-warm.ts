@@ -77,6 +77,7 @@ import { readModelSnapshotState } from "./embedded-agent-runner/replay-session-s
 import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { nextRequestView, resolveHandoffMaxBytes } from "./harness/context-handoff.js";
+import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
 import {
   IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   isIdleSummaryDisabled,
@@ -261,8 +262,8 @@ async function readPlan(
   signal: AbortSignal,
   /** Receives the answering route and whether the held summary still starts this history. */
   observed: { answering?: { provider: string; model: string }; heldCurrent?: boolean } = {},
-  /** Plans the summary written ahead of the compaction trigger. */
-  early = false,
+  /** Window of the reply that just settled, when planning the summary ahead of the trigger. */
+  settledWindow?: number,
 ): Promise<Plan | string> {
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
@@ -289,7 +290,7 @@ async function readPlan(
   const idleEnabled =
     !isIdleSummaryDisabled(cfg) &&
     (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
-    (early || !(entry.chatType === "direct" && getMemoryProviderRuntime()));
+    (settledWindow !== undefined || !(entry.chatType === "direct" && getMemoryProviderRuntime()));
   const lastMessageIndex = branch.findLastIndex((item) => item.type === "message");
   const last = branch[lastMessageIndex];
   if (held) {
@@ -358,20 +359,22 @@ async function readPlan(
   if (!resolved.model) {
     return "model unavailable";
   }
-  const contextWindow = resolveContextWindowInfo({
-    cfg,
-    provider: route.provider,
-    modelId: route.model,
-    modelContextTokens:
-      typeof resolved.model.contextTokens === "number" ? resolved.model.contextTokens : undefined,
-    modelContextWindow: resolved.model.contextWindow,
-    defaultTokens: DEFAULT_CONTEXT_TOKENS,
-  }).tokens;
+  const contextWindow =
+    settledWindow ??
+    resolveContextWindowInfo({
+      cfg,
+      provider: route.provider,
+      modelId: route.model,
+      modelContextTokens:
+        typeof resolved.model.contextTokens === "number" ? resolved.model.contextTokens : undefined,
+      modelContextWindow: resolved.model.contextWindow,
+      defaultTokens: DEFAULT_CONTEXT_TOKENS,
+    }).tokens;
   const maxPromptTokens = resolveCompactionThreshold({
     contextWindowTokens: contextWindow,
     reserveTokensFloor: 0,
   });
-  if (!early && promptTokens >= maxPromptTokens) {
+  if (settledWindow === undefined && promptTokens >= maxPromptTokens) {
     return "near context limit";
   }
   const extraParams = resolveExtraParams({
@@ -421,7 +424,9 @@ async function readPlan(
     isExplicitChatFork(candidate.sessionKey, entry.createdVia, entry.spawnDepth);
   // A handoff's next turn is its children's results, which an idle summary must not compact.
   const summaryCandidate =
-    !handoff && idleEnabled && (early || promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS);
+    !handoff &&
+    idleEnabled &&
+    (settledWindow !== undefined || promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS);
   // The plan reads a bounded suffix. Where a switch view it missed would make every ping
   // ineligible (a copied chat's, or an automation session's on its way to a summary), the
   // whole history is checked before the first ping.
@@ -762,7 +767,8 @@ function guardWarmRequest(
       // A provider can return the same text. Require the local admission error
       // and positive evidence that the runner entered before the first call.
       const retired = entered && !started && outcome.error instanceof InactiveAdmittedRunError;
-      return { ...outcome, cancelled: outcome.cancelled || expired || retired, sent: started };
+      const sent = started && !(outcome.error instanceof AgentHarnessModelRequestPolicyError);
+      return { ...outcome, cancelled: outcome.cancelled || expired || retired, sent };
     },
   };
 }
@@ -1386,7 +1392,7 @@ async function writeEarlySummary(
   candidate: Candidate,
   session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>,
   signal: AbortSignal,
-  onSent: () => void,
+  onSent: (throughEntryId: string) => void,
 ): Promise<boolean> {
   const { key, entry, target } = session;
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1394,7 +1400,7 @@ async function writeEarlySummary(
     return false;
   }
   const observed: Parameters<typeof readPlan>[5] = {};
-  const plan = await readPlan(cfg, candidate, entry, held, signal, observed, true);
+  const plan = await readPlan(cfg, candidate, entry, held, signal, observed, entry.contextTokens);
   if (typeof plan === "string" || !plan.source || !plan.series.compaction) {
     log.info("Early compaction summary not started", {
       sessionKeyHash: redactIdentifier(candidate.sessionKey),
@@ -1456,7 +1462,7 @@ async function writeEarlySummary(
     expiresAt: touchAt + series.ttlMs,
     signal,
     owner: EARLY_SUMMARY_OWNER,
-    onRequest: onSent,
+    onRequest: () => onSent(source.entryId),
   });
   if (!outcome.ok) {
     if (!outcome.cancelled) {
@@ -1470,7 +1476,7 @@ async function writeEarlySummary(
     return false;
   }
   const current = await readCandidateSession(candidate, signal);
-  if (!outcome.summary || current?.entry.sessionId !== entry.sessionId) {
+  if (!outcome.summary || !current) {
     return false;
   }
   const { personalProfile: _personalProfile, ...summary } = outcome.summary;
@@ -1484,7 +1490,7 @@ async function writeEarlySummary(
       storePath: candidate.storePath,
     },
   };
-  const manager = await SessionManager.openModelContextAsync(target, {
+  const manager = await SessionManager.openModelContextAsync(current.target, {
     signal,
     limits: TRANSCRIPT_LIMITS,
   });
@@ -1558,9 +1564,7 @@ export async function startEarlySummary(
   }
   const running = state.early.get(key);
   if (running) {
-    return running.sessionId === session.entry.sessionId &&
-      running.route.provider === model.provider &&
-      running.route.model === model.model
+    return running.route.provider === model.provider && running.route.model === model.model
       ? running.done
       : false;
   }
@@ -1571,8 +1575,8 @@ export async function startEarlySummary(
   const work = AbortSignal.any([signal, cancelled.signal]);
   const done = runWithGatewayIndependentRootWorkAdmission(
     () =>
-      writeEarlySummary(cfg, { ...candidate, dueAtMs: 0 }, session, work, () => {
-        early.sent = true;
+      writeEarlySummary(cfg, { ...candidate, dueAtMs: 0 }, session, work, (throughEntryId) => {
+        early.sentThroughEntryId = throughEntryId;
       }),
     "early-compaction-summary",
     work,
@@ -1589,9 +1593,7 @@ export async function startEarlySummary(
       state.early.delete(key);
     });
   const early: EarlySummary = {
-    sessionId: session.entry.sessionId,
     route: model,
-    sent: false,
     cancel: () => cancelled.abort(),
     done,
   };

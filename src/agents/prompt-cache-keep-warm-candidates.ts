@@ -35,10 +35,9 @@ export type PromptCacheIdleCompaction = {
 };
 
 export type EarlySummary = {
-  sessionId: string;
   route: { provider: string; model: string };
-  /** A request reaching the trigger waits for a sent summary and cancels a queued one. */
-  sent: boolean;
+  /** Last message in a summary already sent to the provider; absent while it is queued. */
+  sentThroughEntryId?: string;
   cancel: () => void;
   done: Promise<boolean>;
 };

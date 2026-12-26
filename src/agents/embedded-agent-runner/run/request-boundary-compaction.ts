@@ -356,13 +356,12 @@ export function createRequestBoundaryCompaction(params: {
     const atTrigger = conservativeInputTokens >= softTriggerTokens;
     const settleEarlySummary = async () => {
       const early = idleKey ? promptCacheKeepWarmState.early.get(idleKey) : undefined;
-      if (
-        early &&
-        early.sessionId === manager.getSessionId() &&
-        early.route.provider === model.provider &&
-        early.route.model === model.id
-      ) {
-        if (early.sent && !isIdleSummaryDisabled(params.postCompaction?.config)) {
+      if (early && early.route.provider === model.provider && early.route.model === model.id) {
+        if (
+          early.sentThroughEntryId &&
+          manager[sessionManagerReadTranscriptEntry](early.sentThroughEntryId) &&
+          !isIdleSummaryDisabled(params.postCompaction?.config)
+        ) {
           const waitedFrom = Date.now();
           await racePromiseWithAbortSignal(early.done, requestOptions.signal);
           assertActive();
