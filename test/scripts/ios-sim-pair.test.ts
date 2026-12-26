@@ -1,3 +1,4 @@
+import type { SpawnSyncOptions } from "node:child_process";
 import nodeProcess from "node:process";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -20,7 +21,7 @@ afterEach(() => {
   vi.resetModules();
 });
 
-function pairing(destination: "direct" | "success" | "offline" | "noIntro") {
+function pairing(destination: "direct" | "success" | "offline" | "noIntro" | "typeError") {
   vi.stubEnv("IOS_SIM", undefined);
   nodeProcess.argv = ["node", "pair", "--app", "."];
   vi.spyOn(process, "exit").mockImplementation(() => {
@@ -37,7 +38,11 @@ function pairing(destination: "direct" | "success" | "offline" | "noIntro") {
     state: { enabled: true },
   });
   const ok = (stdout = "") => ({ status: 0, stdout });
-  spawn.mockImplementation((command: string, args: string[]) => {
+  const uiTmpDirs = new Set<string | undefined>();
+  spawn.mockImplementation((command: string, args: string[], opts?: SpawnSyncOptions) => {
+    if (command === "getconf") {
+      return ok("/var/folders/test/T/\n");
+    }
     if (command === "node") {
       return ok(args.includes("qr") ? "private-fixture" : "19031");
     }
@@ -46,6 +51,13 @@ function pairing(destination: "direct" | "success" | "offline" | "noIntro") {
     }
     if (command !== "mobilebuildmcp" || args[0] !== "ui-automation") {
       return ok();
+    }
+    uiTmpDirs.add((opts?.env ?? process.env).TMPDIR);
+    if (args[1] === "type-text" && destination === "typeError") {
+      return {
+        status: 1,
+        stderr: `Cannot type ${args[args.indexOf("--text") + 1]}\nprivate-screen`,
+      };
     }
     if (args[1] === "tap") {
       const ref = args[args.indexOf("--element-ref") + 1];
@@ -99,11 +111,18 @@ function pairing(destination: "direct" | "success" | "offline" | "noIntro") {
       (e) => "label" in e && e.label === args[args.indexOf("--label") + 1],
     );
     if (args[1] === "wait-for-ui" && matches.length !== 1) {
-      return { status: 1, stderr: "private-fixture" };
+      return {
+        status: 1,
+        stdout: JSON.stringify({
+          didError: true,
+          error: "Daemon auto-start failed: connect EINVAL",
+          data: { capture: "private-screen" },
+        }),
+      };
     }
     return ok(JSON.stringify({ data: { capture: { elements }, waitMatch: { matches } } }));
   });
-  return { taps, log, error, run: () => import("../../scripts/ios-sim-pair.mts") };
+  return { taps, log, error, uiTmpDirs, run: () => import("../../scripts/ios-sim-pair.mts") };
 }
 
 it.each(["direct", "success"] as const)(
@@ -122,6 +141,18 @@ it.each(["direct", "success"] as const)(
   },
 );
 
+it.each([
+  ["/tmp/short", "/tmp/short"],
+  [`/tmp/${"é".repeat(40)}`, "/var/folders/test/T/"],
+])("keeps the daemon socket within the macOS byte limit for %s", async (tmpdir, expected) => {
+  vi.stubEnv("TMPDIR", tmpdir);
+  vi.stubEnv("TEMP", tmpdir);
+  const pair = pairing("direct");
+  await pair.run();
+  expect([...pair.uiTmpDirs]).toEqual([expected]);
+  expect(process.env.TMPDIR).toBe(tmpdir);
+});
+
 it("fails instead of accepting a disabled composer behind onboarding", async () => {
   const pair = pairing("offline");
   let now = 0;
@@ -132,11 +163,19 @@ it("fails instead of accepting a disabled composer behind onboarding", async () 
   expect(pair.log).not.toHaveBeenCalled();
 });
 
-it("names the failed step without echoing UI output and deletes its own simulator", async () => {
+it("reports the step and daemon error without echoing UI output and deletes its simulator", async () => {
   const pair = pairing("noIntro");
   await expect(pair.run()).rejects.toThrow("pair failed");
   expect(pair.error).toHaveBeenCalledWith(
-    "ios:sim:pair: mobilebuildmcp ui-automation wait-for-ui failed at Continue",
+    "ios:sim:pair: mobilebuildmcp ui-automation wait-for-ui failed at Continue: Daemon auto-start failed: connect EINVAL",
   );
   expect(spawn).toHaveBeenCalledWith("xcrun", ["simctl", "delete", "sim"]);
+});
+
+it("redacts the setup code from a tool error", async () => {
+  const pair = pairing("typeError");
+  await expect(pair.run()).rejects.toThrow("pair failed");
+  expect(pair.error).toHaveBeenCalledWith(
+    "ios:sim:pair: mobilebuildmcp ui-automation type-text failed at Enter setup code: Cannot type [redacted]",
+  );
 });

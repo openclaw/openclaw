@@ -5,6 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { mobileBuildEnv } from "./lib/ios-mobilebuildmcp.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
@@ -23,6 +24,7 @@ const { values } = parseArgs({
 const profile = values.profile;
 const app = path.resolve(values.app);
 let createdUdid: string | undefined;
+let setupCode = "";
 
 function fail(message: string): never {
   if (createdUdid) {
@@ -32,15 +34,44 @@ function fail(message: string): never {
   process.exit(1);
 }
 
+function stepError(stdout: string, stderr: string): string {
+  try {
+    const output: unknown = JSON.parse(stdout);
+    if (
+      output &&
+      typeof output === "object" &&
+      "error" in output &&
+      typeof output.error === "string"
+    ) {
+      return output.error;
+    }
+  } catch {
+    const message = stdout.match(/^❌ (.+)$/m)?.[1];
+    if (message) {
+      return message;
+    }
+  }
+  return stderr;
+}
+
 function run(command: string, args: string[], step?: string): string {
   const result = spawnSync(command, args, {
     cwd: repoRoot,
+    env: command === "mobilebuildmcp" ? mobileBuildEnv : undefined,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
   if (result.error || result.status !== 0) {
-    const detail = step ? ` at ${step}` : `:\n${result.stderr || result.stdout || result.error}`;
-    fail(`${command} ${args.slice(0, 2).join(" ")} failed${detail}`);
+    const detail = step
+      ? stepError(result.stdout ?? "", result.stderr ?? "")
+          .trim()
+          .split("\n")[0]
+      : result.stderr || result.stdout;
+    const cause = result.error?.message || detail || `exit ${result.status ?? result.signal}`;
+    const safeCause = setupCode ? cause.replaceAll(setupCode, "[redacted]") : cause;
+    fail(
+      `${command} ${args.slice(0, 2).join(" ")} failed${step ? ` at ${step}` : ""}: ${safeCause}`,
+    );
   }
   return result.stdout;
 }
@@ -109,12 +140,10 @@ if (!(await waitForGateway(port))) {
       `node scripts/run-node.mjs --profile ${profile} gateway --bind loopback`,
   );
 }
-const setupCode = openclaw(
-  ["qr", "--setup-code-only", "--url", `ws://127.0.0.1:${port}`],
-  "setup code",
-)
-  .split("\n")
-  .at(-1);
+setupCode =
+  openclaw(["qr", "--setup-code-only", "--url", `ws://127.0.0.1:${port}`], "setup code")
+    .split("\n")
+    .at(-1) ?? "";
 if (!setupCode) {
   fail(`could not create a setup code for profile ${profile}.`);
 }

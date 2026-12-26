@@ -32,6 +32,7 @@ import {
   transcriptText,
   window,
 } from "./lib/ios-behavior-grade.mts";
+import { mobileBuildEnv } from "./lib/ios-mobilebuildmcp.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
@@ -115,6 +116,7 @@ function fail(message: string): never {
 function run(command: string, args: string[], options: { allowFailure?: boolean } = {}) {
   const result = spawnSync(command, args, {
     cwd: repoRoot,
+    env: command === "mobilebuildmcp" ? mobileBuildEnv : undefined,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
