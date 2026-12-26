@@ -6,6 +6,7 @@ import type {
   ChannelPlugin,
   ChannelStatusIssue,
 } from "../channels/plugins/types.public.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import {
   DEFAULT_CHANNEL_CONNECT_GRACE_MS,
   DEFAULT_CHANNEL_STALE_EVENT_THRESHOLD_MS,
@@ -21,6 +22,11 @@ const RUNTIME_ISSUE_MESSAGES = new Map([
   ],
   ["stuck", "Channel runtime appears stuck with stale run activity."],
 ]);
+
+function formatStartFix(channel: string, accountId: string): string {
+  const params = JSON.stringify({ channel, accountId });
+  return `to start it, run this on the Gateway host: ${formatCliCommand("openclaw gateway call channels.start")} --params '${params}'`;
+}
 
 export function collectChannelStatusIssues(
   payload: Record<string, unknown>,
@@ -87,7 +93,10 @@ export function collectChannelStatusIssues(
         message,
         fix: blocked
           ? "resolve the reported channel error, then restart the channel"
-          : "restart the channel or gateway",
+          : // Windows shells can break the JSON quotes in the start command.
+            health.reason === "not-running" && process.platform !== "win32"
+            ? formatStartFix(channel, accountId)
+            : "restart the channel or gateway",
       });
     }
     const collect = plugin.status?.collectStatusIssues;
