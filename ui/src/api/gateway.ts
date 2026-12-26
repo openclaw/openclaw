@@ -1,6 +1,7 @@
 import {
   ConnectErrorDetailCodes,
   DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+  GATEWAY_CLIENT_NAMES,
   GatewayProtocolClient,
   GatewayProtocolRequestError,
   LONG_OPERATION_RECEIPTS,
@@ -20,6 +21,7 @@ import {
   isLongOperationRequest,
 } from "../../../packages/gateway-protocol/src/long-operation-receipts.ts";
 import {
+  CONTROL_UI_HANDSHAKE_TIMEOUT_MS,
   CONTROL_UI_OPERATOR_SCOPES,
   CONTROL_UI_ROLE_REFRESH_CAP,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
@@ -42,6 +44,7 @@ import {
   toGatewayErrorInfo,
 } from "./gateway-connect-errors.ts";
 import {
+  browserGatewayClientName,
   buildBrowserGatewayConnectPlan,
   deriveLegacyV4RecoveryScope,
   CONTROL_UI_OPERATOR_ROLE,
@@ -137,6 +140,10 @@ export class GatewayBrowserClient {
         scopes: [],
       });
     }
+    const timeoutMs =
+      !opts.nativeConnectAuth && browserGatewayClientName(opts) === GATEWAY_CLIENT_NAMES.CONTROL_UI
+        ? CONTROL_UI_HANDSHAKE_TIMEOUT_MS
+        : DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS;
     this.#client = new GatewayProtocolClient<ConnectPlan>({
       createSocket: (handlers) => {
         this.#openingStartedAt = watchTime();
@@ -145,7 +152,7 @@ export class GatewayBrowserClient {
         this.#pairingFailure = null;
         this.#reachabilityProbe?.abort();
         this.#reachabilityProbe = null;
-        return createBrowserGatewaySocket(this.#opts.url, handlers);
+        return createBrowserGatewaySocket(this.#opts.url, handlers, timeoutMs);
       },
       createRequestId: generateUUID,
       createRequestError: (error) => new GatewayRequestError(error),
@@ -299,7 +306,8 @@ export class GatewayBrowserClient {
         }
       },
       onCallbackError: (label, error) => console.error(`[gateway] ${label} handler error:`, error),
-      handshake: { mode: "require-challenge", timeoutMs: DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS },
+      handshake: { mode: "require-challenge", timeoutMs },
+      connectTimeoutMs: timeoutMs,
       reconnect: { initialMs: 800, multiplier: 1.7, maxMs: 15_000 },
       nowMs: () => performance.now(),
     });
@@ -319,7 +327,7 @@ export class GatewayBrowserClient {
       adopt(options: GatewayBrowserClientOptions): GatewayBrowserClient | null {
         if (
           client.#pendingOwner !== pending ||
-          options.url !== url ||
+          !client.matchesTransport(options) ||
           globalThis.location?.href !== href
         ) {
           client.stop();
@@ -331,6 +339,14 @@ export class GatewayBrowserClient {
         return client;
       },
     };
+  }
+
+  matchesTransport(options: GatewayBrowserClientOptions): boolean {
+    return (
+      options.url === this.#opts.url &&
+      options.nativeConnectAuth === this.#opts.nativeConnectAuth &&
+      browserGatewayClientName(options) === browserGatewayClientName(this.#opts)
+    );
   }
 
   get instanceId(): string | undefined {

@@ -97,7 +97,10 @@ export class EarlyGateway {
       onGap: (info) => this.owner?.onGap?.(info),
       onRequestTiming: (timing) => this.owner?.onRequestTiming?.(timing),
     });
-    this.timeout = setTimeout(() => this.fallback(), MAX_BOOT_WAIT_MS);
+    this.timeout = setTimeout(
+      () => (this.owner && !this.client.hello ? this.drain() : this.fallback()),
+      MAX_BOOT_WAIT_MS,
+    );
     boots.set(this.client, this);
     this.client.start();
   }
@@ -157,17 +160,11 @@ export class EarlyGateway {
     if (
       (!this.active && !this.closed) ||
       this.owner ||
+      !this.client.matchesTransport(options) ||
       globalThis.location?.href !== this.location ||
-      (
-        [
-          "url",
-          "token",
-          "password",
-          "bootstrapToken",
-          "bootstrapProfile",
-          "nativeConnectAuth",
-        ] as const
-      ).some((key) => options[key] !== this.options[key])
+      (["token", "password", "bootstrapToken", "bootstrapProfile"] as const).some(
+        (key) => options[key] !== this.options[key],
+      )
     ) {
       this.closed = undefined;
       this.fallback();

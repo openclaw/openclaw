@@ -1,5 +1,4 @@
 /** @vitest-environment node */
-import { DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { bindBrowserHttpFailures } from "../app/browser-http.ts";
@@ -87,14 +86,16 @@ it("reports an opening timeout before retrying even when the HTTP probe cannot f
   fetchProbe.mockReturnValue(pending.promise);
   const { socket } = connect();
 
-  await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+  await vi.advanceTimersByTimeAsync(64_999);
+  expect(socket.lastClose).toBeNull();
+  await vi.advanceTimersByTimeAsync(1);
   expect(socket.lastClose).not.toBeNull();
   socket.emitClose(1006);
   await vi.advanceTimersByTimeAsync(0);
 
   expect(onClose).toHaveBeenCalledExactlyOnceWith({
     code: 1006,
-    reason: "gateway websocket opening timed out after 30000ms",
+    reason: "gateway websocket opening timed out after 65000ms",
     error: undefined,
     willRetry: true,
   });
