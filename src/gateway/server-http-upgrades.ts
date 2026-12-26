@@ -454,9 +454,12 @@ export function attachGatewayUpgradeHandler(opts: {
         headers: { "Cache-Control": "no-store", "Retry-After": "1" },
       });
     };
-    await runWithGatewayHttpTrace(req, "upgrade", () =>
-      runHttpConnectionRequest(req, handleUpgrade, "upgrade").catch(rejectFailedUpgrade),
-    );
+    await runHttpConnectionRequest(
+      req,
+      () =>
+        runWithGatewayHttpTrace(req, "upgrade", () => handleUpgrade().catch(rejectFailedUpgrade)),
+      "upgrade",
+    ).catch(rejectFailedUpgrade);
   };
   opts.httpServer.on("upgrade", (req, socket, head) => {
     void handle(req, socket, head);
