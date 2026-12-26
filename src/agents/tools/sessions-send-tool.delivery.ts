@@ -31,6 +31,7 @@ import {
   type InputProvenance,
 } from "../../sessions/input-provenance.js";
 import type {
+  ReplyMessageInjectionOptions,
   ReplyOperation,
   ReplyToolAuthorityOverlay,
 } from "../../sessions/session-controller.contracts.js";
@@ -242,21 +243,27 @@ const FALLBACK_STEER_REJECTIONS = new Set<
   "guarded_injection_unsupported",
 ]);
 
-async function canSteerAsOwner(
+async function prepareOwnerSteer(
   params: SessionsSendDeliveryParams,
   operation: ReplyOperation,
   target: ReturnType<typeof captureReplyMessageInjectionTarget>,
   caller: ReplyToolAuthorityOverlay,
   assertCurrent: () => void,
-): Promise<boolean> {
+): Promise<
+  | Pick<ReplyMessageInjectionOptions, "toolAuthorityFingerprint" | "allowPendingUserInputAnswer">
+  | undefined
+> {
   if (!target) {
-    return true;
+    return {};
   }
-  if (target.runId && getAgentRunContext(target.runId)?.replyOwnedByPeerSession) {
+  const peerOwned =
+    target.runId !== undefined &&
+    getAgentRunContext(target.runId)?.replyOwnedByPeerSession === true;
+  if (peerOwned) {
     const source = getGatewayToolCallerIdentity();
     const peer = getRpcSource(target.runId)?.adapter.questionRequester;
     if (peer?.agentId !== source?.agentId || peer?.sessionKey !== source?.sessionKey) {
-      return false;
+      return undefined;
     }
   }
   const { prepareReplyMessageContinuation } =
@@ -288,12 +295,17 @@ async function canSteerAsOwner(
     });
     if (joined.kind === "prepared") {
       joined.release();
+      return peerOwned
+        ? {}
+        : {
+            toolAuthorityFingerprint: joined.fingerprint,
+            allowPendingUserInputAnswer: joined.allowPendingUserInputAnswer,
+          };
     }
-    return (
-      joined.kind === "prepared" ||
-      (joined.kind === "unsupported" &&
-        operation.requesterPrincipalKey === resolveRequesterPrincipalKey(caller))
-    );
+    return joined.kind === "unsupported" &&
+      operation.requesterPrincipalKey === resolveRequesterPrincipalKey(caller)
+      ? {}
+      : undefined;
   } finally {
     delivery.release();
   }
@@ -382,22 +394,22 @@ export async function trySessionsSendActiveRunDelivery(
         activeOperation.requesterPrincipalKey !== resolveRequesterPrincipalKey(ownerInput);
       const collaborative = otherPerson && queuePolicy?.allowCollaborativeSteering === true;
       const target = ownerInput && captureReplyMessageInjectionTarget(activeOperation);
-      if (
-        ownerInput &&
-        shouldWaitForAutomation(target?.runId, INTERNAL_MESSAGE_CHANNEL, activeOperation)
-      ) {
-        return {};
-      }
-      if (
-        ownerInput &&
-        !collaborative &&
-        !(await canSteerAsOwner(params, activeOperation, target, ownerInput, assertInputCurrent))
-      ) {
+      const ownerSteer =
+        ownerInput && !collaborative
+          ? await prepareOwnerSteer(params, activeOperation, target, ownerInput, assertInputCurrent)
+          : undefined;
+      if (ownerInput && !collaborative && !ownerSteer) {
         if (otherPerson && queuePolicy?.collaborativeSteeringFallback === "reject") {
           throw new Error(
             "Collaborative steering is disabled. Wait for the other person's turn to finish.",
           );
         }
+        return {};
+      }
+      if (
+        ownerInput &&
+        shouldWaitForAutomation(target?.runId, INTERNAL_MESSAGE_CHANNEL, activeOperation)
+      ) {
         return {};
       }
       const steerTarget = () =>
@@ -414,6 +426,13 @@ export async function trySessionsSendActiveRunDelivery(
                   isInboundUserMessage: true,
                   toolAuthorityOverlay: ownerInput,
                   allowCollaborativeSteering: true,
+                }
+              : {}),
+            ...(ownerSteer?.toolAuthorityFingerprint
+              ? {
+                  ...ownerSteer,
+                  isInboundUserMessage: true,
+                  personalToolParticipant: ownerInput,
                 }
               : {}),
             onInputSubmitted: () => params.onSteerPending?.(true),
