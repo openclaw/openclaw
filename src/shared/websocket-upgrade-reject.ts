@@ -35,7 +35,11 @@ export function observeWebSocketUpgrade(
   socket.once("finish", onFinish);
   socket.once("close", onClose);
   return () => {
-    if (!observer.rejection && !socket.writableEnded) {
+    if (
+      !observer.rejection &&
+      !socket.writableEnded &&
+      (socket.destroyed || socket.bytesWritten !== before)
+    ) {
       observer.finish(undefined, socket.destroyed);
     }
   };
