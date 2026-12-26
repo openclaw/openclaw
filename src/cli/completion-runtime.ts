@@ -24,6 +24,7 @@ import {
 import { decodeUtf8Input, Utf8InputError } from "../infra/utf8-input.js";
 import { decodeWindowsTextFileBuffer } from "../infra/windows-encoding.js";
 import { escapeRegExp, pathExists } from "../utils.js";
+import { formatCliCommand } from "./command-format.js";
 import { publishOutputFileAtomically } from "./output-file.runtime.js";
 import { quotePowerShellArg } from "./quote-cli-arg.js";
 
@@ -603,8 +604,9 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
   const cachePath = resolveCompletionCachePath(shell, binName);
   const cacheExists = await pathExists(cachePath);
   if (!cacheExists) {
+    const command = formatCliCommand(`${binName} completion --write-state`);
     throw new CompletionCacheMissingError(
-      `Completion cache not found at ${cachePath}. Run \`${binName} completion --write-state\` first.`,
+      `Completion cache not found at ${cachePath}. Run \`${command}\` first.`,
     );
   }
 
