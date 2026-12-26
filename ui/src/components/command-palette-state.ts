@@ -718,15 +718,13 @@ export class CommandPaletteState {
         this.finishVisibleSearch();
       }
       let transcriptResult: Awaited<typeof transcriptSearch> | undefined;
-      let archivedMessages: typeof transcriptResult;
       let archivedRows: typeof visibleRows | undefined;
-      const refreshingArchive = this.sessionItems.some(
-        (item) => item.id === this.activeId && item.messageHit && item.session?.archived,
-      );
+      const selected = this.sessionItems.find((item) => item.id === this.activeId);
+      let archivedMessages: typeof transcriptResult =
+        selected?.messageHit && selected.session?.archived
+          ? { results: [selected.messageHit], sessions: [selected.session] }
+          : null;
       const publish = () => {
-        if (refreshingArchive && archivedMessages === undefined) {
-          return;
-        }
         this.sessionItems = buildCommandPaletteSessionItems({
           ...live,
           transcriptResult: transcriptResult ?? null,
@@ -751,8 +749,8 @@ export class CommandPaletteState {
       }
       publish();
       const archiveSearch = messages(search, true).then((page) => {
-        archivedMessages = page;
-        if (isCurrent() && (refreshingArchive || page?.results.length)) {
+        if (isCurrent() && (archivedMessages || page?.results.length)) {
+          archivedMessages = page;
           publish();
         }
         return page;

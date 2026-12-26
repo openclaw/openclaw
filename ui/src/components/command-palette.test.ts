@@ -729,10 +729,10 @@ describe("CommandPalette search", () => {
     expect(queryAll(".cmd-palette__item-title")[0]?.textContent).toBe("Pets");
   });
 
-  it.each(["typo retry", "archive refresh"])(
-    "opens the archived message while waiting for a %s",
+  it.each(["typo retry", "archive refresh", "title refresh"])(
+    "keeps completed results available during a %s",
     async (pending) => {
-      const refresh = pending === "archive refresh";
+      const refresh = pending !== "typo retry";
       const delayed = createDeferred<unknown>();
       const trip = createSessionResult("agent:main:trip", "Island trip");
       trip.sessions[0]!.archived = true;
@@ -750,8 +750,13 @@ describe("CommandPalette search", () => {
         },
       });
       const active = createSessionResult("agent:main:tickets", "Last ferry tickets");
-      context.sessions.list = async (options) =>
-        refresh && !options?.archivedFilter ? active : { ...active, sessions: [], count: 0 };
+      const updated = createSessionResult("agent:main:tickets", "Last ferry booking");
+      context.sessions.list = async (options) => {
+        if (!refresh || options?.archivedFilter) {
+          return { ...active, sessions: [], count: 0 };
+        }
+        return refreshing ? updated : active;
+      };
       try {
         await searchPalette(palette, "last ferry");
         const input = paletteInput(palette);
@@ -763,6 +768,13 @@ describe("CommandPalette search", () => {
           await settlePalette(palette);
         }
         expectActive(palette, findPaletteOption(palette, "Island trip")!);
+        if (pending === "title refresh") {
+          palette.querySelector<HTMLButtonElement>(".cmd-palette__filter:nth-child(2)")!.click();
+          await settlePalette(palette, 0);
+          expect(findPaletteOption(palette, "Last ferry booking")).toBeDefined();
+          expect(findPaletteOption(palette, "Last ferry tickets")).toBeUndefined();
+          return;
+        }
         pressKey(input, "Enter");
         expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
           pathname: "/chat/main/trip",
