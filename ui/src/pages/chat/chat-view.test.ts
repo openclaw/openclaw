@@ -1218,7 +1218,7 @@ describe("chat loading skeleton", () => {
 });
 
 describe("chat voice controls", () => {
-  it("toggles camera inside a video-capable voice session and renders the preview", () => {
+  it("toggles camera inside a video-capable voice session and renders the preview", async () => {
     const onToggleRealtimeCamera = vi.fn();
     const stream = {} as MediaStream;
     let container = renderChatView({
@@ -1243,11 +1243,9 @@ describe("chat voice controls", () => {
     requireElement(container, '[aria-label="Turn camera off"]', "camera off button").dispatchEvent(
       new MouseEvent("click", { bubbles: true }),
     );
-    const preview = requireElement(
-      container,
-      'video[aria-label="Camera preview"]',
-      "camera preview",
-    ) as HTMLVideoElement;
+    const preview = (await waitForSolid(() =>
+      requireElement(container, 'video[aria-label="Camera preview"]', "camera preview"),
+    )) as HTMLVideoElement;
     expect(onToggleRealtimeCamera).toHaveBeenCalledTimes(2);
     expect(preview.srcObject).toBe(stream);
     expect(preview.autoplay).toBe(true);

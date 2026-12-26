@@ -99,6 +99,7 @@ describe("composer layout", () => {
         f.props.onToggleRealtimeCamera = vi.fn();
         f.props.onSwitchRealtimeCamera = vi.fn();
         f.draw();
+        await expect.element(page.getByLabelText(t("chat.composer.cameraPreview"))).toBeVisible();
         const preview = container.querySelector(".agent-chat__video-preview")!;
         f.props.realtimeTalkCameraError = "discovery";
         f.props.realtimeTalkDetail = `${t("chat.composer.switchCamera")} — ${t("lazyView.staleSubtitle")}`;
@@ -109,7 +110,15 @@ describe("composer layout", () => {
         expect(preview.getBoundingClientRect().bottom).toBeLessThanOrEqual(
           alert.getBoundingClientRect().top,
         );
-        await page.getByRole("button", { name: t("chat.composer.switchCamera") }).click();
+        expect(alert.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          f.input().getBoundingClientRect().top,
+        );
+        const video = preview.querySelector("video")!.getBoundingClientRect();
+        const camera = page.getByRole("button", { name: t("chat.composer.switchCamera") });
+        const control = camera.element().getBoundingClientRect();
+        expect(control.bottom).toBeLessThanOrEqual(video.bottom);
+        expect(control.right).toBeLessThanOrEqual(video.right);
+        await camera.click();
         expect(f.props.onSwitchRealtimeCamera).toHaveBeenCalledOnce();
       },
     );

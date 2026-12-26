@@ -521,7 +521,6 @@
   overflow-wrap: anywhere;
 }
 
-.agent-chat__video-preview-switch svg,
 .chat-controls__permission-icon svg,
 .chat-controls__permission-lock svg,
 .chat-controls__permission-option-icon svg,
@@ -983,33 +982,14 @@
   }
 }
 
-.agent-chat__video-preview-switch-tooltip {
+.agent-chat__video-preview .oc-icon-button {
   position: absolute;
   top: 8px;
   right: 8px;
-}
-
-.agent-chat__video-preview-switch {
-  display: grid;
-  width: 34px;
-  height: 34px;
-  padding: 7px;
   border: 1px solid color-mix(in srgb, white 28%, transparent);
   border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--media-bg) 68%, transparent);
+  background: var(--media-bg);
   color: white;
-  cursor: var(--cursor-action);
-  place-items: center;
-  backdrop-filter: blur(8px);
-
-  &:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--media-bg) 82%, transparent);
-  }
-
-  &:disabled {
-    cursor: wait;
-    opacity: 0.6;
-  }
 }
 
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
