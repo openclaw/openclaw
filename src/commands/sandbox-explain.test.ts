@@ -60,6 +60,8 @@ describe("sandbox explain command", () => {
     ["internal delivery", direct, direct, "webchat", "webchat", "main"],
     ["unknown delivery", direct, direct, "unregistered-channel", "telegram", "main"],
     ["short main", "telegram", "agent:builder:telegram", undefined, undefined, "telegram"],
+    ["omitted session", undefined, operatorKey, undefined, undefined, "operator"],
+    ["empty session", "", operatorKey, undefined, undefined, "operator"],
     ["blank session", "   ", operatorKey, undefined, undefined, "operator"],
     ["main alias", "main", operatorKey, undefined, undefined, "operator"],
     ["unscoped slash", slash, slashKey, undefined, "telegram", "main"],
@@ -200,6 +202,7 @@ describe("sandbox explain command", () => {
       "Invalid --agent id. Run openclaw agents list to see configured agents.",
       "ExpectedCliError",
     ],
+    ["", "--agent must not be blank", "ExpectedCliError"],
     [" ", "--agent must not be blank", "ExpectedCliError"],
   ])("rejects an explicit agent %j", async (agent, message, name) => {
     mockCfg = config({ mode: "off" }, { main: {} });
@@ -425,9 +428,66 @@ describe("sandbox explain command", () => {
     });
   });
 
-  it("rejects a fully qualified session from a different agent", async () => {
-    mockCfg = config({ mode: "non-main" }, { main: {}, builder: {} });
-    const execution = explain({ agent: "builder", session: "agent:main:main" });
-    await expect(execution).rejects.toThrow('belongs to "main", not "builder"');
+  it("accepts a matching owner after normalization", async () => {
+    mockCfg = config({ mode: "off" }, { main: {} });
+    expect(await explain({ agent: " MAIN ", session: " agent:main:history1 " })).toMatchObject({
+      agentId: "main",
+      sessionKey: "agent:main:history1",
+    });
+  });
+
+  it("keeps selection guidance for ambiguous requests", async () => {
+    mockCfg = config({ mode: "off" }, { main: {}, ops: {} }, {}, { ownership: "explicit" });
+    await expect(explain({})).rejects.toMatchObject({
+      code: "AGENT_SELECTION_REQUIRED",
+      message:
+        "Multiple agents are configured, but session agent resolution has no explicit owner. Pass an agentId, an agent-scoped session key, or a prepared fallbackAgentId.",
+    });
+  });
+
+  it.each([
+    {
+      name: "historical key",
+      entries: { main: {} },
+      agent: "main",
+      session: "agent:ops:history1",
+      message: 'The agent-scoped session key belongs to "ops", not "main".',
+    },
+    {
+      name: "different configured agent",
+      entries: { main: {}, builder: {} },
+      agent: "builder",
+      session: "agent:main:main",
+      message: 'The agent-scoped session key belongs to "main", not "builder".',
+    },
+    {
+      name: "retired store owner",
+      entries: { main: {} },
+      agent: "main",
+      session: "global",
+      storeOwner: "ops",
+      message: 'The shared fixed-store row belongs to retired agent "ops".',
+    },
+    {
+      name: "different store owner",
+      entries: { main: {}, ops: {} },
+      agent: "main",
+      session: "global",
+      storeOwner: "ops",
+      message: 'The shared fixed-store row belongs to "ops", not "main".',
+    },
+  ] as const)("reports the specific conflict for a $name", async (row) => {
+    mockCfg = {
+      agents: {
+        entries: row.entries,
+        defaults: "storeOwner" in row ? { sessionStore: { agentId: row.storeOwner } } : {},
+      },
+      session: "storeOwner" in row ? { store: "/tmp/shared.sqlite" } : {},
+    };
+    await expect(explain({ agent: row.agent, session: row.session })).rejects.toMatchObject({
+      code: "AGENT_SELECTION_REQUIRED",
+      message: row.message,
+      hint: row.message,
+    });
   });
 });

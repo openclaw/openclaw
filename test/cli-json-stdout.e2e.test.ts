@@ -516,8 +516,7 @@ describe("cli json stdout contract", () => {
             agents: { ownership: "explicit", entries: { alpha: {}, beta: {} } },
           }),
         );
-        const message =
-          'Multiple agents are configured, but session agent resolution has no explicit owner. The agent-scoped session key belongs to "beta", not "alpha".';
+        const message = 'The agent-scoped session key belongs to "beta", not "alpha".';
         const result = runBuiltCli(
           tempHome,
           ["sandbox", "explain", "--json", "--agent", "alpha", "--session", "agent:beta:main"],
