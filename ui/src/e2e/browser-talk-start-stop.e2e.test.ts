@@ -4,6 +4,7 @@ import { finishElementAnimations } from "../test-helpers/animations.ts";
 import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
   captureComposerProof,
   captureMicrophoneLossProof,
   captureVideoTalkProof,
@@ -19,9 +20,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({
   name: "Control UI browser Talk",
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
 });
 
 const audio = {

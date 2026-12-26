@@ -7,6 +7,7 @@ import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-scr
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
 import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
   captureComposerProof,
   installTalkBrowserFixtures,
   TALK_READY_HISTORY_MESSAGE,
@@ -38,9 +39,7 @@ function createDictationMethodResponses() {
 
 const suite = createControlUiE2eSuite({
   name: "Control UI browser dictation status",
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
 });
 
 async function openDictation(

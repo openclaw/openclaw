@@ -15,6 +15,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
   installTalkBrowserFixtures,
   TALK_READY_HISTORY_MESSAGE,
   waitForTalkReady,
@@ -256,9 +257,7 @@ let fixture: Awaited<ReturnType<typeof startTalkFixtureServer>>;
 const suite = createControlUiE2eSuite({
   name: "Control UI End Talk detaches accepted work while Stop response cancels it",
   startServerBeforeBrowser: true,
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
   async startServer() {
     await fs.access("dist/control-ui/index.html");
     fixture = await startTalkFixtureServer();

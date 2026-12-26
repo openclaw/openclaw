@@ -11,7 +11,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({
   name: "Platform attachment menu",
-  browserLaunchOptions: { args: ["--use-fake-device-for-media-stream"] },
+  browserLaunchOptions: { args: ["--use-fake-device-for-media-stream", "--disable-audio-output"] },
 });
 
 type ChatFixture = {
