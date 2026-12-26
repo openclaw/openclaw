@@ -400,6 +400,22 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     }
     return stampReply(nativeCleanupFailure ? { ...reply, nativeCleanupFailure } : reply);
   } catch (value) {
+    if (
+      sourceAdmitted &&
+      (input.command.type === "meetingTranscripts.readEntries" ||
+        input.command.type === "meetingTranscripts.libraryEntry")
+    ) {
+      const { TranscriptLibraryError } = await import("../transcripts/store-errors.js");
+      if (value instanceof TranscriptLibraryError) {
+        return stampReply({
+          ok: true,
+          sourceAdmitted: true,
+          type: input.command.type,
+          result: value.toReadFailure(),
+          ...(nativeCleanupFailure ? { nativeCleanupFailure } : {}),
+        });
+      }
+    }
     const error = toStringifiedError(value);
     return stampReply({
       ok: false,

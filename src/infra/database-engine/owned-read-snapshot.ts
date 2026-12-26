@@ -4,6 +4,7 @@ import {
 } from "../postgres-sync/transaction.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../sql-connection.js";
 import { runSqliteReadSnapshotSync, type SqliteTransactionOptions } from "../sqlite-transaction.js";
+import { beginEngineStoreReadSnapshot } from "./adapters.js";
 
 export function runOwnedReadSnapshotSync<T>(
   db: EngineConnection,
@@ -17,22 +18,13 @@ export function runOwnedReadSnapshotSync<T>(
 }
 
 export function beginOwnedReadSnapshot(db: EngineConnection) {
-  if (db.isTransaction) {
-    throw new Error("Streaming read snapshot requires a dedicated connection");
-  }
-  const postgres = isPostgresSqlConnection(db);
-  // sqlite-allow-raw: The engine owns the explicit snapshot lifetime across asynchronous host ACKs.
-  db.exec(postgres ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : "BEGIN DEFERRED");
+  const snapshot = beginEngineStoreReadSnapshot(db);
   return {
     close(success: boolean) {
-      if (!db.isTransaction) {
-        return;
-      }
-      if (success && postgres) {
+      if (success && isPostgresSqlConnection(db) && db.isTransaction) {
         commitPostgresReadSnapshot(db);
       } else {
-        // sqlite-allow-raw: A read snapshot never publishes writes.
-        db.exec("ROLLBACK");
+        snapshot.close();
       }
     },
   };

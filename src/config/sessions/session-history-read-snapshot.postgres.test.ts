@@ -23,6 +23,8 @@ import {
   useMixedAgentPair,
 } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
 import {
+  areDiagnosticsEnabledForProcess,
+  setDiagnosticsEnabledForProcess,
   registerDiagnosticExporterListener,
   waitForDiagnosticEventsDrained,
   type DiagnosticExporterPrivateData,
@@ -35,15 +37,25 @@ import {
 } from "../../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import {
   OpenClawAgentDatabaseReadOnlyScope,
   runInScopedOpenClawAgentReadSnapshot,
   withScopedOpenClawAgentDatabaseReadOnly,
 } from "../../state/openclaw-agent-db-readonly-scope.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { loadAgentTranscriptReadOperations } from "../../state/openclaw-agent-execution-transcript.worker.js";
+import { getTranscriptLibrary } from "../../transcripts/library.js";
+import {
+  createTranscriptLibraryStoreFixture,
+  transcriptLibrarySession,
+} from "../../transcripts/library.store.test-support.js";
+import { cursorScope, encodeCursor } from "../../transcripts/store-read.js";
+import { transcriptSessionSelector } from "../../transcripts/store.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { stageSessionPendingInput } from "./session-accessor.pending-inputs.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
@@ -56,6 +68,7 @@ import {
   ensureTranscriptSessionRoot,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { prepareSessionHistoryReadOperation } from "./session-history-read-operation.worker.js";
 import { createUserPendingInput } from "./session-pending-input.test-support.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { createSessionTranscriptHistoryPool } from "./session-transcript-read-pools.js";
@@ -420,6 +433,101 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
       clearRuntimeConfigSnapshot();
       unregister();
       stop();
+    }
+  });
+
+  it("commits each raw delta at its worker and keeps SDK callbacks isolated", async () => {
+    const database = openOpenClawAgentDatabase({ agentId: "main" });
+    const sessionId = randomUUID();
+    const scope = {
+      agentId: database.agentId,
+      storePath: database.path,
+      sessionKey: `agent:main:delta-${sessionId}`,
+      sessionId,
+    };
+    replaceSessionEntrySync(scope, { sessionId, updatedAt: 1 });
+    const resolved = resolveSqliteTranscriptScope(scope);
+    runOpenClawAgentWriteTransaction(
+      (writable) =>
+        replaceSqliteTranscriptEventsInTransaction(writable, resolved, [
+          { type: "session", version: 3, id: sessionId },
+          messageEvent("saved", { role: "user", content: "Stored message" }),
+        ]),
+      toDatabaseOptions(resolved),
+    );
+    const target = { agentId: database.agentId, path: database.path };
+    const input = {
+      scope,
+      resolved,
+      limits: {},
+      expectedIdentity: readDatabasePathIdentitySync(database.path),
+    };
+    const history = await prepareSessionHistoryReadOperation({
+      kind: "transcript-raw-delta",
+      database: target,
+      ...input,
+    });
+    const operations = await loadAgentTranscriptReadOperations();
+    statements.subscribe(observe);
+    expect(await withHistoryDatabase(target, "transcript-raw-delta", history)).toMatchObject({
+      ok: true,
+      value: { result: { kind: "page" } },
+    });
+    expect(
+      operations["session.transcript.rawDelta.read"](input, {
+        open: () => database,
+        options: target,
+        admit: vi.fn(),
+        writeTransaction: vi.fn(),
+      }),
+    ).toMatchObject({ ok: true, value: { kind: "page" } });
+    expect(withOpenClawAgentDatabaseReadOnly(() => 1, target, { snapshot: true })).toEqual({
+      found: true,
+      value: 1,
+    });
+    expect(begins()).toEqual(Array(3).fill("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"));
+    expect(closes()).toEqual(["COMMIT", "COMMIT", "ROLLBACK"]);
+  });
+
+  it("commits a transcript page but rolls back invalid cursors before returning a typed error", async () => {
+    const { store } = createTranscriptLibraryStoreFixture(pair.root);
+    const session = transcriptLibrarySession("cursor-close");
+    await store.writeSession(session);
+    const selector = transcriptSessionSelector(session);
+    const trace = createDiagnosticTraceContext();
+    const enabled = areDiagnosticsEnabledForProcess();
+    const operations: string[] = [];
+    const stop = registerDiagnosticExporterListener(
+      markTrustedOtelDiagnosticListener(
+        (_event, _metadata, data: DiagnosticExporterPrivateData) => {
+          for (const { operation } of data.postgres?.statements ?? []) {
+            if (operation === "COMMIT" || operation === "ROLLBACK") {
+              operations.push(operation);
+            }
+          }
+        },
+      ),
+    );
+    const unregister = registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: () => trace,
+      postgresTraceComment: true,
+    });
+    try {
+      setDiagnosticsEnabledForProcess(true);
+      const get = (cursor?: string) =>
+        runWithDiagnosticTraceContext(trace, () =>
+          getTranscriptLibrary(store, { selector, cursor, limit: 1 }),
+        );
+      await expect(get()).resolves.toMatchObject({ session: { selector } });
+      for (const cursor of ["!", encodeCursor(cursorScope(["get", selector, undefined]), [-1])]) {
+        await expect(get(cursor)).rejects.toMatchObject({ type: "transcript_invalid_cursor" });
+      }
+      await waitForDiagnosticEventsDrained();
+      expect(operations).toEqual(["COMMIT", "ROLLBACK", "ROLLBACK"]);
+    } finally {
+      unregister();
+      stop();
+      setDiagnosticsEnabledForProcess(enabled);
     }
   });
 

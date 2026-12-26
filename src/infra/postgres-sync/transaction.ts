@@ -21,6 +21,7 @@ export function commitPostgresReadSnapshot(db: PostgresSqlConnection): void {
   }
   committingReads.add(db);
   try {
+    // sqlite-allow-raw: Only a successful owned PostgreSQL read snapshot commits.
     db.exec("COMMIT");
   } finally {
     committingReads.delete(db);

@@ -126,15 +126,33 @@ async function prepareHistoryRead(
       return () => ({ kind: request.kind, result: read() });
     }
     case "transcript-raw-delta": {
-      const { readTranscriptRawDeltaInDatabase } =
-        await import("./session-accessor.sqlite-delta.js");
-      const read = await prepareDatabaseRead(
-        { ...request.database, env: request.scope.env },
-        (database) => readTranscriptRawDeltaInDatabase(database, request.resolved, request.limits),
-        () => ({ kind: "missing" as const }),
-        { snapshot: true, admission: request.admission },
-      );
-      return () => ({ kind: request.kind, result: read() });
+      const [{ readWorkerTranscriptRawDelta }, { retainOpenClawAgentDatabaseReadOnly }] =
+        await Promise.all([
+          import("./session-accessor.sqlite-delta.js"),
+          import("../../state/openclaw-agent-db-readonly.js"),
+        ]);
+      return () =>
+        runWithSessionTranscriptReadFence(request.admission, () => {
+          const retained = retainOpenClawAgentDatabaseReadOnly({
+            ...request.database,
+            env: request.scope.env,
+          });
+          if (!retained.found) {
+            return { kind: request.kind, result: { kind: "missing" as const } };
+          }
+          try {
+            return {
+              kind: request.kind,
+              result: readWorkerTranscriptRawDelta(
+                retained.database,
+                request.resolved,
+                request.limits,
+              ),
+            };
+          } finally {
+            retained.claim.release();
+          }
+        });
     }
     case "transcript-replay-groups": {
       const { readSessionTranscriptReplayGroupsCore } =
