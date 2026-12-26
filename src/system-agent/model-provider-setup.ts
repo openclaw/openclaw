@@ -51,19 +51,24 @@ function setupAlias(
       ? { fallbackProviderId: owner, fallbackPluginId: pluginId }
       : "ambiguous";
   }
-  // Official aliases identify install targets. Only explicit auth aliases can share keys across endpoints.
-  // An independent endpoint can belong to the provider or an individual model.
+  // Catalog aliases share model names. Only an explicit auth alias above
+  // can share sign-in across different endpoints or APIs.
   const [pluginId, other] = lookup.metadataSnapshot.owners.modelCatalogProviders.get(id) ?? [];
   if (other) {
     return "ambiguous";
   }
   const plugin = pluginId ? lookup.metadataSnapshot.byPluginId.get(pluginId) : undefined;
-  const alias = findNormalizedProviderValue(plugin?.modelCatalog?.aliases, id);
+  const catalog = plugin?.modelCatalog;
+  const alias = findNormalizedProviderValue(catalog?.aliases, id);
+  const targetApi = alias && findNormalizedProviderValue(catalog?.providers, alias.provider)?.api;
+  const changesApi = (api?: string) => Boolean(alias && api && api !== targetApi);
   const configured = findNormalizedProviderValue(lookup.config?.models?.providers, id);
   if (
     alias?.baseUrl ||
+    changesApi(alias?.api) ||
     configured?.baseUrl?.trim() ||
-    configured?.models?.some((model) => model.baseUrl?.trim())
+    changesApi(configured?.api) ||
+    configured?.models?.some((model) => model.baseUrl?.trim() || changesApi(model.api))
   ) {
     return "endpoint";
   }
@@ -173,11 +178,15 @@ function providerSteps(input: string): string {
     const method = configured?.auth;
     const auth = method && method !== "api-key" ? method : stored && providers?.[stored]?.auth;
     if (auth && auth !== "api-key") {
-      const accounts = choices.filter(
-        (choice) => choice.mode === "chat" || choice.mode === "sign-in",
+      // Onboarding uses the exact setup-token method. Regional API key
+      // choices can also mention tokens and must not replace a pinned token.
+      const matching = choices.filter((choice) =>
+        auth === "oauth"
+          ? choice.mode === "chat" || choice.mode === "sign-in"
+          : auth === "token" && choice.methodId === "setup-token",
       );
-      if (auth === "oauth" && accounts.length) {
-        return signInSteps(accounts);
+      if (matching.length) {
+        return signInSteps(matching);
       }
       return "This connection uses another sign-in method. Check the provider’s sign-in options in Settings → Models.";
     }
@@ -194,7 +203,7 @@ function providerSteps(input: string): string {
   // A saved URL can outlive the official plugin. Only independent endpoints
   // should bypass the canonical provider's install and policy checks.
   if (alias === "endpoint" && official?.id !== id) {
-    return "This name has its own endpoint. Check that provider’s settings and credential source in Settings → Models before changing its key.";
+    return "This connection needs its own endpoint. Check the provider’s endpoint and credential source in Settings → Models before changing its key.";
   }
   if (alias === "ambiguous") {
     return "Check the installed plugins in Settings → Models and specify the exact provider id before signing in.";

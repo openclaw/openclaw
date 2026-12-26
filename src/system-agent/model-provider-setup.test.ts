@@ -108,6 +108,55 @@ it("names every eligible sign-in or regional choice without widening an explicit
   });
 });
 
+it("keeps a different catalog API out of the parent account's sign-in", async () => {
+  await using cache = createPluginCache();
+  withPluginCache(cache, () => {
+    const config = {
+      models: {
+        providers: {
+          openai: { baseUrl: "https://api.openai.com/v1", models: [], apiKey: "existing-key" },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(config, config);
+    const alias = "azure-openai-responses";
+    expect(parseSystemAgentOperation(`connect ${alias}`)).toEqual({
+      kind: "model-setup",
+      provider: alias,
+    });
+    const message = formatModelProviderSetup(alias);
+    expect(message).toContain("endpoint");
+    expect(message).not.toMatch(/paste-api-key|SecretRef|existing-key|ChatGPT|OpenAI API Key/u);
+    expect(formatModelProviderSetup("openai")).toContain("paste-api-key --provider openai ");
+    for (const [id, provider] of [
+      ["fireworks-ai", "fireworks"],
+      ["kilo", "kilocode"],
+      ["togetherai", "together"],
+    ]) {
+      expect(formatModelProviderSetup(id)).toContain(`paste-api-key --provider ${provider} `);
+    }
+  });
+});
+
+it("keeps a token connection on its setup-token method", async () => {
+  await using cache = createPluginCache();
+  withPluginCache(cache, () => {
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          anthropic: { auth: "token", baseUrl: "https://models.example.test/v1", models: [] },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(config, config);
+    const token = formatModelProviderSetup("anthropic/setup-token");
+    expect(token).toContain("Anthropic setup-token");
+    expect(token).toContain("Find local models");
+    expect(token).not.toMatch(/paste-api-key|SecretRef|API key|Claude CLI/u);
+    expect(formatModelProviderSetup("anthropic")).toBe(token);
+  });
+});
+
 it("retains both account sign-ins for an existing OAuth connection", async () => {
   await using cache = createPluginCache();
   withPluginCache(cache, () => {
@@ -316,6 +365,7 @@ it("only reuses sign-in for a catalog alias with one permitted owner and no sepa
           ...(provider === "alpha"
             ? {
                 short: { provider },
+                alternate: { provider, api: "openai-responses" as const },
                 custom: { provider },
                 remote: { provider, baseUrl: endpoint.baseUrl },
               }
@@ -338,7 +388,7 @@ it("only reuses sign-in for a catalog alias with one permitted owner and no sepa
     () => {
       setRuntimeConfigSnapshot(config, config);
       expect(formatModelProviderSetup("short")).toContain("paste-api-key --provider alpha ");
-      for (const id of ["offline", "shared", "custom", "remote"]) {
+      for (const id of ["offline", "shared", "custom", "remote", "alternate"]) {
         expect(formatModelProviderSetup(id)).not.toMatch(/paste-api-key|SecretRef/u);
       }
     },
