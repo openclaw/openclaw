@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  STABLE_VERSION: "2026.12.20"
+  STABLE_VERSION: "2026.12.21"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
