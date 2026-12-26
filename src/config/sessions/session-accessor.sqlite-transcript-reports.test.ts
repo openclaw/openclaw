@@ -571,7 +571,7 @@ describe("SQLite report payload selection", () => {
     const db = await seedEvents(events);
     const compressed = transcriptSnapshot(db)
       .events.filter((event) => event.event_zstd !== null)
-      .map((event) => event.seq)
+      .map((event) => Number(event.seq))
       .toSorted((left, right) => left - right);
     expect(compressed).toHaveLength(12);
     const statusSeqs = compressed.filter((_, index) => index % 2 === 1);
@@ -588,7 +588,7 @@ describe("SQLite report payload selection", () => {
     );
     expect(latest?.details).toEqual({ runId: "run-0" });
     expect(record).not.toHaveBeenCalled();
-    expect(new Set(read.mock.calls.map(([, , seq]) => seq))).toEqual(new Set(statusSeqs));
+    expect(new Set(read.mock.calls.map((call) => call[2]))).toEqual(new Set(statusSeqs));
   });
 
   it("reuses compressed report identities only until the transcript is rewritten", async () => {
