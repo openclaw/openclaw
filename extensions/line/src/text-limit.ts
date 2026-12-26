@@ -2,6 +2,7 @@ import type { messagingApi } from "@line/bot-sdk";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import { chunkTextRanges } from "openclaw/plugin-sdk/text-chunking";
+import { resolveDefaultLineAccountId } from "./accounts.js";
 import { getLineAttachmentUrl } from "./attachment-link.js";
 
 export function chunkLinePlainText(text: string, limit: number): string[] {
@@ -51,7 +52,8 @@ export function resolveLineTextLimit({
   accountId?: string | null;
   formatting?: { textLimit?: number };
 }) {
-  const configured = resolveTextChunkLimit(cfg, "line", accountId, {
+  const selectedAccountId = accountId ?? resolveDefaultLineAccountId(cfg);
+  const configured = resolveTextChunkLimit(cfg, "line", selectedAccountId, {
     fallbackLimit: LINE_TEXT_LIMIT,
   });
   const requested = formatting?.textLimit;

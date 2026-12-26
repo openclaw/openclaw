@@ -141,7 +141,7 @@ it("uses the selected account limit when planning text before delivery", () => {
     accounts: { work: { textChunkLimit: 30 } },
   });
   expect(planLimit({ cfg: plannerConfig, accountId: "work", fallbackLimit: 5000 })).toBe(30);
-  expect(planLimit({ cfg: plannerConfig, fallbackLimit: 5000 })).toBe(5000);
+  expect(planLimit({ cfg: plannerConfig, fallbackLimit: 5000 })).toBe(30);
   expect(planLimit({ cfg: plannerConfig, accountId: "other", fallbackLimit: 7200 })).toBe(5000);
 });
 

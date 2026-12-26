@@ -50,7 +50,10 @@ vi.mock("openclaw/plugin-sdk/plugin-config-runtime", () => ({
 }));
 
 // mock-isolation: Pin the loopback account without loading operator accounts.
-vi.mock("./accounts.js", () => ({ resolveLineAccount: vi.fn(() => ({ accountId: "default" })) }));
+vi.mock("./accounts.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./accounts.js")>()),
+  resolveLineAccount: vi.fn(() => ({ accountId: "default" })),
+}));
 
 // mock-isolation: Use the synthetic token without reading stored credentials.
 vi.mock("./channel-access-token.js", () => ({

@@ -17,6 +17,15 @@ afterEach(() => {
   setActivePluginRegistry(createEmptyPluginRegistry());
 });
 
+function registerLineForDelivery() {
+  const runtime = createPluginRuntimeMock();
+  runtime.channel.text.chunkText = chunkText;
+  setLineRuntime(runtime);
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "line", source: "test", plugin: linePlugin }]),
+  );
+}
+
 async function deliverToLoopback(
   text: string,
   chunkMode: "length" | "newline" = "length",
@@ -33,12 +42,7 @@ async function deliverToLoopback(
     },
   };
   const target = "U01234567890123456789012345678901";
-  const runtime = createPluginRuntimeMock();
-  runtime.channel.text.chunkText = chunkText;
-  setLineRuntime(runtime);
-  setActivePluginRegistry(
-    createTestRegistry([{ pluginId: "line", source: "test", plugin: linePlugin }]),
-  );
+  registerLineForDelivery();
   type PushBody = { messages: { type: string; text?: string; contents?: unknown }[] };
   const batches: PushBody[] = [];
   const paths: string[] = [];
@@ -252,3 +256,79 @@ it.each([
     expect(batches).toEqual([expected.map((text) => ({ type: "text", text }))]);
   },
 );
+
+it.each([
+  {
+    route: "direct, omitted account",
+    skipQueue: true,
+    accountId: undefined,
+    expected: ["xxxxxxx", "xxxx"],
+  },
+  {
+    route: "direct, explicit work",
+    skipQueue: true,
+    accountId: "work",
+    expected: ["xxxxxxx", "xxxx"],
+  },
+  {
+    route: "direct, explicit inherited limit",
+    skipQueue: true,
+    accountId: "other",
+    expected: ["xxxxxxxxxx", "x"],
+  },
+  {
+    route: "queued, omitted account",
+    skipQueue: false,
+    accountId: undefined,
+    expected: ["xxxxxxx", "xxxx"],
+  },
+])("uses the sending account's limit for $route", async ({ skipQueue, accountId, expected }) => {
+  registerLineForDelivery();
+  const cfg = {
+    channels: {
+      line: {
+        defaultAccount: "work",
+        textChunkLimit: 10,
+        accounts: {
+          work: { channelAccessToken: "synthetic-work", textChunkLimit: 7 },
+          other: { channelAccessToken: "synthetic-other" },
+        },
+      },
+    },
+  };
+  const pushed: string[][] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      expect([request.method, request.url]).toEqual([
+        "POST",
+        "https://api.line.me/v2/bot/message/push",
+      ]);
+      expect(
+        request.headers.get("authorization") === "Bearer synthetic-" + (accountId ?? "work"),
+      ).toBe(true);
+      const { messages } = (await request.json()) as { messages: { type: string; text: string }[] };
+      expect(messages.every(({ type }) => type === "text")).toBe(true);
+      pushed.push(messages.map(({ text }) => text));
+      return Response.json({
+        sentMessages: messages.map((_, index) => ({ id: String(index + 1) })),
+      });
+    }),
+  );
+  await withStateDirEnv("openclaw-line-default-limit-", async () => {
+    const result = await sendDurableMessageBatch({
+      cfg,
+      channel: "line",
+      to: "U01234567890123456789012345678901",
+      payloads: [{ text: "xxxxxxxxxxx" }],
+      skipQueue,
+      ...(accountId === undefined ? {} : { accountId }),
+    });
+    if (result.status === "failed" || result.status === "partial_failed") {
+      throw result.error;
+    }
+    expect(result.status).toBe("sent");
+  });
+  expect(pushed).toEqual([expected]);
+});
