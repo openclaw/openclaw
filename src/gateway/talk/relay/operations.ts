@@ -37,7 +37,6 @@ import { createRelayAgentRunRegistration } from "./agent-consult.js";
 import { scheduleRelayCancellationDeadline } from "./cancellation-deadline.js";
 import {
   buildAlreadyDeliveredToolResult,
-  omitSpokenReplies,
   submitForcedTalkRealtimeRelayToolResult,
   submitRelayAgentControlProviderResults,
 } from "./forced-consults.js";
@@ -401,20 +400,13 @@ export function submitTalkRealtimeRelayToolResult(params: {
   ) {
     throw new Error("Realtime provider does not support suppressed tool results");
   }
-  const { speakSteeredResult: speak, steeredReplies: replies } =
-    session.activeAgentToolCalls.get(params.callId) ?? {};
+  const speak = session.activeAgentToolCalls.get(params.callId)?.speakSteeredResult;
   const text =
-    replies && !requestedOptions?.suppressResponse
+    speak && !requestedOptions?.suppressResponse
       ? readSpeakableRealtimeVoiceToolResult(settled, { maxChars: Number.MAX_SAFE_INTEGER })
       : undefined;
-  const result =
-    text && speak
-      ? buildAlreadyDeliveredToolResult()
-      : text && replies?.length && requestedOptions?.willContinue !== true
-        ? { result: omitSpokenReplies(text, replies) }
-        : settled;
-  const options =
-    text && speak ? { ...requestedOptions, suppressResponse: true } : requestedOptions;
+  const result = text ? buildAlreadyDeliveredToolResult() : settled;
+  const options = text ? { ...requestedOptions, suppressResponse: true } : requestedOptions;
   const turnId = ensureRelayTurn(session);
   const epoch = session.toolResultEpoch;
   const onAccepted = () => {
@@ -427,10 +419,8 @@ export function submitTalkRealtimeRelayToolResult(params: {
         return;
       }
     }
-    if (text && speak) {
-      speak(text, !final);
-    } else if (text && final) {
-      replies?.push(text);
+    if (text) {
+      speak?.(text, !final);
     }
     broadcastToolResultToOwner(session, {
       callId: params.callId,

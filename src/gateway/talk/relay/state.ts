@@ -119,10 +119,8 @@ export class TalkRealtimeRelayOutputOwnership {
   onReady?: () => void;
   private orderedSpeech = false;
   private speechPending = false;
-  private speechAudio = false;
   private outputInterrupted = false;
   private speechQueue: Array<{ send: () => void; isCurrent: () => boolean }> = [];
-  private speechLost?: () => void;
 
   constructor(
     private readonly activeTurnId: () => string | undefined,
@@ -144,7 +142,6 @@ export class TalkRealtimeRelayOutputOwnership {
   speak(send: () => void, isCurrent: () => boolean = () => true): void {
     if (!this.orderedSpeech) {
       this.speechPending = true;
-      this.speechAudio = false;
       send();
       return;
     }
@@ -152,15 +149,7 @@ export class TalkRealtimeRelayOutputOwnership {
     this.sendNextSpeech();
   }
 
-  onSpeechLost(callback: () => void): void {
-    this.speechLost = callback;
-  }
-
   providerReady(): void {
-    if (this.speechPending) {
-      this.speechLost?.();
-    }
-    this.speechLost = undefined;
     this.speechPending = false;
     if (this.orderedSpeech && this.phase === "owned" && this.mode === "exact-response") {
       this.finish(this.responseId);
@@ -183,7 +172,6 @@ export class TalkRealtimeRelayOutputOwnership {
     const next = this.speechQueue.shift();
     if (next) {
       this.speechPending = true;
-      this.speechAudio = false;
       try {
         next.send();
       } catch (error) {
@@ -193,15 +181,7 @@ export class TalkRealtimeRelayOutputOwnership {
     }
   }
 
-  audioProduced(): void {
-    this.speechAudio = true;
-  }
-
   private releaseSpeech(): void {
-    if (this.speechPending && !this.speechAudio) {
-      this.speechLost?.();
-    }
-    this.speechLost = undefined;
     this.speechPending = false;
     this.outputInterrupted = false;
     queueMicrotask(() => {
@@ -363,11 +343,6 @@ export class TalkRealtimeRelayOutputOwnership {
               }
               return;
             }
-            if (outcome.status === "failed" || outcome.status === "incomplete") {
-              const lost = this.speechLost;
-              this.speechLost = undefined;
-              lost?.();
-            }
             request.onResponseDone?.(outcome);
           },
           runAgentConsult,
@@ -394,7 +369,7 @@ export type RelayAgentRunRegistration = {
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
   speakSteeredResult?: (text: string, progress: boolean) => void;
-  steeredReplies?: string[];
+  steering?: true;
 };
 
 export type RelaySession = {

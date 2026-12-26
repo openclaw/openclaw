@@ -39,31 +39,18 @@ const FORCED_CONSULT_CHECKING_PROMPT = [
   "Do not answer the request yet. Wait for the OpenClaw result before giving the actual answer.",
 ].join(" ");
 
-export function omitSpokenReplies(text: string, replies: readonly string[] = []): string {
-  const remaining = replies
-    .reduce((rest, reply) => rest.replace(`\n\n${reply}\n\n`, "\n\n"), `\n\n${text}\n\n`)
-    .trim();
-  return remaining || text;
-}
-
 export function speakConsultReply(
   session: RelaySession,
   text: string,
-  replies?: string[],
   maxChars = Number.MAX_SAFE_INTEGER,
   progress = false,
 ): void {
-  const reply =
-    readSpeakableRealtimeVoiceToolResult(omitSpokenReplies(text, replies), { maxChars }) ?? text;
+  const reply = readSpeakableRealtimeVoiceToolResult(text, { maxChars }) ?? text;
   session.bridge.sendUserMessage(
     progress
       ? buildRealtimeVoiceAgentConsultProgressPrompt(reply)
       : buildRealtimeVoiceAgentConsultSpeechPrompt(reply),
   );
-  if (replies) {
-    replies.push(reply);
-    session.outputOwnership.onSpeechLost(() => replies.splice(replies.lastIndexOf(reply), 1));
-  }
 }
 
 export function buildAlreadyDeliveredToolResult(): Record<string, string> {
@@ -403,10 +390,9 @@ export function submitForcedTalkRealtimeRelayToolResult(
   const text = readSpeakableRealtimeVoiceToolResult(params.result, {
     maxChars: Number.MAX_SAFE_INTEGER,
   });
-  const replies = session.activeAgentToolCalls.get(callId)?.steeredReplies;
   const speakReply = (reply: string) =>
     speakForcedConsult(session, forcedConsult, () =>
-      speakConsultReply(session, reply, replies, FORCED_CONSULT_RESULT_MAX_CHARS, !final),
+      speakConsultReply(session, reply, FORCED_CONSULT_RESULT_MAX_CHARS, !final),
     );
   const providerOptions = suppressedToolResultOptions(session);
   const openNativeCallIds = session.harness.forcedConsults
@@ -445,11 +431,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
       });
     });
   }
-  const providerResult = providerOptions
-    ? buildAlreadyDeliveredToolResult()
-    : text && replies?.length
-      ? { result: omitSpokenReplies(text, replies) }
-      : params.result;
+  const providerResult = providerOptions ? buildAlreadyDeliveredToolResult() : params.result;
   const terminal: ForcedTerminalProviderResult = {
     result: providerResult,
     options: providerOptions,

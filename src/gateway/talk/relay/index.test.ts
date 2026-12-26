@@ -1727,7 +1727,25 @@ describe("talk realtime gateway relay", () => {
       await fixture.finishSpeaking();
       await fixture.finishSpeaking();
       expect(fixture.sendUserMessage).toHaveBeenLastCalledWith(
-        expect.stringMatching(/internal routing\.\n\nOne disk failed\n\nStorage check done$/),
+        expect.stringMatching(
+          /internal routing\.\n\nChecking the notes\n\nOne disk failed\n\nStorage check done$/,
+        ),
+      );
+    });
+
+    it("keeps a progress line the voice spoke only part of in the final answer", async () => {
+      const fixture = await createSteered("forced");
+      fixture.followUp();
+      fixture.reply("The Wi-Fi is Blue Pelican. Disk two failed.");
+      await fixture.finishSpeaking();
+      await fixture.finalAnswer(
+        "The Wi-Fi is Blue Pelican. Disk two failed.\n\nStorage check done",
+      );
+      await fixture.finishSpeaking();
+      expect(fixture.sendUserMessage).toHaveBeenLastCalledWith(
+        expect.stringMatching(
+          /internal routing\.\n\nThe Wi-Fi is Blue Pelican\. Disk two failed\.\n\nStorage check done$/,
+        ),
       );
     });
 
@@ -1999,34 +2017,33 @@ describe("talk realtime gateway relay", () => {
     );
 
     it.each([
-      { start: "forced", final: "Starting\n\nChecking\n\nAll done", last: "Starting\n\nAll done" },
-      {
-        start: "native",
-        final: "Starting\n\nChecking\n\nAll done",
-        last: "Starting\n\nChecking\n\nAll done",
+      { start: "forced", final: "Starting\n\nChecking\n\nAll done" },
+      { start: "native", final: "Starting\n\nChecking\n\nAll done" },
+      { start: "forced", final: "Checking" },
+    ] as const)(
+      "passes each progress line on once and keeps it in the final answer ($start, final=$final)",
+      async ({ start, final }) => {
+        const fixture = await createSteered(start);
+        fixture.followUp();
+        fixture.reply("Checking");
+        fixture.reply("Checking");
+        await fixture.finalAnswer(final);
+        await fixture.finishSpeaking();
+        await fixture.finishSpeaking();
+        const sent =
+          start === "native"
+            ? fixture.bridge.submitToolResult.mock.calls.slice(1).map(([, result]) => result)
+            : fixture.sendUserMessage.mock.calls.map(([text]) => ({
+                result: text.split("internal routing.\n\n")[1],
+              }));
+        expect(sent).toEqual([
+          start === "native"
+            ? { result: "Checking", instruction: PROGRESS_INSTRUCTION }
+            : { result: "Checking" },
+          { result: final },
+        ]);
       },
-      { start: "forced", final: "Checking", last: "Checking" },
-    ] as const)("speaks each reply once ($start, final=$final)", async ({ start, final, last }) => {
-      const fixture = await createSteered(start);
-      fixture.followUp();
-      fixture.reply("Checking");
-      fixture.reply("Checking");
-      await fixture.finalAnswer(final);
-      await fixture.finishSpeaking();
-      await fixture.finishSpeaking();
-      const sent =
-        start === "native"
-          ? fixture.bridge.submitToolResult.mock.calls.slice(1).map(([, result]) => result)
-          : fixture.sendUserMessage.mock.calls.map(([text]) => ({
-              result: text.split("internal routing.\n\n")[1],
-            }));
-      expect(sent).toEqual([
-        start === "native"
-          ? { result: "Checking", instruction: PROGRESS_INSTRUCTION }
-          : { result: "Checking" },
-        { result: last },
-      ]);
-    });
+    );
 
     it.each(["refused", "lost on reconnect", "failed by the service"] as const)(
       "keeps an unheard reply in the final answer (%s)",
@@ -2052,7 +2069,7 @@ describe("talk realtime gateway relay", () => {
         }
         await fixture.finishSpeaking();
         expect(fixture.sendUserMessage).toHaveBeenLastCalledWith(
-          expect.stringMatching(/internal routing\.\n\nforty-two\n\nOriginal done$/),
+          expect.stringMatching(/internal routing\.\n\nChecking\n\nforty-two\n\nOriginal done$/),
         );
       },
     );

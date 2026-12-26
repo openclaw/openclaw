@@ -54,17 +54,16 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
   }
   session.steeredRun = registration.run;
   session.outputOwnership.orderSpeech();
-  if (registration.steeredReplies) {
+  if (registration.steering) {
     return;
   }
-  const replies: string[] = [];
-  registration.steeredReplies = replies;
+  registration.steering = true;
   const { signal } = target;
   const epoch = session.toolResultEpoch;
   if (!forcedConsult && session.bridge.bridge.supportsToolResultSuppression) {
     registration.speakSteeredResult = (text, progress) =>
       session.outputOwnership.speak(
-        () => speakConsultReply(session, text, replies, undefined, progress),
+        () => speakConsultReply(session, text, undefined, progress),
         () =>
           !signal.aborted &&
           session.toolResultEpoch === epoch &&
