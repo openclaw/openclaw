@@ -14,6 +14,7 @@ import {
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { buildReplyPayloads } from "./agent-runner-payloads.js";
+import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { createBlockReplyPipeline } from "./block-reply-pipeline.js";
 import type { DirectBlockDelivery } from "./reply-delivery.js";
 import { createReplyToModeFilterForChannel } from "./reply-threading.js";
@@ -615,6 +616,80 @@ describe("buildReplyPayloads media filter integration", () => {
     if (expected) {
       expectFields(replyPayloads[0], expected);
     }
+  });
+
+  describe("tagged words left from a steered tool call", () => {
+    const spoken = { tagged: true as const, text: "Done." };
+    const answer = (overrides: ReplyPayload = {}) =>
+      setReplyPayloadMetadata(
+        { text: "Done.", ...overrides },
+        {
+          assistantMessageIndex: 1,
+          precedingInputAnswer: true,
+          precedingInputSourceText: "Checking. Done.",
+          tts: { ...spoken, visibleText: "Done." },
+        },
+      );
+    const block = (text: string) =>
+      setReplyPayloadMetadata({ text }, { assistantMessageIndex: 1, blockSourceText: text });
+
+    it.each([
+      { name: "one block", blocks: ["Checking.\n\nDone."], covered: true },
+      { name: "two blocks", blocks: ["Checking.", "Done."], covered: true },
+      { name: "a block with its tag", blocks: ["Checking. [[tts:Done.]]"], covered: true },
+      { name: "only the note", blocks: ["Checking."], covered: false },
+      { name: "nothing", blocks: [], covered: false },
+    ])("shows them once after $name was sent", async ({ blocks, covered }) => {
+      for (const direct of [false, true]) {
+        const pipeline = createBlockReplyPipeline({ onBlockReply: () => {}, timeoutMs: 1_000 });
+        if (!direct) {
+          blocks.forEach((text) => pipeline.enqueue(block(text)));
+          await pipeline.flush({ force: true });
+        }
+        const { replyPayloads } = await buildTestReplyPayloads({
+          payloads: [answer({ mediaUrl: "/tmp/report.pdf" }), answer()],
+          blockStreamingEnabled: !direct,
+          blockReplyPipeline: direct ? null : pipeline,
+          directBlockDeliveries: direct
+            ? blocks.map((text) => ({ payload: block(text), outcome: "delivered" as const }))
+            : [],
+        });
+        expect(
+          replyPayloads.map((payload) => [
+            payload.text || undefined,
+            payload.mediaUrl,
+            getReplyPayloadMetadata(payload)?.tts?.text,
+            getReplyPayloadMetadata(payload)?.tts?.visibleText,
+          ]),
+        ).toEqual(
+          covered
+            ? [
+                [undefined, "/tmp/report.pdf", "Done.", undefined],
+                [undefined, undefined, "Done.", undefined],
+              ]
+            : [
+                ["Done.", "/tmp/report.pdf", "Done.", "Done."],
+                ["Done.", undefined, "Done.", "Done."],
+              ],
+        );
+      }
+    });
+
+    it("sends them when the block never left", async () => {
+      const pipeline = createBlockReplyPipeline({
+        onBlockReply: () =>
+          setBlockReplyDelivery(Promise.resolve({ outcome: "failed-before-deliver" })),
+        timeoutMs: 1_000,
+      });
+      pipeline.enqueue(block("Checking. Done."));
+      await pipeline.flush({ force: true });
+      const { replyPayloads } = await buildTestReplyPayloads({
+        payloads: [answer()],
+        blockStreamingEnabled: true,
+        blockReplyPipeline: pipeline,
+      });
+      expect(replyPayloads.map((payload) => payload.text)).toEqual(["Done."]);
+    });
   });
 
   it("does not suppress same-target replies when accountId differs", async () => {

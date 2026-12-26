@@ -310,6 +310,9 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
       [shown, tts],
       ["Both files are fine.", undefined],
     ]);
+    expect(
+      payloads.map((payload) => getReplyPayloadMetadata(payload)?.precedingInputSourceText),
+    ).toEqual([shown ? text : undefined, undefined]);
   });
 
   it.each([

@@ -30,6 +30,7 @@ export type BlockReplyPipeline = {
   didStreamTerminalReply?: (minimumAssistantMessageIndex?: number) => boolean;
   isAborted: () => boolean;
   hasSentPayload: (payload: ReplyPayload) => boolean;
+  getSentSourceTexts?: (payload: ReplyPayload) => string[];
   getSourceRecovery?: (payload: ReplyPayload) => readonly BlockReplySource[] | undefined;
   hasSentExactPayload?: (payload: ReplyPayload) => boolean;
   isFinalPayloadRetryBlocked?: (payload: ReplyPayload) => boolean;
@@ -595,6 +596,17 @@ export function createBlockReplyPipeline(params: {
       }
       return false;
     },
+    getSentSourceTexts: (payload) =>
+      Array.from(matchingTerminalAttempts(payload), (attempts) =>
+        attempts
+          .filter(
+            (attempt) =>
+              hasBlockReplyDeliveryCustody(attempt) ||
+              (attempt.outcome === "delivered" && attempt.source?.complete !== false),
+          )
+          .map((attempt) => attempt.sourceText)
+          .join(""),
+      ),
     hasSentPayload: (payload) => {
       const payloadKey = createIndexedBlockReplyContentKey(payload);
       if (sentContentKeys.has(payloadKey)) {

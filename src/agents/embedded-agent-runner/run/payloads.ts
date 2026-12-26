@@ -424,11 +424,12 @@ export function buildEmbeddedRunPayloads(params: {
           shouldUseCanonicalFinalAnswer && (!omitAssistantText || storedDelivery?.tts?.text?.trim())
             ? storedDelivery?.tts
             : undefined;
+        const answerText = parseReplyDirectives(
+          ttsFacts ? extractTtsDirectiveFacts(renderedText).cleanedText : renderedText,
+        ).text;
         const cleanedText = omitAssistantText
           ? (appendReplyMediaFailures(storedDelivery?.tts?.visibleText, mediaFailures ?? []) ?? "")
-          : parseReplyDirectives(
-              ttsFacts ? extractTtsDirectiveFacts(renderedText).cleanedText : renderedText,
-            ).text;
+          : answerText;
         hasIntentionalSilentFinal = prepared.terminalReply.disposition === "silent";
         const delivery = shouldUseCanonicalFinalAnswer
           ? {
@@ -475,6 +476,9 @@ export function buildEmbeddedRunPayloads(params: {
         setReplyPayloadMetadata(replyPayload, {
           ...(assistantMessageIndex !== undefined ? { assistantMessageIndex } : {}),
           ...(assistantTranscriptSource ? { assistantTranscriptSource } : {}),
+          ...(omitAssistantText && cleanedText && !mediaFailures?.length
+            ? { precedingInputSourceText: answerText }
+            : {}),
         });
         replyItems.push(
           ttsFacts ? setReplyPayloadMetadata(replyPayload, { tts: ttsFacts }) : replyPayload,
