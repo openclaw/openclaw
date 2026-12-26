@@ -431,7 +431,7 @@ function assess() {
       }
       return;
     }
-    owner.recheckDue ??= performance.now() + quietIntervalMs;
+    owner.recheckDue = Math.min(owner.recheckDue ?? Infinity, performance.now() + quietIntervalMs);
     const isApproximateWatch = (watch: Watch) => {
       for (const usage of watch.snapshot.pids.values()) {
         if (usage.exact === false) {
@@ -701,14 +701,18 @@ export function watchHostExecMemory(
       }
     }),
   };
+  if (
+    !owner.watches.size &&
+    owner.recheckDue !== undefined &&
+    performance.now() - owner.recheckDue > quietIntervalMs
+  ) {
+    owner.recheckDue = undefined;
+  }
   owner.watches.add(watch);
   schedule(watch.due);
   return () => {
     if (owner.watches.delete(watch)) {
       replaceSnapshot(watch, emptySnapshot);
-      if (!owner.watches.size) {
-        owner.recheckDue = undefined;
-      }
       if (owner.rankDue !== undefined) {
         assess();
       }
