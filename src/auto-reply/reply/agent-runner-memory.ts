@@ -7,7 +7,6 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import { combineMemoryCheckpointSignal } from "../../agents/embedded-agent-runner/run/memory-checkpoint.js";
 import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
-import { resolveEarlySummaryLead } from "../../agents/prompt-cache-idle-compaction.js";
 import {
   resolveCompatibleAgentRuntimeForProvider,
   resolveSessionRuntimeOverrideForProvider,
@@ -140,12 +139,7 @@ export async function runMemoryFlushIfNeeded(
     resolveCompactionThreshold({
       contextWindowTokens,
       reserveTokensFloor: memoryFlushPlan.reserveTokensFloor,
-    }) -
-      Math.max(
-        0,
-        Math.floor(memoryFlushPlan.softThresholdTokens),
-        params.beforeEarlySummary ? resolveEarlySummaryLead(contextWindowTokens) : 0,
-      ),
+    }) - Math.max(0, Math.floor(memoryFlushPlan.softThresholdTokens)),
   );
 
   const shouldReadTranscript = shouldEstimatePreflightTranscript(
@@ -197,6 +191,7 @@ export async function runMemoryFlushIfNeeded(
   const shouldFlushMemory =
     params.recoveryContextTokenBudget !== undefined ||
     params.compactionPending === true ||
+    params.beforeEarlySummary === true ||
     shouldRunPreflightCompaction({
       entry,
       tokenCount: tokenCountForFlush,

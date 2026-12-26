@@ -10,6 +10,7 @@ import {
 } from "../agents/prompt-cache-keep-warm-candidates.js";
 import * as sessionFork from "../agents/session-fork-run.js";
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
+import { SessionManager } from "../agents/sessions/session-manager.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import * as hostMemory from "../infra/host-memory.js";
@@ -212,6 +213,19 @@ it("answers during the summary and applies it when the chat reaches the trigger"
   expect(answers.at(-1)).toContain("Asked during the summary");
   expect(answers.at(-1)).toContain("Asked with the summary ready");
   expect(compactions(key)).toBe(1);
+  const applied = (
+    await SessionManager.openAsync({
+      agentId: "main",
+      sessionKey: key,
+      sessionId: stored(key)!.sessionId,
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    })
+  )
+    .getEntries()
+    .findLast((entry) => entry.type === "compaction");
+  expect(applied).toMatchObject({ tokensBefore: expect.any(Number) });
+  expect(applied?.type === "compaction" && applied.tokensBefore).toBeGreaterThan(170_000);
+  expect(applied?.type === "compaction" && applied["__openclaw"]).not.toHaveProperty("idle");
   await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
   expect(chat.errors).toEqual([]);
 }, 180_000);
@@ -365,13 +379,14 @@ it("applies the summary when the chat returns after the cache expired", async ()
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
-it("starts at the limit that a larger reply reserve sets", async () => {
-  await start();
+it("writes the summary and saves notes at the limit that a larger reply reserve sets", async () => {
+  summaries = "write";
+  await start("memory");
   const key = "agent:main:reserve";
   await fs.writeFile(
     path.join(resolveAgentDir({}, "main"), "settings.json"),
     JSON.stringify({ compaction: { keepRecentTokens: 1_000, reserveTokens: 50_000 } }),
   );
   await fill(key, 130_000);
-  await until(() => expect(held).toHaveLength(1));
+  await until(() => expect(requests.toSorted()).toEqual(["answer", "notes", "summary"]));
 }, 180_000);

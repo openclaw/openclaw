@@ -116,6 +116,8 @@ type CompactionWorkOptions = {
   warmSummary?: WarmCheckpointSummary;
   transport?: CompactionTransportBudget;
   precomputed?: PromptCacheIdleCompaction;
+  /** Current size when a prepared summary is applied at the trigger, not on an idle return. */
+  tokensBefore?: number;
   summaryTimeoutMs?: number;
   historyGuard?: CompactionRequestConstraints["historyGuard"];
 };
@@ -314,7 +316,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     const budget = this.modelWindowRequestBudget();
     // The committed entry includes the recovery guidance chosen at append time.
     // A later reconciliation may run under a different tool policy.
-    const result = { ...idle.result, summary: entry.summary };
+    const result = { ...idle.result, summary: entry.summary, tokensBefore: entry.tokensBefore };
     const tokensAfter = this.publishCompactionContext(
       result,
       (messages) =>
@@ -696,6 +698,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       );
     }
 
+    const reported =
+      options.tokensBefore === undefined
+        ? completedCompaction
+        : { ...completedCompaction, tokensBefore: options.tokensBefore };
     const idleTarget = preparedIdle ? this.sessionManager.getSessionTarget() : undefined;
     const idleSource = preparedIdle
       ? await resolveIdleCompactionSource(preparedIdle, this.sessionManager, options.signal)
@@ -748,10 +754,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         this.sessionManager.appendCompactionAsync(
           completedCompaction.summary,
           completedCompaction.firstKeptEntryId,
-          completedCompaction.tokensBefore,
+          reported.tokensBefore,
           completedCompaction.details,
           fromExtension,
-          { itemId: options.itemId, ...(preparedIdle ? { idle: true as const } : {}) },
+          {
+            itemId: options.itemId,
+            ...(preparedIdle && options.tokensBefore === undefined ? { idle: true as const } : {}),
+          },
           tokensAfter,
           preparedIdle || options.historyGuard ? options.itemId : undefined,
         );
@@ -806,7 +815,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         entryId,
         recoveredEntry: recovered?.entry,
         tokensAfter: this.publishCompactionContext(
-          completedCompaction,
+          reported,
           estimateTokensAfter,
           onContextReplaced,
           recovered?.messages,
@@ -823,7 +832,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
 
     await this.notifyCompactionExtension(entryId, fromExtension, recoveredEntry);
 
-    return { status: "completed", result: completedCompaction, tokensAfter };
+    return { status: "completed", result: reported, tokensAfter };
   }
 
   async [agentSessionRunWarmCompaction](
@@ -835,6 +844,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       historyGuardLimits?: { maxBytes: number; maxEvents: number };
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
+      tokensBefore?: number;
       onError?: (error: unknown) => void;
     },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
@@ -872,6 +882,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         summaryTimeoutMs: options.timeoutMs,
         ...(summary ? { warmSummary: summary } : {}),
         ...(options.precomputed ? { precomputed: options.precomputed } : {}),
+        ...(options.tokensBefore === undefined ? {} : { tokensBefore: options.tokensBefore }),
       });
       if (outcome.status !== "completed") {
         this.emit({

@@ -728,14 +728,21 @@ type SlotOutcome =
       };
     };
 
-function guardWarmRequest(expiresAt: number, kind: "keep-warm" | "idle summary") {
+function guardWarmRequest(
+  expiresAt: number,
+  kind: "keep-warm" | "idle summary",
+  onRequest?: () => void,
+) {
   let entered = false;
   let started = false;
   let expired = false;
   return {
     onExecutionPhase: ({ phase, firstModelCallStarted }: EmbeddedAgentExecutionPhaseInfo) => {
       entered ||= phase === "runner_entered";
-      started ||= phase === "model_call_started" || firstModelCallStarted === true;
+      if (phase === "model_call_started" || firstModelCallStarted === true) {
+        started = true;
+        onRequest?.();
+      }
     },
     assertCallerCurrent: () => {
       // A summary already generating at expiry can still be used.
@@ -857,8 +864,7 @@ async function summarizeIdleSession(params: {
       preparation.latestUnresolvedUserRequest,
     ),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
-      params.onRequest?.();
-      const guard = guardWarmRequest(expiresAt, "idle summary");
+      const guard = guardWarmRequest(expiresAt, "idle summary", params.onRequest);
       const outcome = await runSessionFork(
         {
           config: cfg,

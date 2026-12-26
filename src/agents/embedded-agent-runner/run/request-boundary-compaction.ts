@@ -257,7 +257,7 @@ export function createRequestBoundaryCompaction(params: {
         if (idleKey) {
           promptCacheKeepWarmState.held.discard(idleKey, idle);
         }
-        log.info("Idle compaction applied", {
+        log.info(atTrigger ? "Early compaction summary applied" : "Idle compaction applied", {
           precomputed: true,
           sessionKey: params.postCompaction?.sessionKey,
           tokensBefore: compacted.result.tokensBefore,
@@ -294,7 +294,11 @@ export function createRequestBoundaryCompaction(params: {
     };
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
-      source: { precomputed?: PromptCacheIdleCompaction; transport?: CompactionTransportBudget },
+      source: {
+        precomputed?: PromptCacheIdleCompaction;
+        tokensBefore?: number;
+        transport?: CompactionTransportBudget;
+      },
     ): Promise<Error | undefined> => {
       const idle = source.precomputed;
       let compactionError: Error | undefined;
@@ -463,13 +467,11 @@ export function createRequestBoundaryCompaction(params: {
           !disabled &&
           (await readsForeignIdleSummary(idle, manager, requestOptions.signal));
         assertActive();
-        if (!readable && (stale || !covers)) {
+        if (!readable && stale) {
           discard();
           const reason = historyGuard.shouldCompact
             ? "history guard requires compaction"
-            : stale
-              ? "the history or route changed"
-              : "the cache is still warm";
+            : "the history or route changed";
           log.debug(`Discarded the idle summary for ${sessionKey}: ${reason}`);
         }
       } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
@@ -477,7 +479,10 @@ export function createRequestBoundaryCompaction(params: {
           await runBoundaryMemoryCheckpoint();
         }
         idle.applicationAttempted = true;
-        await compact(undefined, { precomputed: idle });
+        await compact(undefined, {
+          precomputed: idle,
+          ...(atTrigger ? { tokensBefore: outgoing.estimatedPromptTokens } : {}),
+        });
         await reconcile();
       }
     }
