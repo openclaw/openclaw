@@ -11,6 +11,8 @@ import { importSessionCatalogHistory } from "../../plugins/session-catalog-histo
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import {
   appendTranscriptMessage,
+  deleteSessionEntryLifecycle,
+  loadSessionEntry,
   loadTranscriptEvents,
   persistSessionTranscriptTurn,
   replaceSessionEntry,
@@ -147,4 +149,38 @@ it("keeps built-in imports and guarded turns off the main thread for V2 chats", 
     await expect(importHistory("refused import")).rejects.toThrow("Access revoked");
     await expect(persistTurn("refused turn")).rejects.toThrow("Access revoked");
     expect(await history()).toBe(saved);
+  }));
+
+it("notices when V2 is turned on, or a chat is recreated in another format, while the Gateway runs", () =>
+  withTranscriptDatabase("old", async ({ scope: old }) => {
+    installDatabaseProcessRole("gateway");
+    await startChat(old, "v1");
+    expect(loadTranscriptEventsSync(old)).toHaveLength(2);
+
+    const recreated = transcriptScope(old.env, "recreated", old.storePath);
+    await startChat(recreated, "v2");
+    expect(() => loadTranscriptEventsSync(recreated)).toThrow("V2 transcript storage");
+    expect(loadTranscriptEventsSync(old)).toHaveLength(2);
+
+    for (const [format, refused] of [
+      ["v1", false],
+      ["v2", true],
+    ] as const) {
+      const { sessionId } = loadSessionEntry(recreated)!;
+      await expect(
+        deleteSessionEntryLifecycle({
+          ...recreated,
+          target: { canonicalKey: recreated.sessionKey, storeKeys: [recreated.sessionKey] },
+          archiveTranscript: false,
+          deleteTranscriptWithoutArchive: true,
+          expectedSessionId: sessionId,
+        }),
+      ).resolves.toMatchObject({ deleted: true });
+      await startChat(recreated, format);
+      if (refused) {
+        expect(() => loadTranscriptEventsSync(recreated)).toThrow("V2 transcript storage");
+      } else {
+        expect(loadTranscriptEventsSync(recreated)).toHaveLength(2);
+      }
+    }
   }));
