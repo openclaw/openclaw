@@ -40,6 +40,7 @@ import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestRejected
@@ -2143,6 +2144,10 @@ class ChatComposerLayoutTest {
     sendWhile("Rejected by the Gateway", failure = GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "Synthetic rejection")))
     editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
     composeRule.runOnIdle { assertEquals("A definitive send failure keeps the keyboard", 0, hides.get()) }
+
+    val cancelled = GatewayErrorDetails(null, false, null, reason = "chat-input-cancelled", endCause = "user-stop")
+    sendWhile("Stopped by the Gateway", failure = GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "cancelled", cancelled)))
+    composeRule.runOnIdle { assertEquals("A send the Gateway stopped keeps the keyboard", 0, hides.get()) }
 
     sendWhile("Start the next draft") { editor.performTextInput("\n") }
     composeRule.runOnIdle { assertEquals("A newline starting the next draft keeps the keyboard", 0, hides.get()) }

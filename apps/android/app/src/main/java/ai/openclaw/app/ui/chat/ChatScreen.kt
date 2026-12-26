@@ -947,7 +947,7 @@ internal fun ChatScreen(
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
     val delivered =
       pendingSendAdmissionIds.any { id ->
-        viewModel.chatOutboxItems.value.none { it.id == id && it.status == ChatOutboxStatus.Failed }
+        viewModel.chatOutboxItems.value.none { it.id == id && !it.status.isPending }
       }
     if (delivered && composerFocused && inputDrafts[composerOwner].isEmpty() && composerState.attachments.value[composerOwner].isNullOrEmpty()) {
       keyboardController?.hide()
