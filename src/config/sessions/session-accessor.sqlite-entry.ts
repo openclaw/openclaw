@@ -1,6 +1,6 @@
 import { normalizeInternalTurnContext } from "../../auto-reply/internal-turn-source.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
-import { getGatewayShutdownCleanupSignal } from "../../process/gateway-work-admission.js";
+import { isGatewayRestartDraining } from "../../process/gateway-work-admission.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { runOpenClawAgentWriteWithYieldingAdmission } from "../../state/openclaw-agent-db-transaction.js";
@@ -424,7 +424,7 @@ async function patchSqliteSessionEntrySnapshot(
     typeof params.update !== "function" &&
     params.update.kind === "lifecycle" &&
     typeof captured?.databaseIdentity === "string" &&
-    (params.update.lifecycle.gatewayShutdown || getGatewayShutdownCleanupSignal().aborted)
+    isGatewayRestartDraining()
       ? captureOpenClawAgentDatabaseExecutionAsync(
           databaseOptions,
           toAgentExecutionConstraints(targetIdentity),

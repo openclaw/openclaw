@@ -407,7 +407,7 @@ it.each(["success", "abort", "replace", "cron"] as const)(
     const entered = createDeferredCore();
     const release = createDeferredCore();
     markGatewayRestartDraining();
-    if (mode !== "success") {
+    if (mode === "abort" || mode === "replace") {
       beginGatewayShutdownCleanup();
     }
     const held = runExclusiveSqliteSessionWrite(
@@ -420,28 +420,31 @@ it.each(["success", "abort", "replace", "cron"] as const)(
     );
     await entered.promise;
     const controller = new AbortController();
-    const write = applySessionEntryTargetOperation(
-      {
-        env,
-        storePath: path,
-        readSource: source,
-        target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
-      },
-      {
-        kind: "lifecycle",
-        lifecycle: {
-          event: { ts: 20, sessionId: initialEntry.sessionId, data: { phase: "error" } },
-          currentLifecycleGeneration: "current",
-          canonicalKey: sessionKey,
-          exactCronRun: false,
-          gatewayShutdown: mode === "cron" ? undefined : true,
+    const enqueue = () =>
+      applySessionEntryTargetOperation(
+        {
+          env,
+          storePath: path,
+          readSource: source,
+          target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
         },
-      },
-      { signal: controller.signal, skipMaintenance: true },
-    );
+        {
+          kind: "lifecycle",
+          lifecycle: {
+            event: { ts: 20, sessionId: initialEntry.sessionId, data: { phase: "error" } },
+            currentLifecycleGeneration: "current",
+            canonicalKey: sessionKey,
+            exactCronRun: mode === "cron",
+            gatewayShutdown: mode === "cron" ? undefined : true,
+          },
+        },
+        { signal: controller.signal, skipMaintenance: true },
+      );
+    const writes = mode === "cron" ? [enqueue(), enqueue()] : [enqueue()];
+    const write = Promise.all(writes);
     try {
       expect(hasOpenClawAgentDatabaseAsyncResources({ path })).toBe(true);
-      if (mode === "success") {
+      if (mode === "success" || mode === "cron") {
         beginGatewayShutdownCleanup();
       } else if (mode === "abort") {
         controller.abort(new Error("cancel queued lifecycle"));
@@ -463,7 +466,7 @@ it.each(["success", "abort", "replace", "cron"] as const)(
       expect(hasOpenClawAgentDatabaseAsyncResources({ path })).toBe(false);
     } finally {
       release.resolve();
-      await Promise.allSettled([held, write]);
+      await Promise.allSettled([held, write, ...writes]);
       resetGatewayWorkAdmission();
     }
   },
