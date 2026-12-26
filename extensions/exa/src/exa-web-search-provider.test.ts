@@ -9,11 +9,16 @@ import { createExaWebSearchProvider } from "../web-search-contract-api.js";
 type JsonRecord = Record<string, unknown>;
 let fetchMock: MockInstance<typeof fetch>;
 
-function requireExaTool(webSearch: JsonRecord = {}, searchConfig: JsonRecord = {}) {
+function requireExaTool(
+  webSearch: JsonRecord = {},
+  searchConfig: JsonRecord = {},
+  options: { useExaCategory?: true } = {},
+) {
   const exa = { config: { webSearch: { apiKey: "exa-test-key", ...webSearch } } };
   const tool = createExaWebSearchProvider().createTool({
     config: { plugins: { entries: { exa } } },
     searchConfig,
+    ...options,
   });
   if (!tool) {
     throw new Error("Expected Exa tool definition");
@@ -57,6 +62,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("advertises the categories supported by the installed tool", () => {
+  const { exaCategories } = createExaWebSearchProvider();
+  expect(exaCategories).toEqual(["company", "people"]);
+  expect(requireExaTool({}, {}, { useExaCategory: true }).parameters).toHaveProperty(
+    "properties.category.enum",
+    exaCategories,
+  );
+});
+
+it.each(["news", "company", null])(
+  "leaves category=%s to other providers on hosts without category routing",
+  async (category) => {
+    respondWith([]);
+    const tool = requireExaTool({}, { cacheTtlMinutes: 0 });
+    const args = Object.freeze({ query: "UK trains", category, freshness: "day" });
+    await tool.execute(args, { signal: new AbortController().signal });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(requestBody()).not.toHaveProperty("category");
+    expect(requestBody()).toHaveProperty("startPublishedDate");
+    expect(tool.parameters).not.toHaveProperty("properties.category");
+  },
+);
+
 it("caps returned and cached results when Exa exceeds the requested count", async () => {
   respondWith([{ url: "https://a.test", title: "First" }, {}]);
   const tool = requireExaTool();
@@ -88,6 +116,21 @@ it("shares cached answers only with the same resolved credential", async () => {
   expect(
     fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("x-api-key")),
   ).toEqual(["fixture-exa-a", "fixture-exa-b"]);
+});
+
+it("sends each category and caches it separately from general web search", async () => {
+  respondWith([]);
+  const tool = requireExaTool({}, {}, { useExaCategory: true });
+  const query = "Exa category cache";
+  for (const args of [{ query }, { query, category: "people" }, { query, category: "company" }]) {
+    const result = await tool.execute(args);
+    expect(await tool.execute(args)).toEqual({ ...result, cached: true });
+  }
+
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(requestBody(0)).not.toHaveProperty("category");
+  expect(requestBody(1)).toHaveProperty("category", "people");
+  expect(requestBody(2)).toHaveProperty("category", "company");
 });
 
 it.each(["before", "during"])("preserves cancellation %s transport", async (timing) => {
@@ -191,13 +234,18 @@ it("applies scoped auth, endpoint, contents, freshness, and result normalization
 
 it.each([
   ["invalid_contents", { contents: { highlights: { numSentences: 0 } } }],
+  ["invalid_category", { category: "news" }],
+  ["unsupported_date_filter", { category: "people", freshness: "day" }],
+  ["unsupported_date_filter", { category: "company", date_after: "2026-03-01" }],
+  ["unsupported_date_filter", { category: "company", date_before: "2026-03-01" }],
   ["conflicting_time_filters", { freshness: "day", date_after: "2026-03-01" }],
   ["invalid_date", { date_after: "2026-02-31" }],
 ] as const)("returns %s", async (error, args) => {
-  await expect(requireExaTool().execute({ query: "validation", ...args })).resolves.toHaveProperty(
-    "error",
-    error,
-  );
+  respondWith([]);
+  await expect(
+    requireExaTool({}, {}, { useExaCategory: true }).execute({ query: "validation", ...args }),
+  ).resolves.toHaveProperty("error", error);
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
 it.each([

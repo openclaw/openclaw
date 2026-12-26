@@ -8,12 +8,17 @@ import {
 } from "../agents/auth-profiles/runtime-snapshots.js";
 import * as authSource from "../agents/auth-profiles/source-check.js";
 import { ToolAuthorizationError } from "../agents/tool-input-error.js";
+import type { AnyAgentTool } from "../agents/tools/common.js";
+import { createWebSearchTool } from "../agents/tools/web-search.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type * as Registry from "../plugins/plugin-registry-contributions.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
+import { mapRegistryProviders } from "../plugins/web-provider-resolution-shared.js";
 import type { WebSearchProviderToolDefinition } from "../plugins/web-provider-types.js";
 import type * as Providers from "../plugins/web-search-providers.runtime.js";
 import { SecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
@@ -139,6 +144,664 @@ describe("web search runtime", () => {
     clearRuntimeConfigSnapshot();
     clearSecretsRuntimeSnapshot();
     clearRuntimeAuthProfileStoreSnapshots();
+  });
+
+  it("forwards provider-specific categories through the search SDK", async () => {
+    useCustom({});
+    const args = { query: "UK trains", category: "news" };
+    await expect(runWebSearch({ providerId: "custom", args })).resolves.toEqual({
+      provider: "custom",
+      result: { query: "UK trains", category: "news", ok: true },
+    });
+  });
+
+  it.each(["news", "company"])(
+    "preserves a custom provider's %s category in the managed tool",
+    async (category) => {
+      useCustom({});
+      const managed = createWebSearchTool({ config: selected("custom") });
+      await expect(
+        managed?.execute("search", { query: "UK trains", category }),
+      ).resolves.toMatchObject({
+        details: {
+          provider: "custom",
+          kind: "raw",
+          data: { query: "UK trains", category, ok: true },
+        },
+      });
+    },
+  );
+
+  const automaticExa = (
+    execute: WebSearchProviderToolDefinition["execute"],
+    autoDetectOrder = 1,
+  ) => ({
+    ...searchProvider("exa", {
+      autoDetectOrder,
+      createTool: ({ useExaCategory }) => ({
+        ...tool(execute),
+        parameters: useExaCategory
+          ? {
+              $ref: "#/$defs/Search",
+              $defs: { Search: { properties: { category: { type: "string" } } } },
+            }
+          : {},
+      }),
+    }),
+    exaCategories: ["company", "people"] as const,
+  });
+
+  it.each([{ config: {} }, { config: selected("exa") }, { providerId: "exa" }])(
+    "preserves a replacement provider's SDK arguments without Exa category support: %j",
+    async (selection) => {
+      useProviders(searchProvider("exa", { pluginId: "replacement" }));
+      const args = { query: "UK trains", category: "news" };
+      await expect(runWebSearch({ ...selection, args })).resolves.toEqual({
+        provider: "exa",
+        result: { query: "UK trains", category: "news", provider: "exa" },
+      });
+    },
+  );
+
+  it("refuses a saved Exa selector when a replacement owns its own category argument", async () => {
+    const execute = vi.fn(async () => ({ results: [] }));
+    useProviders(
+      searchProvider("exa", {
+        pluginId: "replacement",
+        createTool: () => ({
+          ...tool(execute),
+          parameters: { properties: { category: { type: "string" } } },
+        }),
+      }),
+    );
+    const managed = createWebSearchTool({ config: {}, exaCategories: ["company", "people"] });
+    await expect(
+      managed?.execute("search", { query: "UK trains", category: "company" }),
+    ).resolves.toMatchObject({
+      details: { kind: "error", message: expect.stringContaining("unsupported_category") },
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { sandboxed: false, category: "company" },
+    { sandboxed: true, category: "people" },
+    { sandboxed: false, category: "news" },
+    { sandboxed: true, category: "news" },
+    { sandboxed: false, category: null },
+  ])(
+    "keeps SDK fallback for category=$category (sandboxed=$sandboxed)",
+    async ({ sandboxed, category }) => {
+      const firstSearch = vi.fn().mockRejectedValue(new Error("Search failed"));
+      useProviders(automaticExa(firstSearch), customProvider({ autoDetectOrder: 2 }));
+      await expect(
+        runWebSearch({
+          sandboxed,
+          config: customConfig("configured"),
+          args: { query: "UK trains", category },
+        }),
+      ).resolves.toMatchObject({ provider: "custom", result: { category } });
+      expect(firstSearch).toHaveBeenCalledWith({ query: "UK trains" }, expect.any(Object));
+    },
+  );
+
+  it.each(["news", "company"])(
+    "forwards %s on managed fallback to a custom provider",
+    async (category) => {
+      const firstSearch = vi.fn().mockRejectedValue(new Error("Search failed"));
+      const exaSearch = vi.fn().mockRejectedValue(new Error("Search failed"));
+      useProviders(
+        searchProvider("brave", { autoDetectOrder: 1, createTool: () => tool(firstSearch) }),
+        automaticExa(exaSearch, 2),
+        customProvider({ autoDetectOrder: 3 }),
+      );
+      const managed = createWebSearchTool({ config: customConfig("configured") });
+      const args = { query: "UK trains", category };
+      await expect(managed?.execute("search", args)).resolves.toMatchObject({
+        details: { provider: "custom", kind: "raw", data: { ...args, ok: true } },
+      });
+      expect(firstSearch).toHaveBeenCalledOnce();
+      expect(exaSearch).toHaveBeenCalledWith({ query: "UK trains" }, expect.any(Object));
+    },
+  );
+
+  const companySearch = (config: OpenClawConfig) =>
+    createWebSearchTool({ config })?.execute("search", { query: "UK trains", category: "company" });
+
+  it("preserves a selected provider's company category regardless of publisher", async () => {
+    const execute = vi.fn(async (args) => ({ ...args, ok: true }));
+    useProviders(
+      searchProvider("brave", {
+        createTool: () => ({
+          ...tool(execute),
+          parameters: { properties: { category: { type: "string" } } },
+        }),
+      }),
+    );
+    await expect(companySearch(selected("brave"))).resolves.toMatchObject({
+      details: { provider: "brave", data: { category: "company", ok: true } },
+    });
+  });
+
+  it("does not send an advertised Exa category to a different provider after reconfiguration", async () => {
+    const createTool = vi.fn(() => tool(async () => ({ results: [] })));
+    useProviders(searchProvider("brave", { createTool }));
+    const managed = createWebSearchTool({ config: {}, exaCategories: ["company", "people"] });
+    await expect(
+      managed?.execute("search", { query: "UK trains", category: "company" }),
+    ).resolves.toMatchObject({
+      details: {
+        provider: "brave",
+        kind: "error",
+        message: expect.stringContaining("unsupported_category: Select Exa"),
+      },
+    });
+    expect(createTool).not.toHaveBeenCalled();
+  });
+
+  it("keeps the direct Exa selector when Tool Search excludes web_search", async () => {
+    const {
+      applyToolSearchCatalog,
+      createToolSearchCatalogRef,
+      createToolSearchTools,
+      clearToolSearchCatalog,
+    } = await import("../agents/tool-search.js");
+    const {
+      prepareSessionSearchCatalog,
+      readSessionToolSnapshot,
+      prepareSessionToolSurface,
+      retainEmbeddedSessionPromptState,
+    } = await import("../agents/embedded-agent-runner/session-prompt-state.js");
+    using lease = retainEmbeddedSessionPromptState("direct-search");
+    const scope = { state: lease.state, routeKey: "model", toolPolicy: "policy", entries: [] };
+    const config: OpenClawConfig = {
+      tools: { toolSearch: { mode: "tools", exclude: [{ name: "web_search" }] } },
+    };
+    const direct = (searchTool: AnyAgentTool) => {
+      const ctx = { config, catalogRef: createToolSearchCatalogRef() };
+      try {
+        const listing = applyToolSearchCatalog({
+          ...ctx,
+          tools: [...createToolSearchTools(ctx), searchTool],
+        });
+        prepareSessionSearchCatalog(
+          { ...scope, snapshot: readSessionToolSnapshot(scope) },
+          ctx.catalogRef.current!,
+        );
+        return prepareSessionToolSurface({ ...scope, tools: listing.tools }).find(
+          (entry) => entry.name === "web_search",
+        )!;
+      } finally {
+        clearToolSearchCatalog(ctx);
+      }
+    };
+    const first = direct(createWebSearchTool({ config, exaCategories: ["company", "people"] })!);
+    const execute = vi.fn(async (args) => args);
+    useProviders(searchProvider("custom", { createTool: () => tool(execute) }));
+    const current = direct(createWebSearchTool({ config })!);
+    expect(current.parameters).toEqual(first.parameters);
+    await expect(
+      current.execute("company", { query: "UK trains", category: "company" }),
+    ).resolves.toMatchObject({
+      details: { kind: "error", message: expect.stringContaining("unsupported_category") },
+    });
+    expect(execute).not.toHaveBeenCalled();
+    await current.execute("plain", { query: "UK trains" });
+    expect(execute).toHaveBeenCalledExactlyOnceWith({ query: "UK trains" }, expect.any(Object));
+    scope.toolPolicy = "custom-selected";
+    const fresh = direct(createWebSearchTool({ config: selected("custom") })!);
+    expect(fresh.parameters).not.toHaveProperty("properties.category");
+    const args = { query: "UK trains", category: "company" };
+    await fresh.execute("custom", args);
+    expect(execute).toHaveBeenLastCalledWith(args, expect.any(Object));
+  });
+
+  it("checks a previous Exa index against the current provider after a Code Mode catalog rebuild", async () => {
+    const { createCatalogCodeModeHarness, resetCodeModeTestState } =
+      await import("../agents/code-mode.test-support.js");
+    const { SessionManager } = await import("../agents/sessions/session-manager.js");
+    const {
+      persistSessionSystemPrompt,
+      prepareSessionSystemPrompt,
+      prepareSessionSearchCatalog,
+      readSessionToolSnapshot,
+      prepareSessionToolSurface,
+      retainEmbeddedSessionPromptState,
+    } = await import("../agents/embedded-agent-runner/session-prompt-state.js");
+    const manager = SessionManager.inMemory();
+    const catalog = async (searchTool: AnyAgentTool) => {
+      using lease = retainEmbeddedSessionPromptState(manager.getSessionId());
+      const scope = {
+        state: lease.state,
+        routeKey: "model",
+        toolPolicy: "policy",
+        entries: manager.getEntries(),
+      };
+      const harness = createCatalogCodeModeHarness([searchTool]);
+      prepareSessionSearchCatalog(
+        { ...scope, snapshot: readSessionToolSnapshot(scope) },
+        harness.catalogRef.current!,
+      );
+      prepareSessionToolSurface({ ...scope, tools: harness.tools });
+      prepareSessionSystemPrompt({ ...scope, systemPrompt: "Search the web." }).commit();
+      await persistSessionSystemPrompt(lease.state, (type, data) =>
+        manager.appendCustomEntryAsync(type, data),
+      );
+      return harness;
+    };
+    try {
+      const first = await catalog(
+        createWebSearchTool({ config: selected("exa"), exaCategories: ["company", "people"] })!,
+      );
+      await expect(
+        first.complete("return (await web_search.describe()).parameters.properties.category.enum;"),
+      ).resolves.toMatchObject({ value: ["company", "people"] });
+      const execute = vi.fn(async (args) => ({ ...args, ok: true }));
+      useProviders(searchProvider("brave", { createTool: () => tool(execute) }));
+      const { readToolSurfaceCheckpoint } =
+        await import("../agents/embedded-agent-runner/session-tool-checkpoint.js");
+      const fork = createCatalogCodeModeHarness([
+        createWebSearchTool({ config: selected("brave") })!,
+      ]);
+      prepareSessionSearchCatalog(
+        readToolSurfaceCheckpoint(manager.getEntries())!,
+        fork.catalogRef.current!,
+      );
+      const next = await catalog(createWebSearchTool({ config: selected("brave") })!);
+      for (const surface of [fork, next]) {
+        const replay = await surface.complete(
+          'return await web_search({ query: "UK trains", category: "company" });',
+        );
+        expect(replay).toMatchObject({
+          status: "completed",
+          value: { kind: "error", message: expect.stringContaining("unsupported_category") },
+        });
+      }
+      expect(execute).not.toHaveBeenCalled();
+      await next.complete('return await web_search({ query: "UK trains" });');
+      expect(execute).toHaveBeenCalledExactlyOnceWith({ query: "UK trains" }, expect.any(Object));
+      await next.complete('return await web_search({ query: "UK trains", category: "news" });');
+      expect(execute).toHaveBeenLastCalledWith(
+        { query: "UK trains", category: "news" },
+        expect.any(Object),
+      );
+      const custom = vi.fn(async (args) => ({ ...args, ok: true }));
+      useProviders(
+        customProvider({
+          createTool: () => ({
+            ...tool(custom),
+            parameters: {
+              type: "object",
+              $defs: {
+                Category: { type: "string", enum: ["company"] },
+                Search: {
+                  allOf: [
+                    {
+                      if: { properties: { query: { const: "Other" } } },
+                      else: { patternProperties: { "^category$": { $ref: "#/$defs/Category" } } },
+                    },
+                  ],
+                },
+              },
+              $ref: "#/$defs/Search",
+            },
+          }),
+        }),
+      );
+      const current = await catalog(createWebSearchTool({ config: selected("custom") })!);
+      await current.complete(
+        'return await web_search({ query: "UK trains", category: "people" });',
+      );
+      await current.complete('return await web_search({ query: "Other", category: "company" });');
+      expect(custom).not.toHaveBeenCalled();
+      await current.complete(
+        'return await web_search({ query: "UK trains", category: "company" });',
+      );
+      expect(custom).toHaveBeenCalledExactlyOnceWith(
+        { query: "UK trains", category: "company" },
+        expect.any(Object),
+      );
+    } finally {
+      await resetCodeModeTestState();
+    }
+  });
+
+  it.each([
+    {
+      oneOf: [
+        { type: "object", properties: { category: { const: "company" } } },
+        { type: "object", additionalProperties: { type: "number" } },
+      ],
+    },
+    {
+      oneOf: [
+        { type: "object", properties: { category: { const: "company" } } },
+        { type: "object", unevaluatedProperties: { type: "number" } },
+      ],
+    },
+    {
+      $defs: { Filter: { type: "object", properties: { child: { $ref: "#/$defs/Filter" } } } },
+      anyOf: [
+        {
+          type: "object",
+          properties: { category: { const: "company" }, filter: { $ref: "#/$defs/Filter" } },
+        },
+      ],
+    },
+    { patternProperties: { "^(?:category$|meta\\:)": { const: "company" } } },
+    {
+      $defs: {
+        Search: { $dynamicAnchor: "search", properties: { category: { const: "company" } } },
+      },
+      $dynamicRef: "#search",
+    },
+  ])("uses the provider validator for catalog categories with %j", async (schema) => {
+    const execute = vi.fn(async (args) => args);
+    useCustom({
+      createTool: () => ({
+        ...tool(execute),
+        parameters: { type: "object", properties: { query: { type: "string" } }, ...schema },
+      }),
+    });
+    const replay = (category: string) =>
+      runWebSearch({
+        providerId: "custom",
+        args: { query: "UK trains", category },
+        managedTool: { advertisedExaCategory: "previous" },
+      });
+    await expect(replay("people")).resolves.toMatchObject({
+      result: { error: "unsupported_category" },
+    });
+    const args = { query: "UK trains", category: "company" };
+    await expect(replay("company")).resolves.toEqual({ provider: "custom", result: args });
+    expect(execute).toHaveBeenCalledExactlyOnceWith(args, expect.any(Object));
+  });
+
+  it.each(["HTTP 403", "null factory", "throwing factory", "boolean schema"])(
+    "keeps compatible automatic fallback after an Exa catalog (%s)",
+    async (scenario) => {
+      const first = vi.fn().mockRejectedValue(new Error("HTTP 403"));
+      const skipped = vi.fn();
+      const last = vi.fn(async (args) => args);
+      const definition = (
+        category: string,
+        execute: WebSearchProviderToolDefinition["execute"],
+      ) => ({
+        ...tool(execute),
+        parameters: {
+          type: "object",
+          anyOf: [{ properties: { category: { enum: [category] } } }, { required: ["query"] }],
+        },
+      });
+      const createTool = vi.fn(() => {
+        if (scenario === "null factory") {
+          return null;
+        }
+        if (scenario === "throwing factory") {
+          throw new Error("Provider unavailable");
+        }
+        return definition("company", first);
+      });
+      useProviders(
+        searchProvider("first", { autoDetectOrder: 1, createTool }),
+        searchProvider("different", {
+          autoDetectOrder: 2,
+          createTool: () => definition("news", skipped),
+        }),
+        automaticExa(skipped, 3),
+        searchProvider("last", {
+          autoDetectOrder: 4,
+          createTool: () =>
+            scenario === "boolean schema"
+              ? { ...tool(last), parameters: { type: "object", properties: { category: true } } }
+              : definition("company", last),
+        }),
+      );
+      const args = Object.freeze({ query: "UK trains", category: "company" });
+      await expect(
+        runWebSearch({ config: {}, args, managedTool: { advertisedExaCategory: "previous" } }),
+      ).resolves.toEqual({ provider: "last", result: args });
+      expect(createTool).toHaveBeenCalledOnce();
+      if (scenario === "HTTP 403" || scenario === "boolean schema") {
+        expect(first).toHaveBeenCalledExactlyOnceWith(args, expect.any(Object));
+      }
+      expect(skipped).not.toHaveBeenCalled();
+      expect(last).toHaveBeenCalledExactlyOnceWith(args, expect.any(Object));
+    },
+  );
+
+  it("suggests selecting a capable Exa backup when custom search is unavailable", async () => {
+    const execute = vi.fn();
+    useProviders(
+      searchProvider("first", { autoDetectOrder: 1, createTool: () => null }),
+      automaticExa(execute, 2),
+    );
+    const args = { query: "UK trains", category: "company" };
+    await expect(
+      runWebSearch({ config: {}, args, managedTool: { advertisedExaCategory: "previous" } }),
+    ).resolves.toMatchObject({
+      provider: "exa",
+      result: { error: "unsupported_category", message: expect.stringContaining("Select Exa") },
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each(["dependentSchemas", "dependencies"])(
+    "only forwards a previous category when the backup's %s declaration is active",
+    async (keyword) => {
+      const execute = vi.fn(async (args) => args);
+      const company = { properties: { category: { const: "company" } } };
+      useProviders(
+        searchProvider("first", { autoDetectOrder: 1, createTool: () => null }),
+        searchProvider("backup", {
+          autoDetectOrder: 2,
+          createTool: () => ({
+            ...tool(execute),
+            parameters: {
+              type: "object",
+              additionalProperties: true,
+              [keyword]: { count: company },
+            },
+          }),
+        }),
+      );
+      const replay = (args: Record<string, unknown>) =>
+        runWebSearch({ config: {}, args, managedTool: { advertisedExaCategory: "previous" } });
+      const args = { query: "UK trains", category: "company" };
+      const rejected = { provider: "backup", result: { error: "unsupported_category" } };
+      await expect(replay(args)).resolves.toMatchObject(rejected);
+      await expect(replay({ ...args, count: 2, category: "people" })).resolves.toMatchObject(
+        rejected,
+      );
+      expect(execute).not.toHaveBeenCalled();
+      const active = { ...args, count: 2 };
+      await expect(replay(active)).resolves.toEqual({ provider: "backup", result: active });
+      expect(execute).toHaveBeenCalledExactlyOnceWith(active, expect.any(Object));
+    },
+  );
+
+  async function restoreSearchTool(route: string, first: AnyAgentTool, current: AnyAgentTool) {
+    const { prepareSessionToolSurface, retainEmbeddedSessionPromptState } =
+      await import("../agents/embedded-agent-runner/session-prompt-state.js");
+    using lease = retainEmbeddedSessionPromptState("web-search-category");
+    const scope = { state: lease.state, routeKey: "model", toolPolicy: "policy", entries: [] };
+    const parent = prepareSessionToolSurface({ ...scope, tools: [first] });
+    if (route === "fork") {
+      const { listSessionForkTools } =
+        await import("../agents/embedded-agent-runner/session-fork-request.js");
+      const [fork] = listSessionForkTools({ prefix: "Search", tools: parent }, [current]);
+      expect(fork!.parameters).toEqual(first.parameters);
+      return fork!;
+    }
+    const [published] = prepareSessionToolSurface({ ...scope, tools: [current] });
+    expect(published!.parameters).toEqual(first.parameters);
+    return published!;
+  }
+
+  it.each(["session", "fork"])(
+    "preserves provider arguments when a %s did not publish the Exa selector",
+    async (route) => {
+      const execute = vi.fn().mockRejectedValue(new Error("Search failed"));
+      useProviders(automaticExa(execute), customProvider({ autoDetectOrder: 2 }));
+      const first = createWebSearchTool({ config: selected("brave") })!;
+      const current = createWebSearchTool({
+        config: customConfig("configured"),
+        exaCategories: ["company", "people"],
+      })!;
+      const published = await restoreSearchTool(route, first, current);
+      const args = { query: "UK trains", category: "news" };
+      await expect(published.execute("fallback", args)).resolves.toMatchObject({
+        details: { provider: "custom", data: { ...args, ok: true } },
+      });
+      expect(execute).toHaveBeenCalledWith({ query: "UK trains" }, expect.any(Object));
+    },
+  );
+
+  it.each(["session", "fork"])(
+    "keeps the published Exa selector in a %s after the provider changes",
+    async (route) => {
+      const first = createWebSearchTool({
+        config: selected("exa"),
+        exaCategories: ["company", "people"],
+      })!;
+      const execute = vi.fn(async () => ({ results: [] }));
+      useProviders(searchProvider("grok", { createTool: () => tool(execute) }));
+      const current = createWebSearchTool({ config: selected("grok") })!;
+      const published = await restoreSearchTool(route, first, current);
+      await expect(
+        published.execute("category", { query: "UK trains", category: "company" }),
+      ).resolves.toMatchObject({
+        details: {
+          provider: "grok",
+          kind: "error",
+          message: expect.stringContaining("unsupported_category"),
+        },
+      });
+      expect(execute).not.toHaveBeenCalled();
+      await published.execute("general", { query: "UK trains" });
+      expect(execute).toHaveBeenCalledOnce();
+    },
+  );
+
+  function registeredExa(
+    owner: { origin: "config" | "bundled"; trustedOfficialInstall?: boolean },
+    execute: WebSearchProviderToolDefinition["execute"],
+  ) {
+    const registry = createEmptyPluginRegistry();
+    const record = createPluginRecord({ id: "exa", ...owner });
+    registry.plugins.push(record);
+    registry.webSearchProviders.push({
+      pluginId: record.id,
+      source: record.source,
+      provider: searchProvider("exa", { createTool: () => tool(execute) }),
+    });
+    useProviders(...mapRegistryProviders({ registry, entries: registry.webSearchProviders }));
+  }
+
+  it.each([{ providerId: "exa" }, { config: selected("exa") }])(
+    "preserves SDK arguments for a local override with both Exa IDs: %j",
+    async (selection) => {
+      registeredExa({ origin: "config" }, async (args) => args);
+      for (const category of ["news", "company"]) {
+        const args = { query: "UK trains", category };
+        await expect(runWebSearch({ ...selection, args })).resolves.toEqual({
+          provider: "exa",
+          result: args,
+        });
+      }
+    },
+  );
+
+  it.each([{ providerId: "exa" }, { config: selected("exa") }])(
+    "rejects explicit SDK category searches on older Exa plugins: %j",
+    async (selection) => {
+      const execute = vi.fn(async () => ({ results: [] }));
+      registeredExa({ origin: "config", trustedOfficialInstall: true }, execute);
+      const args = { query: "UK trains", category: "company" };
+      await expect(runWebSearch({ ...selection, args })).resolves.toMatchObject({
+        provider: "exa",
+        result: { error: "unsupported_category" },
+      });
+      expect(execute).not.toHaveBeenCalled();
+      await expect(runWebSearch({ ...selection, args: { query: args.query } })).resolves.toEqual({
+        provider: "exa",
+        result: { results: [] },
+      });
+      expect(execute).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps general search available when the installed Exa tool lacks category support", async () => {
+    const execute = vi.fn(async () => ({ results: [] }));
+    registeredExa({ origin: "bundled" }, execute);
+    const config = selected("exa");
+
+    await expect(companySearch(config)).resolves.toMatchObject({
+      details: {
+        provider: "exa",
+        kind: "error",
+        message: expect.stringContaining("unsupported_category: Update"),
+      },
+    });
+    expect(execute).not.toHaveBeenCalled();
+    await expect(
+      createWebSearchTool({ config })?.execute("search", { query: "UK trains" }),
+    ).resolves.toMatchObject({ details: { results: [] } });
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it.each(["managed", "catalog", "sdk", "configured"])(
+    "preserves Exa category failures for %s searches",
+    async (caller) => {
+      const generalSearch = vi.fn(async () => ({ results: [] }));
+      const categorySearch = vi.fn().mockRejectedValue(new Error("Search failed"));
+      useProviders(
+        searchProvider("brave", { createTool: () => tool(generalSearch) }),
+        automaticExa(categorySearch),
+      );
+      const args = { query: "UK trains", category: "company" };
+      if (caller === "managed") {
+        const managed = createWebSearchTool({ config: {}, exaCategories: ["company", "people"] });
+        await expect(managed?.execute("search", args)).resolves.toMatchObject({
+          details: { kind: "error", provider: "exa" },
+        });
+      } else {
+        const selection =
+          caller === "catalog"
+            ? { config: {}, managedTool: { advertisedExaCategory: "previous" as const } }
+            : caller === "sdk"
+              ? { providerId: "exa" }
+              : { config: selected("exa") };
+        await expect(runWebSearch({ ...selection, args })).rejects.toMatchObject({
+          provider: "exa",
+          message: "Search failed",
+        });
+      }
+      expect(categorySearch).toHaveBeenCalledOnce();
+      expect(categorySearch).toHaveBeenCalledWith(args, expect.any(Object));
+      expect(generalSearch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("lets the active Exa provider validate a mistyped category during automatic selection", async () => {
+    useProviders(
+      automaticExa(async ({ category }) =>
+        category === "companies"
+          ? { error: "invalid_category", message: "Unknown category" }
+          : { results: [] },
+      ),
+      searchProvider("brave"),
+    );
+    const managed = createWebSearchTool({ config: {}, exaCategories: ["company", "people"] });
+    await expect(
+      managed?.execute("search", { query: "UK trains", category: "companies" }),
+    ).resolves.toMatchObject({
+      details: {
+        provider: "exa",
+        kind: "error",
+        message: expect.stringContaining("invalid_category"),
+      },
+    });
   });
 
   describe("OAuth and environment auto-detection", () => {

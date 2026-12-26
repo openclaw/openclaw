@@ -3,6 +3,7 @@ import {
   createWebSearchProviderContractFields,
   type WebSearchProviderPlugin,
 } from "openclaw/plugin-sdk/provider-web-search-contract";
+import { EXA_CATEGORIES } from "./exa-web-search-params.js";
 
 const EXA_CREDENTIAL_PATH = "plugins.entries.exa.config.webSearch.apiKey";
 const EXA_SEARCH_TYPES = ["auto", "neural", "fast", "deep", "deep-reasoning", "instant"] as const;
@@ -62,11 +63,23 @@ const ExaSearchSchema = {
   additionalProperties: false,
 } satisfies Record<string, unknown>;
 
+const ExaCategorySearchSchema = {
+  ...ExaSearchSchema,
+  properties: {
+    ...ExaSearchSchema.properties,
+    category: {
+      type: "string",
+      enum: [...EXA_CATEGORIES],
+      description: "Search people profiles or company pages.",
+    },
+  },
+};
+
 export function createExaWebSearchProvider(): WebSearchProviderPlugin {
   return {
     id: "exa",
     label: "Exa Search",
-    hint: "Neural + keyword search with date filters and content extraction",
+    hint: "Web search, people profiles, and company pages",
     onboardingScopes: ["text-inference"],
     credentialLabel: "Exa API key",
     envVars: ["EXA_API_KEY"],
@@ -81,10 +94,12 @@ export function createExaWebSearchProvider(): WebSearchProviderPlugin {
       configuredCredential: { pluginId: "exa" },
       selectionPluginId: "exa",
     }),
+    exaCategories: EXA_CATEGORIES,
     createTool: (ctx) => ({
-      description:
-        "Search the web using Exa AI. Supports neural or keyword search, publication date filters, and optional highlights or text extraction.",
-      parameters: ExaSearchSchema,
+      description: ctx.useExaCategory
+        ? "Search the web, people profiles, or company pages with Exa. General web search supports publication-date filters."
+        : "Search the web with Exa. Supports publication-date filters and content extraction.",
+      parameters: ctx.useExaCategory ? ExaCategorySearchSchema : ExaSearchSchema,
       execute: async (args, context) => {
         context?.signal?.throwIfAborted();
         const { executeExaWebSearchProviderTool } = await loadExaWebSearchRuntime();

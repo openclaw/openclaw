@@ -21,6 +21,13 @@ describe("web_search tool schema", () => {
 
     expect(tool?.outputSchema).toBe(WebSearchOutputSchema);
   });
+
+  it("only offers the categories advertised during preparation", () => {
+    expect(createWebSearchTool()?.parameters).not.toHaveProperty("properties.category");
+    const tool = createWebSearchTool({ exaCategories: ["company", "people"] });
+    expect(tool?.parameters).toHaveProperty("properties.category.enum", ["company", "people"]);
+    expect(tool?.parameters).toHaveProperty("required", ["query"]);
+  });
 });
 
 const preWrappedText = (text: string) =>

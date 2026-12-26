@@ -483,6 +483,7 @@ async function readSessionForkPinFromBranch(
     tools: data.tools,
     unresolvedToolNames: data.unresolvedToolNames,
     reservedNodeNames: data.reservedNodeNames,
+    catalogWebSearchCategories: data.catalogWebSearchCategories,
     ...(typeof route.personalProfile === "string"
       ? { personalProfile: route.personalProfile }
       : {}),
