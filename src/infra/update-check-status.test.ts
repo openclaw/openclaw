@@ -63,6 +63,9 @@ function holdGit(matches: (argv: string[]) => boolean) {
         started.resolve();
         await release.promise;
       }
+      if (argv.includes("registry")) {
+        return createCommandResult({ stdout: "https://mirror.test/\n" });
+      }
       if (argv.includes("view")) {
         return createCommandResult({ stdout: JSON.stringify({ version: "2000.1.2" }) });
       }

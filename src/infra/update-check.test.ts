@@ -3,10 +3,12 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import * as processExec from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { useMockHttp } from "../test-utils/mock-http.js";
+import { createCommandResult } from "../test-utils/process-result.js";
 import * as executablePath from "./executable-path.js";
 import {
   fetchNpmPackageTargetStatus,
@@ -244,6 +246,49 @@ it("stops the npm lookup when the caller cancels", async () => {
 
   await expect(status).rejects.toThrow("Gateway stopping");
   mirror.closeAllConnections();
+});
+
+it.each([
+  { name: "the public registry", reply: { stdout: "https://registry.npmjs.org/\n" }, npm: false },
+  { name: "public with capitals", reply: { stdout: "https://Registry.NPMJS.org\n" }, npm: false },
+  { name: "a mirror", reply: { stdout: "https://mirror.test/npm/\n" }, npm: true },
+  { name: "another path", reply: { stdout: "https://registry.npmjs.org/team/\n" }, npm: true },
+  { name: "another port", reply: { stdout: "https://registry.npmjs.org:8443/\n" }, npm: true },
+  { name: "a user name", reply: { stdout: "https://me@registry.npmjs.org/\n" }, npm: true },
+  {
+    name: "a registry with credentials",
+    reply: {
+      code: 1,
+      stderr: "npm error The registry option is protected, and cannot be retrieved in this way",
+    },
+    npm: true,
+  },
+  { name: "an empty answer", reply: { stdout: "\n" }, npm: false },
+  { name: "a failed question", reply: { code: 1, stderr: "npm error broken" }, npm: false },
+  { name: "a timeout", reply: { code: null, termination: "timeout" as const }, npm: false },
+  { name: "npm that cannot start", reply: undefined, npm: false },
+])("asks once and picks the beta lookup for $name", async ({ reply, npm }) => {
+  const commands: string[][] = [];
+  vi.spyOn(executablePath, "isExecutableFile").mockReturnValue(true);
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+    commands.push(argv.slice(argv.findIndex((arg) => arg === "config" || arg === "view")));
+    if (argv.includes("view")) {
+      return createCommandResult({ stdout: JSON.stringify({ version: "2026.6.8" }) });
+    }
+    if (!reply) {
+      throw new Error("spawn npm ENOENT");
+    }
+    return createCommandResult(reply);
+  });
+  const fetch = vi.fn(async () => Response.json({ version: "2026.6.8" }));
+  vi.stubGlobal("fetch", fetch);
+
+  const result = await resolveNpmChannelTag({ channel: "beta", timeoutMs: 1000 });
+
+  expect(result).toMatchObject({ version: "2026.6.8" });
+  expect(commands.filter(([command]) => command === "config")).toHaveLength(1);
+  expect(commands.filter(([command]) => command === "view")).toHaveLength(npm ? 2 : 0);
+  expect(fetch).toHaveBeenCalledTimes(npm ? 0 : 2);
 });
 
 it.skipIf(process.versions.bun)("checks the public registry when npm is missing", async () => {

@@ -203,7 +203,7 @@ describe("update process state", () => {
     registry.listen(0, "127.0.0.1");
     await once(registry, "listening");
     const { port } = registry.address() as AddressInfo;
-    const args = ["update", "status", "--timeout", "1", "--json"];
+    const args = ["update", "status", "--timeout", "8", "--json"];
     const before = await snapshotTree(root, true);
     const status = await runUpdateProcess(root, args, {
       npm_config_registry: `http://127.0.0.1:${port}/`,

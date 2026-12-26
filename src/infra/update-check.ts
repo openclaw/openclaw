@@ -569,41 +569,57 @@ function summarizeNpmViewError(error: string): string {
   return failure ? [failure, code].filter(Boolean).join(": ") : error;
 }
 
-export async function fetchNpmTagVersion(
-  params: Omit<Parameters<typeof fetchNpmPackageTargetStatus>[0], "target"> & { tag: string },
-): Promise<NpmTagStatus> {
-  const { tag, ...options } = params;
-  const runNpm =
-    options.command || "runCommand" in options || options.registryUrl
-      ? undefined
-      : createNpmMetadataCommandRunner();
-  const runCommand: typeof runNpm =
-    runNpm &&
-    ((argv, runOptions) =>
+type NpmTagLookupOptions = Omit<Parameters<typeof fetchNpmPackageTargetStatus>[0], "target">;
+
+async function prepareNpmTagLookup(
+  options: NpmTagLookupOptions,
+): Promise<(tag: string) => Promise<NpmTagStatus>> {
+  let lookup = options;
+  const chosen = options.command || "runCommand" in options || options.registryUrl;
+  const runNpm = chosen ? undefined : createNpmMetadataCommandRunner();
+  if (runNpm) {
+    const runCommand: typeof runNpm = (argv, runOptions) =>
       withInstallWorkspace("openclaw-update-check-", (cache) =>
         runNpm([...argv, "--fetch-retries=0"], {
           ...runOptions,
           env: { ...runOptions.env, npm_config_cache: cache, NPM_CONFIG_CACHE: cache },
         }),
-      ));
-  const res = await fetchNpmPackageTargetStatus({
-    ...options,
-    ...(runCommand && { runCommand, spec: undefined }),
-    target: tag,
-  });
-  if (runCommand && res.error) {
-    res.error = summarizeNpmViewError(res.error);
+      );
+    const timeoutMs = options.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
+    const startedAt = performance.now();
+    const answer = await runCommand(["npm", "config", "get", "registry", "--global"], {
+      ...options,
+      timeoutMs: Math.min(5000, timeoutMs / 2),
+    }).catch(() => undefined);
+    const registry = answer?.code === 0 ? URL.parse(answer.stdout.trim())?.href : undefined;
+    const mirrored = registry
+      ? registry !== PUBLIC_NPM_REGISTRY_URL
+      : /registry option is protected/u.test(answer?.stderr ?? "");
+    lookup = {
+      ...options,
+      timeoutMs: Math.max(1, timeoutMs - (performance.now() - startedAt)),
+      ...(mirrored && { runCommand, spec: undefined }),
+    };
   }
-  return {
-    tag,
-    version: res.version,
-    error: res.error,
-    metadata: res,
+  return async (tag) => {
+    const res = await fetchNpmPackageTargetStatus({ ...lookup, target: tag });
+    if (res.error && lookup.runCommand !== options.runCommand) {
+      res.error = summarizeNpmViewError(res.error);
+    }
+    return { tag, version: res.version, error: res.error, metadata: res };
   };
 }
 
+export async function fetchNpmTagVersion(
+  params: NpmTagLookupOptions & { tag: string },
+): Promise<NpmTagStatus> {
+  const { tag, ...options } = params;
+  const lookup = await prepareNpmTagLookup(options);
+  return await lookup(tag);
+}
+
 export async function resolveNpmChannelTag(
-  params: Omit<Parameters<typeof fetchNpmTagVersion>[0], "tag" | "spec"> & {
+  params: Omit<NpmTagLookupOptions, "spec"> & {
     channel: UpdateChannel;
   },
 ): Promise<NpmTagStatus & { reason?: ExtendedStableFailureReason }> {
@@ -627,11 +643,7 @@ export async function resolveNpmChannelTag(
         }
       : { tag: channelTag, version: null, reason: resolved.reason };
   }
-  const fetchTag = (tag: string) =>
-    fetchNpmTagVersion({
-      ...options,
-      tag,
-    });
+  const fetchTag = await prepareNpmTagLookup(options);
   if (channel !== "beta") {
     return await fetchTag(channelTag);
   }

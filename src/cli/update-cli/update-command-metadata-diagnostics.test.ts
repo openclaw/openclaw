@@ -148,6 +148,9 @@ it.each([
   const spawn = vi
     .spyOn(exec, "runCommandWithTimeout")
     .mockImplementation(async (argv, options) => {
+      if (argv.includes("registry")) {
+        return createCommandResult({ stdout: env.NPM_CONFIG_REGISTRY });
+      }
       const view = argv.indexOf("view");
       if (manager === "npm") {
         expect(argv.slice(0, view)).toEqual(["/selected/npm"]);
@@ -189,7 +192,8 @@ it.each([
     const result = override ? undefined : await pending;
     expect(requests).toEqual(entry.requests);
     const exactLookups = entry.name === "moving override" ? 1 : 0;
-    expect(spawn).toHaveBeenCalledTimes(entry.requests.length - exactLookups);
+    const views = spawn.mock.calls.filter(([argv]) => argv.includes("view"));
+    expect(views).toHaveLength(entry.requests.length - exactLookups);
     expect(fetch).toHaveBeenCalledTimes(exactLookups);
     if (override) {
       expect(packageUpdate.stagePackageInstallUpdate).not.toHaveBeenCalled();
