@@ -17,10 +17,11 @@ suite.define(() => {
     { entry: "inline", preparedRef: true, target: "chat" },
     { entry: "inline", preparedRef: false, target: "chat" },
     { entry: "inline", preparedRef: false, target: "utility" },
+    { entry: "inline", preparedRef: true, target: "utility" },
     { entry: "advanced", preparedRef: true, target: "chat" },
     { entry: "advanced", preparedRef: false, target: "chat" },
   ])(
-    "offers an explicit $target switch after $entry preparation without activating first (prepared ref: $preparedRef)",
+    "keeps the $target selection contract after $entry preparation (prepared ref: $preparedRef)",
     async ({ entry, preparedRef, target }) => {
       await suite.withPage(
         setup.setupContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" }),
@@ -71,7 +72,7 @@ suite.define(() => {
           if (entry === "inline") {
             expect(await discovery.count()).toBe(0);
           }
-          const otherDefault = entry === "inline" && preparedRef;
+          const otherDefault = entry === "inline" && preparedRef && target === "chat";
           await gateway.setMethodResponse(rpc.detect, {
             ...initial,
             candidates: [
@@ -86,18 +87,20 @@ suite.define(() => {
             status: "done",
             ...(preparedRef ? { preparedModelRef: local } : {}),
           });
-          const rows = discovery.locator(`[data-candidate-kind="${kind}"]`);
-          const use = rows.filter({ hasText: local }).getByRole("button", {
-            name: target === "utility" ? "Use as utility" : "Test & use for this agent",
-          });
-          await use.waitFor();
-          await expect.poll(() => use.isEnabled()).toBe(true);
-          expect(await rows.count()).toBe(otherDefault ? 2 : 1);
-          expect(await gateway.getRequests(rpc.detect)).toHaveLength(entry === "inline" ? 1 : 2);
-          expect(await gateway.getRequests("config.patch")).toHaveLength(0);
-          expect(await gateway.getRequests(rpc.activate)).toHaveLength(0);
+          if (target !== "utility" || !preparedRef) {
+            const rows = discovery.locator(`[data-candidate-kind="${kind}"]`);
+            const use = rows.filter({ hasText: local }).getByRole("button", {
+              name: target === "utility" ? "Use as utility" : "Test & use for this agent",
+            });
+            await use.waitFor();
+            await expect.poll(() => use.isEnabled()).toBe(true);
+            expect(await rows.count()).toBe(otherDefault ? 2 : 1);
+            expect(await gateway.getRequests(rpc.detect)).toHaveLength(entry === "inline" ? 1 : 2);
+            expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+            expect(await gateway.getRequests(rpc.activate)).toHaveLength(0);
 
-          await use.click();
+            await use.click();
+          }
           expect((await gateway.waitForRequest(rpc.activate)).params).toMatchObject({
             agentId: "main",
             kind,
@@ -109,6 +112,8 @@ suite.define(() => {
               name: target === "utility" ? "Setup & utility model ready" : "Model verified",
             })
             .waitFor();
+          expect(await gateway.getRequests(rpc.activate)).toHaveLength(1);
+          expect(await discovery.count()).toBe(0);
         },
       );
     },
