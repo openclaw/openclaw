@@ -22,7 +22,7 @@ import {
   assertTalkRelaySessionCapacity,
   closeExpiredTalkRelaySessions,
 } from "../relay-session-lifecycle.js";
-import { markTalkVoiceSessionReady } from "../voice-selection.js";
+import { setTalkVoiceSessionReady } from "../voice-selection.js";
 import { bindTalkRealtimeRelayAgentConsult } from "./agent-consult.js";
 import {
   buildAlreadyDeliveredToolResult,
@@ -566,7 +566,7 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       ready = true;
-      markTalkVoiceSessionReady(relaySessionId, params.connId, relayAgentId);
+      setTalkVoiceSessionReady(relaySessionId, params.connId, relayAgentId, true);
       continuityResetActive = false;
       emit({ type: "ready" }, { type: "session.ready", payload: null });
     },

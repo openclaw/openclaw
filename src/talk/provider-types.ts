@@ -222,6 +222,7 @@ export type RealtimeVoiceGatewayControl = Omit<
   RealtimeVoiceBridgeCallbacks,
   "onAudio" | "onClearAudio" | "onMark" | "getPlaybackState"
 > & {
+  onUnavailable?: () => void;
   bindControl?: (
     control: Partial<Pick<RealtimeVoiceBridge, "submitToolResult" | "sendUserMessage">>,
   ) => void;

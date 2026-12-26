@@ -30,6 +30,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/azure-realtime-conversation.generated.js";
 import { OPENAI_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
+import { parseAgentCallsEndpoint, parseAgentCallsVoices } from "./realtime-agent-endpoint.js";
 import {
   OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES,
   resolveOpenAIChatGptSubscriptionAuth,
@@ -196,20 +197,31 @@ function normalizeRealtimeBaseUrl(value: unknown): string | undefined {
 export function normalizeProviderConfig(config: RealtimeVoiceProviderConfig) {
   const raw = resolveOpenAIProviderConfigRecord(config);
   const baseUrl = normalizeRealtimeBaseUrl(raw.baseUrl);
+  const agentCallsUrl = parseAgentCallsEndpoint(raw.agentCallsUrl);
   const azureEndpoint = normalizeOptionalString(raw.azureEndpoint);
   const azureDeployment = normalizeOptionalString(raw.azureDeployment);
+  if (agentCallsUrl && (baseUrl || azureEndpoint || azureDeployment)) {
+    throw new Error("agentCallsUrl cannot be combined with a realtime baseUrl or Azure routing");
+  }
+  if (agentCallsUrl && !normalizeOptionalString(raw.model)) {
+    throw new Error("agentCallsUrl requires an explicit model");
+  }
   if (baseUrl && (azureEndpoint || azureDeployment)) {
     throw new Error("OpenAI realtime baseUrl cannot be combined with Azure endpoint or deployment");
   }
   return {
     baseUrl,
+    agentCallsUrl,
+    agentCallsVoices: agentCallsUrl ? parseAgentCallsVoices(raw.agentCallsVoices) : undefined,
     apiKey: normalizeResolvedSecretInputString({
       value: raw.apiKey,
       path: "plugins.entries.voice-call.config.realtime.providers.openai.apiKey",
     }),
     model: normalizeOptionalString(raw.model),
     inputTranscriptionModel: normalizeOptionalString(raw.inputTranscriptionModel),
-    voice: normalizeOptionalLowercaseString(raw.speakerVoice ?? raw.voice),
+    voice: agentCallsUrl
+      ? normalizeOptionalString(raw.speakerVoice ?? raw.voice)
+      : normalizeOptionalLowercaseString(raw.speakerVoice ?? raw.voice),
     temperature: asFiniteNumber(raw.temperature),
     vadThreshold: asFiniteNumberInRange(raw.vadThreshold, { min: 0, max: 1 }),
     silenceDurationMs: asSafeIntegerInRange(raw.silenceDurationMs, { min: 0 }),

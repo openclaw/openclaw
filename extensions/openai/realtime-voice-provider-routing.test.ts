@@ -148,6 +148,51 @@ async function authFixture(profiles: AuthProfileStore["profiles"], order: string
   };
 }
 describe("OpenAI realtime voice provider routing", () => {
+  it("keeps router media interruption separate from explicit relay cancellation", () => {
+    const { internalApi } = browserFixture();
+    const capabilities = internalApi.resolveGatewayRelayCapabilities({
+      providerConfig: {
+        agentCallsUrl: "https://voice.example.test/v1/realtime/calls",
+        model: "voice/example",
+      },
+    });
+    expect(capabilities).toMatchObject({ supportsBargeIn: false, handlesInputAudioBargeIn: true });
+  });
+
+  it("uses the active router model's voice catalog on both transports", async () => {
+    const { internalApi, capabilities, session, createBrowserSession } = browserFixture();
+    const providerConfig = {
+      apiKey: PLATFORM_KEY,
+      agentCallsUrl: "https://voice.example.test/v1/realtime/calls",
+      model: "router/one",
+      agentCallsVoices: { "router/one": ["Warm", "Bright"], "router/two": ["Other"] },
+    };
+    for (const [model, voices] of [
+      ["router/one", ["Warm", "Bright"]],
+      ["router/two", ["Other"]],
+      ["router/unlisted", []],
+    ] as const) {
+      expect(internalApi.resolveGatewayRelayCapabilities({ providerConfig, model })).toMatchObject({
+        voices,
+      });
+      await expect(capabilities?.({ providerConfig, model })).resolves.toMatchObject({ voices });
+    }
+    const request = {
+      providerConfig,
+      runAgentConsult: vi.fn(),
+      gatewayControl: { bindBridge: vi.fn(), bindControl: vi.fn(), onReady: vi.fn() },
+      clientControl: { owner: "gateway" as const },
+    };
+    await session(request);
+    expect(createBrowserSession.mock.lastCall?.[0]).toMatchObject({ voice: undefined });
+    await session({
+      ...request,
+      providerConfig: { ...providerConfig, speakerVoice: "Warm" },
+      voice: "Bright",
+    });
+    expect(createBrowserSession.mock.lastCall?.[0]).toMatchObject({ voice: "Bright" });
+    await expect(session({ ...request, voice: "Other" })).rejects.toThrow("voice catalog");
+  });
   it.each([
     ["gpt-live-1", true, "oauth", "api-key"],
     ["gpt-live-1", false, "oauth", undefined],

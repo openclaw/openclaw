@@ -44,6 +44,33 @@ function responseEvent(owner: ControlOwner, type: string, responseId: string) {
 }
 
 describe("Talk client Gateway control owner", () => {
+  it("suspends speech until the call controller is ready again", async () => {
+    const talkEvents: Array<{ type: string; payload: unknown }> = [];
+    const { owner, bridge, closeProvider } = createControlFixture({
+      voiceSessionId: "voice-reconnect",
+      connId: "owner",
+      context: controlContext(vi.fn(), (event) => talkEvents.push(event)),
+    });
+    try {
+      await activate(owner, closeProvider);
+      owner.control.bindControl?.(bridge);
+      owner.control.onReady?.();
+      owner.control.onUnavailable?.();
+      expect(() => owner.sendSpeech("Too early")).toThrow("not ready");
+      expect(talkEvents).toContainEqual(
+        expect.objectContaining({
+          type: "health.changed",
+          payload: { voiceSessionId: "voice-reconnect", controlStatus: "unavailable" },
+        }),
+      );
+      owner.control.onReady?.();
+      owner.sendSpeech("Ready again");
+      expect(bridge.sendUserMessage).toHaveBeenCalledOnce();
+    } finally {
+      await owner.close();
+    }
+  });
+
   it.each(["failed", "incomplete"] as const)(
     "keeps Gateway-controlled browser Talk reusable after a %s response",
     async (status) => {
