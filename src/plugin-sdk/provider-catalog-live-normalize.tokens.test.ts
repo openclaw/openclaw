@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
 import { model as makeCatalogModel } from "../agents/model-catalog-fixtures.test-support.js";
+import { parseModelCatalogJson } from "../agents/model-catalog-json.js";
 import { parseRegistryRuntimeModels } from "../agents/sessions/model-registry-runtime-model.js";
 import { validateModelsConfig } from "../agents/sessions/model-registry-schema.js";
 import { buildOpenAICompatibleLiveModels } from "./provider-catalog-live-normalize.internal.js";
@@ -135,7 +136,7 @@ describe("live discovery vendor token-limit fields", () => {
       );
       expect(model?.contextWindow).toBe(128_000);
       expect(model?.maxTokens).toBe(limit ?? 32_768);
-      const stored: unknown = JSON.parse(
+      const stored = parseModelCatalogJson(
         JSON.stringify({
           providers: {
             compatible: { api: "anthropic-messages", baseUrl: fallback.baseUrl, models: [model] },
