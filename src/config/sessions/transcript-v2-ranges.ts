@@ -10,7 +10,7 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript-v2-schema.js";
-import { hasTranscriptV2Storage } from "./transcript-v2-read.js";
+import { mayShareTranscript } from "./transcript-v2-read.js";
 
 type RangeDatabase = Omit<DB, "session_transcript_fts"> &
   TranscriptV2Database & {
@@ -390,7 +390,7 @@ export function transcriptSeqAtIndex(
   sessionId: string,
   index: number,
 ): number {
-  if (!hasTranscriptV2Storage(database)) {
+  if (!mayShareTranscript(database, sessionId)) {
     return index;
   }
   let seq = index;
@@ -408,7 +408,7 @@ export function dropTranscriptGaps(
   sessionId: string,
   firstSeq: number,
 ): void {
-  if (!hasTranscriptV2Storage(database)) {
+  if (!mayShareTranscript(database, sessionId)) {
     return;
   }
   const db = getNodeSqliteKysely<RangeDatabase>(database);
@@ -499,7 +499,7 @@ export function isolateTranscriptRows(
   sessionId: string,
   window: { firstSeq: number; endSeq?: number; removed?: RemovedTranscriptRows },
 ): void {
-  if (!hasTranscriptV2Storage(database)) {
+  if (!mayShareTranscript(database, sessionId)) {
     return;
   }
   const first = Math.max(1, window.firstSeq);
@@ -545,7 +545,7 @@ export function isolateTranscriptEvents(
   sessionId: string,
   seqs: Iterable<number>,
 ): void {
-  if (!hasTranscriptV2Storage(database)) {
+  if (!mayShareTranscript(database, sessionId)) {
     return;
   }
   let run: { firstSeq: number; endSeq: number } | undefined;
@@ -569,7 +569,7 @@ export function transcriptRowOwner(
   sessionId: string,
   seq: number,
 ): string {
-  if (!hasTranscriptV2Storage(database)) {
+  if (!mayShareTranscript(database, sessionId)) {
     return sessionId;
   }
   const range = executeSqliteQueryTakeFirstSync(
@@ -585,7 +585,7 @@ export function transcriptRowOwner(
 }
 
 export function releaseTranscriptRows(database: EngineConnection, sessionId: string): void {
-  if (!hasTranscriptV2Storage(database)) {
+  if (!mayShareTranscript(database, sessionId)) {
     return;
   }
   handOffTranscriptRows(database, sessionId, 1, Number.MAX_SAFE_INTEGER, "projection");

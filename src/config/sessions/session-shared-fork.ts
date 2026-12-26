@@ -55,7 +55,11 @@ import {
   isSessionTranscriptLeafControl,
 } from "./transcript-tree.js";
 import { shareTranscriptRuns } from "./transcript-v2-ranges.js";
-import { assertTranscriptV2Coverage, isTranscriptV2 } from "./transcript-v2-read.js";
+import {
+  assertTranscriptV2Coverage,
+  isTranscriptV2,
+  mayShareTranscript,
+} from "./transcript-v2-read.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type SessionSharedForkIntent = {
@@ -115,7 +119,10 @@ function currentSource(database: OpenClawAgentDatabase, sessionKey: string, sess
 }
 
 export function prepareSharedSessionFork(database: OpenClawAgentDatabase, input: SharedForkInput) {
-  if (!currentSource(database, input.sessionKey, input.sessionId)) {
+  if (
+    !mayShareTranscript(database.db, input.sessionId) ||
+    !currentSource(database, input.sessionKey, input.sessionId)
+  ) {
     return undefined;
   }
   return selectSharedSessionFork(database, input);
@@ -434,6 +441,9 @@ export function commitSharedSessionFork(
   prepared: readonly TranscriptEvent[],
   intent: SessionSharedForkIntent,
 ): void {
+  if (!mayShareTranscript(database.db, intent.sourceSessionId)) {
+    throw new SqliteTranscriptMutationConflictError(intent.sourceSessionId);
+  }
   if (
     !database.db.isTransaction ||
     intent.databaseAgentId !== database.agentId ||

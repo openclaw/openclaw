@@ -15,6 +15,7 @@ import {
   runWithSessionActorStorage,
 } from "../../config/sessions/session-actor-storage-binding.js";
 import type { SessionActorStorageAuthority } from "../../config/sessions/session-actor-storage-contract.js";
+import { assertTranscriptSyncAccess } from "../../config/sessions/transcript-host-access.js";
 import {
   sameSessionTranscriptTargetBinding,
   sessionModelContextMemoryOwner,
@@ -255,6 +256,9 @@ export function prepareSessionManagerSync(
     captureSessionManagerIncognitoBinding(target, manager)
   ) {
     throw new IncognitoSessionSyncAccessError(qualified, replacement);
+  }
+  if (target) {
+    assertTranscriptSyncAccess(target, qualified, `SessionManager.${replacement}`);
   }
   warnSessionPersistenceDeprecation(qualified, replacement);
 }

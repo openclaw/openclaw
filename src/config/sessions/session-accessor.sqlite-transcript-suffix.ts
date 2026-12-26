@@ -59,6 +59,7 @@ import {
   isolateTranscriptRows,
   transcriptSeqAtIndex,
 } from "./transcript-v2-ranges.js";
+import { mayShareTranscript } from "./transcript-v2-read.js";
 
 type SqliteTranscriptSuffixMutationPlan = {
   expectedRows: readonly SqliteTranscriptStorageRow[];
@@ -530,7 +531,9 @@ export function replaceSqliteTranscriptSuffixInTransaction(
       }
     }
   }
-  if (replacementByIdempotencyKey.size > 0) {
+  const mayRewriteSharedRows =
+    replacementByIdempotencyKey.size > 0 && mayShareTranscript(database.db, resolved.sessionId);
+  if (mayRewriteSharedRows) {
     isolateTranscriptEvents(
       database.db,
       resolved.sessionId,

@@ -1,15 +1,6 @@
 import { createSqliteQueryCache, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
-import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
-import {
-  readSqliteDatabaseScopedWriteToken,
-  sqliteSessionIdWriteScope,
-} from "../../infra/sqlite-database-admission.js";
-import {
-  getSqliteReadScopeRevision,
-  runSqliteReadOperationSync,
-  type SqliteReadScopeRevision,
-} from "../../infra/sqlite-schema-facts.js";
+import { runSqliteReadOperationSync } from "../../infra/sqlite-schema-facts.js";
 import {
   assertTransactionUsable,
   runSqliteReadSnapshotSync,
@@ -19,13 +10,11 @@ import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { readTranscriptContextFacts } from "./session-transcript-context-facts.js";
+import {
+  assertTranscriptHostAccess,
+  readTranscriptStorageFacts,
+} from "./session-transcript-storage-facts.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
-
-type SessionColdFact = {
-  cold: boolean;
-  revision?: SqliteReadScopeRevision;
-  token?: string;
-};
 
 export const sessionColdArchiveMetadataColumns = [
   "session_id",
@@ -43,7 +32,6 @@ export const sessionColdArchiveMetadataColumns = [
 function createColdTranscriptQueries(db: EngineConnection) {
   const kysely = getTranscriptKysely<DB>(db);
   return {
-    facts: new Map<string, SessionColdFact>(),
     metadata: prepareSqliteQuerySync<string, Omit<SessionColdArchive, "archive_blob">>(
       db,
       (parameter) =>
@@ -56,51 +44,10 @@ function createColdTranscriptQueries(db: EngineConnection) {
             parameter((sessionId) => sessionId),
           ),
     ),
-    marker: prepareSqliteQuerySync<string, { session_id: string }>(db, (parameter) =>
-      kysely
-        .selectFrom("session_transcript_cold_archives")
-        .select("session_id")
-        .where(
-          "session_id",
-          "=",
-          parameter((sessionId) => sessionId),
-        ),
-    ),
   };
 }
 
 const getColdTranscriptQueries = createSqliteQueryCache(createColdTranscriptQueries);
-
-function retainColdFact(db: EngineConnection, sessionId: string, fact: SessionColdFact): void {
-  const facts = getColdTranscriptQueries(db).facts;
-  facts.delete(sessionId);
-  facts.set(sessionId, fact);
-  pruneMapToMaxSize(facts, 128);
-}
-
-function readSessionTranscriptCold(db: EngineConnection, sessionId: string): boolean {
-  return runSqliteReadOperationSync(db, () => {
-    const queries = getColdTranscriptQueries(db);
-    const revision = getSqliteReadScopeRevision(db);
-    const token =
-      revision !== undefined && revision.snapshot === undefined && !db.isTransaction
-        ? readSqliteDatabaseScopedWriteToken(db, [sqliteSessionIdWriteScope(sessionId)])
-        : undefined;
-    const retained = queries.facts.get(sessionId);
-    if (
-      retained &&
-      ((revision !== undefined && retained.revision === revision) ||
-        (token !== undefined && retained.token === token))
-    ) {
-      return retained.cold;
-    }
-    const cold = queries.marker(sessionId).rows.length > 0;
-    if (revision) {
-      retainColdFact(db, sessionId, { cold, revision, token });
-    }
-    return cold;
-  });
-}
 
 export function readSessionColdTranscript(
   db: EngineConnection,
@@ -121,11 +68,12 @@ export function assertSessionTranscriptHot(db: EngineConnection, sessionId: stri
     }
     return;
   }
+  assertTranscriptHostAccess(db, sessionId);
   const context = readTranscriptContextFacts({ db }, sessionId);
   if (context?.cold === false) {
     return;
   }
-  if (context?.cold || readSessionTranscriptCold(db, sessionId)) {
+  if (context?.cold || readTranscriptStorageFacts(db, sessionId).cold) {
     throw new SessionTranscriptColdError(sessionId);
   }
 }

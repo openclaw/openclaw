@@ -476,6 +476,8 @@ src/agents/worktrees/run-end-lifecycle.ts
 src/agents/sandbox/registry-lifecycle.ts
 src/agents/sandbox/registry-publication.ts
 src/config/cron-default-destinations.ts
+src/config/sessions/session-transcript-storage-facts.ts
+src/config/sessions/shared-transcript-error.ts
 src/config/sessions/transcript-storage-policy.ts
 src/config/sessions/transcript-v2-ranges.ts
 src/config/sessions/transcript-v2-read.ts

@@ -282,6 +282,8 @@ V1 callbacks still run inside a host transaction. Do not replace an atomic updat
 
 Use `agent-sessions` for manager APIs.
 
+In the Gateway, synchronous calls that read or change a chat's history already fail for chats that use [`session.transcriptStorage: "v2"`](/gateway/config-agents/sessions). The error code is `SHARED_TRANSCRIPT_SYNC_ACCESS`, and the message usually names the method to await instead. Chats in the default `v1` format are not affected.
+
 | Before                                                               | After                                                                                                            |
 | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `SessionManager.open`                                                | `await SessionManager.openAsync(...)`                                                                            |

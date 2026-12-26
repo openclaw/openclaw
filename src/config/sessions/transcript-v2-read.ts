@@ -1,3 +1,4 @@
+import { isGatewayMainThread } from "../../infra/database-engine/admission-scope.js";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
@@ -6,14 +7,30 @@ import {
   type TranscriptV2Database,
 } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
+import { assertTranscriptHostAccess } from "./session-transcript-storage-facts.js";
 
 export function hasTranscriptV2Storage(database: EngineConnection): boolean {
   return tableExists(database, TRANSCRIPT_V2_HEADS);
 }
 
+/**
+ * Whether a chat may share rows with others and needs shared-history queries. The Gateway's main
+ * thread never runs those: V2 chats are refused there and other chats store their own rows.
+ */
+export function mayShareTranscript(database: EngineConnection, sessionId: string): boolean {
+  if (!hasTranscriptV2Storage(database)) {
+    return false;
+  }
+  if (isGatewayMainThread()) {
+    assertTranscriptHostAccess(database, sessionId);
+    return false;
+  }
+  return true;
+}
+
 export function isTranscriptV2(database: EngineConnection, sessionId: string): boolean {
   return (
-    hasTranscriptV2Storage(database) &&
+    mayShareTranscript(database, sessionId) &&
     executeSqliteQueryTakeFirstSync(
       database,
       getNodeSqliteKysely<TranscriptV2Database>(database)
@@ -27,6 +44,7 @@ export function isTranscriptV2(database: EngineConnection, sessionId: string): b
 /** Whether a chat stores every row of its history itself, as all V1 chats do. */
 export function storesWholeTranscript(database: EngineConnection, sessionId: string): boolean {
   return (
+    !mayShareTranscript(database, sessionId) ||
     executeSqliteQueryTakeFirstSync(
       database,
       getNodeSqliteKysely<TranscriptV2Database & Pick<DB, "transcript_events">>(database)
@@ -49,7 +67,7 @@ export function storesWholeTranscript(database: EngineConnection, sessionId: str
 }
 
 export function assertTranscriptV2Coverage(database: EngineConnection, sessionId: string): void {
-  if (!hasTranscriptV2Storage(database)) {
+  if (!mayShareTranscript(database, sessionId)) {
     return;
   }
   const incomplete = executeSqliteQueryTakeFirstSync(

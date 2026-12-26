@@ -1,3 +1,4 @@
+import { isGatewayMainThread } from "../../infra/database-engine/admission-scope.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
@@ -5,6 +6,7 @@ import {
   ensureTranscriptV2Schema,
   type TranscriptV2Database,
 } from "../../state/openclaw-agent-transcript-v2-schema.js";
+import { SharedTranscriptSyncAccessError } from "./shared-transcript-error.js";
 import { newTranscriptStorage, type TranscriptStorage } from "./transcript-storage-policy.js";
 
 type TranscriptStorageCreation = { transcriptStorage?: TranscriptStorage };
@@ -21,6 +23,9 @@ export function initializeTranscriptStorage(
     (creation.transcriptStorage ?? newTranscriptStorage()) !== "v2"
   ) {
     return;
+  }
+  if (isGatewayMainThread()) {
+    throw new SharedTranscriptSyncAccessError();
   }
   ensureTranscriptV2Schema(database);
   executeSqliteQuerySync(
