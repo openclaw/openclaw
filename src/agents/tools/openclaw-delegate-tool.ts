@@ -337,6 +337,7 @@ export function createOpenClawDelegateToolsForRun(
                   Object.hasOwn(options.sessionMcpServers, connectMcpServer)
                     ? options.sessionMcpServers[connectMcpServer]
                     : undefined,
+                session: sessionKey ? { agentId: options.sessionAgentId, sessionKey } : undefined,
                 assertCurrent: () => {
                   signal?.throwIfAborted();
                   options.assertInvocationCurrent?.();

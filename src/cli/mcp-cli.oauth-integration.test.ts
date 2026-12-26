@@ -19,12 +19,20 @@ import {
   operatorMcpOAuthIdentity,
   requesterMcpOAuthIdentity,
 } from "../agents/mcp-oauth-identity.js";
-import { startOperatorMcpOAuthLink } from "../agents/mcp-oauth-link.js";
+import {
+  completeOperatorMcpOAuthLink,
+  startOperatorMcpOAuthLink,
+} from "../agents/mcp-oauth-link.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
 import { readMcpOAuthCredentialsStatus, resolveMcpOAuthAccessToken } from "../agents/mcp-oauth.js";
 import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
 import { resetMcpStartupBackoff } from "../agents/mcp-startup-backoff.js";
 import { withTempHome } from "../config/home-env.test-harness.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as gatewayCall from "../gateway/call.js";
 import { handleMcpOAuthCallback } from "../gateway/mcp-oauth-callback.js";
@@ -77,18 +85,49 @@ const secretRef = {
   id: "OPENCLAW_FIXTURE_MCP_SECRET",
 } as const;
 
+const chatSession = { agentId: "main", sessionKey: "agent:main:owner-chat" };
+
+function selectInSession(enabled: boolean | undefined, session = chatSession): void {
+  replaceSessionEntrySync(session, {
+    sessionId: "owner-chat",
+    updatedAt: Date.now(),
+    ...(enabled === undefined ? {} : { toolOverrides: { mcpServers: { fixture: enabled } } }),
+  });
+}
+
+async function finishInBrowser(callback: URL, config: OpenClawConfig) {
+  const response = createResponse();
+  await handleMcpOAuthCallback(
+    createRequest({ path: callback.pathname + callback.search }),
+    response.res,
+    { config, log: { warn: vi.fn() } },
+  );
+  return { status: response.res.statusCode, body: response.getBody() };
+}
+
+async function approve(params: Parameters<typeof startOperatorMcpOAuthLink>[0]): Promise<URL> {
+  const link = await startOperatorMcpOAuthLink(params);
+  if (link.status !== "redirect") {
+    throw new Error("Expected a sign-in link");
+  }
+  const response = await fetch(link.authorizationUrl, { redirect: "manual" });
+  return new URL(response.headers.get("location") ?? expect.fail("Missing callback"));
+}
+
 async function startOAuthFixture({
   rejectRegistration = false,
   registered = false,
   selfSigned = false,
   endpoints,
   metadataRedirect,
+  onTokenRequest,
 }: {
   rejectRegistration?: boolean;
   registered?: boolean;
   selfSigned?: boolean;
   endpoints?: string;
   metadataRedirect?: { path: string; location: string };
+  onTokenRequest?: () => void;
 } = {}) {
   let issuer = "";
   const tokenRequests: string[] = [];
@@ -151,6 +190,7 @@ async function startOAuthFixture({
     }
     if (url.pathname === "/token" && request.method === "POST") {
       tokenRequests.push(request.headers.authorization ?? "");
+      onTokenRequest?.();
       const basic = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
       if (registered && request.headers.authorization !== `Basic ${basic}`) {
         return reply({ error: "invalid_client" }, 401);
@@ -414,31 +454,29 @@ it("signs in and refreshes a protected MCP tool only in the session that enabled
       cfg,
       workspaceDir,
       sessionId: "selected",
+      sessionKey: chatSession.sessionKey,
       toolOverrides,
     });
+    selectInSession(true);
     const other = createSessionMcpRuntime({ cfg, workspaceDir, sessionId: "unselected" });
     try {
       vi.stubEnv(secretRef.id, clientSecret);
       const owner = { cfg, senderIsOwner: true, chatType: "direct" };
       const unselected = await resolveMcpConnectSurface(other, await other.getCatalog(), owner);
       expect(unselected.createExecute("fixture")).toBeUndefined();
-      const selected = await resolveMcpConnectSurface(runtime, await runtime.getCatalog(), {
-        ...owner,
-        toolOverrides,
-      });
+      const selected = await resolveMcpConnectSurface(
+        runtime,
+        await runtime.getCatalog(),
+        { ...owner, toolOverrides },
+        chatSession.agentId,
+      );
       const connect =
         selected.createExecute("fixture") ?? expect.fail("Missing owner sign-in tool");
       const link =
         readMcpConnectAction(await connect("sign-in", {})) ?? expect.fail("Missing sign-in button");
       const consent = await fetch(link.authorizationUrl, { redirect: "manual" });
       const callback = new URL(consent.headers.get("location")!);
-      const response = createResponse();
-      await handleMcpOAuthCallback(
-        createRequest({ path: callback.pathname + callback.search }),
-        response.res,
-        { config: cfg, log: { warn: vi.fn() } },
-      );
-      expect(response.res.statusCode).toBe(200);
+      expect(await finishInBrowser(callback, cfg)).toMatchObject({ status: 200 });
 
       expect((await other.getCatalog()).tools).toEqual([]);
       expect((await runtime.getCatalog()).tools).toMatchObject([
@@ -511,11 +549,12 @@ it("asks for a new sign-in when the client ID changes while consent is pending",
 });
 
 it.each([
-  { server: "enabled in one session", enabled: false },
-  { server: "enabled for everyone, after a restart", enabled: true },
+  { server: "enabled in one session", enabled: false, pasted: false },
+  { server: "enabled in one session, pasted in chat", enabled: false, pasted: true },
+  { server: "enabled for everyone, after a restart", enabled: true, pasted: false },
 ])(
   "asks for the app secret on the callback page and completes a new link once it is back: $server",
-  async ({ enabled }) => {
+  async ({ enabled, pasted }) => {
     await withTempHome("openclaw-mcp-callback-secret-", async () => {
       const fixture = await startOAuthFixture({ registered: true });
       const { issuer, tokenRequests } = fixture;
@@ -535,37 +574,57 @@ it.each([
         });
         return snapshot.config;
       };
-      const consent = async (cfg: OpenClawConfig) => {
-        const link = await startOperatorMcpOAuthLink({
-          cfg,
-          serverName: "fixture",
-          serverEnabled: true,
-        });
-        if (link.status !== "redirect") {
-          throw new Error("Expected a sign-in link");
-        }
-        const response = await fetch(link.authorizationUrl, { redirect: "manual" });
-        return new URL(response.headers.get("location") ?? expect.fail("Missing callback"));
+      const connection = (cfg: OpenClawConfig) => ({
+        cfg,
+        serverName: "fixture",
+        serverEnabled: true,
+        session: chatSession,
+      });
+      const identity = {
+        ...operatorMcpOAuthIdentity("fixture", server.url),
+        oauth: server.oauth,
       };
-      const finish = async (callback: URL, config: OpenClawConfig) => {
-        const response = createResponse();
-        const path = callback.pathname + callback.search;
-        await handleMcpOAuthCallback(createRequest({ path }), response.res, {
-          config,
-          log: { warn: vi.fn() },
-        });
-        return { status: response.res.statusCode, body: response.getBody() };
-      };
+      selectInSession(true);
       try {
-        const callback = await consent(await load(clientSecret));
-        expect(await finish(callback, await load(undefined))).toEqual({
-          status: 400,
-          body: expect.stringContaining("restore the OAuth app secret"),
+        const callback = await approve(connection(await load(clientSecret)));
+        const saved = {
+          ...oauthTokens("fixture-saved-access-token", "fixture-saved-refresh-token"),
+          issuer,
+        };
+        seedMcpOAuthStoreForTest(identity.storeKey, {
+          ...(await readMcpOAuthStore(identity.storeKey)),
+          tokens: saved,
         });
+        const unavailable = await load(undefined);
+        if (pasted) {
+          await expect(
+            completeOperatorMcpOAuthLink({
+              ...connection(unavailable),
+              callbackUrl: callback.href,
+            }),
+          ).rejects.toThrow(`Set the missing environment variable ${secretRef.id}`);
+        } else {
+          expect(await finishInBrowser(callback, unavailable)).toEqual({
+            status: 400,
+            body: expect.stringContaining("restore the OAuth app secret"),
+          });
+        }
         expect(tokenRequests).toEqual([]);
+        const settled = await readMcpOAuthStore(identity.storeKey);
+        expect(settled.tokens).toEqual(saved);
+        expect([settled.lastAuthorizationUrl, settled.codeVerifier]).toEqual([
+          undefined,
+          undefined,
+        ]);
+        seedMcpOAuthStoreForTest(identity.storeKey, { ...settled, tokens: undefined });
+        await expect(readMcpOAuthCredentialsStatus(identity)).resolves.toMatchObject({
+          state: "unauthenticated",
+        });
 
         const restored = await load(clientSecret);
-        expect(await finish(await consent(restored), restored)).toMatchObject({ status: 200 });
+        const next = await approve(connection(restored));
+        expect(next.searchParams.get("state")).not.toBe(callback.searchParams.get("state"));
+        expect(await finishInBrowser(next, restored)).toMatchObject({ status: 200 });
         expect(tokenRequests).toHaveLength(1);
       } finally {
         vi.unstubAllEnvs();
@@ -574,6 +633,202 @@ it.each([
     });
   },
 );
+
+const otherSession = { agentId: "main", sessionKey: "agent:main:other-chat" };
+
+function sharedServerConfig(issuer: string, enabled: boolean): OpenClawConfig {
+  return {
+    mcp: {
+      servers: {
+        fixture: {
+          enabled,
+          url: `${issuer}/mcp`,
+          transport: "streamable-http",
+          auth: "oauth",
+          oauth: { clientId, issuer, clientSecret: secretRef },
+        },
+      },
+    },
+  };
+}
+
+it.each([
+  {
+    withdrawn: "the server was enabled for everyone and is now disabled",
+    issuedEnabled: true,
+    session: undefined,
+    withdraw: () => {},
+  },
+  {
+    withdrawn: "the sign-in did not come from a session",
+    issuedEnabled: false,
+    session: undefined,
+    withdraw: () => {},
+  },
+  {
+    withdrawn: "the session override was removed",
+    issuedEnabled: false,
+    session: chatSession,
+    withdraw: () => selectInSession(undefined),
+  },
+  {
+    withdrawn: "the session disabled the server",
+    issuedEnabled: false,
+    session: chatSession,
+    withdraw: () => selectInSession(false),
+  },
+  {
+    withdrawn: "the session is gone",
+    issuedEnabled: false,
+    session: { agentId: "main", sessionKey: "agent:main:deleted-chat" },
+    withdraw: () => {},
+  },
+])(
+  "refuses a disabled server's callback before the code is used: $withdrawn",
+  async ({ issuedEnabled, session, withdraw }) => {
+    await withTempHome("openclaw-mcp-withdrawn-", async () => {
+      vi.stubEnv(secretRef.id, clientSecret);
+      const fixture = await startOAuthFixture({ registered: true });
+      const { issuer, tokenRequests } = fixture;
+      const disabled = sharedServerConfig(issuer, false);
+      const { storeKey } = operatorMcpOAuthIdentity("fixture", `${issuer}/mcp`);
+      const issuing = issuedEnabled ? sharedServerConfig(issuer, true) : disabled;
+      selectInSession(true);
+      selectInSession(true, otherSession);
+      try {
+        const { config: cfg } = await prepareSecretsRuntimeSnapshot({
+          config: issuing,
+          includeAuthStoreRefs: false,
+        });
+        const callback = await approve({
+          cfg,
+          serverName: "fixture",
+          serverEnabled: issuedEnabled ? undefined : true,
+          session,
+        });
+        const before = {
+          ...(await readMcpOAuthStore(storeKey)),
+          tokens: { ...oauthTokens("fixture-saved-access-token", "saved-refresh"), issuer },
+        };
+        seedMcpOAuthStoreForTest(storeKey, before);
+        withdraw();
+
+        expect(await finishInBrowser(callback, disabled)).toEqual({
+          status: 404,
+          body: expect.stringContaining("expired or was already used"),
+        });
+        await expect(
+          completeOperatorMcpOAuthLink({
+            cfg: disabled,
+            serverName: "fixture",
+            serverEnabled: true,
+            callbackUrl: callback.href,
+          }),
+        ).resolves.toBe("expired");
+        expect(tokenRequests).toEqual([]);
+        expect(await readMcpOAuthStore(storeKey)).toEqual(before);
+
+        if (issuedEnabled) {
+          expect(await finishInBrowser(callback, cfg)).toMatchObject({ status: 200 });
+          expect(tokenRequests).toHaveLength(1);
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        await fixture.close();
+      }
+    });
+  },
+);
+
+it.each(["session", "server"] as const)(
+  "saves nothing when the %s is disabled while the code is being exchanged",
+  async (withdrawn) => {
+    await withTempHome("openclaw-mcp-withdrawn-exchange-", async () => {
+      vi.stubEnv(secretRef.id, clientSecret);
+      const fixture = await startOAuthFixture({
+        registered: true,
+        onTokenRequest: () => {
+          if (withdrawn === "session") {
+            selectInSession(false);
+          } else {
+            setRuntimeConfigSnapshot(sharedServerConfig(fixture.issuer, false));
+          }
+        },
+      });
+      const { issuer, tokenRequests } = fixture;
+      const { storeKey } = operatorMcpOAuthIdentity("fixture", `${issuer}/mcp`);
+      selectInSession(true);
+      try {
+        const { config: cfg } = await prepareSecretsRuntimeSnapshot({
+          config: sharedServerConfig(issuer, withdrawn === "server"),
+          includeAuthStoreRefs: false,
+        });
+        setRuntimeConfigSnapshot(cfg);
+        const callback = await approve({
+          cfg,
+          serverName: "fixture",
+          ...(withdrawn === "session" ? { serverEnabled: true, session: chatSession } : {}),
+        });
+        const saved = { ...oauthTokens("fixture-saved-access-token", "saved-refresh"), issuer };
+        seedMcpOAuthStoreForTest(storeKey, {
+          ...(await readMcpOAuthStore(storeKey)),
+          tokens: saved,
+        });
+
+        expect(await finishInBrowser(callback, cfg)).toEqual({
+          status: 404,
+          body: expect.stringContaining("expired or was already used"),
+        });
+        expect(tokenRequests).toHaveLength(1);
+        const store = await readMcpOAuthStore(storeKey);
+        expect(store.tokens).toEqual(saved);
+        expect(store.lastAuthorizationUrl).toBeUndefined();
+      } finally {
+        clearRuntimeConfigSnapshot();
+        vi.unstubAllEnvs();
+        await fixture.close();
+      }
+    });
+  },
+);
+
+it("reuses a pending link only for the session that started it", async () => {
+  await withTempHome("openclaw-mcp-link-origin-", async () => {
+    vi.stubEnv(secretRef.id, clientSecret);
+    const fixture = await startOAuthFixture({ registered: true });
+    const { config: cfg } = await prepareSecretsRuntimeSnapshot({
+      config: sharedServerConfig(fixture.issuer, true),
+      includeAuthStoreRefs: false,
+    });
+    const disabled = sharedServerConfig(fixture.issuer, false);
+    const link = (session?: typeof chatSession) =>
+      approve({ cfg, serverName: "fixture", serverEnabled: session ? true : undefined, session });
+    selectInSession(true);
+    selectInSession(true, otherSession);
+    try {
+      const shared = await link();
+      expect((await link()).href).toBe(shared.href);
+
+      const chat = await link(chatSession);
+      expect(chat.href).not.toBe(shared.href);
+      expect((await link(chatSession)).href).toBe(chat.href);
+
+      const other = await link(otherSession);
+      expect(other.href).not.toBe(chat.href);
+
+      const settings = await link();
+      expect(settings.href).not.toBe(other.href);
+      expect(await finishInBrowser(settings, disabled)).toMatchObject({ status: 404 });
+
+      const admitted = await link(chatSession);
+      selectInSession(false, otherSession);
+      expect(await finishInBrowser(admitted, disabled)).toMatchObject({ status: 200 });
+    } finally {
+      vi.unstubAllEnvs();
+      await fixture.close();
+    }
+  });
+});
 
 const missingSecret = `Set the missing environment variable ${secretRef.id}`;
 

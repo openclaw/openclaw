@@ -79,6 +79,49 @@ describe("registered mcp.authLogin shared links", () => {
     }
   });
 
+  it("refuses a link that was issued before the operator disabled the server", async () => {
+    await clearMcpOAuthCredentials(identity());
+    const started = await rpcReq<McpAuthLoginLinkResult>(owner, "mcp.authLogin", {
+      serverName: "docs",
+    });
+    const link = expectDefined(started.payload, "sign-in link result");
+    if (link.status !== "redirect") {
+      throw new Error("Expected a sign-in link");
+    }
+    const authorization = new URL(link.authorizationUrl);
+    suite.expectedChallenge = expectDefined(
+      authorization.searchParams.get("code_challenge"),
+      "PKCE challenge",
+    );
+    const redirect = new URL(link.redirectUrl);
+    redirect.searchParams.set(
+      "state",
+      expectDefined(authorization.searchParams.get("state"), "OAuth state"),
+    );
+    redirect.searchParams.set("code", "fixture-code");
+    const pending = await store();
+    const requestCount = suite.requests.length;
+    try {
+      await suite.configure({ ...suite.config, enabled: false });
+      const refused = await fetch(redirect);
+      expect(refused.status).toBe(404);
+      expect(await refused.text()).toContain("expired or was already used");
+      const pasted = await rpcReq(owner, "mcp.authLogin", {
+        serverName: "docs",
+        callbackUrl: redirect.href,
+      });
+      expect(pasted.error?.message).toContain("has no shared OAuth sign-in");
+      expect(suite.requests).toHaveLength(requestCount);
+      expect(await store()).toEqual(pending);
+
+      await suite.configure();
+      expect((await fetch(redirect)).status).toBe(200);
+    } finally {
+      await suite.configure();
+      await clearMcpOAuthCredentials(identity());
+    }
+  });
+
   it("schedules a relative recheck when requests will stop accepting a nonrenewable grant", async () => {
     const expiresAt = Date.now() + 600_000;
     const oauth = { clientId: "settings-client", issuer: new URL(suite.resourceUrl).origin };

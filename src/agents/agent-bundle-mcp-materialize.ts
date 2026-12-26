@@ -404,7 +404,12 @@ export async function materializeBundleMcpToolsForRun(params: {
     const reservedToolNames = params.reservedToolNames
       ? Array.from(params.reservedToolNames)
       : undefined;
-    const connectSurface = await resolveMcpConnectSurface(runtime, catalog, params.operatorConnect);
+    const connectSurface = await resolveMcpConnectSurface(
+      runtime,
+      catalog,
+      params.operatorConnect,
+      params.agentId,
+    );
     const readResource = runtime.readResource?.bind(runtime);
     const getPrompt = runtime.getPrompt?.bind(runtime);
     const createListExecute = (

@@ -5,6 +5,7 @@ import {
   requesterMcpOAuthStoreKeyPrefix,
 } from "../agents/mcp-oauth-identity.js";
 import { McpOAuthClientConfigError } from "../agents/mcp-oauth-provider.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";
 
@@ -38,6 +39,7 @@ const SHARED_PENDING = {
   lastAuthorizationUrl: AUTHORIZATION_URL,
   redirectUrl: "http://127.0.0.1:18790/oauth/mcp/callback",
 };
+const session = { agentId: "main", sessionKey: "agent:main:owner-chat" };
 const server = {
   url: SERVER_URL,
   transport: "streamable-http",
@@ -86,6 +88,14 @@ async function dispatch(
     { config: options?.config ?? callbackConfig(), log: { warn } },
   );
   return { handled, response, warn };
+}
+
+function selectCalendarInSession() {
+  replaceSessionEntrySync(session, {
+    sessionId: "owner-chat",
+    updatedAt: Date.now(),
+    toolOverrides: { mcpServers: { calendar: true } },
+  });
 }
 
 function expectPage(
@@ -227,9 +237,35 @@ it("shows fixed certificate recovery for a validated shared callback", async () 
   expect(result.warn).toHaveBeenCalledOnce();
 });
 
+it.each([undefined, { ...session, state: "an-earlier-attempt" }])(
+  "refuses a disabled server's callback without this attempt's session: %j",
+  async (authorizationSession) => {
+    selectCalendarInSession();
+    mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+    mocks.readStore.mockResolvedValue({ ...SHARED_PENDING, authorizationSession });
+
+    const config = sharedCallbackConfig({ source: "env", provider: "default", id: "UNUSED" });
+
+    expectPage(await dispatch(undefined, { config }));
+    expect(mocks.complete).not.toHaveBeenCalled();
+  },
+);
+
 it("asks for the app secret when a session's server cannot read it, before using the code", async () => {
   mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
-  mocks.readStore.mockResolvedValue(SHARED_PENDING);
+  selectCalendarInSession();
+  mocks.readStore.mockResolvedValue({
+    ...SHARED_PENDING,
+    authorizationSession: { ...session, state: "state-1234567890" },
+  });
+  const exchange = vi.fn();
+  mocks.complete.mockImplementation(
+    async (_identity, settlement: { resolveConfig: () => Promise<unknown> }) => {
+      await settlement.resolveConfig();
+      exchange();
+      return "authorized";
+    },
+  );
   const config = sharedCallbackConfig({
     source: "file",
     provider: "private_vault",
@@ -243,7 +279,8 @@ it("asks for the app secret when a session's server cannot read it, before using
   expect(result.response.getBody()).not.toMatch(
     /private_vault|private-secret|clientSecret|authorization-code|state-1234567890|calendar|synthetic-client/,
   );
-  expect(mocks.complete).not.toHaveBeenCalled();
+  expect(mocks.complete).toHaveBeenCalledOnce();
+  expect(exchange).not.toHaveBeenCalled();
   expect(result.warn).toHaveBeenCalledExactlyOnceWith(
     expect.stringContaining("SecretRef is unresolved (file:private_vault:value)"),
   );

@@ -30,7 +30,7 @@ import {
 import { mcpOAuthAuthorizationRequiredError } from "./mcp-oauth-store.authorization.js";
 import { readMcpOAuthStore, mutateMcpOAuthStore, type McpOAuthStore } from "./mcp-oauth-store.js";
 import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
-import type { McpOAuthMutation } from "./mcp-oauth-store.types.js";
+import type { McpOAuthMutation, McpOAuthSession } from "./mcp-oauth-store.types.js";
 
 export type McpOAuthConfig = {
   scope?: unknown;
@@ -222,6 +222,8 @@ export async function createMcpOAuthClientProvider(params: {
   replaceAuthorization?: boolean;
   lease: OpenClawStateAsyncLeaseContext;
   login?: McpOAuthLoginLifecycle;
+  session?: McpOAuthSession;
+  beforeTokensSaved?: () => void;
   storeContext: OpenClawStateWorkerContext;
   refreshBoundary?: McpOAuthRefreshBoundary;
 }): Promise<OAuthClientProvider> {
@@ -255,9 +257,13 @@ export async function createMcpOAuthClientProvider(params: {
     options: { beforeCommit?: () => void; onAcknowledged?: () => void } = {},
   ) => {
     params.login?.assertCurrent();
-    const authority = params.login
-      ? { assertCurrent: params.login.assertCurrent, beforeCommit: options.beforeCommit }
-      : undefined;
+    const authority =
+      params.login || options.beforeCommit
+        ? {
+            assertCurrent: params.login?.assertCurrent ?? (() => {}),
+            beforeCommit: options.beforeCommit,
+          }
+        : undefined;
     try {
       const { store } = await mutateMcpOAuthStore(
         { storeKey, lease: params.lease, context: storeContext },
@@ -437,7 +443,7 @@ export async function createMcpOAuthClientProvider(params: {
           ...(params.refreshBoundary?.claim ? { refreshClaim: params.refreshBoundary.claim } : {}),
         },
         {
-          beforeCommit: params.login?.beforeTokensSaved,
+          beforeCommit: params.login?.beforeTokensSaved ?? params.beforeTokensSaved,
           onAcknowledged: params.login?.onTokensSaved,
         },
       );
@@ -467,6 +473,7 @@ export async function createMcpOAuthClientProvider(params: {
           authorizationUrl: authorizationUrl.toString(),
           redirectUrl: callbackRelayUrl ?? normalizeOptionalString(config.redirectUrl),
           codeVerifier: preparedVerifier,
+          session: params.session,
         },
         {
           onAcknowledged: () => {

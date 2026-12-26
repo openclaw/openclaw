@@ -22,6 +22,7 @@ import {
 import { withMcpOAuthTestLease } from "../agents/mcp-oauth.test-support.js";
 import { writeConfigFile } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { McpServerConfig } from "../config/types.mcp.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
@@ -516,19 +517,23 @@ describe("registered mcp.authLogin", () => {
       error: { message: expect.stringContaining("no operator sign-in to clear") },
     };
     await configure(disabled);
+    const session = { agentId: "main", sessionKey: "agent:main:owner-chat" };
+    const sessionId = randomUUID();
+    replaceSessionEntrySync(session, { sessionId, updatedAt: Date.now(), toolOverrides });
     const runtime = await getOrCreateSessionMcpRuntime({
-      sessionId: randomUUID(),
+      sessionId,
+      sessionKey: session.sessionKey,
       workspaceDir: resolveStateDir(),
       cfg,
       toolOverrides,
     });
     try {
-      const surface = await resolveMcpConnectSurface(runtime, await runtime.getCatalog(), {
-        cfg,
-        toolOverrides,
-        senderIsOwner: true,
-        chatType: "direct",
-      });
+      const surface = await resolveMcpConnectSurface(
+        runtime,
+        await runtime.getCatalog(),
+        { cfg, toolOverrides, senderIsOwner: true, chatType: "direct" },
+        session.agentId,
+      );
       const signIn = expectDefined(surface.createExecute("docs"), "owner sign-in tool");
       const link = expectDefined(readMcpConnectAction(await signIn("sign-in", {})), "sign-in link");
       await approveLink(link.authorizationUrl);

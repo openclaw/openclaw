@@ -137,7 +137,12 @@ it("returns the sign-in link only after the Gateway applies the committed server
     });
     expect(JSON.stringify(result.content)).not.toContain(authorizationUrl);
     expect(startOperatorLink).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ cfg: committed, serverName: "linear", serverEnabled: true }),
+      expect.objectContaining({
+        cfg: committed,
+        serverName: "linear",
+        serverEnabled: true,
+        session: { agentId: "main", sessionKey: runSessionKey },
+      }),
     );
   } finally {
     setRuntimeConfigAppliedHash(null);

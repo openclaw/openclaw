@@ -38,6 +38,7 @@ function canOfferOperatorMcpSignIn(
 async function createOperatorMcpConnect(
   runtime: SessionMcpRuntime,
   context: OperatorMcpConnectContext | undefined,
+  agentId: string | undefined,
 ): Promise<RequesterMcpConnect | undefined> {
   if (!canOfferOperatorMcpSignIn(context)) {
     return undefined;
@@ -111,7 +112,16 @@ async function createOperatorMcpConnect(
           }
           return formatOperatorMcpOAuthLinkResult({ status, serverName });
         }
-        return formatOperatorMcpOAuthLinkResult(await startOperatorMcpOAuthLink(link, connection));
+        return formatOperatorMcpOAuthLinkResult(
+          await startOperatorMcpOAuthLink(
+            {
+              ...link,
+              serverEnabled: context.toolOverrides?.mcpServers?.[serverName],
+              session: runtime.sessionKey ? { agentId, sessionKey: runtime.sessionKey } : undefined,
+            },
+            connection,
+          ),
+        );
       };
     },
   };
@@ -121,8 +131,9 @@ export async function resolveMcpConnectSurface(
   runtime: SessionMcpRuntime,
   catalog: McpToolCatalog,
   context: OperatorMcpConnectContext | undefined,
+  agentId?: string,
 ) {
-  const operator = await createOperatorMcpConnect(runtime, context);
+  const operator = await createOperatorMcpConnect(runtime, context, agentId);
   return {
     catalog: mergeMcpConnectCatalog(
       mergeMcpConnectCatalog(catalog, runtime.requesterConnect),

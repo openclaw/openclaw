@@ -119,6 +119,20 @@ function assertAuthorizationChallenge(storeKey: string, value: unknown): void {
   }
 }
 
+function assertAuthorizationSession(storeKey: string, value: unknown): void {
+  if (value === undefined) {
+    return;
+  }
+  if (
+    !isRecord(value) ||
+    [value.state, value.agentId, value.sessionKey].some(
+      (field) => typeof field !== "string" || field.length === 0,
+    )
+  ) {
+    throw new McpOAuthStoreCorruptionError(storeKey, "authorizationSession is invalid");
+  }
+}
+
 export function parseMcpOAuthStoreJson(storeKey: string, raw: string): McpOAuthStore {
   let value: unknown;
   try {
@@ -198,6 +212,7 @@ export function parseMcpOAuthStoreJson(storeKey: string, raw: string): McpOAuthS
     throw new McpOAuthStoreCorruptionError(storeKey, "refreshClaim requires a refresh grant");
   }
   assertDiscoveryState(storeKey, value.discoveryState);
+  assertAuthorizationSession(storeKey, value.authorizationSession);
   assertAuthorizationChallenge(storeKey, value.pendingAuthorizationChallenge);
   // SAFETY: SDK schemas and the field guards above validate known fields; preserve extension fields.
   return value as McpOAuthStore;

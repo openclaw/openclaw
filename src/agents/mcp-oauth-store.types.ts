@@ -6,6 +6,8 @@ import type {
 
 type McpOAuthDiscoveryState = OAuthDiscoveryState & { issuerVerified?: true };
 
+export type McpOAuthSession = { agentId: string; sessionKey: string };
+
 export type McpOAuthStore = {
   authorizationId?: string;
   credentialState?: "uninitialized" | "cleared";
@@ -19,6 +21,7 @@ export type McpOAuthStore = {
   discoveryState?: McpOAuthDiscoveryState;
   lastAuthorizationUrl?: string;
   redirectUrl?: string;
+  authorizationSession?: McpOAuthSession & { state: string };
   pendingAuthorizationChallenge?: {
     resourceMetadataUrl?: string;
     scope?: string;
@@ -47,6 +50,7 @@ export type McpOAuthMutation =
       authorizationUrl: string;
       redirectUrl?: string;
       codeVerifier?: string;
+      session?: McpOAuthSession;
     }
   | { kind: "discoveryState"; discoveryState: McpOAuthDiscoveryState }
   | {

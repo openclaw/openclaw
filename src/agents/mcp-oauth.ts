@@ -9,6 +9,7 @@ import {
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { buildMcpOAuthAuthorizationFetch, buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
+import { readMcpOAuthAuthorizationState } from "./mcp-oauth-authorization-facts.js";
 import { hasStoredMcpOAuthCallbackRelay } from "./mcp-oauth-callback-relay.js";
 import {
   McpOAuthDiagnosticError,
@@ -50,6 +51,7 @@ import {
   type McpOAuthStore,
 } from "./mcp-oauth-store.js";
 import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
+import type { McpOAuthSession } from "./mcp-oauth-store.types.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
 export type { McpOAuthPrincipalStatus } from "./mcp-oauth-status.js";
@@ -374,6 +376,8 @@ async function runMcpOAuthAuthorizationAttempt(
     suppressStoredTokens?: boolean;
     allowCallbackRelay?: boolean;
     login?: McpOAuthLoginLifecycle;
+    session?: McpOAuthSession;
+    assertAdmitted?: () => void;
   },
   lease: OpenClawStateAsyncLeaseContext,
   context: OpenClawStateWorkerContext,
@@ -393,6 +397,8 @@ async function runMcpOAuthAuthorizationAttempt(
     replaceAuthorization: Boolean(params.authorizationCode) || params.suppressStoredTokens,
     lease,
     login: params.login,
+    session: params.session,
+    beforeTokensSaved: params.assertAdmitted,
     storeContext: context,
     refreshBoundary: boundary,
   });
@@ -410,7 +416,11 @@ async function runMcpOAuthAuthorizationAttempt(
       resourceMetadataUrl: params.resourceMetadataUrl,
       scope: normalizeOptionalString(params.scope) ?? normalizeOptionalString(params.config?.scope),
       fetchFn: boundary.wrap(
-        withMcpOAuthLeaseSignal(discoveryFetchFn, lease.signal, params.login?.assertCurrent),
+        withMcpOAuthLeaseSignal(
+          discoveryFetchFn,
+          lease.signal,
+          params.login?.assertCurrent ?? params.assertAdmitted,
+        ),
       ),
     });
   } finally {
@@ -445,7 +455,12 @@ export function assertMcpOAuthClientRedirect(
 export async function startMcpOAuthAuthorization(
   identity: McpOAuthIdentity,
   config: ResolvedHttpMcpTransportConfig,
-  opts: { redirectUrl?: string; allowCallbackRelay?: boolean; login?: McpOAuthLoginLifecycle },
+  opts: {
+    redirectUrl?: string;
+    allowCallbackRelay?: boolean;
+    login?: McpOAuthLoginLifecycle;
+    session?: McpOAuthSession;
+  },
 ): Promise<McpOAuthAuthorizationStartResult> {
   const storeKey = identity.storeKey;
   const client = configuredMcpOAuthClient(config.oauth);
@@ -506,6 +521,7 @@ export async function startMcpOAuthAuthorization(
           pendingChallenge?.requiresAuthorization === true ||
           (store.tokens !== undefined && !store.tokens.refresh_token && !tokenUsable),
         login: opts.login,
+        session: opts.session,
       };
       let result: "authorized" | "redirect";
       try {
@@ -569,17 +585,6 @@ export async function completeMcpOAuthAuthorization(
   });
 }
 
-function readMcpOAuthAuthorizationState(authorizationUrl: string | undefined): string | undefined {
-  if (!authorizationUrl) {
-    return undefined;
-  }
-  try {
-    return normalizeOptionalString(new URL(authorizationUrl).searchParams.get("state"));
-  } catch {
-    return undefined;
-  }
-}
-
 async function completeMcpOAuthAuthorizationUnderLease(
   identity: McpOAuthIdentity,
   config: ResolvedHttpMcpTransportConfig,
@@ -587,6 +592,7 @@ async function completeMcpOAuthAuthorizationUnderLease(
   lease: OpenClawStateAsyncLeaseContext,
   context: OpenClawStateWorkerContext,
   login?: McpOAuthLoginLifecycle,
+  assertAdmitted?: () => void,
 ): Promise<"authorized"> {
   const authorizationCode = normalizeOptionalString(input.code);
   if (!authorizationCode) {
@@ -620,6 +626,7 @@ async function completeMcpOAuthAuthorizationUnderLease(
       scope: normalizeOptionalString(pendingChallenge?.scope),
       suppressStoredTokens: pendingChallenge?.requiresAuthorization === true,
       login,
+      assertAdmitted,
     },
     lease,
     context,
@@ -637,13 +644,26 @@ async function completeMcpOAuthAuthorizationUnderLease(
   return "authorized";
 }
 
+type McpOAuthCallbackSettlement = {
+  resolveConfig: () => Promise<ResolvedHttpMcpTransportConfig>;
+  isAdmitted: () => boolean;
+};
+
 export async function completeOAuthCallback(
   identity: McpOAuthIdentity,
-  config: ResolvedHttpMcpTransportConfig,
+  config: ResolvedHttpMcpTransportConfig | McpOAuthCallbackSettlement,
   input: { code: string; state: string; iss?: string },
   login?: McpOAuthLoginLifecycle,
   context: OpenClawStateWorkerContext = captureOpenClawStateWorkerContext(),
 ): Promise<"authorized" | "expired"> {
+  const settlement = "resolveConfig" in config ? config : undefined;
+  const assertAdmitted = settlement
+    ? () => {
+        if (!settlement.isAdmitted()) {
+          throw new Error("This MCP sign-in is no longer allowed.");
+        }
+      }
+    : undefined;
   return await withMcpOAuthLease(
     identity.storeKey,
     async (lease) => {
@@ -665,13 +685,19 @@ export async function completeOAuthCallback(
         return "expired";
       }
       try {
+        assertAdmitted?.();
+        const resolved =
+          "resolveConfig" in config
+            ? await racePromiseWithAbortSignal(config.resolveConfig, lease.signal)
+            : config;
         const result = await completeMcpOAuthAuthorizationUnderLease(
           identity,
-          config,
+          resolved,
           input,
           lease,
           context,
           login,
+          assertAdmitted,
         );
         login?.assertCurrent();
         return result;
@@ -700,6 +726,9 @@ export async function completeOAuthCallback(
               { cause: cleanupError },
             );
           }
+        }
+        if (settlement?.isAdmitted() === false) {
+          return "expired";
         }
         throw error;
       }

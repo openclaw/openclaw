@@ -110,7 +110,14 @@ describe("requester MCP connect runtime", () => {
       },
     };
     const toolOverrides = { mcpServers: { calendar: true } };
-    const input = { sessionId: "shared-connect", workspaceDir: "/workspace", cfg, toolOverrides };
+    const session = { agentId: "main", sessionKey: "agent:main:owner-chat" };
+    const input = {
+      sessionId: "shared-connect",
+      sessionKey: session.sessionKey,
+      workspaceDir: "/workspace",
+      cfg,
+      toolOverrides,
+    };
     const acquire = () => manager.acquire(input);
     const metadata = createEmptyPluginMetadataSnapshot();
     const operatorConnect = {
@@ -120,7 +127,11 @@ describe("requester MCP connect runtime", () => {
       senderIsOwner: true,
       chatType: "direct",
     };
-    const first = await materializeBundleMcpToolsForRun({ ...(await acquire()), operatorConnect });
+    const first = await materializeBundleMcpToolsForRun({
+      ...(await acquire()),
+      agentId: session.agentId,
+      operatorConnect,
+    });
     expect(first.tools.map((tool) => tool.name)).toEqual(["calendar__connect"]);
     expect(first.tools[0]?.parameters).toMatchObject({
       properties: { callbackUrl: { type: "string" } },
@@ -137,7 +148,13 @@ describe("requester MCP connect runtime", () => {
       mcpConnect: { serverName: "calendar", authorizationUrl },
     });
     expect(startOperatorLink).toHaveBeenCalledWith(
-      expect.objectContaining({ cfg, metadata, serverName: "calendar" }),
+      expect.objectContaining({
+        cfg,
+        metadata,
+        serverName: "calendar",
+        serverEnabled: true,
+        session,
+      }),
       { config: expect.objectContaining({ url: cfg.mcp.servers.calendar.url }) },
     );
     const surface = toolSurface(first.tools);

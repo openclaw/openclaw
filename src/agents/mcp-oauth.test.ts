@@ -911,6 +911,71 @@ describe("MCP OAuth provider", () => {
     });
   });
 
+  itWithHome("refuses the grant when sign-in is withdrawn just before it is saved", async () => {
+    const state = "withdrawn-before-commit";
+    const tokens = makeTokens("saved-access", "saved-refresh");
+    seedMcpOAuthStoreForTest(
+      REMOTE_IDENTITY.storeKey,
+      {
+        authorizationId: "saved-authorization",
+        tokens,
+        codeVerifier: "fixture-verifier",
+        lastAuthorizationUrl: `https://auth.example.com/authorize?state=${state}`,
+        redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+        authorizationSession: { state, agentId: "main", sessionKey: "agent:main:owner-chat" },
+      },
+      state,
+    );
+    let admitted = true;
+    authMock.mockImplementationOnce(async (provider: OAuthClientProvider) => {
+      admitted = false;
+      return await authorize(provider);
+    });
+
+    await expect(
+      completeOAuthCallback(
+        REMOTE_IDENTITY,
+        {
+          resolveConfig: async () => resolvedOAuthConfig(REMOTE_IDENTITY),
+          isAdmitted: () => admitted,
+        },
+        { code: "fixture-code", state },
+      ),
+    ).resolves.toBe("expired");
+
+    expect(authMock).toHaveBeenCalledOnce();
+    expect(await readStore()).toEqual({ authorizationId: "saved-authorization", tokens });
+  });
+
+  itWithHome("keeps a newer attempt when the settled one cannot read its secret", async () => {
+    const state = "superseded-while-resolving";
+    const attempt = (attemptState: string) => ({
+      codeVerifier: `${attemptState}-verifier`,
+      lastAuthorizationUrl: `https://auth.example.com/authorize?state=${attemptState}`,
+      redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+    });
+    seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, attempt(state), state);
+    const newer = attempt("newer-state");
+
+    await expect(
+      completeOAuthCallback(
+        REMOTE_IDENTITY,
+        {
+          resolveConfig: async () => {
+            seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, newer, "newer-state");
+            throw new Error("secret unavailable");
+          },
+          isAdmitted: () => true,
+        },
+        { code: "fixture-code", state },
+      ),
+    ).rejects.toThrow("secret unavailable");
+
+    expect(await readStore()).toEqual(newer);
+    expect(await readPending("newer-state")).toBe(REMOTE_IDENTITY.storeKey);
+    expect(authMock).not.toHaveBeenCalled();
+  });
+
   itWithHome("does not clear a distinct attempt selected by a stale callback state", async () => {
     const consumedState = "consumed-state";
     const currentState = "current-state";

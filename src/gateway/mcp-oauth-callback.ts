@@ -8,9 +8,14 @@ import {
 } from "../agents/mcp-oauth-identity.js";
 import { MCP_OAUTH_LINK_CALLBACK_PATH } from "../agents/mcp-oauth-link.js";
 import { McpOAuthClientConfigError } from "../agents/mcp-oauth-provider.js";
+import {
+  isMcpOAuthAttemptAdmitted,
+  readMcpOAuthAttemptSession,
+} from "../agents/mcp-oauth-session-admission.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
 import { completeOAuthCallback } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
+import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { OAUTH_PAGE_CSP } from "../infra/oauth-page-csp.js";
@@ -166,7 +171,11 @@ export async function handleMcpOAuthCallback(
         )
       : undefined;
   const configuredServer = requesterServer ?? sharedServer;
-  if (!configuredServer) {
+  const readConfig = createRuntimeConfigReader(params.config);
+  const session = pending && readMcpOAuthAttemptSession(pending);
+  const isAdmitted = () =>
+    !sharedServer || isMcpOAuthAttemptAdmitted(readConfig(), sharedServer.serverName, session);
+  if (!configuredServer || !isAdmitted()) {
     respondHtml(res, 404, EXPIRED_HTML);
     return true;
   }
@@ -189,11 +198,17 @@ export async function handleMcpOAuthCallback(
         serverName: configuredServer.serverName,
         serverUrl: configuredServer.resolved.url,
       },
-      await resolveSessionMcpOAuthTransport(
-        params.config,
-        configuredServer.serverName,
-        configuredServer.resolved,
-      ),
+      sharedServer
+        ? {
+            resolveConfig: () =>
+              resolveSessionMcpOAuthTransport(
+                params.config,
+                sharedServer.serverName,
+                sharedServer.resolved,
+              ),
+            isAdmitted,
+          }
+        : configuredServer.resolved,
       { code, state, ...(iss === null ? {} : { iss }) },
       undefined,
       context,
