@@ -308,10 +308,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     const previousSessionKey = state.sessionKey;
     const expiredIncognito = isExpiredIncognitoSession(state);
     const preservesBoard =
-      harnessUpdateSummary === undefined &&
-      newCommandText === undefined &&
-      !expiredIncognito &&
-      this.resolveBoardView().hasBoard;
+      harnessUpdateSummary === undefined && !expiredIncognito && this.resolveBoardView().hasBoard;
     const createParams = {
       ...(expiredIncognito
         ? { incognito: true as const }

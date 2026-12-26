@@ -386,8 +386,8 @@ async function submitChat(
       }
     }
     const localCommand =
-      !opts.forwardCommand &&
       parsed?.command.executeLocal &&
+      !(opts.forwardCommand && parsed.command.key === "new") &&
       !(parsed.command.key === "model" && shouldForwardModelCommandToServer(parsed.args));
     if (!localCommand && chatProviderReviewRow(host)?.sendDisabledReason) {
       return undefined;
