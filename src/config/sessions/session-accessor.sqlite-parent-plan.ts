@@ -172,7 +172,7 @@ export function readSqliteParentForkContextSource(
     const snapshot = readCurrentProjectionSnapshot(database, scope, (projection) =>
       resolveParentForkContextSource(
         readContext(projection),
-        options.carryCustomEntries ? iterateForkLabels(projection) : undefined,
+        options.carryCustomEntries ? (ids) => iterateForkLabels(projection, ids) : undefined,
       ),
     );
     return snapshot.kind === "value" ? snapshot.value : null;

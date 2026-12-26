@@ -8,12 +8,14 @@ import {
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import {
+  createTranscriptIdentityReader,
   getActiveTranscriptKysely,
   readSnapshotEventRows,
   selectActiveTranscriptEventRows,
   selectActiveTranscriptIdentityRows,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { countSettledForkEntries, isCompletedForkEntry } from "./session-parent-fork-completion.js";
 import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import {
@@ -129,8 +131,11 @@ export function* iterateUnindexedForkRows(
   }
 }
 
-export function* iterateForkLabels({ database, resolved }: CurrentTranscriptProjection) {
-  const eventJson = transcriptEventJsonSql(database.db, "event");
+export function* iterateForkLabels(
+  { database, resolved }: CurrentTranscriptProjection,
+  copiedIds: ReadonlySet<string>,
+) {
+  const latest = new Map<string, { seq: number; entry: unknown }>();
   for (const row of iterateSqliteQuerySync(
     database.db,
     getActiveTranscriptKysely(database)
@@ -140,22 +145,21 @@ export function* iterateForkLabels({ database, resolved }: CurrentTranscriptProj
           .onRef("event.session_id", "=", "identity.session_id")
           .onRef("event.seq", "=", "identity.seq"),
       )
-      .innerJoin("transcript_event_identities as target", (join) =>
-        join
-          .onRef("target.session_id", "=", "identity.session_id")
-          .on(
-            "target.event_id",
-            "=",
-            jsonPathValue<string>(database.db, eventJson, sql.lit("$.targetId")),
-          )
-          .onRef("target.seq", "<", "identity.seq"),
-      )
-      .select(eventJson.as("event_json"))
+      .select(["identity.seq", transcriptEventJsonSql(database.db, "event").as("event_json")])
       .where("identity.session_id", "=", resolved.sessionId)
       .where("identity.event_type", "=", "label")
       .orderBy("identity.seq", "asc"),
   )) {
-    yield JSON.parse(row.event_json) as unknown;
+    const entry: unknown = JSON.parse(row.event_json);
+    if (isIndexedSessionEntry(entry) && entry.type === "label" && copiedIds.has(entry.targetId)) {
+      latest.set(entry.targetId, { seq: row.seq, entry });
+    }
+  }
+  const readIdentity = createTranscriptIdentityReader(database, resolved.sessionId);
+  for (const [targetId, { seq, entry }] of latest) {
+    if ((readIdentity(targetId)?.seq ?? Infinity) < seq) {
+      yield entry;
+    }
   }
 }
 
