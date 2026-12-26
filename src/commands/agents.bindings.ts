@@ -44,8 +44,6 @@ function bindingTargetKey({ agentId, match }: AgentRouteBinding) {
   return JSON.stringify([normalizeAgentId(agentId), bindingMatchKey(match)]);
 }
 
-// A bare rule and an explicit :default share a routing key. Keep both forms when
-// choosing a stored record, independent of their order in the config.
 type BindingForms = { bare?: boolean; explicit?: boolean };
 
 function bindingForm(binding: AgentRouteBinding) {
@@ -90,8 +88,6 @@ export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBind
       continue;
     }
 
-    // An explicit :default has the same routing key as a bare rule, but must survive a later
-    // shorthand unbind of the named account. Record that intent on the existing rule.
     const accountId = normalizeOptionalString(binding.match.accountId);
     const recordDefault =
       normalizeOptionalAccountId(accountId) === DEFAULT_ACCOUNT_ID &&
