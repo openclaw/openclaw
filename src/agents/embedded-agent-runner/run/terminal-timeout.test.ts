@@ -348,6 +348,23 @@ it.each([true, false])(
   },
 );
 
+it.each([true, false])(
+  "matches prompt timeout guidance to potential side effects: %s",
+  async (hadPotentialSideEffects) => {
+    const { result } = await resolveTerminal({
+      terminal: { ...timeoutTerminal, phase: "prompt" },
+      replayMetadata: { hadPotentialSideEffects, replaySafe: false },
+    });
+    const text = result.payloads?.find((payload) => payload.isError)?.text;
+    expect(text).toContain(
+      hadPotentialSideEffects
+        ? "Check what already happened before trying again."
+        : "Please try again, or raise the limit",
+    );
+    expect(result.meta).toMatchObject({ replayInvalid: true, error: { message: text } });
+  },
+);
+
 it("reports the run tool summary in timeout metadata", async () => {
   const attemptToolSummary = { calls: 1, tools: ["read"], failures: 0 };
   const toolSummary = { calls: 3, tools: ["grep", "read"], failures: 1 };

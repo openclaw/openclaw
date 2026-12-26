@@ -20,6 +20,7 @@ import {
 import { writePlugin } from "../../plugins/loader.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -408,4 +409,29 @@ it("releases the context handoff record when the revision pass fails", async () 
       gate.close(() => resolve());
     });
   }
+}, 60_000);
+
+it("warns about a completed edit when the run limit passes during the verdict", async () => {
+  await withFinalizeRun(
+    "Saved the note.",
+    async (finalize) => {
+      const verdict = createDeferredCore<undefined>();
+      finalize.revise.mockReset().mockImplementation(() => verdict.promise);
+      try {
+        const result = await finalize.run({ timeoutMs: 10_000 });
+
+        expect(finalize.revise).toHaveBeenCalledOnce();
+        expect(result.meta.replayInvalid).toBe(true);
+        expect(result.payloads).toEqual([
+          {
+            text: "This request timed out. Check what already happened before trying again.",
+            isError: true,
+          },
+        ]);
+      } finally {
+        verdict.resolve(undefined);
+      }
+    },
+    ["--report-edit"],
+  );
 }, 60_000);

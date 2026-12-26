@@ -68,15 +68,16 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
     input.attempt.promptTimeoutOutcome?.replayInvalid ?? input.resolveReplayInvalid(null);
   const defaultTimeoutText = timedOutDuringToolExecution
     ? "Tool execution timed out with an unknown outcome. Check the current state before repeating the operation."
-    : timedOutDuringCompaction
-      ? replayInvalid
-        ? "This request timed out. Check what already happened before trying again."
-        : "Context compaction timed out before a response was generated. Please try again."
-      : idleTimedOut
-        ? SILENT_MODEL_TEXT
-        : "Request timed out before a response was generated: the run reached its " +
-          `${formatDurationHuman(input.runParams.timeoutMs)} limit. Please try again, or raise the limit ` +
-          "with `--timeout <seconds>` for `openclaw agent`, or `agents.defaults.timeoutSeconds` in your config.";
+    : (timedOutDuringCompaction && replayInvalid) ||
+        (!idleTimedOut && input.attempt.replayMetadata.hadPotentialSideEffects)
+      ? "This request timed out. Check what already happened before trying again."
+      : timedOutDuringCompaction
+        ? "Context compaction timed out before a response was generated. Please try again."
+        : idleTimedOut
+          ? SILENT_MODEL_TEXT
+          : "Request timed out before a response was generated: the run reached its " +
+            `${formatDurationHuman(input.runParams.timeoutMs)} limit. Please try again, or raise the limit ` +
+            "with `--timeout <seconds>` for `openclaw agent`, or `agents.defaults.timeoutSeconds` in your config.";
   const { answeredBeforeCommandTimeout } = input.terminalPrepared;
   const timeoutText =
     input.attempt.promptTimeoutOutcome?.message?.trim() ||
