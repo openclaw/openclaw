@@ -1,7 +1,6 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { hashText } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import {
-  sessionPathForSessionIdentity,
   streamSessionEntries,
   streamSessionEntry,
   type SessionEntrySummary,
@@ -21,6 +20,7 @@ import type { MemoryIndexEntry } from "./manager-index-preparation.js";
 import { readMemoryIndexSource } from "./manager-index-source.js";
 import { MemoryManagerSessionSyncOps } from "./manager-session-sync-ops.js";
 import {
+  isMemorySessionCorpusIndexable,
   isMemorySessionIndexable,
   resolveMemorySessionSyncPlan,
 } from "./manager-session-sync-state.js";
@@ -314,8 +314,15 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       }
       return entry;
     };
+    const cleanupOnlyFiles: string[] = [];
     const allFiles = targetArchiveFiles
-      ? Array.from(targetArchiveFiles)
+      ? Array.from(targetArchiveFiles).filter((file) => {
+          if (isMemorySessionCorpusIndexable(corpusEntryForPath(file))) {
+            return true;
+          }
+          cleanupOnlyFiles.push(file);
+          return false;
+        })
       : corpusEntries.map((entry) => entry.sessionFile);
     const files = rebuild
       ? allFiles.filter((file) => !rebuild.completedSessionFiles.has(file))
@@ -332,6 +339,9 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       sessionPathForFile: (file) => this.sessionPathForCorpusEntry(corpusEntryForPath(file)),
     });
     const { activePaths, existingRows, indexAll } = sessionPlan;
+    const pendingFullCleanup = Boolean(
+      activePaths && existingRows?.some((row) => !activePaths.has(row.path)),
+    );
     const sourceRows = new Map(
       (
         existingRows ??
@@ -361,8 +371,8 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     const yieldAfterSessionFile = createSourceSyncYield(files.length);
     const deleteStaleRows = () =>
       this.deleteStaleSourceFiles("sessions", existingRows ?? [], activePaths);
-    const deleteTargetArchiveStaleLiveRows = async () => {
-      if (!targetArchiveFiles) {
+    const deleteTargetArchiveStaleRows = async (targetFiles: readonly string[]) => {
+      if (targetFiles.length === 0) {
         return;
       }
       const activeCorpusPaths = new Set(
@@ -370,34 +380,25 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           .filter((entry) => entry.transcriptSource === "sqlite")
           .map((entry) => this.sessionPathForCorpusEntry(entry)),
       );
-      const staleLivePaths = Array.from(targetArchiveFiles)
-        .flatMap((file) => {
-          const { agentId, sessionId } = corpusEntryForPath(file);
-          return [
-            sessionPathForSessionIdentity(agentId, sessionId),
-            this.legacyExtensionlessSessionPathForIdentity(agentId, sessionId),
-          ];
-        })
+      const stalePaths = targetFiles
+        .flatMap((file) => this.sessionArchiveCleanupPaths(corpusEntryForPath(file)))
         .filter((pathname) => !activeCorpusPaths.has(pathname));
       const existingSessionHashes = new Map(
         (
           await this.database.readSourceState({
             source: "sessions",
-            paths: staleLivePaths,
+            paths: stalePaths,
           })
         ).map((row) => [row.path, row.hash]),
       );
-      for (const staleLivePath of staleLivePaths) {
-        if (!existingSessionHashes.has(staleLivePath)) {
-          continue;
+      for (const stalePath of stalePaths) {
+        const expectedHash = existingSessionHashes.get(stalePath);
+        if (expectedHash !== undefined) {
+          await this.deleteIndexedFile(stalePath, "sessions", expectedHash);
         }
-        await this.deleteIndexedFile(
-          staleLivePath,
-          "sessions",
-          existingSessionHashes.get(staleLivePath),
-        );
       }
     };
+    await deleteTargetArchiveStaleRows(cleanupOnlyFiles);
     const resolveSessionIndexEntry = async (
       absPath: string,
       entry: SessionEntrySummary | null,
@@ -506,6 +507,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       this.deferSessionIndexFiles(
         items.filter((item) => item.source === "sessions").map((item) => item.entry.absPath),
         corpusEntries,
+        pendingFullCleanup,
       );
     };
 
@@ -533,7 +535,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       for (let start = 0; start < files.length; start += groupSize) {
         if (this.shouldYieldSessionIndexing()) {
           deferItems(pendingIndexItems);
-          this.deferSessionIndexFiles(files.slice(start), corpusEntries);
+          this.deferSessionIndexFiles(files.slice(start), corpusEntries, pendingFullCleanup);
           return;
         }
         const fileBatch = files.slice(start, start + groupSize);
@@ -546,7 +548,11 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         );
         if (pendingIndexItems.length >= groupSize) {
           if (await flushPendingIndexItems()) {
-            this.deferSessionIndexFiles(files.slice(start + groupSize), corpusEntries);
+            this.deferSessionIndexFiles(
+              files.slice(start + groupSize),
+              corpusEntries,
+              pendingFullCleanup,
+            );
             return;
           }
         }
@@ -557,7 +563,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       }
     }
 
-    await deleteTargetArchiveStaleLiveRows();
+    await deleteTargetArchiveStaleRows(targetArchiveFiles ? allFiles : []);
     await deleteStaleRows();
   }
 }
