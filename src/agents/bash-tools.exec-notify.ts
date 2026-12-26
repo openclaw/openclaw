@@ -14,7 +14,6 @@ import {
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
-import { retainGatewayOperatorInvocation } from "../gateway/operator-run-invocation.js";
 import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
@@ -66,6 +65,7 @@ import {
 } from "../sessions/user-turn-transcript-processing.js";
 import { openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import { createAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import {
   beginNotifyOnExit,
   getExecYieldResume,
@@ -424,8 +424,15 @@ export async function captureOwedRequesterTarget(
     releaseHeld?.();
     throw error;
   });
-  let admitted = {
-    ...checked,
+  const admitted = {
+    authority: releaseHeld
+      ? createAdmittedRunOperatorAuthority({
+          ...checked.authority,
+          invocation: requester?.invocation,
+          signal: requester?.signal,
+          retain: requester?.retain,
+        })
+      : checked.authority,
     release: () => {
       releaseHeld?.();
       checked.release();
@@ -434,14 +441,6 @@ export async function captureOwedRequesterTarget(
   let assertAuthorized = () => {};
   let target: SessionEventTarget;
   try {
-    if (releaseHeld) {
-      const held = retainGatewayOperatorInvocation(admitted, {
-        signal: requester?.signal,
-        assertCurrent() {},
-        assertFenceCurrent: () => requester?.retain?.()(),
-      });
-      admitted = { ...admitted, ...held };
-    }
     target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
       operatorAuthority: admitted.authority,
       assertCurrent: () => {

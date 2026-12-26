@@ -1698,7 +1698,11 @@ it.skipIf(process.platform === "win32").for([
                 body.includes("OUTPUT_OF_CAROL") &&
                 !body.includes("Generate a concise session title"),
             )
-            .map(({ model }) => (model === fallbackModelId ? "fallback" : "primary")),
+            .map(
+              ({ model }) =>
+                ({ [fallbackModelId]: "fallback", [fixture.model.modelId]: "primary" })[model] ??
+                model,
+            ),
           results: await results(),
         }).toEqual({
           turns,

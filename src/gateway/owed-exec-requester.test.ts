@@ -3,12 +3,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { assert, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
+import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "../agents/bash-process-durable-notify.js";
 import { addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
-import type { ParticipationCeiling } from "../agents/participation-ceiling.js";
+import type { BoundParticipationCeiling } from "../agents/participation-ceiling.js";
 import { seedSubagentRunForReadTest } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
@@ -34,6 +35,7 @@ import {
   addSessionMember,
   setSessionMemberAccess,
 } from "../config/sessions/session-sharing-store.js";
+import * as sessionSources from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
@@ -67,6 +69,7 @@ import { exactToolGrant } from "../shared/tool-grant.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import { publishCanonicalUserChannelPolicy } from "../state/user-channel-identity-operations.js";
+import * as userProfiles from "../state/user-profile-list.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../state/user-profile-writes.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -232,7 +235,7 @@ describe("restored process exit after a restart", () => {
         addedBy: creator.id,
         access: "send",
       });
-      const ceiling: ParticipationCeiling = {
+      const ceiling: BoundParticipationCeiling = {
         kind: "send",
         profileId: requester.id,
         sessionKey: exec.target.sessionKey,
@@ -262,6 +265,35 @@ describe("restored process exit after a restart", () => {
         () => {},
       );
       admitted.release();
+      const principal = captureAgentTurnPrincipal(exec.client);
+      assert.isDefined(principal);
+      const signedIn = await prepareGatewayOperatorRunAuthority({
+        client: principal,
+        context: exec.context,
+        sourceAuthority: null,
+      });
+      assert.isDefined(signedIn);
+      const held = createAdmittedRunOperatorAuthority({
+        ...signedIn.authority,
+        participationCeiling: ceiling,
+      });
+      const live = await execNotify.captureOwedRequesterTarget(
+        chatRef(exec.target),
+        source,
+        exec.context,
+        () => {},
+        held,
+      );
+      const { device, deviceScopeCeiling, gatewayAccessGrant, originStartGrant, scopes } = held;
+      expect(readSessionEventTargetOperatorAuthority(live.target)).toMatchObject({
+        participationCeiling: ceiling,
+        device,
+        deviceScopeCeiling,
+        gatewayAccessGrant,
+        originStartGrant,
+        scopes,
+      });
+      live.release();
       expect(await exitAfterRestart(exec, source)).toEqual([
         { profileId: requester.id, owner: false },
       ]);
@@ -335,16 +367,22 @@ describe("restored process exit after a restart", () => {
         execNotify.captureOwedRequesterTarget(chatRef(unrelated), source, exec.context, () => {}),
       ).rejects.toThrow();
       await setSessionMemberAccess(exec.target, { identityId: requester.id, access: "read" });
-      for (const destination of [exec.target, child]) {
+      for (const [destination, requester] of [
+        [exec.target, undefined],
+        [exec.target, held],
+        [child, undefined],
+      ] as const) {
         await expect(
           execNotify.captureOwedRequesterTarget(
             chatRef(destination),
             source,
             exec.context,
             () => {},
+            requester,
           ),
         ).rejects.toThrow();
       }
+      signedIn.release();
     }));
 
   it("admits recovered exec work only in a target allowed by the requester's sandbox policy", () =>
@@ -962,7 +1000,11 @@ describe("a running command's result", () => {
     },
   };
 
-  async function signedInAuthority(exec: RecoveryFixture, source: HeldSource) {
+  async function signedInAuthority(
+    exec: RecoveryFixture,
+    source: HeldSource,
+    signal?: AbortSignal,
+  ) {
     const { client } = exec;
     const { profileId } = exec.sourceAuthority;
     const internal = (client.internal ??= {});
@@ -1008,6 +1050,7 @@ describe("a running command's result", () => {
       client: principal,
       context: exec.context,
       hasCurrentClientAuthority: () => online,
+      ...(signal && { invocationAuthority: { signal, assertCurrent() {} } }),
       ...(source === "no-grant" ? {} : { sourceAuthority: null }),
     });
     assert.isDefined(admitted);
@@ -1058,7 +1101,7 @@ describe("a running command's result", () => {
       unsavedSignIn?: "waited" | "ended";
       scopes?: Role["scopes"];
       /** A person signed in to the Gateway starts this many commands, then goes offline. */
-      held?: { commands?: number; source: HeldSource };
+      held?: { commands?: number; source: HeldSource; signal?: AbortSignal };
     },
   ) {
     const configure = (...definition: Parameters<typeof role>): OpenClawConfig => {
@@ -1131,7 +1174,10 @@ describe("a running command's result", () => {
       }
     }
     if (options.held) {
-      authorities.set(undefined, await signedInAuthority(exec, options.held.source));
+      authorities.set(
+        undefined,
+        await signedInAuthority(exec, options.held.source, options.held.signal),
+      );
     }
     for (const [index, senderId] of [...new Set(options.linked)].entries()) {
       const sender = { channelId: "discord", accountId: "default", senderId };
@@ -1669,6 +1715,69 @@ describe("a running command's result", () => {
         }),
     );
 
+    it("does not add checks or open admissions with every command started from its turn", () =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const permission = new AbortController();
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          reset: false,
+          held: { source: "saved", signal: permission.signal },
+        });
+        let open = 0;
+        const prepareIdentity = userProfiles.prepareUserProfileIdentity;
+        using _identities = vi
+          .spyOn(userProfiles, "prepareUserProfileIdentity")
+          .mockImplementation(async (...args) => {
+            const identity = await prepareIdentity(...args);
+            open += 1;
+            const release = vi.fn(() => {
+              if (release.mock.calls.length === 1) {
+                open -= 1;
+              }
+              identity.release();
+            });
+            return { ...identity, release };
+          });
+        let checks = 0;
+        const compose = sessionSources.composeSessionSourceAssertion;
+        using _checks = vi
+          .spyOn(sessionSources, "composeSessionSourceAssertion")
+          .mockImplementation((sources, assertAll, options) =>
+            compose(
+              sources,
+              (assertSources) => {
+                checks += 1;
+                (assertAll ?? ((run) => run()))(assertSources);
+              },
+              options,
+            ),
+          );
+        const measured: { commands: number; checks: number; open: number }[] = [];
+        let commandEnded: (() => void) | undefined;
+        for (let commands = 1; commands <= 5; commands += 1) {
+          const previousEnded = commandEnded;
+          const [wake] = await exec.finish((target) => {
+            commandEnded = authorityOf({ text: "", target }).retain?.();
+          });
+          previousEnded?.();
+          const authority = authorityOf(wake);
+          if ([1, 2, 5].includes(commands)) {
+            checks = 0;
+            authority.retain?.()();
+            measured.push({ commands, checks, open });
+          }
+          await exec.startFrom(authority);
+        }
+        const [first] = measured;
+        expect(measured).toEqual([1, 2, 5].map((commands) => ({ ...first, commands })));
+        const last = authorityOf((await exec.finish())[0]);
+        permission.abort(new Error("Permission ended"));
+        expect(last.signal?.aborted).toBe(true);
+        expect(() => last.retain?.()).toThrow("Permission ended");
+        commandEnded?.();
+        expect(open).toBe(0);
+      }));
+
     it.each(heldSources)("is held back once their role is read-only (%s)", (source) =>
       withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
         const exec = await runningExec(stateDir, {
@@ -1680,6 +1789,59 @@ describe("a running command's result", () => {
         expect(await exec.finish()).toEqual([]);
         const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
         expect(row).toMatchObject({ state: "cancelled", endCause: "revoked" });
+      }),
+    );
+
+    type RoleChange = Required<
+      Pick<
+        Role,
+        "agents" | "sessions" | "sandbox" | "accessPrograms" | "projects" | "workerProfiles"
+      >
+    >;
+    const narrow: RoleChange = {
+      agents: ["main"],
+      sessions: { others: "none" },
+      sandbox: "required",
+      accessPrograms: { cyber: [] },
+      projects: ["first"],
+      workerProfiles: ["first"],
+    };
+    const wide: RoleChange = {
+      agents: ["main", "second"],
+      sessions: { others: "write" },
+      sandbox: "inherit",
+      accessPrograms: { cyber: ["daybreak_blue"] },
+      projects: ["first", "second"],
+      workerProfiles: ["first", "second"],
+    };
+
+    it.each([
+      ...(
+        ["agents", "sessions", "sandbox", "accessPrograms", "projects", "workerProfiles"] as const
+      ).map((field) => ({
+        change: `narrower ${field}`,
+        from: wide,
+        to: { ...wide, [field]: narrow[field] },
+      })),
+      { change: "wider role", from: narrow, to: wide },
+    ])("arrives under a $change", ({ from, to }) =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          reset: false,
+          held: { source: "saved" },
+          role: from,
+        });
+        await exec.setRole(["operator.write"], to);
+        const [wake] = await exec.finish();
+        const authority = authorityOf(wake);
+        expect(authority.readCurrentRoleFacts?.().policy).toMatchObject(to);
+        expect(authority.rolePolicy).toMatchObject({
+          agents: to.agents,
+          sessionAccessCap: to.sessions.others,
+          sandboxRequired: to.sandbox === "required",
+          accessPrograms: to.accessPrograms,
+        });
       }),
     );
 
