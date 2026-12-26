@@ -1905,7 +1905,13 @@ export async function runAcpHarnessAttempt(params: {
             });
           }
           await toolCalls.observe(event);
-          await input.onToolResult?.({ text: event.text });
+          const shouldEmitToolResult =
+            typeof input.shouldEmitToolResult === "function"
+              ? input.shouldEmitToolResult()
+              : input.verboseLevel === "on" || input.verboseLevel === "full";
+          if (shouldEmitToolResult) {
+            await input.onToolResult?.({ text: event.text });
+          }
         }
       },
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
