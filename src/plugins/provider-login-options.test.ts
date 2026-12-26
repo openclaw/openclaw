@@ -1,15 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeProviderAuthChoices } from "./manifest-setup-normalizers.js";
+import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import type { ProviderAuthChoiceMetadata } from "./provider-auth-choices.js";
 import {
-  listProviderLoginOptions,
+  resolveModelProviderCapabilities,
   resolveProviderChannelLoginChoice,
+  sortProviderLoginChoices,
   sortProvidersForLogin,
 } from "./provider-login-options.js";
 
 const declarations = vi.hoisted(() => ({ read: vi.fn() }));
-vi.mock("./provider-auth-choices.js", () => ({
+vi.mock("./provider-auth-choices.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-auth-choices.js")>()),
   resolveManifestDeclaredProviderAuthChoices: declarations.read,
+  resolveManifestProviderAuthChoices: declarations.read,
 }));
 
 function choice(overrides: Partial<ProviderAuthChoiceMetadata> = {}): ProviderAuthChoiceMetadata {
@@ -53,7 +57,15 @@ describe("provider login choices", () => {
       choice({ choiceId: "undetected", assistantVisibility: "detected-only" }),
       choice({ choiceId: "media", onboardingScopes: ["image-generation"] }),
     ];
-    const options = listProviderLoginOptions(choices);
+    declarations.read.mockReturnValue(choices);
+    const options = resolveModelProviderCapabilities({
+      metadataSnapshot: createPluginMetadataSnapshotFixture({
+        plugins: [
+          { id: "demo", providers: ["demo"] },
+          { id: "meta", providers: ["meta"] },
+        ],
+      }),
+    }).capabilities.flatMap((capability) => capability.loginOptions ?? []);
     expect(options).toMatchObject([
       { id: "demo/demo-device", pluginId: "demo", label: "Demo Device", groupLabel: "Demo" },
       { id: "meta/muse-code", brandId: "meta", kind: "device-code", requiresSetup: true },
@@ -71,9 +83,9 @@ describe("provider login choices", () => {
       }),
       choice({ choiceId: "chatgpt", choiceLabel: "Sign in with ChatGPT", assistantPriority: -50 }),
     ]);
-    expect(listProviderLoginOptions(choices).map((option) => option.id)).toEqual([
-      "demo/chatgpt",
-      "demo/codex-device",
+    expect(sortProviderLoginChoices(choices).map((option) => option.choiceId)).toEqual([
+      "chatgpt",
+      "codex-device",
     ]);
     expect(choices.map((entry) => entry.choiceId)).toEqual(["codex-device", "chatgpt"]);
   });
@@ -107,12 +119,12 @@ describe("provider login choices", () => {
         choiceLabel,
         assistantPriority,
       });
-    const options = listProviderLoginOptions([
+    const options = sortProviderLoginChoices([
       method("cafe", "Apple", 5),
       method("beta", "Middle", 0, "café"),
       method("cafe", "Zulu", -5),
     ]);
-    expect(options.map((option) => option.id)).toEqual(["cafe/Zulu", "cafe/Apple", "beta/Middle"]);
+    expect(options.map((option) => option.choiceId)).toEqual(["Zulu", "Apple", "Middle"]);
   });
 
   it("lists provider families once even when login requires setup", () => {
@@ -159,7 +171,7 @@ describe("provider login choices", () => {
     expect(resolveProviderChannelLoginChoice("demo")).toMatchObject({
       status: "ambiguous",
       choices: [
-        { choiceId: "demo", mode: "setup" },
+        { choiceId: "demo", mode: "setup", appGuidedDiscovery: true },
         { choiceId: "demo-cloud", mode: "secret" },
       ],
     });
@@ -190,6 +202,19 @@ describe("provider login choices", () => {
     expect(resolveProviderChannelLoginChoice("demo/demo-device")).toMatchObject({
       status: "resolved",
       choice: { mode: "setup" },
+    });
+    const setup = choice({ credentialOnly: undefined, appGuidedAuth: undefined });
+    declarations.read.mockReturnValue([
+      { ...setup, choiceId: "vllm", methodId: "custom" },
+      { ...setup, choiceId: "acme-api-key", methodId: "api-key", appGuidedSecret: true },
+    ]);
+    declarations.read.mockClear();
+    for (const input of ["demo/vllm", "demo/acme-api-key", "missing"]) {
+      resolveProviderChannelLoginChoice(input);
+    }
+    expect(declarations.read).toHaveBeenCalledTimes(3);
+    expect(resolveProviderChannelLoginChoice("demo/vllm", undefined, "handoff")).toMatchObject({
+      choice: { mode: "setup", appSetupWizardOnly: true },
     });
   });
 

@@ -643,9 +643,9 @@ async function assertCompletion(
 
   expect(report.testResults.map((file) => file.name).toSorted()).toEqual(expected.files);
   expect(report).toMatchObject({
-    numTotalTests: 89,
-    numPassedTests: 87,
-    numPendingTests: 1,
+    numTotalTests: 90,
+    numPassedTests: process.platform === "win32" ? 87 : 88,
+    numPendingTests: process.platform === "win32" ? 2 : 1,
     numFailedTests: 1,
     numTodoTests: 0,
   });
@@ -657,7 +657,9 @@ async function assertCompletion(
     const mockedMcpDisposer = name === "98-mcp-a-direct-disposer.test.ts";
     const failedRunCancellation = name === "97-mcp-a-cancel-failure.test.ts";
     const failedControllerWrite = name === "96-a-controller-write-failure.test.ts";
-    const skipped = name === "09-f-test-api-skipped.test.ts";
+    const skipped =
+      name === "09-f-test-api-skipped.test.ts" ||
+      (process.platform === "win32" && name === "11-c-removed-reader.test.ts");
     const lifecycle = ["09-d-test-api-producer.test.ts", "09-e-test-api-observer.test.ts"].includes(
       name,
     );

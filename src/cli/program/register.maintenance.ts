@@ -14,6 +14,7 @@ import { listExplicitOptionFlagsExcept } from "../command-options.js";
 import { isDoctorMachineOutput } from "../doctor-output-mode.js";
 import { formatCliJsonFailure } from "../failure-output.js";
 import { formatDocsHelp } from "../help-format.js";
+import { assertNpxSetupReady } from "../install-completeness.js";
 import { exitCliAfterOutput, requestOneShotSettledExitWatchdog } from "../one-shot-exit.js";
 import { hasCliProcessScope } from "../runtime-cleanup-scope.js";
 import { installCliDoctorSignalExitHandlers } from "../signal-exit-barrier.js";
@@ -135,13 +136,14 @@ export function registerMaintenanceCommands(
         installCliDoctorSignalExitHandlers();
         requestOneShotSettledExitWatchdog();
       }
+      const jsonOptionErrors = opts.json === true || (opts.lint === true && !process.stdout.isTTY);
       if (
         typeof opts.stateSqlite === "string" &&
         listExplicitOptionFlagsExcept(command, STATE_SQLITE_ALLOWED_OPTION_NAMES).length > 0
       ) {
         return exitDoctorError(
           "doctor shared-state SQLite maintenance can only be combined with --json.",
-          opts.json === true,
+          jsonOptionErrors,
         );
       }
       if (
@@ -150,7 +152,7 @@ export function registerMaintenanceCommands(
       ) {
         return exitDoctorError(
           "Unknown --client-credentials source; expected macos-identity.",
-          opts.json === true,
+          jsonOptionErrors,
         );
       }
       if (
@@ -159,7 +161,7 @@ export function registerMaintenanceCommands(
       ) {
         return exitDoctorError(
           "doctor --client-credentials requires --repair (or --fix) and --non-interactive.",
-          opts.json === true,
+          jsonOptionErrors,
         );
       }
       if (
@@ -168,7 +170,7 @@ export function registerMaintenanceCommands(
       ) {
         return exitDoctorError(
           "doctor --client-credentials can only be combined with --repair (or --fix), --non-interactive, and --json.",
-          opts.json === true,
+          jsonOptionErrors,
         );
       }
       if (
@@ -180,7 +182,7 @@ export function registerMaintenanceCommands(
       ) {
         return exitDoctorError(
           "doctor session SQLite options require --session-sqlite. Use `openclaw doctor --session-sqlite dry-run ...`.",
-          opts.json === true || (opts.lint === true && !process.stdout.isTTY),
+          jsonOptionErrors,
         );
       }
       const jsonImpliesLint =
@@ -232,7 +234,7 @@ export function registerMaintenanceCommands(
       if (requestedOperationCount > 1) {
         return exitDoctorError(
           "doctor operations are mutually exclusive: choose one of --lint, --fix/--repair, --post-upgrade, --state-sqlite, or --session-sqlite.",
-          opts.json === true || (opts.lint === true && !process.stdout.isTTY),
+          jsonOptionErrors,
         );
       }
       if (
@@ -250,7 +252,7 @@ export function registerMaintenanceCommands(
       if (opts.replaceModel.length > 0 && !(opts.fix || opts.repair)) {
         return exitDoctorError(
           "--replace-model requires --fix or --repair; run --lint first to preview affected references.",
-          opts.json === true,
+          jsonOptionErrors,
         );
       }
       try {
@@ -259,15 +261,16 @@ export function registerMaintenanceCommands(
               await import("../../commands/doctor/shared/model-replacement.js")
             ).parseDoctorModelReplacements(opts.replaceModel)
           : [];
-        if (
-          (opts.fix || opts.repair) &&
-          isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
-        ) {
+        const updating = isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS);
+        if ((opts.fix || opts.repair) && updating) {
           const { waitForServiceRepairState } =
             await import("../daemon-cli/service-start-maintenance.js");
           await waitForServiceRepairState();
         }
         if (opts.clientCredentials) {
+          if (!updating) {
+            await assertNpxSetupReady(import.meta.url);
+          }
           const { prepareStartupClientCredentials, prepareLegacyMacIdentityCredentials } =
             await import("../../commands/startup-client-credentials.js");
           if (opts.clientCredentials === "macos-identity") {

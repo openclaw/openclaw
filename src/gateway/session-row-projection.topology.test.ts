@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, symlinkSync } from "node:fs";
-import { copyFile, rename } from "node:fs/promises";
+import { copyFile, link, rename } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
@@ -22,6 +22,9 @@ import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/sess
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import * as history from "../config/sessions/session-transcript-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import { bindGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
+import { registerRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import { emitSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -48,6 +51,7 @@ import {
 } from "./server-methods/sessions-read-cache.test-support.js";
 import { createTranscriptUpdateBroadcastHandler } from "./server-session-events.js";
 import { createLifecycleEventBroadcastHandler } from "./server-session-lifecycle-events.js";
+import { createBrowserStopOrder } from "./server/ws-connection/request-start.js";
 import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
@@ -57,6 +61,7 @@ import {
   waitForRead,
 } from "./session-row-projection.read-fixture.test-support.js";
 import { withSessionRowProjectionState } from "./session-row-projection.test-support.js";
+import { createRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -1094,3 +1099,87 @@ it("reads an agentDir row through another spelling of its database file (#201423
     await projection.ensureMaterialized();
     expect(projection.readCapabilityEntry(query)?.entry?.sessionId).toBe("child-id");
   }));
+
+it.each(["sessions.json", "history.json"])(
+  "orders custom global queues by their selected database: %s",
+  (basename) =>
+    withSessionRowProjectionState(async (create, state, cleanup) => {
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {}, work: {} } },
+        session: { scope: "global", store: `stores/{agentId}/${basename}` },
+      };
+      const retain = (pathname: string) => {
+        const admission = retainSqliteDatabaseAdmissionForPath(pathname);
+        if (!admission) {
+          throw new Error("Expected a retained session database");
+        }
+        cleanup.defer(admission.release);
+        return admission.identity;
+      };
+      const seed = (agentId: string) => {
+        const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
+        replaceSessionEntrySync(
+          { agentId, sessionKey: "global", storePath },
+          { sessionId: agentId, updatedAt: 1 },
+        );
+        const selected = resolveSqliteTargetFromSessionStorePath(storePath, { agentId }).path;
+        return retain(selected);
+      };
+      const main = seed("main");
+      const work = seed("work");
+      expect(work.key).not.toBe(main.key);
+      expect(work.canonicalPath).toMatch(/\.work\.sqlite$/);
+      const projection = await create({ cfg, modelCatalog: [] });
+      const gateway = () => context;
+      const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+      const runId = "selected-work";
+      const source = createRpcSourceForTest(
+        {},
+        {
+          runId,
+          agentId: "work",
+          sessionKey: "global",
+          storeScope: resolveSessionStorePathCore(cfg.session?.store, { agentId: "work" }),
+          storePath: work.canonicalPath,
+        },
+      );
+      bindGatewayContextResolver(source.input, gateway);
+      registerRpcSource(runId, source);
+      const waits = (
+        config: OpenClawConfig,
+        stopping: Record<string, unknown>,
+        clearing = "main",
+      ) => {
+        const order = createBrowserStopOrder();
+        const receive = (params: Record<string, unknown>) =>
+          order(100, { method: "sessions.abort", params }, true, () => config, gateway);
+        const clear = receive({ key: "global", agentId: clearing, clearQueued: true });
+        clear?.onStart?.();
+        const stop = receive(stopping);
+        expect(stop).not.toBeNull();
+        return stop?.waiting?.() ?? false;
+      };
+      const key = { key: "global", agentId: "work" };
+      expect(waits(cfg, key)).toBe(false);
+      expect(waits({ ...cfg }, key)).toBe(true);
+      expect(waits(cfg, { runId })).toBe(false);
+      expect(waits(cfg, { ...key, runId })).toBe(false);
+      expect(waits(cfg, { agentId: "work", runId })).toBe(false);
+      expect(waits(cfg, { key: "agent:work:main", runId }, "work")).toBe(true);
+      expect(waits(cfg, { agentId: "main", runId })).toBe(true);
+      expect(waits(cfg, { ...key, runId: "missing" })).toBe(true);
+      for (const shared of [false, true]) {
+        const name = shared ? "shared.sqlite" : "separate.sqlite";
+        const config = { ...cfg, session: { ...cfg.session, store: `stores/{agentId}/${name}` } };
+        for (const [agentId, owner] of [
+          ["main", main],
+          ["work", shared ? main : work],
+        ] as const) {
+          const locator = state.statePath("stores", agentId, name);
+          await link(owner.canonicalPath, locator);
+          expect(retain(locator).key).toBe(owner.key);
+        }
+        expect(waits(config, key)).toBe(shared);
+      }
+    }),
+);

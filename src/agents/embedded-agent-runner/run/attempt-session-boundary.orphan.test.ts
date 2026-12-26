@@ -14,6 +14,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "../../../config/sessions/session-accessor.sqlite-scope.js";
+import { markSessionTranscriptIndexDirtyInTransaction } from "../../../config/sessions/session-transcript-index.js";
 import {
   startSessionTranscriptIndexReconcile,
   waitForSessionTranscriptIndexReconcile,
@@ -27,6 +28,7 @@ import {
 import { createWorkerWorkspaceConflictTranscriptHandlers } from "../../../gateway/worker-workspace-conflict-transcript.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import { runOpenClawAgentWriteTransaction } from "../../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -551,7 +553,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
   it("cancels its projection wait before publishing repaired prompt state", async () => {
     await withPersistedOrphanBoundary(
       { parent: true, metadata: true, detachLeaf: true },
-      async ({ input, target }) => {
+      async ({ input, manager, target }) => {
         const claimed = createDeferred();
         const databaseOptions = toDatabaseOptions(resolveSqliteTranscriptScope(target));
         let releaseWorker: (() => void) | undefined;
@@ -572,6 +574,16 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           };
         };
         startSessionTranscriptIndexReconcile(databaseOptions);
+        const appendLeafControl = manager.appendLeafControlAsync.bind(manager);
+        vi.spyOn(manager, "appendLeafControlAsync").mockImplementationOnce(async (...args) => {
+          const appended = await appendLeafControl(...args);
+          runOpenClawAgentWriteTransaction(
+            ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, target.sessionId),
+            databaseOptions,
+          );
+          startSessionTranscriptIndexReconcile(databaseOptions);
+          return appended;
+        });
         const controller = new AbortController();
         input.abortSignal = controller.signal;
         const messages = input.activeSession.agent.state.messages;

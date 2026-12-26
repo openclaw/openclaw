@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
@@ -32,7 +32,7 @@ vi.mock("../config/sessions/session-delivery-generation.js", async (importOrigin
 }));
 
 const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
-const { markCronJobActive } = await import("./active-jobs.js");
+const { markCronJobActive, resetCronActiveJobs } = await import("./active-jobs.js");
 const { prepareCronRunAdmission } = await import("./run-admission.js");
 const { readScheduledMemoryParent, readScheduledToolTargets, resolveScheduledRunMemoryReceipt } =
   await import("./execution-context-registry.js");
@@ -88,6 +88,8 @@ beforeEach(() => {
   generationRelease.mockReset();
   generationAssert.mockReset();
 });
+
+afterEach(resetCronActiveJobs);
 
 const LINKED_JOB = {
   owner: { agentId: "main", sessionKey: PARENT_KEY, accountId: "default" },

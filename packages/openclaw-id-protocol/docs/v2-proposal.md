@@ -767,7 +767,7 @@ Require normal channel admission separately. Client recovery cannot claim an act
 `nativeRecoveryMlDsa87` requires WebCrypto ML-DSA-87 `raw-seed` import, non-extractable
 signing, `getPublicKey` and public JWK export.
 For software recovery, pass `softwareRecoveryMlDsa87(ml_dsa87)` a trusted implementation
-whose `keygen(seed)` is deterministic for the 32-byte seed and never retains it. Check
+(this package ships [libcrux](../libcrux/README.md)) whose `keygen(seed)` is deterministic for the 32-byte seed and never retains it. Check
 against the member fixture before selecting a provider. The adapter wraps the expanded
 key in memory for the operation and clears its temporary key bytes. Do not persist the
 recovery signer. Stop if seeded derivation is unavailable; never substitute random keys

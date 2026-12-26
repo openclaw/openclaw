@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../../shared/assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import {
   getReplyPayloadMetadata,
   markReplyPayloadForSourceSuppressionDelivery,
@@ -60,8 +61,7 @@ async function selectRefusalReply({
   const onObservedReplyDelivery = vi.fn();
   context.opts = { ...context.opts, onObservedReplyDelivery };
   context.sessionCtx = { Provider: "discord", Surface: "discord", To: "channel:refusal-proof" };
-  const refusal =
-    "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+  const refusal = PROVIDER_REFUSAL_NOTICE;
   const text = `${refusal} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
   const notice = { text: provisionalNotice ? refusal : text, isError: true };
   const media = { mediaUrl: "https://example.invalid/tool-result.png" };

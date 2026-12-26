@@ -121,6 +121,88 @@ describe("registered feishu_doc table patches", () => {
     createFeishuClientMock.mockReset();
   });
 
+  it.each(["wide", "tall", "missing cell", "new wide"] as const)(
+    "rejects a %s matrix before any table changes",
+    async (kind) => {
+      const client = createTableCellClient();
+      if (kind === "missing cell") {
+        vi.mocked(client.docx.documentBlock.get).mockResolvedValue({
+          code: 0,
+          data: {
+            block: {
+              block_type: 31,
+              table: { property: { row_size: 1, column_size: 2 }, cells: ["only"] },
+            },
+          },
+        });
+      }
+      const create = vi.spyOn(client.docx.documentBlockChildren, "create").mockResolvedValue({
+        code: 0,
+        data: { children: [block], client_token: "table-client-token" },
+      });
+      const convert = vi
+        .spyOn(client.docx.document, "convert")
+        .mockResolvedValue({ code: 999, msg: "unexpected conversion" });
+      const target =
+        kind === "new wide"
+          ? { action: "create_table_with_values", row_size: 1, column_size: 1 }
+          : { action: "write_table_cells", table_block_id: "table_target" };
+      const result = await resolveTool(client).execute("matrix", {
+        ...target,
+        doc_token: "doc_table",
+        values: kind === "tall" ? [["A"], ["B"]] : [["A", "B"]],
+      });
+      expect(result.details).toMatchObject({
+        error: expect.stringContaining(kind === "missing cell" ? "cell ID" : "1x1"),
+      });
+      expect(create).not.toHaveBeenCalled();
+      expect(convert).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects an empty first row before reading the table", async () => {
+    const client = createTableCellClient();
+    const result = await resolveTool(client).execute("empty", {
+      action: "write_table_cells",
+      doc_token: "doc_table",
+      table_block_id: "table_target",
+      values: [[]],
+    });
+    expect(result.details).toMatchObject({ error: "values must be a non-empty 2D array" });
+    expect(client.docx.documentBlock.get).not.toHaveBeenCalled();
+  });
+
+  it.each([{ cells: ["first"] }, { cells: [] }])(
+    "identifies a created table with missing cell IDs (%j)",
+    async ({ cells }) => {
+      const client = createTableCellClient();
+      const create = vi.spyOn(client.docx.documentBlockChildren, "create").mockResolvedValue({
+        code: 0,
+        data: { children: [block], client_token: "table-client-token" },
+      });
+      vi.mocked(client.docx.documentBlock.get).mockResolvedValue({
+        code: 0,
+        data: {
+          block: {
+            block_type: 31,
+            table: { property: { row_size: 1, column_size: 2 }, cells },
+          },
+        },
+      });
+      const result = await resolveTool(client).execute("create", {
+        action: "create_table_with_values",
+        doc_token: "doc_table",
+        row_size: 1,
+        column_size: 2,
+        values: [["A", "B"]],
+      });
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(result.details).toMatchObject({
+        error: expect.stringContaining("get_block on table_reply"),
+      });
+    },
+  );
+
   it("preserves existing table cell content when replacement Markdown conversion fails", async () => {
     const client = createTableCellClient();
     vi.spyOn(client.docx.documentBlockChildren, "get").mockResolvedValue({
