@@ -528,6 +528,7 @@ describe("telegram doctor", () => {
     ["-1001234567890", "-1001234567890"],
     ["*", "*"],
     ["alice", "alice"],
+    ["@testuser", "@testuser"],
   ])("changes text to a list only for one valid sender: %s", async (text, expected) => {
     const lists = { allowFrom: text, groupAllowFrom: text };
     const cfg = telegramConfig({ ...lists, accounts: { work: lists } } as never);
@@ -539,27 +540,23 @@ describe("telegram doctor", () => {
     expect(result.changes).toHaveLength(Array.isArray(expected) ? 4 : 0);
   });
 
-  it.each([[["@testuser"]], ["@testuser"]])(
-    "repairs username %j to a numeric id",
-    async (allowFrom) => {
-      lookupTelegramChatIdMock.mockResolvedValue("111");
+  it("repairs @username entries to numeric ids", async () => {
+    lookupTelegramChatIdMock.mockResolvedValue("111");
 
-      const result = await repairConfig(
-        telegramConfig({
-          botToken: "123:abc",
-          allowFrom,
-        }) as unknown as OpenClawConfig,
-      );
+    const result = await repairConfig(
+      telegramConfig({
+        botToken: "123:abc",
+        allowFrom: ["@testuser"],
+      }) as unknown as OpenClawConfig,
+    );
 
-      expect(result.config.channels?.telegram?.allowFrom).toEqual(["111"]);
-      expect(result.changes.join("\n")).toContain("@testuser");
-    },
-  );
+    expect(result.config.channels?.telegram?.allowFrom).toEqual(["111"]);
+    expect(result.changes[0]).toContain("@testuser");
+  });
 
   it.each([
     [["@publicgroup", "@testuser"], "-1001234567890"],
-    ["@publicgroup", "-1001234567890"],
-    ["@publicgroup", null],
+    [["@publicgroup"], null],
   ])(
     "keeps and names a username that is not a person: %j resolves to %s",
     async (allowFrom, id) => {
@@ -570,7 +567,7 @@ describe("telegram doctor", () => {
         telegramConfig({ botToken: "123:abc", allowFrom }) as unknown as OpenClawConfig,
       );
       expect(config.channels?.telegram?.allowFrom).toEqual(
-        Array.isArray(allowFrom) ? ["@publicgroup", "111"] : ["@publicgroup"],
+        allowFrom.map((entry) => (entry === "@testuser" ? "111" : entry)),
       );
       expect(warnings).toEqual([
         expect.stringContaining("channels.telegram.allowFrom: left @publicgroup unchanged"),

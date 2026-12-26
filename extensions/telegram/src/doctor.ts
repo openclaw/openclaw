@@ -360,7 +360,7 @@ function repairTelegramTextAllowFrom(source: OpenClawConfig) {
     for (const { pathLabel, holder, key } of collectTelegramAllowFromLists(prefix, account)) {
       const text = holder[key];
       const entry = normalizeTelegramAllowFromEntry(text);
-      if (typeof text === "string" && /^(\d+|@\w{5,})$/.test(entry)) {
+      if (typeof text === "string" && isNumericTelegramSenderUserId(entry)) {
         holder[key] = [entry];
         changes.push(`- ${sanitizeForLog(pathLabel)}: changed text to a list with one entry.`);
       }
