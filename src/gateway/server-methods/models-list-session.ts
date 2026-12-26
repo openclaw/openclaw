@@ -137,9 +137,11 @@ export async function prepareSessionModelsList({
         result,
         catalog,
       });
+      const grants = composer && presentation?.modelPolicy?.models;
       return {
         catalog: { ...catalog, recording },
         restricted: Boolean(policy),
+        pending: grants?.some(({ provider }) => projected.pendingProviders?.includes(provider)),
         target,
         turn: scope?.turnModel,
         bindings: preparedRecordingCatalog.get(result.models)?.projector.cliRuntimeBindings,
@@ -176,7 +178,7 @@ export async function prepareChatComposerMetadata(
     assertCurrent,
   });
   return (cfg: OpenClawConfig): ChatComposerMetadataResult => {
-    const { catalog, target, turn, bindings } = read(cfg);
+    const { catalog, target, turn, bindings, pending } = read(cfg);
     const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config: cfg });
     void owner?.recheckNativeLogin?.();
     const { models, modelSelectionPolicy } = catalog;
@@ -208,7 +210,7 @@ export async function prepareChatComposerMetadata(
       sessionModelRevision: catalog.sessionModelRevision,
       refreshFailed: catalog.refreshFailed,
       hasChoices: !locked && models.some((model) => model.manualSelectionAllowed !== false),
-      pending: Boolean(catalog.pendingProviders?.length),
+      pending: Boolean(pending || catalog.pendingProviders?.length),
     };
   };
 }

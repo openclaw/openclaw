@@ -166,20 +166,19 @@ describe("operator model discovery at registered reads", () => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         const f = createFixture();
         f.client.connect.caps = ["model-selection-policy"];
-        f.role.modelPolicy = { sourceAgent: "main", allow: ["example/primary", "custom-choice"] };
+        const allow = ["example/primary", "custom-choice", "extra/new"];
+        f.role.modelPolicy = { sourceAgent: "main", allow };
         const defaults = expectDefined(f.cfg.agents?.defaults, "agent defaults");
+        defaults.modelPolicy = { allow: ["example/*", "extra/*"] };
         if (source === "role") {
-          expectDefined(f.cfg.agents?.entries, "agents").voice = {
-            model: { primary: "example/custom", fallbacks: ["example/primary"] },
-          };
+          const model = { primary: "example/custom", fallbacks: ["example/primary"] };
+          expectDefined(f.cfg.agents?.entries, "agents").voice = { model };
           f.role.modelPolicy = { sourceAgent: "voice" };
           defaults.model = { primary: "example/primary", fallbacks: ["example/custom"] };
         }
         if (source === "auto") {
-          defaults.model = {
-            primary: "example/restricted-model",
-            fallbacks: ["example/primary", "example/custom"],
-          };
+          const fallbacks = ["example/primary", "example/custom"];
+          defaults.model = { primary: "example/restricted-model", fallbacks };
         }
         await state.writeConfig(f.cfg);
         setRuntimeConfigSnapshot(f.cfg);
@@ -217,14 +216,13 @@ describe("operator model discovery at registered reads", () => {
             expect(readScope?.turnModel).toEqual({ provider: "example", model: "custom" });
           }
           if (source === "auto") {
-            expect(readScope?.turnModel).toMatchObject({
-              model: "restricted-model",
-              probeFallback: { model: "custom" },
-            });
+            const probe = { model: "restricted-model", probeFallback: { model: "custom" } };
+            expect(readScope?.turnModel).toMatchObject(probe);
           }
           return {
             models: [{ provider: "example", id: "primary", name: "Default" }, voice],
             accountSelection: { kind: "automatic", label: "Automatic" },
+            pendingProviders: ["extra"],
           };
         };
         const full = response(await f.request("models.list", { ...scope, view: "configured" }));
@@ -234,7 +232,7 @@ describe("operator model discovery at registered reads", () => {
         const expected = { provider: "example", id: "custom", input: ["text", "audio"] };
         expect(composer.currentModel).toMatchObject(expected);
         expect(composer.recording).toEqual({ supported: true, revision: expect.any(String) });
-        expect(composer.hasChoices).toBe(!native);
+        expect(composer).toMatchObject({ hasChoices: !native, pending: source !== "role" });
         expect(composer.recording).toEqual(full.recording);
         expect(composer.sessionModelRevision).toEqual(full.sessionModelRevision);
         expect(composer).not.toHaveProperty("accountSelection");
