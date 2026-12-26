@@ -55,7 +55,8 @@ const controlUiPerformanceBudgets = {
   // Separate start-up records for shared-token tabs (#232991): +177 B gzip, measured on the PR head over main 514b6a24, which had no overage.
   // New Notifications since the last visit: +1,290 B gzip, measured on the PR head over main 017fc930 (head 1,364,713 B), including 172 B for the list of kinds a visit marks seen; the badge must be right on first paint, and the seen-state module loads after boot.
   chatBootJsGzipBytes: 1_363_758 + 1_290,
-  newBootJsGzipBytes: 831_030,
+  // New Notifications since the last visit on the new-session page: +1,017 B gzip, measured in CI on the PR head over main e50fec61 (head 831,690 B); the same badge code as chat boot.
+  newBootJsGzipBytes: 831_030 + 1_017,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,
   startupCssGzipBytes: 50 * KIB,
