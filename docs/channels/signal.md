@@ -391,6 +391,8 @@ Keys live under `channels.signal`; most also work per account under `channels.si
 | `configWrites`                                                | boolean                                          | `true`           | Allow `/config set\|unset` writes                                                                   |
 | `responsePrefix`                                              | string                                           |                  | Reply prefix (also per account)                                                                     |
 
+A managed-native `url` on another port, including a root-path local proxy such as `http://127.0.0.1:8082`, stays the client endpoint and does not move the daemon onto that port. Set `httpPort` when the daemon should bind a non-default port. Remote, HTTPS, path-prefixed, and cross-family URLs stay independent. A URL that already addresses the daemon bind is updated when that bind is reallocated.
+
 ## Related
 
 - [Channels Overview](/channels) - all supported channels
