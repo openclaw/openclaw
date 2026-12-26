@@ -61,6 +61,19 @@ describe("directory config helpers", () => {
     expect(entries).toEqual(groups("team/a", "team/b"));
   });
 
+  it("matches queries against ids written in the other Unicode form", () => {
+    const composed = "#caf\u00e9";
+    const decomposed = "#cafe\u0301";
+    const map = { [composed]: {}, "#tea": {} };
+
+    expect(listDirectoryGroupEntriesFromMapKeys({ groups: map, query: decomposed })).toEqual(
+      groups(composed),
+    );
+    expect(
+      listDirectoryGroupEntriesFromMapKeys({ groups: { [decomposed]: {} }, query: composed }),
+    ).toEqual(groups(decomposed));
+  });
+
   it("returns empty when the inspected account is missing", () => {
     const entries = listInspectedDirectoryEntriesFromSources({
       cfg,

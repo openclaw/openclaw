@@ -17,11 +17,11 @@ export function applyDirectoryQueryAndLimit(
   ids: string[],
   params: { query?: string | null; limit?: number | null },
 ): string[] {
-  const q = normalizeLowercaseStringOrEmpty(params.query);
+  const q = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
   const limit = typeof params.limit === "number" && params.limit > 0 ? params.limit : undefined;
   const filtered: string[] = [];
   for (const id of ids) {
-    if (q && !normalizeLowercaseStringOrEmpty(id).includes(q)) {
+    if (q && !normalizeLowercaseStringOrEmpty(id).normalize("NFC").includes(q)) {
       continue;
     }
     filtered.push(id);
