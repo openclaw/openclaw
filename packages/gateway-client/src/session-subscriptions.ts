@@ -315,7 +315,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     retainFailedCleanup?: RetainFailedCleanup,
     recovery = true,
   ) {
-    const reset = entry.cleanupRequired?.initialHistory && entry.handles.size > 0;
+    const reset = entry.handles.size > 0 && entry.cleanupRequired?.initialHistory;
     const reconcile = async (retry = false): Promise<void> => {
       if (!reset || !entry.handles.size || entry.release || entry.pending.size || this.#retired) {
         return this.#release(entry, undefined, recovery);
@@ -326,14 +326,14 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       try {
         await Promise.all([retired, restored]);
       } catch (error) {
-        await restored;
         if (isSentTimeout(error)) {
-          return;
+          return restored;
         }
+        await Promise.allSettled([restored]);
         if (retry) {
           throw error;
         }
-        await reconcile(true);
+        return reconcile(true);
       }
     };
     return reconcile().catch((error: unknown) => {

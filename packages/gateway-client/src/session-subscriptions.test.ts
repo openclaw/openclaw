@@ -219,10 +219,7 @@ it.each([...sidebarPeers, "full", "full approvals", "live"])(
     for (const timeoutMs of [45_000, 14_500]) {
       const upgrade = coordinator.acquire("main", { ...viewer, opening: { timeoutMs } });
       await expect(upgrade).rejects.toMatchObject({ requestSent: true });
-      if (peer !== "busy narration" || timeoutMs === 14_500) {
-        expect.soft(observer).toEqual(original);
-        await vi.waitFor(() => expect(inflight.size).toBe(0));
-      }
+      await vi.waitFor(() => expect([observer, inflight.size]).toEqual([original, 0]));
       expect.soft(wire.mock.lastCall?.[2]).toMatchObject({ background: true, timeoutMs: 30_000 });
     }
     const joined = await coordinator.acquire("main", { mode: "narration" });
