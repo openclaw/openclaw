@@ -30,7 +30,7 @@ const updateSessionStoreMock = vi.fn();
 const callGatewayMock = vi.fn();
 const agentToolGatewayCallMock = vi.fn();
 const buildStatusMessageMock = vi.hoisted(() =>
-  vi.fn((_params?: unknown) => "OpenClaw\n🧠 Model: GPT-5.4"),
+  vi.fn((_params?: unknown): void | Promise<void> => undefined),
 );
 const getSessionStateVersionMock = vi.hoisted(() =>
   vi.fn((_sessionKey: string, _agentId: string) => 0),
@@ -153,7 +153,7 @@ function createCommandsStatusRuntimeModuleMock() {
         params.primaryModelLabelOverride ??
         (params.provider ? `${params.provider}/${params.model}` : params.model);
       await params.resolveDefaultThinkingLevel?.();
-      buildStatusMessageMock(params);
+      await buildStatusMessageMock(params);
       return `OpenClaw\n🧠 Model: ${primary}`;
     },
   };
@@ -623,7 +623,20 @@ describe("session_status tool", () => {
       expect.objectContaining({ method: "tools.effective" }),
     );
 
-    const result = await tool.execute("call-capabilities", { capabilities: true });
+    const rendering = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    buildStatusMessageMock.mockImplementationOnce(() => {
+      rendering.resolve();
+      return resume.promise;
+    });
+    const pending = tool.execute("call-capabilities", { capabilities: true });
+    await rendering.promise;
+    const requestedDuringRender = agentToolGatewayCallMock.mock.calls.some(
+      ([request]) => request.method === "tools.effective",
+    );
+    resume.resolve();
+    const result = await pending;
+    expect(requestedDuringRender).toBe(true);
     const text = (result.content?.[0] as { text?: string } | undefined)?.text ?? "";
     expect(agentToolGatewayCallMock).toHaveBeenCalledWith(
       expect.objectContaining({

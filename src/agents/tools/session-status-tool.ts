@@ -684,7 +684,7 @@ export function createSessionStatusTool(opts?: {
           const runModes = isLiveRunSession && modelRaw === undefined ? opts : undefined;
           const runFastMode = runModes?.requesterFastMode;
           const input = opts?.inputProvenance ?? opts?.recordedInputProvenance;
-          const statusText = await status.buildStatusText({
+          const statusTextPromise = status.buildStatusText({
             cfg,
             agentId,
             fallbackSessionEntry: scopedResolved.entry,
@@ -731,6 +731,16 @@ export function createSessionStatusTool(opts?: {
             ...(providerForCard ? {} : { modelAuthOverride: undefined }),
             includeTranscriptUsage: true,
           });
+          const [statusText, capabilities] = await Promise.all([
+            statusTextPromise,
+            includeCapabilities
+              ? resolveSessionCapabilities({
+                  callGateway: gatewayCall,
+                  agentId,
+                  sessionKey: normalizeVisibilityTargetSessionKey(scopedResolved.key, agentId),
+                })
+              : undefined,
+          ]);
           const resultOverrideProvider = statusSessionEntry.providerOverride?.trim();
           const resultOverrideModel = statusSessionEntry.modelOverride?.trim();
           const routeDetails = buildSessionStatusRouteDetails({
@@ -752,13 +762,6 @@ ${JSON.stringify(routeDetails)}
               : undefined;
           const stateChanges = rawStateChanges
             ? compactSessionStateChanges(rawStateChanges)
-            : undefined;
-          const capabilities = includeCapabilities
-            ? await resolveSessionCapabilities({
-                callGateway: gatewayCall,
-                agentId,
-                sessionKey: normalizeVisibilityTargetSessionKey(scopedResolved.key, agentId),
-              })
             : undefined;
           const extraBlocks = [
             routeContextText,
