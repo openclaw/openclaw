@@ -15,6 +15,7 @@ import {
 import { findUiSessionRow, sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import {
   buildAgentMainSessionKey,
+  isUiGlobalSessionKey,
   normalizeAgentId,
   resolveUiConfiguredMainKey,
   resolveUiConversationIdentity,
@@ -409,26 +410,30 @@ export function createAssistantPanel(
     );
   }
 
-  const presentedPanes = () => (getContext() && props.getPresentedChatPanes?.()) || [];
+  const splitLayout = () =>
+    sheet || narrowSplit.matches ? undefined : getContext()?.theme?.settings.chatSplitLayout;
 
   function splitPaneHidesChat(): boolean {
-    return presentedPanes().length > 1 && primaryPane()?.conversationHidden === true;
+    return splitLayout() !== undefined && primaryPane()?.conversationHidden === true;
   }
 
   function homePane(): ChatPaneElement | undefined {
-    return presentedPanes().find(
-      (pane) =>
-        !pane.conversationHidden &&
-        matchesTarget("home", pane.sessionKey ?? "", pane.agentId ?? props.pageAgentId),
-    );
+    if (!getContext() || !isSessionRouteId(props.pageRouteId)) {
+      return undefined;
+    }
+    return props
+      .getPresentedChatPanes?.()
+      .find(
+        (pane) =>
+          !pane.conversationHidden &&
+          matchesTarget("home", pane.sessionKey ?? "", pane.agentId ?? props.pageAgentId),
+      );
   }
 
   function homeOpeningInSplit(): boolean {
-    const layout = getContext()?.theme?.settings.chatSplitLayout;
+    const layout = splitLayout();
     return (
       layout !== undefined &&
-      !sheet &&
-      !narrowSplit.matches &&
       isSessionRouteId(props.pageRouteId) &&
       !props.pageRouteFailed &&
       props.getPresentedChatPanes?.().length === 0 &&
@@ -436,6 +441,7 @@ export function createAssistantPanel(
         column.panes.some(
           (pane) =>
             pane.id !== layout.activePaneId &&
+            !isUiGlobalSessionKey(pane.sessionKey) &&
             matchesTarget("home", pane.sessionKey, props.pageAgentId),
         ),
       )

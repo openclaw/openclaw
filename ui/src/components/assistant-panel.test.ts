@@ -153,6 +153,14 @@ async function restoreHomePanel() {
 function researchAgents(workspace: string) {
   return [{ id: "main" }, { id: "research", workspace }];
 }
+const homeSplit = {
+  activePaneId: "p1",
+  columnWeights: [0.5, 0.5],
+  columns: [
+    { id: "c1", paneWeights: [1], panes: [{ id: "p1", sessionKey: "agent:main:task" }] },
+    { id: "c2", paneWeights: [1], panes: [{ id: "p2", sessionKey: "agent:main:home" }] },
+  ],
+};
 describe("assistant panel", () => {
   beforeEach(() => {
     preserveDocumentStyle();
@@ -333,6 +341,7 @@ describe("assistant panel", () => {
       document.body.dispatchEvent(new Event(CHAT_PANE_LIFECYCLE_CHANGED_EVENT));
       await panel.updateComplete;
     };
+    Object.assign(context, { theme: { settings: { chatSplitLayout: homeSplit } } });
     await openHome(panel);
     expect(home(panel)?.sessionKey).toBe(main.sessionKey);
 
@@ -346,10 +355,16 @@ describe("assistant panel", () => {
       expect(home(panel)).toBeNull();
     }
 
+    await update(panel, { pageRouteId: "appearance" });
+    expect(home(panel)?.sessionKey).toBe(main.sessionKey);
+    await update(panel, { pageRouteId: "chat" });
+    expect(home(panel)).toBeNull();
+
     main.conversationHidden = true;
-    for (const pane of [main, work]) {
-      primary = pane;
-      await update(panel, { pageSessionKey: pane.sessionKey });
+    for (const [pane, ...others] of [[main, work], [main], [work, main]]) {
+      primary = pane!;
+      await update(panel, { pageSessionKey: pane!.sessionKey });
+      await show(pane!, ...others);
       expect(home(panel)?.sessionKey).toBe(main.sessionKey);
     }
     main.conversationHidden = false;
@@ -374,15 +389,7 @@ describe("assistant panel", () => {
     });
     await openHome(panel);
     expect(panel.assistantPanelOpen).toBe(true);
-    const chatSplitLayout = {
-      activePaneId: "p1",
-      columnWeights: [0.5, 0.5],
-      columns: [
-        { id: "c1", paneWeights: [1], panes: [{ id: "p1", sessionKey: "agent:main:task" }] },
-        { id: "c2", paneWeights: [1], panes: [{ id: "p2", sessionKey: "agent:main:home" }] },
-      ],
-    };
-    Object.assign(context, { theme: { settings: { chatSplitLayout } } });
+    Object.assign(context, { theme: { settings: { chatSplitLayout: homeSplit } } });
     await update(panel, { getPresentedChatPanes: () => [] });
     expect(panel.assistantPanelOpen).toBe(false);
     await update(panel, { pageRouteId: "appearance" });
