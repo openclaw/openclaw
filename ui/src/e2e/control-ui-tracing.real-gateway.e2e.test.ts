@@ -23,6 +23,7 @@ const prompt = "control-ui-tracing-private-prompt";
 const replyDelayMs = 1_500;
 const longTaskMs = 150;
 const errorMarker = "control-ui-tracing-browser-error";
+const errorType = "ControlUiSendProbeError";
 let instance: OpenClawTestInstance;
 let receiver: ReturnType<typeof startLocalOtlpReceiver>;
 
@@ -189,8 +190,6 @@ suite.define(() => {
         const { pane, composer } = chatControls(page);
         const replies = pane.locator(".chat-bubble").getByText("pong", { exact: true });
         await replies.first().waitFor({ timeout: 60_000 });
-        // A reply can render while history is still loading. Wait for an idle chat and tracing
-        // so Enter starts its own turn instead of queueing behind session startup.
         await page.waitForFunction(() => {
           const chat = document.querySelector<HTMLElement & { state?: ChatState }>(
             "openclaw-chat-pane.chat-pane-cache__pane--active",
@@ -217,110 +216,126 @@ suite.define(() => {
               injectedErrorAtMs = Date.now();
             }),
           page.evaluate(
-            ({ message, busyMs }) => {
+            ({ message, type, busyMs }) => {
               setTimeout(() => {
                 const until = performance.now() + busyMs;
                 let now = performance.now();
                 while (now < until) {
                   now = performance.now();
                 }
-                throw new Error(message);
+                const error = new Error(message);
+                error.name = type;
+                throw error;
               }, 0);
             },
-            { message: errorMarker, busyMs: longTaskMs },
+            { message: errorMarker, type: errorType, busyMs: longTaskMs },
           ),
         ]);
         releaseSendAck();
         await replies.nth(1).waitFor({ timeout: 60_000 });
         holdProbes = false;
 
-        // An unrelated browser error can arrive first. Follow the request held after Enter.
-        const sent = expectDefined(
-          parseDiagnosticTraceparent(send?.traceparent),
-          "Enter chat.send traceparent",
-        );
-        const readTrace = () => findSendTrace(receiver.capturedSpans, sent.traceId);
-        await expect
-          .poll(readTrace, { timeout: 30_000 })
-          .toBeDefined()
-          .catch((error: unknown) => {
-            const errors = receiver.capturedLogRecords.filter((record) => record.body === "Error");
-            const sendRpcs = receiver.capturedSpans.filter(
-              (span) => span.name === "gateway.rpc chat.send",
-            );
-            const traceIds = new Set(
-              [
-                sent.traceId,
-                ...errors.slice(0, 8).map((record) => record.traceId),
-                ...sendRpcs.slice(-8).map((span) => span.traceId),
-              ].filter(
-                (traceId): traceId is string => typeof traceId === "string" && traceId.length > 0,
-              ),
-            );
-            const spans = receiver.capturedSpans.filter(
-              (span) =>
-                traceIds.has(span.traceId ?? "") &&
-                (span.name === "ui.keydown" ||
-                  span.name === "ui.click" ||
-                  span.name === "gateway.rpc chat.send" ||
-                  span.name === "ui.chat.reply" ||
-                  span.name.startsWith("openclaw.gateway.rpc")),
-            );
-            process.stderr.write(
-              `${JSON.stringify({
-                traceJoinFailure: {
-                  pageClosed: page.isClosed(),
-                  elapsedMs: Date.now() - observationStartedAt,
-                  ackReadyAtMs,
-                  injectedErrorAtMs,
-                  sendTraceId: sent.traceId,
-                  errorLogCount: errors.length,
-                  errors: errors.slice(0, 8).map((record) => ({
-                    traceId: record.traceId,
-                    spanId: record.spanId,
-                    complete: Boolean(findSendTrace(receiver.capturedSpans, record.traceId)),
-                  })),
-                  relevantSpanCount: spans.length,
-                  spans: spans.slice(-96).map((span) => ({
-                    name: span.name,
-                    traceId: span.traceId,
-                    spanId: span.spanId,
-                    parentSpanId: span.parentSpanId,
-                    startTimeMs: span.startTimeMs,
-                    endTimeMs: span.endTimeMs,
-                  })),
-                  recent: receiver.recentTraceSummary(),
-                },
-              })}\n`,
-            );
-            throw error;
+        const sent = parseDiagnosticTraceparent(send?.traceparent);
+        const readTrace = () => {
+          const exception = receiver.capturedLogRecords.find((record) => record.body === errorType);
+          if (!exception) {
+            return undefined;
+          }
+          const trace = findSendTrace(receiver.capturedSpans, sent?.traceId ?? exception.traceId);
+          return trace && { ...trace, exception };
+        };
+        try {
+          await expect
+            .poll(readTrace, {
+              timeout: 30_000,
+              message: sent
+                ? "Expected the injected error and linked Enter send spans"
+                : "Missing or invalid traceparent on the Enter chat.send request",
+            })
+            .toBeDefined();
+          const { interaction, rpc, server, reply, exception } = expectDefined(
+            readTrace(),
+            "Enter send trace",
+          );
+          expect(sent, "Enter chat.send traceparent").toMatchObject({
+            traceId: rpc.traceId,
+            spanId: rpc.spanId,
           });
-        const { interaction, rpc, server, reply } = expectDefined(readTrace(), "Enter send trace");
-        expect(rpc.spanId).toBe(sent.spanId);
-        await expect
-          .poll(
-            () =>
-              receiver.capturedLogRecords
-                .filter((record) => record.body === "Error" && record.traceId === sent.traceId)
-                .map((record) => record.spanId),
-            { timeout: 30_000 },
-          )
-          .toContain(interaction.spanId);
-        expect(interaction).toMatchObject({ name: "ui.keydown", parent: false });
-        expect(interaction.serviceName).toMatch(/-control-ui$/u);
-        expect(rpc.traceId).toBe(interaction.traceId);
-        expect(server.traceId).toBe(interaction.traceId);
-        expect(server.serviceName).not.toMatch(/-control-ui$/u);
-        expect(Number(interaction.attributes["ui.longtask.count"])).toBeGreaterThan(0);
-        expect(Number(interaction.attributes["ui.longtask.max_ms"])).toBeGreaterThanOrEqual(
-          longTaskMs - 10,
-        );
-        expect(reply).toMatchObject({
-          traceId: interaction.traceId,
-          statusCode: 0,
-          attributes: { "ui.chat.outcome": "first_output" },
-        });
-        expect(reply.endTimeMs! - reply.startTimeMs!).toBeGreaterThanOrEqual(replyDelayMs);
+          expect(exception).toMatchObject({
+            traceId: interaction.traceId,
+            spanId: interaction.spanId,
+          });
+          expect(interaction).toMatchObject({ name: "ui.keydown", parent: false });
+          expect(interaction.serviceName).toMatch(/-control-ui$/u);
+          expect(rpc.traceId).toBe(interaction.traceId);
+          expect(server.traceId).toBe(interaction.traceId);
+          expect(server.serviceName).not.toMatch(/-control-ui$/u);
+          expect(Number(interaction.attributes["ui.longtask.count"])).toBeGreaterThan(0);
+          expect(Number(interaction.attributes["ui.longtask.max_ms"])).toBeGreaterThanOrEqual(
+            longTaskMs - 10,
+          );
+          expect(reply).toMatchObject({
+            traceId: interaction.traceId,
+            statusCode: 0,
+            attributes: { "ui.chat.outcome": "first_output" },
+          });
+          expect(reply.endTimeMs! - reply.startTimeMs!).toBeGreaterThanOrEqual(replyDelayMs);
+        } catch (error) {
+          const errors = receiver.capturedLogRecords.filter(
+            (record) => record.body === errorType || record.body === "Error",
+          );
+          const sendRpcs = receiver.capturedSpans.filter(
+            (span) => span.name === "gateway.rpc chat.send",
+          );
+          const traceIds = new Set(
+            [
+              sent?.traceId,
+              ...errors.slice(-8).map((record) => record.traceId),
+              ...sendRpcs.slice(-8).map((span) => span.traceId),
+            ].filter(
+              (traceId): traceId is string => typeof traceId === "string" && traceId.length > 0,
+            ),
+          );
+          const spans = receiver.capturedSpans.filter(
+            (span) =>
+              traceIds.has(span.traceId ?? "") &&
+              (span.name === "ui.keydown" ||
+                span.name === "ui.click" ||
+                span.name === "gateway.rpc chat.send" ||
+                span.name === "ui.chat.reply" ||
+                span.name.startsWith("openclaw.gateway.rpc")),
+          );
+          process.stderr.write(
+            `${JSON.stringify({
+              traceJoinFailure: {
+                pageClosed: page.isClosed(),
+                elapsedMs: Date.now() - observationStartedAt,
+                ackReadyAtMs,
+                injectedErrorAtMs,
+                sendTraceId: sent?.traceId ?? null,
+                sendSpanId: sent?.spanId ?? null,
+                errorLogCount: errors.length,
+                errors: errors.slice(-8).map((record) => ({
+                  injected: record.body === errorType,
+                  traceId: record.traceId,
+                  spanId: record.spanId,
+                  complete: Boolean(findSendTrace(receiver.capturedSpans, record.traceId)),
+                })),
+                relevantSpanCount: spans.length,
+                spans: spans.slice(-96).map((span) => ({
+                  name: span.name,
+                  traceId: span.traceId,
+                  spanId: span.spanId,
+                  parentSpanId: span.parentSpanId,
+                  startTimeMs: span.startTimeMs,
+                  endTimeMs: span.endTimeMs,
+                })),
+                recent: receiver.recentTraceSummary(),
+              },
+            })}\n`,
+          );
+          throw error;
+        }
 
         await expect
           .poll(
