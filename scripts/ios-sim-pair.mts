@@ -59,13 +59,23 @@ function run(command: string, args: string[], step?: string): string {
     maxBuffer: 64 * 1024 * 1024,
   });
   if (result.error || result.status !== 0) {
-    const detail = step
-      ? stepError(result.stdout ?? "") || stepError(result.stderr ?? "")
-      : result.stderr || result.stdout;
+    let detail: string | undefined = result.stderr || result.stdout;
+    if (step) {
+      detail =
+        command === "node"
+          ? result.stderr?.trim().split("\n")[0]
+          : stepError(result.stdout ?? "") || stepError(result.stderr ?? "");
+    }
     const cause = result.error?.message || detail || `exit ${result.status ?? result.signal}`;
     const safeCause = setupCode ? cause.replaceAll(setupCode, "[redacted]") : cause;
+    const prefix =
+      mobileBuildEnv === process.env ? "" : 'TMPDIR="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" ';
+    const recovery =
+      command === "mobilebuildmcp" && safeCause.startsWith("Daemon auto-start failed")
+        ? `\nTry: ${prefix}mobilebuildmcp daemon start`
+        : "";
     fail(
-      `${command} ${args.slice(0, 2).join(" ")} failed${step ? ` at ${step}` : ""}: ${safeCause}`,
+      `${command} ${args.slice(0, 2).join(" ")} failed${step ? ` at ${step}` : ""}: ${safeCause}${recovery}`,
     );
   }
   return result.stdout;

@@ -22,9 +22,11 @@ afterEach(() => {
 });
 
 function pairing(
-  destination: "direct" | "success" | "offline" | "noIntro" | "typeError" | "rawOutput",
+  destination: "direct" | "success" | "offline" | "noIntro" | "typeError" | "rawOutput" | "qrError",
+  userTemp = "/var/folders/test/T/",
 ) {
   vi.stubEnv("IOS_SIM", undefined);
+  vi.stubEnv("MOBILEBUILDMCP_SOCKET", undefined);
   nodeProcess.argv = ["node", "pair", "--app", "."];
   vi.spyOn(process, "exit").mockImplementation(() => {
     throw new Error("pair failed");
@@ -42,10 +44,18 @@ function pairing(
   const ok = (stdout = "") => ({ status: 0, stdout });
   const uiTmpDirs = new Set<string | undefined>();
   spawn.mockImplementation((command: string, args: string[], opts?: SpawnSyncOptions) => {
-    if (command === "getconf") {
-      return ok("/var/folders/test/T/\n");
+    if (command === "/usr/bin/getconf") {
+      return ok(`${userTemp}\n`);
     }
     if (command === "node") {
+      if (args.includes("qr") && destination === "qrError") {
+        return {
+          status: 1,
+          stdout: "private-fixture",
+          stderr:
+            'Pairing setup requires gateway.auth.mode "token" or "password"; current mode is "none".',
+        };
+      }
       return ok(args.includes("qr") ? "private-fixture" : "19031");
     }
     if (command === "xcrun" && args[1] === "create") {
@@ -169,10 +179,12 @@ it("fails instead of accepting a disabled composer behind onboarding", async () 
 });
 
 it("reports the step and daemon error without echoing UI output and deletes its simulator", async () => {
+  vi.stubEnv("TMPDIR", `/tmp/${"a".repeat(90)}`);
+  vi.stubEnv("TEMP", process.env.TMPDIR);
   const pair = pairing("noIntro");
   await expect(pair.run()).rejects.toThrow("pair failed");
   expect(pair.error).toHaveBeenCalledWith(
-    "ios:sim:pair: mobilebuildmcp ui-automation wait-for-ui failed at Continue: Daemon auto-start failed: connect EINVAL",
+    'ios:sim:pair: mobilebuildmcp ui-automation wait-for-ui failed at Continue: Daemon auto-start failed: connect EINVAL\nTry: TMPDIR="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" mobilebuildmcp daemon start',
   );
   expect(spawn).toHaveBeenCalledWith("xcrun", ["simctl", "delete", "sim"]);
 });
@@ -190,5 +202,24 @@ it("keeps an unrecognized one-line snapshot out of the failed step", async () =>
   await expect(pair.run()).rejects.toThrow("pair failed");
   expect(pair.error).toHaveBeenCalledWith(
     "ios:sim:pair: mobilebuildmcp ui-automation wait-for-ui failed at Continue: exit 1",
+  );
+});
+
+it.each(["", `/tmp/${"a".repeat(90)}`])(
+  "stops before pairing when the macOS temporary directory is unusable: %s",
+  async (dir) => {
+    vi.stubEnv("TMPDIR", `/tmp/${"a".repeat(90)}`);
+    vi.stubEnv("TEMP", process.env.TMPDIR);
+    const pair = pairing("direct", dir);
+    await expect(pair.run()).rejects.toThrow("short private temporary directory");
+    expect(pair.uiTmpDirs.size).toBe(0);
+  },
+);
+
+it("preserves the QR command's plain auth diagnostic without its stdout", async () => {
+  const pair = pairing("qrError");
+  await expect(pair.run()).rejects.toThrow("pair failed");
+  expect(pair.error).toHaveBeenCalledWith(
+    'ios:sim:pair: node openclaw.mjs --profile failed at setup code: Pairing setup requires gateway.auth.mode "token" or "password"; current mode is "none".',
   );
 });
