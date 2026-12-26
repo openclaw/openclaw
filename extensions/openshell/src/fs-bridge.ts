@@ -578,6 +578,7 @@ function hasNativeFsPath(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false;
   }
+  // SAFETY: Native Node filesystem errors may expose an optional path field; only its string value is inspected.
   const pathValue = (error as unknown as { path?: unknown }).path;
   return typeof pathValue === "string" && pathValue.length > 0;
 }
