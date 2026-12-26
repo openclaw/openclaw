@@ -126,12 +126,7 @@ export function* copyPluginRecoveryFiles(
               return false;
             }
           }
-          if (
-            writeSmall &&
-            entry.isFile() &&
-            entry.size > 0 &&
-            entry.size <= SMALL_SOURCE_COPY_BYTES
-          ) {
+          if (writeSmall && entry.isFile() && entry.size <= SMALL_SOURCE_COPY_BYTES) {
             writeSmall = tryWriteFile(from, to, entry);
             return !writeSmall;
           }

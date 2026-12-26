@@ -88,18 +88,18 @@ it.runIf(process.platform === "linux").each([
   const root = fs.realpathSync(temp.make("plugin-recovery-copy-files-"));
   const boundary = path.join(root, "plugin");
   const destination = path.join(root, "copy");
-  const files: Array<[string, number]> = [
-    ["bin/run.js", 0o700],
-    ["bin/tool.js", writes ? 0o600 : 0o2750],
-    ["index.js", 0o600],
+  const files: Array<[string, number, string]> = [
+    ["bin/run.js", 0o700, "run"],
+    ["bin/tool.js", writes ? 0o600 : 0o2750, "tool"],
+    ["empty.js", 0o600, ""],
+    ["index.js", 0o600, "index"],
   ];
   fs.mkdirSync(path.join(boundary, "bin"), { recursive: true });
   fs.mkdirSync(destination);
-  for (const [name, mode] of files) {
-    fs.writeFileSync(path.join(boundary, name), name);
+  for (const [name, mode, content] of files) {
+    fs.writeFileSync(path.join(boundary, name), content);
     fs.chmodSync(path.join(boundary, name), mode);
   }
-  fs.writeFileSync(path.join(boundary, "empty.js"), "");
   const fchmod = vi.spyOn(fs, "fchmodSync");
   const reads = mockMounts(mounts);
   const steps = copyPluginRecoveryFiles(
@@ -123,13 +123,11 @@ it.runIf(process.platform === "linux").each([
   }
 
   const names = files.map(([name]) => name);
-  expect(leftToTreeCopy.toSorted()).toEqual(
-    ["", "bin", "empty.js", ...(writes ? [] : names)].toSorted(),
-  );
+  expect(leftToTreeCopy.toSorted()).toEqual(["", "bin", ...(writes ? [] : names)]);
   expect(fchmod).not.toHaveBeenCalled();
-  for (const [name, mode] of files) {
+  for (const [name, mode, content] of files) {
     const copy = path.join(destination, name);
-    expect(fs.readFileSync(copy, "utf8")).toBe(name);
+    expect(fs.readFileSync(copy, "utf8")).toBe(content);
     expect(fs.statSync(copy).mode & 0o7777).toBe(mode);
   }
   expect(reads.filter((file) => file === "/proc/self/mountinfo")).toHaveLength(1);
