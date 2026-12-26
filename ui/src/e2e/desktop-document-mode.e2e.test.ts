@@ -22,7 +22,12 @@ import {
   openChatSidePanelType,
 } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { createRfbRawFrame, installScriptedRfbServer } from "./desktop-rfb-test-support.ts";
+import {
+  createRfbClipboardProvide,
+  createRfbRawFrame,
+  installScriptedRfbServer,
+} from "./desktop-rfb-test-support.ts";
+import { canvasPixel } from "./panel-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "desktop document mode",
@@ -160,7 +165,6 @@ async function startDesktopDocument(page: Page, route: string, options: DesktopO
   const panel = page.locator("openclaw-desktop-panel");
   await panel.waitFor({ state: "attached" });
   const inventoryRequest = await gateway.waitForRequest(inventoryMethod);
-  await installDesktopClientFake(panel);
   return { gateway, panel, inventoryMethod, inventoryRequest };
 }
 
@@ -170,6 +174,7 @@ async function openDesktopDocument(
   { environments = [gatewayEnvironment], ...options }: DesktopOptions = {},
 ) {
   const document = await startDesktopDocument(page, route, options);
+  await installDesktopClientFake(document.panel);
   await document.gateway.setMethodResponse("environments.list", { environments });
   if (document.inventoryMethod === "environments.status") {
     const params = document.inventoryRequest.params;
@@ -861,6 +866,7 @@ suite.define(() => {
               : undefined,
           },
         );
+        await installDesktopClientFake(panel);
         await gateway.rejectDeferred("environments.status", {
           code: "UNAVAILABLE",
           message: "desktop inventory is temporarily unavailable",
@@ -888,6 +894,7 @@ suite.define(() => {
         page,
         "focus/desktop/source/" + encodeURIComponent(target),
       );
+      await installDesktopClientFake(panel);
       expect((await gateway.waitForRequest("environments.status")).params).toEqual({
         environmentId: target,
       });
@@ -1206,18 +1213,44 @@ suite.define(() => {
     },
   );
 
-  it("applies the optional control segment as the initial control request", async () => {
-    for (const [route, expected] of [
-      ["focus/desktop/source/gateway", false],
-      ["focus/desktop/control/source/gateway", true],
-    ] as const) {
+  it.each([
+    { route: "focus/desktop/source/gateway", control: false, formats: ["text"] },
+    {
+      route: "focus/desktop/control/source/gateway",
+      control: true,
+      formats: ["unsupported", "text"],
+    },
+  ] as const)(
+    "honors initial control=$control and renders the next frame after clipboard updates",
+    async ({ route, control, formats }) => {
       await suite.withPage(desktopContextOptions, async ({ page }) => {
-        const { gateway } = await openDesktopDocument(page, route, {
-          desktopObserve: observe(`control-${String(expected)}`, expected),
+        const { gateway, panel } = await startDesktopDocument(page, route, {
+          desktopObserve: observe("clipboard", control),
         });
-        const request = await gateway.waitForRequest("desktop.observe");
-        expect(request.params).toEqual({ source: { kind: "host" }, control: expected });
+        const peer = await installScriptedRfbServer(page);
+        await gateway.resolveDeferred("environments.status", gatewayEnvironment);
+        await expectObserve(gateway, "gateway", control);
+        const canvas = panel.locator(".desktop-surface canvas");
+        await expect.poll(() => canvasPixel(canvas)).toEqual([3, 5, 7, 255]);
+        const copy = button(panel, "Copy to my computer");
+        let red = 24;
+        for (const format of formats) {
+          const provide = createRfbClipboardProvide(format);
+          for (const fragmented of [false, true]) {
+            const frame = createRfbRawFrame();
+            // Each delivery needs a distinct pixel so a stale frame cannot satisfy the wait.
+            red += 1;
+            frame[16] = red;
+            await peer.send(
+              fragmented ? [...provide.map((byte) => [byte]), frame] : [[...provide, ...frame]],
+            );
+            await expect.poll(() => canvasPixel(canvas)).toEqual([red, 180, 160, 255]);
+            await expect.poll(() => copy.isVisible()).toBe(control && format === "text");
+          }
+        }
+        expect(await peer.events()).toEqual(["authenticated:1"]);
+        await expectRequests(gateway, { "desktop.observe": 1 });
       });
-    }
-  });
+    },
+  );
 });
