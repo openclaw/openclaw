@@ -85,6 +85,8 @@ export type CliBackendPreparedExecution = {
   beforeExecution?: () => Promise<void>;
   cleanup?: () => Promise<void>;
   toolAvailabilityEnforced?: true;
+  /** The CLI session ends with this run and cannot be resumed; OpenClaw supplies the history. */
+  singleUseSession?: true;
   /** @deprecated Use executeV2 to receive host-owned native worktree admission. */
   execute?: CliBackendExecute;
   executeV2?: CliBackendExecuteV2;

@@ -350,6 +350,9 @@ OpenClaw tool names. Declare how the backend enforces it:
 - `toolAvailabilityEnforcement: "prepare-execution"` requires `prepareExecution`.
   The hook must stage an exact per-run policy and return
   `toolAvailabilityEnforced: true`; otherwise launch is blocked.
+  If the run's native session is deleted with that policy, also return
+  `singleUseSession: true`. OpenClaw then starts a new native session for each turn
+  and supplies the chat history.
 
 Runtime caps such as cron `toolsAllow` disable native tools. A backend without a
 complete declared enforcement path fails before execution.

@@ -1339,11 +1339,12 @@ async function prepareCliRunContextWithinReadFence(
       savedAuthProfileIds.has(effectiveAuthProfileId)
         ? { prepareCredentialUse: createCliCredentialUseCheck(effectiveAuthProfileId, agentDir) }
         : {}),
-      backend: isSideQuestion
-        ? { ...processPerTurnBackend, sessionMode: "none" as const }
-        : params.disableCliLiveSession
-          ? processPerTurnBackend
-          : preparedBackend.backend,
+      backend:
+        isSideQuestion || preparedExecution?.singleUseSession
+          ? { ...processPerTurnBackend, sessionMode: "none" as const }
+          : params.disableCliLiveSession
+            ? processPerTurnBackend
+            : preparedBackend.backend,
       ...(preparedExecution?.clearEnv ? { resetEnv: preparedExecution.clearEnv } : {}),
       ...(params.skillsSnapshot && !params.controlOperation
         ? {
@@ -1567,7 +1568,9 @@ async function prepareCliRunContextWithinReadFence(
       : builtSystemPrompt;
     const freshFork = !reusableCliSessionId && sessionEntryForkedFromParent(params.sessionEntry);
     const allowRawTranscriptReseed =
-      backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true || freshFork;
+      backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true ||
+      preparedExecution?.singleUseSession === true ||
+      freshFork;
     const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
     const historyIdentity = { credential: authCredential, preparedBackend: preparedBackendFinal };
     const forkSource =

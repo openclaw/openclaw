@@ -294,6 +294,7 @@ describe("google gemini cli backend auth bridge", () => {
         const preparedHome = prepared?.env?.GEMINI_CLI_HOME ?? "";
         try {
           expect(prepared?.toolAvailabilityEnforced).toBe(true);
+          expect(prepared?.singleUseSession).toBe(true);
           await stageGeminiPreparedExecution(prepared);
           const systemSettingsPath = prepared?.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
           expect(systemSettingsPath).toBeTruthy();

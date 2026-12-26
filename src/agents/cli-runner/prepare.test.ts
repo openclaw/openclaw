@@ -4049,6 +4049,44 @@ describe("prepareCliRunContext", () => {
     );
   });
 
+  it.each([true, undefined])("replays history when singleUseSession is %s", async (singleUse) => {
+    await withAuthenticatedHistory("google-gemini-cli", async (prepare) => {
+      fixture.appendTranscript({
+        id: "msg-single-use-1",
+        parentId: null,
+        timestamp: new Date(1).toISOString(),
+        message: makeUserMessage("earlier limited context", 1),
+      });
+      setCliBackendForPrepareTest({
+        id: "google-gemini-cli",
+        pluginId: "google",
+        modelProvider: "google",
+        sessionMode: "existing",
+        prepareExecution: async () => ({ singleUseSession: singleUse }),
+      });
+
+      const context = await prepare({
+        sessionKey: "agent:main:main",
+        prompt: "limited follow-up",
+        provider: "google-gemini-cli",
+        model: "gemini-3.1-pro-preview",
+        cliSessionId: "deleted-gemini-sid",
+      });
+
+      if (singleUse) {
+        expect(context.reusableCliSession).toEqual({ mode: "none" });
+        expect(context.preparedBackend.backend.sessionMode).toBe("none");
+        expect(context.openClawHistoryPrompt).toContain("earlier limited context");
+      } else {
+        expect(context.reusableCliSession).toEqual({
+          mode: "reuse",
+          sessionId: "deleted-gemini-sid",
+        });
+        expect(context.openClawHistoryPrompt).toBeUndefined();
+      }
+    });
+  });
+
   it("keeps a warm claude-cli binding when its managed stdio child is still live", async () => {
     await withAuthenticatedHistory("claude-cli", async (prepare) => {
       const { dir } = fixture.session;
