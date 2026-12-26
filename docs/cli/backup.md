@@ -291,6 +291,9 @@ Run it with the Gateway's state directory. It does not run or check the backup j
 
 `create` and `--dry-run` fail if the config or an `$include` file is not valid JSON5. Copy the file that the error names to a safe place, fix it, run `openclaw config validate`, and retry.
 
+An invalid audit recovery journal blocks backup creation. Preserve the raw archive
+and recovery sidecars, restore the journal from a trusted copy, then retry the backup.
+
 ## Size and performance
 
 - Workspaces take the most space. Use `--no-include-workspace` for a smaller archive.
