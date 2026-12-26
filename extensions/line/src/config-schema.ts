@@ -39,7 +39,7 @@ const LineCommonConfigSchemaBase = z.object({
   responsePrefix: z.string().optional(),
   replyToMode: LineReplyToModeSchema.optional(),
   streaming: ChannelDeliveryStreamingConfigSchema.optional(),
-  textChunkLimit: z.number().int().positive().optional(),
+  textChunkLimit: z.number().int().min(2).optional(),
   mediaMaxMb: z.number().optional(),
   webhookPath: z.string().optional(),
   threadBindings: ThreadBindingsSchema.optional(),
@@ -71,7 +71,7 @@ export const LineChannelConfigSchema = buildChannelConfigSchema(LineConfigSchema
   uiHints: {
     textChunkLimit: {
       label: "LINE Text Chunk Limit",
-      help: "Maximum characters per text message. Defaults to 5000. Larger values still split at 5000.",
+      help: "Maximum UTF-16 code units per text message. Minimum: 2 so a surrogate pair fits. Defaults to 5000; larger values still split at 5000.",
     },
     joinIntro: {
       label: "LINE Group Join Introduction",

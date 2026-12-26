@@ -151,3 +151,22 @@ it("keeps a code-led paragraph separate after wrapping oversized prose", async (
     ],
   ]);
 });
+
+it.each([
+  ["length", "😀", ["😀"]],
+  ["newline", "😀", ["😀"]],
+  ["length", "a😀😀b", ["a", "😀", "😀", "b"]],
+  ["newline", "a😀😀b", ["a", "😀", "😀", "b"]],
+] as const)(
+  "keeps %s-mode text %s intact at the two-unit minimum",
+  async (mode, source, expected) => {
+    const batches = await deliverToLoopback(source, mode, 2);
+    expect(batches).toEqual([expected.map((text) => ({ type: "text", text }))]);
+    expect(
+      batches
+        .flat()
+        .map(({ text }) => text)
+        .join(""),
+    ).toBe(source);
+  },
+);

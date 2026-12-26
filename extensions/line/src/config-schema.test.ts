@@ -17,16 +17,22 @@ describe("LineConfigSchema", () => {
     });
   });
 
-  it("accepts positive text limits at both scopes without changing the saved values", () => {
-    const config = { textChunkLimit: 8000, accounts: { work: { textChunkLimit: 32 } } };
-    expect(LineConfigSchema.parse(config)).toMatchObject(config);
-  });
+  it.each([2, 8000])(
+    "accepts a text limit of %s at both scopes without changing saved values",
+    (textChunkLimit) => {
+      const config = { textChunkLimit, accounts: { work: { textChunkLimit } } };
+      expect(LineConfigSchema.parse(config)).toMatchObject(config);
+    },
+  );
 
-  it.each([0, -1, 1.5])("rejects an invalid text limit of %s at either scope", (textChunkLimit) => {
-    for (const config of [{ textChunkLimit }, { accounts: { work: { textChunkLimit } } }]) {
-      expect(LineConfigSchema.safeParse(config).success).toBe(false);
-    }
-  });
+  it.each([0, -1, 1, 1.5])(
+    "rejects an invalid text limit of %s at either scope",
+    (textChunkLimit) => {
+      for (const config of [{ textChunkLimit }, { accounts: { work: { textChunkLimit } } }]) {
+        expect(LineConfigSchema.safeParse(config).success).toBe(false);
+      }
+    },
+  );
 
   it('rejects dmPolicy="open" without wildcard allowFrom', () => {
     const result = LineConfigSchema.safeParse({

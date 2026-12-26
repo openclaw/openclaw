@@ -114,7 +114,7 @@ When the bot joins an allowed group or multi-person room, it posts one introduct
 
 ## Message behavior
 
-- Text messages split at 5,000 characters by default. Set `channels.line.textChunkLimit` to a positive integer to change the split point. An account’s `channels.line.accounts.<accountId>.textChunkLimit` overrides the channel setting. Values above 5,000 still split at 5,000.
+- Text messages split at 5,000 UTF-16 code units by default. Set `channels.line.textChunkLimit` to an integer of at least 2 so a character that needs a surrogate pair, such as 😀, fits in one message. An account’s `channels.line.accounts.<accountId>.textChunkLimit` overrides the channel setting. Values above 5,000 still split at 5,000.
 - Markdown is stripped; code blocks and tables become Flex cards when possible.
 - A push combines up to five message objects per request. A card, caption, and image passed to LINE together count as one monthly message per recipient, not three. Parts the Gateway hands off separately count separately. [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
 - If an attachment cannot be prepared, OpenClaw sends the usable parts. If LINE definitively rejects rich content with HTTP 400, OpenClaw tries the remaining text and quick replies without the rich content, then stops. It reports partial delivery if anything was sent. It does not resend accepted batches or start a text fallback when delivery is uncertain.
