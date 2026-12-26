@@ -98,6 +98,7 @@ export function createSlackProgressRuntime(runtimeParams: {
           }
           return ts;
         },
+        serializeDelete: setup.serializeThreadWrite,
         warn: logVerbose,
       })
     : undefined;
