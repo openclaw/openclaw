@@ -113,7 +113,7 @@ export async function isCliBindingFlushed(
   sessionId: string | undefined,
   provider: string | undefined,
   workspaceDir?: string,
-  options?: { skipTranscriptProbe?: boolean },
+  options?: { skipTranscriptProbe?: boolean; env?: NodeJS.ProcessEnv },
 ): Promise<boolean> {
   if (!provider || !isClaudeCliBackend(provider)) {
     return true;
@@ -128,7 +128,9 @@ export async function isCliBindingFlushed(
     if (delayMs > 0) {
       await sleep(delayMs);
     }
-    if (await claudeCliSessionTranscriptHasContent({ sessionId, workspaceDir })) {
+    if (
+      await claudeCliSessionTranscriptHasContent({ sessionId, workspaceDir, env: options?.env })
+    ) {
       return true;
     }
   }
@@ -405,7 +407,9 @@ async function runPreparedCliAgentOwned(
       resolveCliSessionId(context.reusableCliSession) ||
       sessionBindingDisabled ||
       !isClaudeCliBackend(params.provider) ||
-      !(await isCliBindingFlushed(sessionId, params.provider, context.cwd ?? context.workspaceDir))
+      !(await isCliBindingFlushed(sessionId, params.provider, context.cwd ?? context.workspaceDir, {
+        env: resolveCliChildEnv(context.preparedBackend).env,
+      }))
     ) {
       return;
     }
@@ -601,6 +605,15 @@ async function runPreparedCliAgentOwned(
   };
 
   const executeRun = async (): Promise<EmbeddedAgentRunResult> => {
+    if (
+      context.reusableCliSession.mode === "invalidate" &&
+      context.reusableCliSession.invalidatedReason === "missing-transcript"
+    ) {
+      const sessionId = params.cliSessionBinding?.sessionId ?? params.cliSessionId;
+      if (sessionId) {
+        await params.onMissingCliSessionTranscript?.(sessionId);
+      }
+    }
     ({ executePreparedCliRun } = await import("./cli-runner/execute.runtime.js"));
     if (needsHookHistory || context.beforeModelRequest) {
       historyMessages = await loadCliSessionHistoryMessages(params);
@@ -660,7 +673,10 @@ async function runPreparedCliAgentOwned(
               effectiveCliSessionId,
               params.provider,
               context.cwd ?? context.workspaceDir,
-              { skipTranscriptProbe: acceptsCliLiveSession(context) },
+              {
+                skipTranscriptProbe: acceptsCliLiveSession(context),
+                env: resolveCliChildEnv(context.preparedBackend).env,
+              },
             );
         let childUsage: Awaited<ReturnType<typeof readClaudeChildUsage>> | undefined;
         if (

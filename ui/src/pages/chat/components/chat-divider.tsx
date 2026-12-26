@@ -326,9 +326,10 @@ function OrdinaryNotice(props: ChatNoticeProps) {
                 <button
                   class="btn btn--sm"
                   type="button"
-                  aria-label={t("chat.pendingInputs.dismissCancelled", {
-                    preview: retired().preview,
-                  })}
+                  aria-label={
+                    retired().preview &&
+                    t("chat.pendingInputs.dismissCancelled", { preview: retired().preview! })
+                  }
                   onClick={() => dismiss()(retired().id)}
                 >
                   {t("chat.pendingInputs.dismiss")}

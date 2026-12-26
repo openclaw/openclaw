@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
-import { readCallToolPolicyCeilingSessionKey } from "../call-tool-policy-ceiling.js";
+import {
+  readCallOwnerCeiling,
+  readCallToolPolicyCeilingSessionKey,
+} from "../call-tool-policy-ceiling.js";
 import {
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
@@ -157,6 +160,10 @@ export async function initiateCall(
         : {}),
       ...(requesterSessionKey ? { requesterSessionKey } : {}),
       ...(originRequesterSessionKey ? { originRequesterSessionKey } : {}),
+      ...(opts.senderIsOwner === false ||
+      (placingCall && readCallOwnerCeiling(placingCall) === false)
+        ? { senderIsOwner: false }
+        : {}),
       ...(opts.sessionCreation ? { sessionCreation: opts.sessionCreation } : {}),
       ...(brief ? { brief } : {}),
       ...(brief?.maxDurationSeconds

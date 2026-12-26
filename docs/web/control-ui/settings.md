@@ -230,7 +230,7 @@ In **Appearance → Chat**, **Open links outside OpenClaw** bypasses built-in re
 
 ## Session sources
 
-**Settings → Appearance → Session sources**, or **Filter & sort → Session sources…** in the sidebar, controls discovery of external coding sessions on the Gateway and eligible paired computers. Settings apply to everyone on the Gateway, save automatically, and need a Gateway restart.
+**Settings → Appearance → Session sources**, or **Filter & sort → Session sources…** in the sidebar, controls discovery of external coding sessions on the Gateway and eligible paired computers. Settings apply to everyone on the Gateway, save automatically, and take effect without a Gateway restart in the default hybrid reload mode.
 
 | Source      | Plugin    | Preference                 | Fresh-install default |
 | ----------- | --------- | -------------------------- | --------------------- |
@@ -238,6 +238,8 @@ In **Appearance → Chat**, **Open links outside OpenClaw** bypasses built-in re
 | Codex       | Codex     | `sessionCatalog.enabled`   | Off                   |
 | OpenCode    | OpenCode  | `sessionCatalog.enabled`   | On                    |
 | Pi          | ACPX      | `piSessionCatalog.enabled` | On                    |
+
+For Claude Code and Codex, a new install saves `enabled: false`. An older config that leaves the setting out keeps discovery on.
 
 Only sources with an installed plugin appear; the plugin must be enabled for discovery to run. **Manage plugins** opens installation controls. **Hide from sidebar** in a catalog menu is a separate browser-only choice.
 

@@ -132,16 +132,17 @@ export function buildBuiltinChatCommands(
       activeRunSafe: true,
       modelIndependent: "always",
     }),
-    defineBuiltinCommand("commands", "List all slash commands.", "status", "power", {
+    defineBuiltinCommand("commands", "List or search all commands.", "status", "power", {
       activeRunSafe: true,
-      modelIndependent: "no-args",
+      modelIndependent: "always",
+      ...freeformArgs("search", "Words to search for", { required: false }),
     }),
     defineBuiltinCommand("tools", "List available runtime tools.", "status", "standard", {
       activeRunSafe: true,
       modelIndependent: "always",
       ...choiceMenu("mode", "compact or verbose", ["compact", "verbose"]),
     }),
-    defineBuiltinCommand("skill", "Run a skill by name.", "tools", "standard", {
+    defineBuiltinCommand("skill", "List or run skills.", "tools", "standard", {
       modelIndependent: "no-args",
       args: [
         defineCommandArgument("name", "Skill name", { required: true }),

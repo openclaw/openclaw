@@ -55,6 +55,7 @@ import { resolveConfiguredRuntimePluginInstallCandidate } from "./official-runti
 import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
 import { openPluginRootFileSync } from "./path-safety.js";
 import { pluginCacheExistsSync } from "./plugin-cache-files.js";
+import { getPluginCache, retainPluginCache } from "./plugin-cache.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { withProfile } from "./plugin-load-profile.js";
@@ -498,6 +499,7 @@ export function* loadRuntimePluginCandidate(params: {
       : run();
   try {
     const moduleOwner = {
+      preparationClosed: false,
       record,
       rootDir: moduleRoot,
       registry,
@@ -508,8 +510,25 @@ export function* loadRuntimePluginCandidate(params: {
         context.installRecords,
       ),
     };
+    let restored = recovery && getPluginInstance(record);
     try {
-      if (!recovery) {
+      if (recovery && !restored) {
+        const instance = new PluginInstance(record.id, { record, registry });
+        // Restore from the retained source in batches before executing its entry point.
+        if (recovery.module.bindSteps) {
+          // Retirement must join the new instance's disposal if the copy is interrupted.
+          // Keep the cache alive until rollback can register that instance for cleanup.
+          const release = retainPluginCache(getPluginCache());
+          try {
+            yield* recovery.module.bindSteps(instance);
+          } finally {
+            release();
+          }
+        } else {
+          recovery.module.bind(instance);
+        }
+        restored = instance;
+      } else if (!recovery) {
         yield async () => {
           const started = performance.now();
           try {
@@ -520,23 +539,17 @@ export function* loadRuntimePluginCandidate(params: {
         };
       }
     } finally {
+      // The sync loader can resume this candidate before its worker returns.
+      // Stop late results binding to a record even if module creation fails.
+      moduleOwner.preparationClosed = true;
       if (!cliMetadata) {
         recordImportedPluginId(record.id);
       }
       state.pluginLoadAttemptCount++;
       params.logger.debug?.(`[plugins] loading ${record.id} from ${safeSource}`);
     }
-    const loadPluginModule = (source: string) => {
-      if (recovery) {
-        let instance = getPluginInstance(record);
-        if (!instance) {
-          instance = new PluginInstance(record.id, { record, registry });
-          recovery.module.bind(instance);
-        }
-        return instance.loadModule(source);
-      }
-      return params.loadPluginModule(source, moduleOwner);
-    };
+    const loadPluginModule = (source: string) =>
+      restored ? restored.loadModule(source) : params.loadPluginModule(source, moduleOwner);
     const mod = withProfile(
       { pluginId: record.id, source: safeSource },
       registrationPlan.mode,

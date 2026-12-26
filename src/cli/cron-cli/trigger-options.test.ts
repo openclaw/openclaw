@@ -438,6 +438,25 @@ describe("cron trigger CLI options", () => {
     },
   );
 
+  it.each([
+    ["--system-event", "check"],
+    ["--command", "pwd"],
+    ["--script", "missing.js"],
+  ])("rejects --light-context before preparing a %s payload", async (flag, value) => {
+    await expectJsonFailure(
+      [...addArgs, "--every", "1d", flag, value, "--light-context", "--json"],
+      "--light-context requires --message or a positional message",
+    );
+  });
+
+  it("keeps lightweight context for a positional message", async () => {
+    await run([...addArgs, "every 1d", "check", "--light-context"]);
+    expectRequest(
+      "cron.add",
+      expect.objectContaining({ payload: turn({ message: "check", lightContext: true }) }),
+    );
+  });
+
   it("rejects script creation with a generic timeout", async () => {
     const scriptPath = await fixture("job.js", "return { notify: 'done' }");
     await rejectAdd(

@@ -109,12 +109,14 @@ export async function prepareUpdate(params: {
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
-  gitPin?: { ref: string; yes?: boolean; json: boolean; previousChannel?: UpdateChannel };
+  gitPin?: { ref: string; yes?: boolean; json: boolean };
   requestedChannel?: UpdateChannel;
   sha?: string;
   firstDevSwitch?: { devTarget?: DevUpdateTarget; reapplyLocalOverrides?: boolean };
   node?: string;
   restart?: boolean;
+  admitTarget?: (current: boolean) => Promise<void>;
+  restoreChannel?: () => Promise<void>;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   acceptCapabilities?: boolean;
@@ -138,7 +140,7 @@ export async function prepareUpdate(params: {
   const finishRun = (result: FinishUpdateRunInput) =>
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;
-  let undoPinChannel = false;
+  let keepChannel = false;
   let supersededTrial: Trial | undefined;
   const interrupted: FinishUpdateRunInput = { status: "failed", reason: "interrupted" };
   const interruptSuperseded = async (runId: string) => {
@@ -160,6 +162,7 @@ export async function prepareUpdate(params: {
   };
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
+    await params.admitTarget?.(true);
     if (supersededTrial && isDeepStrictEqual(await readTrial(prefix), supersededTrial)) {
       await interruptSuperseded(supersededTrial.runId);
       await removeTrial(prefix);
@@ -167,7 +170,7 @@ export async function prepareUpdate(params: {
     const pluginsChanged = await maintainPlugins(serving.root);
     params.signal?.throwIfAborted();
     await finishRun({ status: "skipped", reason: "already-current" });
-    undoPinChannel = false;
+    keepChannel = true;
     return { status: "current", version, pluginsChanged };
   };
   const fail = async (reason: string, message: string, output = "") => {
@@ -186,7 +189,7 @@ export async function prepareUpdate(params: {
     return { status: "failed" as const, reason, message, record };
   };
   const timedOut = () =>
-    fail("timeout", "The update timed out before staging the release. Run the update again.");
+    fail("timeout", "The update timed out. No new version was activated. Run the update again.");
   const resolveCandidate = (options: Parameters<typeof resolveTarget>[0]) =>
     resolveTarget(options).catch((error: unknown) => {
       throw error instanceof UpdatePreMutationError
@@ -338,15 +341,16 @@ export async function prepareUpdate(params: {
       }
       const fileTag = tag?.startsWith("file:") ? path.resolve(tag.slice(5)) : undefined;
       const frontend = fileTag && (await resolveInstalledPackageFrontend(fileTag));
-      if (pin && requestedChannel && requestedChannel !== pin.previousChannel) {
+      const gitIsCurrent = async () =>
+        !firstSwitch &&
+        target?.kind === "git" &&
+        !(pin && sha && (superseded || serving.selection?.sourceRollback)) &&
+        (await gitTargetIsCurrent(target, servingSha, remainingMs()));
+      if (pin) {
+        await params.admitTarget?.(await gitIsCurrent());
         if (Date.now() >= deadline) {
           return await timedOut();
         }
-        await writeUpdateChannel(requestedChannel);
-        undoPinChannel = true;
-      }
-      if (pin && Date.now() >= deadline) {
-        return await timedOut();
       }
       const keep = [runningRoot, params.runningRoot];
       const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: tag ?? "latest", env });
@@ -399,24 +403,20 @@ export async function prepareUpdate(params: {
           ...(target.kind === "git" ? { sha: target.sha } : {}),
         },
       });
-      if (
-        target.kind === "package" &&
-        packageInstall &&
-        isPackageTargetAlreadyCurrent({
-          currentVersion: serving.version,
-          targetVersion: target.version,
-          target: target.spec,
-        })
-      ) {
+      const packageTarget = packageInstall && target.kind === "package" ? target : undefined;
+      const alreadyCurrent = packageTarget
+        ? isPackageTargetAlreadyCurrent({
+            currentVersion: serving.version,
+            targetVersion: packageTarget.version,
+            target: packageTarget.spec,
+          })
+        : await gitIsCurrent();
+      if (alreadyCurrent) {
         return await current(target.version);
       }
-      if (
-        !firstSwitch &&
-        target.kind === "git" &&
-        !(pin && sha && (superseded || serving.selection?.sourceRollback)) &&
-        (await gitTargetIsCurrent(target, servingSha, remainingMs()))
-      ) {
-        return await current(target.version);
+      const sameVersion = packageTarget?.version === serving.version;
+      if (!sameVersion) {
+        await params.admitTarget?.(false);
       }
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(
@@ -515,15 +515,10 @@ export async function prepareUpdate(params: {
           detail: detail || "No local changes to reapply.",
         });
       }
-      if (
-        target.kind === "package" &&
-        packageInstall &&
-        buildId &&
-        prepared.version === serving.version &&
-        buildId === (await readBuiltGatewayBuildId(runningRoot))
-      ) {
+      if (sameVersion && buildId && buildId === (await readBuiltGatewayBuildId(runningRoot))) {
         return await current(prepared.version);
       }
+      await params.admitTarget?.(false);
       await recordPhase("validating");
       if (target.kind === "package") {
         const modules = await fs.readdir(path.join(prepared.releaseRoot, "dist"));
@@ -656,7 +651,7 @@ export async function prepareUpdate(params: {
           throw error;
         }
       }
-      undoPinChannel = false;
+      keepChannel = true;
       if (superseded) {
         await interruptSuperseded(superseded);
       }
@@ -666,7 +661,7 @@ export async function prepareUpdate(params: {
         return await fail("interrupted", "Update interrupted. No new version was activated.");
       }
       if (error instanceof UpdatePreMutationError) {
-        return await fail(error.reason, error.message);
+        return await (error.reason === "timeout" ? timedOut() : fail(error.reason, error.message));
       }
       throw error;
     } finally {
@@ -686,8 +681,8 @@ export async function prepareUpdate(params: {
           .catch(() => undefined);
       }
       try {
-        if (undoPinChannel) {
-          await writeUpdateChannel(params.gitPin?.previousChannel);
+        if (!keepChannel) {
+          await params.restoreChannel?.();
         }
       } finally {
         await lock.release().catch(() => undefined);

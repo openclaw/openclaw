@@ -44,6 +44,7 @@ const representativeCorpusIds = new Set([
   "retry-http-500",
   "openrouter-missing-model",
   "billing-claude-conversation-missing",
+  "gemini-project-without-sessions",
   "patterns-html-407",
   "bedrock-deprecated-temperature",
   "billing-context-reasoning-required",

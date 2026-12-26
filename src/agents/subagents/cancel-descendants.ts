@@ -219,7 +219,9 @@ export async function abortControlledSubagents(params: {
       });
     }
   };
-  let descendants: Awaited<ReturnType<typeof killAllControlledSubagentRuns>> | undefined;
+  type DescendantStop = Awaited<ReturnType<typeof killAllControlledSubagentRuns>>;
+  const nothingStopped: DescendantStop = { status: "ok", killed: 0, labels: [] };
+  let descendants: DescendantStop | undefined;
   let failure: { error: unknown } | undefined;
   try {
     if (requestSelection.runs.length === 0 && !prepare) {
@@ -282,6 +284,7 @@ export async function abortControlledSubagents(params: {
       requesterAgentId: controller.controllerAgentId,
       killed,
       labels: descendants?.labels ?? [],
+      unaddedResults: descendants?.unaddedResults,
     });
   }
   if (failure && !settledNative && !descendants && !execAborted && !params.parentStopAccepted?.()) {
@@ -294,7 +297,7 @@ export async function abortControlledSubagents(params: {
   }
   if (commandErrors.length > 0) {
     return {
-      ...(descendants ?? { killed: 0, labels: [] }),
+      ...(descendants ?? nothingStopped),
       killed,
       cancelledRequesters,
       status: "error" as const,
@@ -308,7 +311,7 @@ export async function abortControlledSubagents(params: {
   }
   return descendants || execAborted || killed
     ? {
-        ...(descendants ?? { status: "ok" as const, killed: 0, labels: [] }),
+        ...(descendants ?? nothingStopped),
         killed,
         cancelledRequesters,
         execAborted: execAborted || descendants?.execAborted === true,

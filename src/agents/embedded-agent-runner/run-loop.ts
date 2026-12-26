@@ -183,7 +183,7 @@ export async function runPreparedEmbeddedLoop(
   const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
   const terminalToolPresentation = createTerminalToolPresentationTracker();
   const turnTaintState = createAgentTurnTaintState(
-    params.initialTurnTainted === true,
+    params.initialTurnTainted === true || params.inputProvenance?.mcpTask === true,
     params.replyOperation,
   );
   const observeToolOutcome = (observation: ToolOutcomeObservation): void => {
@@ -349,6 +349,7 @@ export async function runPreparedEmbeddedLoop(
           prepareAndDispatchEmbeddedRunAttempt(
             {
               permissionChange: permissionChanges.forAttempt(),
+              summaryFallback: contextRecoveryState.takeSummaryFallback(),
               runInput: attemptRunInput,
               preparedRuntime,
               contextEngine,

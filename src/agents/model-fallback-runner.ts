@@ -211,7 +211,17 @@ async function runWithModelFallbackInternal<T>(
     fallbackConfigured: hasFallbackCandidates,
   };
 
-  for (let i = 0; i < candidates.length; i += 1) {
+  for (let i = 0; i < candidates.length || (await params.startsOver?.()); i += 1) {
+    if (i >= candidates.length) {
+      i = 0;
+      attempts.length = 0;
+      tlsFailedProviders.clear();
+      deferredSuspension.pending = undefined;
+      lastError = undefined;
+      transcriptRejection = undefined;
+      latestClassifiedResult = undefined;
+      exhaustionResult = undefined;
+    }
     const candidate = candidates.at(i);
     if (!candidate) {
       throw new Error(`Missing model fallback candidate at index ${i}`);

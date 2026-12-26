@@ -231,6 +231,7 @@ export function* assembleOpenClawCodingTools(
             abortSignal: options?.abortSignal,
             spillOwner,
             prepareHostFileMutation: options?.prepareHostFileMutation,
+            onReadAudio: options?.onReadAudio,
             attachmentReadRoot,
             codingRoot,
             containmentRoot,
@@ -290,6 +291,7 @@ export function* assembleOpenClawCodingTools(
                 readSessionForkSource(options?.inputProvenance) !== undefined,
               backgroundMs: options?.exec?.backgroundMs ?? execConfig.backgroundMs,
               runWaitsForJobs: options?.runWaitsForJobs,
+              skillEnv: options?.skillEnv,
               timeoutSec: options?.exec?.timeoutSec ?? execConfig.timeoutSec,
               approvalRunningNoticeMs:
                 options?.exec?.approvalRunningNoticeMs ?? execConfig.approvalRunningNoticeMs,

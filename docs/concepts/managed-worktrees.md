@@ -288,7 +288,7 @@ A failed creation can leave its checkout and branch behind. Look at `git -C <rep
 
 If a checkout's `.git` link points to missing metadata, restore the original repository metadata, then run `git worktree repair`. Another clone cannot recover unpushed history.
 
-For slow creation, read the `managed worktree preparation` log. It shows how long each step waited.
+For slow creation, the `managed worktree preparation` log shows how long each step waited.
 
 ## Snapshots, cleanup, and restore
 
@@ -307,18 +307,18 @@ Removal also deletes the branch, and restore recreates it. A worktree whose bran
 
 ### Cleanup rules
 
-Cleanup runs after startup, hourly, and when a session is archived:
+Runs after startup, hourly, and when a session is archived:
 
-| Rule      | Behavior                                                                                                                                                                                                                                                                            |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Scratch   | Deletes `.openclaw/tmp/` entries after **24 hours** unchanged in worktrees, project checkouts, and agent and sandbox workspaces, plus `node-coverage-*` temp directories. Not configurable. Live or queued runs protect them. Shown as `file expired (scratch cleaned after 24 h)`. |
-| Run end   | Removes the worktree only when `git status --porcelain` and `git log HEAD --not --remotes --oneline` are empty.                                                                                                                                                                     |
-| Idle      | After 7 idle days, snapshots and removes Workboard and session worktrees, even with changes. Archived or missing owners qualify immediately. Manual worktrees are exempt.                                                                                                           |
-| Count     | Enforces `worktreeMaxCount` ([eviction](#capacity-and-eviction)).                                                                                                                                                                                                                   |
-| Retention | Deletes snapshots after 30 days.                                                                                                                                                                                                                                                    |
-| Locks     | Keeps worktrees with foreign Git locks and nested user repositories.                                                                                                                                                                                                                |
+| Rule      | Behavior                                                                                                                                                                                                                                                                        |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scratch   | Deletes `.openclaw/tmp/` entries after **24 hours** unchanged in worktrees, project checkouts, agent and sandbox workspaces, plus `node-coverage-*` temp directories. Not configurable. Live or queued runs protect them. Shown as `file expired (scratch cleaned after 24 h)`. |
+| Run end   | Removes the worktree only when `git status --porcelain` and `git log HEAD --not --remotes --oneline` are empty.                                                                                                                                                                 |
+| Idle      | After 7 idle days, snapshots and removes Workboard and session worktrees, including changes; after 30, [saved output](/tools#large-tool-results). Archived or missing owners qualify immediately. Exempts manual worktrees.                                                     |
+| Count     | Enforces `worktreeMaxCount` ([eviction](#capacity-and-eviction)).                                                                                                                                                                                                               |
+| Retention | Deletes snapshots after 30 days unless a sandbox has unaccepted edits.                                                                                                                                                                                                          |
+| Locks     | Keeps worktrees with foreign Git locks and nested user repositories.                                                                                                                                                                                                            |
 
-Live or queued work always protects a checkout. If `pending-merge` blocks an archived sandbox session, finish the original `github_publish` action and retry.
+Live or queued work protects a checkout. If `pending-merge` blocks an archived sandbox session, finish the original `github_publish` action and retry.
 
 ### Preserved worktrees
 
@@ -361,7 +361,7 @@ openclaw worktrees retire-snapshot <id> \
   --retained-ref refs/heads/<retained-branch> --retained-oid <source-commit> --json
 ```
 
-The retained ref must be a branch outside `openclaw/*` or a remote-tracking ref with an identical tree. The command refuses if the checkout exists, or the snapshot has provisioned files or sandbox data. Success is `{ "retired": true, "id": "<id>" }`. You can no longer restore the record. This is not available in the Control UI.
+The retained ref must be a branch outside `openclaw/*` or a remote-tracking ref with an identical tree. The command refuses if the checkout exists, or the snapshot has provisioned files or sandbox data. Success is `{ "retired": true, "id": "<id>" }`. You can no longer restore the record. Not available in the Control UI.
 
 ## Exact-state detached retirement
 

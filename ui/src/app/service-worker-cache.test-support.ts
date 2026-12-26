@@ -11,7 +11,8 @@ const serviceWorkerPath = path.join(here, "../../public/sw.js");
 export type ServiceWorkerFetchRequest = Pick<
   Request,
   "url" | "method" | "mode" | "cache" | "headers"
->;
+> &
+  Partial<Pick<Request, "credentials" | "destination" | "redirect">>;
 type CacheRequest = string | ServiceWorkerFetchRequest;
 const importMap = JSON.stringify({
   imports: { "./assets/_app.js": "./assets/app-AbCd1234.js" },
@@ -242,6 +243,9 @@ export function createFetchServiceWorker(
             `${scope}__openclaw__/assistant-media?source=media://inbound/image`,
           method: requestOptions.method ?? "GET",
           mode: requestOptions.mode ?? "cors",
+          credentials: requestOptions.credentials,
+          destination: requestOptions.destination,
+          redirect: requestOptions.redirect,
           get cache() {
             return requestOptions.cache ?? "default";
           },

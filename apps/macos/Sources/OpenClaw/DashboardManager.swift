@@ -612,6 +612,7 @@ final class DashboardManager {
     func show(
         atPath path: String,
         search: String? = nil,
+        fragment: String? = nil,
         target requestedTarget: DashboardGatewayTarget? = nil,
         ifCurrent: @escaping @MainActor () -> Bool = { true },
         waitForLoad: Bool = false,
@@ -648,11 +649,13 @@ final class DashboardManager {
                   let fallbackURL = DashboardRouteMap.dashboardURL(
                       byAppendingSameAppPath: path,
                       search: search,
+                      fragment: fragment,
                       to: destination.currentURL)
             else { return .failure(CancellationError()) }
             destination.dispatchNativeNavigation(DashboardNativeNavigation(
                 path: path,
                 search: search,
+                fragment: fragment,
                 fallbackURL: fallbackURL))
             // Dispatch advances the window's intent; follow that intent through document replacement.
             windowIntent = WindowIntent(destination)

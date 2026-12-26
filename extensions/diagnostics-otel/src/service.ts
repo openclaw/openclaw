@@ -6,7 +6,13 @@ import * as resources from "@opentelemetry/resources";
 import type { LoggerProvider } from "@opentelemetry/sdk-logs";
 import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { BatchSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
-import { ATTR_SERVICE_NAME } from "@opentelemetry/semantic-conventions";
+import {
+  ATTR_DEPLOYMENT_ENVIRONMENT_NAME,
+  ATTR_SERVICE_INSTANCE_ID,
+  ATTR_SERVICE_NAME,
+  ATTR_SERVICE_NAMESPACE,
+  ATTR_SERVICE_VERSION,
+} from "@opentelemetry/semantic-conventions";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginService, PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { registerUnhandledRejectionHandler } from "openclaw/plugin-sdk/runtime-env";
@@ -38,7 +44,7 @@ import { registerOwnedSdkRuntime } from "./service-propagation.js";
 import { createAuditHealthRecorder } from "./service-recorders-audit.js";
 import { createHarnessRecorders } from "./service-recorders-harness.js";
 import { createModelRecorders } from "./service-recorders-model.js";
-import { createOperationsRecorders } from "./service-recorders-operations.js";
+import { createOperationsRecorders, prepareRpcDispatch } from "./service-recorders-operations.js";
 import { createToolAndSystemRecorders } from "./service-recorders-tools.js";
 import { createUsageRecorders } from "./service-recorders-usage.js";
 import { createRpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
@@ -109,6 +115,30 @@ function resolveResourceDetectors(): resources.ResourceDetector[] {
   });
 }
 
+const CONTROL_UI_RESOURCE_KEYS = new Set([
+  ATTR_SERVICE_INSTANCE_ID,
+  ATTR_SERVICE_VERSION,
+  ATTR_SERVICE_NAMESPACE,
+  ATTR_DEPLOYMENT_ENVIRONMENT_NAME,
+  "host.name",
+  "process.pid",
+]);
+
+function controlUiResource(traceResource: resources.Resource, serviceName: string) {
+  const attributes: Record<string, string | number> = {
+    [ATTR_SERVICE_NAME]: `${serviceName}-control-ui`,
+  };
+  for (const [key, value] of traceResource.getRawAttributes()) {
+    if (
+      CONTROL_UI_RESOURCE_KEYS.has(key) &&
+      (typeof value === "string" || typeof value === "number")
+    ) {
+      attributes[key] ??= value;
+    }
+  }
+  return resources.resourceFromAttributes(attributes);
+}
+
 function createStartupRollbackError(startupError: unknown, cleanupError: unknown) {
   return new AggregateError(
     [startupError, cleanupError],
@@ -151,6 +181,7 @@ type DiagnosticsOtelState = {
 
 export function createDiagnosticsOtelService(
   controlUiRelay?: ControlUiTelemetryRelay,
+  serviceVersion?: string,
 ): OpenClawPluginService {
   let state: DiagnosticsOtelState = {};
   let preserveExporterRoutesOnNextStop = false;
@@ -390,6 +421,7 @@ export function createDiagnosticsOtelService(
         metricsToOtlp,
       );
       let spanProcessor: BatchSpanProcessor | undefined;
+      let traceResource = resource;
       if (tracesToOtlp || metricsToOtlp) {
         try {
           const detectedResource = resources
@@ -446,6 +478,13 @@ export function createDiagnosticsOtelService(
               )
             : undefined;
           if (traceExporter) {
+            const identity = internalDiagnostics?.getRuntimeIdentity?.();
+            traceResource = resources
+              .resourceFromAttributes({
+                [ATTR_SERVICE_INSTANCE_ID]: identity?.processInstanceId,
+                [ATTR_SERVICE_VERSION]: serviceVersion,
+              })
+              .merge(detectedResource);
             const maxQueueSize = readPositiveOtelNumber("OTEL_BSP_MAX_QUEUE_SIZE", 2048);
             spanProcessor = new BatchSpanProcessor({
               exporter: traceExporter,
@@ -464,7 +503,7 @@ export function createDiagnosticsOtelService(
                 : {}),
             });
             active.traceProvider = new TracerProvider({
-              resource: detectedResource,
+              resource: traceResource,
               spanProcessors: [spanProcessor],
               ...traceOptions,
               ...(sdkMetricsEnabled && active.meterProvider
@@ -534,9 +573,7 @@ export function createDiagnosticsOtelService(
         const processor = spanProcessor;
         const controlUiLogger = diagnosticsLogs.logProvider?.getLogger("openclaw-control-ui");
         controlUiRelay?.bind({
-          resource: resources.resourceFromAttributes({
-            [ATTR_SERVICE_NAME]: `${serviceName}-control-ui`,
-          }),
+          resource: controlUiResource(traceResource, serviceName),
           captureContent,
           exportSpan: (span) => processor.onEnd(span),
           ...(controlUiLogger ? { emitLog: (record) => controlUiLogger.emit(record) } : {}),
@@ -557,7 +594,11 @@ export function createDiagnosticsOtelService(
       };
       const recorders = {
         ...createUsageRecorders(recorderRuntime),
-        ...createOperationsRecorders(recorderRuntime, dispatchSpans),
+        ...createOperationsRecorders(
+          recorderRuntime,
+          dispatchSpans,
+          Boolean(ctx.internalDiagnostics?.registerTracePropagationBridge),
+        ),
         ...createHarnessRecorders(recorderRuntime),
         ...createModelRecorders(recorderRuntime),
         ...createToolAndSystemRecorders(recorderRuntime, dispatchSpans),
@@ -596,19 +637,40 @@ export function createDiagnosticsOtelService(
       if (tracesActive) {
         active.unregisterTracePropagationBridge =
           ctx.internalDiagnostics?.registerTracePropagationBridge?.({
+            postgresTraceComment: otel.postgresTraceComment === true,
             shouldPrepareEvent(event) {
-              return event.type === "model.call.started" || event.type === "tool.execution.started";
+              return (
+                event.type === "model.call.started" ||
+                event.type === "tool.execution.started" ||
+                (event.type === "gateway.rpc" && event.phase === "received")
+              );
             },
             prepareEvent(event, metadata) {
-              if (event.type === "model.call.started") {
+              if (event.type === "gateway.rpc" && event.phase === "received") {
+                prepareRpcDispatch(recorderRuntime, dispatchSpans, event, metadata);
+              } else if (event.type === "model.call.started") {
                 recorders["model.call.started"](event, metadata);
               } else if (event.type === "tool.execution.started") {
                 recorders["tool.execution.started"](event, metadata);
               }
             },
-            resolveTraceContext(traceContext) {
+            resolveTraceContext(traceContext, purpose) {
+              const dispatch =
+                purpose === "postgres" ? dispatchSpans.liveContext(traceContext) : undefined;
+              const retained =
+                purpose === "postgres" && !dispatch
+                  ? dispatchSpans.parentContext(traceContext)
+                  : undefined;
               const spanContext =
-                diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(traceContext);
+                (dispatch && trace.getSpanContext(dispatch)) ??
+                diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(traceContext) ??
+                (retained && trace.getSpanContext(retained)) ??
+                (purpose === "postgres" && traceContext.parentSpanId
+                  ? diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext({
+                      traceId: traceContext.traceId,
+                      spanId: traceContext.parentSpanId,
+                    })
+                  : undefined);
               return spanContext
                 ? {
                     traceId: spanContext.traceId,

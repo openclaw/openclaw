@@ -1,6 +1,7 @@
 import type { ProgressCard, ProgressCardGetParams } from "@openclaw/gateway-protocol";
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
+import { claimControlUiSessionSwitch } from "../../app/interaction-timing.ts";
 import type { SessionProgressCardRefreshAction } from "../../components/session-progress-card.ts";
 import { t } from "../../i18n/index.ts";
 import { boardProviderCacheKey } from "../../lib/board/provider.ts";
@@ -630,6 +631,36 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       clearSessionWorkspacePreviews(state);
     }
     this.transcriptAnnouncement?.setAttribute("aria-live", "off");
+  }
+
+  public settleSessionSwitch(): void {
+    const state = this.state;
+    if (!state || !this.presented) {
+      return;
+    }
+    const load = getChatHistoryLoadState(state);
+    if (load.phase !== "committed" && load.phase !== "failed" && load.phase !== "in-flight") {
+      return;
+    }
+    const timing = claimControlUiSessionSwitch();
+    if (!timing) {
+      return;
+    }
+    const settle = () => {
+      const shown = getChatHistoryLoadState(state);
+      const outcome =
+        shown.phase === "committed" ? "ok" : shown.phase === "failed" ? shown.outcome : null;
+      if (outcome) {
+        timing.finish(outcome);
+      } else {
+        timing.cancel();
+      }
+    };
+    if (load.phase === "in-flight") {
+      void load.promise.then(settle, settle);
+    } else {
+      settle();
+    }
   }
 
   public prepareForEviction(): void {

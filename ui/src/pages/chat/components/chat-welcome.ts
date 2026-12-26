@@ -101,6 +101,7 @@ export function prepareWelcomeRecentSessions(
     .slice(0, WELCOME_RECENT_SESSION_LIMIT)
     .map((row) => ({
       key: row.key,
+      sessionId: row.sessionId,
       name: resolveSessionDisplayName(row.key, row),
       subtitle: resolveSessionWorkSubtitle(row),
       updatedAt: row.updatedAt,

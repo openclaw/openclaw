@@ -412,7 +412,7 @@ Back up the Gateway state and the `openclaw-id/` keys together. Keep the recover
 
 Remote access needs `issuerUrl`, `discoveryUrl`, `loaderDomain`, and a relay. Signing in also needs `clientId`. Upgrades require HTTPS, even on localhost.
 
-For first setup, sign in, save the kit, and confirm the binding, either locally or as an admin through a [personal sign-in](/concepts/experimental-features#turn-on-remote-access). Upgrades must be local. Clients call `openclawId.authority` with the actions `setup_key`, `setup_prepare`, and `setup_commit`, all on one connection. A personal sign-in sends its `idToken` with each action. If the Gateway answers `account_unconfirmed`, ask the person to confirm the account, then also send its ID as `ownerAccountId`.
+For first setup or an upgrade, sign in, save the kit, and confirm the binding, either locally or as an admin through a [personal sign-in](/concepts/experimental-features#turn-on-remote-access). An upgrade accepts only the OpenClaw ID that owns the claw. Clients call `openclawId.authority` with the actions `setup_key`, `setup_prepare`, and `setup_commit`, all on one connection. A personal sign-in sends its `idToken` with each action. If the Gateway answers `account_unconfirmed`, ask the person to confirm the account, then also send its ID as `ownerAccountId`.
 
 While setup is unfinished, `openclawId.status` reports `link.linked: false`. Admins who can run setup also see `pendingSetup: { hostname, bindingDigest }`. To continue, call `setup_resume` with that digest, a fresh sign-in to the same OpenClaw ID, and a new code. Upgrades report `upgrade.state` instead.
 

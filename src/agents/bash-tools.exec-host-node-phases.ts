@@ -400,6 +400,14 @@ export async function prepareNodeSystemRun(params: {
     throw new Error("exec denied: node approval requires system.run.prepare support");
   }
 
+  const reviewEnv =
+    params.request.placementDispatch && params.target.env
+      ? Object.fromEntries(
+          Object.entries(params.target.env).filter(
+            ([key]) => key.toUpperCase() !== "PYTHONPLATLIBDIR",
+          ),
+        )
+      : params.target.env;
   const prepareRaw = await callGatewayTool(
     "node.invoke",
     { timeoutMs: 15_000 },
@@ -412,7 +420,7 @@ export async function prepareNodeSystemRun(params: {
         ask: params.request.ask,
         rawCommand: params.request.command,
         ...(params.request.workdir != null ? { cwd: params.request.workdir } : {}),
-        ...(params.target.env !== undefined ? { env: params.target.env } : {}),
+        ...(reviewEnv !== undefined ? { env: reviewEnv } : {}),
         executionContext: params.target.executionContext,
         ...(params.request.strictInlineEval === true ? { strictInlineEval: true } : {}),
         agentId: params.request.agentId,

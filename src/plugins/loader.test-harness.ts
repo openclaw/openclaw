@@ -5,6 +5,7 @@ import { expect } from "vitest";
 import { listRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnv } from "../test-utils/env.js";
 import {
   getRegisteredEmbeddingProvider,
@@ -861,7 +862,8 @@ export const globalAfterEach0 = async () => {
   resetPluginLoaderTestStateForTest();
 };
 
-export const globalAfterAll1 = () => {
+export const globalAfterAll1 = async () => {
+  await closeOpenClawStateDatabaseAsync();
   cleanupPluginLoaderFixturesForTest();
   cachedBundledTelegramDir = "";
   cachedBundledMemoryDir = "";

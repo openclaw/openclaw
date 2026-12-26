@@ -179,7 +179,7 @@ If the call returns `UNAVAILABLE`, you are not subscribed; retry.
 | `execNode`                                 | Node host for session exec (`operator.admin`).                                                                                                                                                            |
 | `deviceFolder`                             | See [Existing folders on paired devices](#existing-folders-on-paired-devices).                                                                                                                            |
 | `fork: true` with `parentSessionKey`       | Copies the selected history into an independent child.                                                                                                                                                    |
-| `surface`                                  | `"side-chat"` for a fork used as background history, or `"plugin-dock"` for a plugin dock. Saved as `createdSurface`; grants no access.                                                                   |
+| `surface`                                  | `"side-chat"` for a fork that normally copies only the current model context, or `"plugin-dock"` for a plugin dock. Saved as `createdSurface`; grants no access.                                          |
 | `emitCommandHooks: true`, `succeedsParent` | With `parentSessionKey`: `succeedsParent: true` ends the parent with `session_end`; `false` keeps it and emits only `session_start`. Omitted keeps the legacy rollover. A fork cannot succeed its parent. |
 | `idempotencyKey`                           | Replays the same creation for five minutes. See below.                                                                                                                                                    |
 
@@ -289,10 +289,11 @@ These do not stop an interactive child chat. Stop that chat itself.
 - **Delete:** `archivedOnly: true` requires an archived session. A missing session
   succeeds with `deleted: false`. A failed `expectedSessionId`,
   `expectedLifecycleRevision`, or `expectedSessionUpdatedAt` check returns
-  `INVALID_REQUEST` with `session-changed`.
+  `INVALID_REQUEST` with `session-changed`. Deleted long transcripts
+  are removed after the reply. Their session IDs can't be reused until then.
 - **Purge:** administrators can add `purge: true` with an exact
   `expectedSessionId` and without `deleteTranscript`. It returns `purged` or
-  `already-absent`.
+  `already-absent` once the history is removed. On `UNAVAILABLE`, retry.
 
 <Warning>
 Purge removes the session, its transcript, and its search rows, and makes no backup

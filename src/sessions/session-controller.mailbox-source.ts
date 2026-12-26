@@ -12,6 +12,7 @@ import {
   type SessionControllerSourceCustody,
   type SessionControllerSourceInjection,
   type SessionControllerWithdrawalHold,
+  holdsSessionControllerTurnOrder,
   inputCancellation,
   replyMessageInjectionTargetOwner,
 } from "./session-controller.contracts.js";
@@ -60,6 +61,15 @@ export function hasEarlierWaitingInput(input: SessionControllerInput): boolean {
       !earlier.injection?.accepted &&
       !earlier.retirementRequested &&
       !earlier.abortSignal.aborted,
+  );
+}
+
+export function hasEarlierTurnInput(input: SessionControllerInput): boolean {
+  return input.mailbox.entries.some(
+    (earlier) =>
+      earlier.sequence < input.sequence &&
+      earlier.phase !== "consumed" &&
+      holdsSessionControllerTurnOrder(earlier),
   );
 }
 

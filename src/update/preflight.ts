@@ -207,7 +207,7 @@ export async function preflight(params: {
     if (BigInt(stat.bavail) * BigInt(stat.bsize) < 2n * 700n * 1024n * 1024n) {
       return refuse(
         "insufficient-install-space",
-        "The update needs at least 1.4 GB free on the installation filesystem.",
+        "The update needs at least 1.5 GB free on the installation filesystem.",
       );
     }
     return { ok: true };

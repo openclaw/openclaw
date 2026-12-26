@@ -9,10 +9,8 @@ import {
 } from "../../test/helpers/fixture-receipts.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { loadGatewayModelCatalogSnapshot } from "../gateway/server-model-catalog.js";
 import { getPluginMetadataSnapshotCache, retirePluginCache } from "../plugins/plugin-cache.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { applySkillEnvOverridesFromSnapshot } from "../skills/runtime/env-overrides.js";
 import * as agentAuthDiscovery from "./agent-auth-discovery.js";
 import { saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import { configFor } from "./model-auth.fixtures.test-support.js";
@@ -255,46 +253,6 @@ describe("Gateway catalog worker pool", () => {
     },
   );
 
-  it("keeps Gateway catalogs available across temporary skill environments", async () => {
-    const observed = observeWorkers();
-    const fixture = await createFleetFixture(observed.subscribe, true, { agentCount: 2 });
-    await loadFleetAuth(fixture, [PROVIDER_ID]);
-    const agentId = fixture.agentIds[0]!;
-    const sibling = fixture.snapshots[1]!;
-    const skillKey = "catalog-env-fixture";
-    const envKey = "OPENCLAW_CATALOG_SKILL_FIXTURE";
-    vi.stubEnv(envKey, undefined);
-    const refresh = async () => {
-      await refreshFleet(fixture, new Set([agentId]));
-      const current = currentRuntime(fixture);
-      await expectAuth(current);
-      await loadCompletedFullCatalog(current);
-      const catalog = await loadGatewayModelCatalogSnapshot({
-        agentId,
-        agentDir: current.agentDir,
-        workspaceDir: fixture.entries[agentId]!.workspace,
-        getConfig: () => fixture.config,
-        readOnly: false,
-        refreshFullCatalog: true,
-      });
-      expectGeneration(catalog);
-      expect(sibling.isCurrent()).toBe(true);
-    };
-    for (const value of ["first-turn", "second-turn"]) {
-      const restore = applySkillEnvOverridesFromSnapshot({
-        snapshot: { prompt: "", skills: [{ name: skillKey }] },
-        config: { skills: { entries: { [skillKey]: { env: { [envKey]: value } } } } },
-      });
-      try {
-        await refresh();
-        expect(process.env[envKey]).toBeUndefined();
-      } finally {
-        restore();
-      }
-      await refresh();
-    }
-    expect(observed.spawned).toHaveLength(1);
-  });
   it("republishes failed catalog borrowers before replacing their source worker", async () => {
     const observed = observeWorkers();
     const fixture = await createFleetFixture(observed.subscribe);

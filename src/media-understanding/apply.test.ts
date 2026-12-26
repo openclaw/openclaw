@@ -2,9 +2,10 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import "../test-utils/prepare-compiled-subprocesses.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import "../test-utils/prepare-compiled-subprocesses.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { isTranscriptCommand } from "../auto-reply/transcript-command.js";
 import type {
   MediaUnderstandingCapabilityConfig,
   MediaUnderstandingModelConfig,
@@ -12,6 +13,7 @@ import type {
 } from "../config/types.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { formatAudioTranscriptForAgent } from "../shared/audio-transcript.js";
+import { expandExplicitSkillReferences } from "../skills/discovery/chat-command-invocation.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { createSafeAudioFixtureBuffer } from "./runner.test-utils.js";
@@ -496,6 +498,125 @@ describe("applyMediaUnderstanding", () => {
       }
     },
   );
+
+  // Channels put recent history in Body. With no typed caption, that history must not become the
+  // command: a "$skill" someone typed earlier would be expanded in place of the spoken words.
+  it("uses the transcript, not the channel envelope, as a captionless voice note's command", async () => {
+    const envelope =
+      "[Recent chat messages - for context]\nuser: $catchup\n[Current message - respond to this]\nuser:";
+    const ctx: MsgContext = {
+      ...(await createAudioCtx({ body: envelope })),
+      RawBody: "",
+      CommandBody: "",
+      BodyForAgent: "",
+    };
+
+    await applyAudio(ctx, "please check the timeout");
+
+    expect(ctx).toMatchObject({
+      CommandBody: "please check the timeout",
+      RawBody: "please check the timeout",
+      BodyForCommands: "please check the timeout",
+      BodyForAgent: "[Audio]\nTranscript:\nplease check the timeout",
+    });
+    expect(
+      expandExplicitSkillReferences({
+        text: ctx.BodyForCommands ?? "",
+        skillCommands: [{ name: "catchup", skillName: "catchup", description: "" }],
+      }).skills,
+    ).toEqual([]);
+  });
+
+  it.each(["", "/reset"])(
+    "tracks the original caption %j when speech is identical",
+    async (caption) => {
+      const ctx = await createAudioCtx({ body: caption });
+      ctx.RawBody = caption;
+      ctx.CommandBody = caption;
+      await applyAudio(ctx, "/reset");
+
+      expect(ctx.commandText).toBe("/reset");
+      expect(isTranscriptCommand({ ...ctx })).toBe(!caption);
+    },
+  );
+
+  it.each(["", "/reset soft"])(
+    "keeps preflight command origin with raw caption %j",
+    async (caption) => {
+      const ctx = await createAudioCtx();
+      ctx.media = ctx.media?.map((entry) => ({ ...entry, transcribed: true }));
+      ctx.Transcript = "/reset  soft";
+      ctx.RawBody = caption;
+      ctx.CommandBody = "/reset soft";
+      ctx.commandText = ctx.CommandBody;
+      const transcribeAudio = vi.fn(async () => ({ text: "unexpected transcription" }));
+      await applyAudio(ctx, transcribeAudio);
+
+      expect(transcribeAudio).not.toHaveBeenCalled();
+      expect(isTranscriptCommand({ ...ctx })).toBe(!caption);
+    },
+  );
+
+  it.each([
+    { name: "only quoted speech", own: false, command: "" },
+    { name: "own and quoted speech", own: true, command: "heard own.ogg" },
+  ])(
+    "keeps quoted audio out of a captionless message's command: $name",
+    async ({ own, command }) => {
+      const content = createSafeAudioFixtureBuffer(2048);
+      const quoted = {
+        ...(await attachment("quoted.ogg", content, "audio/ogg")),
+        source: "quote" as const,
+      };
+      const ctx: MsgContext = {
+        ...mediaCtx(
+          [...(own ? [await attachment("own.ogg", content, "audio/ogg")] : []), quoted],
+          "history: $catchup",
+        ),
+        RawBody: "",
+        CommandBody: "",
+        BodyForAgent: "",
+      };
+
+      await applyAudio(ctx, async ({ fileName }) => ({ text: `heard ${fileName}` }), {
+        cfg: mediaConfig({
+          audio: { enabled: true, attachments: { mode: "all", maxAttachments: 2 } },
+          models: [{ provider: "groq", model: "whisper-large-v3-turbo", capabilities: ["audio"] }],
+        }),
+      });
+
+      expect(ctx.BodyForAgent).toContain("heard quoted.ogg");
+      expect(isTranscriptCommand(ctx)).toBe(own);
+      expect(isTranscriptCommand({ ...ctx })).toBe(own);
+      expect(ctx).toMatchObject({
+        CommandBody: command,
+        RawBody: command,
+        BodyForCommands: command,
+      });
+    },
+  );
+
+  it("keeps a captionless image's command empty instead of using the channel envelope", async () => {
+    const ctx: MsgContext = {
+      ...mediaCtx([await attachment("photo.jpg", "image-bytes", "image/jpeg")], "user: $catchup"),
+      RawBody: "",
+      CommandBody: "",
+      BodyForAgent: "",
+    };
+    const cfg = configuredMedia([
+      { type: "cli", command: "gemini", args: ["{{MediaPath}}"], capabilities: ["image"] },
+    ]);
+    runExecMock.mockResolvedValue({ stdout: "image description\n", stderr: "" });
+
+    await applyMediaUnderstanding({ ctx, cfg, deliveredImageIndexes: new Set([0]) });
+
+    expect(ctx).toMatchObject({
+      CommandBody: "",
+      RawBody: "",
+      BodyForCommands: "",
+      BodyForAgent: "[Image]\nDescription:\nimage description",
+    });
+  });
 
   it("renders recorded outcomes for every image candidate when no model is configured", async () => {
     const ctx: MsgContext = {

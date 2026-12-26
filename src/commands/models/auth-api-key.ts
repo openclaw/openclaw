@@ -1,27 +1,36 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   findNormalizedProviderKey,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
+import { listAgentIds } from "../../agents/agent-scope.js";
 import {
+  ensureAuthProfileStoreAsync,
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
+  externalCliDiscoveryForProviderAuth,
   isProfileInCooldown,
-  resolveAuthProfileOrder,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
 } from "../../agents/auth-profiles.js";
 import {
   listCandidateAuthProfileStores,
   prepareCandidateAuthProfileCredentialRead,
 } from "../../agents/auth-profiles/candidate-stores.js";
-import { resolveDefaultTokenProfileId } from "../../agents/auth-profiles/identity.js";
+import {
+  isAgentKeyProfileId,
+  resolveDefaultTokenProfileId,
+} from "../../agents/auth-profiles/identity.js";
+import { resolveAuthProfileOrderWithMetadata } from "../../agents/auth-profiles/order.js";
 import { resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
+import { isSharedAuthProfileWrite } from "../../agents/auth-profiles/shared-store-bootstrap.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
 import {
   resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
 } from "../../agents/model-auth-provider-config.js";
 import { formatRecoveryCommand } from "../../cli/command-format.js";
+import { quoteCliArg } from "../../cli/quote-cli-arg.js";
 import {
   captureBillingRoutesBeforeAuthStoreWrite,
   reportCommittedBillingRouteChanges,
@@ -35,6 +44,7 @@ import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { applyAuthProfileConfig } from "../../plugins/provider-auth-helpers.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
+import { LEGACY_IMPLICIT_AGENT_ID } from "../../routing/session-key.js";
 import { AuthProfileCredentialPublicationPendingError } from "../../state/user-model-account-authority.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
@@ -45,6 +55,36 @@ import {
 import { allowProviderModelsInConfig } from "./auth-model-policy.js";
 import { loadValidConfigSnapshotOrThrow, updateConfig } from "./shared.js";
 
+export class ProviderKeySetInConfigError extends Error {}
+
+async function describeAccountsBeforeKey(
+  cfg: OpenClawConfig,
+  agent: { agentId: string; agentDir: string },
+  provider: string,
+  profileId: string,
+): Promise<string | undefined> {
+  const { profileIds, hasExplicitOrder } = resolveAuthProfileOrderWithMetadata({
+    cfg,
+    store: await ensureAuthProfileStoreAsync(agent.agentDir, {
+      externalCli: externalCliDiscoveryForProviderAuth({ cfg, provider }),
+    }),
+    provider,
+    readinessMode: "read-only",
+  });
+  const others = profileIds.filter((id) => id !== profileId);
+  if (hasExplicitOrder ? profileIds[0] === profileId : others.length === 0) {
+    return undefined;
+  }
+  const order = [profileId, ...others].map(quoteCliArg).join(" ");
+  const command = formatRecoveryCommand(
+    `openclaw models auth order set --provider ${quoteCliArg(provider)} --agent ${agent.agentId} ${order}`,
+  );
+  const reason = profileIds.includes(profileId)
+    ? `${agent.agentId} can still use ${others.join(", ")} instead of this key.`
+    : `${agent.agentId}'s auth order leaves out this key.`;
+  return `${reason} To use this key first, stop the Gateway, run \`${command}\` and start the Gateway again.`;
+}
+
 export async function saveModelProviderApiKey(params: {
   config?: OpenClawConfig;
   provider: string;
@@ -52,6 +92,7 @@ export async function saveModelProviderApiKey(params: {
   profileId?: string;
   agentId: string;
   agentDir: string;
+  keepSharedKey?: boolean;
   assertCurrent?: () => void;
 }): Promise<{
   profileId: string;
@@ -100,16 +141,53 @@ export async function saveModelProviderApiKey(params: {
     const { providerConfig, ref } = resolveProviderConfigSecretInput(cfg, providerId);
     return ref ?? providerConfig?.apiKey;
   };
-  const connectionId = params.profileId ? undefined : configuredKey(config);
+  const hasOwnStore =
+    params.agentId !== LEGACY_IMPLICIT_AGENT_ID &&
+    listAgentIds(config).length > 1 &&
+    !isSharedAuthProfileWrite({
+      agentDir: params.agentDir,
+      allowExplicitMain: true,
+      env: process.env,
+    });
+  const forOneAgent = hasOwnStore && !params.profileId;
+  const agentOnly = forOneAgent && params.keepSharedKey === true;
+  const configuredId = params.profileId ? undefined : configuredKey(config);
+  if (agentOnly && configuredId && configuredBinding(config, configuredId) !== undefined) {
+    throw new ProviderKeySetInConfigError(
+      `Nothing was saved. The ${provider} key is set in config for all agents. Change it in Settings → Models`,
+    );
+  }
+  const connectionId = agentOnly ? undefined : configuredId;
   const connectionBinding =
     connectionId === undefined ? undefined : configuredBinding(config, connectionId);
   const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
-  const replacementId = !connectionId
-    ? resolveAuthProfileOrder({ cfg: config, store, provider }).find((id) => {
+  const accounts = resolveAuthProfileOrderWithMetadata({ cfg: config, store, provider });
+  const replaceableIds = connectionId
+    ? []
+    : accounts.profileIds.filter((id) => {
         const credential = store.profiles[id];
         return credential?.type === "api_key" && !credential.keyRef;
+      });
+  const agentKeyId =
+    forOneAgent && !connectionId
+      ? Object.keys(store.profiles).find(
+          (id) =>
+            isAgentKeyProfileId(id) &&
+            normalizeProviderId(store.profiles[id]!.provider) === provider,
+        )
+      : undefined;
+  let replacementId = agentKeyId ?? replaceableIds[0];
+  for (const id of agentOnly && !agentKeyId ? replaceableIds : []) {
+    if (
+      await resolvePersistedAuthProfileOwnerAgentDirAsync({
+        agentDir: params.agentDir,
+        profileId: id,
       })
-    : undefined;
+    ) {
+      replacementId = id;
+      break;
+    }
+  }
   const configuredReference = connectionId
     ? resolveProviderEntryApiKeyProfileReference({ cfg: config, provider: connectionId, store })
     : undefined;
@@ -117,24 +195,48 @@ export async function saveModelProviderApiKey(params: {
     configuredReference?.kind === "profile" || configuredReference?.kind === "profile-incompatible"
       ? configuredReference.profileId
       : undefined;
-  const profileId =
+  const existingId =
     params.profileId ??
     configuredProfileId ??
     replacementId ??
     resolveDefaultTokenProfileId(provider);
-  if (isUserModelAuthProfileId(profileId)) {
+  if (isUserModelAuthProfileId(existingId)) {
     throw new Error(
       "Personal model accounts are managed in Settings → Profile → Connected accounts.",
     );
   }
-  const agentDir = connectionId
+  const ownerDir = connectionId
     ? undefined
-    : store.profiles[profileId]
+    : store.profiles[existingId]
       ? await resolvePersistedAuthProfileOwnerAgentDirAsync({
           agentDir: params.agentDir,
-          profileId,
+          profileId: existingId,
         })
       : params.agentDir;
+  const saved = store.profiles[existingId];
+  const agentKey = agentOnly || (forOneAgent && !connectionId && ownerDir !== undefined);
+  if (agentKey) {
+    validateCurrentCredential(saved);
+  }
+  const listedMode = config.auth?.profiles?.[existingId]?.mode;
+  const keepsId =
+    existingId === agentKeyId ||
+    (listedMode
+      ? listedMode === "api_key"
+      : accounts.hasExplicitOrder ||
+        (saved !== undefined && accounts.profileIds.every((id) => id === existingId)));
+  const profileId = agentKey && !keepsId ? `${provider}:agent-key-${randomUUID()}` : existingId;
+  const agentDir = agentKey ? params.agentDir : ownerDir;
+  const replacesOwnKey = hasOwnStore && saved !== undefined && ownerDir !== undefined;
+  const listProfile = (cfg: OpenClawConfig) =>
+    agentKey || replacesOwnKey
+      ? cfg
+      : applyAuthProfileConfig(cfg, {
+          ...cfg.auth?.profiles?.[profileId],
+          profileId,
+          provider,
+          mode: "api_key",
+        });
   const localCandidates = connectionId
     ? (await listCandidateAuthProfileStores({ cfg: config })).filter(
         (candidate) =>
@@ -175,10 +277,9 @@ export async function saveModelProviderApiKey(params: {
   const keyExists = store.profiles[profileId] !== undefined;
   const reactivatesKey = keyExists && isProfileInCooldown(store, profileId);
   const previousRoutes =
-    !keyExists || reactivatesKey
+    !keyExists || reactivatesKey || !config.auth?.profiles?.[profileId]
       ? await captureBillingRoutesBeforeAuthStoreWrite(config)
       : undefined;
-  let changedEligibility = false;
   await withCurrentCredentials(async () => {
     validateReplacement(store.profiles[profileId]);
     await upsertAuthProfileWithLockOrThrow({
@@ -187,18 +288,15 @@ export async function saveModelProviderApiKey(params: {
       agentDir,
       preserveApiKeyMetadata: true,
       resetFailureState: true,
-      validateCurrentCredential: (existing) => {
-        validateReplacement(existing);
-        changedEligibility = existing === undefined || reactivatesKey;
-      },
+      validateCurrentCredential: validateReplacement,
       assertCurrent: params.assertCurrent,
     });
   });
   const billingRouteWarnings =
-    changedEligibility && previousRoutes && previousRoutes.size > 0
+    previousRoutes && previousRoutes.size > 0
       ? await reportCommittedBillingRouteChanges({
           before: config,
-          after: config,
+          after: listProfile(config),
           authStoreChange: { before: previousRoutes, profileId },
         })
       : [];
@@ -207,12 +305,12 @@ export async function saveModelProviderApiKey(params: {
   );
   let configChanged = false;
   let modelAccess: string | undefined;
-  await updateConfig(
+  const savedConfig = await updateConfig(
     (current) =>
       withCurrentCredentials(() => {
         validateSharedBinding();
         params.assertCurrent?.();
-        const id = params.profileId ? undefined : configuredKey(current);
+        const id = params.profileId || agentOnly ? undefined : configuredKey(current);
         if (
           !params.profileId &&
           (id !== connectionId ||
@@ -223,12 +321,7 @@ export async function saveModelProviderApiKey(params: {
             "The provider connection changed during the key update. Reopen the connection and save the key again",
           );
         }
-        let next = applyAuthProfileConfig(current, {
-          ...current.auth?.profiles?.[profileId],
-          profileId,
-          provider,
-          mode: "api_key",
-        });
+        let next = listProfile(current);
         if (id && next.models?.providers?.[id]) {
           next = {
             ...next,
@@ -257,10 +350,21 @@ export async function saveModelProviderApiKey(params: {
       { cause: error },
     );
   });
-  const warning =
+  const applyWarning =
     configChanged && !(application.claimed && (await application.result) === "applied")
       ? `API key saved, but the Gateway has not confirmed applying the provider settings. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply them.`
       : undefined;
+  const warning = [
+    agentOnly && (!saved || ownerDir === undefined)
+      ? `Saved for ${params.agentId} only.`
+      : undefined,
+    agentOnly
+      ? await describeAccountsBeforeKey(savedConfig, params, provider, profileId)
+      : undefined,
+    applyWarning,
+  ]
+    .filter(Boolean)
+    .join(" ");
   return {
     profileId,
     ...(warning ? { warning } : {}),

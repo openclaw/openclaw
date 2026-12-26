@@ -111,6 +111,7 @@ export async function settleTrialHistory(
     trial.runId,
     {
       status: succeeded ? "succeeded" : "failed",
+      confirmedAtMs: succeeded ? outcome.at : undefined,
       after: succeeded
         ? {
             version: verification?.runningVersion ?? trial.version,

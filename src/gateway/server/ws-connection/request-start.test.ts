@@ -226,6 +226,36 @@ describe("Gateway request start fairness", () => {
     ]);
   });
 
+  it("starts only bounded health pings ahead of queued reads while preparation is saturated", async () => {
+    const { held, start: startHeld } = holdPreparations();
+    await startHeld();
+    const { starts, start } = recordStarts();
+    const ping = (bytes: number, label: string) =>
+      requestStart(bytes, { method: "health.ping" }, "viewer").then(() => starts.push(label));
+    const waiting = [
+      start("sessions.subscribe", "viewer", { limit: 100 }),
+      start("chat.send"),
+      start("gateway.suspend.resume"),
+      start("health"),
+      start("gateway.suspend.status"),
+      start("health.ping.extra"),
+      ping(4097, "oversized"),
+      ping(4096, "ping"),
+      start("update.status"),
+    ];
+    await nextTurn();
+    expect(starts).toEqual(["gateway.suspend.status", "ping", "update.status", "health"]);
+    held[0]!.resolve();
+    await Promise.all(waiting);
+    expect(starts.slice(4)).toEqual([
+      "sessions.subscribe",
+      "chat.send",
+      "gateway.suspend.resume",
+      "health.ping.extra",
+      "oversized",
+    ]);
+  });
+
   it("starts a bounded Stop past parked snapshots without overtaking an older ready control", async () => {
     const { held, start: startHeld } = holdPreparations();
     await startHeld();
@@ -403,6 +433,13 @@ describe("Gateway request start fairness", () => {
       bytes: 180,
       request: { method: "sessions.messages.unsubscribe", params: { key: "session" } },
       overflow: subscribeRequest,
+    },
+    {
+      kind: "ping control",
+      count: 16,
+      bytes: 100,
+      request: subscribeRequest,
+      overflow: { method: "health.ping" },
     },
   ])(
     "bounds one connection's $kind queue without consuming another connection's capacity",

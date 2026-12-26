@@ -64,6 +64,11 @@ function normalizeLegacyAllowFrom(value: unknown): string[] {
   );
 }
 
+function isUnusableAllowFrom(value: unknown): boolean {
+  const isEmptyList = Array.isArray(value) && value.length === 0;
+  return value != null && !isEmptyList && normalizeIds(value).length === 0;
+}
+
 function resolveLegacyQQBotCommandsAllowFrom(raw: Record<string, unknown>): string[] | undefined {
   const commands = getRecord(raw.commands);
   const allowFrom = getRecord(commands?.allowFrom);
@@ -101,6 +106,15 @@ function migrateExecApprovals(
   const dmPolicy = Object.hasOwn(params.entry, "dmPolicy")
     ? params.entry.dmPolicy
     : params.inheritedEntry?.dmPolicy;
+  if (dmPolicy !== "open" && isUnusableAllowFrom(allowFromValue)) {
+    params.entry.dmPolicy = dmPolicy ?? "allowlist";
+    params.entry.allowFrom = [APPROVALS_DISABLED_SENTINEL];
+    delete params.entry.execApprovals;
+    params.changes.push(
+      `${dmPolicy === "pairing" ? "Limited direct messages to paired users" : "Closed direct messages"} and locked native approvals for ${params.path} because ${params.path}.allowFrom is not a usable list. To allow someone, set it to a list of their QQ OpenIDs${dmPolicy === "disabled" ? ' and dmPolicy to "allowlist"' : ""}; anyone listed can also approve actions and run admin commands.`,
+    );
+    return;
+  }
   const existingAllowFrom = normalizeLegacyAllowFrom(allowFromValue);
   const explicitApprovers = normalizeLegacyAllowFrom(legacy?.approvers);
   const allowFromWasOpen = existingAllowFrom.length === 0 || existingAllowFrom.includes("*");

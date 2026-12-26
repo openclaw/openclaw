@@ -346,6 +346,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/chat-export.runtime.ts":
     case "ui/src/pages/chat/export.ts":
       return "chat-export-runtime";
+    case "ui/src/i18n/locales/en-session-recovery.ts":
     case "ui/src/lib/sessions/session-mutation-operations.runtime.ts":
     case "ui/src/lib/sessions/create.ts":
     case "ui/src/lib/sessions/session-patch-row-facts.ts":
@@ -379,6 +380,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/app/app-root-focus.ts":
     case "ui/src/app/app-root-focus-view.tsx":
       return "focus-dashboard-runtime";
+    case "ui/src/i18n/locales/en-connection-recovery.ts":
     case "ui/src/components/solid/gateway-url-confirmation.tsx":
       return "gateway-confirmation-runtime";
     case "ui/src/pages/chat/route-entry.ts":
@@ -535,7 +537,13 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
         ? []
         : [
             ...(["shared", "new", "chat"] as const).map((route, index) => {
-              const modules = new Set(controlUiBootModules[route]);
+              // Normalized manifest keys collapse different versions of entities. Follow the
+              // actual importers so the lazy HTML parser does not seed the chat boot chunk.
+              const modules = new Set(
+                controlUiBootModules[route].filter(
+                  (id) => !id.startsWith("node_modules/entities/"),
+                ),
+              );
               if (route === "chat") {
                 modules.add("ui/src/pages/chat/chat-live-events.runtime.ts");
                 modules.add("ui/src/pages/chat/chat-send-delivery.runtime.ts");

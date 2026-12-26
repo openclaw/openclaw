@@ -49,6 +49,7 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 - Use `background: true` only for an independent service. The limits are 16 services per session and 64 per Gateway. At the limit, new services fail to start; stop one with `process kill`.
 - **Stop** and `/stop` cancel ordinary commands but leave services running.
 - Resetting, starting a new, deleting, or archiving a session stops everything it started.
+- Deleting an automation that runs in its own session stops the commands and services its runs started. Turning it off leaves them running.
 - A hidden subagent's services stop when the subagent finishes. To keep a service, start it from the parent session.
 - When a one-shot `openclaw agent --local` run ends, its services keep running and are printed.
 - Processes a command leaves behind (`cmd &`, `nohup`, `setsid`, `disown`, or a daemon such as `nginx`) are reported with a session ID, so you can stop them. Their later output is discarded; redirect it to a file to keep it.
@@ -57,15 +58,15 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 
 ### Output retention
 
-- Each session keeps up to 200,000 characters of output.
-- Finished sessions expire after `tools.exec.cleanupMs`. OpenClaw keeps at most 50 finished sessions and 2,000,000 characters in total, and drops the oldest first.
+- Each session keeps up to 200,000 characters of output. A [long-running MCP job](/cli/mcp/transports#long-running-jobs) keeps its result on top of that, up to 800,000 characters.
+- Finished sessions normally expire after `tools.exec.cleanupMs`. Retention targets are 50 finished sessions and 2,000,000 characters total. Results from jobs the turn is waiting for are kept until delivery; count and output pruning also keeps the newest result.
 
 ### Completion wakes
 
 When a background command exits, OpenClaw continues the conversation that started it. The agent receives the exit code, duration, and the last 2,000 characters of output. It may stay silent when the result needs no action.
 
 - New output does not start a turn; only the exit does.
-- Results that finish together share one turn.
+- Results that finish together share one turn. A result that OpenClaw could not save gets its own turn.
 - Failures and timeouts also wake the session. Commands you cancel do not.
 - Isolated cron runs are woken only while the run is active. Jobs with `delivery.mode: "none"` are never woken.
 - Subagents and isolated cron runs end with their final reply. They must call `sessions_yield` to wait for a command.

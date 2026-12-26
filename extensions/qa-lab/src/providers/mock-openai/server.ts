@@ -1054,6 +1054,7 @@ async function buildResponsesPayload(
     if (!hasCompletedToolOutput && hasDeclaredTool(body, "message")) {
       return buildToolCallEventsWithArgs("message", {
         action: "send",
+        final: false,
         message: slackChartMatch[1],
         presentation: {
           blocks: [

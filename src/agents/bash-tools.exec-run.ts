@@ -467,6 +467,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
           ...preparedRunEnvironment,
           scratchEnv: await requestPreparation.prepareScratchEnv(host),
+          skillEnv: defaults?.skillEnv,
           warnings,
         });
 

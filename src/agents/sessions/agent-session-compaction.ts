@@ -138,10 +138,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   ) => void;
   private assertContextReplacementActive?: () => void;
   private readonly callableToolNames?: ReadonlySet<string>;
+  private readonly rejectedCompactionRequests?: AgentSessionConfig["rejectedCompactionRequests"];
 
   constructor(config: AgentSessionConfig) {
     super(config);
     this.callableToolNames = config.callableToolNames;
+    this.rejectedCompactionRequests = config.rejectedCompactionRequests;
   }
 
   [agentSessionSetContextReplacementHook](
@@ -508,8 +510,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         systemPrompt,
         tools,
       }).fixedTokens;
-      const servingWindow =
-        checkpointContextWindow(model, requestBudget?.contextWindow) ?? Number.POSITIVE_INFINITY;
+      const knownWindow = checkpointContextWindow(model, requestBudget?.contextWindow);
+      const servingWindow = knownWindow ?? Number.POSITIVE_INFINITY;
       const { messages: sessionMessages } = this.agent.state;
       const { lastUsageIndex, usageTokens } = estimateContextTokens(sessionMessages);
       const measuredResponse =
@@ -531,10 +533,11 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         options.mode === "auto" && requestBudget
           ? requestBudget.reserveTokens
           : options.settings.reserveTokens;
+      const summaryMaxTokens = compactionSummaryMaxTokens(model, reserveTokens);
       const coldOptions: SimpleStreamOptions = {
         apiKey: auth.apiKey,
         headers: auth.headers,
-        maxTokens: compactionSummaryMaxTokens(model, reserveTokens),
+        maxTokens: summaryMaxTokens,
       };
       if (model.reasoning && compactionThinkingLevel) {
         coldOptions.reasoning = resolveAgentReasoningOption(model, compactionThinkingLevel);
@@ -544,32 +547,35 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       let coldRequest: CheckpointRequest | undefined;
       const cold: CheckpointRequest = async (instruction, signal, onProgress) => {
         if (!coldRequest) {
-          const transport = readCompactionOutputLimit(
-            await options.transport?.resolveOutputTokens?.(model, {
-              maxTokens: coldOptions.maxTokens,
-              reasoning: coldOptions.reasoning,
-              hasTools: Boolean(tools?.length),
-            }),
-          );
-          signal.throwIfAborted();
-          const window = Math.min(
-            servingWindow,
-            transport.contextWindow ?? Number.POSITIVE_INFINITY,
-          );
-          const reservedTokens = Math.max(
-            reserveTokens,
-            resolveCompletionTokenReservation(
-              model,
-              coldOptions.maxTokens ?? model.maxTokens,
-              coldOptions.reasoning,
-            ),
-            // A rebuilt request runs the final model hook, but does not inherit
-            // the foreground call's onPayload callback.
-            options.transport?.summaryOutputMutable
-              ? 0
-              : (requiredReplyTokens(window, transport) ?? 0),
-          );
-          const inputTokens = (window - reservedTokens) / Math.max(1, sameRouteMeasuredScale);
+          const resolvePromptTokens = async (maxTokens: number) => {
+            const transport = readCompactionOutputLimit(
+              await options.transport?.resolveOutputTokens?.(model, {
+                maxTokens,
+                reasoning: coldOptions.reasoning,
+                hasTools: Boolean(tools?.length),
+              }),
+            );
+            signal.throwIfAborted();
+            const window = Math.min(
+              servingWindow,
+              transport.contextWindow ?? Number.POSITIVE_INFINITY,
+            );
+            const reservedTokens = Math.max(
+              reserveTokens,
+              resolveCompletionTokenReservation(model, maxTokens, coldOptions.reasoning),
+              // A rebuilt request runs the final model hook, but does not inherit
+              // the foreground call's onPayload callback.
+              options.transport?.summaryOutputMutable
+                ? 0
+                : (requiredReplyTokens(window, transport) ?? 0),
+            );
+            const inputTokens = (window - reservedTokens) / Math.max(1, sameRouteMeasuredScale);
+            return Math.floor(
+              (inputTokens - fixedTokens - transport.additionalInputTokens) / SAFETY_MARGIN,
+            );
+          };
+          const promptTokens = await resolvePromptTokens(summaryMaxTokens);
+          const largerMaxTokens = compactionSummaryMaxTokens(model, reserveTokens, knownWindow);
           coldRequest = createColdCheckpointRequest({
             pathEntries,
             model,
@@ -578,10 +584,17 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             systemPrompt,
             tools,
             options: coldOptions,
+            rejectedRequests: this.rejectedCompactionRequests,
             getDeferredToolNames: this[agentSessionDeferredToolNames],
-            promptTokens: Math.floor(
-              (inputTokens - fixedTokens - transport.additionalInputTokens) / SAFETY_MARGIN,
-            ),
+            promptTokens,
+            ...(largerMaxTokens > summaryMaxTokens
+              ? {
+                  largerReply: {
+                    maxTokens: largerMaxTokens,
+                    promptTokens: await resolvePromptTokens(largerMaxTokens),
+                  },
+                }
+              : {}),
             onResponse: (response) => recordSessionModelUsage(this.sessionManager, response.usage),
           });
         }

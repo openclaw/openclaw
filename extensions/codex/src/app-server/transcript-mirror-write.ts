@@ -473,6 +473,8 @@ async function mirrorBatch(
         messageToAppend = applyCodexTranscriptTaint(messageToAppend, taint);
         messageToAppend = projectAgentHarnessTranscriptMessageForDisplay({
           hidden: message.display === false,
+          // A write hook may rebuild the message without the projector's marker.
+          privateCompletion: Reflect.get(message, "excludeFromContext") === true,
           message: messageToAppend,
         });
         if (Buffer.byteLength(JSON.stringify(messageToAppend), "utf8") > MAX_MIRROR_MESSAGE_BYTES) {
