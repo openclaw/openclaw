@@ -167,11 +167,16 @@ function renderHistoryMessage(entry: CliSessionReseedMessage, fallback = ""): st
   return `${timestamp ? `[${timestamp}] ` : ""}${role}: ${text}`;
 }
 
+export function escapeCliFileReferences(text: string): string {
+  return text.replace(/(?<!\\)@(?=[^ \t\n\r])/gu, "\\@");
+}
+
 export async function prepareCliSessionHistoryInput(
   params: CliForkImageInput & {
     messages: CliSessionReseedMessage[];
     prompt: string;
     maxHistoryChars?: number;
+    escapeFileReferences?: boolean;
     abortSignal?: AbortSignal;
   },
 ) {
@@ -260,7 +265,7 @@ export async function prepareCliSessionHistoryInput(
     "",
     "<conversation_history>",
     CLI_SESSION_RESEED_CURRENCY_GUIDANCE,
-    renderedHistory,
+    params.escapeFileReferences ? escapeCliFileReferences(renderedHistory) : renderedHistory,
     "</conversation_history>",
     "",
     "<next_user_message>",

@@ -1734,6 +1734,7 @@ async function prepareCliRunContextWithinReadFence(
           messages: sessionPromptContext?.reseedMessages ?? [],
           prompt: historyPromptCurrentTurn,
           maxHistoryChars: autoReseedHistoryChars,
+          escapeFileReferences: backendResolved.config.imageArg === "@",
           workspaceDir,
           config: runConfig,
           abortSignal: params.abortSignal,

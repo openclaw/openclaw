@@ -259,6 +259,7 @@ function setCliBackendForPrepareTest(
     sessionMode?: "always" | "existing" | "none";
     reseedFromRawTranscriptWhenUncompacted?: boolean;
     maxPromptArgChars?: number;
+    imageArg?: string;
   } = {},
 ) {
   const id = params.id ?? "claude-cli";
@@ -285,6 +286,7 @@ function setCliBackendForPrepareTest(
           ...(params.modelAliases ? { modelAliases: params.modelAliases } : {}),
           ...(params.liveSession ? { liveSession: "claude-stdio" as const } : {}),
           ...(params.maxPromptArgChars ? { maxPromptArgChars: params.maxPromptArgChars } : {}),
+          ...(params.imageArg ? { imageArg: params.imageArg } : {}),
           ...(params.reseedFromRawTranscriptWhenUncompacted
             ? { reseedFromRawTranscriptWhenUncompacted: true }
             : {}),
@@ -4059,7 +4061,7 @@ describe("prepareCliRunContext", () => {
     await withAuthenticatedHistory("google-gemini-cli", async (prepare) => {
       const { dir, sessionTarget } = fixture.session;
       await SessionManager.open(sessionTarget, dir).appendMessageAsync(
-        makeUserMessage("earlier limited context", 1),
+        makeUserMessage("earlier limited context in @notes.txt and @\u202fsecret.txt", 1),
       );
       await SessionManager.open(sessionTarget, dir).appendMessageAsync(
         makeUserMessage("long note ".repeat(2_000), 2),
@@ -4071,12 +4073,13 @@ describe("prepareCliRunContext", () => {
         sessionMode: "existing",
         reseedFromRawTranscriptWhenUncompacted: true,
         maxPromptArgChars: 24_000,
+        imageArg: "@",
         prepareExecution: async () => (singleUse ? { singleUseSession: true as const } : {}),
       });
 
       const context = await prepare({
         sessionKey: "agent:main:main",
-        prompt: "limited follow-up",
+        prompt: "limited follow-up on @current.txt",
         provider: "google-gemini-cli",
         model: "gemini-3.1-pro-preview",
         cliSessionId: sessionId,
@@ -4086,7 +4089,10 @@ describe("prepareCliRunContext", () => {
         sessionId && !singleUse ? { mode: "reuse", sessionId } : { mode: "none" },
       );
       expect(context.preparedBackend.backend.sessionMode).toBe(singleUse ? "none" : "existing");
-      expect(context.openClawHistoryPrompt).toContain("earlier limited context");
+      expect(context.openClawHistoryPrompt).toContain(
+        "earlier limited context in \\@notes.txt and \\@\u202fsecret.txt",
+      );
+      expect(context.openClawHistoryPrompt).toContain("limited follow-up on @current.txt");
     });
   });
 
