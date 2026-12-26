@@ -2,6 +2,7 @@ import {
   createSessionProjection,
   readSessionMessageIdentity,
   reduceSessionProjection,
+  restoreSessionReceiptPrefixes,
   type SessionMessageIdentity,
   type SessionProjectionEvent,
   type SessionMessageEnvelope,
@@ -685,6 +686,21 @@ export function publishChatSessionProjectionMessages(
     }
     acceptedMessages.push(message);
   }
+  const previous = current === base ? currentMessages : new Set(base.messages);
+  const requested = new Set(messages);
+  if (eventMessage !== null && (eventPublished || requested.has(eventMessage))) {
+    for (let index = 0; index < current.entries.length - 1; index++) {
+      const prefix = current.entries[index]?.message;
+      if (prefix === eventMessage || previous.has(prefix) || requested.has(prefix)) {
+        continue;
+      }
+      const savedIndex = acceptedMessages.indexOf(current.entries[index + 1]?.message);
+      if (savedIndex >= 0) {
+        acceptedMessages.splice(savedIndex, 0, prefix);
+        requested.add(prefix);
+      }
+    }
+  }
   const occurrences = new Map<unknown, SessionProjectionEntry[]>();
   for (const entry of current.entries.toReversed()) {
     const queue = occurrences.get(entry.message);
@@ -697,12 +713,30 @@ export function publishChatSessionProjectionMessages(
   const entries = createSessionProjection(scope, acceptedMessages).entries.map(
     (entry) => occurrences.get(entry.message)?.pop() ?? entry,
   );
-  const projection: SessionProjectionState = {
+  const removed = (message: unknown) => previous.has(message) && !requested.has(message);
+  let runs: Record<string, SessionProjectionState["runs"][string]> | undefined;
+  for (const [runId, run] of Object.entries(current.runs)) {
+    if (run.receiptPrefix && removed(run.receiptPrefix.entry.message)) {
+      const { receiptPrefix: _prefix, ...retained } = run;
+      (runs ??= { ...current.runs })[runId] = retained;
+    }
+  }
+  const deferred = current.deferredReceiptPrefixes?.filter(
+    (prefix) => !removed(prefix.entry.message),
+  );
+  const next = {
     ...current,
+    runs: runs ?? current.runs,
     scope: { ...current.scope, ...scope },
     entries,
     messages: acceptedMessages,
   };
+  if (deferred?.length) {
+    next.deferredReceiptPrefixes = deferred;
+  } else {
+    delete next.deferredReceiptPrefixes;
+  }
+  const projection = restoreSessionReceiptPrefixes(next);
   publishChatSessionProjection(owner, projection);
   return projection;
 }

@@ -1,5 +1,7 @@
+import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { ChatEventSchema } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { extractText } from "../../ui/src/lib/chat/message-extract.ts";
 import { handleChatGatewayEvent } from "../../ui/src/pages/chat/chat-gateway.ts";
@@ -13,9 +15,17 @@ import { buildChatItems } from "../../ui/src/pages/chat/chat-thread-build.ts";
 import { applySessionMessagePayload } from "../../ui/src/pages/chat/session-message-apply.ts";
 import { handleAgentEvent } from "../../ui/src/pages/chat/tool-stream.ts";
 import { createSubscribedSessionHarness } from "../agents/embedded-agent-subscribe.e2e-harness.js";
-import { emitAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
+import {
+  bindAgentAssistantSource,
+  emitAgentEvent,
+  type AgentEventPayload,
+} from "../infra/agent-events.js";
 import { resolveTerminalAssistantTranscriptRunId } from "../sessions/transcript-events.js";
+import { TuiStreamAssembler } from "../tui/tui-stream-assembler.js";
 import { projectInFlightRunSnapshot } from "./chat-inflight-snapshot.js";
+import legacyReceiptFrames from "./fixtures/chat-receipt-legacy.json" with { type: "json" };
+import { MAX_LIVE_CHAT_BUFFER_CHARS } from "./live-chat-projector.js";
+import { broadcastFor, createBroadcastPeer } from "./server-broadcast.test-support.js";
 import {
   createAgentEventTestHarness,
   widgetResult,
@@ -458,6 +468,705 @@ it.each([
       gateway.chatRunState.clear();
       vi.useRealTimers();
       vi.unstubAllGlobals();
+    }
+  },
+);
+
+it.each(
+  [true, false].flatMap((mixed) =>
+    [true, false].flatMap((early) => {
+      const cases = [{ mixed, early, keyed: false, retry: false, savedKey: true }];
+      if (mixed) {
+        cases.push({ mixed, early, keyed: false, retry: false, savedKey: false });
+      }
+      cases.push({ mixed, early, keyed: true, retry: true, savedKey: true });
+      return cases;
+    }),
+  ),
+)(
+  "handles a corrected first receipt (mixed: $mixed, lifecycle key: $keyed, saved key: $savedKey, early: $early, retry: $retry)",
+  async ({ mixed, keyed, early, retry, savedKey }) => {
+    vi.stubGlobal("window", globalThis);
+    const runId = "receipt-test";
+    const gateway = createAgentEventTestHarness();
+    gateway.register(runId, "main", runId);
+    const history: { messages: unknown[] } = { messages: [] };
+    const state = createState(history);
+    state.chatRunId = runId;
+    const intro = "Travel update.";
+    const answer = "The train departs at noon.";
+    const combined = intro + "\n\n" + answer;
+    const corrected = keyed ? "The train departs at one." : answer;
+    const message = (text: string) => ({
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text }],
+      ...(savedKey ? { idempotencyKey: "saved-answer" } : {}),
+      __openclaw: { runId },
+    });
+    const receive = (text: string) => {
+      const row = projectSessionMessagePayload({
+        sessionKey: "main",
+        runId,
+        message: message(text),
+        messageId: "saved",
+        messageSeq: 2,
+      }).payload;
+      expect(row).toBeDefined();
+      if (row) {
+        history.messages = [row.message];
+        applySessionMessagePayload(state, row, Boolean(state.chatRunId), {
+          kind: "live",
+          activeRunId: state.chatRunId,
+        });
+      }
+    };
+    const tui = new TuiStreamAssembler();
+    gateway.broadcast.mockImplementation((name: string, payload: unknown) => {
+      if (name === "chat" && Value.Check(ChatEventSchema, payload)) {
+        handleChatGatewayEvent(state, payload);
+        if (payload.state === "delta") {
+          tui.ingestDelta(runId, payload.message, false);
+        }
+      }
+    });
+    try {
+      await gateway.emit(runId, "assistant", { itemId: mixed ? "intro" : "answer", text: intro });
+      await gateway.emit(
+        runId,
+        "assistant",
+        { itemId: "answer", text: mixed ? answer : combined },
+        { seq: 2 },
+      );
+      gateway.chatRunState.flushPendingText(runId);
+      const save = {
+        sessionKey: "main",
+        assistantItemIds: ["answer"],
+        ...(!savedKey ? { messageId: "saved", messageSeq: 2 } : {}),
+        message: message(mixed ? answer : combined),
+      };
+      if (retry) {
+        const failed = Promise.resolve(false);
+        gateway.handler.retireTranscript(save, failed);
+        await failed;
+        expect(gateway.inFlight(runId).text).toBe(combined);
+      }
+      const published = Promise.resolve(true);
+      gateway.handler.retireTranscript(save, published);
+      await published;
+      expect(gateway.inFlight(runId).text).toBe(mixed ? intro : "");
+      if (early) {
+        receive(corrected);
+      }
+      await gateway.emit(
+        runId,
+        "lifecycle",
+        { phase: "end", assistantTranscriptIdempotencyKey: keyed ? "saved-answer" : undefined },
+        { seq: 3 },
+      );
+      const finals = gateway.chat().filter(([, payload]) => payload.state === "final");
+      expect(finals).toHaveLength(1);
+      const final = finals[0]?.[1];
+      expect(final.message["__openclaw"].receiptStart).toBe(mixed ? intro.length + 2 : undefined);
+      if (!savedKey) {
+        expect(final.message["__openclaw"]).toEqual({
+          runId,
+          receiptId: "saved",
+          receiptStart: intro.length + 2,
+        });
+      }
+      expect(extractText(final.message)).toBe(combined);
+      expect(tui.finalize(runId, final.message, false)).toBe(combined);
+      if (!early) {
+        expect(renderedText(state).split(/\n+/u)).toEqual([intro, answer]);
+        receive(corrected);
+      }
+      expect(state.chatMessages).toContainEqual(
+        expect.objectContaining({ __openclaw: expect.objectContaining({ id: "saved" }) }),
+      );
+      expect(renderedText(state).split(/\n+/u)).toEqual(mixed ? [intro, corrected] : [corrected]);
+      handleChatGatewayEvent(state, final);
+      expect(renderedText(state).split(/\n+/u)).toEqual(mixed ? [intro, corrected] : [corrected]);
+      await loadChatHistory(state);
+      expect(renderedText(state).split(/\n+/u)).toEqual(mixed ? [intro, corrected] : [corrected]);
+    } finally {
+      vi.unstubAllGlobals();
+      await gateway.handler.dispose();
+    }
+  },
+);
+
+it.each([true, false].flatMap((early) => [true, false].map((keyed) => ({ early, keyed }))))(
+  "does not let a superseded saved row consume the live correction (saved first: $early, keyed: $keyed)",
+  async ({ early, keyed }) => {
+    vi.stubGlobal("window", globalThis);
+    const runId = "correction";
+    const sessionKey = "main";
+    const gateway = createAgentEventTestHarness();
+    gateway.register(runId, sessionKey, runId);
+    const itemId = "answer";
+    const before = "The train departs at noon.";
+    const after = "The train departs at one.";
+    const message = {
+      role: "assistant",
+      content: [{ type: "text", text: before }],
+      stopReason: "stop",
+      ...(keyed ? { idempotencyKey: "original" } : {}),
+      __openclaw: { runId },
+    };
+    const row = projectSessionMessagePayload({
+      sessionKey,
+      runId,
+      message,
+      messageId: "first",
+      messageSeq: 2,
+    }).payload;
+    if (!row) {
+      throw new Error("Missing saved answer");
+    }
+    const state = createState({ messages: [row.message] });
+    state.chatRunId = runId;
+    const receive = () =>
+      applySessionMessagePayload(state, row, Boolean(state.chatRunId), {
+        kind: "live",
+        activeRunId: state.chatRunId,
+      });
+    gateway.broadcast.mockImplementation((name: string, payload: unknown) => {
+      if (name === "chat" && Value.Check(ChatEventSchema, payload)) {
+        handleChatGatewayEvent(state, payload);
+      }
+    });
+    try {
+      await gateway.emit(runId, "assistant", { itemId, text: before });
+      const published = Promise.resolve(true);
+      gateway.handler.retireTranscript(
+        { sessionKey, message, assistantItemIds: [itemId] },
+        published,
+      );
+      await published;
+      if (early) {
+        receive();
+      }
+      await gateway.emit(runId, "assistant", { itemId, text: after }, { seq: 2 });
+      await gateway.emit(
+        runId,
+        "lifecycle",
+        { phase: "end", assistantTranscriptIdempotencyKey: message.idempotencyKey },
+        { seq: 3 },
+      );
+      if (!early) {
+        receive();
+      }
+      expect(
+        renderedText(state)
+          .split(/\n+/u)
+          .filter((text) => text === after),
+      ).toEqual([after]);
+      await loadChatHistory(state);
+      expect(
+        renderedText(state)
+          .split(/\n+/u)
+          .filter((text) => text === after),
+      ).toEqual([after]);
+    } finally {
+      await gateway.handler.dispose();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it.each(
+  [true, false].flatMap((keyed) => [
+    { early: true, keyed, delivery: "published" },
+    { early: false, keyed, delivery: "published" },
+    { early: false, keyed, delivery: "failed" },
+    { early: false, keyed, delivery: "pending failure" },
+    { early: false, keyed, delivery: "retained failure" },
+  ]),
+)(
+  "keeps a distinct unsaved intro when the committed answer is transformed (early: $early, keyed: $keyed, $delivery)",
+  async ({ early, keyed, delivery }) => {
+    vi.stubGlobal("window", globalThis);
+    const runId = "receipt-transform";
+    const gateway = createAgentEventTestHarness();
+    gateway.register(runId, "main", runId);
+    const history: { messages: unknown[] } = { messages: [] };
+    const state = createState(history);
+    state.chatRunId = runId;
+    const intro = "Travel update.";
+    const answer = "The train departs at noon.";
+    const transformed = "The train departs at one.";
+    const source = { itemId: "answer", committedMessageSeq: 2, committedMessageId: "saved" };
+    const message = {
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: transformed }],
+      idempotencyKey: "saved-answer",
+      __openclaw: { runId },
+    };
+    bindAgentAssistantSource(message, source);
+    const row = projectSessionMessagePayload({
+      sessionKey: "main",
+      runId,
+      message,
+      messageId: "saved",
+      messageSeq: 2,
+    }).payload;
+    expect(row).toBeDefined();
+    const receive = () => {
+      if (row) {
+        history.messages = [row.message];
+        applySessionMessagePayload(state, row, Boolean(state.chatRunId), {
+          kind: "live",
+          activeRunId: state.chatRunId,
+        });
+      }
+    };
+    gateway.broadcast.mockImplementation((name: string, payload: unknown) => {
+      if (name === "chat" && Value.Check(ChatEventSchema, payload)) {
+        handleChatGatewayEvent(state, payload);
+      }
+    });
+    try {
+      if (delivery === "retained failure") {
+        gateway.chatRunState.updateBuffer(runId, {
+          itemId: "earlier",
+          text: "x".repeat(MAX_LIVE_CHAT_BUFFER_CHARS + 1),
+        });
+        gateway.chatRunState.retireBuffer(runId, ["earlier"]);
+      }
+      await gateway.emit(runId, "assistant", { itemId: "intro", text: intro });
+      await gateway.handler({
+        runId,
+        seq: 2,
+        ts: 2,
+        stream: "assistant",
+        data: { itemId: "answer", text: answer },
+        assistantSource: source,
+      });
+      gateway.chatRunState.flushPendingText(runId);
+      if (delivery === "retained failure") {
+        expect(gateway.chatRunState.runs.get(runId)?.rawOffset).toBeGreaterThan(0);
+      }
+      const publication = Promise.withResolvers<boolean>();
+      gateway.handler.retireTranscript(
+        { sessionKey: "main", message, messageId: "saved", messageSeq: 2 },
+        publication.promise,
+      );
+      if (delivery !== "pending failure") {
+        publication.resolve(delivery === "published");
+        await publication.promise;
+      }
+      if (early) {
+        receive();
+      }
+      await gateway.emit(
+        runId,
+        "lifecycle",
+        { phase: "end", assistantTranscriptIdempotencyKey: keyed ? "saved-answer" : undefined },
+        { seq: 3 },
+      );
+      if (delivery === "pending failure") {
+        expect(gateway.chat().some(([, payload]) => payload.state === "final")).toBe(false);
+        publication.resolve(false);
+        await publication.promise;
+      }
+      const final = gateway.chat().findLast(([, payload]) => payload.state === "final")?.[1];
+      expect(final).toBeDefined();
+      if (delivery !== "published" && row) {
+        expect(renderedText(state).split(/\n+/u)).toEqual([intro, answer]);
+        history.messages = [row.message];
+        await loadChatHistory(state);
+        expect(renderedText(state).split(/\n+/u)).toEqual([intro, transformed]);
+      }
+      if (!early) {
+        receive();
+      }
+      expect(renderedText(state).split(/\n+/u)).toEqual([intro, transformed]);
+    } finally {
+      vi.unstubAllGlobals();
+      await gateway.handler.dispose();
+    }
+  },
+);
+
+it.each([true, false].flatMap((mixed) => [true, false].map((early) => ({ mixed, early }))))(
+  "retains a live canvas when an unkeyed saved row arrives (mixed: $mixed, early: $early)",
+  async ({ mixed, early }) => {
+    vi.stubGlobal("window", globalThis);
+    const runId = "receipt-canvas";
+    const gateway = createAgentEventTestHarness();
+    gateway.register(runId, "main", runId);
+    const history: { messages: unknown[] } = { messages: [] };
+    const state = createState(history);
+    state.chatRunId = runId;
+    const intro = "Travel update.";
+    const answer = "The train departs at noon.";
+    const combined = `${intro}\n\n${answer}`;
+    const source = { itemId: "answer", committedMessageSeq: 2, committedMessageId: "saved" };
+    const message = {
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: mixed ? answer : combined }],
+      idempotencyKey: "saved-answer",
+      __openclaw: { runId },
+    };
+    bindAgentAssistantSource(message, source);
+    const row = projectSessionMessagePayload({
+      sessionKey: "main",
+      runId,
+      message,
+      messageId: "saved",
+      messageSeq: 2,
+    }).payload;
+    expect(row).toBeDefined();
+    const receive = () => {
+      if (row) {
+        history.messages = [row.message];
+        applySessionMessagePayload(state, row, Boolean(state.chatRunId), {
+          kind: "live",
+          activeRunId: state.chatRunId,
+        });
+      }
+    };
+    gateway.broadcast.mockImplementation((name: string, payload: unknown) => {
+      if (name === "chat" && Value.Check(ChatEventSchema, payload)) {
+        handleChatGatewayEvent(state, payload);
+      }
+    });
+    const canvas = expect.objectContaining({
+      type: "canvas",
+      preview: expect.objectContaining({ title: "final-widget" }),
+    });
+    const renderedMessages = () =>
+      renderedItems(state).flatMap((item) =>
+        item.kind === "group" ? item.messages.map(({ message: itemMessage }) => itemMessage) : [],
+      );
+    try {
+      await gateway.emit(runId, "assistant", { itemId: mixed ? "intro" : "answer", text: intro });
+      await gateway.handler({
+        runId,
+        seq: 2,
+        ts: 2,
+        stream: "assistant",
+        data: { itemId: "answer", text: mixed ? answer : combined },
+        assistantSource: source,
+      });
+      gateway.chatRunState.flushPendingText(runId);
+      const published = Promise.resolve(true);
+      gateway.handler.retireTranscript(
+        { sessionKey: "main", message, messageId: "saved", messageSeq: 2 },
+        published,
+      );
+      await published;
+      if (early) {
+        receive();
+      }
+      gateway.toolEventRecipients.add(runId, "control-ui");
+      await gateway.emit(
+        runId,
+        "tool",
+        {
+          phase: "result",
+          toolCallId: "widget",
+          name: "show_widget",
+          result: widgetResult("final-widget"),
+        },
+        { seq: 3 },
+      );
+      handleAgentEvent(state, gateway.targetedAgent().at(-1)?.[1]);
+      await gateway.emit(runId, "lifecycle", { phase: "end" }, { seq: 4 });
+      const finals = gateway.chat().filter(([, payload]) => payload.state === "final");
+      expect(finals).toHaveLength(1);
+      const final = finals[0]?.[1];
+      if (!final) {
+        throw new Error("Missing final event");
+      }
+      expect(final.message).toMatchObject({ content: expect.arrayContaining([canvas]) });
+      if (!early) {
+        receive();
+      }
+      expect(renderedText(state).split(/\n+/u)).toEqual([intro, answer]);
+      expect(renderedMessages()).toContainEqual(
+        expect.objectContaining({ content: expect.arrayContaining([canvas]) }),
+      );
+      handleChatGatewayEvent(state, final);
+      expect(renderedMessages()).toContainEqual(
+        expect.objectContaining({ content: expect.arrayContaining([canvas]) }),
+      );
+      await loadChatHistory(state);
+      expect(renderedMessages()).toContainEqual(
+        expect.objectContaining({ content: expect.arrayContaining([canvas]) }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      await gateway.handler.dispose();
+    }
+  },
+);
+
+it.each(
+  legacyReceiptFrames.flatMap((captured) => [true, false].map((early) => ({ captured, early }))),
+)(
+  "accepts captured legacy Gateway frames (keyed: $captured.keyed, early: $early)",
+  async ({ captured, early }) => {
+    vi.stubGlobal("window", globalThis);
+    const state = createState({ messages: [captured.history] });
+    state.sessionKey = captured.sessionKey;
+    state.chatRunId = captured.runId;
+    const receive = () =>
+      applySessionMessagePayload(state, captured.row, Boolean(state.chatRunId), {
+        kind: "live",
+        activeRunId: state.chatRunId,
+      });
+    try {
+      const final = captured.frames.at(-1);
+      expect(final).toBeDefined();
+      for (const frame of captured.frames.slice(0, -1)) {
+        expect(Value.Check(ChatEventSchema, frame)).toBe(true);
+        if (Value.Check(ChatEventSchema, frame)) {
+          handleChatGatewayEvent(state, frame);
+        }
+      }
+      if (early) {
+        receive();
+      }
+      if (Value.Check(ChatEventSchema, final)) {
+        handleChatGatewayEvent(state, final);
+      }
+      if (!early) {
+        receive();
+      }
+      expect(
+        renderedText(state)
+          .split(/\n+/u)
+          .filter((line) => line === captured.corrected),
+      ).toHaveLength(1);
+      expect(state.chatMessages).toContainEqual(
+        expect.objectContaining({
+          __openclaw: expect.objectContaining({ id: "saved-row" }),
+        }),
+      );
+      if (Value.Check(ChatEventSchema, final)) {
+        handleChatGatewayEvent(state, final);
+      }
+      await loadChatHistory(state);
+      expect(
+        renderedText(state)
+          .split(/\n+/u)
+          .filter((line) => line === captured.corrected),
+      ).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+function receiptWire(peers: Parameters<typeof broadcastFor>[0]) {
+  const unused = (): never => {
+    throw new Error("Chat finals do not project session rows");
+  };
+  return broadcastFor(peers, {
+    prepareSessionEventProjection: (name, payload, scope) =>
+      scope.prepareSessionProjection?.(name, payload, scope, {
+        isCurrentProjection: unused,
+        resolveAgentScope: unused,
+        forgetAncestors: unused,
+        references: unused,
+        createRunProjector: unused,
+      }),
+  });
+}
+
+it.each(["row ID", "saved key", "lifecycle key"] as const)(
+  "matches a whole answer by its %s instead of an earlier reply in the run",
+  async (source) => {
+    vi.stubGlobal("window", globalThis);
+    const runId = "train";
+    const sessionKey = "main";
+    const current = createBroadcastPeer("current", true, {
+      caps: [GATEWAY_CLIENT_CAPS.CHAT_RECEIPT_BOUNDARY],
+    });
+    const legacy = createBroadcastPeer("legacy", true);
+    const gateway = createAgentEventTestHarness();
+    gateway.register(runId, sessionKey, runId);
+    gateway.broadcast.mockImplementation(receiptWire([current, legacy]).broadcast);
+    const row = (text: string, id: string, seq: number) => ({
+      role: "assistant",
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+      __openclaw: { runId, id, seq },
+    });
+    const prior = row("Earlier.", "prior", 1);
+    const idempotencyKey = source === "row ID" ? undefined : "saved-key";
+    const saved = { ...row("Noon.", "saved", 2), ...(idempotencyKey ? { idempotencyKey } : {}) };
+    try {
+      await gateway.emit(runId, "assistant", { itemId: "train-time", text: "Noon." });
+      const published = Promise.resolve(true);
+      gateway.handler.retireTranscript(
+        {
+          sessionKey,
+          message: saved,
+          messageId: "saved",
+          messageSeq: 2,
+          assistantItemIds: ["train-time"],
+        },
+        published,
+      );
+      await published;
+      await gateway.emit(
+        runId,
+        "lifecycle",
+        {
+          phase: "end",
+          ...(source === "lifecycle key"
+            ? { assistantTranscriptIdempotencyKey: idempotencyKey }
+            : {}),
+        },
+        { seq: 2 },
+      );
+      const final = current.frames.at(-1)?.payload;
+      if (!Value.Check(ChatEventSchema, final) || final.state !== "final") {
+        throw new Error("Expected the saved answer in the final chat event");
+      }
+      for (const loaded of [[prior], [prior, saved]]) {
+        const state = createState({ messages: [prior, saved] });
+        state.chatRunId = runId;
+        state.chatMessages = loaded;
+        handleChatGatewayEvent(state, final);
+        expect.soft(renderedText(state)).toBe("Earlier.\nNoon.");
+        await loadChatHistory(state);
+        expect.soft(renderedText(state)).toBe("Earlier.\nNoon.");
+      }
+      expect(final.message).toHaveProperty(
+        "__openclaw",
+        idempotencyKey ? { runId, idempotencyKey, receiptStart: 0 } : { runId, receiptId: "saved" },
+      );
+      for (const older of [legacy.frames.at(-1)?.payload, gateway.nodeChat().at(-1)?.[2]]) {
+        expect(older).toMatchObject({ state: "final", message: { content: saved.content } });
+        if (idempotencyKey) {
+          expect(older).toHaveProperty("message.__openclaw", { runId, idempotencyKey });
+        } else {
+          expect(older).not.toHaveProperty("message.__openclaw");
+        }
+        expect(older).not.toHaveProperty("message.openclawDisplayContent");
+      }
+    } finally {
+      await gateway.handler.dispose();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it.each(legacyReceiptFrames)(
+  "keeps legacy receipt identity with a new Gateway (keyed: $keyed)",
+  async (captured) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_700_000_000_000);
+    vi.stubGlobal("window", globalThis);
+    const { runId, sessionKey, intro, answer, keyed } = captured;
+    const gateway = createAgentEventTestHarness();
+    const peer = createBroadcastPeer("legacy", true);
+    const wire = receiptWire([peer]);
+    gateway.broadcast.mockImplementation(wire.broadcast);
+    gateway.register(runId, sessionKey, runId);
+    const source = { itemId: "answer", committedMessageSeq: 2, committedMessageId: "saved-row" };
+    const message = {
+      role: "assistant",
+      content: [{ type: "text", text: answer }],
+      idempotencyKey: "answer-receipt",
+      stopReason: "stop",
+      __openclaw: { runId },
+    };
+    bindAgentAssistantSource(message, source);
+    try {
+      await gateway.emit(runId, "assistant", { itemId: "intro", text: intro });
+      await gateway.handler({
+        runId,
+        seq: 2,
+        ts: 2,
+        stream: "assistant",
+        data: { itemId: "answer", text: answer },
+        assistantSource: source,
+      });
+      gateway.chatRunState.flushPendingText(runId);
+      const publication = Promise.resolve(true);
+      gateway.handler.retireTranscript(
+        { sessionKey, message, messageId: "saved-row", messageSeq: 2 },
+        publication,
+      );
+      await publication;
+      await gateway.emit(
+        runId,
+        "lifecycle",
+        { phase: "end", assistantTranscriptIdempotencyKey: keyed ? "answer-receipt" : undefined },
+        { seq: 3 },
+      );
+      const legacyFrames = gateway.nodeChat().map((call) => call[2]);
+      const finals = legacyFrames.filter((payload) => payload.state === "final");
+      expect(finals).toHaveLength(1);
+      const actual = finals[0];
+      expect(actual.message).not.toHaveProperty("__openclaw.receiptStart");
+      const legacy = captured.frames.at(-1);
+      expect(legacy).toBeDefined();
+      const socketFinals = peer.frames
+        .filter((frame) => frame.event === "chat")
+        .map((frame) => frame.payload)
+        .filter((frame) => Value.Check(ChatEventSchema, frame) && frame.state === "final");
+      expect(socketFinals).toHaveLength(1);
+      const socketFinal = socketFinals[0];
+      if (!Value.Check(ChatEventSchema, socketFinal) || socketFinal.state !== "final" || !legacy) {
+        throw new Error("Expected a legacy chat final");
+      }
+      expect(socketFinal.runId).toBe(legacy.runId);
+      expect(socketFinal.message).toMatchObject({
+        content: legacy.message.content,
+        openclawDisplayContent: legacy.message.openclawDisplayContent,
+      });
+      expect(socketFinal.message).not.toHaveProperty("__openclaw.receiptStart");
+      expect(socketFinal.message).not.toHaveProperty("__openclaw.idempotencyKey");
+      if (keyed) {
+        expect(socketFinal.message).toHaveProperty("__openclaw.runId", runId);
+      }
+      expect(extractText(actual.message)).toBe(extractText(legacy?.message));
+      expect
+        .soft(readSessionMessageIdentity(actual.message, actual)?.idempotencyKey)
+        .toBe(readSessionMessageIdentity(legacy?.message, legacy)?.idempotencyKey);
+      const withoutOptionalField = structuredClone(actual.message);
+      if (withoutOptionalField["__openclaw"]) {
+        delete withoutOptionalField["__openclaw"].receiptStart;
+      }
+      expect(readSessionMessageIdentity(withoutOptionalField, actual)).toEqual(
+        readSessionMessageIdentity(actual.message, actual),
+      );
+      if (!keyed) {
+        const legacyView = (frames: readonly unknown[]) => {
+          const state = createState({ messages: [captured.history] });
+          state.sessionKey = sessionKey;
+          state.chatRunId = runId;
+          for (const frame of frames) {
+            if (Value.Check(ChatEventSchema, frame)) {
+              handleChatGatewayEvent(state, frame);
+            }
+          }
+          applySessionMessagePayload(state, captured.row, Boolean(state.chatRunId), {
+            kind: "live",
+            activeRunId: state.chatRunId,
+          });
+          return renderedText(state);
+        };
+        const strippedFrames = legacyFrames.map((frame) => structuredClone(frame));
+        for (const frame of strippedFrames) {
+          if (frame.state === "final") {
+            frame.message = withoutOptionalField;
+          }
+        }
+        expect.soft(legacyView(strippedFrames)).toBe(legacyView(captured.frames));
+      }
+    } finally {
+      await gateway.handler.dispose();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
     }
   },
 );

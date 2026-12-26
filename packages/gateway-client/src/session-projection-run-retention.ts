@@ -1,4 +1,4 @@
-const MAX_TRACKED_SESSION_RUNS = 200;
+export const MAX_TRACKED_SESSION_RUNS = 200;
 const RETAINED_SESSION_RUNS = 150;
 
 export function retainSessionProjectionRuns<T extends { status: string }>(

@@ -15,6 +15,7 @@ export type SessionMessageIdentity = {
   id: string | null;
   sequence: number | null;
   idempotencyKey: string | null;
+  receiptId?: string;
   sendId: string | null;
   runId: string | null;
   isImported: boolean;
@@ -29,7 +30,13 @@ export function readSessionMessageSequence(
   message: unknown,
   envelope?: SessionMessageEnvelope,
 ): number | null {
-  const metadata = readRecord(readRecord(message)?.["__openclaw"]);
+  return messageSequence(readRecord(readRecord(message)?.["__openclaw"]), envelope);
+}
+
+function messageSequence(
+  metadata: Record<string, unknown> | null,
+  envelope?: SessionMessageEnvelope,
+) {
   return readPositiveSafeInteger(metadata?.seq) ?? readPositiveSafeInteger(envelope?.messageSeq);
 }
 
@@ -51,45 +58,49 @@ export function readSessionMessageIdentity(
   const importedFrom = normalizeNullableString(metadata?.importedFrom);
   const cliSessionId = normalizeNullableString(metadata?.cliSessionId);
   const externalId = normalizeNullableString(metadata?.externalId);
-  const position = readRecord(metadata?.transcriptPosition);
-  const positionSource = normalizeNullableString(position?.source);
-  const hasCanonicalPosition =
-    positionSource !== null &&
-    positionSource.length <= 128 &&
-    typeof position?.rawSeq === "number" &&
-    Number.isSafeInteger(position.rawSeq) &&
-    position.rawSeq >= 0;
-  const isImported = !hasCanonicalPosition && Boolean(importedFrom || cliSessionId || externalId);
+  let isImported = Boolean(importedFrom || cliSessionId || externalId);
+  if (isImported) {
+    const position = readRecord(metadata?.transcriptPosition);
+    const source = normalizeNullableString(position?.source);
+    const seq = position?.rawSeq;
+    isImported =
+      !source ||
+      source.length > 128 ||
+      typeof seq !== "number" ||
+      !Number.isSafeInteger(seq) ||
+      seq < 0;
+  }
   const idempotencyKey =
     normalizeNullableString(metadata?.idempotencyKey) ??
     normalizeNullableString(record.idempotencyKey) ??
     normalizeNullableString(envelope?.idempotencyKey) ??
     normalizeNullableString(envelope?.clientRunId);
+  const receiptId = !idempotencyKey && normalizeNullableString(metadata?.receiptId);
   const persistedRunId = normalizeSessionProjectionRunId(idempotencyKey);
   const envelopeRunId = normalizeSessionProjectionRunId(envelope?.runId);
-  const metadataRunId = normalizeSessionProjectionRunId(metadata?.runId);
-  const fallbackRunId = normalizeSessionProjectionRunId(
-    readRecord(record.openclawStreamFallback)?.runId,
-  );
-  const mirroredMessage = normalizeNullableString(metadata?.mirrorOrigin) !== null;
-  const isCliAssistant =
-    role === "assistant" && normalizeNullableString(record.api)?.toLowerCase() === "cli";
-  const canonicalPersistedRunId =
-    isCliAssistant && persistedRunId?.startsWith("cli-assistant:")
-      ? normalizeNullableString(persistedRunId.slice("cli-assistant:".length))
-      : persistedRunId;
-  const runId =
-    role === "assistant"
-      ? (metadataRunId ??
-        envelopeRunId ??
-        fallbackRunId ??
-        (isCliAssistant || !mirroredMessage ? canonicalPersistedRunId : null))
-      : (metadataRunId ?? canonicalPersistedRunId ?? envelopeRunId);
+  let runId = normalizeSessionProjectionRunId(metadata?.runId);
+  if (role !== "assistant") {
+    runId ??= persistedRunId ?? envelopeRunId;
+  } else {
+    runId ??=
+      envelopeRunId ??
+      normalizeSessionProjectionRunId(readRecord(record.openclawStreamFallback)?.runId);
+    if (!runId) {
+      const cli = normalizeNullableString(record.api)?.toLowerCase() === "cli";
+      if (cli || !normalizeNullableString(metadata?.mirrorOrigin)) {
+        runId =
+          cli && persistedRunId?.startsWith("cli-assistant:")
+            ? normalizeNullableString(persistedRunId.slice("cli-assistant:".length))
+            : persistedRunId;
+      }
+    }
+  }
   return {
     role,
     id: normalizeNullableString(metadata?.id) ?? normalizeNullableString(envelope?.messageId),
-    sequence: readSessionMessageSequence(message, envelope),
+    sequence: messageSequence(metadata, envelope),
     idempotencyKey,
+    ...(receiptId ? { receiptId } : {}),
     sendId: role === "user" ? (persistedRunId ?? runId) : null,
     runId,
     isImported,
@@ -104,69 +115,44 @@ export function readAssistantStreamSegmentIdentity(
   message: unknown,
 ): { itemId: string; runId?: string } | undefined {
   const record = readRecord(message);
-  if (normalizeNullableString(record?.role)?.toLowerCase() !== "assistant") {
-    return undefined;
-  }
   const fallback = readRecord(record?.openclawStreamFallback);
   const itemId = normalizeNullableString(fallback?.itemId);
   if (!itemId) {
     return undefined;
   }
+  const identity = readSessionMessageIdentity(message);
+  if (identity?.role !== "assistant") {
+    return undefined;
+  }
   const runId =
-    readSessionMessageIdentity(message)?.runId ??
+    identity.runId ??
     normalizeNullableString(record?.runId) ??
     normalizeNullableString(fallback?.runId);
   return { itemId, ...(runId ? { runId } : {}) };
 }
 
-export function sameAssistantPersistenceReceipt(
-  left: SessionMessageIdentity | null,
-  right: SessionMessageIdentity | null,
-): boolean {
-  return Boolean(
-    left?.role === "assistant" &&
-    right?.role === "assistant" &&
-    !left.isImported &&
-    !right.isImported &&
-    left.idempotencyKey &&
-    left.idempotencyKey === right.idempotencyKey &&
-    ((!left.id && left.sequence === null) || (!right.id && right.sequence === null)),
-  );
-}
-
-export function isLocallyOptimisticSessionMessage(message: unknown): boolean {
-  const record = readRecord(message);
-  const role = normalizeNullableString(record?.role)?.toLowerCase();
-  if (role !== "user" && role !== "assistant") {
-    return false;
-  }
-  if (readRecord(record?.openclawStreamFallback)) {
-    return false;
-  }
-  const metadata = readRecord(record?.["__openclaw"]);
-  return !metadata || Object.keys(metadata).every((key) => key === "idempotencyKey");
+export function isPersistedIdentity(identity: SessionMessageIdentity): boolean {
+  return identity.id !== null || identity.sequence !== null;
 }
 
 export function sameTranscriptIdentity(
   left: SessionMessageIdentity | null,
   right: SessionMessageIdentity | null,
+  allowPartial = false,
 ): boolean {
-  if (!left || !right || left.role !== right.role) {
+  if (!left || !right || left.role !== right.role || left.isImported !== right.isImported) {
     return false;
   }
-  if (left.isImported || right.isImported) {
-    if (!left.isImported || !right.isImported) {
-      return false;
-    }
-    if (left.externalSource || right.externalSource) {
-      return Boolean(left.externalSource && left.externalSource === right.externalSource);
-    }
-    return left.sequence !== null && right.sequence !== null && left.sequence === right.sequence;
+  const leftId = left.isImported ? left.externalSource : left.id;
+  const rightId = right.isImported ? right.externalSource : right.id;
+  if (leftId && rightId) {
+    return leftId === rightId;
   }
-  if (left.id || right.id) {
-    return Boolean(left.id && right.id && left.id === right.id);
-  }
-  return left.sequence !== null && right.sequence !== null && left.sequence === right.sequence;
+  return (
+    (allowPartial || leftId === rightId) &&
+    left.sequence !== null &&
+    left.sequence === right.sequence
+  );
 }
 
 export type SessionProjectionEntry = {
@@ -177,32 +163,3 @@ export type SessionProjectionEntry = {
   pending: boolean;
   pendingRunId: string | null;
 };
-
-export function createSessionProjectionEntry(
-  message: unknown,
-  options?: { envelope?: SessionMessageEnvelope; live?: boolean; pendingRunId?: string | null },
-): SessionProjectionEntry {
-  const identity = readSessionMessageIdentity(message, options?.envelope);
-  const fallback = readRecord(readRecord(message)?.openclawStreamFallback);
-  const provisionalFallback = Boolean(
-    fallback && identity?.role === "assistant" && !identity.id && identity.sequence === null,
-  );
-  const inferredPendingRunId =
-    options?.live !== true && isLocallyOptimisticSessionMessage(message) ? identity?.runId : null;
-  const pendingRunId = normalizeSessionProjectionRunId(
-    options?.pendingRunId ?? inferredPendingRunId,
-  );
-  return {
-    message,
-    identity,
-    afterSequence:
-      options?.envelope?.afterSequence !== undefined
-        ? options.envelope.afterSequence
-        : provisionalFallback && typeof fallback?.afterSequence === "number"
-          ? fallback.afterSequence
-          : undefined,
-    live: options?.live === true || provisionalFallback,
-    pending: pendingRunId !== null,
-    pendingRunId,
-  };
-}

@@ -1,9 +1,11 @@
 import {
   createSessionProjection,
+  readSessionMessageIdentity,
   readSessionMessageSequence,
   reduceSessionProjection,
 } from "@openclaw/gateway-client/browser";
 import type { MessageReactionSummary, ProgressCard } from "@openclaw/gateway-protocol";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSignal } from "solid-js";
 import { removePrivateCommandDisplay } from "../../../../src/shared/private-command-display.js";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
@@ -34,7 +36,11 @@ import {
 import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
 import type { ChatHistoryState, ChatTranscriptMetadata } from "./chat-transcript-metadata.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
-import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
+import {
+  getChatRunProjection,
+  readChatSessionProjectionScope,
+  reduceChatSessionProjection,
+} from "./history-merge.ts";
 import {
   getSessionCacheValue,
   MAX_CACHED_CHAT_SNAPSHOT_WEIGHT,
@@ -514,7 +520,20 @@ export function cacheChatSessionSnapshot(
   target: ChatMessageCacheTarget,
   incomingSnapshot: ChatSessionSnapshot,
 ): void {
-  const sanitized = incomingSnapshot.messages.map(removePrivateCommandDisplay);
+  const sanitized = incomingSnapshot.messages.map((value, index, messages) => {
+    const message = removePrivateCommandDisplay(value);
+    const record = asOptionalRecord(message);
+    if (record?.role === "assistant" && !record["__openclaw"]) {
+      const saved = readSessionMessageIdentity(messages[index + 1]);
+      if (saved?.runId) {
+        const prefix = getChatRunProjection(host, saved.runId)?.receiptPrefix;
+        if (prefix && prefix.entry.message === message) {
+          return { ...record, __openclaw: prefix.marker };
+        }
+      }
+    }
+    return message;
+  });
   const incoming = sanitized.some((message, index) => message !== incomingSnapshot.messages[index])
     ? { ...incomingSnapshot, messages: sanitized }
     : incomingSnapshot;

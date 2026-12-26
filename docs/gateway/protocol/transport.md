@@ -78,6 +78,7 @@ may have run. Retry with the original key. For `chat.send`, see
 - After a reconnect, subscribe to your sessions again. The next text frame is a snapshot.
 - `chat.history.inFlightRun.text` holds only the unsaved end of the current reply. `textThroughEventSeq` is the last event it covers: replace your text up to that event and keep later frames.
 - `message.openclawDisplayContent` is the text to display in a final message; `message.content` is the complete result.
+- Clients that send `chat-receipt-boundary` in `connect.params.caps` can match a final answer to a saved row using `message.__openclaw.runId` and either `idempotencyKey` or, if there is no key, `receiptId` (the saved message ID). A receipt covers the whole displayed answer unless `receiptStart` says otherwise. A number counts UTF-16 code units before the saved part of the displayed text. An explicit `0` covers the whole answer and requires an exact receipt match, even if an earlier reply in the run has no key. The value `"after"` means the saved answer follows the displayed text. When the matching row arrives, replace only the part it covers. Keep earlier text and live canvas previews. Older clients still receive the unsaved display content.
 - An `agent` event with `stream: "item"` and `data.kind: "preamble"` can carry `preamble.retainedText`: the part of the live preview that still belongs to the answer.
 - If several views share one connection, share the assembled text between them. The snapshot is sent once per connection.
 

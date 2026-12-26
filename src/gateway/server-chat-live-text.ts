@@ -143,11 +143,13 @@ export function projectChatTerminalMessage(params: {
   runId: string;
   text: string;
   displayText?: string;
+  receiptStart?: number | "after";
+  receiptId?: string;
   timestamp: number;
   canvasBlocks: ChatCanvasBlock[];
   idempotencyKey?: string;
 }) {
-  const { text, displayText, timestamp, canvasBlocks, runId, idempotencyKey } = params;
+  const { text, displayText, timestamp, canvasBlocks, runId, idempotencyKey, receiptId } = params;
   const content = (value: string) =>
     appendChatCanvasBlocks(value ? [{ type: "text" as const, text: value }] : [], canvasBlocks);
   return {
@@ -157,7 +159,15 @@ export function projectChatTerminalMessage(params: {
     ...(displayText === undefined
       ? {}
       : { [ASSISTANT_DISPLAY_CONTENT_FIELD]: content(displayText) }),
-    ...(idempotencyKey ? { __openclaw: { runId, idempotencyKey } } : {}),
+    ...(idempotencyKey || receiptId
+      ? {
+          __openclaw: {
+            runId,
+            ...(idempotencyKey ? { idempotencyKey } : { receiptId }),
+            ...(params.receiptStart !== undefined ? { receiptStart: params.receiptStart } : {}),
+          },
+        }
+      : {}),
   };
 }
 
