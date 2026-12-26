@@ -200,7 +200,7 @@ describe("renderChatComposer controls", () => {
 
   it.each([
     ["default", {}],
-    ["empty", { draft: "", getPendingAttachmentReads: () => 2 }],
+    ["empty", { draft: "", getPendingAttachmentReads: (): number => 2 }],
     ["whitespace", { draft: "  " }],
     ["text", { draft: "Correction" }],
     [
