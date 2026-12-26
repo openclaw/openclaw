@@ -7,6 +7,7 @@ import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
+  loadSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { createGatewaySession } from "../../gateway/session-create-service.js";
@@ -251,7 +252,10 @@ function createDiscordForkPlugin(): ChannelPlugin {
   };
 }
 
-it("lets a linked Discord operator /fork when their role includes the agent", async () => {
+it.each([
+  ["forks under a sandboxed writer role", ["operator.write"], "required"],
+  ["refuses a read-only role", ["operator.read"], undefined],
+] as const)("linked Discord operator /fork %s", async (_label, scopes, sandbox) => {
   const records: SessionBindingRecord[] = [];
   await withTestChannelRegistry(createDiscordForkPlugin(), () =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -291,7 +295,7 @@ it("lets a linked Discord operator /fork when their role includes the agent", as
       const sessionKey = "agent:main:discord:channel:maintainers";
       await upsertSessionEntryCore(
         { agentId: "main", sessionKey, storePath },
-        { sessionId: "discord-parent", updatedAt: 1 },
+        { sessionId: "discord-parent", updatedAt: 1, ...(sandbox ? { sandbox } : {}) },
       );
       await appendTranscriptMessage(
         { sessionKey, sessionId: "discord-parent" },
@@ -303,9 +307,10 @@ it("lets a linked Discord operator /fork when their role includes the agent", as
           definitions: {
             unassigned: { scopes: ["operator.read"], agents: [], sessions: { others: "view" } },
             admin: {
-              scopes: ["operator.admin"],
+              scopes: [...scopes],
               agents: ["main"],
               sessions: { others: "write" },
+              ...(sandbox ? { sandbox } : {}),
             },
           },
         },
@@ -338,7 +343,17 @@ it("lets a linked Discord operator /fork when their role includes the agent", as
           }),
         { inheritRequestScope: false },
       );
-      expect(replies.map((reply) => reply.text).join("\n")).toMatch(/^Fork created: fork-thread\./);
+      const text = replies.map((reply) => reply.text).join("\n");
+      if (!sandbox) {
+        expect(text).toMatch(/^OpenClaw did not fork this conversation\. Your role/);
+        expect(records).toEqual([]);
+        return;
+      }
+      expect(text).toMatch(/^Fork created: fork-thread\./);
+      const childKey = records[0]?.targetSessionKey ?? "";
+      expect(loadSessionEntry({ agentId: "main", sessionKey: childKey, storePath })?.sandbox).toBe(
+        sandbox,
+      );
     }),
   );
 });

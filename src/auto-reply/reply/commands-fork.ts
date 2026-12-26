@@ -10,6 +10,7 @@ import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import {
@@ -22,6 +23,7 @@ import {
   extractFirstTextBlock,
   isSilentAssistantTranscriptMessage,
 } from "../../shared/chat-message-content.js";
+import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
@@ -83,6 +85,13 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
     const title = rawTitle.trim() || undefined;
     if (title && /[\r\n]/.test(title)) {
       return commandReply("Usage: /fork [title] — use a single-line title.");
+    }
+    const operatorAuthority = params.opts?.operatorAuthority;
+    if (
+      operatorAuthority &&
+      !operatorScopeSatisfied("operator.sessions.write", operatorAuthority.scopes)
+    ) {
+      return commandReply(operatorRefusalText("role-denies", "fork this conversation"));
     }
     const assertCommandAuthorized = params.command.assertAuthorizedCurrent;
     let open = true;
@@ -256,7 +265,6 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
       );
       await params.opts?.turnAdoptionLifecycle?.onAdopted();
       assertCurrent();
-      const operatorAuthority = params.opts?.operatorAuthority;
       const created = await createGatewaySession({
         cfg: params.cfg,
         ...(operatorAuthority
@@ -272,6 +280,9 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         creation: {
           via: "channel",
           actor: { type: "human", source: "channel", id: params.command.senderId },
+          ...(operatorAuthority?.rolePolicy?.sandboxRequired
+            ? { sandbox: "required" as const }
+            : {}),
         },
         commitGuard: captureExternalSessionCommitGuard(assertCurrent),
         onCreatedSessionCommitted: (child) => {
