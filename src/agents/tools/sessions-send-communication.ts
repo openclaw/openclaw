@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
 import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
@@ -293,13 +294,7 @@ export async function prepareSessionsSendCommunication(params: {
       );
     }
   };
-  let sendAccess:
-    | Awaited<
-        ReturnType<
-          typeof import("../../gateway/session-sharing-authorization-async.js").prepareSessionPrincipalRunAuthority
-        >
-      >
-    | undefined;
+  let sendAccess: { assertCurrent: () => void; release: () => void } | undefined;
   const close = () => {
     if (!closed) {
       closed = true;
@@ -452,7 +447,11 @@ export async function prepareSessionsSendCommunication(params: {
       const snapshot =
         caller?.operatorAuthority?.recoverySnapshot ??
         source[0]?.entry?.operatorSources?.[grant.profileId];
-      if (!snapshot || snapshot.profileId !== grant.profileId || snapshot.participationCeiling) {
+      if (
+        snapshot
+          ? snapshot.profileId !== grant.profileId || snapshot.participationCeiling
+          : grant.profileId !== GATEWAY_OWNER_PROFILE_ID
+      ) {
         throw new SessionCommunicationDeniedError(
           "Cannot verify your current sign-in. Send a message in the coordinator chat while signed in, then retry.",
         );
@@ -466,13 +465,18 @@ export async function prepareSessionsSendCommunication(params: {
         assertSource();
         ownerRequest();
       };
-      const restored = await restoreGatewayOperatorSource({
-        context,
-        snapshot,
-        agentId: targetAgentId,
-        assertCurrent,
-      });
-      if (restored.authority.profileId !== grant.profileId || !restored.authority.grant.owner) {
+      const restored =
+        snapshot &&
+        (await restoreGatewayOperatorSource({
+          context,
+          snapshot,
+          agentId: targetAgentId,
+          assertCurrent,
+        }));
+      if (
+        restored &&
+        (restored.authority.profileId !== grant.profileId || !restored.authority.grant.owner)
+      ) {
         restored.release();
         throw new SessionCommunicationDeniedError(asUserRefusal);
       }
@@ -486,7 +490,7 @@ export async function prepareSessionsSendCommunication(params: {
         storePath: currentTarget.storePath,
         assertCurrent,
       });
-      if (closed || access.participationCeiling) {
+      if (closed || access.participationCeiling || !access.authority.grant.owner) {
         access.release();
         throw new SessionCommunicationDeniedError(asUserRefusal);
       }
@@ -754,8 +758,7 @@ export async function prepareSessionsSendCommunication(params: {
       ownedTask,
       sourceSandboxed: sandboxed,
       dispatchMessage,
-      workerMessageOwner: sendAccess?.authority.profileId,
-      workerMessageAuthority: sendAccess?.authority,
+      workerMessageOwner: ownerRequest ? grant?.profileId : undefined,
       inputProvenance,
       close,
     };

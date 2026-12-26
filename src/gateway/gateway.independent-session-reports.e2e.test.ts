@@ -16,6 +16,7 @@ import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
 import { readAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import {
+  dispatchProofHuman,
   enableProofSessionOrchestrator,
   expectProofIdle,
   gateway,
@@ -498,7 +499,7 @@ it("lets the trusted agent create and message workers as the owner however its t
     delivery: { status: "skipped" },
   });
   await start(orchestrator, `${marker}_OTHER`);
-  expect(prompts.has("UNRELATED")).toBe(false);
+  expect(results.get("OTHER")).toMatchObject({ status: "accepted", sessionKey: manual.key });
   expect(results.get("EMPTY")?.sessionKey).toMatch(/^agent:research:dashboard:/);
   for (const step of [
     "OPEN",
@@ -546,6 +547,57 @@ it("lets the trusted agent create and message workers as the owner however its t
   expect(refusal).toMatchObject({ error: expect.stringContaining("trusted agent") });
   expect(refusal).not.toHaveProperty("sessionKey");
 }, 60_000);
+
+it.each(["visitor", undefined])(
+  "keeps channel input separate from the owner (sender %s)",
+  async (senderId) => {
+    const { signal } = new AbortController();
+    const marker = `PROVENANCE_SOURCE_channel_${senderId ?? "unnamed"}`;
+    const orchestrator = `agent:research:dashboard:channel-${senderId ?? "unnamed"}`;
+    const { key: target } = await gateway.client.request<{ key: string }>("sessions.create", {
+      agentId: "main",
+    });
+    await gateway.client.request("sessions.create", { key: orchestrator, agentId: "research" });
+    let delivered = false;
+    let sent: Record<string, unknown> | undefined;
+    registerProofModelScript(marker, ({ prompt, tools, result, output }) => {
+      if (prompt.includes(`${marker}_DELIVERED`)) {
+        delivered = true;
+        return { text: "Received" };
+      }
+      if (!tools.length || output !== undefined) {
+        sent ??= result;
+        return { text: "Done" };
+      }
+      return proofSend(target, `${marker}_DELIVERED`, "followup");
+    });
+    await dispatchProofHuman(
+      {
+        Body: `${marker}_ASK`,
+        BodyForAgent: `${marker}_ASK`,
+        CommandBody: `${marker}_ASK`,
+        From: "telegram:visitor",
+        To: "visitor",
+        SessionKey: orchestrator,
+        AccountId: "default",
+        SenderId: senderId,
+        ChatType: "direct",
+        Provider: "telegram",
+        Surface: "telegram",
+        OriginatingChannel: "telegram",
+        OriginatingTo: "visitor",
+        MessageSid: randomUUID(),
+        InboundAccessAuthorized: true,
+      },
+      "visitor",
+      "followup",
+      signal,
+    );
+    await expectProofIdle();
+    expect(sent).toMatchObject({ status: "forbidden" });
+    expect(delivered).toBe(false);
+  },
+);
 
 it("shows independent session reports while keeping supervised coordination private", async () => {
   for (const independent of [false, true]) {
