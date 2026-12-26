@@ -7,80 +7,33 @@ title: "Codex thread bindings and supervision"
 sidebarTitle: "Threads and supervision"
 ---
 
-Thread binding rules for ordinary and supervised Codex sessions, including safe continuation from an existing native thread. Part of the [Codex harness](/plugins/codex-harness) guide.
+What happens to an attached Codex thread when you change models, branch, or archive. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Thread bindings and model changes
 
-When an OpenClaw session is attached to an existing Codex thread, the next
-turn resends the currently selected model, approval policy, sandbox,
-approvals reviewer, and service tier to app-server. Switching from
-`openai/gpt-5.5` to `openai/gpt-5.2` keeps the thread binding but asks Codex to
-continue with the newly selected model.
+When you change the model, approvals, sandbox, or service tier of a chat attached to a Codex thread, the next turn sends the new settings to the same thread. For example, you can switch from `openai/gpt-5.5` to `openai/gpt-5.2` and keep the history.
 
-Supervised bindings are the exception. The OpenClaw model picker stays locked,
-and resumes omit model and provider overrides so Codex restores the saved
-thread's persisted model and provider. A separate native Codex control can
-change that persisted pair, and the initial snapshot can produce Codex's normal
-model-difference warning; the outer OpenClaw model and fallback chain never
-substitute for either.
+Supervised chats are different: the model picker is locked, and Codex uses the thread's saved model and provider. You can change them only with native Codex controls. The OpenClaw model and fallback list never apply.
 
 ## Supervision and safe continuation
 
-Codex supervision is an opt-in capability of the same `codex` plugin. It discovers
-native threads through a separate connection and projects only non-archived
-sessions into the Gateway catalog. Without explicit `appServer` connection
-settings, that connection uses managed user-home stdio while the ordinary
-harness remains agent-scoped. Listing and metadata reads are passive: they do
-not resume a thread, subscribe OpenClaw to its live events, or answer its
-approvals.
+Listing native sessions is passive. It doesn't resume a thread or answer its approvals.
 
-For a stored or idle session on the Gateway computer, **Continue as branch**
-creates a normal, model-locked Chat and mirrors bounded user and assistant
-history through the source's last terminal persisted turn. The first normal
-Chat turn installs the real approval handlers and uses an ephemeral native fork
-to pin the snapshot without a model or provider override. Codex App Server uses
-its current native configuration and returns the selected pair; it emits its
-normal warning if that model differs from the source's last recorded model.
-OpenClaw confirms the fork's subscription is released before starting the primary
-`appServer`-source Codex harness thread under its cwd and runtime policy with
-exactly the returned model and provider for that initial start. It then injects the
-bounded visible history and commits the binding on the same supervision connection.
-The check is never persisted or archived. The source is never
-resumed. The primary thread has the full OpenClaw harness tool surface;
-reasoning, tool calls, and tool results from the source are not cloned into it.
-The private connection scope survives pending and committed binding states, so
-every later turn remains on that connection with native auth and provider
-configuration. Disabled supervision or binding/connection drift blocks execution
-rather than switching to the ordinary agent-home harness.
+| Session                          | Continue                                                                             | Archive                                          |
+| -------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------ |
+| Gateway computer, stored or idle | **Continue as branch**                                                               | Yes, after you confirm that nothing else uses it |
+| Gateway computer, active         | Only an existing supervised chat                                                     | No                                               |
+| Paired node, stored or idle      | Resumes the same thread on the node, with `operator.admin` and a node that allows it | No                                               |
 
-The original CLI, VS Code, Atlas, or ChatGPT source remains eligible for both
-catalogs. The primary branch is a native Codex thread, but its source kind is
-`appServer`; native clients may filter that source kind, so its appearance in
-Codex Desktop is not guaranteed.
+- **Continue as branch** starts a new model-locked chat with recent user and assistant messages from the source's last finished turn. Reasoning, tool calls, and tool results aren't copied. The source thread isn't changed.
+- The branch uses your native Codex login and configuration, and Codex picks the model. If it differs from the source's last model, Codex shows a warning.
+- The original stays visible in native clients. The branch may not appear in Codex Desktop.
+- A paired-node chat returns only the final text of each turn. See [paired-node limits](/plugins/codex-supervision#understand-paired-node-limits).
 
-Active sources cannot start a new branch or be archived; an existing supervised
-Chat can still be opened. `notLoaded` means activity is unknown, not idle;
-OpenClaw allows archive for a local `idle` or `notLoaded` row only after explicit
-no-other-runner confirmation and a fresh process-local status read. Codex
-serializes thread mutations within one App Server process but does not provide
-an exclusive cross-process runner or approval-owner lease, so that read cannot
-prove that another process is not using the thread. OpenClaw blocks a known
-active binding owner for the exact target or any non-archived spawned descendant
-returned by Codex's paginated descendant query. Enumeration errors, cycles, and
-safety-limit exhaustion block the operation. Native archive can still race a new turn
-in another process, so confirmation covers unknown clients and the gap between
-status read and archive. A supervised model-locked Chat cannot be deleted while
-it protects the native binding.
+<Warning>
+Before you archive, check that no Codex client is using the thread. `notLoaded` means that activity is unknown, not that the thread is idle. OpenClaw can't see other Codex processes, and one can start a turn while you archive.
+</Warning>
 
-Paired-node catalogs expose bounded, paginated transcripts. Eligible stored or
-idle rows can also create or reopen a model-locked Chat when the connected node
-advertises and permits the catalog list, transcript read, and
-`codex.cli.session.resume` commands, and the operator has `operator.admin`.
-Later messages resume the exact native thread through the node's Codex CLI and
-return its final text; this is not the Gateway-local branch flow or a streaming
-App Server harness bridge. Nodes without those capabilities remain readable
-without continuation, and paired-node archive remains unavailable. See
-[paired-node limits](/plugins/codex-supervision#understand-paired-node-limits).
+OpenClaw refuses to archive a thread that another chat uses, one whose non-archived child thread is in use, or one whose children it can't list. You can't delete a supervised chat while it protects its native thread.
 
-See [Codex supervision](/plugins/codex-supervision) for operator setup and the
-visible Control UI behavior.
+See [Codex supervision](/plugins/codex-supervision) for setup and the Control UI.

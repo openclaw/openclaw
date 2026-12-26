@@ -5,7 +5,7 @@ import type { DecisionBatchV2 } from "./types-v2.js";
 
 type DecisionInputCapabilities = Pick<
   ModelDecisionCapabilities,
-  "input" | "questions" | "reasoning" | "limits"
+  "input" | "mediaInput" | "questions" | "reasoning" | "limits"
 >;
 
 export type DecisionRouteFacts = {
@@ -40,6 +40,16 @@ export function supportsDecisionRequirements(
   );
 }
 
+export function supportsDecisionStateType(
+  capability: Pick<ModelDecisionCapabilities, "input" | "mediaInput">,
+  type: DecisionBatchV2["state"]["type"],
+): boolean {
+  if (type === "audio" || type === "video" || type === "document") {
+    return capability.mediaInput?.[type] === true;
+  }
+  return capability.input.includes(type === "json" || type === "list" ? "text" : type);
+}
+
 export function supportsDecisionInput(
   capability: DecisionInputCapabilities | undefined,
   batch: DecisionBatchV2,
@@ -47,7 +57,7 @@ export function supportsDecisionInput(
 ): boolean {
   if (
     !capability ||
-    !capability.input.includes(batch.state.type === "image" ? "image" : "text") ||
+    !supportsDecisionStateType(capability, batch.state.type) ||
     (reasoning !== undefined && !capability.reasoning?.modes.includes(reasoning)) ||
     (capability.limits?.maxQuestions !== undefined &&
       Object.keys(batch.questions).length > capability.limits.maxQuestions)

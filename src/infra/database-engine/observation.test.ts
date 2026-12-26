@@ -242,4 +242,56 @@ describe("database engine observation", () => {
       expect.stringContaining("Connection is unavailable"),
     );
   });
+
+  it("isolates cached SQL normalization by engine and handles large statements accurately", () => {
+    const events = capture(statementChannel);
+    const execSpy = vi.spyOn(RegExp.prototype, "exec");
+    const sharedSql = `SELECT E'escaped\\'secret', U&'uni', 0x2a, 1.5e+2, \`col1\`, [col2] FROM t`;
+
+    observeDatabaseOperation("postgres", "statement", sharedSql, () => 1);
+    const afterFirstPostgres = execSpy.mock.calls.length;
+    expect(afterFirstPostgres).toBeGreaterThan(0);
+
+    observeDatabaseOperation("sqlite", "statement", sharedSql, () => 1);
+    const afterFirstSqlite = execSpy.mock.calls.length;
+    expect(afterFirstSqlite).toBeGreaterThan(afterFirstPostgres);
+
+    observeDatabaseOperation("postgres", "statement", sharedSql, () => 1);
+    expect(execSpy.mock.calls.length).toBe(afterFirstSqlite);
+
+    observeDatabaseOperation("sqlite", "statement", sharedSql, () => 1);
+    expect(execSpy.mock.calls.length).toBe(afterFirstSqlite);
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        engine: "postgres",
+        sql: "SELECT ?, ?, ?, ?, `col1`, [col2] FROM t",
+      }),
+      expect.objectContaining({
+        engine: "sqlite",
+        sql: "SELECT E?secret?uni?",
+      }),
+      expect.objectContaining({
+        engine: "postgres",
+        sql: "SELECT ?, ?, ?, ?, `col1`, [col2] FROM t",
+      }),
+      expect.objectContaining({
+        engine: "sqlite",
+        sql: "SELECT E?secret?uni?",
+      }),
+    ]);
+
+    const largeSql = `SELECT ${Array.from({ length: 2_500 }, () => "col_name = 'secret'").join(" OR ")}`;
+    expect(largeSql.length).toBeGreaterThan(16_384);
+    observeDatabaseOperation("sqlite", "statement", largeSql, () => 1);
+    const afterFirstLarge = execSpy.mock.calls.length;
+    expect(afterFirstLarge).toBeGreaterThan(afterFirstSqlite);
+
+    observeDatabaseOperation("sqlite", "statement", largeSql, () => 1);
+    expect(execSpy.mock.calls.length).toBeGreaterThan(afterFirstLarge);
+
+    const largeEvent = events.at(-1) as { sql: string };
+    expect(largeEvent.sql).not.toContain("secret");
+    expect(largeEvent.sql.startsWith("SELECT col_name = ? OR col_name = ?")).toBe(true);
+  });
 });

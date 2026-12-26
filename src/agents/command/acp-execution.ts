@@ -228,11 +228,15 @@ export async function runAcpAgentCommand(params: {
           throw new Error("ACP input could not enter the session transcript");
         }
         await params.opts.onExecutionStarted?.();
-        assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
-        params.opts.abortSignal?.throwIfAborted();
-        if (!getAdmittedRunDelegatedAuthority(admittedRunContext)) {
-          throw new Error("This agent run is no longer active. Start a new turn to retry.");
-        }
+        const assertCurrent = () => {
+          assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
+          params.opts.abortSignal?.throwIfAborted();
+          if (!getAdmittedRunDelegatedAuthority(admittedRunContext)) {
+            throw new Error("This agent run is no longer active. Start a new turn to retry.");
+          }
+        };
+        assertCurrent();
+        await recorder?.captureModelPromptProjection?.(params.body, assertCurrent);
       },
       onLifecycle: (event) => {
         if (event.type === "prompt_submitted") {

@@ -4,7 +4,6 @@ import type {
   SystemInfoResult,
 } from "@openclaw/gateway-protocol";
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
-import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 export type SystemsInventory = {
   environments: EnvironmentSummary[];
@@ -14,39 +13,11 @@ export type SystemsInventory = {
   errors: { nodes?: string; systemInfo?: string };
 };
 
-type SystemsSessionRelation = {
-  kind: "placement" | "retained-placement" | "runner" | "exec-binding" | "gateway";
-  session: GatewaySessionRow;
-};
-
 export type SystemsInventoryRow = {
   environment: EnvironmentSummary;
   node?: NodeListNode;
   gatewaySystemInfo?: SystemInfoResult;
-  sessions: SystemsSessionRelation[];
 };
-
-export function indexSystemsAttachedSessions(
-  ids: readonly string[] | undefined,
-  relations: readonly SystemsSessionRelation[] | undefined,
-) {
-  if (!ids?.length || !relations?.length) {
-    return undefined;
-  }
-  const matches = new Map<string, GatewaySessionRow | null | undefined>(
-    ids.map((id) => [id, undefined]),
-  );
-  for (const { kind, session } of relations) {
-    if (kind !== "placement" || session.placement?.state !== "active") {
-      continue;
-    }
-    const id = session.sessionId;
-    if (id && matches.has(id)) {
-      matches.set(id, matches.get(id) === undefined ? session : null);
-    }
-  }
-  return matches;
-}
 
 export async function loadSystemsInventory(
   gateway: ApplicationGateway,
@@ -70,39 +41,7 @@ export async function loadSystemsInventory(
   };
 }
 
-export function projectSystemsInventory(
-  inventory: SystemsInventory,
-  sessions: readonly GatewaySessionRow[],
-): SystemsInventoryRow[] {
-  const relations = new Map<string, SystemsSessionRelation[]>();
-  const add = (id: string, kind: SystemsSessionRelation["kind"], session: GatewaySessionRow) => {
-    const existing = relations.get(id) ?? [];
-    existing.push({ kind, session });
-    relations.set(id, existing);
-  };
-  for (const session of sessions) {
-    const placement = session.placement;
-    if (placement && placement.state !== "local") {
-      if (placement.state === "requested") {
-        continue;
-      }
-      if (placement.environmentId) {
-        add(
-          placement.environmentId,
-          placement.state === "reclaimed" || placement.state === "failed"
-            ? "retained-placement"
-            : "placement",
-          session,
-        );
-      }
-      if (placement.state === "active" && placement.runner?.deviceId) {
-        add(`node:${placement.runner.deviceId}`, "runner", session);
-      }
-      continue;
-    }
-    const execNode = session.execNode?.trim();
-    add(execNode ? `node:${execNode}` : "gateway", execNode ? "exec-binding" : "gateway", session);
-  }
+export function projectSystemsInventory(inventory: SystemsInventory): SystemsInventoryRow[] {
   return projectSystemsTelemetry(
     inventory.environments
       .filter((environment) => {
@@ -111,10 +50,7 @@ export function projectSystemsInventory(
           (environment.worker?.state !== "destroyed" && environment.worker?.state !== "failed")
         );
       })
-      .map((environment) => ({
-        environment,
-        sessions: relations.get(environment.id) ?? [],
-      })),
+      .map((environment) => ({ environment })),
     inventory,
   );
 }

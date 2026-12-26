@@ -9,6 +9,7 @@ import { resolveToolSearchConfig } from "../../agents/tool-search.js";
 import { jsonResult } from "../../agents/tools/common.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { isCronJobActive } from "../../cron/active-jobs.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { readScheduledSenderBit } from "../../cron/execution-context-registry.js";
@@ -1408,7 +1409,6 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
         admitScheduledOccurrence({ cfg: {}, job, agentId: "main", trigger: "cron" }),
       runIsolatedAgentJob: async ({ abortSignal }) => {
         const signal = expectDefined(abortSignal, "active run signal");
-        signal.addEventListener("abort", () => finish.resolve(), { once: true });
         entered.resolve(signal);
         await finish.promise;
         return { status: "error", error: "stopped" };
@@ -1452,7 +1452,8 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
       if (action === "unlink") {
         await cron.stopOpenClawIdRuns({ ...lineage, clawId: "other" });
         expect(signal.aborted).toBe(false);
-        await cron.stopOpenClawIdRuns(lineage);
+        expect(await cron.stopOpenClawIdRuns(lineage)).toEqual({ stopRequested: 1 });
+        expect(await cron.stopOpenClawIdRuns(lineage)).toEqual({ stopRequested: 1 });
       } else {
         expect(await cron.suspendOpenClawIdJobs(lineage, () => {})).toEqual({
           enabled: 0,
@@ -1461,16 +1462,19 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
         });
       }
       expect(signal.aborted).toBe(true);
+      finish.resolve();
       await run;
-      await vi.waitFor(() =>
+      await vi.waitFor(() => {
+        expect(isCronJobActive(job.id)).toBe(false);
         expect(
           readCronRunHistoryPageForTests({ storeKey: cron.getStoreKey(), jobId: job.id, limit: 10 })
             .total,
-        ).toBe(1),
-      );
+        ).toBe(1);
+      });
       const saved = await cron.readJob(job.id);
       expect(saved?.enabled).toBe(false);
       if (action === "unlink") {
+        expect(await cron.stopOpenClawIdRuns(lineage)).toEqual({ stopRequested: 0 });
         expect(saved?.openClawIdSuspension).toBeUndefined();
       } else {
         expect(saved?.openClawIdSuspension).toMatchObject({ wasEnabled: false });

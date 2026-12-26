@@ -1,8 +1,9 @@
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../src/gateway/control-ui-contract.js";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { installMockGateway, pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import { TEST_LINK_READER } from "../test-helpers/link-reader.ts";
 import { expectCount, expectText } from "./activity-assertions.test-support.ts";
 import {
@@ -21,6 +22,61 @@ const screenshot = async (page: Page, name: string) => {
 };
 
 suite.define(() => {
+  it("searches Activity only for the final query after a typing burst", async () => {
+    await suite.withPage({ locale: "en-US" }, async ({ page }) => {
+      const fixture = activityPolishFixture();
+      const gateway = await installMockGateway(page, {
+        ...fixture.scenario,
+        heldMethods: [],
+        methodResponses: {
+          ...fixture.scenario.methodResponses,
+          "sessions.list": {
+            cases: [
+              {
+                match: { search: "release" },
+                response: {
+                  ...fixture.list,
+                  count: 1,
+                  sessions: fixture.list.sessions.filter(({ key }) => key === keys.initial),
+                },
+              },
+              { response: fixture.list },
+            ],
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}activity`);
+      const activity = page.locator("openclaw-activity-page");
+      const rows = activity.locator("[data-activity-session]");
+      await expectCount(rows).toBe(4);
+      const input = activity.getByRole("searchbox", { name: "Search sessions…" });
+      await page.clock.install();
+      await pauseVirtualClock(page);
+      for (const query of ["r", "re", "rel", "rele", "relea", "releas", "release"]) {
+        await input.fill(query);
+        await page.clock.runFor(20);
+      }
+      await page.clock.runFor(250);
+      await gateway.waitForRequest("sessions.list", {
+        match: { search: "release", includeActivitySummary: true },
+      });
+      await expectCount(rows).toBe(1);
+      expect(await rows.first().getAttribute("data-activity-session")).toBe(keys.initial);
+      const requests = await gateway.getRequests("sessions.list");
+      expect(
+        requests.flatMap((request) => {
+          const params = asOptionalRecord(request.params);
+          return params?.includeActivitySummary && params?.search
+            ? [{ search: params.search, activeOnly: params.activeOnly === true }]
+            : [];
+        }),
+      ).toEqual([
+        { search: "release", activeOnly: false },
+        { search: "release", activeOnly: true },
+      ]);
+    });
+  });
+
   it.each([
     { width: 1440, height: 1100, colorScheme: "light" as const },
     { width: 390, height: 844, colorScheme: "dark" as const },

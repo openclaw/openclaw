@@ -233,6 +233,7 @@ describe("memory session side-data consumers", () => {
       now: 1,
     });
     assert(appended?.anchor, "Expected production transcript anchor");
+    expect(appended.anchor.displaySeq).toBe(appended.anchor.activeMessagePosition + 1);
     const boundary: TranscriptTurnBoundary = {
       admission: { ...appended.anchor, logicalTurnId: "unbound-turn", role: "user" },
       terminal: appended.anchor,

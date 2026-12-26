@@ -59,6 +59,27 @@ const {
 const itPosix = process.platform === "win32" ? it.skip : it;
 
 describe("scripts/pr wrappers", () => {
+  itPosix("retires an unsupervised wrapper after a cache device change", () => {
+    const f = makeMismatchedWrapperRepo({ toolingOnly: true });
+    parkCanonicalOffAnchor(f);
+    const cache = join(realpathSync(f.env.HOME), ".cache/openclaw/pr-dependencies/v3");
+    withDependencyCacheLock(cache, () => {});
+    const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+    db.exec("UPDATE owner SET cache_dev = cache_dev + 1, db_dev = db_dev + 1");
+    db.close();
+    const result = runWrapper(f, ["ls"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("running wrapper code materialized from");
+    expect(result.stderr).toContain("scripts/pr dependency-cache-recover");
+    expect(matchingEntries(f.root, ANCHOR_PREFIX), result.stderr).toEqual([]);
+
+    const lock = join(cache, ".metadata-lock");
+    mkdirSync(lock, { mode: 0o700 });
+    const busy = runWrapper(f, ["ls"]);
+    expect(busy.status).not.toBe(0);
+    expect(busy.stderr).toContain("metadata is busy");
+  });
+
   itPosix("authenticates dependency-cache recovery without packages or developer authority", () => {
     const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
     rmSync(join(fixture.canonical, "node_modules"), { recursive: true });
@@ -233,6 +254,10 @@ process.kill(process.pid, "SIGKILL");
     expect(readFileSync(database)).toEqual(databaseBytes);
     expect(readFileSync(journal)).toEqual(journalBytes);
     expect(existsSync(join(cache, ".metadata-lock"))).toBe(false);
+    const ordinary = runWrapper(fixture, ["ls"]);
+    expect(ordinary.status, ordinary.stderr).toBe(0);
+    expect(existsSync(journal)).toBe(false);
+    expect(readFileSync(database)).toEqual(readFileSync(probe));
   });
 
   function makeToolingRootFixture({ dispatchBody }: { dispatchBody?: string } = {}) {

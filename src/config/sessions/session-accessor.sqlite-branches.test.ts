@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as sqliteRuntime from "../../infra/node-sqlite.js";
 import { estimateRetainedDataSize } from "../../infra/retained-data-size.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -487,7 +488,7 @@ describe("SQLite session branches", () => {
     );
     const archive = readSessionColdTranscript(fixture.database(), historicalId);
     const source = { readIdentity: readDatabasePathIdentitySync(storePath) };
-    const entered = createDeferredCore();
+    const entered = createTestCheckpoint();
     const release = createDeferredCore<undefined>();
     const held = coldStorage.restoreSessionColdTranscript(fixture.scope, undefined, {
       target: { ...fixture.scope, path: storePath },
@@ -503,8 +504,8 @@ describe("SQLite session branches", () => {
     const controller = new AbortController();
     let canceled: ReturnType<typeof listSessionBranches> | undefined;
     try {
-      await awaitGateBeforeSettlement(entered.promise, held, "Restore did not enter its queue");
-      const queued = createDeferredCore();
+      await entered.waitBefore(held, "Restore did not enter its queue");
+      const queued = createTestCheckpoint();
       const enqueue = storeWriterQueue.runQueuedStoreWrite;
       const spy = vi.spyOn(storeWriterQueue, "runQueuedStoreWrite").mockImplementation((input) => {
         const result = enqueue(input);
@@ -514,11 +515,7 @@ describe("SQLite session branches", () => {
         return result;
       });
       canceled = listSessionBranches({ ...fixture.scope, signal: controller.signal });
-      await awaitGateBeforeSettlement(
-        queued.promise,
-        canceled,
-        "Branch read did not queue restoration",
-      );
+      await queued.waitBefore(canceled, "Branch read did not queue restoration");
       controller.abort();
       await withinTest(expect(canceled).resolves.toEqual({ status: "failed" }), signal);
       spy.mockRestore();

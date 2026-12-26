@@ -556,6 +556,7 @@ export function createModelExecAutoReviewer(params: {
             model: prepared.model,
             auth: prepared.auth,
             cfg,
+            agentId,
             context: {
               systemPrompt:
                 "kind" in input

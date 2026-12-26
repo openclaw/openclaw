@@ -16,7 +16,7 @@ import {
   hasRestrictiveAllowPolicy,
   replaceWithEffectiveToolAllowlist,
 } from "./tool-policy.js";
-import { githubPublishToolDefinition } from "./tools/github-publish-tool.js";
+import { githubPublishToolDefinition } from "./tools/github-publish-parameters.js";
 
 export function captureChildToolAllowlist(params: {
   options?: InternalCodingToolsOptions;

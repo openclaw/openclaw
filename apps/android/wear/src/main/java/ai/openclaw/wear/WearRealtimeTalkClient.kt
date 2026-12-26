@@ -41,6 +41,8 @@ import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.sqrt
 
+internal enum class WearTalkAudioFailure { AUDIO, INTERRUPTED }
+
 internal class WearRealtimeTalkClient(
   context: Context,
   private val repository: WearGatewayRepository,
@@ -51,17 +53,24 @@ internal class WearRealtimeTalkClient(
   private val channelLock = Mutex()
   private val audioLock = Any()
   private val audioFocus =
-    WearAudioFocusController(context) {
-      activeAttempt?.let { attempt -> scope.launch { clearOutput(attempt) } }
-    }
+    WearAudioFocusController(
+      context,
+      onFocusLost = {
+        activeAttempt?.let { attempt ->
+          attempt.interrupted = true
+          scope.launch { handleChannelFailure(attempt) }
+        }
+      },
+      onPlaybackGainChanged = ::onPlaybackGainChanged,
+    )
   private val _isCapturing = MutableStateFlow(false)
   val isCapturing: StateFlow<Boolean> = _isCapturing
   private val _isPlaying = MutableStateFlow(false)
   val isPlaying: StateFlow<Boolean> = _isPlaying
   private val _mouthLevel = MutableStateFlow(0f)
   val mouthLevel: StateFlow<Float> = _mouthLevel
-  private val _channelFailed = MutableStateFlow(false)
-  val channelFailed: StateFlow<Boolean> = _channelFailed
+  private val _channelFailure = MutableStateFlow<WearTalkAudioFailure?>(null)
+  val channelFailure: StateFlow<WearTalkAudioFailure?> = _channelFailure
 
   @Volatile private var activeAttempt: ActiveAttempt? = null
 
@@ -85,7 +94,9 @@ internal class WearRealtimeTalkClient(
     val nodeId: String,
     val attemptId: String,
     val resources: ChannelResources,
-  )
+  ) {
+    @Volatile var interrupted = false
+  }
 
   suspend fun start(
     session: WearSession,
@@ -131,7 +142,7 @@ internal class WearRealtimeTalkClient(
         closeChannel(resources)
         // A failed start owes Voice the same audio error a failed restart publishes.
         // Cancellation cannot reach here: nothing suspends between activate and return.
-        activatedAttempt?.let { closeLocal(it, failed = true) }
+        activatedAttempt?.let { closeLocal(it, failure = WearTalkAudioFailure.AUDIO) }
         if (resources != null || activatedAttempt != null) {
           // Finish ambiguous-start cleanup before another attempt can acquire
           // the lifecycle lock and create a replacement relay for this Watch.
@@ -146,8 +157,7 @@ internal class WearRealtimeTalkClient(
       val attempt = activeAttempt
       // Stop Watch-owned audio before waiting for the phone. A slow or lost
       // Stop response must never keep the microphone or speaker alive.
-      closeLocal(attempt)
-      if (attempt == null) {
+      if (attempt == null || !closeLocal(attempt)) {
         WearRealtimeTalkSnapshot()
       } else {
         repository.stopRealtimeTalk(attempt.nodeId, attempt.attemptId)
@@ -312,7 +322,11 @@ internal class WearRealtimeTalkClient(
         check(audioFocus.request())
       }
       val mouthLevels = mouthLevelAccumulator.append(bytes)
-      val track = audioTrack ?: createAudioTrack(bytes.size).also { audioTrack = it }
+      val track =
+        audioTrack ?: createAudioTrack(bytes.size).also {
+          audioTrack = it
+          audioFocus.setPlaybackTrack(it)
+        }
       var written = 0
       while (written < bytes.size) {
         val count = track.write(bytes, written, bytes.size - written)
@@ -379,6 +393,17 @@ internal class WearRealtimeTalkClient(
       .also { check(it.state == AudioTrack.STATE_INITIALIZED) }
   }
 
+  private fun onPlaybackGainChanged() {
+    if (audioFocus.playbackGain != 1f) return
+    scope.launch { synchronized(audioLock) { finishDrainedPlaybackLocked() } }
+  }
+
+  private fun finishDrainedPlaybackLocked() {
+    if (_isPlaying.value && playbackIdleJob == null && audioFocus.playbackGain == 1f) {
+      clearOutputLocked(activeAttempt)
+    }
+  }
+
   private fun audioFormat(channelMask: Int): AudioFormat =
     AudioFormat
       .Builder()
@@ -412,7 +437,8 @@ internal class WearRealtimeTalkClient(
             playbackEndsAtMillis == scheduledPlaybackEndMillis &&
             SystemClock.elapsedRealtime() >= scheduledPlaybackEndMillis
           ) {
-            clearOutputLocked(attempt)
+            playbackIdleJob = null
+            finishDrainedPlaybackLocked()
           }
         }
       }
@@ -436,6 +462,7 @@ internal class WearRealtimeTalkClient(
     mouthLevelAccumulator.reset()
     _mouthLevel.value = 0f
     val track = audioTrack
+    audioFocus.setPlaybackTrack(null)
     audioTrack = null
     runCatching { track?.pause() }
     runCatching { track?.flush() }
@@ -460,27 +487,28 @@ internal class WearRealtimeTalkClient(
   }
 
   private fun handleChannelFailure(attempt: ActiveAttempt) {
-    if (!closeLocal(attempt, failed = true)) return
+    val failure = if (attempt.interrupted) WearTalkAudioFailure.INTERRUPTED else WearTalkAudioFailure.AUDIO
+    if (!closeLocal(attempt, failure)) return
     scope.launch { runCatching { repository.stopRealtimeTalk(attempt.nodeId, attempt.attemptId) } }
   }
 
   private fun activate(attempt: ActiveAttempt) {
     synchronized(audioLock) {
       check(activeAttempt == null)
-      _channelFailed.value = false
+      _channelFailure.value = null
       activeAttempt = attempt
     }
   }
 
   private fun closeLocal(
     expected: ActiveAttempt? = activeAttempt,
-    failed: Boolean = false,
+    failure: WearTalkAudioFailure? = null,
   ): Boolean =
     synchronized(audioLock) {
       val current = activeAttempt ?: return false
       if (expected != null && current !== expected) return false
       activeAttempt = null
-      if (failed) _channelFailed.value = true
+      if (failure != null) _channelFailure.value = failure
       readJob?.cancel()
       readJob = null
       pauseCaptureLocked()
@@ -501,7 +529,7 @@ internal class WearRealtimeTalkClient(
     runCatching { channelClient.close(resources.channel) }
   }
 
-  private fun isCurrent(attempt: ActiveAttempt): Boolean = activeAttempt === attempt
+  private fun isCurrent(attempt: ActiveAttempt): Boolean = activeAttempt === attempt && !attempt.interrupted
 
   private companion object {
     const val CHANNEL_OPEN_ATTEMPTS = 2

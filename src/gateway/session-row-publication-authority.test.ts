@@ -156,6 +156,7 @@ it.each(["child and swarm links", "sharing role", "incognito"] as const)(
                 expect(send.mock.calls[0]![1]).toEqual({ binary: false });
               }
             }
+            const modelRevision = read.present(record).sessionModelRevision;
             const capture = (phase: string) => {
               expect(
                 peers.map(({ send }) =>
@@ -163,6 +164,13 @@ it.each(["child and swarm links", "sharing role", "incognito"] as const)(
                     ? String(send.mock.lastCall[0])
                         .replaceAll(allowed!.id, "allowed-profile")
                         .replaceAll(restricted!.id, "restricted-profile")
+                        .replaceAll(
+                          /"sessionModelRevision":"([^"]+)"/g,
+                          (_field, revision: string) => {
+                            expect(revision).toBe(modelRevision);
+                            return '"sessionModelRevision":"<model-revision>"';
+                          },
+                        )
                     : null,
                 ),
               ).toMatchSnapshot(`${restriction}: ${phase}`);

@@ -6,6 +6,7 @@ import { McpOAuthStoreCorruptionError } from "../agents/mcp-oauth-store-error.js
 import { SandboxStateOwnerRequiredError } from "../agents/sandbox/state-owner-path.js";
 import { WorktreeRemovalContentionError } from "../agents/worktrees/errors.js";
 import { SqliteTranscriptMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
+import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-unavailable.js";
 import {
   SessionTranscriptWriterClaimReboundError,
   type TranscriptAppendRefusal,
@@ -322,6 +323,10 @@ describe("shared-state worker error transport", () => {
     {
       error: new SqliteTranscriptMutationConflictError("session"),
       fields: { sessionId: "session" },
+    },
+    {
+      error: new SessionTranscriptProjectionUnavailableError("session", "window-changed"),
+      fields: { sessionId: "session", reason: "window-changed" },
     },
     ...transcriptRefusals.map((cause) => ({
       error: new SessionTranscriptWriterClaimReboundError(cause),

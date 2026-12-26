@@ -98,17 +98,24 @@ describe("portable research", () => {
     expect(complete).toHaveBeenCalledTimes(3);
   });
 
-  it("excludes invented quotations and copied sources instead of publishing false support", async () => {
+  it("excludes invented quotations and counts duplicate text or final URLs once", async () => {
     const { io, evidence } = fixture();
     evidence.quote = "The measured river length is 99 km.";
     io.search = async () => [
       { url: "https://example.org/a", title: "A" },
       { url: "https://example.org/b", title: "B" },
+      { url: "https://example.org/alias", title: "Alias" },
     ];
+    const fetch = io.fetch;
+    io.fetch = async (url, signal) =>
+      url.endsWith("/alias")
+        ? { url: "https://example.org/a#map", title: "A", text: "Updated river map." }
+        : fetch(url, signal);
     const result = await runPortableResearch({ question: "River length" }, io);
     expect(result.status).toBe("partial");
     expect(result.findings).toEqual([]);
-    expect(result.sources).toHaveLength(1);
+    expect(result.usage.fetches).toBe(3);
+    expect(result.sources).toMatchObject([{ id: "S1", requestedUrl: "https://example.org/a" }]);
     expect(result.gaps).toContain("Unverifiable citation omitted: The river is 12 km long.");
   });
 
@@ -240,7 +247,10 @@ describe("portable research", () => {
         gaps: [],
         queries: extra("follow-up", 6),
       },
-      { verdicts: [verdict], unanswered: [detailedQuestion, ...extra("open question", 9)] },
+      {
+        verdicts: [{ ...verdict, reason: `${verdict.reason} `.repeat(12) }],
+        unanswered: [detailedQuestion, ...extra("open question", 9)],
+      },
     ];
     io.complete = vi.fn(async () => ({ text: JSON.stringify(responses.shift()) }));
     const result = await runPortableResearch(

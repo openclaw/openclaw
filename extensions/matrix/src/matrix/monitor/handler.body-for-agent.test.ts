@@ -116,7 +116,14 @@ describe("createMatrixRoomMessageHandler inbound body formatting", () => {
     expect(diagnostics.join("\n")).not.toContain(body);
   });
 
-  it("records formatted poll results for inbound poll response events", async () => {
+  it.each([
+    { pollThread: "$thread-root", expectedThread: "$thread-root" },
+    { pollThread: undefined, expectedThread: "$poll" },
+  ])("routes votes to $expectedThread under always", async ({ pollThread, expectedThread }) => {
+    const poll = pollStart("@bot:example.org");
+    if (pollThread) {
+      poll.content["m.relates_to"] = { rel_type: "m.thread", event_id: pollThread };
+    }
     const vote = {
       type: "m.poll.response",
       sender: "@user:example.org",
@@ -128,15 +135,20 @@ describe("createMatrixRoomMessageHandler inbound body formatting", () => {
       },
     } satisfies MatrixRawEvent;
     const { ctx, record } = await receive(vote, {
+      isDirectMessage: false,
+      roomsConfig: { "*": { requireMention: false } },
+      threadReplies: "always",
       client: {
-        getEvent: async () => pollStart("@bot:example.org"),
+        getEvent: async (_room, id) =>
+          id === "$poll" ? poll : root("@bob:example.org", "Root topic"),
         getRelations: async () => ({ events: [vote], nextBatch: null, prevBatch: null }),
-      } as unknown as Partial<MatrixClient>,
+      },
     });
     expect(ctx.RawBody).toContain("1. Pizza (1 vote)");
     expect(ctx.RawBody).toContain("Total voters: 1");
+    expect(ctx).toMatchObject({ MessageSid: "$vote1", MessageThreadId: expectedThread });
     expect(vi.mocked(record).mock.calls.at(-1)?.[0]).toMatchObject({
-      sessionKey: "agent:ops:main",
+      sessionKey: `agent:ops:main:thread:${expectedThread}`,
     });
   });
 

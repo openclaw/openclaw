@@ -10,6 +10,7 @@ import type {
 import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import { sleepWithAbort } from "@openclaw/retry";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { formatUiError } from "../format-error.ts";
 import { isGatewaySessionTargetChangedError } from "../gateway-errors.ts";
 import { isBoardSnapshot } from "../protocol-validators.generated/board.js";
@@ -55,6 +56,7 @@ export class GatewayBoardProvider implements BoardProvider {
   private refreshLoop: Promise<void> | undefined;
   private refreshRequested = false;
   private userRefreshRequested = false;
+  private deferredReply?: Promise<boolean>;
   private readonly changedWidgets = new Set<string>();
   private stateGeneration = 0;
   private wakeRetryDelay: (() => void) | undefined;
@@ -69,6 +71,7 @@ export class GatewayBoardProvider implements BoardProvider {
     private readonly session: BoardGetParams,
     private client: BoardGatewayClient,
     private connected = true,
+    private readonly hasDemand?: (reply: Promise<boolean>) => boolean,
   ) {
     this.snapshotSignal = new ValueSignal(emptyBoardSnapshot(this.sessionKey));
     this.snapshot$ = this.snapshotSignal;
@@ -84,12 +87,21 @@ export class GatewayBoardProvider implements BoardProvider {
     return this.session.sessionKey;
   }
 
+  private refreshHold(client: BoardGatewayClient) {
+    const reply = pendingReconnectReply(client);
+    return reply && !this.hasDemand?.(reply) ? reply : undefined;
+  }
+
   attachClient(client: BoardGatewayClient, connected = true): void {
     if (this.disposed || (client !== this.client && this.retiredClients.has(client))) {
       return;
     }
     const connectionChanged = connected !== this.connected;
-    const connectionActivated = connected && !this.connected;
+    const connectionActivated =
+      connected && (!this.connected || (this.deferredReply && !this.refreshHold(client)));
+    if (connectionChanged || client !== this.client || connectionActivated) {
+      this.deferredReply = undefined;
+    }
     this.connected = connected;
     if (!connected) {
       this.wakeRetryDelay?.();
@@ -186,6 +198,7 @@ export class GatewayBoardProvider implements BoardProvider {
     }
     this.disposed = true;
     this.connected = false;
+    this.deferredReply = undefined;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.clientGeneration += 1;
@@ -384,6 +397,9 @@ export class GatewayBoardProvider implements BoardProvider {
       return Promise.resolve();
     }
     this.refreshRequested = true;
+    if (userRequested) {
+      this.deferredReply = undefined;
+    }
     this.userRefreshRequested ||= userRequested;
     if (changedWidget) {
       this.changedWidgets.add(changedWidget);
@@ -391,7 +407,10 @@ export class GatewayBoardProvider implements BoardProvider {
     this.wakeRetryDelay?.();
     this.refreshLoop ??= this.runRefreshLoop().finally(() => {
       this.refreshLoop = undefined;
-      if (this.refreshRequested && (this.connected || this.userRefreshRequested)) {
+      if (
+        this.refreshRequested &&
+        ((this.connected && !this.deferredReply) || this.userRefreshRequested)
+      ) {
         void this.requestRefresh();
       }
     });
@@ -405,8 +424,25 @@ export class GatewayBoardProvider implements BoardProvider {
         this.refreshRequested = false;
         return;
       }
-      if (!this.connected && !this.userRefreshRequested) {
-        return;
+      if (!this.userRefreshRequested) {
+        if (!this.connected) {
+          return;
+        }
+        const reply = this.refreshHold(this.client);
+        if (reply) {
+          if (this.deferredReply !== reply) {
+            this.deferredReply = reply;
+            void reply.then((current) => {
+              if (this.deferredReply === reply) {
+                this.deferredReply = undefined;
+                if (current && this.connected && this.refreshRequested) {
+                  void this.requestRefresh();
+                }
+              }
+            });
+          }
+          return;
+        }
       }
       this.userRefreshRequested = false;
       const changedWidgets = new Set(this.changedWidgets);

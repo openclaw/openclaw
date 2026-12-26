@@ -33,6 +33,14 @@ function formatReducedRefusal(deviceId: string): string {
   );
 }
 
+function formatProxyBoundRefusal(deviceId: string): string {
+  return (
+    "Couldn't pair this browser. Its saved sign-in requires your proxy. " +
+    "If you know the proxy address, try opening OpenClaw there. " +
+    `To give this browser administrator access instead, run \`openclaw devices remove ${deviceId}\`, then pair again.`
+  );
+}
+
 export const devicePairCodeHandlers: GatewayRequestHandlers = {
   "device.pair.code": defineValidatedGatewayHandler(
     "device.pair.code",
@@ -80,6 +88,10 @@ export const devicePairCodeHandlers: GatewayRequestHandlers = {
         });
         if (decided.status === "reduced") {
           refuse(formatReducedRefusal(decided.deviceId));
+          return;
+        }
+        if (decided.status === "proxy-bound") {
+          refuse(formatProxyBoundRefusal(decided.deviceId));
           return;
         }
         if (!("requestId" in decided)) {

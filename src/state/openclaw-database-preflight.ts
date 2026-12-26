@@ -41,7 +41,10 @@ import {
   isLiveStateRead,
 } from "./artifact-preserving-state-reads.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
-import { createAgentSchemaInspectionWorker } from "./openclaw-agent-schema-inspection-worker.js";
+import {
+  createAgentSchemaInspectionWorker,
+  inspectStateSchemaSnapshot,
+} from "./openclaw-agent-schema-inspection-worker.js";
 import type { AgentSchemaInspection } from "./openclaw-agent-schema-inspection.js";
 import { preflightAgentDatabasesBounded } from "./openclaw-database-preflight-agent-scheduler.js";
 import { cleanupOpenClawStatePreflight } from "./openclaw-database-preflight-cleanup.js";
@@ -345,13 +348,27 @@ export async function preflightOpenClawDatabaseSchemas(
           options.inspectStateInPlace ||
           (stateLocation === undefined &&
             (options.preserveSourceArtifacts === false || preferStateWalRead));
-        await using reader =
+        // Private snapshots hold no live database admission after the read completes.
+        const pooledSnapshot =
+          purpose === "runtime" &&
+          !options.requireStartupMigrationReadiness &&
+          !options.takeStateSchemaReader &&
+          !options.openStateSchemaReadAdmission &&
           !assertStateSource &&
+          !inspectSource &&
+          !liveState;
+        const reader =
+          !assertStateSource &&
+          !pooledSnapshot &&
           (purpose === "runtime" || inspectSource) &&
           (!options.requireStartupMigrationReadiness || liveState) &&
           !options.openStateSchemaReadAdmission
             ? (options.takeStateSchemaReader?.() ?? createAgentSchemaInspectionWorker())
             : undefined;
+        if (liveState && options.requireStartupMigrationReadiness && !prestartedReader) {
+          prestartedReader = reader;
+        }
+        await using _ = reader === prestartedReader ? undefined : reader;
         let inspection =
           reader && (inspectSource || liveState)
             ? await reader.inspectState(input, options.signal)
@@ -371,7 +388,14 @@ export async function preflightOpenClawDatabaseSchemas(
             stateLocation = stateSnapshot.location;
           }
           options.signal?.throwIfAborted();
-          if (reader) {
+          if (pooledSnapshot) {
+            inspection = await inspectStateSchemaSnapshot(
+              input,
+              stateLocation,
+              options.env ?? process.env,
+              options.signal,
+            );
+          } else if (reader) {
             inspection = await reader.inspectState(input, options.signal, stateLocation);
           } else {
             stateDatabase = openNodeSqliteDatabase(stateLocation, {
@@ -756,6 +780,9 @@ export async function preflightOpenClawDatabaseSchemas(
               });
             }
           }
+        }
+        if (readSucceeded && options.onAgentDatabaseChecked) {
+          await options.onAgentDatabaseChecked(liveTargets.length);
         }
       }
       return undefined;
