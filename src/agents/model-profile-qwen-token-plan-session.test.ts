@@ -287,6 +287,7 @@ const binaryTemplate = {
   supportsReasoningEffort: false,
 };
 const templateOff = { chat_template_kwargs: { enable_thinking: false } };
+const templateWithClear = { chat_template_kwargs: { language: "en" }, reasoning_effort: null };
 const templateOn = { chat_template_kwargs: { enable_thinking: true } };
 const templateOnCamel = { chatTemplateKwargs: templateOn.chat_template_kwargs };
 const lowAndHigh = { supportsReasoningEffort: true, supportedReasoningEfforts: ["low", "high"] };
@@ -403,6 +404,25 @@ it.each([
     undefined,
   ],
   ["qwen", "qwen3.8-flash", "high", clearTemplateEffort, clearEffort, templateOff, null],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "high",
+    { thinkingFormat: "qwen" },
+    switchWithClear,
+    switchWithClear,
+    null,
+  ],
+  [
+    "qwen",
+    "qwen4-max",
+    "high",
+    binaryTemplate,
+    { ...templateOff, ...clearEffort },
+    templateOff,
+    null,
+  ],
+  ["qwen", "qwen4-max", "high", binaryTemplate, templateWithClear, templateWithClear, null],
   ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5", "high", highOnly, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5-pro", "high", highOnly, explicitMax, {}, "high"],
@@ -613,7 +633,17 @@ it.each([
     { ...templateOff, ...clearEffort },
   ],
   ["xiaomi", "mimo-v2.5", "off", "extra_body", highOnly, clearEffort, undefined, clearedOff],
+  ["qwen-token-plan", "qwen4-max", "high", "extra_body", binaryTemplate, templateWithClear],
   ["zai", "glm-5.3", "high", "extra_body", {}, clearEffort],
+  ["qwen", "qwen3.8-flash", "high", "extra_body", { thinkingFormat: "qwen" }, switchWithClear],
+  [
+    "qwen-token-plan",
+    "qwen4-max",
+    "high",
+    "extraBody",
+    binaryTemplate,
+    { ...templateOff, ...clearEffort },
+  ],
   ["xiaomi", "mimo-v2.5", "high", "extra_body", highOnly, clearEffort],
   ["zai", "glm-5.3", "off", "extraBody", binaryTemplate, clearTemplate],
   ["xiaomi", "mimo-v2.5", "off", "extra_body", binaryTemplate, clearTemplate],
@@ -673,6 +703,13 @@ it.each([
     expect(payload).toMatchObject(expected);
     if (expected.reasoning_effort === null) {
       await completion.checkCopiedClear(stream, payload);
+      if (providerId === "qwen" || providerId === "qwen-token-plan") {
+        const conflicting = await completion.send(stream, (input) => {
+          assert(input && typeof input === "object");
+          return { ...input, reasoning: { effort: "high" } };
+        });
+        expect(conflicting).toEqual(payload);
+      }
     }
     if (!("reasoning_effort" in expected)) {
       expect(payload).not.toHaveProperty("reasoning_effort");

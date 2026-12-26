@@ -1,7 +1,7 @@
 import type { TransportStream } from "@openclaw/ai/transports";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  settlePayloadReplacement,
+  copiedPayloadOverrides,
   streamWithPayloadPatch,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { log } from "./embedded-agent-runner/logger.js";
@@ -56,6 +56,41 @@ export const EXTRA_BODY_KEYS = ["extra_body", "extraBody"] as const;
 
 const FRAMEWORK_MANAGED_EXTRA_BODY_KEYS = new Set(["messages", "model", "stream"]);
 
+function restoreCopiedClear(
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+  template: Record<string, unknown> | undefined,
+) {
+  const bodyTemplate = asOptionalRecord(body.chat_template_kwargs);
+  const configured = bodyTemplate ?? template;
+  const input = asOptionalRecord(payload.chat_template_kwargs);
+  const enabled = configured?.enable_thinking;
+  const keepTemplate = input && configured && input.enable_thinking === enabled;
+  const keepTop =
+    typeof body.enable_thinking === "boolean" && payload.enable_thinking === body.enable_thinking;
+  return () => {
+    payload.reasoning_effort = null;
+    if (keepTop && Object.hasOwn(payload, "enable_thinking")) {
+      payload.enable_thinking = body.enable_thinking;
+    }
+    const output = asOptionalRecord(payload.chat_template_kwargs);
+    if (keepTemplate && output) {
+      if (typeof enabled === "boolean") {
+        output.enable_thinking = enabled;
+      } else if (bodyTemplate && !Object.hasOwn(bodyTemplate, "enable_thinking")) {
+        delete output.enable_thinking;
+      }
+      if (
+        bodyTemplate &&
+        !Object.hasOwn(bodyTemplate, "preserve_thinking") &&
+        !Object.hasOwn(input, "preserve_thinking")
+      ) {
+        delete output.preserve_thinking;
+      }
+    }
+  };
+}
+
 export function createOpenAICompletionsPayloadPolicyWrapper(
   streamFn: StreamFn,
   sources: ReadonlyArray<Record<string, unknown> | undefined>,
@@ -79,19 +114,22 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     }
     const copiedClears =
       extraBody?.reasoning_effort === null && options?.onPayload
-        ? new WeakSet<object>()
+        ? new WeakMap<object, () => void>()
         : undefined;
     const policyOptions = copiedClears
-      ? {
-          ...options,
-          [settlePayloadReplacement](replacement: Record<string, unknown>) {
-            if (copiedClears.has(replacement)) {
-              replacement.reasoning_effort = null;
-            }
-          },
-        }
+      ? { ...options, [copiedPayloadOverrides]: copiedClears }
       : options;
     return streamWithPayloadPatch(streamFn, model, context, policyOptions, (payload) => {
+      if (copiedClears && extraBody) {
+        if (payload.reasoning_effort === null && Object.hasOwn(payload, "reasoning_effort")) {
+          copiedClears.set(
+            payload,
+            restoreCopiedClear(payload, extraBody, configuredChatTemplateKwargs),
+          );
+        } else {
+          copiedClears.delete(payload);
+        }
+      }
       if (configuredChatTemplateKwargs) {
         const existing = payload.chat_template_kwargs;
         payload.chat_template_kwargs =
@@ -107,13 +145,6 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
           log.warn(
             `extra_body overrides framework-managed request keys: ${clobberedManagedKeys.join(", ")}`,
           );
-        }
-        if (copiedClears) {
-          if (payload.reasoning_effort === null && Object.hasOwn(payload, "reasoning_effort")) {
-            copiedClears.add(payload);
-          } else {
-            copiedClears.delete(payload);
-          }
         }
         Object.assign(payload, extraBody);
         if (

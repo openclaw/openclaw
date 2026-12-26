@@ -21,10 +21,10 @@ export function wrapProviderPayloadHook(
   return inputObserver ? markModelPayloadObserver(hook, onPayload) : hook;
 }
 
-export const settlePayloadReplacement = Symbol.for("openclaw.settlePayloadReplacement");
+export const copiedPayloadOverrides = Symbol.for("openclaw.copiedPayloadOverrides");
 
 type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
-  [settlePayloadReplacement]?: (replacement: Record<string, unknown>) => void;
+  [copiedPayloadOverrides]?: WeakMap<object, () => void>;
 };
 
 export function streamWithPayloadPatch(
@@ -35,6 +35,7 @@ export function streamWithPayloadPatch(
   patchPayload: (payload: Record<string, unknown>) => void,
   reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
 ): ReturnType<StreamFn> {
+  const patchOptions: PatchOptions | undefined = options;
   const originalOnPayload = options?.onPayload;
   return underlying(model, context, {
     ...options,
@@ -47,7 +48,7 @@ export function streamWithPayloadPatch(
           if (replacement && replacement !== payload) {
             patchPayload(replacement);
             if (reconcileEdit) {
-              (options as PatchOptions | undefined)?.[settlePayloadReplacement]?.(replacement);
+              patchOptions?.[copiedPayloadOverrides]?.get(replacement)?.();
             }
           } else if (originalOnPayload && reconcileEdit && edited) {
             // In-place edits can change independent request fields. A provider
