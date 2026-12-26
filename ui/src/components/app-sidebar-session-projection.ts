@@ -5,8 +5,6 @@ import type { PresencePayload } from "../app/user-profile.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
   groupSidebarSessionRows,
-  projectSessionGroupId,
-  splitSidebarProjectRows,
   type SidebarSessionSection,
   type SidebarSessionsGrouping,
 } from "../lib/sessions/grouping.ts";
@@ -31,6 +29,7 @@ import {
   sidebarSessionPagination,
   isListedInPinnedSection,
   type SidebarPinZone,
+  visibleSectionRows,
   visibleSessionChildren,
   type SidebarEmptyGroupsMode,
   type SidebarRecentSession,
@@ -725,16 +724,10 @@ export class SidebarSessionProjection {
       needsListButton &&= collapsed
         ? !flatOther || input.sortMode === "people"
         : visible.length === totalRowCount;
-      if (input.nestProjectGroups && section.project && visible.length > 0) {
-        const { direct, groups } = splitSidebarProjectRows(visible);
-        visibleRows.push(...direct);
-        for (const [category, rows] of groups) {
-          if (!input.collapsedSections.has(projectSessionGroupId(section.project.path, category))) {
-            visibleRows.push(...rows);
-          }
-        }
-      } else {
-        visibleRows.push(...visible);
+      if (!collapsed) {
+        visibleRows.push(
+          ...visibleSectionRows(section, input.collapsedSections, input.nestProjectGroups),
+        );
       }
       this.#stickySections.set(section.id, new Set(visible.map((row) => row.key)));
       return Object.assign(section, {
@@ -758,10 +751,10 @@ export class SidebarSessionProjection {
   }
 
   /** Rows already on screen stay in their section's window when the next pass builds it. */
-  retainMembership(sections: SidebarVisibleSections["sections"]): void {
+  retainMembership(windows: ReadonlyMap<string, ReadonlySet<string>>): void {
     this.revision += 1;
-    for (const { id, rows } of sections) {
-      this.#stickySections.set(id, new Set(rows.map((row) => row.key)));
+    for (const [id, keys] of windows) {
+      this.#stickySections.set(id, new Set(keys));
     }
   }
 

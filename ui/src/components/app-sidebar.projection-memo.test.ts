@@ -1133,6 +1133,77 @@ describe("sidebar projection memo", () => {
     expect(shown()).toEqual([...keys.slice(0, 14), keys[19]]);
   });
 
+  async function restoreGroups() {
+    const rows = ["A", "B", "C"].flatMap((category) =>
+      Array.from({ length: 20 }, (_, index) =>
+        session(`${category}-${String(index).padStart(2, "0")}`, { category }),
+      ),
+    );
+    const { sidebar, sessions } = await mount(rows);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const navigation = sidebar.getSessionNavigationState();
+    vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+    owner.restoreSidebarSnapshot({
+      ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
+      mode: "chip",
+      grouping: "category",
+      sections: ["A", "B", "C"].map((category) => ({
+        id: `category:${category}`,
+        category,
+        rows: snapshotSessions(
+          rows
+            .filter((row) => row.category === category)
+            .map((row) => navigation.toSidebarSession(row)),
+        ),
+        totalRowCount: 20,
+        visibleRowCount: 0,
+        visibleLimit: 15,
+        collapsedVisibleRowCount: 15,
+        renderHeader: true,
+      })),
+    });
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    const keys = (category: string) =>
+      rows.filter((row) => row.category === category).map((row) => row.key);
+    const shown = (category: string) =>
+      owner
+        .zonedVisibleSections([])
+        .sections.find(({ id }) => id === `category:${category}`)!
+        .rows.map((row) => row.key);
+    return { sidebar, owner, keys, shown };
+  }
+
+  it("keeps a visited off-page chat in one cached group while another group changes", async () => {
+    const { sidebar, owner, keys, shown } = await restoreGroups();
+    const [a, b] = [keys("A"), keys("B")];
+    for (const sessionKey of [a[0]!, a[19]!, a[0]!]) {
+      await update(sidebar, { activeRouteId: "chat", sessionKey });
+    }
+    const visited = [...a.slice(0, 15), a[19]!];
+    expect(shown("A")).toEqual(visited);
+
+    owner.setVisibleSessionLimit("category:B", 30);
+    expect(shown("B")).toEqual(b);
+    expect(shown("A")).toEqual(visited);
+    owner.sessionOrganizer.toggleSection("category:B");
+    expect(shown("A")).toEqual(visited);
+
+    owner.sessionOrganizer.toggleSection("category:A");
+    await settleLitElement(sidebar);
+    owner.sessionOrganizer.toggleSection("category:A");
+    expect(shown("A")).toEqual(a.slice(0, 15));
+  });
+
+  it("leaves the rows of a closed cached group out of the selectable order", async () => {
+    const { owner, keys } = await restoreGroups();
+    owner.sessionOrganizer.toggleSection("category:B");
+    expect(owner.visibleSessionRowsInOrder().map((row) => row.key)).toEqual([
+      ...keys("A").slice(0, 15),
+      ...keys("C").slice(0, 15),
+    ]);
+  });
+
   it.each([19, 0])(
     "keeps a visited off-page chat and its neighbors when live rows arrive (then open: %s)",
     async (selected) => {

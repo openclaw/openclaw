@@ -47,6 +47,7 @@ import type { SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import { isSidebarSessionChild } from "./app-sidebar-session-parent.ts";
 import {
   isSidebarSectionCollapsed,
+  visibleSectionRows,
   SIDEBAR_SESSION_NO_ATTENTION,
   type SidebarRecentSession,
   type SidebarSessionSortMode,
@@ -361,7 +362,8 @@ export function pageSnapshotNavigation(
   saved: ReturnType<typeof restoreSnapshotNavigation>,
   collapsedSections: ReadonlySet<string>,
   currentLimit: (sectionId: string) => number | undefined,
-  requiredRows?: ReadonlySet<SidebarRecentSession>,
+  windows: ReadonlyMap<string, ReadonlySet<string>>,
+  nestProjectGroups: boolean,
 ): ReturnType<typeof restoreSnapshotNavigation> {
   const sections = saved.sections.map((section) => {
     const limit = currentLimit(section.id);
@@ -373,12 +375,18 @@ export function pageSnapshotNavigation(
     ) {
       return section;
     }
-    const required = (row: SidebarRecentSession) => row.pinned || requiredRows?.has(row);
+    const window = windows.get(section.id);
+    const required = (row: SidebarRecentSession) => row.pinned || window?.has(row.key);
     let optionalSlots = (limit ?? section.visibleLimit) - section.rows.filter(required).length;
     const rows = section.rows.filter((row) => required(row) || optionalSlots-- > 0);
     return { ...section, rows, visibleRowCount: rows.length };
   });
-  return { ...saved, sections, visibleRows: sections.flatMap((section) => section.rows) };
+  const visibleRows = sections.flatMap((section) =>
+    isSidebarSectionCollapsed(section, collapsedSections)
+      ? []
+      : visibleSectionRows(section, collapsedSections, nestProjectGroups),
+  );
+  return { ...saved, sections, visibleRows };
 }
 
 export function buildReconciledSidebarZone(input: {

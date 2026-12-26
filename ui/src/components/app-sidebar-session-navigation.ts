@@ -86,6 +86,7 @@ import {
 } from "./app-sidebar-session-snooze-visibility.ts";
 import { SidebarSessionTree } from "./app-sidebar-session-tree.ts";
 import {
+  isSidebarSectionCollapsed,
   loadStoredHiddenSessionCatalogIds,
   loadStoredSidebarProjectGroups,
   loadStoredSidebarSessionSortMode,
@@ -565,10 +566,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   private readonly snapshotPage = new SidebarProjectionMemo<
     ReturnType<typeof restoreSnapshotNavigation>
   >();
-  protected displayedSnapshotPage?: Record<
-    "page" | "displayed",
-    ReturnType<typeof restoreSnapshotNavigation>
-  >;
+  /** Rows shown in a cached section since a chat outside its page was opened, by section. */
+  protected snapshotWindows: ReadonlyMap<string, ReadonlySet<string>> = new Map();
+  protected snapshotRouteListed = false;
 
   private readSnapshotNavigation(model: SidebarSnapshotModel) {
     const saved = this.snapshotNavigation.read(
@@ -582,34 +582,37 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
         : this.sessionData.visibleSessionLimits;
     const currentLimit = (id: string) =>
       limits.get(sidebarSessionPagination(this.effectiveSessionsGrouping(), id).key);
-    const page = this.snapshotPage.read(
-      () => [saved, collapsed, limits],
-      () => pageSnapshotNavigation(saved, collapsed, currentLimit),
-    );
-    if (page.visibleRows.length === saved.visibleRows.length) {
-      this.displayedSnapshotPage = undefined;
-      return page;
+    const nested = this.effectiveSessionsGrouping() === "project" && this.sessionsNestProjectGroups;
+    const open = saved.sections.filter((section) => !isSidebarSectionCollapsed(section, collapsed));
+    if ([...this.snapshotWindows.keys()].some((id) => !open.some((section) => section.id === id))) {
+      this.snapshotWindows = new Map(
+        [...this.snapshotWindows].filter(([id]) => open.some((section) => section.id === id)),
+      );
     }
+    const readPage = () =>
+      this.snapshotPage.read(
+        () => [saved, collapsed, limits, this.snapshotWindows, nested],
+        () => pageSnapshotNavigation(saved, collapsed, currentLimit, this.snapshotWindows, nested),
+      );
+    const page = readPage();
     // Only a chat that is not on screen changes the rows, and rows on screen stay beside it.
     const route = this.sidebarRouteSelection();
-    const routed = saved.visibleRows.find(
-      (row) => row.key === route.activeKey || sidebarRouteBelow(row, route),
-    );
-    if (this.displayedSnapshotPage?.page !== page) {
-      this.displayedSnapshotPage = undefined;
+    const isRouted = (row: SidebarRecentSession) =>
+      row.key === route.activeKey || sidebarRouteBelow(row, route);
+    const section = open.find(({ rows }) => rows.some(isRouted));
+    if (!section) {
+      return page;
     }
-    const previous = this.displayedSnapshotPage?.displayed;
-    if (!routed) {
-      // Startup draws once before the route is known; that draw must not widen the page.
-      return previous ?? page;
+    const shown = page.sections.find(({ id }) => id === section.id)!.rows;
+    // Startup draws once before the route is known; that draw must not widen the page.
+    const kept = this.snapshotRouteListed ? shown : [];
+    this.snapshotRouteListed = true;
+    if (shown.some(isRouted)) {
+      return page;
     }
-    let displayed = previous ?? page;
-    if (!displayed.visibleRows.includes(routed)) {
-      const required = new Set([...(previous?.visibleRows ?? []), routed]);
-      displayed = pageSnapshotNavigation(saved, collapsed, currentLimit, required);
-    }
-    this.displayedSnapshotPage = { page, displayed };
-    return displayed;
+    const window = [...kept, section.rows.find(isRouted)!].map((row) => row.key);
+    this.snapshotWindows = new Map(this.snapshotWindows).set(section.id, new Set(window));
+    return readPage();
   }
 
   /**

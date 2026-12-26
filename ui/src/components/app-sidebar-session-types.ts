@@ -31,6 +31,9 @@ import {
 } from "../lib/sessions/catalog-project-grouping.ts";
 import {
   normalizeSidebarSessionsGrouping,
+  projectSessionGroupId,
+  splitSidebarProjectRows,
+  type SidebarSessionSection,
   type SidebarSessionsGrouping,
 } from "../lib/sessions/grouping.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
@@ -388,6 +391,24 @@ export function isSidebarSectionCollapsed(
   return (
     (section.renderHeader || section.id.startsWith("agent:")) && collapsedSections.has(section.id)
   );
+}
+
+/** The rows of an open section in the order drawn, without those in a closed project subgroup. */
+export function visibleSectionRows(
+  { project, rows }: Pick<SidebarSessionSection<SidebarRecentSession>, "project" | "rows">,
+  collapsedSections: ReadonlySet<string>,
+  nestProjectGroups: boolean | undefined,
+): SidebarRecentSession[] {
+  if (!nestProjectGroups || !project) {
+    return rows;
+  }
+  const { direct, groups } = splitSidebarProjectRows(rows);
+  return [
+    ...direct,
+    ...groups.flatMap(([category, members]) =>
+      collapsedSections.has(projectSessionGroupId(project.path, category)) ? [] : members,
+    ),
+  ];
 }
 
 export function sidebarSessionPagination(grouping: SidebarSessionsGrouping, sectionId: string) {
