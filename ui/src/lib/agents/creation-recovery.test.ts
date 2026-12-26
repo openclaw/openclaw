@@ -43,6 +43,22 @@ function savedAgent(agentId: string) {
 const absentAgent = { exists: true, valid: true, sourceConfig: {} };
 
 describe("agent creation outcome recovery", () => {
+  it("creates an agent when HTTP exposes getRandomValues but not randomUUID", async () => {
+    const { create, request, started } = await fixture();
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    onTestFinished(() => vi.unstubAllGlobals());
+    request.mockImplementationOnce(createResponse);
+
+    const result = await create();
+
+    expect(result?.agentId).toMatch(/^bot-[0-9a-f-]{36}$/);
+    expect(started).toHaveBeenCalledWith(result?.agentId);
+    expect(request).toHaveBeenCalledWith(
+      "agents.create",
+      expect.objectContaining({ agentId: result?.agentId, name: "New agent" }),
+    );
+  });
+
   it("does not retain an unsent attempt after disconnecting before dispatch", async () => {
     const { agents, request, harness, roster } = await fixture();
     const original = agents.create("New agent");
