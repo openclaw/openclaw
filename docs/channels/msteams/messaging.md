@@ -105,7 +105,15 @@ Bots can send files in DMs using the built-in FileConsentCard flow. **Sending fi
    - `ChatMember.Read.All` (Application) - least-privileged tenant-wide permission for group-chat file sends. `Chat.Read.All` also works and already covers this when group-chat history is enabled. As a per-chat alternative, use the `ChatMember.Read.Chat` [resource-specific consent permission](https://learn.microsoft.com/en-us/microsoftteams/platform/graph-api/rsc/resource-specific-consent).
 2. **Grant admin consent** for the tenant.
 
-3. **Get your SharePoint site ID.** Channels do not need one, because OpenClaw finds the site itself: the team's site for standard channels, and the channel's own site for private and shared channels. In a private or shared channel, OpenClaw creates no sharing link. See [Access to private and shared channel files](#access-to-private-and-shared-channel-files). OpenClaw looks up the channel through the team that the conversation comes from. For a shared channel, use the channel from its hosting team: from a team that the channel is shared into, the lookup can fail, and then the file send fails with a Graph error. If you must send from that team, set `sharePointSiteId`. An explicit `sharePointSiteId` replaces discovery: OpenClaw uploads to that site and creates an organization-wide link. Group chats need a site ID. Choose a site that the recipients can access; it is then used for all file sends.
+3. **Channels: leave `sharePointSiteId` unset.** Channels need no site setting. OpenClaw finds the site itself: the team's site for standard channels, and the channel's own site for private and shared channels. In a private or shared channel, OpenClaw creates no sharing link. See [Access to private and shared channel files](#access-to-private-and-shared-channel-files). OpenClaw looks up the channel through the team that the conversation comes from. For a shared channel, use the channel from its hosting team. From a team that the channel is shared into, the lookup can fail, and then the file send fails with a Graph error. If the bot sends files only in channels, do not set `sharePointSiteId`. This setting replaces discovery: OpenClaw uploads the file to that site and creates an organization-wide link.
+
+4. **Group chats or an override: set a SharePoint site.** Do this step only in one of these cases:
+   - The bot sends files in group chats. Group chats need a site ID.
+   - You must replace discovery. For example, you must send from a team that a shared channel is shared into.
+
+   OpenClaw uses this site for all file sends, also in channels. In a channel, OpenClaw then creates an organization-wide link. Choose a site that the recipients can access.
+
+   Get the site ID:
 
    ```bash
    # Via Graph Explorer or curl with a valid token:
@@ -119,7 +127,7 @@ Bots can send files in DMs using the built-in FileConsentCard flow. **Sending fi
    # Response includes: "id": "contoso.sharepoint.com,guid1,guid2"
    ```
 
-4. **Configure OpenClaw:**
+   Configure OpenClaw:
 
    ```json5
    {
