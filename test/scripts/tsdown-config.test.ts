@@ -2039,8 +2039,15 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
         version: string;
       }
     ).version;
+    const runtime = configs.find((entry) => entry.name === TSDOWN_UNIFIED_CONFIG_GROUP);
+    const sandboxDocs = runtime?.define?.BUNDLED_SANDBOX_DOCS;
+    expect(JSON.parse(sandboxDocs ?? "[]")).toContainEqual([
+      "openclaw-docs://gateway/sandboxing",
+      fs.readFileSync("docs/gateway/sandboxing.md", "utf8"),
+    ]);
     expect(workerConfig?.define).toEqual({
       WORKER_DEPLOY_BUILD: "true",
+      BUNDLED_SANDBOX_DOCS: sandboxDocs,
       SEALED_RUNTIME_BUILD: "true",
       WORKER_DEPLOY_VERSION: JSON.stringify(packageVersion),
     });

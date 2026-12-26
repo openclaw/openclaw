@@ -655,6 +655,30 @@ export function createHostWorkspaceEditTool(root: string, options?: HostWorkspac
   return createHostWorkspaceMutationTool("edit", root, options);
 }
 
+function createVirtualReadTool(
+  files: ReadonlyMap<string, string | undefined>,
+  options?: OpenClawReadToolOptions,
+) {
+  return eraseSessionFileTool(
+    createReadTool("/", {
+      maxBytes: resolveAdaptiveReadMaxBytes(options),
+      modelBudget: resolveToolResultBudget(options?.modelContextWindowTokens),
+      operations: {
+        resolvePath: (id) => id,
+        resolveQueueKey: (id) => id,
+        access: async () => undefined,
+        readFile: async (id) => {
+          const content = files.get(id);
+          if (content === undefined) {
+            throw Object.assign(new Error(`Virtual file not found: ${id}`), { code: "ENOENT" });
+          }
+          return Buffer.from(content);
+        },
+      },
+    }),
+  );
+}
+
 export function createOpenClawReadTool(
   base: AnyAgentTool<ReadToolDetails>,
   options?: OpenClawReadToolOptions,
@@ -673,8 +697,13 @@ export function createOpenClawReadTool(
         typeof normalizedRecord?.path === "string" ? normalizedRecord.path : "<unknown>";
       const implicitlyOptional =
         normalizedRecord?.optional === undefined && isDailyMemoryReadPath(filePath);
+      let reader = base;
+      if (options?.bridge && filePath.startsWith("openclaw-docs://")) {
+        const { loadSandboxDocs } = await import("./sandbox-docs.js");
+        reader = createVirtualReadTool(await loadSandboxDocs(), options);
+      }
       const result = await executeReadWithAdaptivePaging({
-        base,
+        base: reader,
         toolCallId,
         args: implicitlyOptional
           ? { ...normalizedRecord, optional: true }
@@ -732,15 +761,6 @@ export function wrapReadToolWithSkillContent(
     return tool;
   }
   const instructionDeliveryCache = options?.instructionDeliveryCache;
-  const readContent = (filePath: string): string => {
-    const content = instructionContent.get(filePath);
-    if (content === undefined) {
-      throw Object.assign(new Error(`Virtual skill file not found: ${filePath}`), {
-        code: "ENOENT",
-      });
-    }
-    return content;
-  };
   let virtualRead: AnyAgentTool<ReadToolDetails> | undefined;
   return {
     ...tool,
@@ -784,17 +804,7 @@ export function wrapReadToolWithSkillContent(
       const instructionTool =
         typeof instructionContent.get(instructionPath) === "string"
           ? (virtualRead ??= createOpenClawReadTool(
-              eraseSessionFileTool(
-                createReadTool("/", {
-                  maxBytes: resolveAdaptiveReadMaxBytes(options),
-                  modelBudget: resolveToolResultBudget(options?.modelContextWindowTokens),
-                  operations: {
-                    resolvePath: (filePath) => filePath,
-                    access: async (filePath) => void readContent(filePath),
-                    readFile: async (filePath) => Buffer.from(readContent(filePath), "utf8"),
-                  },
-                }),
-              ),
+              createVirtualReadTool(instructionContent, options),
               options,
             ))
           : tool;

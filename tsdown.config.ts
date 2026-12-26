@@ -67,6 +67,7 @@ import {
 } from "./scripts/lib/worker-deploy-build-plugin.mts";
 import { createWorkerDeployChunking } from "./scripts/lib/worker-deploy-chunks.mts";
 import { buildPackageDistEntriesFromExports } from "./scripts/lib/workspace-package-entries.mts";
+import { loadSandboxDocs } from "./src/agents/sandbox-docs.ts";
 import {
   runtimeProcessDeployManifest,
   runtimeProcessHelperManifest,
@@ -98,6 +99,7 @@ type ExternalOptionFunction = (
 ) => boolean | null | undefined;
 
 const repoRoot = resolveRepoRoot(import.meta.url);
+const BUNDLED_SANDBOX_DOCS = JSON.stringify([...(await loadSandboxDocs(repoRoot))]);
 
 const env = {
   NODE_ENV: "production",
@@ -362,6 +364,7 @@ function workerDeployBuildConfig(
     env,
     define: {
       WORKER_DEPLOY_BUILD: "true",
+      BUNDLED_SANDBOX_DOCS,
       SEALED_RUNTIME_BUILD: "true",
       WORKER_DEPLOY_VERSION: JSON.stringify(workerDeployVersion),
     },
@@ -1040,6 +1043,7 @@ const configs: UserConfig[] = [
         alwaysBundle: (id) =>
           shouldAlwaysBundleDependency(id) || shouldBundleRuntimeSqliteDependency(id),
       },
+      define: { BUNDLED_SANDBOX_DOCS },
       outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames },
       plugins: [
         createStateSchemaInlinePlugin(),
