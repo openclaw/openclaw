@@ -253,9 +253,7 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     faces.forEach((n) => {
       n.off = offOf(n.i);
       if (
-        touch ||
-        reduced ||
-        Math.abs(n.off) <= 2 ||
+        (touch ? Math.abs(n.off) <= 1 : reduced || Math.abs(n.off) <= 2) ||
         n.p.o > 0 ||
         n.base.o > 0 ||
         (n.next?.o ?? 0) > 0
