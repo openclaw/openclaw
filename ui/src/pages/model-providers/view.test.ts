@@ -679,8 +679,9 @@ describe("renderModelProviders", () => {
     const catalog = container.querySelector("[data-models-catalog]");
     expect(text(catalog)).toContain(t("modelProviders.catalog.firstTitle"));
     expect(container.querySelector(".model-providers__defaults")).toBeNull();
-    button(catalog!, "Connect")?.click();
-    expect(onCatalogConnect).toHaveBeenCalledWith("openai");
+    const connect = button(catalog!, "Connect");
+    connect?.click();
+    expect(onCatalogConnect).toHaveBeenCalledWith("openai", connect);
     mount(props({ catalogProviders: [openai] }), container);
     expect(container.querySelector(".model-providers__defaults")).not.toBeNull();
     const later = container.querySelector("[data-models-catalog]");
