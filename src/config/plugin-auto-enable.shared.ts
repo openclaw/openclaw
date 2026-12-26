@@ -227,8 +227,13 @@ function hasPluginAllowlistWithMaterialEntries(cfg: OpenClawConfig): boolean {
   return entries !== undefined && Object.values(entries).some(hasMaterialPluginEntryConfig);
 }
 
+function hasEnabledWebProvider(
+  section: { enabled?: boolean; provider?: unknown } | undefined,
+): boolean {
+  return section?.enabled !== false && Boolean(normalizeOptionalLowercaseString(section?.provider));
+}
+
 function hasConfiguredPluginProviders(cfg: OpenClawConfig): boolean {
-  const webSearch = cfg.tools?.web?.search;
   return (
     getConfiguredDecisionProviderIds(cfg).length > 0 ||
     Object.keys(cfg.auth?.profiles ?? {}).length > 0 ||
@@ -239,9 +244,8 @@ function hasConfiguredPluginProviders(cfg: OpenClawConfig): boolean {
     Boolean(resolveConfiguredTalkRealtimeProviderId(cfg)) ||
     collectConfiguredWorkerProviderIds(cfg).length > 0 ||
     collectConfiguredStorageProviderIds(cfg).length > 0 ||
-    (webSearch?.enabled !== false &&
-      typeof webSearch?.provider === "string" &&
-      Boolean(webSearch.provider.trim()))
+    hasEnabledWebProvider(cfg.tools?.web?.search) ||
+    hasEnabledWebProvider(cfg.tools?.web?.fetch)
   );
 }
 
