@@ -52,6 +52,16 @@ describe("convertMarkdownTables", () => {
     );
   });
 
+  it("labels unnamed bullet columns by their position in the source table", () => {
+    const input = "| Name | | Price |\n| --- | --- | --- |\n| Alice | 5 | 10 |";
+    const expected = "**Alice**\n• Column 2: 5\n• Price: 10";
+
+    expect(convertMarkdownTables(input, "bullets")).toBe(expected);
+    expect(ir.markdownToIR(input, { tableMode: "bullets" }).text).toBe(
+      expected.replaceAll("**", ""),
+    );
+  });
+
   it.each([
     ["pre**fix**", "prefix"],
     ["**pre**fix", "prefix"],
