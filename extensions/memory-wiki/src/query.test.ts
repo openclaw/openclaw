@@ -384,6 +384,42 @@ describe("searchMemoryWiki", () => {
     expect(relationshipResults[0]?.path).toBe("entities/brad.md");
   });
 
+  it("keeps a nearby repeated term when the first hits are too far apart", async () => {
+    const { search, writeNote } = await createQueryVault();
+    await writeNote(
+      "entities/status.md",
+      "Report",
+      `Silverpine ${"x".repeat(780)} ready for Silverpine`,
+    );
+    expect((await search("Silverpine ready"))[0]?.snippet).toContain("ready for Silverpine");
+  });
+
+  it("shows both terms when a repeat falls outside a centered preview", async () => {
+    const { search, writeNote } = await createQueryVault();
+    const pair = `alpha ${"x".repeat(400)} beta`;
+    await writeNote(
+      "entities/status.md",
+      "Report",
+      `alpha ${"x".repeat(850)} ${pair} ${"x".repeat(800)}`,
+    );
+    expect((await search("alpha beta"))[0]?.snippet).toContain(pair);
+  });
+
+  it("keeps the routing subject visible when stop words occur later", async () => {
+    const { search, writeNote } = await createQueryVault();
+    await writeNote(
+      "entities/bob.md",
+      "Bob",
+      `Bob maintains postgres. ${"x".repeat(900)} Ask for help with onboarding.`,
+      {
+        entityType: "person",
+        bestUsedFor: ["postgres"],
+      },
+    );
+    const results = await search("who can help with postgres?", { mode: "route-question" });
+    expect(results[0]?.snippet).toContain("postgres");
+  });
+
   it.each([
     {
       name: "oversized structured claims",
@@ -399,11 +435,11 @@ describe("searchMemoryWiki", () => {
       expected: `${"x".repeat(683)} Needle is ready.`,
     },
     {
-      name: "a late term when another already matches near the start",
+      name: "the original subject when no window can show both terms",
       query: "needle ready",
       source: "claim",
       text: `needle ${"x".repeat(810)} ready`,
-      expected: `${"x".repeat(694)} ready`,
+      expected: `needle ${"x".repeat(693)}`,
     },
     {
       name: "a canonically equivalent late claim match",

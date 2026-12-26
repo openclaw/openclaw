@@ -134,32 +134,56 @@ function normalizeWikiSearchText(value: string | undefined): string {
   return normalizeLowercaseStringOrEmpty(value).normalize("NFC");
 }
 
+function findSnippetRange(text: string, phrase: string, tokens: string[], limit: number) {
+  const exact = phrase && phrase.length <= limit ? text.indexOf(phrase) : -1;
+  if (exact >= 0) {
+    return { first: exact, end: exact + phrase.length };
+  }
+  let hits = tokens
+    .filter((term) => term.length <= limit)
+    .map((term) => ({ term, index: text.indexOf(term) }))
+    .filter((hit) => hit.index >= 0);
+  let best = { first: 0, end: 0 };
+  let bestCount = 0;
+  while (hits.length > bestCount) {
+    const first = hits.reduce((start, hit) => Math.min(start, hit.index), text.length);
+    let end = first;
+    let count = 0;
+    let next = text.length;
+    for (const hit of hits) {
+      const hitEnd = hit.index + hit.term.length;
+      if (hitEnd <= first + limit) {
+        end = Math.max(end, hitEnd);
+        count++;
+      } else {
+        next = Math.min(next, hitEnd - limit);
+      }
+    }
+    if (count > bestCount) {
+      best = { first, end };
+      bestCount = count;
+    }
+    if (count === hits.length) {
+      break;
+    }
+    hits = hits.filter((hit) => {
+      if (hit.index < next) {
+        hit.index = text.indexOf(hit.term, next);
+      }
+      return hit.index >= 0;
+    });
+  }
+  return best;
+}
+
 function boundWikiSnippet(text: string, queryLower: string, queryTokens: string[]): string {
   const limit = WIKI_SNIPPET_MAX_CHARS;
   if (text.length <= limit) {
     return text;
   }
-  // Keep the phrase together when possible. Otherwise include the first hit for
-  // each token that fits in the same window, favoring a hit the prefix would hide.
   const lower = text.toLowerCase();
   const normalized = lower.normalize("NFC");
-  let first = normalized.length;
-  let end = 0;
-  for (const term of [queryLower, ...queryTokens]) {
-    if (!term || term.length > limit) {
-      continue;
-    }
-    const index = normalized.indexOf(term);
-    if (index < 0) {
-      continue;
-    }
-    first = Math.min(first, index);
-    end = Math.max(end, index + term.length);
-    if (term === queryLower) {
-      break;
-    }
-  }
-  // Map normalized offsets back to the original spelling only when they can differ.
+  let { first, end } = findSnippetRange(normalized, queryLower, queryTokens, limit);
   if (end && (lower.length !== text.length || lower !== normalized)) {
     const matchStart = first;
     let offset = 0;
@@ -666,7 +690,7 @@ export function toWikiSearchResult(
     snippet: boundWikiSnippet(
       matchingClaim?.text ?? buildSnippet(page.raw, query),
       queryLower,
-      queryTokens,
+      mode === "route-question" ? buildRouteQuestionTokens(queryLower) : queryTokens,
     ),
     searchMode: mode,
     ...buildWikiResultMetadata(page),
