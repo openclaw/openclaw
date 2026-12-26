@@ -47,27 +47,35 @@ function retainedPrefix(text: string, previous: string): string | undefined {
 }
 
 function streamablePartialLineLength(line: string): number {
-  if (line.includes("|") || /^(?:[\s#>*+_~`=-]|\[|\d+(?:$|[.)](?:\s|$)))/u.test(line)) {
+  if (line.includes("|") || /^(?:[*_]+(?:\s|$)|[\s#>+~`=-]|\[|\d+(?:$|[.)](?:\s|$)))/u.test(line)) {
     return 0;
   }
+  const startsWithEmphasis = /^[*_]/u.test(line);
   let safe = 0;
   let delimiter = "";
   let brackets = 0;
   let parens = 0;
   for (let index = 0; index <= line.length; index += 1) {
     const char = line[index];
-    if (!delimiter && brackets === 0 && parens === 0 && (char === " " || char === undefined)) {
+    if (
+      !delimiter &&
+      brackets === 0 &&
+      parens === 0 &&
+      (char === " " || (char === undefined && (!startsWithEmphasis || safe > 0)))
+    ) {
       safe = index;
     }
     if (
       char === undefined ||
       "|<>\\".includes(char) ||
-      ((char === "@" || char === "!") && (line[index + 1] ?? "[") === "[") ||
-      (char === "_" && !/[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(line.slice(index - 1, index + 2)))
+      ((char === "@" || char === "!") && (line[index + 1] ?? "[") === "[")
     ) {
       break;
     }
-    if (char === "*" || char === "~" || char === "`") {
+    if (char === "_" && /[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(line.slice(index - 1, index + 2))) {
+      continue;
+    }
+    if (char === "*" || char === "_" || char === "~" || char === "`") {
       const start = index;
       while (line[index + 1] === char) {
         index += 1;

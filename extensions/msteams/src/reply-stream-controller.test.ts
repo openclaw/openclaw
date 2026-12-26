@@ -126,8 +126,8 @@ describe("createTeamsReplyStreamController", () => {
     });
   });
 
-  it.each(["1", "1.", "1)", "1. First", "1) First"])(
-    "holds a possible ordered list marker (%s)",
+  it.each(["1", "1.", "1)", "1. First", "1) First", "* Item", "* * *", "___"])(
+    "holds a possible list marker or thematic break (%s)",
     (text) => {
       const stream = makeStream();
       const ctrl = makeController(stream);
@@ -135,6 +135,16 @@ describe("createTeamsReplyStreamController", () => {
       expect(stream.emit).not.toHaveBeenCalled();
     },
   );
+
+  it.each(["**", "__", "*", "_"])("streams prose after a closed %s opener", (marker) => {
+    const stream = makeStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: `${marker}Summary:` });
+    expect(stream.emit).not.toHaveBeenCalled();
+    const text = `${marker}Summary:${marker} The deployment passed all checks`;
+    ctrl.onPartialReply({ text });
+    expect(stream.emit.mock.calls).toEqual([[formatMSTeamsMarkdown(text, "code")]]);
+  });
 
   it("streams an unfinished line only up to closed inline markup", () => {
     const stream = makeStream();
