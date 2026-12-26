@@ -81,6 +81,7 @@ function expectLifecycle(operation: string, options: Record<string, unknown>) {
   );
 }
 const timeoutError = "--timeout must be a positive integer (milliseconds).";
+const activeKeyError = "--active-key must not be blank";
 const key = "agent:work:main";
 const request = "eyJzZXNzaW9uS2V5IjoiYWdlbnQ6bWFpbjp0ZWxlZ3JhbTpkaXJlY3Q6b3duZXIifQ";
 
@@ -123,6 +124,8 @@ it("rejects a parent store override before sending a bulk acknowledgement", asyn
 });
 
 it.each([
+  ["sessions cleanup --enforce --active-key= --json", mocks.cleanup, activeKeyError],
+  ["sessions cleanup --enforce --active-key=\t", mocks.cleanup, activeKeyError],
   [
     "sessions --status-only --json cleanup",
     mocks.cleanup,
