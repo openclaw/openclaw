@@ -376,7 +376,8 @@ export function createRequestBoundaryCompaction(params: {
       }
     };
     let heldSummaryTried = false;
-    const applyHeldSummary = async (active: boolean) => {
+    const applyHeldSummary = async (threshold?: { transport?: CompactionTransportBudget }) => {
+      const active = threshold !== undefined;
       const idle = idleKey
         ? promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget())
         : undefined;
@@ -498,13 +499,13 @@ export function createRequestBoundaryCompaction(params: {
           heldSummaryTried = true;
           await compact(undefined, {
             precomputed: idle,
-            ...(active ? { tokensBefore: outgoing.estimatedPromptTokens } : {}),
+            ...(threshold && { ...threshold, tokensBefore: outgoing.estimatedPromptTokens }),
           });
           await reconcile();
         }
       }
     };
-    await applyHeldSummary(false);
+    await applyHeldSummary();
     const limit = await params.resolveOutputTokens?.(model, {
       maxTokens: options?.maxTokens ?? params.maxOutputTokens,
       reasoning: options?.reasoning,
@@ -599,9 +600,20 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && !boundarySafe) {
       return undefined;
     }
+    const transportBudget =
+      contextWindow === undefined && transportOutputTokens === undefined && !additionalInputTokens
+        ? undefined
+        : {
+            contextWindow: window,
+            replyTokens: mutable ? undefined : transportOutputTokens,
+            outputClamp: transport.outputClamp,
+            additionalInputTokens,
+            summaryOutputMutable,
+            resolveOutputTokens: params.resolveOutputTokens,
+          };
     if (boundarySafe && !historyGuard.shouldCompact && !heldSummaryTried) {
       await settleEarlySummary();
-      await applyHeldSummary(true);
+      await applyHeldSummary({ transport: transportBudget });
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
@@ -653,21 +665,7 @@ export function createRequestBoundaryCompaction(params: {
             recordSessionModelUsage(params.session.sessionManager, response.usage);
             return response;
           },
-      {
-        transport:
-          contextWindow === undefined &&
-          transportOutputTokens === undefined &&
-          !additionalInputTokens
-            ? undefined
-            : {
-                contextWindow: window,
-                replyTokens: mutable ? undefined : transportOutputTokens,
-                outputClamp: transport.outputClamp,
-                additionalInputTokens,
-                summaryOutputMutable,
-                resolveOutputTokens: params.resolveOutputTokens,
-              },
-      },
+      { transport: transportBudget },
     );
     const alreadyFailed = failed;
     failed = true;

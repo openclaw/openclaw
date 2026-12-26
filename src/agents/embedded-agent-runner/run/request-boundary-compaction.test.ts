@@ -2502,6 +2502,8 @@ describe("idle summary held by keep-warm", () => {
       config?: OpenClawConfig;
       toolSafe?: boolean;
       beforeBoundaryCompaction?: () => Promise<string>;
+      summary?: string;
+      resolveOutputTokens?: NonNullable<Parameters<typeof fixture>[0]>["resolveOutputTokens"];
     } = {},
     store?: Awaited<ReturnType<typeof storedManager>>,
   ) {
@@ -2529,7 +2531,7 @@ describe("idle summary held by keep-warm", () => {
         expiresAt: (options.endedAt ?? Date.now() - 6 * 60_000) + 5 * 60_000,
         endedAt: options.endedAt ?? Date.now() - 6 * 60_000,
         result: {
-          summary: heldSummary,
+          summary: options.summary ?? heldSummary,
           firstKeptEntryId: options.firstKeptEntryId ?? anchorId,
           tokensBefore: options.tokensBefore ?? 150_000,
         },
@@ -2543,6 +2545,7 @@ describe("idle summary held by keep-warm", () => {
         callableToolNames: options.callableToolNames,
         toolSafe: options.toolSafe,
         beforeBoundaryCompaction: options.beforeBoundaryCompaction,
+        resolveOutputTokens: options.resolveOutputTokens,
       })),
     };
   }
@@ -2626,6 +2629,22 @@ describe("idle summary held by keep-warm", () => {
       }
     },
   );
+
+  it("writes a new summary when the ready one exceeds the verified input limit", async () => {
+    const summary = `${heldSummary}${" detail".repeat(2_500)}`;
+    const f = await idleSession({
+      endedAt: Date.now(),
+      summary,
+      resolveOutputTokens: () => ({ contextWindow: 8_000, maxTokens: 6_500 }),
+    });
+    replies = ["summary"];
+    await expect(f.prepareRequest(7_000)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(compactionEntries(f.manager)).toHaveLength(1);
+    expect(compactionEntries(f.manager)[0]).not.toMatchObject({ summary });
+  });
 
   it("compacts at once when background summaries are turned off during one", async () => {
     const f = await idleSession({

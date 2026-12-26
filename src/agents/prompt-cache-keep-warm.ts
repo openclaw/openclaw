@@ -1423,7 +1423,7 @@ async function writeEarlySummary(
   const trigger = resolveCompactionTrigger(contextWindow, settings.reserveTokens);
   const lead = resolveEarlySummaryLead(contextWindow);
   if (
-    series.promptTokens < trigger - lead ||
+    (resolveFreshSessionTotalTokens(entry) ?? 0) < trigger - lead ||
     (state.providerBackoffUntil.get(series.route.provider) ?? 0) > Date.now()
   ) {
     return false;

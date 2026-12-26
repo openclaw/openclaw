@@ -39,6 +39,7 @@ let measured = 1_000;
 let plugins: "memory" | undefined;
 let retention: "short" | "none" = "short";
 let summaries: "hold" | "write" | "fail" = "hold";
+let outputTokens = 20;
 let notes: "write" | "hold" | "fail" = "write";
 
 const write = (response: ServerResponse, text: string, promptTokens: number) => {
@@ -64,7 +65,10 @@ const write = (response: ServerResponse, text: string, promptTokens: number) => 
   send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
   send("content_block_delta", { index: 0, delta: { type: "text_delta", text } });
   send("content_block_stop", { index: 0 });
-  send("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 20 } });
+  send("message_delta", {
+    delta: { stop_reason: "end_turn" },
+    usage: { output_tokens: outputTokens },
+  });
   send("message_stop");
   response.end();
 };
@@ -189,6 +193,7 @@ beforeEach(async () => {
   promptCacheKeepWarmState.held.clear();
   summaries = "hold";
   notes = "write";
+  outputTokens = 20;
   plugins = undefined;
   retention = "short";
   requests.length = 0;
@@ -367,6 +372,13 @@ it("writes the summary while the host is short of memory", async () => {
   await start();
   const key = "agent:main:pressure";
   await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
+}, 180_000);
+
+it("counts the reply itself when it checks for an early summary", async () => {
+  await start();
+  outputTokens = 4_000;
+  await fill("agent:main:long-reply", BELOW_EARLY_MARK + 18_000);
   await until(() => expect(held).toHaveLength(1));
 }, 180_000);
 
