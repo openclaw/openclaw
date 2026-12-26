@@ -82,7 +82,7 @@ has visibility-filtered quoted message data: `replyToId`, `replyToIdFull`,
 `threadId` over channel-specific metadata.
 
 `before_dispatch` receives the assigned inbound `messageId` in both its event
-and context. For messages that arrive on a messaging channel, its context also
+and context. For a single inbound channel message, its context also
 carries `ctx.sourceTurnId` when the platform supplies an id. The agent and
 tool hooks receive that id when the message starts its own run. A collected
 batch has no single message id, and steering does not replace an active run's

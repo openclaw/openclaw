@@ -25,9 +25,18 @@ async function createRunSourceHarness(label: string) {
     },
   });
   registerCurrentAdapter(() => null);
-  const dispatch = async (messageId: string, preset?: string, provider = "examplechat") => {
+  const dispatch = async (
+    messageId: string,
+    preset?: string,
+    provider = "examplechat",
+    messageIds?: string[],
+  ) => {
     const ctx = await harness.buildContext();
-    Object.assign(ctx, { MessageSid: messageId, MessageSidFull: messageId });
+    Object.assign(ctx, {
+      MessageSid: messageId,
+      MessageSidFull: messageId,
+      MessageSids: messageIds,
+    });
     Object.assign(ctx, { Provider: provider, Surface: provider });
     if (preset) {
       setChannelSourceTurnId(ctx, preset);
@@ -71,4 +80,13 @@ it("never shows before_dispatch a source turn id for the internal (Gateway) chan
   expect(internal.sourceTurnId).toBeUndefined();
   const channel = await dispatch("835");
   expect(channel.sourceTurnId).toMatch(CHANNEL_TURN);
+});
+
+it("omits the envelope source id when the adapter combines messages before dispatch", async () => {
+  const { dispatch } = await createRunSourceHarness("hook-run-source-batch");
+  const single = await dispatch("841", undefined, "slack", ["841"]);
+  expect(single.sourceTurnId).toMatch(CHANNEL_TURN);
+  const batch = await dispatch("843", undefined, "slack", ["842", "843"]);
+  expect(batch.messageId).toBe("843");
+  expect(batch.sourceTurnId).toBeUndefined();
 });

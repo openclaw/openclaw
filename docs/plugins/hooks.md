@@ -176,8 +176,10 @@ return values cannot set them:
 
 - `sourceTurnId` is minted only at channel ingress, from the platform's own
   message id. Each eligible message has its own id at `before_dispatch`.
-  An immediate or individually queued run keeps that id. When `collect`
-  combines multiple messages, the batch has no single `sourceTurnId`.
+  An immediate or individually queued run keeps that id. A batch combined
+  by the channel adapter or the reply queue has no single `sourceTurnId`.
+  Internal session events have no `sourceTurnId`, even when replies go to
+  a messaging channel.
   Steering an active run adds input without replacing its starting id.
   A later tool call can therefore reflect input beyond the original message.
   Turns from the internal Gateway channel (for example

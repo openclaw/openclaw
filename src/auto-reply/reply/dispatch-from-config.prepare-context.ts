@@ -48,9 +48,8 @@ import type { SourceReplyDeliveryRuntimeOptions } from "./source-reply-delivery-
 import {
   buildChannelSourceTurnId,
   readChannelSourceTurnId,
-  setChannelSourceTurnId,
+  recordReplySourceTurn,
   shouldMintChannelSourceTurnId,
-  markChannelIngressSourceTurn,
 } from "./source-turn-id.js";
 import {
   isReplyOperationStalledBeforeOutput,
@@ -329,8 +328,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
             normalizeOptionalString(ctx.MessageSidFull) ?? normalizeOptionalString(ctx.MessageSid),
         })
       : undefined);
-  setChannelSourceTurnId(ctx, durableSourceTurnId);
-  markChannelIngressSourceTurn(ctx, presetSourceTurnId ? undefined : durableSourceTurnId);
+  recordReplySourceTurn(ctx, durableSourceTurnId);
   const sourceRunId = normalizeOptionalString(ctx.MessageSid);
   const recorder = params.replyOptions?.userTurnTranscriptRecorder;
   let reclaimPendingInput: (() => boolean) | undefined;

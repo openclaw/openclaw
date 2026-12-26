@@ -5,6 +5,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import type { MsgContext } from "../templating.js";
 
 const CHANNEL_SOURCE_TURN_ID_PREFIX = "channel-user:v1:";
 const CHANNEL_SOURCE_TURN_ID = Symbol.for("openclaw.channelSourceTurnId");
@@ -129,6 +130,26 @@ export function readPluginHookRunSource(context: object): PluginHookRunSource {
     ...(source?.hookIdempotencyKey ? { hookIdempotencyKey: source.hookIdempotencyKey } : {}),
     ...(source?.cronOccurrenceId ? { cronOccurrenceId: source.cronOccurrenceId } : {}),
   };
+}
+
+type ReplyIngress = Pick<MsgContext, "InternalTurnSource" | "MessageSids">;
+
+function isSingleChannelInput(ctx: ReplyIngress): boolean {
+  return !ctx.InternalTurnSource && (ctx.MessageSids?.length ?? 0) <= 1;
+}
+
+export function recordReplySourceTurn(
+  target: ReplyIngress,
+  sourceTurnId: string | undefined,
+  inbound: ReplyIngress = target,
+): void {
+  const preset = readChannelSourceTurnId(target);
+  setChannelSourceTurnId(target, sourceTurnId);
+  if (!isSingleChannelInput(inbound) || !isSingleChannelInput(target)) {
+    clearChannelIngressSourceTurn(target);
+  } else if (!preset) {
+    markChannelIngressSourceTurn(target, sourceTurnId);
+  }
 }
 
 export function markChannelIngressSourceTurn<T extends object>(

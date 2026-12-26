@@ -1,3 +1,5 @@
+import "./get-reply-run.runtime-mocks.test-support.js";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { filterAnsweredChannelHistory } from "../../channels/inbound-event/session-transcript-context.runtime.js";
 import {
@@ -10,14 +12,14 @@ import {
   persistUserTurnTranscript,
 } from "../../sessions/user-turn-transcript.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { runReplyAgent } from "./agent-runner-run.js";
 import { runPreparedReply } from "./get-reply-run.js";
-import "./get-reply-run.runtime-mocks.test-support.js";
 import {
   baseParams,
   createPreparedReplyTurn,
   createProviderSurface,
 } from "./get-reply-run.test-support.js";
-import { buildChannelSourceTurnId } from "./source-turn-id.js";
+import { buildChannelSourceTurnId, readPluginHookRunSource } from "./source-turn-id.js";
 
 vi.mock("../../sessions/user-turn-transcript.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../sessions/user-turn-transcript.js")>();
@@ -91,4 +93,34 @@ it("omits an answered Slack DM batch only when the original messages still match
   expect(await filterAnsweredChannelHistory({ ...scope, history })).toEqual([]);
   first.body = "edited";
   expect(await filterAnsweredChannelHistory({ ...scope, history })).toEqual(history);
+});
+
+it.each([
+  { name: "single message", fields: { MessageSids: ["22"] }, single: true },
+  { name: "adapter batch", fields: { MessageSids: ["21", "22"] }, single: false },
+  {
+    name: "internal session event",
+    fields: { InternalTurnSource: "event" as const },
+    single: false,
+  },
+])("keeps the durable key separate from hook attribution for $name", async ({ fields, single }) => {
+  const turn = createPreparedReplyTurn("input", {
+    ...createProviderSurface("slack"),
+    OriginatingChannel: "slack",
+    OriginatingTo: "C123",
+    MessageSid: "22",
+    ...fields,
+  });
+  const calls = vi.mocked(runReplyAgent).mock.calls;
+  const before = calls.length;
+  await runPreparedReply(baseParams(turn));
+  expect(calls).toHaveLength(before + 1);
+  const key = buildChannelSourceTurnId({
+    provider: "slack",
+    conversationId: "C123",
+    messageId: "22",
+  });
+  expect(recorderParams()?.input?.idempotencyKey).toBe(key);
+  const call = expectDefined(calls[before], "agent run");
+  expect(readPluginHookRunSource(call[0].followupRun).sourceTurnId).toBe(single ? key : undefined);
 });

@@ -90,9 +90,8 @@ import {
   buildChannelSourceTurnId,
   readChannelSourceTurnId,
   resolveReplySourceTurnId,
-  setChannelSourceTurnId,
+  recordReplySourceTurn,
   shouldMintChannelSourceTurnId,
-  markChannelIngressSourceTurn,
   carryChannelIngressSourceTurn,
 } from "./source-turn-id.js";
 
@@ -301,8 +300,7 @@ export async function executePreparedReplyRun(
           messageId: sourceMessageId,
         })
       : undefined);
-  setChannelSourceTurnId(sessionCtx, sourceTurnId);
-  markChannelIngressSourceTurn(sessionCtx, presetSourceTurnId ? undefined : sourceTurnId);
+  recordReplySourceTurn(sessionCtx, sourceTurnId, ctx);
   const persistChannelSender =
     replyRoute.chatType === "group" ||
     replyRoute.chatType === "channel" ||
