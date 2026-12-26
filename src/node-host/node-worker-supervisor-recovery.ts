@@ -8,6 +8,7 @@ import type { NodeWorkerLaunchReceipt, NodeWorkerLaunchStore } from "./node-work
 import {
   getNodeWorkerBootIdentity,
   inspectNodeWorkerProcessIdentity,
+  nodeWorkerProcessPredatesPidNamespace,
 } from "./node-worker-process-identity.js";
 import {
   NODE_WORKER_STOP_GRACE_MS,
@@ -130,7 +131,13 @@ async function recoverNodeWorkerLaunch(params: {
   }
   const bootId = getNodeWorkerBootIdentity();
   const rebooted = Boolean(receipt.bootId && bootId && receipt.bootId !== bootId);
-  const previousSupervisor = rebooted
+  const namespaceReplaced =
+    bootId?.startsWith("linux:") === true &&
+    receipt.bootId === bootId &&
+    receipt.worker !== null &&
+    nodeWorkerProcessPredatesPidNamespace(receipt.worker);
+  const processTableGone = rebooted || namespaceReplaced;
+  const previousSupervisor = processTableGone
     ? "dead"
     : inspectNodeWorkerProcessIdentity(receipt.supervisor);
   if (previousSupervisor !== "dead" && previousSupervisor !== "reused") {
@@ -162,7 +169,7 @@ async function recoverNodeWorkerLaunch(params: {
     }
     await params.containerLifecycle.remove(receipt.container, receipt);
   } else if (
-    !rebooted &&
+    !processTableGone &&
     receipt.worker &&
     (receipt.workerCleanupMode === "linux-subreaper" || receipt.workerCleanupMode === "windows-job")
   ) {
@@ -182,7 +189,7 @@ async function recoverNodeWorkerLaunch(params: {
       );
       return latest();
     }
-  } else if (!rebooted && receipt.worker) {
+  } else if (!processTableGone && receipt.worker) {
     const worker = receipt.worker;
     let workerState = inspectOwnedNodeWorkerTree(worker);
     if (workerState === "unknown") {
@@ -253,9 +260,11 @@ async function recoverNodeWorkerLaunch(params: {
           ? "node worker launch cancelled"
           : rebooted
             ? "node host rebooted before the worker launch completed"
-            : receipt.worker
-              ? "node host stopped before the worker launch completed"
-              : "node host stopped before the worker launch started",
+            : namespaceReplaced
+              ? "node host container restarted before the worker launch completed"
+              : receipt.worker
+                ? "node host stopped before the worker launch completed"
+                : "node host stopped before the worker launch started",
     },
     params.notifyCapacity,
   );

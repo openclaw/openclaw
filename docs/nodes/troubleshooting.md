@@ -73,10 +73,13 @@ use subsystem `ai.openclaw`, category `node-host-worker`; see
 
 If session capacity stays occupied, check the node log:
 
-- `lost its cleanup anchor without recorded lineage completion`: stop any remaining
-  worker processes and check the node-host logs. Another restart alone does not free
-  the slot. On Windows, slots can also stay reserved if the node host exited before cleanup
-  finished.
+- `lost its cleanup anchor without recorded lineage completion` or
+  `lost its native process owner without recorded descendant extinction`: stop any remaining
+  worker processes and check the node-host logs. Another restart of the node host alone does
+  not free the slot. A host reboot frees it. On Linux, a restart or replacement of the
+  container that runs the node host also frees it, unless the container shares the PID
+  namespace of the host or of its Pod. On Windows, slots can also stay reserved if the node
+  host exited before cleanup finished.
 - `Idle worker cleanup failed`: the node retries every two minutes. Check the node host
   and, for containers, its container engine.
 
