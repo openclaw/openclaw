@@ -98,9 +98,10 @@ it("hides a request after a visit and across a reload, and counts the next one",
   await waitForFast(() => expect(seenProfile.stored()).toBeDefined());
 
   const { owner: afterReload } = await seenProfile.open();
-  expect(
-    [seenRequest, newRequest].map((entry) => isNew(entry, afterReload.record)),
-  ).toEqual([false, true]);
+  expect([seenRequest, newRequest].map((entry) => isNew(entry, afterReload.record))).toEqual([
+    false,
+    true,
+  ]);
 });
 
 it("drops a visit whose save was cut off by a reconnect and saves the next visit", async () => {
