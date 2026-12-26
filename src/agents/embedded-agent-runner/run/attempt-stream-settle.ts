@@ -615,6 +615,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     async ({ context, ...provider }) => {
       assertRunCurrent?.();
       const prepared = await materializeProviderContext({
+        modelApi: attempt.model.api,
         ...provider,
         context,
         inputTransforms: providerTextTransforms?.input,

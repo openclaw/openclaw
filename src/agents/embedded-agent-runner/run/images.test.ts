@@ -11,6 +11,7 @@ import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.
 import { buildInboundMediaNoteProjection } from "../../../auto-reply/media-note.js";
 import { resolvePreferredOpenClawTmpDir } from "../../../infra/tmp-openclaw-dir.js";
 import type { UserMessage } from "../../../llm/types.js";
+import * as imageOps from "../../../media/image-ops.js";
 import * as mediaLocalRoots from "../../../media/local-roots.js";
 import {
   type MediaFact,
@@ -890,6 +891,44 @@ describe("persisted image replay", () => {
   afterEach(() => vi.restoreAllMocks());
   beforeEach(() => {
     workspaceDir = tempDirs.make("openclaw-replay-");
+  });
+  it("retains a stable image on each route when switching between HEIC and Responses", async () => {
+    const jpeg = await imageOps.resizeToJpeg({
+      buffer: createSolidPngBuffer(160, 96, { r: 10, g: 20, b: 30 }),
+      maxSide: 160,
+      quality: 90,
+    });
+    vi.spyOn(imageOps, "convertHeicToJpeg").mockResolvedValue(jpeg);
+    vi.spyOn(imageOps, "resizeToJpeg").mockResolvedValue(jpeg);
+    const data = await fs.readFile(
+      new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+      "base64",
+    );
+    const block = { ...image(data), mimeType: "image/heic" };
+    const message = persistedMessage([block], [{ kind: "image" }]);
+    const session = { ...options(), imageSessionKey: workspaceDir };
+    const send = async (api: string, imageSessionKey: string) =>
+      contentOf(
+        (
+          await hydratePromptMediaMessages([structuredClone(message)], {
+            ...session,
+            imageSessionKey,
+            model: { ...session.model, api },
+          })
+        )[0],
+      );
+    const responses = "openai-chatgpt-responses";
+    for (const first of [responses, "google-generative-ai"]) {
+      const key = workspaceDir + first;
+      const initial = await send(first, key);
+      expect(await send("google-generative-ai", key)).toContainEqual(block);
+      expect(await send(responses, key)).toContainEqual({
+        type: "image",
+        mimeType: "image/jpeg",
+        data: jpeg.toString("base64"),
+      });
+      expect(await send(first, key)).toEqual(initial);
+    }
   });
   it("keeps omitted images omitted and resized inline images included on later requests", async () => {
     const imagePath = path.join(workspaceDir, "late.png");
