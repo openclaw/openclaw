@@ -164,15 +164,23 @@ describe("operator model discovery at registered reads", () => {
     },
   );
 
-  it.each(["user", "auto", "alternate", "native"] as const)(
+  it.each(["user", "auto", "alternate", "native", "role"] as const)(
     "keeps the selected model's recording decision (%s)",
     async (source) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         const f = createFixture();
         f.client.connect.caps = ["model-selection-policy"];
         f.role.modelPolicy = { sourceAgent: "main", allow: ["example/primary", "custom-choice"] };
+        const defaults = expectDefined(f.cfg.agents?.defaults, "agent defaults");
+        if (source === "role") {
+          expectDefined(f.cfg.agents?.entries, "agents").voice = {
+            model: { primary: "example/custom", fallbacks: ["example/primary"] },
+          };
+          f.role.modelPolicy = { sourceAgent: "voice" };
+          defaults.model = { primary: "example/primary", fallbacks: ["example/custom"] };
+        }
         if (source === "auto") {
-          expectDefined(f.cfg.agents?.defaults, "agent defaults").model = {
+          defaults.model = {
             primary: "example/restricted-model",
             fallbacks: ["example/primary", "example/custom"],
           };
@@ -191,7 +199,7 @@ describe("operator model discovery at registered reads", () => {
           updatedAt: 1,
           createdActor: { type: "human", source: "profile", id: f.person.id },
           providerOverride: "example",
-          modelOverride: native ? "primary" : "custom",
+          modelOverride: native ? "primary" : source === "role" ? "restricted-model" : "custom",
           modelSelectionLocked: native,
           modelOverrideSource: source === "auto" ? "auto" : "user",
           agentRuntimeOverride: source === "alternate" ? "openclaw" : undefined,
@@ -202,13 +210,8 @@ describe("operator model discovery at registered reads", () => {
         if (source === "alternate") {
           voice.available = false;
           voice.agentRuntime = { id: "other", source: "model" };
-          voice.runtimeChoices = [
-            {
-              agentRuntime: { id: "openclaw", source: "model" },
-              available: true,
-              input: ["text", "audio"],
-            },
-          ];
+          const agentRuntime = { id: "openclaw", source: "model" } as const;
+          voice.runtimeChoices = [{ agentRuntime, available: true, input: ["text", "audio"] }];
         } else {
           voice.input = ["text", "audio"];
         }
@@ -230,6 +233,7 @@ describe("operator model discovery at registered reads", () => {
         const full = response(await f.request("models.list", { ...scope, view: "configured" }));
         expect(full.models).toContainEqual(expect.objectContaining({ id: "custom" }));
         const composer = response(await f.request("chat.metadata", { ...scope, mode: "composer" }));
+        expect(composer.modelSelectionPolicy).toMatchObject({ defaultModel: "example/primary" });
         expect(composer.currentModel).toMatchObject({
           provider: "example",
           id: "custom",

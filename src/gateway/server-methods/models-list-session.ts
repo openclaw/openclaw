@@ -3,10 +3,8 @@ import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-ope
 import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
-import { modelKey } from "../../agents/model-ref-shared.js";
 import { resolveCliRuntimeTwinRoute } from "../../agents/model-runtime-aliases.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
-import { resolveSessionConfiguredDefault } from "../../agents/session-model-ref.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import {
@@ -129,28 +127,21 @@ export async function prepareSessionModelsList({
         request.includeManualSelection ||
         currentConfig.gateway?.controlUi?.experimental?.audioRecordings)
     ) {
-      const turn = scope?.turnModel;
-      const operatorModelPolicy = presentation?.modelPolicy;
-      const turnTarget: ChatMetadataReadParams["turnModel"] =
-        turn?.probeFallback && operatorModelPolicy && !operatorModelPolicy.allows(turn)
-          ? turn.probeFallback
-          : turn;
-      const recording = recordingDecision({
+      const { recording, target } = recordingDecision({
         discovered,
         cfg: currentConfig,
         agentId,
         scope,
         draft: params.sessionKey ? undefined : params.recordingTarget,
-        operatorModelPolicy,
-        turnTarget,
+        operatorModelPolicy: presentation?.modelPolicy,
         result,
         catalog,
       });
       return {
         catalog: { ...catalog, recording },
         restricted: Boolean(policy),
-        current: turnTarget,
-        operatorModelPolicy,
+        target,
+        turn: scope?.turnModel,
         cliRuntimeBindings: preparedRecordingCatalog.get(result.models)?.projector
           .cliRuntimeBindings,
       };
@@ -185,36 +176,28 @@ export async function prepareChatComposerMetadata(
     assertCurrent,
   });
   return (cfg: OpenClawConfig): ChatComposerMetadataResult => {
-    const { catalog, current, operatorModelPolicy, cliRuntimeBindings } = read(cfg);
+    const { catalog, target, turn, cliRuntimeBindings } = read(cfg);
     const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config: cfg });
     void owner?.recheckNativeLogin?.();
     const { models, modelSelectionPolicy } = catalog;
-    const target =
-      current ?? resolveSessionConfiguredDefault(cfg, agentId, { allowPluginNormalization: false });
     const locked = scope.sessionEntry?.modelSelectionLocked;
-    const fallback = !locked && modelSelectionPolicy?.defaultModel;
-    const twinScope = { config: cfg, agentId, cliRuntimeBindings: cliRuntimeBindings ?? [] };
-    const selected = target && findSelectedCatalogEntry({ catalog: models, ...target });
-    const twin =
-      !selected && target && cliRuntimeBindings?.length
-        ? resolveCliRuntimeTwinRoute({ provider: target.provider, id: target.model }, twinScope)
-        : undefined;
-    const entry =
-      target && operatorModelPolicy?.allows(target) !== false
-        ? (selected ??
-          (twin?.alias
-            ? models.find(
-                (model) =>
-                  model.agentRuntime?.id === twin.runtime &&
-                  resolveCliRuntimeTwinRoute(model, twinScope)?.key === twin.key,
-              )
-            : undefined))
-        : fallback && models.find((model) => modelKey(model.provider, model.id) === fallback);
-    let row = current?.unsupportedChat ? null : entry;
+    let row = target && findSelectedCatalogEntry({ catalog: models, ...target });
+    if (!row && target && cliRuntimeBindings?.length) {
+      const route = { config: cfg, agentId, cliRuntimeBindings };
+      const { provider, model: id } = target;
+      const twin = resolveCliRuntimeTwinRoute({ provider, id }, route);
+      if (twin?.alias) {
+        row = models.find(
+          (model) =>
+            model.agentRuntime?.id === twin.runtime &&
+            resolveCliRuntimeTwinRoute(model, route)?.key === twin.key,
+        );
+      }
+    }
     if (row) {
       const runtime = resolveSessionCatalogRuntime(
         scope.sessionEntry,
-        current?.replacedOverride || target?.provider !== row.provider || target.model !== row.id
+        turn?.replacedOverride || turn?.provider !== row.provider || turn.model !== row.id
           ? { cfg, provider: row.provider }
           : undefined,
       );
@@ -223,7 +206,7 @@ export async function prepareChatComposerMetadata(
         const { id, provider, name, alias, tags, providerName, providerIcon } = row;
         row = match
           ? { id, provider, name, alias, tags, providerName, providerIcon, ...match }
-          : null;
+          : undefined;
       }
     }
     return {

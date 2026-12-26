@@ -36,27 +36,27 @@ import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
 import { resolveSessionCatalogRuntime } from "./chat-metadata-session-projection.js";
 import { preparedRecordingCatalog } from "./models-list-context.js";
 
-type Recording = NonNullable<ModelsListResult["recording"]>;
-const unavailable: Recording = { supported: false, revision: "unavailable" };
+type RecordingDecision = {
+  target?: ChatMetadataReadParams["turnModel"];
+  recording: NonNullable<ModelsListResult["recording"]>;
+};
 
 export function recordingDecision(input: {
   cfg: OpenClawConfig;
   agentId: string;
   scope?: ChatMetadataReadParams;
-  turnTarget: ChatMetadataReadParams["turnModel"];
   draft?: ModelsListParams["recordingTarget"];
   operatorModelPolicy?: PreparedOperatorModelPolicy;
   discovered?: ModelCatalogSnapshot;
   result: ModelsListResult;
   catalog: ModelsListResult;
-}): Recording {
+}): RecordingDecision {
   const { cfg, agentId, scope, draft, operatorModelPolicy, result, catalog } = input;
   const session = scope?.sessionEntry;
-  if (
-    cfg.cloudWorkers?.requiredProfile ||
-    scope?.workerInference === "worker" ||
-    scope?.turnModel?.unsupportedChat
-  ) {
+  const unavailable: RecordingDecision = {
+    recording: { supported: false, revision: "unavailable" },
+  };
+  if (scope?.turnModel?.unsupportedChat) {
     return unavailable;
   }
   const facts = preparedRecordingCatalog.get(result.models);
@@ -69,7 +69,12 @@ export function recordingDecision(input: {
   };
   const primary = resolveDefaultModelForAgent(normalization);
   const turn = scope?.turnModel;
-  const initial = draft ?? input.turnTarget ?? primary;
+  const initial =
+    draft ??
+    (turn?.probeFallback && operatorModelPolicy && !operatorModelPolicy.allows(turn)
+      ? turn.probeFallback
+      : turn) ??
+    primary;
   if (!initial) {
     return unavailable;
   }
@@ -116,6 +121,10 @@ export function recordingDecision(input: {
       return unavailable;
     }
     requested = permitted;
+  }
+  unavailable.target = requested;
+  if (cfg.cloudWorkers?.requiredProfile || scope?.workerInference === "worker") {
+    return unavailable;
   }
   const pin = facts?.projector.userPinForProvider(requested.provider);
   const configured = scope?.turnModel;
@@ -256,5 +265,5 @@ export function recordingDecision(input: {
     api: evaluation?.selectedRoute?.api ?? entry?.api,
     baseUrl: evaluation?.selectedRoute?.baseUrl ?? entry?.baseUrl,
   });
-  return { supported: true, revision };
+  return { target: requested, recording: { supported: true, revision } };
 }
