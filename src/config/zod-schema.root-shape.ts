@@ -280,6 +280,7 @@ export const OpenClawSchemaShape = {
   ui: z
     .strictObject({
       seamColor: HexColorSchema.optional(),
+      tui: z.strictObject({ screenReader: z.boolean().optional() }).optional(),
       prefs: z
         .strictObject({
           theme: z
