@@ -702,6 +702,7 @@ function prepareStream(
     },
     supportsUserReplyPromotion,
     taskSuggestionDeliveryMode: attempt.taskSuggestionDeliveryMode,
+    typedInChatWindow: attempt.typedInChatWindow,
     recoverStalledModelCall: recoverStalledModelCall
       ? () => {
           if (stalledModelRecoveryAccepted) {

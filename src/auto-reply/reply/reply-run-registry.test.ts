@@ -884,6 +884,26 @@ it("queues messages only through the active running backend", async () => {
   );
 });
 
+it("keeps a message that wasn't typed out of a typed reply with the same tool authority", async () => {
+  const queueMessage = vi.fn(async () => {});
+  createInjectableOperation("session-typed", queueMessage, {
+    toolAuthorityFingerprint: "owner",
+    typedInChatWindow: true,
+  });
+  const inbound = { isInboundUserMessage: true, toolAuthorityFingerprint: "owner" };
+  await expect(queueCurrentMessage("session-typed", "spoken in Talk", inbound)).resolves.toEqual({
+    status: "rejected",
+    reason: "typed_input_mismatch",
+  });
+  await expect(
+    queueCurrentMessage("session-typed", "typed", { ...inbound, typedInChatWindow: true }),
+  ).resolves.toEqual(acceptedResult);
+  await expect(queueCurrentMessage("session-typed", "internal completion")).resolves.toEqual(
+    acceptedResult,
+  );
+  expect(queueMessage).toHaveBeenCalledTimes(2);
+});
+
 it("queues messages only when the task-suggestion tool surface matches", async () => {
   const queueMessage = vi.fn(async () => {});
   createInjectableOperation("session-task-suggestions", queueMessage, {

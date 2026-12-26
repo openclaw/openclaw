@@ -65,6 +65,7 @@ export type ReplyBackendQueueMessageOptions = {
   onNativeInputCommitted?: (identity: NativeSteerInputIdentity) => void;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
+  typedInChatWindow?: true;
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
 };
 
@@ -270,6 +271,7 @@ export type ReplyBackendHandle = {
   readonly terminalReplyExpectation?: ReplyExpectation;
   readonly supportsUserReplyPromotion?: boolean;
   readonly taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
+  readonly typedInChatWindow?: true;
   readonly supportsQueueMessageImages?: boolean;
   readonly supportsQueueMessageAudio?: boolean;
   readonly supportsTranscriptCommitWait?: boolean;

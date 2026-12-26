@@ -769,6 +769,7 @@ export type EmbeddedAgentQueueHandle = {
   terminalReplyExpectation?: ReplyExpectation;
   supportsUserReplyPromotion?: boolean;
   taskSuggestionDeliveryMode?: ReplyBackendHandle["taskSuggestionDeliveryMode"];
+  typedInChatWindow?: ReplyBackendHandle["typedInChatWindow"];
 };
 
 export type EmbeddedAgentQueueMessageOptions = ReplyBackendQueueMessageOptions;

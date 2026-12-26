@@ -461,6 +461,7 @@ export function createChatSendMessageInjectionStarter(params: {
           ...(preparedJoin
             ? {}
             : { taskSuggestionDeliveryMode: supportsTaskSuggestions ? "gateway" : undefined }),
+          ...(ctx.TypedInChatWindow ? { typedInChatWindow: true as const } : {}),
           userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
         },
       };

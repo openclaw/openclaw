@@ -36,6 +36,7 @@ export function resolveReplyBackendQueueMessageMismatch(
     | "supportsQueueMessageAudio"
     | "supportsQueueMessageImages"
     | "taskSuggestionDeliveryMode"
+    | "typedInChatWindow"
     | "toolAuthorityFingerprint"
     | "runId"
   >,
@@ -91,6 +92,13 @@ export function resolveReplyBackendQueueMessageMismatch(
     options?.taskSuggestionDeliveryMode !== backend.taskSuggestionDeliveryMode
   ) {
     return "task_suggestion_delivery_mode_mismatch";
+  }
+  if (
+    backend.typedInChatWindow === true &&
+    options?.isInboundUserMessage === true &&
+    options.typedInChatWindow !== true
+  ) {
+    return "typed_input_mismatch";
   }
   return undefined;
 }
