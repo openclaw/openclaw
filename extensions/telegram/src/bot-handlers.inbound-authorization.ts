@@ -14,7 +14,6 @@ import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runti
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveTelegramDmAllow } from "./access-groups.js";
 import { resolveTelegramAccount } from "./accounts.js";
-import { withTelegramApiErrorLogging } from "./api-logging.js";
 import {
   normalizeDmAllowFromWithStore,
   resolveTelegramEffectiveDmPolicy,
@@ -24,7 +23,6 @@ import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import type { TelegramChannelIngressResolver } from "./bot-message-context.types.js";
 import { resolveTelegramMessageTurnSettings } from "./bot-message.js";
 import {
-  buildTelegramThreadParams,
   resolveTelegramGroupAllowFromContext,
   resolveTelegramMessageThreadSpec,
   type TelegramThreadSpec,
@@ -372,16 +370,13 @@ export function createTelegramHandlerAuthorization({
     }
 
     if (refuseOwnerCommand) {
-      await withTelegramApiErrorLogging({
-        operation: "sendMessage",
-        fn: () =>
-          bot.api.sendMessage(
-            params.chatId,
-            "You are not authorized to use this command.",
-            buildTelegramThreadParams(context.threadSpec) ?? {},
-          ),
-      });
-      return { allowed: false };
+      return {
+        allowed: false,
+        refusal: {
+          text: "You are not authorized to use this command.",
+          threadSpec: context.threadSpec,
+        },
+      };
     }
 
     if (!params.isGroup) {
@@ -476,7 +471,7 @@ type TelegramEventAuthorizationContext = Awaited<
 };
 
 type TelegramInboundGate =
-  | { allowed: false }
+  | { allowed: false; refusal?: { text: string; threadSpec: TelegramThreadSpec } }
   | {
       allowed: true;
       context: TelegramEventAuthorizationContext;

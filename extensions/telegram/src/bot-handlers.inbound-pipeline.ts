@@ -43,6 +43,7 @@ import {
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
+  buildTelegramThreadParams,
   resolveTelegramBotHasTopicsEnabled,
   resolveTelegramForumFlag,
   resolveTelegramPrimaryMedia,
@@ -164,7 +165,18 @@ export function createTelegramInboundPipeline({
         requireConfiguredGroup: isChannelPost,
         dmAccess: "challenge",
       });
-      if (!gate.allowed || (!isGroup && isTelegramLinkStart(normalizedMsg.text))) {
+      if (!gate.allowed) {
+        if (gate.refusal) {
+          const { text, threadSpec } = gate.refusal;
+          await withTelegramApiErrorLogging({
+            operation: "sendMessage",
+            fn: () =>
+              bot.api.sendMessage(chatId, text, buildTelegramThreadParams(threadSpec) ?? {}),
+          });
+        }
+        return { kind: "ignored" };
+      }
+      if (!isGroup && isTelegramLinkStart(normalizedMsg.text)) {
         return { kind: "ignored" };
       }
       const { effectiveDmAllow } = gate;

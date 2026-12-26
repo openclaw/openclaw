@@ -32,6 +32,7 @@ import {
   publishTelegramTestConfig,
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
+import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
 import { getTelegramRuntime, setTelegramRuntime } from "./runtime.js";
 import { getCachedSticker } from "./sticker-cache.js";
 
@@ -236,6 +237,24 @@ it.each([
   } else if (outcome === "silent") {
     expect(apiPayloads("sendMessage")).toEqual([]);
   } else if (outcome === "refusal") {
+    await bot.handleUpdate({
+      update_id: 1011,
+      edited_message: { ...groupCommand(command), edit_date: messageBase.date + 1 },
+    });
+    await bot.handleUpdate({
+      update_id: 1012,
+      callback_query: {
+        id: "denied-owner-stop",
+        data: TELEGRAM_STOP_CALLBACK_DATA,
+        chat_instance: "denied-owner-forum",
+        from,
+        message: groupCommand(command),
+      },
+    });
+    expect(apiPayloads("answerCallbackQuery")).toEqual([
+      expect.objectContaining({ text: "You are not authorized to stop this run." }),
+    ]);
+    expect(harness.replySpy).not.toHaveBeenCalled();
     expect(apiPayloads("sendMessage")).toEqual([
       expect.objectContaining({
         chat_id: groupChat.id,
