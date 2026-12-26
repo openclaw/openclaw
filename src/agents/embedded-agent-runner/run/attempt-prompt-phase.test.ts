@@ -43,7 +43,11 @@ import {
   prepareSessionSystemPrompt,
   persistSessionSystemPrompt,
 } from "../session-prompt-state.js";
-import { truncateOversizedToolResultsInMessages } from "../tool-result-truncation.js";
+import {
+  resolveLiveToolResultAggregateMaxChars,
+  resolveLiveToolResultMaxChars,
+  truncateOversizedToolResultsInMessages,
+} from "../tool-result-truncation.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
 import type {
   PromptPreflightCall,
@@ -128,12 +132,16 @@ describe("runEmbeddedAttemptPromptPhase", () => {
   );
 
   function setupDetachedMemoryFlush(params: {
+    api?: string;
     contextTokenBudget: number;
     copiedCount: number;
+    extraParams?: Record<string, unknown>;
     maxTokens: number;
     messages: AgentMessage[];
     preview: (messages: AgentMessage[]) => AgentMessage[];
-    resolveOutputTokens?: () => Promise<number>;
+    resolveOutputTokens?: (model: unknown, options: unknown) => Promise<unknown>;
+    thinkingBudgets?: Record<string, number>;
+    thinkingLevel?: string;
   }) {
     const fixture = createFixture({ pendingImageCount: 0 });
     const { input } = fixture;
@@ -141,11 +149,17 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     input.attempt.sessionPersistence = "detached";
     input.attempt.model = {
       ...input.attempt.model,
+      ...(params.api ? { api: params.api } : {}),
       contextWindow: params.contextTokenBudget,
       maxTokens: params.maxTokens,
     };
     const activeSession = input.prepared.sessionRuntime.agentSession.activeSession;
     activeSession.agent.state.tools = [];
+    activeSession.agent.state.thinkingLevel = params.thinkingLevel ?? "off";
+    activeSession.agent.thinkingBudgets = params.thinkingBudgets;
+    if (params.extraParams) {
+      input.prepared.sessionRuntime.transport.effectiveExtraParams = params.extraParams;
+    }
     activeSession.agent.state.messages = projectCopiedForkMessages(
       params.messages,
       new WeakSet(params.messages.slice(0, params.copiedCount)),
@@ -161,30 +175,50 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     return { ...fixture, activeSession };
   }
 
+  function productionPreview(contextTokenBudget: number) {
+    const perResultMaxChars = resolveLiveToolResultMaxChars({
+      contextWindowTokens: contextTokenBudget,
+    });
+    return (history: AgentMessage[]) =>
+      truncateOversizedToolResultsInMessages(
+        history,
+        contextTokenBudget,
+        perResultMaxChars,
+        resolveLiveToolResultAggregateMaxChars({
+          contextWindowTokens: contextTokenBudget,
+          perResultMaxChars,
+        }),
+        createToolResultPromptProjectionState(),
+        true,
+      ).messages;
+  }
+
+  function toolTurn(id: string, text: string, timestamp: number): AgentMessage[] {
+    return [
+      createAssistant(
+        testModel,
+        [{ type: "toolCall" as const, id, name: "read", arguments: {} }],
+        "toolUse",
+      ),
+      makeTextToolResult(id, "read", text, false, timestamp),
+    ];
+  }
+
   it("keeps a fitting tool-heavy flush whole by sizing the truncated preview", async () => {
     const messages: AgentMessage[] = [
       { role: "user", content: "Keep this decision.", timestamp: 1 },
-      createAssistant(testModel, "Working."),
-      makeTextToolResult("call-1", "read", "x".repeat(48_000), false, 2),
-      makeTextToolResult("call-2", "read", "y".repeat(48_000), false, 3),
-      makeTextToolResult("call-3", "read", "z".repeat(48_000), false, 4),
+      ...toolTurn("call-1", "x".repeat(48_000), 2),
+      ...toolTurn("call-2", "y".repeat(48_000), 3),
+      ...toolTurn("call-3", "z".repeat(48_000), 4),
       { role: "user", content: "Remember the recent decision.", timestamp: 5 },
       createAssistant(testModel, "Recent answer."),
     ];
     const fixture = setupDetachedMemoryFlush({
       contextTokenBudget: 32_000,
-      copiedCount: 5,
+      copiedCount: 7,
       maxTokens: 1_024,
       messages,
-      preview: (history) =>
-        truncateOversizedToolResultsInMessages(
-          history,
-          32_000,
-          16_000,
-          96_000,
-          createToolResultPromptProjectionState(),
-          true,
-        ).messages,
+      preview: productionPreview(32_000),
     });
 
     await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
@@ -218,9 +252,138 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(mocks.handlePromptError).not.toHaveBeenCalled();
     expect(resolveOutputTokens).toHaveBeenCalledWith(
       expect.objectContaining({ maxTokens: 128_000 }),
-      { maxTokens: undefined, hasTools: false },
+      {
+        maxTokens: undefined,
+        reasoning: "off",
+        thinkingBudgets: undefined,
+        hasTools: false,
+      },
     );
     expect(fixture.activeSession.agent.state.messages).toHaveLength(messages.length);
+  });
+
+  it("keeps a fitting flush whole when the managed transport clamps the reply cap", async () => {
+    const messages: AgentMessage[] = [
+      { role: "user", content: "word ".repeat(16_000), timestamp: 1 },
+      createAssistant(testModel, "Old answer."),
+      { role: "user", content: "Remember the recent decision.", timestamp: 2 },
+      createAssistant(testModel, "Recent answer."),
+    ];
+    const resolveOutputTokens = vi.fn(async () => ({
+      contextWindow: 31_999,
+      maxTokens: 16_000,
+      outputClamp: { contextWindow: 31_999, minimumTokens: 2_048 },
+    }));
+    const fixture = setupDetachedMemoryFlush({
+      contextTokenBudget: 32_000,
+      copiedCount: 2,
+      maxTokens: 16_000,
+      messages,
+      preview: (history) => history,
+      resolveOutputTokens,
+    });
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(mocks.handlePromptError).not.toHaveBeenCalled();
+    expect(fixture.activeSession.agent.state.messages).toHaveLength(messages.length);
+  });
+
+  it("reserves the Anthropic thinking budget dispatch will add to the reply cap", async () => {
+    const messages: AgentMessage[] = [
+      { role: "user", content: "word ".repeat(16_000), timestamp: 1 },
+      createAssistant(testModel, "Old answer."),
+      { role: "user", content: "Remember the recent decision.", timestamp: 2 },
+      createAssistant(testModel, "Recent answer."),
+    ];
+    const resolveOutputTokens = vi.fn(
+      async (
+        _model: unknown,
+        options: { maxTokens?: number; reasoning?: string; thinkingBudgets?: unknown },
+      ) => ({
+        maxTokens:
+          (options.maxTokens ?? 0) +
+          (options.reasoning === "high" && options.thinkingBudgets ? 16_384 : 0),
+      }),
+    );
+    const fixture = setupDetachedMemoryFlush({
+      api: "anthropic-messages",
+      contextTokenBudget: 32_000,
+      copiedCount: 2,
+      extraParams: { maxTokens: 8_192 },
+      maxTokens: 128_000,
+      messages,
+      preview: (history) => history,
+      resolveOutputTokens,
+      thinkingBudgets: { high: 16_384 },
+      thinkingLevel: "high",
+    });
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(mocks.handlePromptError).not.toHaveBeenCalled();
+    expect(resolveOutputTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ api: "anthropic-messages" }),
+      {
+        maxTokens: 8_192,
+        reasoning: "high",
+        thinkingBudgets: { high: 16_384 },
+        hasTools: false,
+      },
+    );
+    expect(JSON.stringify(fixture.activeSession.agent.state.messages)).not.toContain("Old answer.");
+    expect(JSON.stringify(fixture.activeSession.agent.state.messages)).toContain(
+      "Remember the recent decision.",
+    );
+  });
+
+  it("re-sizes the retained suffix after aggregate tool-result projection grows it back", async () => {
+    const messages: AgentMessage[] = [
+      { role: "user", content: "ledger ".repeat(6_000), timestamp: 1 },
+      ...toolTurn("call-1", "x".repeat(48_000), 2),
+      { role: "user", content: "Middle decision. " + "note ".repeat(8_800), timestamp: 3 },
+      ...toolTurn("call-2", "y".repeat(48_000), 4),
+      { role: "user", content: "Later decision.", timestamp: 5 },
+      ...toolTurn("call-3", "z".repeat(48_000), 6),
+      ...toolTurn("call-4", "z".repeat(48_000), 7),
+      ...toolTurn("call-5", "z".repeat(48_000), 8),
+      { role: "user", content: "Remember the recent decision.", timestamp: 9 },
+      createAssistant(testModel, "Recent answer."),
+    ];
+    // Aggregate projection with the oldest result frozen at its sent size:
+    // five 16,000-char results exceed the 64,000-char aggregate cap, so the
+    // middle result is cleared in the full-history preview and grows back
+    // once the ledger turn is cut.
+    const preview = (history: AgentMessage[]) => {
+      const ledgerPresent = history.some(
+        (message) => message.role === "toolResult" && message.toolCallId === "call-1",
+      );
+      return history.map((message) => {
+        if (message.role !== "toolResult") {
+          return message;
+        }
+        const kept = ledgerPresent && message.toolCallId === "call-2" ? 0 : 16_000;
+        return {
+          ...message,
+          content: [{ type: "text" as const, text: "x".repeat(kept) }],
+        };
+      });
+    };
+    const fixture = setupDetachedMemoryFlush({
+      contextTokenBudget: 32_000,
+      copiedCount: messages.length - 2,
+      maxTokens: 1_024,
+      messages,
+      preview,
+    });
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(mocks.handlePromptError).not.toHaveBeenCalled();
+    const retained = fixture.activeSession.agent.state.messages;
+    expect(JSON.stringify(retained)).not.toContain("Middle decision.");
+    expect(JSON.stringify(retained)).toContain("Later decision.");
+    expect(JSON.stringify(retained)).toContain("Remember the recent decision.");
   });
 
   it.each(["", "Required engine instructions. 中文。"])(

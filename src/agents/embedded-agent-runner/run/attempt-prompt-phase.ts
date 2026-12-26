@@ -1,4 +1,5 @@
-import { resolveMaxTokensParam } from "@openclaw/ai/transports";
+import { resolveCompletionTokenReservation, resolveMaxTokensParam } from "@openclaw/ai/transports";
+import { resolveAgentReasoningOption } from "../../../../packages/agent-core/src/reasoning.js";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import {
@@ -17,6 +18,7 @@ import type { CompactionRequestBudget } from "../../sessions/compaction/preparat
 import {
   createCompactionRequestBudget,
   readCompactionOutputLimit,
+  requiredReplyTokens,
 } from "../../sessions/compaction/request-budget.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
@@ -457,19 +459,47 @@ export async function runEmbeddedAttemptPromptPhase(
         (attempt.trigger === "memory" && attempt.sessionPersistence === "detached")
       ) {
         const explicitMaxTokens = resolveMaxTokensParam(effectiveExtraParams);
+        const reasoning = resolveAgentReasoningOption(
+          attempt.model,
+          activeSession.agent.state.thinkingLevel,
+        );
         const transportOutput = readCompactionOutputLimit(
           await sessionRuntime.transport.resolveOutputTokens?.(attempt.model, {
             maxTokens: explicitMaxTokens,
+            reasoning,
+            thinkingBudgets: activeSession.agent.thinkingBudgets,
             hasTools: activeSession.agent.state.tools.length > 0,
           }),
         );
-        const history = boundForkWorkingContext(
-          activeSession.messages,
-          compactionRequestBudget,
-          transportOutput.replyTokens ??
-            Math.min(attempt.model.maxTokens, explicitMaxTokens ?? attempt.model.maxTokens),
-          promptContext.previewHistoryForCurrentPrompt(activeSession.messages),
+        const transportWindow = Math.min(
+          compactionRequestBudget.contextWindow,
+          transportOutput.contextWindow ?? Number.POSITIVE_INFINITY,
         );
+        const outputTokens =
+          requiredReplyTokens(transportWindow, transportOutput) ??
+          resolveCompletionTokenReservation(
+            attempt.model,
+            Math.min(attempt.model.maxTokens, explicitMaxTokens ?? attempt.model.maxTokens),
+            reasoning,
+          );
+        const copiedHistoryBudget = {
+          ...compactionRequestBudget,
+          contextWindow: transportWindow,
+          fixedTokens: compactionRequestBudget.fixedTokens + transportOutput.additionalInputTokens,
+        };
+        let history = activeSession.messages;
+        for (;;) {
+          const bounded = boundForkWorkingContext(
+            history,
+            copiedHistoryBudget,
+            outputTokens,
+            promptContext.previewHistoryForCurrentPrompt(history),
+          );
+          if (bounded === history || bounded.length >= history.length) {
+            break;
+          }
+          history = bounded;
+        }
         if (history !== activeSession.messages) {
           copiedHistoryBounded = true;
           activeSession.agent.state.messages = history;
