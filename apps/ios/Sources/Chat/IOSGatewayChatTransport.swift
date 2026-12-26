@@ -105,6 +105,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ios.chat.transport")
 
     static let historyPageMaxBytes = 256 * 1024
+    private static let transcriptTimeoutMs = 60000
     let gateway: GatewayNodeSession
     private let subscriptions: IOSChatMessageSubscriptions
     private let viewers: IOSChatSessionViewers
@@ -153,6 +154,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     func setActiveSessionKey(_ sessionKey: String) async throws {
         try await self.subscriptions.update(
             owner: self.subscriptionOwner, target: self.sessionTarget(for: sessionKey), gateway: self.gateway)
+    }
+
+    func hasLiveConnection() async -> Bool? {
+        await self.gateway.currentRoute() != nil
     }
 
     func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {
@@ -659,6 +664,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             cursor: cursor,
             inputRunIDs: inputRunIDs,
             maxBytes: cursor == nil && !inputRunIDs.isEmpty ? nil : Self.historyPageMaxBytes,
+            timeoutMs: Self.transcriptTimeoutMs,
             route: route)
         if let route, await self.gateway.currentRoute() != route { throw CancellationError() }
         return payload
@@ -670,6 +676,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         cursor: String?,
         inputRunIDs: [String],
         maxBytes: Int? = nil,
+        timeoutMs: Int? = nil,
         route: GatewayNodeSessionRoute?) async throws -> OpenClawChatHistoryPayload
     {
         do {
@@ -679,6 +686,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                 inputRunIDs: inputRunIDs,
                 cursor: cursor,
                 maxBytes: maxBytes,
+                timeoutMs: timeoutMs,
                 ifCurrentRoute: route)
         } catch where !inputRunIDs.isEmpty && Self.isUnsupportedHistoryInputRunIDsError(error) {
             return try await self.requestHistory(
@@ -686,6 +694,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                 agentID: agentID,
                 cursor: cursor,
                 maxBytes: maxBytes,
+                timeoutMs: timeoutMs,
                 ifCurrentRoute: route)
         }
     }
@@ -975,6 +984,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         inputRunIDs: [String]? = nil,
         cursor: String? = nil,
         maxBytes: Int? = nil,
+        timeoutMs: Int? = nil,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?) async throws -> OpenClawChatHistoryPayload
     {
         let target = self.sessionTarget(for: sessionKey, overrideAgentID: agentID)
@@ -983,7 +993,8 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             agentID: target.agentID,
             inputRunIDs: inputRunIDs,
             cursor: cursor,
-            maxBytes: maxBytes)
+            maxBytes: maxBytes,
+            timeoutMs: timeoutMs)
         let route = if let expectedRoute {
             expectedRoute
         } else {
