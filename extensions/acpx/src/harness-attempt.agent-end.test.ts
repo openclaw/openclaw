@@ -753,6 +753,13 @@ function failedToolStream(final?: string, terminalStatus: "completed" | "cancell
   );
 }
 
+it("does not blame a failed tool for a turn the agent cancelled", async () => {
+  failedToolStream(undefined, "cancelled");
+  const result = await runToolsTurn();
+  expect(result.terminal).toMatchObject({ kind: "aborted" });
+  expect(result.assistantTexts).toEqual([]);
+});
+
 it.each([
   { final: undefined, trigger: "user", terminalStatus: "completed", explained: true },
   { final: "NO_REPLY", trigger: "cron", terminalStatus: "completed", explained: true },
