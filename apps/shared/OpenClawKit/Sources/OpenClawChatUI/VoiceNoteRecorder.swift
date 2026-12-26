@@ -72,6 +72,9 @@ public final class OpenClawVoiceNoteRecorder {
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var permissionRequestID: UUID?
     @ObservationIgnored private var captureAdmissionHandler: @MainActor () -> Bool = { true }
+    /// The composer that owned the note being sent is gone: a refused note is deleted, not given back. No other
+    /// composer offers the recorder meanwhile.
+    public private(set) var discardsWhenSettled = false
 
     /// Creates a recorder backed by the system audio recorder.
     public convenience init() {
@@ -141,6 +144,7 @@ public final class OpenClawVoiceNoteRecorder {
     /// Releases chat ownership after the claimed recording was consumed.
     func completeStaging(_ recording: OpenClawVoiceNoteRecording) {
         guard self.state == .staging(recording: recording) else { return }
+        self.discardsWhenSettled = false
         self.state = .idle
         self.elapsedSeconds = 0
     }
@@ -148,6 +152,20 @@ public final class OpenClawVoiceNoteRecorder {
     func restoreUnsentRecording(_ recording: OpenClawVoiceNoteRecording) {
         guard self.state == .staging(recording: recording) else { return }
         self.state = .finished(recording: recording)
+        if self.discardsWhenSettled {
+            self.discardsWhenSettled = false
+            self.cancel()
+        }
+    }
+
+    /// Discards the note for a composer that no longer exists: now, or once the send that took it settles.
+    /// No other composer can then receive it.
+    public func discardWhenSettled() {
+        if case .staging = self.state {
+            self.discardsWhenSettled = true
+            return
+        }
+        self.cancel()
     }
 
     /// Requests permission if needed and starts a new recording.

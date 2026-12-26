@@ -15,7 +15,7 @@ extension OpenClawChatViewModel {
     /// Returns the task that settles the reconciliation this event starts, when it starts one.
     @discardableResult
     func handleTransportEvent(_ evt: OpenClawChatTransportEvent) -> Task<Void, Never>? {
-        guard !self.isTransportDetached else { return nil }
+        guard !self.isTransportDetached, !self.isAwaitingSessionOpen else { return nil }
         #if os(iOS)
         self.refreshForwardedAccessIfNeeded(evt)
         #endif

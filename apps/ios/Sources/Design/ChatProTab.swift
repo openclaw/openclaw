@@ -51,11 +51,64 @@ struct ChatProTab: View {
     @State private var showsVideoCall = false
     @State private var hasOpenedVideoCall = false
     @State private var sideChat: ChatSideChatVisit?
+    @State private var sideChatDraft: ChatSideChatDraft?
+    /// The sheet is closing for a reconnect: keep its unsent draft.
+    @State private var keepsSideChatDraft = false
+    /// The shared voice-note recorder holds a note started in Side chat. The parent chat never shows or sends it.
+    @State private var sideChatOwnsVoiceNote = false
     @State private var sideChatRequest: UUID?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
     private var sideChatGeneration: UInt64? {
         self.areSessionActionsDisabled ? nil : self.appModel.operatorAuthorityGeneration
+    }
+
+    private var sideChatOwner: ChatSideChatOwner? {
+        guard let gateway = self.appModel.chatTranscriptCacheGatewayID else { return nil }
+        return ChatSideChatOwner(
+            gateway: self.appModel.chatViewModelOwnerID(for: gateway),
+            profileID: self.appModel.connection.operator.connectedInfo?.profileID)
+    }
+
+    private func closeSideChat(_ visit: ChatSideChatVisit) {
+        if self.sideChatDraft?.visit.id == visit.id {
+            if self.keepsSideChatDraft, visit.model.isAwaitingSessionOpen {
+                self.keepsSideChatDraft = false
+                return
+            }
+            self.sideChatDraft = nil
+        }
+        self.discardSideChatVoiceNote()
+        visit.model.detachTransport()
+    }
+
+    private func discardSideChatDraft() {
+        guard let draft = self.sideChatDraft else { return }
+        self.sideChatDraft = nil
+        self.keepsSideChatDraft = false
+        guard self.sideChat?.id != draft.visit.id else { return }
+        self.discardSideChatVoiceNote()
+        draft.visit.model.detachTransport()
+    }
+
+    /// The recorder settles a note still being sent, so a refused one never reaches another composer.
+    private func discardSideChatVoiceNote() {
+        guard self.sideChatOwnsVoiceNote else { return }
+        self.sideChatOwnsVoiceNote = false
+        self.appModel.voiceNoteRecorder.discardWhenSettled()
+    }
+
+    /// Side chat gets the recorder unless the parent chat holds a note in it.
+    private var sideChatVoiceNoteControl: OpenClawChatVoiceNoteControl? {
+        self.appModel.voiceNoteRecorder.ownsPendingChatAttachment && !self.sideChatOwnsVoiceNote
+            ? nil : self.voiceNoteControl
+    }
+
+    /// The parent chat gets the recorder unless Side chat holds a note in it, including one a closed side chat's
+    /// send still has; the recorder keeps that state, so a rebuilt presenter sees it too.
+    private var parentVoiceNoteControl: OpenClawChatVoiceNoteControl? {
+        self.sideChatOwnsVoiceNote || self.appModel.voiceNoteRecorder.discardsWhenSettled
+            ? nil : self.voiceNoteControl
     }
 
     private var openSideChat: (() -> Void)? {
@@ -66,6 +119,18 @@ struct ChatProTab: View {
             guard self.sideChat == nil, self.sideChatRequest == nil, supported.generation == self.sideChatGeneration,
                   self.viewModel === model, model.currentSessionTarget == target,
                   let row = model.activeSessionEntry() else { return }
+            // An incognito side chat is created right away; others wait for the first message.
+            if !row.isIncognitoSession, let owner = self.sideChatOwner,
+               let agentID = ChatSideChat.agentID(for: target) ?? self.appModel.chatDeliveryAgentId
+            {
+                if let draft = self.sideChatDraft, draft.resumes(parent: target, owner: owner) {
+                    self.sideChat = draft.visit
+                } else {
+                    self.discardSideChatDraft()
+                    self.openSideChatDraft(agentID: agentID, parent: model, target: target, owner: owner)
+                }
+                return
+            }
             let id = UUID()
             self.sideChatRequest = id
             let request = ChatSideChat.request(
@@ -91,6 +156,50 @@ struct ChatProTab: View {
                 }
             }
         }
+    }
+
+    /// Opens Side chat without copying the conversation. The first send forks the parent and sends the message
+    /// in one `sessions.create`; closing the sheet before that creates nothing.
+    private func openSideChatDraft(
+        agentID: String,
+        parent model: OpenClawChatViewModel,
+        target: OpenClawChatSessionTarget,
+        owner: ChatSideChatOwner)
+    {
+        let opening = ChatSideChatOpening(key: ChatSideChat.draftKey(agentID: agentID))
+        let visit = ChatSideChatVisit(key: opening.key, appModel: self.appModel, incognito: false)
+        visit.model.opensSessionOnFirstSend { turn in
+            do {
+                // The route is the one current at send time: a reconnect to the same owner keeps the draft.
+                guard self.sideChatOwner == owner, let gateway = self.appModel.chatTranscriptCacheGatewayID,
+                      let route = await ChatSideChat.supportedRoute(
+                          on: self.appModel.operatorSession, gatewayID: gateway)
+                else { throw OpenClawChatTransportSendError.notDispatched }
+                return try await opening.open(turn) {
+                    ChatSideChat.request(
+                        target: target,
+                        running: model.activeSessionEntry()?.hasActiveRun == true || model.isSending,
+                        incognito: false,
+                        key: opening.key,
+                        turn: turn)
+                } exists: { key in
+                    try await ChatSideChat.sessionExists(
+                        key, agentID: agentID, on: self.appModel.operatorSession, route: route)
+                } send: { request in
+                    try await self.appModel.operatorSession.request(
+                        request, ifCurrentRoute: route, distinguishPreDispatchRouteChange: true)
+                }
+            } catch let rejected as OpenClawChatOpeningTurnRejected {
+                self.appModel.toasts.post(.failure(rejected.message))
+                throw rejected
+            } catch {
+                self.appModel.toasts.post(.failure(
+                    ChatSideChat.creationFailure(error, attempt: opening.lastAttempt)))
+                throw error
+            }
+        }
+        self.sideChatDraft = ChatSideChatDraft(visit: visit, opening: opening, parent: target, owner: owner)
+        self.sideChat = visit
     }
 
     @State private var linkedAutomation: AutomationLinkTarget?
@@ -581,12 +690,32 @@ struct ChatProTab: View {
                 ChatSideChatSheet(
                     visit: visit,
                     assistantName: self.agentDisplayName,
-                    options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible))
+                    options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible),
+                    dictationControl: Self.dictationControl(appModel: self.appModel),
+                    voiceNoteControl: self.sideChatVoiceNoteControl,
+                    onClose: { self.closeSideChat(visit) })
+            }
+            .onChange(of: self.appModel.voiceNoteRecorder.ownsPendingChatAttachment) { _, owns in
+                self.sideChatOwnsVoiceNote = ChatSideChat.ownsVoiceNote(
+                    recorderBusy: owns, sheetOpen: self.sideChat != nil, ownedBefore: self.sideChatOwnsVoiceNote)
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
+                // A reconnect closes the sheet; an unsent draft stays for the same Gateway and person.
+                if let draft = self.sideChatDraft, draft.visit.model.isAwaitingSessionOpen {
+                    if let owner = self.sideChatOwner, owner.profileID != nil, owner != draft.owner {
+                        self.discardSideChatDraft()
+                    } else {
+                        self.keepsSideChatDraft = self.sideChat?.id == draft.visit.id
+                    }
+                }
                 self.sideChat = nil
             }
-            .onDisappear { self.sideChatRequest = nil }
+            .onDisappear {
+                self.sideChatRequest = nil
+                // A kept draft and its voice note end with this presenter.
+                self.discardSideChatDraft()
+                self.discardSideChatVoiceNote()
+            }
             .task(id: self.sideChatGeneration) {
                 self.sideChatRequest = nil
                 self.sideChatRoute = nil
@@ -607,6 +736,7 @@ struct ChatProTab: View {
                 self.linkedSession = nil
                 self.showsPeople = false
                 self.showsShare = false
+                self.discardSideChatDraft()
                 self.sideChat = nil
                 self.sideChatRequest = nil
             }
@@ -780,7 +910,7 @@ struct ChatProTab: View {
                     isCaptureInFlight: self.appModel.isChatDictationPending || self.appModel.isChatDictationActive)
                     ? Self.dictationControl(appModel: self.appModel)
                     : nil,
-                voiceNoteControl: self.voiceNoteControl,
+                voiceNoteControl: self.parentVoiceNoteControl,
                 speech: self.speech,
                 mediaPlaybackAllowed: {
                     !self.appModel.talkMode.isEnabled &&

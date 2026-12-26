@@ -443,6 +443,12 @@ extension OpenClawChatViewModel {
             self.applyDeferredExternalStateIfReady()
         }
 
+        if let opener = self.sessionOpener, opener.key == draft.session.key {
+            guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session),
+                  self.isCurrentSession(draft.session), self.isAwaitingSessionOpen
+            else { return false }
+            return await self.deliverOpeningSend(self.beginLiveSend(draft, tracksRun: false), open: opener.open)
+        }
         guard await self.prepareNewChatDraftSettings(for: draft.session) else { return false }
         if case let .finished(accepted) = await self.prepareLiveRoute(for: draft) { return accepted }
         guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session)
@@ -617,7 +623,8 @@ extension OpenClawChatViewModel {
                     ? defaultFollowUpMode : nil),
             composerSessionKey: visibleComposerKey,
             composerRevision: composerRevision(for: sessionKey),
-            optimisticMessageID: localSessionCommands.contains(trimmed.lowercased()) ? nil : UUID(),
+            optimisticMessageID: localSessionCommands.contains(trimmed.lowercased()) && !self.isAwaitingSessionOpen
+                ? nil : UUID(),
             isDraftStored: composerDraftKey != nil)
         let workingDraft = self.inputHistoriesBySession[draft.composerSessionKey]?.stashedDraft
         draft.isRecalled = workingDraft != nil
@@ -628,6 +635,8 @@ extension OpenClawChatViewModel {
 
     private func validateSendDraft(_ draft: SendDraft) async -> Bool {
         let command = draft.trimmed.lowercased()
+        // A chat that doesn't exist yet sends its first command with the request that creates it.
+        if self.isAwaitingSessionOpen { return true }
         if command == "/new", let openNewChat {
             if input == draft.input { input = "" }
             self.flushComposerDraftText()
@@ -777,11 +786,12 @@ extension OpenClawChatViewModel {
         return .liveOnly
     }
 
-    private func beginLiveSend(_ draft: SendDraft) -> LiveSendAttempt {
+    /// `tracksRun`: false while the Gateway hasn't named the run yet, so Stop has nothing to offer.
+    private func beginLiveSend(_ draft: SendDraft, tracksRun: Bool = true) -> LiveSendAttempt {
         errorText = nil
         let runId = draft.sendID
         let storedThinkingLevel = preferredThinkingLevel
-        pendingRuns.insert(runId)
+        if tracksRun { pendingRuns.insert(runId) }
         self.clearStreamingActivity()
 
         // Production attachment sends enter the durable outbox above. Fixture,
@@ -915,6 +925,43 @@ extension OpenClawChatViewModel {
                 error,
                 attempt: attempt,
                 preparedDelivery: preparedDelivery)
+            return false
+        }
+    }
+
+    /// Creates the session with this first message instead of sending it to a session that doesn't exist. A
+    /// refused message comes back to the composer of the created chat; a failed create keeps the chat local.
+    private func deliverOpeningSend(_ attempt: LiveSendAttempt, open: OpenClawChatSessionOpener) async -> Bool {
+        let turn = OpenClawChatOpeningTurn(
+            message: attempt.draft.outgoingMessageText,
+            mentions: attempt.draft.outgoingMentions,
+            attachments: attempt.encodedAttachments,
+            idempotencyKey: attempt.runId)
+        // Accepted locally: the editor that sent it lets go of the keyboard, as a regular send does.
+        self.notifyComposerOfAcceptance(attempt.draft, revision: attempt.acceptedComposerRevision)
+        do {
+            let response = try await open(turn)
+            haptics.perform(.messageSent)
+            self.finishAcceptedComposerSend(attempt.draft)
+            // Loading the created chat starts from no pending runs; the reply the Gateway just started stays
+            // Stop's target, and the sent message takes its ID so the loaded history doesn't show it twice.
+            let echo = self.pendingLocalUserEchoMessageIDsByRunID[attempt.runId]
+            self.finishSessionOpen()
+            if response.status == "started", response.runId != attempt.runId {
+                self.pendingLocalUserEchoMessageIDsByRunID[attempt.runId] = echo
+                _ = self.adoptRemoteRunID(response.runId, replacing: attempt.runId)
+            }
+            return true
+        } catch let rejected as OpenClawChatOpeningTurnRejected {
+            await self.handleLiveSendFailure(rejected, attempt: attempt)
+            self.finishSessionOpen()
+            if let runID = rejected.runID {
+                pendingRuns.insert(runID)
+                armPendingRunOwner(runId: runID, sessionSnapshot: attempt.draft.session, userMessageTimestamp: nil)
+            }
+            return false
+        } catch {
+            await self.handleLiveSendFailure(error, attempt: attempt)
             return false
         }
     }

@@ -43,7 +43,7 @@ struct ChatSideChatTests {
         #expect(messages.allSatisfy { !$0.isEmpty && !$0.contains("private-key") })
     }
 
-    @Test func `side chat follows the parent agent and never sends a turn`() {
+    @Test func `an incognito side chat is forked on open without a turn`() {
         let request = ChatSideChat.request(
             target: .init(sessionKey: "agent:design:dashboard:review", agentID: nil), running: false, incognito: false)
         #expect(request.method == "sessions.create")
@@ -54,6 +54,337 @@ struct ChatSideChatTests {
         #expect(request.params["message"] == nil)
         #expect(request.params["forkFrom"] == nil)
         #expect(request.params["incognito"] == nil)
+    }
+
+    @Test func `the first message forks the parent in the same request`() {
+        let key = ChatSideChat.draftKey(agentID: "design")
+        let turn = OpenClawChatOpeningTurn(
+            message: "@Ana what changed?",
+            mentions: [OpenClawChatHumanMention(profileId: "ana", start: 0, end: 4)],
+            attachments: [OpenClawChatAttachmentPayload(
+                type: "image", mimeType: "image/png", fileName: "shot.png", content: "AAAA")],
+            idempotencyKey: "run-1")
+        let request = ChatSideChat.request(
+            target: .init(sessionKey: "agent:design:dashboard:review", agentID: nil),
+            running: true,
+            incognito: false,
+            key: key,
+            turn: turn)
+        #expect(key.hasPrefix("agent:design:dashboard:"))
+        #expect(key == key.lowercased())
+        #expect(request.method == "sessions.create")
+        #expect(request.params["key"]?.value as? String == key)
+        #expect(request.params["parentSessionKey"]?.value as? String == "agent:design:dashboard:review")
+        #expect(request.params["fork"]?.value as? Bool == true)
+        #expect(request.params["forkFrom"]?.value as? String == "last-completed")
+        #expect(request.params["surface"]?.value as? String == "side-chat")
+        #expect(request.params["message"]?.value as? String == "@Ana what changed?")
+        #expect(request.params["idempotencyKey"]?.value as? String == "run-1")
+        #expect((request.params["mentions"]?.value as? [Any])?.count == 1)
+        #expect((request.params["attachments"]?.value as? [Any])?.count == 1)
+        #expect(request.params["incognito"] == nil)
+        let forkTimeout = OpenClawChatGatewayRequests.forkSession(
+            parentSessionKey: "agent:design:dashboard:review", agentID: "design").timeoutMs
+        #expect(request.timeoutMs == forkTimeout + Double(OpenClawChatGatewayRequests.sendTimeoutMs(turn.attachments)))
+        let textOnly = ChatSideChat.request(
+            target: .init(sessionKey: "agent:design:dashboard:review", agentID: nil),
+            running: false,
+            incognito: false,
+            key: key,
+            turn: OpenClawChatOpeningTurn(message: "hi", mentions: [], attachments: [], idempotencyKey: "run-2"))
+        #expect(textOnly.timeoutMs == forkTimeout + 30000)
+    }
+
+    @Test func `the create response gives the first run or hands the message back`() throws {
+        let key = "agent:main:dashboard:side"
+        let turn = OpenClawChatOpeningTurn(message: "hi", mentions: [], attachments: [], idempotencyKey: "local-run")
+        func opened(_ fields: [String: Any]) throws -> OpenClawChatSendResponse {
+            let body = fields.merging(["ok": true, "key": key]) { field, _ in field }
+            return try ChatSideChat.openedTurn(
+                JSONSerialization.data(withJSONObject: body), key: key, turn: turn)
+        }
+        let started = try opened(["runStarted": true, "runId": "server-run"])
+        #expect(started.runId == "server-run")
+        #expect(started.status == "started")
+
+        let refusal = ["code": "UNAVAILABLE", "message": "Model unavailable"]
+        let rejected = #expect(throws: OpenClawChatOpeningTurnRejected.self) {
+            try opened(["runStarted": false, "runError": refusal])
+        }
+        #expect(rejected?.message == "Model unavailable")
+        #expect(throws: CocoaError.self) {
+            try opened(["key": "agent:main:dashboard:other", "runStarted": true])
+        }
+    }
+
+    @Test func `a create answered only from its stored record hands the message back`() throws {
+        let key = "agent:main:dashboard:side"
+        let turn = OpenClawChatOpeningTurn(message: "hi", mentions: [], attachments: [], idempotencyKey: "local-run")
+        let body: [String: Any] = ["ok": true, "key": key, "runStarted": false, "creationReplayed": true]
+        #expect(throws: OpenClawChatOpeningTurnRejected.self) {
+            try ChatSideChat.openedTurn(JSONSerialization.data(withJSONObject: body), key: key, turn: turn)
+        }
+    }
+
+    @Test @MainActor func `an unsent side chat resumes only for the same chat, Gateway and person`() {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        let parent = OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: "main")
+        let owner = ChatSideChatOwner(gateway: "gateway|a", profileID: "ana")
+        let visit = ChatSideChatVisit(key: "agent:main:dashboard:side", appModel: app, incognito: false)
+        defer { visit.model.detachTransport() }
+        visit.model.opensSessionOnFirstSend { turn in
+            OpenClawChatSendResponse(runId: turn.idempotencyKey, status: "ok")
+        }
+        let draft = ChatSideChatDraft(
+            visit: visit, opening: ChatSideChatOpening(key: visit.model.sessionKey), parent: parent, owner: owner)
+
+        #expect(draft.resumes(parent: parent, owner: owner))
+        #expect(!draft.resumes(parent: parent, owner: ChatSideChatOwner(gateway: "gateway|a", profileID: "ben")))
+        #expect(!draft.resumes(parent: parent, owner: ChatSideChatOwner(gateway: "gateway|b", profileID: "ana")))
+        #expect(!draft.resumes(parent: parent, owner: nil))
+        #expect(!draft.resumes(
+            parent: OpenClawChatSessionTarget(sessionKey: "agent:main:other", agentID: "main"), owner: owner))
+    }
+
+    @Test @MainActor func `the model chip waits for the side chat to exist`() {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        let visit = ChatSideChatVisit(key: "agent:main:dashboard:side", appModel: app, incognito: false)
+        defer { visit.model.detachTransport() }
+        #expect(visit.model.showsPhoneModelChip)
+        visit.model.opensSessionOnFirstSend { turn in
+            OpenClawChatSendResponse(runId: turn.idempotencyKey, status: "ok")
+        }
+        #expect(!visit.model.showsPhoneModelChip)
+    }
+
+    @Test @MainActor func `an unconfirmed create is repeated exactly instead of forking again`() async throws {
+        let opening = ChatSideChatOpening(key: "agent:main:dashboard:side")
+        let target = OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: "main")
+        func turn(_ message: String) -> OpenClawChatOpeningTurn {
+            OpenClawChatOpeningTurn(message: message, mentions: [], attachments: [], idempotencyKey: UUID().uuidString)
+        }
+        func request(_ turn: OpenClawChatOpeningTurn) -> OpenClawChatGatewayRequest {
+            ChatSideChat.request(target: target, running: false, incognito: false, key: opening.key, turn: turn)
+        }
+        let created = Data(#"{"ok":true,"key":"agent:main:dashboard:side","runStarted":true,"runId":"r1"}"#.utf8)
+        // Before a replay the side chat's key is looked up; here it names no session yet.
+        func noLookup(_: String) async throws -> Bool {
+            false
+        }
+        var sent: [String] = []
+        func record(_ request: OpenClawChatGatewayRequest) -> String {
+            let id = request.params["idempotencyKey"]?.value as? String ?? ""
+            sent.append(id)
+            return id
+        }
+
+        let first = turn("What changed?")
+        await #expect(throws: URLError.self) {
+            try await opening.open(first) { request(first) } exists: { try await noLookup($0) } send: {
+                _ = record($0)
+                throw URLError(.timedOut)
+            }
+        }
+        let retry = turn("What changed?")
+        let response = try await opening.open(retry) { request(retry) } exists: { try await noLookup($0) } send: {
+            _ = record($0)
+            return created
+        }
+        #expect(response.runId == "r1")
+        #expect(sent == [first.idempotencyKey, first.idempotencyKey])
+
+        let edited = ChatSideChatOpening(key: opening.key)
+        let original = turn("Original")
+        await #expect(throws: URLError.self) {
+            try await edited.open(original) { request(original) } exists: { try await noLookup($0) } send: { _ in
+                throw URLError(.networkConnectionLost)
+            }
+        }
+        let rewrite = turn("Rewritten")
+        await #expect(throws: OpenClawChatOpeningTurnRejected.self) {
+            try await edited.open(rewrite) { request(rewrite) } exists: { try await noLookup($0) } send: {
+                _ = record($0)
+                return created
+            }
+        }
+        #expect(sent.last == original.idempotencyKey)
+
+        let refused = ChatSideChatOpening(key: opening.key)
+        let denied = turn("Denied")
+        await #expect(throws: GatewayResponseError.self) {
+            try await refused.open(denied) { request(denied) } exists: { try await noLookup($0) } send: { _ in
+                throw GatewayResponseError(method: "sessions.create", code: "FORBIDDEN", message: "no", details: nil)
+            }
+        }
+        let again = turn("Denied")
+        _ = try await refused.open(again) { request(again) } exists: { try await noLookup($0) } send: {
+            _ = record($0)
+            return created
+        }
+        #expect(sent.last == again.idempotencyKey)
+
+        // A replay that never reaches the Gateway, or gets no answer, never gives way to a new create.
+        let stuck = ChatSideChatOpening(key: opening.key)
+        let first2 = turn("Keep this one")
+        await #expect(throws: URLError.self) {
+            try await stuck.open(first2) { request(first2) } exists: { try await noLookup($0) } send: { _ in
+                throw URLError(.timedOut)
+            }
+        }
+        let replayFailures: [any Error] = [
+            GatewayNodeSessionRequestError.routeChangedBeforeDispatch,
+            OpenClawChatTransportSendError.notDispatched,
+            URLError(.networkConnectionLost),
+        ]
+        for failure in replayFailures {
+            let retry2 = turn("Keep this one")
+            await #expect(throws: (any Error).self) {
+                try await stuck.open(retry2) { request(retry2) } exists: { try await noLookup($0) } send: {
+                    _ = record($0)
+                    throw failure
+                }
+            }
+        }
+        let last = turn("Keep this one")
+        _ = try await stuck.open(last) { request(last) } exists: { try await noLookup($0) } send: {
+            _ = record($0)
+            return created
+        }
+        #expect(Array(sent.suffix(4)) == Array(repeating: first2.idempotencyKey, count: 4))
+
+        // The Gateway refusing the repeated request (no side chat under the key) settles it: the corrected draft
+        // goes out as a new create.
+        let refusedReplay = ChatSideChatOpening(key: opening.key)
+        let withMention = OpenClawChatOpeningTurn(
+            message: "@Ana what changed?",
+            mentions: [OpenClawChatHumanMention(profileId: "ana", start: 0, end: 4)],
+            attachments: [],
+            idempotencyKey: UUID().uuidString)
+        await #expect(throws: URLError.self) {
+            try await refusedReplay.open(withMention) { request(withMention) } exists: {
+                try await noLookup($0)
+            } send: {
+                _ = record($0)
+                throw URLError(.timedOut)
+            }
+        }
+        let refusal = GatewayResponseError(
+            method: "sessions.create", code: "INVALID_REQUEST", message: "Pick the people to mention again.",
+            details: nil)
+        // The person removed the mention before sending again; the repeated request still carries it.
+        let editedDraft = turn("What changed?")
+        await #expect(throws: GatewayResponseError.self) {
+            try await refusedReplay.open(editedDraft) { request(editedDraft) } exists: {
+                try await noLookup($0)
+            } send: {
+                _ = record($0)
+                throw refusal
+            }
+        }
+        let corrected = turn("What changed?")
+        _ = try await refusedReplay.open(corrected) { request(corrected) } exists: { try await noLookup($0) } send: {
+            _ = record($0)
+            return created
+        }
+        #expect(Array(sent.suffix(3)) == [
+            withMention.idempotencyKey, withMention.idempotencyKey, corrected.idempotencyKey,
+        ])
+        #expect(refusedReplay.lastAttempt?.turn.message == "What changed?")
+        // The refusal is explained by the turn that was sent, not the edited draft.
+        let refusedAttempt = ChatSideChatOpening.Attempt(turn: withMention, isReplay: true)
+        #expect(ChatSideChat.creationFailure(refusal, attempt: refusedAttempt) == "Pick the people to mention again.")
+        let otherRefusal = GatewayResponseError(
+            method: "sessions.create", code: "INVALID_REQUEST", message: "internal detail", details: nil)
+        #expect(ChatSideChat.creationFailure(otherRefusal, attempt: refusedAttempt) == String(
+            localized: "Side chat couldn’t start with your earlier message. Send your message again."))
+        #expect(ChatSideChat.creationFailure(refusal, attempt: nil) != refusal.message)
+    }
+
+    @Test @MainActor func `an unconfirmed create is looked up before it is repeated`() async throws {
+        let target = OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: "main")
+        let created = Data(#"{"ok":true,"key":"agent:main:dashboard:side","runStarted":true,"runId":"r2"}"#.utf8)
+        func turn(_ message: String) -> OpenClawChatOpeningTurn {
+            OpenClawChatOpeningTurn(message: message, mentions: [], attachments: [], idempotencyKey: UUID().uuidString)
+        }
+        let first = turn("What changed?")
+        func timedOut(_ opening: ChatSideChatOpening) async {
+            await #expect(throws: URLError.self) {
+                try await opening.open(first) {
+                    ChatSideChat.request(
+                        target: target, running: false, incognito: false, key: opening.key, turn: first)
+                } exists: { _ in
+                    Issue.record("A first send has nothing to look up")
+                    return false
+                } send: { _ in throw URLError(.timedOut) }
+            }
+        }
+        let retry = turn("What changed?")
+        var creates = 0
+
+        // The side chat exists: it opens with the message back in the composer, and nothing is sent again.
+        let landed = ChatSideChatOpening(key: "agent:main:dashboard:side")
+        await timedOut(landed)
+        await #expect(throws: OpenClawChatOpeningTurnRejected.self) {
+            try await landed.open(retry) {
+                ChatSideChat.request(target: target, running: false, incognito: false, key: landed.key, turn: retry)
+            } exists: { _ in true } send: { _ in
+                creates += 1
+                return created
+            }
+        }
+        #expect(creates == 0)
+
+        // The lookup fails: nothing is sent and the request stays for the next try.
+        let unknown = ChatSideChatOpening(key: "agent:main:dashboard:side")
+        await timedOut(unknown)
+        await #expect(throws: URLError.self) {
+            try await unknown.open(retry) {
+                ChatSideChat.request(target: target, running: false, incognito: false, key: unknown.key, turn: retry)
+            } exists: { _ in throw URLError(.networkConnectionLost) } send: { _ in
+                creates += 1
+                return created
+            }
+        }
+        #expect(creates == 0)
+
+        // No side chat under the key yet: the original request is repeated, never a new one.
+        var sentKeys: [String] = []
+        _ = try await unknown.open(retry) {
+            ChatSideChat.request(target: target, running: false, incognito: false, key: unknown.key, turn: retry)
+        } exists: { _ in false } send: { request in
+            sentKeys.append(request.params["idempotencyKey"]?.value as? String ?? "")
+            return created
+        }
+        #expect(sentKeys == [first.idempotencyKey])
+    }
+
+    @Test @MainActor func `an edited retry hands back the edit with the reply the earlier message started`() async {
+        let opening = ChatSideChatOpening(key: "agent:main:dashboard:side")
+        let target = OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: "main")
+        let created = Data(#"{"ok":true,"key":"agent:main:dashboard:side","runStarted":true,"runId":"r1"}"#.utf8)
+        let first = OpenClawChatOpeningTurn(message: "Original", mentions: [], attachments: [], idempotencyKey: "a")
+        let edit = OpenClawChatOpeningTurn(message: "Edited", mentions: [], attachments: [], idempotencyKey: "b")
+        func request(_ turn: OpenClawChatOpeningTurn) -> OpenClawChatGatewayRequest {
+            ChatSideChat.request(target: target, running: false, incognito: false, key: opening.key, turn: turn)
+        }
+        await #expect(throws: URLError.self) {
+            try await opening.open(first) { request(first) } exists: { _ in false } send: { _ in
+                throw URLError(.timedOut)
+            }
+        }
+        let rejected = await #expect(throws: OpenClawChatOpeningTurnRejected.self) {
+            try await opening.open(edit) { request(edit) } exists: { _ in false } send: { _ in created }
+        }
+        #expect(rejected?.runID == "r1")
+    }
+
+    @Test func `a voice note started in Side chat stays Side chat's until the recorder is free`() {
+        #expect(ChatSideChat.ownsVoiceNote(recorderBusy: true, sheetOpen: true, ownedBefore: false))
+        #expect(ChatSideChat.ownsVoiceNote(recorderBusy: true, sheetOpen: false, ownedBefore: true))
+        #expect(!ChatSideChat.ownsVoiceNote(recorderBusy: true, sheetOpen: false, ownedBefore: false))
+        #expect(!ChatSideChat.ownsVoiceNote(recorderBusy: false, sheetOpen: true, ownedBefore: true))
     }
 
     @Test func `a partial incognito row stays private without a flag`() throws {

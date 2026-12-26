@@ -779,6 +779,20 @@ public enum OpenClawChatGatewayRequests {
         }
         params["timeoutMs"] = runTimeoutMs.map(AnyCodable.init)
         self.add(replyToId, to: &params, key: "replyToId")
+        self.addTurnContent(mentions: mentions, attachments: attachments, to: &params)
+        return OpenClawChatGatewayRequest(
+            method: "chat.send",
+            params: params,
+            timeoutMs: Double(requestTimeoutMs ?? self.sendTimeoutMs(attachments)))
+    }
+
+    /// The mentions and attachments of a user turn, encoded the same for `chat.send` and for the first message
+    /// sent with `sessions.create`.
+    public static func addTurnContent(
+        mentions: [OpenClawChatHumanMention],
+        attachments: [OpenClawChatAttachmentPayload],
+        to params: inout [String: AnyCodable])
+    {
         if !mentions.isEmpty {
             params["mentions"] = AnyCodable(mentions.map {
                 ["profileId": AnyCodable($0.profileId), "start": AnyCodable($0.start), "end": AnyCodable($0.end)]
@@ -796,13 +810,9 @@ public enum OpenClawChatGatewayRequests {
             }
             params["attachments"] = AnyCodable(encoded)
         }
-        return OpenClawChatGatewayRequest(
-            method: "chat.send",
-            params: params,
-            timeoutMs: Double(requestTimeoutMs ?? self.sendTimeoutMs(attachments)))
     }
 
-    private static func sendTimeoutMs(_ attachments: [OpenClawChatAttachmentPayload]) -> Int {
+    public static func sendTimeoutMs(_ attachments: [OpenClawChatAttachmentPayload]) -> Int {
         // Admission includes audio transcription; zero waits until the
         // captured connection closes, the caller cancels, or the ACK arrives.
         if attachments.contains(where: { $0.mimeType.lowercased().hasPrefix("audio/") }) { return 0 }
