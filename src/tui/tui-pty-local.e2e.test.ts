@@ -22,6 +22,7 @@ import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildOpenAiResponsesTestModel } from "../gateway/test-openai-responses-model.js";
 import { listUsageCountedTranscriptStats } from "../infra/session-cost-usage-collection.test-support.js";
+import { runExec } from "../process/exec.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { withEnv, withEnvAsync } from "../test-utils/env.js";
 import { killPidIfAlive } from "../test-utils/process-tree.js";
@@ -1144,6 +1145,55 @@ describe("TUI PTY real backends", () => {
       expect(JSON.stringify(fixture.mockModel.requests().at(-1)?.body)).toContain(
         "chat after abort",
       );
+    },
+    LOCAL_TEST_TIMEOUT_MS,
+  );
+
+  itWithBuiltCli(
+    "refuses concurrent config writes and resumes local chat after offline CLI repair",
+    async ({ onTestFinished }) => {
+      const { run, env, configPath, mockModel } = await startLocalModeTui(onTestFinished, {
+        prepareConfig: ({ config }) => ({ ...config, tools: { profile: "coding" } }),
+      });
+      const cli = path.resolve("openclaw.mjs");
+      const setArgs = ["config", "set", "tools.profile", "minimal"];
+      await run.waitForOutput("local ready", LOCAL_STARTUP_TIMEOUT_MS);
+      const before = await readFile(configPath, "utf8");
+      expect(JSON.parse(before)).toMatchObject({ tools: { profile: "coding" } });
+      await run.write(
+        `!${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} ${setArgs.join(" ")}\r`,
+      );
+      await run.waitForOutput("Allow local shell commands for this session?");
+      await run.write("\u001b[B\r", { delay: false });
+      await run.waitForOutput("local shell: enabled for this session");
+      await run.waitForOutput("The state owner has no Gateway listener");
+      await run.waitForOutput("[local] exit 1");
+      expect(await readFile(configPath, "utf8")).toBe(before);
+
+      await run.write("/exit\r", { delay: false });
+      expect((await run.waitForExit()).exitCode).toBe(0);
+      const opts = { env, logOutput: false, timeoutMs: LOCAL_OUTPUT_TIMEOUT_MS };
+      await runExec(process.execPath, [cli, ...setArgs], opts);
+      expect(JSON.parse(await readFile(configPath, "utf8"))).toMatchObject({
+        tools: { profile: "minimal" },
+      });
+      const { stdout } = await runExec(process.execPath, [cli, "config", "validate", "--json"], {
+        ...opts,
+        env: { ...env, OPENCLAW_TEST_RUNTIME_LOG: "1" },
+      });
+      expect(JSON.parse(stdout)).toMatchObject({ valid: true });
+
+      const resumed = await startRuntimePty(process.execPath, [cli, "tui", "--local"], {
+        env,
+        cwd: process.cwd(),
+        exitTimeoutMs: LOCAL_EXIT_TIMEOUT_MS,
+        outputTimeoutMs: LOCAL_OUTPUT_TIMEOUT_MS,
+      });
+      onTestFinished(() => resumed.dispose());
+      await resumed.waitForOutput("local ready", LOCAL_STARTUP_TIMEOUT_MS);
+      await resumed.write("chat after repair\r");
+      await resumed.waitForOutput("LOCAL_PTY_RESPONSE", LOCAL_OUTPUT_TIMEOUT_MS);
+      expect(JSON.stringify(mockModel.requests()[0]?.body)).toContain("chat after repair");
     },
     LOCAL_TEST_TIMEOUT_MS,
   );
