@@ -76,8 +76,9 @@ vault holds. No setting controls it.
 - Knowledge normally reads the whole vault for it. The index then also shows the
   most connected pages, totals, and unlisted pages by type.
 - A vault with 10,000 or more saves gets a shorter index without that read: up to
-  12 recently saved pages and up to 12 claims from the last 14 days. Every listed
-  record is checked against its own file and evidence. A change made outside Knowledge, such as a copied file or an edited ontology, shows
+  12 recently saved pages and up to 12 claims from the last 14 days, taken from its
+  latest 1,000 saves. Search still finds older pages. Every listed record is
+  checked against its own file and evidence. A change made outside Knowledge, such as a copied file or an edited ontology, shows
   up after the next Knowledge search, lookup, or save. Search and lookup always
   check the whole vault.
 - A vault of that size still gets the full index before the first search, after
