@@ -160,6 +160,8 @@ describe("Codex app inventory across physical process restart", () => {
         failTargetedMailRead?: boolean;
         nextConfigRead?: "rpc" | "invalid";
         mailListing?: "error" | "empty";
+        mailDisabledByDefault?: boolean;
+        mailReadWithdrawn?: boolean;
         pluginRpcFailure?: "plugin/read" | "plugin/installed";
         accountSnapshotCallable: boolean;
         beforeAccountRefresh?: () => Promise<void>;
@@ -320,8 +322,10 @@ describe("Codex app inventory across physical process restart", () => {
               rows.push({
                 ...row,
                 ...appInfo(mailId, true),
-                isEnabled: true,
-                toolSummaries: row.toolSummaries,
+                isEnabled: !faults.mailDisabledByDefault,
+                toolSummaries: faults.mailReadWithdrawn
+                  ? [{ ...row.toolSummaries[0]!, isReadOnly: false }]
+                  : row.toolSummaries,
               });
             }
             if (method === "app/installed") {
@@ -331,7 +335,12 @@ describe("Codex app inventory across physical process restart", () => {
                 {
                   forceRefresh: requestParams.forceRefresh === true,
                 },
-                { callableByAppId: { [appId]: callable && row.isEnabled } },
+                {
+                  callableByAppId: {
+                    [appId]: callable && row.isEnabled,
+                    [mailId]: !faults.mailDisabledByDefault,
+                  },
+                },
               );
             }
             if (
@@ -1090,22 +1099,38 @@ describe("Codex app inventory across physical process restart", () => {
     expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
   });
 
-  it.each(["error", "empty", "plugin/read"] as const)(
-    "recovers Calendar independently of a Mail lookup returning %s",
-    async (failure) => {
+  it.each([
+    ["error", "verified", true],
+    ["empty", "verified", false],
+    ["plugin/read", "verified", true],
+    ["plugin/read", "shared", true],
+    ["plugin/read", "off by default", true],
+    ["plugin/read", "withdrawn", false],
+    ["error", "withdrawn", false],
+  ] as const)(
+    "recovers Calendar after %s with Mail %s (read enabled: %s)",
+    async (failure, state, readable) => {
       const config = codexPluginConfig({
         plugins: {
           calendar: curatedPlugin(pluginName, { enabled: true }),
           mail: curatedPlugin("mail", { enabled: true, read_only: true }),
         },
       });
-      const f = await continuation(false, "warm", config, { [mailId]: { enabled: true } });
+      const f = await continuation(
+        false,
+        "warm",
+        config,
+        { [mailId]: { enabled: true } },
+        state === "shared" ? [appId, mailId] : [appId],
+      );
       const owner = f.process;
       expect(f.first.pluginAppPolicyContext?.apps[mailId]?.readOnlyTools?.mail_list?.enabled).toBe(
         true,
       );
       owner.faults.missingInventoryThreadId = f.first.threadId;
       owner.faults.beforeAccountRefresh = async () => {
+        owner.faults.mailDisabledByDefault = state === "off by default";
+        owner.faults.mailReadWithdrawn = state === "withdrawn";
         if (failure === "plugin/read") {
           owner.metadataCache.clear();
           owner.faults.pluginRpcFailure = failure;
@@ -1119,8 +1144,9 @@ describe("Codex app inventory across physical process restart", () => {
       expect(apps).toMatchObject({ [appId]: { enabled: true } });
       const mail = f.readBinding()?.pluginAppPolicyContext?.apps[mailId];
       expect(mail).toBeDefined();
-      expect(mail?.readOnlyTools?.mail_list?.enabled === true).toBe(failure !== "empty");
-      if (failure !== "empty") {
+      expect(mail?.readOnlyTools?.mail_list?.enabled === true).toBe(readable);
+      expect(apps).toMatchObject({ [mailId]: { default_tools_enabled: false } });
+      if (readable) {
         expect(apps).toMatchObject({
           [mailId]: { default_tools_enabled: false, tools: { mail_list: { enabled: true } } },
         });
