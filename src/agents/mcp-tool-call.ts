@@ -78,6 +78,7 @@ export async function traceMcpHandshake(
   } = transport;
   const send = methods.send;
   let pending: ((failure?: { type: string; rpcCode?: string }) => void) | undefined;
+  let pendingSignal: AbortSignal | undefined;
   let receivedResult = false;
   const tracedSend: Transport["send"] = async (message, options) => {
     if (receivedResult && "method" in message && message.method === "notifications/initialized") {
@@ -127,6 +128,7 @@ export async function traceMcpHandshake(
       receive?.(reply, extra);
     };
     pending = finish;
+    pendingSignal = options?.requestSignal;
     // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
     transport.onmessage = onReply;
     try {
@@ -141,7 +143,9 @@ export async function traceMcpHandshake(
     await connect();
     pending?.(receivedResult ? undefined : { type: "_OTHER" });
   } catch (error) {
-    pending?.(isMcpConnectTimeout(error) ? { type: "timeout" } : failureForError(error, undefined));
+    pending?.(
+      isMcpConnectTimeout(error) ? { type: "timeout" } : failureForError(error, pendingSignal),
+    );
     throw error;
   } finally {
     if (methods.send === tracedSend) {

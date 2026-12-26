@@ -1,6 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Client, InMemoryTransport, SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
+import {
+  Client,
+  InMemoryTransport,
+  SdkError,
+  SdkErrorCode,
+  type Transport,
+} from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { openMcpTraceProbe as openProbe } from "../../test/helpers/mcp-trace-probe.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -200,28 +206,42 @@ it.each(["cancelled", "timeout"] as const)(
   },
 );
 
-it("records a timeout after the handshake write succeeds but no reply arrives", async () => {
-  const end = vi.fn();
-  onTestFinished(
-    registerDiagnosticTracePropagationBridge({
-      startMcpRequest: () => end,
-      resolveTraceContext: () => undefined,
-    }),
-  );
-  const [transport, peer] = InMemoryTransport.createLinkedPair();
-  await Promise.all([transport.start(), peer.start()]);
-  onTestFinished(() => transport.close());
-  const timeout = new SdkError(SdkErrorCode.RequestTimeout, "private timeout");
-  await expect(
-    runWithDiagnosticTraceContext(first, () =>
-      traceMcpHandshake({ transport, transportType: "stdio", serverName: "probe" }, async () => {
-        await transport.send({ jsonrpc: "2.0", id: 1, method: "initialize" });
-        throw timeout;
+it.each(["timeout", "cancelled"] as const)(
+  "records %s after the handshake write succeeds but no reply arrives",
+  async (outcome) => {
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        startMcpRequest: () => end,
+        resolveTraceContext: () => undefined,
       }),
-    ),
-  ).rejects.toBe(timeout);
-  expect(end.mock.calls).toEqual([[{ type: "timeout" }]]);
-});
+    );
+    const [transport, peer] = InMemoryTransport.createLinkedPair();
+    await Promise.all([transport.start(), peer.start()]);
+    onTestFinished(() => transport.close());
+    const controller = new AbortController();
+    const failure =
+      outcome === "timeout"
+        ? new SdkError(SdkErrorCode.RequestTimeout, "private timeout")
+        : new Error("private cancellation");
+    await expect(
+      runWithDiagnosticTraceContext(first, () =>
+        traceMcpHandshake({ transport, transportType: "stdio", serverName: "probe" }, async () => {
+          const sender: Transport = transport;
+          await sender.send(
+            { jsonrpc: "2.0", id: 1, method: "initialize" },
+            { requestSignal: controller.signal },
+          );
+          if (outcome === "cancelled") {
+            controller.abort(failure);
+          }
+          throw failure;
+        }),
+      ),
+    ).rejects.toBe(failure);
+    expect(end.mock.calls).toEqual([[{ type: outcome }]]);
+  },
+);
 
 it.each([true, false])(
   "records valid discovery before legacy fallback (valid: %s)",
