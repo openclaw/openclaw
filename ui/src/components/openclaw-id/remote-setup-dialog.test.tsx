@@ -245,7 +245,13 @@ function open(
     }
     throw new Error("Unexpected call");
   });
-  const client = createTestGatewayClient(request);
+  const readOptions: unknown[] = [];
+  const client = createTestGatewayClient((method, params, options) => {
+    if (method === "openclawId.status" || (method === "openclawId.formerPeople" && options)) {
+      readOptions.push(options);
+    }
+    return request(method, params);
+  });
   const h = createGatewayHarness(client);
   const attempt = vi.fn();
   const reopen = () =>
@@ -260,6 +266,7 @@ function open(
     });
   return {
     request,
+    readOptions,
     attempt,
     invites,
     result: reopen(),
@@ -415,6 +422,44 @@ it("keeps focus on Sign in to cancel when the upgrade moves to its next step", a
   expect(disabled).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(cancel);
 });
+it("checks in the background so a hung read can't drop the connection", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { readOptions } = open(upgrade("switching"));
+  await shows("Switching remote access");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+  expect(readOptions).toEqual([
+    { background: true, timeoutMs: 30_000 },
+    { background: true, timeoutMs: 30_000 },
+  ]);
+});
+it.each(["Close", "Refresh", "Sign in to cancel"])(
+  "keeps keyboard focus in the dialog when setup finishes on %s",
+  async (label) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    open(
+      label === "Refresh"
+        ? { ...active, status: { state: "failed" } }
+        : label === "Close"
+          ? { ...active, status: { state: "standby", reason: "checking" } }
+          : upgrade("confirmed"),
+    );
+    const find = (name: string) =>
+      [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === name);
+    await waitForSolid(() => expect(find(label)?.disabled).toBe(false));
+    const close = find("Close")!;
+    find(label)!.focus();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await shows("Remote access is ready");
+    await waitForSolid(() => expect(document.activeElement).toBe(close));
+    expect(close.isConnected).toBe(true);
+    expect(
+      [...document.querySelectorAll("button")].filter(
+        (item) => item.textContent?.trim() === "Close",
+      ),
+    ).toHaveLength(1);
+  },
+);
 it("shows a setup problem that appears while waiting", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const starting: OpenClawIdStatusResult = {
