@@ -4,7 +4,7 @@ import { appendRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import {
   resolveExistingPreferredOpenClawTmpDir,
-  resolvePreferredOpenClawTmpDir,
+  resolvePreferredOpenClawTmpDirWithPolicy,
 } from "../infra/tmp-openclaw-dir.js";
 import { LOG_SUFFIX, ROLLING_LOG_FILE_RE } from "./log-file-shared.js";
 
@@ -106,9 +106,19 @@ export function resolveExistingDefaultFileLogTarget(
   return directory ? path.join(directory, file) : undefined;
 }
 
-export function resolveDefaultFileLogTarget(file: string, root: DefaultFileLogRoot): string {
+export function resolveDefaultFileLogTarget(
+  file: string,
+  root: DefaultFileLogRoot,
+  trustedWritableAncestors: readonly string[] | undefined,
+): string {
   ensureLogDirectorySync(root.stateDir, true, 0o700);
-  return path.join(resolvePreferredOpenClawTmpDir(defaultFileLogRootOptions(root)), file);
+  return path.join(
+    resolvePreferredOpenClawTmpDirWithPolicy(
+      defaultFileLogRootOptions(root),
+      trustedWritableAncestors,
+    ),
+    file,
+  );
 }
 
 type FileLogBlock = {
@@ -172,7 +182,12 @@ export function installFileLogSync(file: string, chunks: Iterable<Uint8Array>) {
 }
 
 export type FileLogIORequest =
-  | { type: "resolveDefault"; file: string; root: DefaultFileLogRoot }
+  | {
+      type: "resolveDefault";
+      file: string;
+      root: DefaultFileLogRoot;
+      trustedWritableAncestors: readonly string[] | undefined;
+    }
   | { type: "prepare"; file: string; rolling: boolean }
   | { type: "size"; file: string }
   | FileLogBlock
@@ -189,7 +204,11 @@ export async function executeFileLogIO(
 ): Promise<FileLogIOResults[keyof FileLogIOResults]> {
   switch (request.type) {
     case "resolveDefault":
-      return resolveDefaultFileLogTarget(request.file, request.root);
+      return resolveDefaultFileLogTarget(
+        request.file,
+        request.root,
+        request.trustedWritableAncestors,
+      );
     case "prepare":
       return prepareFileLogTarget(request.file, request.rolling);
     case "size":

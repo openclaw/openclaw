@@ -5,6 +5,7 @@ import { isMainThread } from "node:worker_threads";
 import { appendRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { resolveStateDir } from "../config/state-dir.js";
+import { getNodeTrustedWritableAncestors } from "../infra/node-filesystem-policy.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
@@ -68,8 +69,9 @@ function resolveTarget(
     const file = path.join(root.directory, target.file);
     return synchronous ? file : Promise.resolve(file);
   }
+  const trustedWritableAncestors = getNodeTrustedWritableAncestors();
   if (synchronous) {
-    const file = resolveDefaultFileLogTarget(target.file, root.options);
+    const file = resolveDefaultFileLogTarget(target.file, root.options, trustedWritableAncestors);
     root.directory = path.dirname(file);
     return file;
   }
@@ -77,6 +79,7 @@ function resolveTarget(
     type: "resolveDefault",
     file: target.file,
     root: root.options,
+    trustedWritableAncestors,
   })
     .then((file) => (root.directory = path.dirname(file)))
     .catch((error: unknown) => {
