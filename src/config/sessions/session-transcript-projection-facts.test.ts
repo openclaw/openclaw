@@ -746,7 +746,7 @@ it.each([2, 600])("pins accounting to the reader snapshot (%i events)", async (l
       }),
     );
     const f = fixture(events);
-    const countAggregates = (db: typeof f.database.db) =>
+    const countAggregates = (db: Parameters<typeof trackSqliteStatementExecutions>[0]) =>
       trackSqliteStatementExecutions(db, ["aggregate"], (sql) =>
         sql.includes('as "size_bytes"') && sql.includes("SUM(") ? "aggregate" : null,
       );
@@ -760,7 +760,7 @@ it.each([2, 600])("pins accounting to the reader snapshot (%i events)", async (l
     const opened = openOpenClawAgentDatabaseReadOnly({ agentId: "main", path: f.database.path });
     assert(opened.found);
     const reader = opened.database;
-    const observed = countAggregates(reader.db);
+    const observed = countAggregates(requireNativeSqliteDatabase(reader.db));
     const read = (receipt?: SessionTranscriptProjectionReceipt) =>
       withReceipt(receipt, () =>
         readProjection(reader, f.scope, (projection) =>
