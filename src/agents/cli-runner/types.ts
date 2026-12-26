@@ -71,6 +71,7 @@ export type RunCliAgentParams = Pick<
   | "chatId"
   | "bashElevated"
   | "toolsAllow"
+  | "toolProgressDetail"
   | "toolExecutionAllow"
   | "skillLibraryAuthoring"
   | "disableTrajectory"
