@@ -622,7 +622,7 @@ describe("last-known-good promotion after accepted writes", () => {
       const { configPath, io } = acceptedWriteFixture();
       const file = (name: string) => path.join(path.dirname(configPath), name);
       seedConfig(file("full.json5"), {
-        list: [{ id: "first" }],
+        entries: { main: { name: "first" } },
         defaults: { workspace: "./primary" },
       });
       seedConfig(file("empty.json5"), {});
@@ -634,7 +634,7 @@ describe("last-known-good promotion after accepted writes", () => {
       const verbose = JSON.stringify(config(before), null, 10);
       fs.writeFileSync(configPath, verbose);
       const healthy = await promoteCurrent(io);
-      expect(healthy.config.agents?.list?.[0]?.id).toBe("first");
+      expect(healthy.config.agents?.entries?.main?.name).toBe("first");
       const compact = JSON.stringify(config(after));
       expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(verbose) / 2);
       fs.writeFileSync(configPath, compact);
@@ -645,7 +645,7 @@ describe("last-known-good promotion after accepted writes", () => {
           healthy.config.agents?.defaults?.workspace,
         );
       } else {
-        expect(source.config.agents?.list?.[0]?.id).toBe(accepted ? "first" : undefined);
+        expect(source.config.agents?.entries?.main?.name).toBe(accepted ? "first" : undefined);
       }
       await expectPromotion(io, source, accepted);
       await expectRaw(`${configPath}.last-good`, accepted ? compact : verbose);
