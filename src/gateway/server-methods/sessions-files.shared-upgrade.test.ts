@@ -92,6 +92,12 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
         cfg.gateway!.roles!.definitions!.write!.scopes = ["operator.admin"];
       }
       setRuntimeConfigSnapshot(cfg);
+      const reader = first === "get" ? roleClient("view", "workspace-reader") : null;
+      if (reader) {
+        reader.connect.scopes = ["operator.sessions.read"];
+        reader.connId = "workspace-reader";
+        reader.connectionSignal = new AbortController().signal;
+      }
       const sessionKey = "agent:main:shared-files-upgrade";
       await upsertSessionEntryCore(
         { agentId: "main", sessionKey },
@@ -99,7 +105,7 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
       );
       const request = async (
         operation: "list" | "get" | "reveal",
-        client: GatewayRequestHandlerOptions["client"] = null,
+        client: GatewayRequestHandlerOptions["client"] = reader,
       ) => {
         const method = `sessions.files.${operation}`;
         const respond = vi.fn();
@@ -172,14 +178,7 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
       expect(
         vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps"),
       ).toHaveLength(1);
-      if (first === "get") {
-        const reader = roleClient("view", "workspace-reader");
-        reader.connect.scopes = ["operator.sessions.read"];
-        reader.connId = "workspace-reader";
-        reader.connectionSignal = new AbortController().signal;
-        expect(await request("get", reader)).toMatchObject({
-          file: { content: "existing shared work" },
-        });
+      if (reader) {
         const id = "b".repeat(64);
         await updateRegistry({
           containerName: "legacy-private",

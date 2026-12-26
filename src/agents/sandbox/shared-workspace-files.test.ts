@@ -409,7 +409,7 @@ it.runIf(Boolean(process.env.OPENCLAW_TEST_SANDBOX_BIND_ROOT))(
     await fs.writeFile(path.join(foreign, "content", "private.txt"), "private");
     await fs.writeFile(path.join(foreign, "mounted.txt"), "private file");
     await fs.writeFile(path.join(rootDir, "ordinary.txt"), "ordinary");
-    await fs.mkdir(path.join(rootDir, "destination"), { recursive: true });
+    await fs.mkdir(path.join(rootDir, "destination", "empty-child"), { recursive: true });
     await fs.writeFile(path.join(rootDir, "destination", "stay.txt"), "keep");
     const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
     await migrateSharedWorkspaceFiles(params);
