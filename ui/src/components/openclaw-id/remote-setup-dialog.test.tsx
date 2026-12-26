@@ -872,14 +872,6 @@ it("opens device approval and restores only reviewed schedules after confirmatio
   );
 });
 
-it("keeps a published but inactive address in progress until registration succeeds", async () => {
-  const { request } = open({ ...active, status: { state: "standby", reason: "held_elsewhere" } });
-  await shows("Another copy of this claw is running");
-  expect(request).not.toHaveBeenCalled();
-  await click("Refresh");
-  await shows("Remote access is ready");
-});
-
 const startingStatus: OpenClawIdStatusResult = {
   ...active,
   status: { state: "standby", reason: "checking" },
@@ -1019,8 +1011,20 @@ it("keeps checking while the Gateway is due to restart the tunnel", async () => 
   await shows("Remote access is ready");
 });
 
-it("offers Refresh at once when the tunnel won't restart by itself", async () => {
-  open({ ...active, status: { state: "on", tunnel: { state: "unavailable" } } });
+it("moves on by itself when this copy takes over the registration", async () => {
+  useWaitTimers();
+  open({ ...active, status: { state: "standby", reason: "held_elsewhere" } });
+  await shows("Another copy of this claw is running");
+  expect(refreshButton()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
+
+it.each([
+  { state: "unavailable" },
+  { state: "running", relayOnline: false, relayDenied: "not authorized" },
+])("offers Refresh at once when the tunnel can't recover by itself: $state", async (tunnel) => {
+  open({ ...active, status: { state: "on", tunnel } });
   await shows("isn’t ready yet");
   expect(refreshButton()).toBeDefined();
 });

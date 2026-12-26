@@ -97,7 +97,11 @@ function connecting({ status }: OpenClawIdStatusResult) {
   }
   switch (reason) {
     case "held_elsewhere":
-      return { failed: true, stopped: "openclawId.standbyHeldElsewhere" } as const;
+      return {
+        failed: false,
+        waiting: "openclawId.standbyHeldElsewhere",
+        stopped: "openclawId.standbyHeldElsewhere",
+      } as const;
     case "stale":
       return { failed: true, stopped: "openclawId.standbyStale" } as const;
     case "unreachable":
@@ -111,6 +115,7 @@ function connecting({ status }: OpenClawIdStatusResult) {
         failed:
           (state !== "on" && state !== "standby") ||
           (tunnel?.state === "unavailable" && tunnel.retryInMs === undefined) ||
+          Boolean(tunnel?.relayDenied) ||
           tunnel?.state === "key_refused",
         waiting: "openclawId.standbyChecking",
         stopped: "openclawId.remoteNotReady",
@@ -128,6 +133,7 @@ function progressKey(next: OpenClawIdStatusResult) {
     status.reason,
     status.tunnel?.state,
     status.tunnel?.relayOnline,
+    Boolean(status.tunnel?.relayDenied),
     status.tunnel?.retryInMs !== undefined,
     link.linked,
     pendingSetup?.bindingDigest,
