@@ -1,12 +1,21 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { resolveNodeNpm } from "./node-npm.js";
+import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 import { createNpmMetadataCommandRunner } from "./update-check-package-target.js";
 import { checkUpdateStatus } from "./update-check.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "./update-npm-prefix.js";
+
+vi.mock("./tmp-openclaw-dir.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./tmp-openclaw-dir.js")>();
+  return {
+    ...actual,
+    resolvePreferredOpenClawTmpDir: vi.fn(actual.resolvePreferredOpenClawTmpDir),
+  };
+});
 
 it("keeps existing npm debug logs", async () => {
   await withTestDir({ prefix: "openclaw-npm-logs-" }, async (dir) => {
@@ -58,6 +67,16 @@ it("keeps status checks out of a full custom npm log folder", async () => {
           packageManager: "npm",
           registry: { error: expect.stringContaining("ECONNREFUSED") },
         });
+        vi.mocked(resolvePreferredOpenClawTmpDir).mockImplementation(() => {
+          throw new Error("temp folder refused");
+        });
+        try {
+          expect(
+            await checkUpdateStatus({ root, includeRegistry: false, timeoutMs: 60_000 }),
+          ).toMatchObject({ installKind: "package", packageManager: "npm" });
+        } finally {
+          vi.mocked(resolvePreferredOpenClawTmpDir).mockRestore();
+        }
       },
     );
     expect((await fs.readdir(logs)).toSorted()).toEqual(seeded);

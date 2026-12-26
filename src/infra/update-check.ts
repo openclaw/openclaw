@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { devNull } from "node:os";
 import path from "node:path";
 import type { UpdateImmutableInstall } from "../../packages/gateway-protocol/src/schema/config.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
@@ -725,14 +726,12 @@ export async function checkUpdateStatus(params: {
   } else {
     const runCommand: CommandRunner = (argv, options) => {
       params.signal?.throwIfAborted();
-      return withInstallWorkspace("openclaw-update-check-", (logs) =>
-        runCommandWithTimeout(argv, {
-          ...options,
-          env: { ...options.env, npm_config_logs_dir: logs, NPM_CONFIG_LOGS_DIR: logs },
-          signal: params.signal,
-          killProcessTree: true,
-        }),
-      );
+      return runCommandWithTimeout(argv, {
+        ...options,
+        env: { ...options.env, npm_config_logs_dir: devNull, NPM_CONFIG_LOGS_DIR: devNull },
+        signal: params.signal,
+        killProcessTree: true,
+      });
     };
     const servingFrontend = await resolveServingPackageFrontend(root, timeoutMs, runCommand).catch(
       () => {
