@@ -157,7 +157,10 @@ function AppSidebarContent(
     owner.attentionQuestions,
     host,
     () => props.navigationVisible,
-    () => owner.sessionData.sidebarContinuation?.synchronize(true),
+    () => {
+      owner.sessionData.sidebarContinuation?.synchronize(true);
+      context.unreadBadge?.report(owner);
+    },
   );
   const scroll = (owner.scroll = createSidebarScroll(owner));
   const contextual = createMemo(() => {
@@ -489,6 +492,9 @@ function AppSidebarContent(
     },
     (alongside, previous) => {
       owner.sessionData.refreshPresentation();
+      owner.schedulePinWake(
+        owner.sessionData.sessionLineageVisible ? owner.sidebarZone() : undefined,
+      );
       owner.commitRender();
       owner.narrationLoader.sync();
       snapshot.capture();

@@ -26,7 +26,6 @@ import {
 } from "./app-sidebar-session-catalogs.ts";
 import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
 import {
-  sidebarPinnedSessionRows,
   sidebarSessionPagination,
   isListedInPinnedSection,
   type SidebarPinZone,
@@ -142,6 +141,7 @@ type SidebarPresentationHost = Pick<
   };
   pluginNavigation(): readonly ControlUiRegistration<ControlUiNavigationItem>[];
   sessionPinZone(): SidebarPinZone | undefined;
+  listedPinRows(zone: SidebarPinZone): SidebarRecentSession[];
   catalogSessionRows(): ReadonlyMap<string, SidebarRecentSession>;
   mainSessionRow(agentId: string): GatewaySessionRow | null;
   sessionNavigationAgentId(session: Pick<SidebarRecentSession, "key" | "agentId">): string;
@@ -259,10 +259,7 @@ export class SidebarSessionProjection {
       railRows,
       sessionsVisible &&
         host.collapsedSessionSections.has("pinned") &&
-        (zone
-          ? sidebarPinnedSessionRows(zone, context?.sessions.archiveVisibility, host.gatewayPinTime)
-              .length
-          : 0),
+        (zone ? host.listedPinRows(zone).length : 0),
       host.connected,
       this.#helloPresentation.readRevision(
         () => [context?.gateway.snapshot.hello, context?.gateway.snapshot.pluginCapabilities],

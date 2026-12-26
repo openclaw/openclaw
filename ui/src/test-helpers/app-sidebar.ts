@@ -38,6 +38,7 @@ import { createSessionArchiveState } from "../lib/sessions/session-archive-state
 import { createSessionState as emptySessionState } from "../lib/sessions/session-capability.ts";
 import type { SessionRequestClient } from "../lib/sessions/session-capability.ts";
 import { createSessionRowProvenance } from "../lib/sessions/session-row-provenance.ts";
+import type { SessionListScope } from "../lib/sessions/session-types.ts";
 import { createSidebarContextLifecycle } from "./app-sidebar-context-lifecycle.ts";
 import { seedSidebarEveryonePreference } from "./app-sidebar-setup.ts";
 import { createApplicationGatewaySnapshot } from "./application-context-fixtures.ts";
@@ -354,6 +355,8 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       }
       return scopedSessions!.listSnapshot(scope);
     },
+    setBackgroundLists: (scopes: readonly SessionListScope[]) =>
+      scopedSessions!.setBackgroundLists(scopes),
     setNavigationRosterVisible: (visible: boolean) =>
       scopedSessions!.setNavigationRosterVisible(visible),
     subscribeList: (...args: Parameters<SessionCapability["subscribeList"]>) =>

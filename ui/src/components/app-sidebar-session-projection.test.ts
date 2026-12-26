@@ -4,7 +4,10 @@ import { runningRow as makeRunningRow } from "../test-helpers/app-sidebar-sessio
 import { sidebarVisibleRowsInOrder } from "./app-sidebar-personal-navigation.ts";
 import { markSidebarRoute, NO_SIDEBAR_ROUTE_SELECTION } from "./app-sidebar-route-selection.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
-import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
+import {
+  sidebarPinnedSessionRows,
+  type SidebarRecentSession,
+} from "./app-sidebar-session-types.ts";
 import { snapshotSections } from "./sidebar-snapshot-model.ts";
 
 type ProjectionInput = Parameters<SidebarSessionProjection["project"]>[0];
@@ -177,12 +180,8 @@ describe("SidebarSessionProjection personal pins", () => {
     };
     const visibility = {
       collapsedSessionSections: new Set<string>(),
-      sessionDataContext: {
-        sessions: {
-          archiveVisibility: (key: string) =>
-            key === "pending" ? ("pending" as const) : undefined,
-        },
-      },
+      listedPinRows: (pins: typeof zone) =>
+        sidebarPinnedSessionRows(pins, (key) => (key === "pending" ? "pending" : undefined)),
     };
     expect(sidebarVisibleRowsInOrder(zone, [plain], visibility)).toEqual([pin, plain]);
     expect(

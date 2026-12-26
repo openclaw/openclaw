@@ -1,7 +1,9 @@
 /* @vitest-environment jsdom */
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { ApplicationGatewaySnapshot } from "../app/context.ts";
+import { startNativeGatewayHealthReporting } from "../app/native-gateway-health.runtime.ts";
 import {
   click,
   rowLink,
@@ -22,6 +24,7 @@ import {
 } from "../test-helpers/gateway-methods.ts";
 import { menuItemLabels } from "../test-helpers/session-menu.ts";
 import { storeSidebarSessionOwnerFilter } from "./app-sidebar-session-types.ts";
+import { getAppSidebarOwner } from "./app-sidebar.tsx";
 import { setSessionsStatusFilter } from "./session-organizer-menu.runtime.ts";
 
 const wakeAt = 100_000;
@@ -216,6 +219,41 @@ it.each([false, true])(
     expect(reads()).toBe(beforeWake + (stall ? 2 : 1));
   },
 );
+
+it("counts a late unread pin outside the Archived query when it wakes while the sidebar is hidden", async () => {
+  Reflect.set(window, "__OPENCLAW_NATIVE_UNREAD_BADGE__", true);
+  onTestFinished(() => {
+    Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_UNREAD_BADGE__");
+  });
+  const { sidebar, sessions, result } = await mount(wakeAt + 60_000);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  onTestFinished(startNativeGatewayHealthReporting(owner.sessionDataContext));
+  const unread = () => Reflect.get(window, "__OPENCLAW_NATIVE_GATEWAY_HEALTH__").unreadSessions;
+  const late = { ...row("late", wakeAt), unread: true };
+  let ts = wakeAt - 1_000;
+  const describe = createDeferred<{ session: typeof late }>();
+  vi.spyOn(sessions.sessions, "describe").mockImplementation(() => describe.promise);
+  sessions.list.mockImplementation(async (query) =>
+    query?.archivedFilter === "archived"
+      ? { ...result, ts, sessions: [{ ...row("archived"), archived: true }], count: 1 }
+      : sessions.sessions.state.result,
+  );
+  sidebar.sidebarEntries = entries(late);
+  setSessionsStatusFilter(sidebar.sessionOrganizer, "archived");
+  await vi.advanceTimersByTimeAsync(0);
+  await settleRoster(sidebar);
+  sidebar.navigationVisible = false;
+  await settleRoster(sidebar);
+  describe.resolve({ session: late });
+  await vi.advanceTimersByTimeAsync(100);
+  await settleRoster(sidebar);
+  expect(owner.reconciledSidebarZone().sessionRows.has(late.key)).toBe(true);
+  expect(unread()).toBeUndefined();
+  ts = wakeAt;
+  await vi.advanceTimersByTimeAsync(1_100);
+  await settleRoster(sidebar);
+  expect(unread()).toBe(1);
+});
 
 it.each([
   { name: "profileless", connection: { hello: negotiated, selfUser: null } },

@@ -70,6 +70,7 @@ function fixture(initialAgentId = "main", mode: "chip" | "roster" = "roster") {
   const foreground = { foregroundReady: true };
   const host: Parameters<typeof createSidebarSnapshot>[0] = {
     hostElement: document.createElement("aside"),
+    isConnected: true,
     get sidebarAgentsMode() {
       return sidebarMode;
     },
@@ -459,8 +460,11 @@ describe("sidebar snapshot lifecycle", () => {
       button.addEventListener("click", clicked);
       button.click();
       expect(clicked).toHaveReturnedWith(model);
+      const report = vi.fn(() => expect(test.host.sidebarSnapshot).toBeNull());
+      test.host.sessionDataContext!.unreadBadge = { active: true, report };
       await vi.advanceTimersByTimeAsync(0);
       expect(test.host.sidebarSnapshot).toBeNull();
+      expect(report).toHaveBeenCalledExactlyOnceWith(test.host);
       expect(cancelIdle).toHaveBeenCalledWith(2);
     },
   );

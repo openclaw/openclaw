@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
+import { startNativeGatewayHealthReporting } from "../app/native-gateway-health.runtime.ts";
 import type { ApplicationOverlaySnapshot } from "../app/overlays-types.ts";
 import * as sessionRename from "../lib/session-rename.ts";
 import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
@@ -97,7 +98,21 @@ const session = (name: string, fields: Partial<GatewaySessionRow> = {}): Gateway
 
 const createQuestionClient = () => createTestGatewayClient(vi.fn(async () => ({ questions: [] })));
 
-async function mount(rows: GatewaySessionRow[]) {
+function startBadgeReporting(
+  context: Parameters<typeof startNativeGatewayHealthReporting>[0],
+): () => void {
+  Reflect.set(window, "__OPENCLAW_NATIVE_UNREAD_BADGE__", true);
+  const stop = startNativeGatewayHealthReporting(context);
+  return () => {
+    stop();
+    Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_UNREAD_BADGE__");
+  };
+}
+
+async function mount(
+  rows: GatewaySessionRow[],
+  prepare?: (context: ReturnType<typeof createContext>) => void,
+) {
   const sessions = createSessionsHarness("main", []);
   const publish = (next: GatewaySessionRow[]) =>
     sessions.publishList({
@@ -115,6 +130,7 @@ async function mount(rows: GatewaySessionRow[]) {
     sessions.sessions,
     makeBootRoster({ agents: [{ id: "main" }, { id: "work" }] }),
   );
+  prepare?.(context);
   const overlayListeners = new Set<(snapshot: ApplicationOverlaySnapshot) => void>();
   context.overlays.subscribe = (listener) => {
     overlayListeners.add(listener);
@@ -830,6 +846,90 @@ describe("sidebar projection memo", () => {
       expect(row(rows[39]!.key)).not.toBeNull();
     },
   );
+
+  it("keeps the All agents Dock count while Sessions is hidden", async () => {
+    const { sidebar } = await mountRoster(undefined, undefined, undefined, [
+      rosterHome("main", Date.now()),
+      rosterHome("working", Date.now(), { unread: true }),
+    ]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const stop = startBadgeReporting(owner.sessionDataContext);
+    onTestFinished(stop);
+    sidebar.sidebarAgentsMode = "roster";
+    await settleRoster(sidebar);
+    const unread = () => Reflect.get(window, "__OPENCLAW_NATIVE_GATEWAY_HEALTH__").unreadSessions;
+    await waitForSolid(() => expect(unread()).toBe(1));
+    for (const hidden of [{ navigationView: "online" }, { navigationVisible: false }]) {
+      Object.assign(sidebar, hidden);
+      await settleRoster(sidebar);
+      owner.sessionData.requestSessionDataUpdate();
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
+      expect(owner.sessionData.rosterSnapshot).toBeDefined();
+      expect(unread()).toBe(1);
+    }
+    Reflect.set(window, "__OPENCLAW_NATIVE_UNREAD_BADGE__", false);
+    window.dispatchEvent(new Event("openclaw:native-unread-badge-changed"));
+    expect(owner.sessionData.rosterSnapshot).toBeUndefined();
+  });
+
+  it.each(["loaded", "off-page"])(
+    "counts one %s pin in the Dock when its snooze ends with the sidebar hidden",
+    async (place) => {
+      vi.useFakeTimers({
+        toFake: ["Date", "setTimeout", "clearTimeout"],
+        shouldAdvanceTime: true,
+      });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const pin = session("pin", { unread: true, snoozedUntil: Date.now() + 3_600_000 });
+      const { sidebar, sessions } = await mount(place === "loaded" ? [pin] : [session("plain")]);
+      vi.spyOn(sessions.sessions, "describe").mockResolvedValue({ session: pin });
+      const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      onTestFinished(startBadgeReporting(owner.sessionDataContext));
+      const unread = () => Reflect.get(window, "__OPENCLAW_NATIVE_GATEWAY_HEALTH__").unreadSessions;
+      await update(sidebar, { sidebarEntries: [`session:${pin.key}`] });
+      await vi.waitFor(() =>
+        expect(owner.reconciledSidebarZone().sessionRows.has(pin.key)).toBe(true),
+      );
+      await update(sidebar, { navigationVisible: false });
+      expect(unread()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(3_600_001);
+      await vi.waitFor(() => expect(unread()).toBe(1));
+    },
+  );
+
+  it("refreshes the Dock count when the sidebar view changes without new session data", async () => {
+    const { sidebar } = await mount([session("first", { unread: true })]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    onTestFinished(startBadgeReporting(owner.sessionDataContext));
+    const dataUpdate = vi.spyOn(owner.sessionData, "requestSessionDataUpdate");
+    owner.invalidate();
+    const unread = () => Reflect.get(window, "__OPENCLAW_NATIVE_GATEWAY_HEALTH__").unreadSessions;
+    await waitForSolid(() => expect(unread()).toBe(1));
+    expect(dataUpdate).not.toHaveBeenCalled();
+  });
+
+  it("updates the Dock for remote reads with the sessions panel hidden", async () => {
+    const first = session("first", { unread: true });
+    const second = session("second", { unread: true });
+    let stop: (() => void) | undefined;
+    onTestFinished(() => stop?.());
+    const { sidebar, publish } = await mount([first, second], (context) => {
+      stop = startBadgeReporting(context);
+    });
+    const unread = () => Reflect.get(window, "__OPENCLAW_NATIVE_GATEWAY_HEALTH__").unreadSessions;
+    await waitForSolid(() => expect(unread()).toBe(2));
+    await update(sidebar, { navigationView: "online" });
+    const read = { ...first, unread: false };
+    publish([read, second]);
+    await waitForSolid(() => expect(unread()).toBe(1));
+    await update(sidebar, { navigationVisible: false });
+    publish([read, { ...second, unread: false }]);
+    await waitForSolid(() => expect(unread()).toBeUndefined());
+  });
 
   it("keeps the shared zone parked while navigation is hidden", async () => {
     const rows = [session("first"), session("second")];

@@ -26,12 +26,11 @@ import {
   matchesSidebarSessionOwner,
 } from "./app-sidebar-session-ownership.ts";
 import type { projectSessionTree } from "./app-sidebar-session-tree.ts";
-import {
-  sidebarPinnedSessionRows,
-  type SidebarRecentSession,
-  type SidebarPinZone,
-  type SidebarSavedPinTime,
-  type SidebarSessionStatusFilter,
+import type {
+  SidebarRecentSession,
+  SidebarPinZone,
+  SidebarSavedPinTime,
+  SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 import type { SessionOwnerFilter } from "./session-owner-filter.ts";
@@ -592,18 +591,9 @@ export function sidebarVisibleRowsInOrder(
   visibleRows: SidebarRecentSession[],
   host: {
     readonly collapsedSessionSections: ReadonlySet<string>;
-    readonly gatewayPinTime?: number;
-    readonly sessionDataContext?: {
-      sessions: Pick<ApplicationContext["sessions"], "archiveVisibility">;
-    };
+    listedPinRows(zone: SidebarPinZone): SidebarRecentSession[];
   },
 ): SidebarRecentSession[] {
-  const pins = host.collapsedSessionSections.has("pinned")
-    ? []
-    : sidebarPinnedSessionRows(
-        zone,
-        (key) => host.sessionDataContext?.sessions.archiveVisibility(key),
-        host.gatewayPinTime,
-      );
+  const pins = host.collapsedSessionSections.has("pinned") ? [] : host.listedPinRows(zone);
   return [...pins, ...visibleRows];
 }

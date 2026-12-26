@@ -131,6 +131,23 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     return this.loadingRoster === "failed";
   }
 
+  /** The lists behind the sidebar's rows: the roster or agent list, its later pages and children. */
+  get rowListQueries(): readonly SessionListScope[] {
+    const query =
+      this.inputs.sidebarAgentsMode === "roster"
+        ? this.roster?.listQuery
+        : this.sessionListQuery(this.inputs.expandedAgentId());
+    const children = Array.from(this.childSessionQueries.values(), ({ scope }) => scope);
+    return [query, this.sidebarContinuation?.scope, ...children].filter(
+      (scope) => scope !== undefined,
+    );
+  }
+
+  /** Lets All agents read its first list behind another app; that list must already be admitted. */
+  setRosterBackground(active: boolean) {
+    this.roster?.setBackground(active);
+  }
+
   get rosterSnapshot() {
     return this.roster?.snapshot;
   }
@@ -272,7 +289,11 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     if (roster) {
       publishSidebarSessionList(this, { ...roster, agentId: null });
     }
-    if (!this.active || !this.inputs.navigationVisible || this.renderFrame !== undefined) {
+    if (!this.active) {
+      return;
+    }
+    this.context.unreadBadge?.report(this.inputs);
+    if (!this.inputs.navigationVisible || this.renderFrame !== undefined) {
       return;
     }
     const publish = () => {
@@ -326,7 +347,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       return;
     }
     this.synchronizeOwnerSessionCounts();
-    const showRoster = this.inputs.sidebarAgentsMode === "roster" && this.sessionLineageVisible;
+    const showRoster =
+      this.inputs.sidebarAgentsMode === "roster" &&
+      (this.sessionLineageVisible || this.context.unreadBadge?.active === true);
     if (!showRoster) {
       this.loadingRoster = undefined;
     } else if (!this.readRoster && !this.loadingRoster) {
@@ -338,6 +361,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.sidebarContinuation?.dispose();
       this.stopRoster?.();
       this.roster?.setInvolvingMe(false);
+      this.roster?.setBackground(false);
       this.roster = roster;
       this.stopRoster = roster?.subscribe(this.requestSessionDataUpdate);
       this.updateSessions(this.context.sessions);
@@ -425,6 +449,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.stopChipUnread?.();
     this.stopChipUnread = undefined;
     this.roster?.setInvolvingMe(false);
+    this.roster?.setBackground(false);
     this.roster = undefined;
     this.loadingRoster = undefined;
     if (retainOwner) {

@@ -26,7 +26,6 @@ export async function startNativeCapabilities(
       };
     };
   };
-  const gateway = context.gateway;
   const handlers = nativeWindow.webkit?.messageHandlers;
   const capabilities: NativeCapabilities = {
     conversation: null,
@@ -68,7 +67,7 @@ export async function startNativeCapabilities(
       const { startNativeGatewayHealthReporting } =
         await import("./native-gateway-health.runtime.ts");
       if (!lifecycle.signal.aborted) {
-        return startNativeGatewayHealthReporting(gateway);
+        return startNativeGatewayHealthReporting(context);
       }
       return undefined;
     });

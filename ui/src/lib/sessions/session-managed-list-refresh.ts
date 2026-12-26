@@ -117,7 +117,7 @@ export function createSessionManagedListRefresh(
       "accept" | "stageObservedRows" | "mergeRows" | "rowRevision"
     >;
     nextRevision: () => number;
-    isPageActive: () => boolean;
+    isPageActive: (entry?: ManagedSessionList) => boolean;
     publishPrimary: (result: SessionsListResult | null) => void;
     release: (entry: ManagedSessionList) => void;
     primary: {
@@ -147,7 +147,7 @@ export function createSessionManagedListRefresh(
     ownsManagedRead(read) &&
     (!read.params.pageSize ||
       (read.generation === read.entry.readGeneration &&
-        isPageActive() &&
+        isPageActive(read.entry) &&
         read.entry.listeners.size > 0));
 
   const acceptManaged = (
@@ -353,7 +353,7 @@ export function createSessionManagedListRefresh(
       const managed = read.managed;
       if (managed) {
         const queued = entry.queued;
-        if (readIsCurrent(read) && isPageActive() && queued && !queued.background) {
+        if (readIsCurrent(read) && isPageActive(entry) && queued && !queued.background) {
           entry.queued = null;
           admit(entry, queued, managed.completion);
         } else {
@@ -361,7 +361,7 @@ export function createSessionManagedListRefresh(
             entry.pending = null;
           }
           managed.completion.resolve();
-          if (queued?.background && readIsCurrent(read) && isPageActive()) {
+          if (queued?.background && readIsCurrent(read) && isPageActive(entry)) {
             entry.coordinator.schedule();
           }
         }
@@ -659,7 +659,7 @@ export function createSessionManagedListRefresh(
       }
       return host.background(entry, async () => {
         if (isCurrent() && managedLists.get(entry.key) === entry && entry.listeners.size > 0) {
-          if (!isPageActive()) {
+          if (!isPageActive(entry)) {
             entry.coordinator.setActive(false, true);
             return;
           }

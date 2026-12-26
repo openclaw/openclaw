@@ -145,6 +145,33 @@ it("reauthorizes the expanded window before Load More and withdraws it on failur
   expect(owner.sessionCatalogs[0]?.hosts[0]?.nextCursor).toBe("still-more");
 });
 
+it.each([true, false])(
+  "reports a host update outside Sessions only to the window that owns the badge (%s)",
+  async (active) => {
+    const list = createDeferred<ReturnType<typeof fresh>>();
+    const request = createGatewayRequestMock()
+      .mockResolvedValueOnce(fresh(["unread"]))
+      .mockReturnValueOnce(list.promise);
+    const { owner, gateway, sidebar } = await mountTab(request);
+    const report = vi.fn();
+    owner.context.unreadBadge = { active, report };
+    sidebar.navigationView = "online";
+    await settleLitElement(sidebar);
+    const refresh = owner.refreshSessionCatalogs();
+    await vi.advanceTimersByTimeAsync(0);
+    report.mockClear();
+    gateway.publishEvent("sessions.catalog.host", {
+      agentId: "main",
+      progressId: (request.mock.calls[1]![1] as { progressId: string }).progressId,
+      catalog: fresh(["other"]).catalogs[0],
+    });
+    expectRows(owner, ["other"]);
+    expect(report).toHaveBeenCalledTimes(active ? 1 : 0);
+    list.resolve(fresh(["other"]));
+    await refresh;
+  },
+);
+
 it("replays an expanded window when a fresh host arrives after the aggregate response", async () => {
   const pendingPage = fresh([]);
   pendingPage.catalogs[0]!.hosts[0]!.pending = true;
