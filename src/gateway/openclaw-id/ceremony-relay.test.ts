@@ -47,7 +47,12 @@ it.each([
     const body = JSON.parse(init.body);
     bodies.push(body);
     return "reason" in body
-      ? new Response("Bad Request", { status: 400 })
+      ? new Response(
+          new ReadableStream({
+            start: (stream) => stream.error(new Error("cut off")),
+          }),
+          { status: 400 },
+        )
       : new Response(null, { status: 204 });
   });
   await relay.postResult("claw", "holder", "request", result, new AbortController().signal);

@@ -354,10 +354,6 @@ export function createDeviceEnrollment(inputs: {
           await refuse(item, entry?.refusal ?? "request_changed");
           return;
         }
-        if (!subject) {
-          await refuse(item, "not_available");
-          return;
-        }
         await serveOne(item);
       }
       async function serveOne(item: (typeof items)[number]): Promise<void> {

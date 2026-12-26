@@ -82,10 +82,13 @@ export function createCeremonyRelay(
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     });
+    if (!response.ok) {
+      // Only the status of a failed call is used, so its body is dropped unread.
+      void response.body?.cancel().catch(() => {});
+      return { status: response.status, json: null };
+    }
     const text = await response.text();
-    // Only the status of a failed call is used, and its body may not be JSON.
-    const json: unknown = response.ok && text ? JSON.parse(text) : null;
-    return { status: response.status, json };
+    return { status: response.status, json: text ? (JSON.parse(text) as unknown) : null };
   }
   function expect(result: { status: number; json: unknown }, ok: number[], what: string) {
     if (!ok.includes(result.status)) {

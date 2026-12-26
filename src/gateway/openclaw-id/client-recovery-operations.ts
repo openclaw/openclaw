@@ -595,8 +595,6 @@ export function createClientRecoveryOperations(owner: {
         }
         if (
           !subject ||
-          !availablePeer(trust, peerKey) ||
-          !available(trust, keys.mlDsa87, keys.ed25519) ||
           (askOwner && (method !== "approval" || subject.registration.role !== "member"))
         ) {
           return { refusal: "not_available" };
@@ -606,6 +604,10 @@ export function createClientRecoveryOperations(owner: {
         }
         if (method === "kit" && !subject.registration.recoveryKey) {
           return { refusal: "no_recovery_kit" };
+        }
+        // Checked last, so a blocked account can't learn whether someone else holds these keys.
+        if (!availablePeer(trust, peerKey) || !available(trust, keys.mlDsa87, keys.ed25519)) {
+          return { refusal: "not_available" };
         }
         const pending = prepareClientRecovery(
           readAttempt(trust, connection, subject).authority,

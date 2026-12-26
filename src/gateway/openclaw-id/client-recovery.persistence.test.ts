@@ -3559,6 +3559,9 @@ it("refuses a member device past the grant limit without changing durable author
     expect(await why("member")).toBe("device_limit");
     expect(await why("member", peerKey)).toBe("already_set_up");
     expect(await why("member", peer(73), keys)).toBe("already_set_up");
+    // A blocked account gets the same answer whether or not someone else holds these keys.
+    const owned = before!.client_trust!.subjects[0]!.registration.recoveryKey!;
+    expect(await why("member", peer(73), { ...signer.keys, mlDsa87: owned })).toBe("device_limit");
     // Another account learns nothing about the device that holds this key.
     expect(await why("owner", peerKey)).toBe("not_available");
     expect(await why("stranger", peerKey)).toBe("not_available");

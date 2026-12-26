@@ -181,7 +181,9 @@ const answers = (postResult: { mock: { calls: unknown[][] } }) =>
 it("answers a setup request it cannot start with the reason, and still serves the next one", async () => {
   const { enrollment, relay, postResult, decide, ask, item } = restartedAfterCommit();
   ask();
-  decide.mockResolvedValue({ refusal: "device_limit" });
+  decide
+    .mockResolvedValueOnce({ refusal: "not_available" })
+    .mockResolvedValueOnce({ refusal: "device_limit" });
   const stranger = { ...item, requestId: "stranger", accountId: "stranger" };
   relay.listEnrollments = async () => [stranger, item];
   await enrollment.serve(signal);
@@ -325,4 +327,13 @@ it("never refuses a challenge whose reply was lost", async () => {
   await enrollment.serve(signal);
   expect(postResult).not.toHaveBeenCalled();
   expect(readProof).toHaveBeenCalledOnce();
+});
+
+it("keeps a request open when its account is unknown and the Gateway isn't ready", async () => {
+  const { enrollment, trust, postResult, decide, ask } = restartedAfterCommit();
+  ask();
+  trust.subjects = [];
+  await enrollment.serve(signal);
+  expect(decide).toHaveBeenCalledOnce();
+  expect(postResult).not.toHaveBeenCalled();
 });
