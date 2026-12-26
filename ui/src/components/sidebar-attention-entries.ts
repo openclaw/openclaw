@@ -18,6 +18,8 @@ type SidebarInboxEntryBase<
   dismissal: SidebarAttentionDismissal | null;
   requiresAction: boolean;
   severity: Severity;
+  group?: { key: string; label?: (count: number) => string };
+  members?: readonly SidebarInboxEntry[];
 };
 
 export type SidebarAttentionItem = SidebarInboxEntryBase<"system" | "approvals"> & {
@@ -83,6 +85,12 @@ export function isIncognitoInboxEntry(entry: SidebarInboxEntry): boolean {
   return keys.some((key) => isIncognitoSessionKey(key));
 }
 
+function inboxGroupKey(entry: SidebarInboxEntry): string | null {
+  return entry.group
+    ? JSON.stringify([entry.type, entry.type === "attention" ? entry.kind : null, entry.group.key])
+    : null;
+}
+
 export function inboxEntryIdentity(
   entry: SidebarInboxEntry,
   connectionRevision: number,
@@ -108,6 +116,48 @@ export function inboxEntryIdentity(
       return entry.type;
   }
   return entry satisfies never;
+}
+
+export function sidebarInboxEntryMembers(entry: SidebarInboxEntry): readonly SidebarInboxEntry[] {
+  return entry.members ?? [entry];
+}
+
+export function sidebarInboxEntryDismissals(entry: SidebarInboxEntry): SidebarAttentionDismissal[] {
+  return sidebarInboxEntryMembers(entry).flatMap((member) =>
+    member.dismissal ? [member.dismissal] : [],
+  );
+}
+
+export function groupSidebarInboxEntries(
+  entries: readonly SidebarInboxEntry[],
+): SidebarInboxEntry[] {
+  const groups = new Map<string, { head: SidebarInboxEntry; members: SidebarInboxEntry[] }>();
+  const rows: Array<{ head: SidebarInboxEntry; members: SidebarInboxEntry[] }> = [];
+  for (const entry of entries) {
+    const key = inboxGroupKey(entry);
+    const group = key ? groups.get(key) : undefined;
+    if (group) {
+      group.members.push(entry);
+      continue;
+    }
+    const row = { head: entry, members: [entry] };
+    rows.push(row);
+    if (key) {
+      groups.set(key, row);
+    }
+  }
+  const grouped: SidebarInboxEntry[] = [];
+  for (const { head, members } of rows) {
+    const label = members.length > 1 ? head.group?.label?.(members.length) : undefined;
+    grouped.push(
+      members.length === 1
+        ? head
+        : head.type === "attention" && label
+          ? { ...head, label, members }
+          : { ...head, members },
+    );
+  }
+  return grouped;
 }
 
 const SEEN_ATTENTION_KINDS: ReadonlySet<SidebarAttentionItem["kind"]> = new Set([
@@ -136,8 +186,13 @@ export function inboxSeenId(entry: SidebarInboxEntry): string | null {
 }
 
 export function isNewInboxEntry(entry: SidebarInboxEntry, seen: ReadonlySet<string>): boolean {
-  const id = inboxSeenId(entry);
-  return entry.requiresAction && (id === null || !seen.has(id));
+  return (
+    entry.requiresAction &&
+    sidebarInboxEntryMembers(entry).some((member) => {
+      const id = inboxSeenId(member);
+      return id === null || !seen.has(id);
+    })
+  );
 }
 
 export function newInboxCount(

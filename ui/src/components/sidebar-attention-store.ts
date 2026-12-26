@@ -49,6 +49,8 @@ import {
 } from "./sidebar-attention-dismissals.ts";
 import {
   buildSidebarInboxEntries,
+  groupSidebarInboxEntries,
+  sidebarInboxEntryMembers,
   type SidebarAttentionItem,
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
@@ -255,13 +257,16 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   get entries(): readonly SidebarInboxEntry[] {
-    return this.#buildEntries().filter(
-      (entry) =>
-        !entry.dismissal ||
-        (!isSidebarAttentionDismissed(this.#dismissed, entry.dismissal) &&
-          !(
-            entry.dismissal.kind === "outbox" && this.#reviewedOutbox.has(entry.dismissal.signature)
-          )),
+    return groupSidebarInboxEntries(
+      this.#buildEntries().filter(
+        (entry) =>
+          !entry.dismissal ||
+          (!isSidebarAttentionDismissed(this.#dismissed, entry.dismissal) &&
+            !(
+              entry.dismissal.kind === "outbox" &&
+              this.#reviewedOutbox.has(entry.dismissal.signature)
+            )),
+      ),
     );
   }
 
@@ -270,7 +275,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   markSeen(): void {
-    this.#seen?.markSeen(this.entries);
+    this.#seen?.markSeen(this.entries.flatMap(sidebarInboxEntryMembers));
   }
 
   get reefReviews() {
@@ -422,15 +427,23 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       }
     }
     for (const review of state.reefReviews ?? []) {
+      const inbound = review.direction === "inbound";
       items.push({
         ...approval,
         kind: "reefReview",
         icon: "messageSquare",
         signature: review.id,
-        label: t(
-          review.direction === "inbound" ? "attention.reefInbound" : "attention.reefOutbound",
-          { peer: review.peer },
-        ),
+        label: t(inbound ? "attention.reefInbound" : "attention.reefOutbound", {
+          peer: review.peer,
+        }),
+        group: {
+          key: JSON.stringify([review.direction, review.peer]),
+          label: (count) =>
+            t(inbound ? "attention.reefInboundGroup" : "attention.reefOutboundGroup", {
+              count: String(count),
+              peer: review.peer,
+            }),
+        },
         action: {
           kind: "navigate",
           routeId: "channels",
@@ -469,6 +482,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
           },
           requiresAction: true,
           severity: item.held ? ("warning" as const) : ("error" as const),
+          group: {
+            key: JSON.stringify([item.agentId, item.sessionKey, item.held, item.command]),
+          },
         }),
       ) ?? [];
     const overlay = this.sources.overlays.snapshot;

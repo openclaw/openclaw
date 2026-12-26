@@ -32,6 +32,8 @@ import {
 import {
   inboxSeenId,
   isNewInboxEntry,
+  sidebarInboxEntryDismissals,
+  sidebarInboxEntryMembers,
   sidebarInboxTabCounts,
 } from "./sidebar-attention-entries.ts";
 import {
@@ -1688,15 +1690,18 @@ describe("sidebar attention source publication", () => {
       sendState: "held" as const,
       sendRunId: "run-review",
     };
-    expect(
-      admitStoredChatComposerQueueItemResult(
-        host,
-        captureChatOutboxAdmission(host, host.sessionKey),
-        row,
-      ),
-    ).toBe("admitted");
+    for (const item of [row, { ...row, id: "local-review-2", createdAt: 2 }]) {
+      expect(
+        admitStoredChatComposerQueueItemResult(
+          host,
+          captureChatOutboxAdmission(host, host.sessionKey),
+          item,
+        ),
+      ).toBe("admitted");
+    }
     const storedOutboxes = listStoredChatOutboxes(host);
-    const storedRow = storedOutboxes[0]?.queue[0];
+    const storedRows = storedOutboxes[0]?.queue ?? [];
+    const storedRow = storedRows[0];
     expect(storedRow).toMatchObject({
       id: row.id,
       text: row.text,
@@ -1709,8 +1714,8 @@ describe("sidebar attention source publication", () => {
       expect(store?.entries.map((entry) => entry.type)).toEqual(["outbox", "attention"]),
     );
     const hello = harness.gateway.snapshot.hello;
-    const dismissal = store.entries[0]?.dismissal;
-    expect(dismissal?.kind).toBe("outbox");
+    const dismissals = sidebarInboxEntryDismissals(store.entries[0]!);
+    expect(dismissals.map(({ kind }) => kind)).toEqual(["outbox", "outbox"]);
     expect(JSON.stringify(store.entries[0])).not.toContain("private submission");
     harness.update({ phase: "reconnecting", hello: null });
     const calls = request.mock.calls.length;
@@ -1719,17 +1724,84 @@ describe("sidebar attention source publication", () => {
       all: 2,
       system: 2,
     });
-    store.dismiss(dismissal!);
+    store.dismiss(dismissals[0]!);
+    expect(store.entries.map((entry) => entry.type)).toEqual(["outbox", "attention"]);
+    expect(store.entries[0]?.members).toBeUndefined();
+    store.dismiss(dismissals[1]!);
     expect(store.entries.map((entry) => entry.type)).toEqual(["attention"]);
     expect(request.mock.calls).toHaveLength(calls);
     harness.update({ phase: "connected", hello });
     expect(store.entries.some((entry) => entry.type === "outbox")).toBe(false);
     expect(listStoredChatOutboxes(host)).toEqual(storedOutboxes);
     expect(
-      updateStoredChatComposerQueueItems(host, host.sessionKey, [
-        { expected: storedRow!, next: null },
-      ]),
+      updateStoredChatComposerQueueItems(
+        host,
+        host.sessionKey,
+        storedRows.map((expected) => ({ expected, next: null })),
+      ),
     ).toBe("committed");
     expect(store.entries.map((entry) => entry.type)).toEqual(["attention"]);
+  });
+  it("collapses held Reef messages into one row per person and direction", async () => {
+    const review = (id: string, direction: string, peer = "mira") => ({
+      id,
+      direction,
+      peer,
+      reason: "Held",
+    });
+    const reviews = [
+      ...[1, 2, 3, 4].map((index) => review(`to-mira-${index}`, "outbound")),
+      review("from-mira", "inbound"),
+      review("to-nora", "outbound", "nora"),
+    ];
+    const request = respond({
+      "cron.list": () => cronPage(),
+      "models.authStatus": () => emptyAuth(),
+      "reef.reviews.list": () => reviews,
+      "channels.pairing.list": () => ({
+        accounts: [],
+        requests: [],
+        commandOwnerConfigured: true,
+        limits: { pendingPerAccount: 3, ttlMs: 60_000 },
+      }),
+    });
+    const harness = gateway(request);
+    harness.update({
+      hello: {
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: ["reef.reviews.list"] },
+      } as NonNullable<typeof harness.gateway.snapshot.hello>,
+    });
+    const { createChannelCapability } = await import("../lib/channels/index.ts");
+    const channels = createChannelCapability(harness.gateway);
+    store = createStore(
+      harness.gateway,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => channels,
+    );
+    store.activate(SidebarAttentionStoreOwner);
+    await waitLabels(
+      "4 messages to @mira need review",
+      "Review message from @mira",
+      "Review message to @nora",
+    );
+    const [group] = store.entries;
+    expect(
+      sidebarInboxEntryMembers(group!).map(
+        (entry) => entry.type === "attention" && entry.signature,
+      ),
+    ).toEqual(["to-mira-1", "to-mira-2", "to-mira-3", "to-mira-4"]);
+    expect(group).toMatchObject({
+      action: { routeId: "channels", hash: "#channelsPage.reefReviews.to-mira-1" },
+    });
+    expect(sidebarInboxTabCounts(store.entries)).toMatchObject({ all: 3, approvals: 3 });
+    const seen = new Set(sidebarInboxEntryMembers(group!).map((entry) => inboxSeenId(entry)!));
+    expect(isNewInboxEntry(group!, seen)).toBe(false);
+    seen.delete(inboxSeenId(sidebarInboxEntryMembers(group!)[3]!)!);
+    expect(isNewInboxEntry(group!, seen)).toBe(true);
+    channels.dispose();
   });
 });
