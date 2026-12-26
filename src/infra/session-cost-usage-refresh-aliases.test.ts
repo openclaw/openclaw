@@ -140,19 +140,11 @@ it("skips statistics recounts when write-through advances, carries a rewrite, or
           options,
         );
       });
-      const refresh = async (pages: number) => {
-        await rotateDatabaseWorkers(costRefreshLane);
-        await probe.clear();
-        expect(await refreshCostUsageCacheForAgent({ agentId, sessionFiles: [file] })).toBe(
-          "refreshed",
-        );
-        const reads = await probe.read();
-        expect(
-          reads.filter((read) => read.kind === "transcript-stats" && read.summary && read.bounded),
-        ).toHaveLength(pages);
-        const row = db
+      const readStats = () =>
+        db
           .prepare(
-            `SELECT json_extract(s.rollup_facts, '$.checkpoint.size') AS stored,
+            `SELECT s.applied_seq AS appliedSeq, s.checkpoint_generation AS sourceGeneration,
+                  json_extract(s.rollup_facts, '$.checkpoint.size') AS stored,
                   json_extract(s.rollup_facts, '$.checkpoint.maxSeq') AS maxSeq,
                   json_extract(s.rollup_facts, '$.checkpoint.eventCount') AS eventCount,
                   json_extract(s.rollup_facts, '$.checkpoint.generation') AS generation,
@@ -163,6 +155,17 @@ it("skips statistics recounts when write-through advances, carries a rewrite, or
              FROM session_usage_sources s WHERE session_id = ?`,
           )
           .get(sessionId);
+      const refresh = async (pages: number) => {
+        await rotateDatabaseWorkers(costRefreshLane);
+        await probe.clear();
+        expect(await refreshCostUsageCacheForAgent({ agentId, sessionFiles: [file] })).toBe(
+          "refreshed",
+        );
+        const reads = await probe.read();
+        expect(
+          reads.filter((read) => read.kind === "transcript-stats" && read.summary && read.bounded),
+        ).toHaveLength(pages);
+        const row = readStats();
         expect(row?.actual).toBeGreaterThan(0);
         expect(row?.stored).toBe(row?.actual);
         expect(row?.generation).toBe(row?.liveGeneration);
@@ -172,7 +175,7 @@ it("skips statistics recounts when write-through advances, carries a rewrite, or
       write((owner) =>
         appendTranscriptEventsInTransaction(owner, scope, [reply("second", "first", 5)], options),
       );
-      await refresh(0);
+      const beforeEdit = await refresh(0);
       const edited = question(1);
       write((owner) => {
         const generation = rewriteSqliteTranscriptEventRowsInTransaction(owner, scope, [
@@ -185,6 +188,14 @@ it("skips statistics recounts when write-through advances, carries a rewrite, or
         expect(generation).toBeDefined();
         appendTranscriptEventsInTransaction(owner, scope, [reply("third", "second", 11)], options);
       });
+      const carried = readStats();
+      expect(carried).toMatchObject({
+        appliedSeq: 130,
+        maxSeq: 129,
+        generation: beforeEdit?.generation,
+        sourceGeneration: carried?.liveGeneration,
+      });
+      expect(carried?.liveGeneration).not.toBe(beforeEdit?.generation);
       expect(await refresh(0)).toMatchObject({ tokens: 19, maxSeq: 130, eventCount: 131 });
       const first = question(0);
       write((owner) => {
