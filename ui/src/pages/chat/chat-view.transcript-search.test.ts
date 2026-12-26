@@ -2,6 +2,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import { registerModalSurface } from "../../components/overlay-registry.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
@@ -9,6 +10,7 @@ import { createTestChatPane, type TestChatPane } from "./chat-pane.test-support.
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { getComposerTextarea, renderChatInto } from "./chat-view.test-helpers.ts";
 import {
+  getTranscriptState,
   resetTranscriptSession,
   toggleTranscriptSearch,
 } from "./components/chat-thread-interactions.ts";
@@ -16,6 +18,44 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+
+const searchChunk = vi.hoisted(() => {
+  let release = () => {};
+  return {
+    gate: Promise.resolve(),
+    hold() {
+      this.gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    },
+    release() {
+      release();
+      this.gate = Promise.resolve();
+    },
+  };
+});
+
+// Hold the lazy search field so typing can land before it mounts.
+vi.mock("./components/chat-transcript-search-content.tsx", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("./components/chat-transcript-search-content.tsx")>();
+  const { createSignal, Show } = await import("solid-js");
+  return {
+    ...actual,
+    TranscriptSearchContent: (props: Parameters<typeof actual.TranscriptSearchContent>[0]) => {
+      const [ready, setReady] = createSignal(false);
+      void searchChunk.gate.then(() => setReady(true));
+      return Show({
+        get when() {
+          return ready();
+        },
+        get children() {
+          return actual.TranscriptSearchContent(props);
+        },
+      });
+    },
+  };
+});
 
 beforeEach(() => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
@@ -68,6 +108,126 @@ function createPane() {
 const key = (value: string, init: KeyboardEventInit = {}) =>
   new KeyboardEvent("keydown", { key: value, ...init, bubbles: true, cancelable: true });
 const escape = () => key("Escape");
+
+describe("Mac app search shortcut with the Home dock and lazy search", () => {
+  const setMacApp = () => {
+    Object.assign(window, { __OPENCLAW_NATIVE_WEB_CHROME__: true });
+    document.documentElement.classList.add("openclaw-native-macos");
+  };
+  const searchInput = (pane: HTMLElement) =>
+    pane.querySelector('.agent-chat__search-bar input[type="text"]');
+  const searchBar = (pane: HTMLElement) => pane.querySelector(".agent-chat__search-bar");
+  const press = (target: EventTarget, value: string, init: KeyboardEventInit = {}) => {
+    const event = key(value, { bubbles: true, ...init });
+    target.dispatchEvent(event);
+    flush();
+    return event;
+  };
+  const settleSearch = async () => {
+    flush();
+    await vi.dynamicImportSettled();
+    flush();
+  };
+  const mountPagePane = async () => {
+    const { pane } = createTestChatPane();
+    pane.active = true;
+    document.body.append(pane.element);
+    await pane.updateComplete;
+    return pane;
+  };
+
+  beforeEach(() => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    setMacApp();
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_WEB_CHROME__");
+    document.documentElement.classList.remove("openclaw-native-macos");
+  });
+
+  it("puts characters typed before the search field loads into the query, not the draft", async () => {
+    const pane = await mountPagePane();
+    const composer = getComposerTextarea(pane);
+    composer.value = "draft";
+
+    searchChunk.hold();
+    press(document.body, "f", { code: "KeyF", metaKey: true });
+    await settleSearch();
+    expect(searchInput(pane)).toBeNull();
+    const typed = press(document.body, "v");
+    press(document.body, "i");
+
+    expect(typed.defaultPrevented).toBe(true);
+    expect(getTranscriptState(pane.presentationId).search.snapshot.query).toBe("vi");
+    searchChunk.release();
+    await settleSearch();
+    await waitForSolid(() => {
+      expect(searchInput(pane)?.value).toBe("vi");
+      expect(document.activeElement).toBe(searchInput(pane));
+    });
+    expect(composer.value).toBe("draft");
+    expect(document.activeElement).not.toBe(composer);
+  });
+
+  it("searches the selected page chat when the Home dock still owns input", async () => {
+    const pane = await mountPagePane();
+    chatInputOwnerForContext(pane.context).claim("dock");
+    expect(pane.active).toBe(false);
+
+    press(document.body, "f", { code: "KeyF", metaKey: true });
+    await settleSearch();
+
+    await waitForSolid(() => expect(document.activeElement).toBe(searchInput(pane)));
+  });
+
+  it("lets the Home dock search only when Cmd+F starts inside the dock", async () => {
+    const dock = document.body.appendChild(document.createElement("section"));
+    dock.className = "assistant-panel assistant-panel--home";
+    const { pane } = createTestChatPane();
+    pane.inputRegion = "dock";
+    pane.active = true;
+    dock.append(pane.element);
+    await pane.updateComplete;
+    chatInputOwnerForContext(pane.context).claim("dock");
+
+    press(document.body, "f", { code: "KeyF", metaKey: true });
+    await settleSearch();
+    expect(searchBar(pane)).toBeNull();
+
+    press(dock.appendChild(document.createElement("button")), "f", {
+      code: "KeyF",
+      metaKey: true,
+    });
+    await settleSearch();
+    await waitForSolid(() => expect(document.activeElement).toBe(searchInput(pane)));
+  });
+
+  it.each(["Escape", "f"])(
+    "returns focus to the clicked sidebar link on %s when the link never took focus",
+    async (closeKey) => {
+      const pane = await mountPagePane();
+      const link = document.body.appendChild(document.createElement("a"));
+      link.href = "#chat";
+      link.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      expect(document.activeElement).toBe(document.body);
+
+      press(document.body, "f", { code: "KeyF", metaKey: true });
+      await settleSearch();
+      await waitForSolid(() => expect(document.activeElement).toBe(searchInput(pane)));
+
+      press(
+        document.activeElement!,
+        closeKey,
+        closeKey === "f" ? { code: "KeyF", metaKey: true } : {},
+      );
+      await waitForSolid(() => {
+        expect(searchBar(pane)).toBeNull();
+        expect(document.activeElement).toBe(link);
+      });
+    },
+  );
+});
 
 it("returns to the composer when the shortcut origin has been removed", async () => {
   const pane = createPane();
@@ -221,12 +381,15 @@ describe("Mac app search shortcut outside the chat", () => {
   };
   const searchInput = (pane: HTMLElement) =>
     pane.querySelector('.agent-chat__search-bar input[type="text"]');
+  let releaseModal: (() => void) | undefined;
 
   beforeEach(() => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   });
 
   afterEach(() => {
+    releaseModal?.();
+    releaseModal = undefined;
     Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_WEB_CHROME__");
     document.documentElement.classList.remove("openclaw-native-macos");
   });
@@ -277,7 +440,7 @@ describe("Mac app search shortcut outside the chat", () => {
       () => {
         const modal = document.body.appendChild(document.createElement("div"));
         modal.setAttribute("aria-modal", "true");
-        registerModalSurface(modal);
+        releaseModal = registerModalSurface(modal);
       },
     ],
   ])("does not open the chat search from outside the chat when %s", async (_name, prepare) => {
