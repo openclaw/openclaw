@@ -28,8 +28,15 @@ nested.mkdir(mode=0o740)
 if not windows:
     nested.chmod(0o740)
 (managed / "private.txt").write_bytes(b"private retained\n")
-shared = sandbox / "a-shared.txt"
+shared = sandbox / "report-deadbeef"
 shared.write_bytes(b"shared retained\n")
+link = sandbox / "latest-report"
+try:
+    link.symlink_to(shared.name)
+except OSError as error:
+    if not windows or getattr(error, "winerror", None) != 1314:
+        raise
+    link = None
 (nested / "legacy.txt").write_bytes(b"nested retained\n")
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
@@ -158,7 +165,7 @@ try:
     start("stable", "01")
     step("stableGatewayReady")
     rpc("stable", "sessions.create", {"key": session, "agentId": "main"})
-    baseline = rpc("stable", "sessions.files.get", {"sessionKey": session, "path": "a-shared.txt"})
+    baseline = rpc("stable", "sessions.files.get", {"sessionKey": session, "path": shared.name})
     assert baseline["file"]["content"] == "shared retained\n", baseline
     step("stableFilesRead")
     before = identity(shared)
@@ -166,11 +173,19 @@ try:
     stop("stable")
     start("candidate", "02")
     step("candidateGatewayReady")
-    actual = rpc("candidate", "sessions.files.get", {"sessionKey": session, "path": "a-shared.txt"})
+    actual = rpc("candidate", "sessions.files.get", {"sessionKey": session, "path": shared.name})
     assert actual["file"]["content"] == "shared retained\n", actual
     target = sandbox / "shared-a4d26868"
-    assert identity(target / "a-shared.txt") == before
+    assert identity(target / shared.name) == before
     assert not shared.exists()
+    if link is not None:
+        published = target / link.name
+        assert published.is_symlink()
+        assert published.read_bytes() == b"shared retained\n"
+        assert not link.is_symlink()
+        step("hashLikeTargetLinkPreserved")
+    else:
+        step("hostLacksSymlinkCreationPrivilege")
     assert access(target) == before_root, (access(target), before_root)
     assert access(target / "nested") == before_nested, (access(target / "nested"), before_nested)
     nested_file = rpc("candidate", "sessions.files.get", {"sessionKey": session, "path": "nested/legacy.txt"})
@@ -182,9 +197,9 @@ try:
     step("migratedFilesIdentityPermissionsAndPrivateExclusion")
     stop("candidate")
     start("candidate", "03")
-    reopened = rpc("candidate", "sessions.files.get", {"sessionKey": session, "path": "a-shared.txt"})
+    reopened = rpc("candidate", "sessions.files.get", {"sessionKey": session, "path": shared.name})
     assert reopened["file"]["content"] == "shared retained\n", reopened
-    assert identity(target / "a-shared.txt") == before
+    assert identity(target / shared.name) == before
     status = rpc("candidate", "status", {}).get("sandboxWorkspacePreparation")
     assert status is None or (status["state"] == "completed" and status["remaining"] == 0), status
     step("restartReopenedCompletedWorkspace")

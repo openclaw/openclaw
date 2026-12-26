@@ -513,6 +513,7 @@ it.skipIf(!posixDirectoryAccess)("moves files without exposing private workspace
   await fs.writeFile(path.join(rootDir, "blocked", "file"), "old");
   await fs.writeFile(path.join(workspaceDir, "blocked"), "new");
   await fs.symlink("notes/work.txt", path.join(rootDir, "shortcut"));
+  await fs.symlink("report-deadbeef", path.join(rootDir, "latest-report"));
   await fs.symlink("notes/work.txt", path.join(rootDir, "existing-shortcut"));
   await fs.symlink("notes/work.txt", path.join(workspaceDir, "existing-shortcut"));
   await fs.symlink("conflict", path.join(rootDir, "conflicting-shortcut"));
@@ -532,6 +533,8 @@ it.skipIf(!posixDirectoryAccess)("moves files without exposing private workspace
   });
   await migrateSharedWorkspaceFiles(params);
   expect(await fs.readFile(path.join(workspaceDir, "shortcut"), "utf8")).toBe("shared work");
+  expect(await fs.readlink(path.join(workspaceDir, "latest-report"))).toBe("report-deadbeef");
+  expect(await fs.readFile(path.join(workspaceDir, "latest-report"), "utf8")).toBe("ordinary file");
   expect(await fs.readFile(path.join(workspaceDir, "conflict"), "utf8")).toBe("new");
   expect(await fs.readFile(path.join(workspaceDir, "blocked"), "utf8")).toBe("new");
   expect((await fs.readdir(workspaceDir)).toSorted()).toEqual([
@@ -541,6 +544,7 @@ it.skipIf(!posixDirectoryAccess)("moves files without exposing private workspace
     "directory-link",
     "existing-shortcut",
     "large.dat",
+    "latest-report",
     "nested",
     "notes",
     "report-deadbeef",
@@ -559,6 +563,9 @@ it.skipIf(!posixDirectoryAccess)("moves files without exposing private workspace
     code: "ENOENT",
   });
   await expect(fs.lstat(path.join(rootDir, "shortcut"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await expect(fs.lstat(path.join(rootDir, "latest-report"))).rejects.toMatchObject({
     code: "ENOENT",
   });
   expect(await fs.readlink(path.join(rootDir, "existing-shortcut"))).toBe("notes/work.txt");
