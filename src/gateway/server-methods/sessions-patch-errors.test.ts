@@ -20,7 +20,8 @@ it("tells callers to refresh a conflicting session patch without exposing the op
   const conflict = new SqliteSessionMutationConflictError("private operation");
   expect(unexpectedPatchError("agent:main:private", conflict)).toEqual({
     code: "UNAVAILABLE",
-    message: "The session changed before the update could be saved. Refresh the session and retry.",
+    message:
+      "Another update changed this session first, so yours was not saved. Refresh the session and retry.",
     retryable: true,
   });
 });

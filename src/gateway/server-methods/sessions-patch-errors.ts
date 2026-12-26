@@ -26,7 +26,7 @@ export function unexpectedPatchError(key: string, error: unknown): ErrorShape {
   if (error instanceof SqliteSessionMutationConflictError) {
     return errorShape(
       ErrorCodes.UNAVAILABLE,
-      "The session changed before the update could be saved. Refresh the session and retry.",
+      "Another update changed this session first, so yours was not saved. Refresh the session and retry.",
       { retryable: true },
     );
   }
