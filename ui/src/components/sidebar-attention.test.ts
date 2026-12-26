@@ -658,6 +658,47 @@ describe("sidebar attention refresh ownership", () => {
     await waitForFast(() => expect(reads()).toBe(2));
   });
 
+  it("catches up when the first automation is added after an empty Inbox inventory", async () => {
+    const empty = deferred<ReturnType<typeof cronResponse>>();
+    let inventories = 0;
+    const request = respond({
+      "cron.list": () => {
+        inventories += 1;
+        return inventories === 1
+          ? empty.promise
+          : { ...cronPage("first", "error"), snapshotRevision: "first-job" };
+      },
+      "models.authStatus": authStatus(1),
+    });
+    const harness = createGatewayHarness(mockClient(request));
+    harness.update({ selfUser: { id: "alice", name: "Alice" } });
+    const { element, store, trigger } = await mountAttention(
+      { gateway: harness.gateway, agentSelection: selection("main", null) },
+      true,
+    );
+    expect(inventories).toBe(0);
+    await openPanel(element, trigger);
+    await waitForFast(() => expect(inventories).toBe(1));
+    const loaded = deferred();
+    const stop = store.subscribe(() => loaded.resolve());
+    empty.resolve(cronResponse());
+    await loaded.promise;
+    stop();
+    expect(store.hasFailedAutomation).toBe(false);
+    element.dismissPanel();
+    flush();
+    harness.emitEvent("cron.inventory.changed", {});
+    await waitForFast(() => expect(inventories).toBe(2));
+    await waitForFast(() => expect(store.hasFailedAutomation).toBe(true));
+    const job = eventJob({ id: "first", state: { lastRunStatus: "ok" } });
+    harness.emitEvent("cron", { action: "finished", jobId: job.id, job });
+    await waitForFast(() => expect(store.hasFailedAutomation).toBe(false));
+    harness.update({ client: mockClient(request) });
+    harness.emitEvent("cron.inventory.changed", {});
+    await Promise.resolve();
+    expect(inventories).toBe(2);
+  });
+
   it("keeps loaded health attention across a view-only remount", async () => {
     const request = respond({
       "cron.list": cronResponse("failed"),

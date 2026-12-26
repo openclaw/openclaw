@@ -136,6 +136,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #loadGeneration = 0;
   #cronRefresh: { generation: number; requested: boolean } | null = null;
   #cronRefreshNeeded = false;
+  #cronInventoryLoaded = false;
   #automationObservers: number;
   #cronRetryAt?: number;
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
@@ -273,9 +274,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   #needsAutomationInventory(): boolean {
-    return (
-      this.#automationObservers > 0 || this.hasFailedAutomation || this.#healthyCronJobIds.size > 0
-    );
+    return this.#automationObservers > 0 || this.#cronInventoryLoaded;
   }
 
   get hasFailedAutomation(): boolean {
@@ -312,6 +311,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   #clearCronJobs(): void {
+    this.#cronInventoryLoaded = false;
     this.#healthyCronJobIds.clear();
     this.#failedCronJobIds.clear();
     this.#automationOffers.clear();
@@ -629,6 +629,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                 inventory || !this.#needsAutomationInventory() ? undefined : Date.now() + 60_000;
               if (inventory && !this.#cronRefreshNeeded) {
                 this.#clearCronJobs();
+                this.#cronInventoryLoaded = true;
                 if (inventory.jobs.some((job) => !job.enabled)) {
                   this.#requestAutomationRecovery(true);
                 }

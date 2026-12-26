@@ -434,6 +434,39 @@ suite.define(() => {
     },
   );
 
+  it("discovers the selected session checkout on mobile when the agent workspace is not Git", async () => {
+    const context = await newBrowserContext({ viewport: { width: 393, height: 852 } });
+    const page = await context.newPage();
+    const sessionKey = "agent:main:session-checkout";
+    const session = (key: string) =>
+      createControlUiSessionRow(key, "Checkout task", 1, {
+        createdActor: reviewHome.createdActor,
+        spawnedCwd: "/example/project",
+      });
+    const gateway = await installMockGateway(page, {
+      sessionKey,
+      sessions: [session(sessionKey), session("agent:main:other-checkout")],
+      workspace: "/example/not-git",
+      workspaceGit: false,
+      operatorScopes: ["operator.read"],
+      featureMethods: subscriptionMethods,
+      methodResponses: subscriptionResponses,
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+    const watched = await waitForWatchedSessionKey(gateway, sessionKey);
+    await emitPullRequests(gateway, watched, {
+      pullRequests: [pullRequest(17, { state: "open" })],
+      rateLimited: false,
+      status: "ready",
+    });
+    await pollText(page.locator('.activity-pill[data-family="pull-request"]')).toContain("#17");
+    expect(
+      (await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD)).map(
+        (item) => item.params,
+      ),
+    ).toEqual([{ sessionKeys: [sessionKey] }]);
+  });
+
   it("shows detected PRs in Details with rate-limit staleness", async () => {
     const context = await newBrowserContext();
     const page = await context.newPage();

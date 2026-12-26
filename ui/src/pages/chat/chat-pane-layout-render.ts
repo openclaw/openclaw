@@ -140,6 +140,10 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
 
     const sidebarLayout = this.presentSidebarLayout(savedLayout);
     const conversationVisible = isSidebarSlotVisible(sidebarLayout, "conversation");
+    const sessionCheckout =
+      !selectedSession?.deviceFolder && !selectedSession?.execNode
+        ? selectedSession?.spawnedCwd?.trim() || selectedSession?.spawnedWorkspaceDir?.trim()
+        : undefined;
     const workspace = resolveSessionWorkspace({
       session: selectedSession,
       agentWorkspace,
@@ -253,7 +257,10 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         git: selectedSession?.worktree
           ? (selectedSession.worktreeState ?? "ready") === "ready"
           : Boolean(
-              workspaceGit || selectedSession?.repository || selectedSession?.repositoryWorkspaceId,
+              workspaceGit ||
+              selectedSession?.repository ||
+              selectedSession?.repositoryWorkspaceId ||
+              (sessionCheckout && sessionCheckout !== agentWorkspace?.trim()),
             ) && hasOperatorReadAccess(this.context.gateway.snapshot.hello?.auth ?? null),
         branch:
           selectedSession?.repository?.branch ??
