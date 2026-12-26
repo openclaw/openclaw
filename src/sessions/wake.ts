@@ -67,6 +67,7 @@ export type OwedWake = {
   options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId">;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
+  startedBy?: object;
 };
 
 type OwedWakeReceipt = {
@@ -77,8 +78,14 @@ type OwedWakeReceipt = {
 };
 
 /** One producer's claim on a waiting result. Folded results carry the claims of all their parts. */
-type Part = { withdrawn: boolean; settled: Deferred<boolean> };
-type Waiting = Omit<OwedWake, "admit"> & {
+type Part = {
+  text?: string;
+  startedBy?: object;
+  withdrawn: boolean;
+  done?: true;
+  settled: Deferred<boolean>;
+};
+type Waiting = Omit<OwedWake, "admit" | "startedBy"> & {
   /** The checks of every folded part. Each attempt runs them all, so a retry never gains rights. */
   admits: ReadonlySet<OwedWake["admit"]>;
   /**
@@ -90,6 +97,9 @@ type Waiting = Omit<OwedWake, "admit"> & {
   releaseRequest: () => void;
   /** The loop is working on it, so only the loop may end it: its row may already hold others. */
   taken?: boolean;
+  /** Rows being folded into this one. Until it is read again, it may or may not hold them. */
+  folding?: Waiting[];
+  takenByRun?: object;
   cancelTurn?: () => boolean;
 };
 
@@ -116,6 +126,8 @@ export function openAdmissions() {
 const log = createSubsystemLogger("sessions/wake");
 /** Loops by Gateway start: a restart inside this process must not join a loop of the old Gateway. */
 const loopsByGateway = new WeakMap<AbortSignal, Map<string, Waiting[]>>();
+const listsByRun = new WeakMap<object, Set<Waiting[]>>();
+const listsWithoutLoop = new WeakSet<Waiting[]>();
 
 export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
   const key = JSON.stringify([
@@ -134,6 +146,8 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
   if (same) {
     same.parts.push(part);
   } else {
+    part.text = wake.owed.text;
+    part.startedBy = wake.startedBy;
     const { agentId, storePath, sessionKey } = wake.owed.to;
     const runId = wake.owed.originFacts?.sourceRunId;
     const owners = readExecRequestOwners(wake.options ?? {});
@@ -146,7 +160,7 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
           sessionId: wake.sessionId,
           runId,
         });
-    const { admit, ...rest } = wake;
+    const { admit, startedBy: _startedBy, ...rest } = wake;
     const requestOwners = standIn ? [standIn] : (owners ?? []);
     waiting.push({
       ...rest,
@@ -159,11 +173,80 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
       ),
     });
   }
+  if (wake.startedBy) {
+    const lists = listsByRun.get(wake.startedBy) ?? new Set();
+    listsByRun.set(wake.startedBy, lists.add(waiting));
+  }
   if (!loops.has(key)) {
     loops.set(key, waiting);
     void runInDetachedAsyncContext(() => wakeUntilEmpty(waiting, gateway, () => loops.delete(key)));
   }
   return { withdraw: () => withdraw(waiting, part), settled: part.settled.promise };
+}
+
+export function takeOwedForRun(run: object) {
+  const lists = getGatewayRestartDrainSignal().aborted ? undefined : listsByRun.get(run);
+  for (const waiting of lists ?? []) {
+    const items: Waiting[] = [];
+    let text = "";
+    for (const item of waiting) {
+      if (isStopped(item) || item.parts.every(isOver)) {
+        continue;
+      }
+      const own = textFor(run, item);
+      const isFull = items.length > 0 && text.length + 1 + (own ?? "").length > MAX_TURN_CHARS;
+      if (own === undefined || isFull) {
+        break;
+      }
+      text = items.length > 0 ? `${text}\n${own}` : own;
+      items.push(item);
+    }
+    const [first] = items;
+    if (first) {
+      const message = {};
+      const parts = items.flatMap((item) => item.parts);
+      for (const item of items) {
+        item.takenByRun = message;
+      }
+      return {
+        id: first.owed.id,
+        text,
+        isUnread: () => !parts.every(isOver),
+        confirm: () => confirmRead(waiting, parts),
+      };
+    }
+  }
+  return undefined;
+}
+
+function textFor(run: object, { owed, parts }: Waiting): string | undefined {
+  const own = parts.filter((part) => part.text !== undefined);
+  const unread = own.filter((part) => !isOver(part));
+  if (unread.length === 0 || unread.some((part) => part.startedBy !== run)) {
+    return undefined;
+  }
+  const join = (some: Part[]) => some.map((part) => part.text).join("\n");
+  return join(own) === owed.text ? join(unread) : owed.text;
+}
+
+async function confirmRead(waiting: Waiting[], parts: readonly Part[]) {
+  for (const part of parts) {
+    part.done = true;
+    part.settled.resolve(true);
+  }
+  for (const item of waiting.filter(wasRead)) {
+    await withhold(item.owed, "failed", "interrupted").then(
+      () => item.taken || finish(waiting, item, true),
+      logStillSaved(item),
+    );
+    item.cancelTurn?.();
+  }
+}
+
+export function releaseOwedOfRun(run: object) {
+  const lists = [...(listsByRun.get(run) ?? [])];
+  listsByRun.delete(run);
+  lists.filter((waiting) => listsWithoutLoop.has(waiting)).forEach(letGo);
 }
 
 /** A restart request can still be turned down, so wait for the decision before giving up. */
@@ -207,9 +290,8 @@ async function wakeUntilEmpty(waiting: Waiting[], gateway: AbortSignal, onEnd: (
   }
   // In the same step as the last check, so that a new result starts a new loop.
   onEnd();
-  for (const item of waiting.splice(0)) {
-    finish(waiting, item, false);
-  }
+  listsWithoutLoop.add(waiting);
+  letGo(waiting);
 }
 
 /** Returns when the head result is read or withheld. Throws when it should stay owed. */
@@ -229,18 +311,21 @@ async function wakeOnce(
       return;
     }
     if (isStopped(head)) {
-      return await end(waiting, head, stopCause(ownersOf(head)));
+      return await endStopped(waiting, head);
     }
     const turn = runTurn(head, target);
     // From here on the turn counts as work itself.
     onHandedOver();
     const outcome = await turn;
+    if (outcome.status !== "completed" && (await isShuttingDown(gateway))) {
+      return;
+    }
     const unread = (await isShuttingDown(gateway)) ? undefined : await readPendingOwed(head.owed);
     if (!unread) {
       return finish(waiting, head, outcome.status === "completed");
     }
     if (isStopped(head)) {
-      return await end(waiting, head, stopCause(ownersOf(head)));
+      return await endStopped(waiting, head);
     }
     if (outcome.admissionDeferred) {
       throw new Error(outcome.error ?? "the turn did not start");
@@ -271,7 +356,7 @@ async function wakeOnce(
 /** Reads the row again: it may have been read, withdrawn or stopped while it waited. */
 async function refresh(waiting: Waiting[], item: Waiting): Promise<boolean> {
   if (isStopped(item)) {
-    await end(waiting, item, stopCause(ownersOf(item)));
+    await endStopped(waiting, item);
     return false;
   }
   const stored = await readPendingOwed(item.owed);
@@ -279,8 +364,28 @@ async function refresh(waiting: Waiting[], item: Waiting): Promise<boolean> {
     finish(waiting, item, false);
     return false;
   }
+  const { folding = [] } = item;
+  item.folding = undefined;
+  if (stored.text !== item.owed.text) {
+    absorb(waiting, item, folding);
+  }
   item.owed = stored;
+  if (isStopped(item)) {
+    await endStopped(waiting, item);
+    return false;
+  }
   return true;
+}
+
+function absorb(waiting: Waiting[], head: Waiting, others: readonly Waiting[]) {
+  head.folding = undefined;
+  head.takenByRun ??= others.find((item) => item.takenByRun)?.takenByRun;
+  for (const item of others) {
+    head.admits = new Set([...head.admits, ...item.admits]);
+    head.parts.push(...item.parts);
+    item.releaseRequest();
+    remove(waiting, item);
+  }
 }
 
 /** One target with only the rights that every part has. */
@@ -357,18 +462,14 @@ async function gather(
     text = `${text}\n${item.owed.text}`;
     others.push(item);
   }
-  if (others.length > 0) {
+  if (others.length > 0 && !isStopped(head)) {
+    head.folding = others;
     await fold(
       { ...head.owed, text },
       others.map((item) => item.owed),
     );
     head.owed = { ...head.owed, text };
-    head.admits = admits;
-    for (const item of others) {
-      head.parts.push(...item.parts);
-      item.releaseRequest();
-      waiting.splice(waiting.indexOf(item), 1);
-    }
+    absorb(waiting, head, others);
   }
   return target;
 }
@@ -388,6 +489,7 @@ function sharesTurn(first: Waiting, next: Waiting): boolean {
   const nextOwners = new Set(readExecRequestOwners(next.options ?? {}));
   return (
     turnKey(first) === turnKey(next) &&
+    messageOf(first) === messageOf(next) &&
     owners.size === nextOwners.size &&
     [...nextOwners].every((owner) => owners.has(owner))
   );
@@ -434,28 +536,62 @@ function withdraw(waiting: Waiting[], part: Part): boolean {
   }
   part.withdrawn = true;
   // A shared turn still has the other results to report.
-  if (!item.parts.every((other) => other.withdrawn)) {
+  if (!isClosed(item)) {
     return false;
   }
   if (item.taken) {
     return item.cancelTurn?.() ?? true;
   }
-  void end(waiting, item, stopCause(ownersOf(item))).catch((error: unknown) => {
-    log.warn(`result ${item.owed.id} could not be withdrawn yet (${formatErrorMessage(error)})`);
-  });
+  void endStopped(waiting, item).catch(logStillSaved(item));
   return true;
 }
 
 const ownersOf = ({ standIn, options }: Waiting): readonly ExecRequestOwner[] =>
   standIn ? [standIn] : (readExecRequestOwners(options ?? {}) ?? []);
 
+const logStillSaved = (item: Waiting) => (error: unknown) =>
+  log.warn(`result ${item.owed.id} could not be ended yet (${formatErrorMessage(error)})`);
+
+const partsOf = ({ parts, folding = [] }: Waiting) => [
+  ...parts,
+  ...folding.flatMap((item) => item.parts),
+];
+
+const isOver = (part: Part) => part.withdrawn || part.done === true;
+
+const isClosed = (item: Waiting) => partsOf(item).every(isOver);
+
 const isStopped = (item: Waiting) =>
-  item.parts.every((part) => part.withdrawn) ||
-  ownersOf(item).some((owner) => owner.signal.aborted);
+  isClosed(item) || ownersOf(item).some((owner) => owner.signal.aborted);
+
+const wasRead = (item: Waiting) => isClosed(item) && partsOf(item).some((part) => part.done);
 
 const stopCause = (owners: readonly ExecRequestOwner[]) =>
   resolveStoppedResultEndCause(owners.find((owner) => owner.signal.aborted)?.signal.reason) ??
   "user-stop";
+
+const endStopped = (waiting: Waiting[], item: Waiting) =>
+  wasRead(item)
+    ? end(waiting, item, "failed", "interrupted")
+    : end(waiting, item, stopCause(ownersOf(item)));
+
+const hasRun = ({ parts }: Waiting) =>
+  parts.some(({ startedBy }) => startedBy && listsByRun.has(startedBy));
+
+const messageOf = (item: Waiting) => (hasRun(item) ? item.takenByRun : undefined);
+
+function letGo(waiting: Waiting[]) {
+  const kept = new Set(waiting.filter(hasRun).flatMap((item) => [item].concat(item.folding ?? [])));
+  for (const item of waiting.slice()) {
+    item.taken = false;
+    if (isStopped(item)) {
+      const ending = endStopped(waiting, item).catch(logStillSaved(item));
+      void ending.finally(() => finish(waiting, item, false));
+    } else if (!kept.has(item)) {
+      finish(waiting, item, false);
+    }
+  }
+}
 
 async function end(
   waiting: Waiting[],
@@ -466,7 +602,7 @@ async function end(
   await withhold(item.owed, cause, disposition);
   if (cause === "user-stop") {
     log.info(`result ${item.owed.id} was withheld (${cause})`);
-  } else {
+  } else if (!wasRead(item)) {
     log.warn(
       `result ${item.owed.id} was withheld (${cause}); process log has the output while a command is kept`,
     );
@@ -474,13 +610,18 @@ async function end(
   finish(waiting, item, false);
 }
 
-function finish(waiting: Waiting[], item: Waiting, read: boolean) {
+function remove(waiting: Waiting[], item: Waiting) {
   const index = waiting.indexOf(item);
   if (index !== -1) {
     waiting.splice(index, 1);
   }
+}
+
+function finish(waiting: Waiting[], item: Waiting, read: boolean) {
+  remove(waiting, item);
   item.releaseRequest();
   for (const part of item.parts) {
+    part.done = true;
     part.settled.resolve(read);
   }
 }

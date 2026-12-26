@@ -1,4 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ProviderErrorProjection } from "../utils/provider-error.js";
 import { linkProviderFailure } from "../utils/provider-failure.js";
 
@@ -138,6 +139,7 @@ type ModelRequestBodyState = {
   onReplayOverride?: (fields: Readonly<Record<string, unknown>>) => void;
   onBytes?: (bytes: number) => void;
   onRequestDigest?: (digest?: string) => void;
+  onDispatch?: (readUserTexts?: () => string[]) => void;
 };
 
 // When two attempts encode the same rejected request, the transport must
@@ -163,6 +165,44 @@ export function modelRequestBodyState(
   return state;
 }
 
+function readUserTexts(request: unknown, field: ModelInputField): string[] {
+  const input = isRecord(request) ? request[field] : undefined;
+  return (Array.isArray(input) ? input : []).flatMap((item: unknown) => {
+    if (!isRecord(item) || item.role !== "user") {
+      return [];
+    }
+    const blocks: unknown[] = Array.isArray(item.content)
+      ? item.content
+      : [{ type: "text", text: item.content }];
+    return blocks.flatMap((block) =>
+      isRecord(block) &&
+      (block.type === "text" || block.type === "input_text") &&
+      typeof block.text === "string"
+        ? [block.text]
+        : [],
+    );
+  });
+}
+
+type ModelInputField = "input" | "messages";
+
+export function reportModelInput(
+  options: object | undefined,
+  field: ModelInputField,
+  body: string | Uint8Array,
+): void {
+  if (options) {
+    modelRequestBodyState(options).onDispatch?.(() => {
+      try {
+        const json = typeof body === "string" ? body : new TextDecoder().decode(body);
+        return readUserTexts(JSON.parse(json), field);
+      } catch {
+        return [];
+      }
+    });
+  }
+}
+
 export function withModelRequestBodyBytes(
   options: object | undefined,
   fetch: typeof globalThis.fetch,
@@ -176,6 +216,11 @@ export function withModelRequestBodyBytes(
       state.onBytes?.(init.body.size);
     } else if (init?.body instanceof Uint8Array) {
       state.onBytes?.(init.body.byteLength);
+    }
+    if (typeof init?.body === "string" || init?.body instanceof Uint8Array) {
+      reportModelInput(options, "messages", init.body);
+    } else {
+      state.onDispatch?.();
     }
     return fetch(input, init);
   };
@@ -232,6 +277,7 @@ export function prepareModelRequestBody(
   options: object | undefined,
   finalizePayload?: FinalizeModelRequestPayload,
   selectedProperty?: string,
+  inputField?: ModelInputField,
 ) {
   const state = options ? modelRequestBodyState(options) : {};
   state.enabled = true;
@@ -290,6 +336,9 @@ export function prepareModelRequestBody(
     const body = encoded.body;
     state.onRequestDigest?.(encoded.digest ?? sha256Hex(body));
     state.onBytes?.(body.byteLength);
+    if (inputField) {
+      reportModelInput(options, inputField, body);
+    }
     markEncodedModelRequestBody(body, encoded.stream);
     return {
       body,

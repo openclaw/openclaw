@@ -41,7 +41,9 @@ The agent reads a steer between steps, not in the middle of one:
 Skipped tools show as **Skipped** in the Control UI, with the result
 `Skipped to process an incoming message.` That can also happen when an internal
 update arrives, such as a subagent report, so it does not always mean that a
-person sent a message.
+person sent a message. In the built-in runtime, a background command's result
+handed to the run that started it never skips a tool or ends a wait; the model
+reads it at its next step.
 
 In the built-in runtime, steered messages waiting at the same step can share a
 reply. Others may queue separately. Use `/followup <message>` to request a

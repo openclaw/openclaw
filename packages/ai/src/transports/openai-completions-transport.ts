@@ -38,7 +38,7 @@ import {
 import { boundResponseBody } from "../utils/streaming-byte-guard.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
-import { prepareModelRequestBody } from "./model-request-body.js";
+import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
 import { hasOpenAICompatibleConversationTurn } from "./openai-compatible-conversation-turn.js";
 import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
 import {
@@ -481,7 +481,12 @@ export function streamOpenAICompletionsRequest(
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       let params = builtParams;
       // Hooks and request policy can replace or mutate the payload after construction.
-      const encodeBody = prepareModelRequestBody(options, noTools ? withoutToolFields : undefined);
+      const encodeBody = prepareModelRequestBody(
+        options,
+        noTools ? withoutToolFields : undefined,
+        undefined,
+        "messages",
+      );
       const nextParams = await awaitProviderLifecycleCallback(
         options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
         options?.signal,
@@ -704,6 +709,7 @@ export function streamOpenAICompletionsRequest(
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),
             sawStreamDONE,
+            onRefusal: () => options && modelRequestBodyState(options).onDispatch?.(() => []),
             cacheWriteTtl: readCompletionsCacheWriteTtl(params, getCompat(model)),
           },
         );

@@ -127,13 +127,13 @@ it.skipIf(process.platform === "win32").each([
         expect(logged!.at(-1)).toContain("exited with code 0");
         expect(polled!.at(-1)).toContain("exited with code 0");
       } else {
-        await expect
-          .poll(() => requests.findIndex(({ text }) => text.includes("exec-finished")), {
-            timeout: 60_000,
-          })
-          .toBeGreaterThanOrEqual(4);
-      }
-      if (!exec) {
+        expect(requests.findIndex(({ text }) => text.includes("exec-finished"))).toBe(2);
+        expect(requests).toHaveLength(4);
+        await send("Anything else?");
+        expect(requests).toHaveLength(5);
+        const history = requests[4]!.messages.join("\n");
+        expect(history.match(/exec-finished/g)).toHaveLength(1);
+        expect(history).not.toContain("The shell command exited with code");
         expect(
           requests.slice(1).map((request, index) => historyChange(requests[index]!, request)),
         ).toEqual(requests.slice(1).map(() => undefined));

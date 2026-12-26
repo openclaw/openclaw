@@ -253,7 +253,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     itemRecovery = createResponsesItemConflictRecovery(output, model, options);
     const recovery = itemRecovery;
     const client = await params.createClient(model);
-    const encodeBody = prepareModelRequestBody(options, undefined, "service_tier");
+    const encodeBody = prepareModelRequestBody(options, undefined, "service_tier", "input");
     const buildRequest = async (replayMode?: OpenAIResponsesReplayMode) => {
       let request = await params.buildParams(model, replayMode);
       const nextRequest = await awaitProviderLifecycleCallback(

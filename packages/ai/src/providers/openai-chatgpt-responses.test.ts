@@ -18,6 +18,7 @@ import {
 } from "../provider-types.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import { createNodeLlmRuntime } from "../stream.js";
+import { modelRequestBodyState } from "../transports/model-request-body.js";
 import { withProviderAcceptanceObserver } from "../transports/transport-stream-shared.js";
 import type { Context, Model, SimpleStreamOptions } from "../types.js";
 import { createZeroUsage } from "../usage.test-support.js";
@@ -1169,6 +1170,50 @@ describe("ChatGPT Responses runtime transport ownership", () => {
   });
 
   afterEach(resetChatgptTransport);
+
+  it.each(["websocket", "sse"] as const)(
+    "reports the user text it sends over %s",
+    async (transport) => {
+      const bodies: string[] = [];
+      const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      server.on("connection", (socket) => {
+        socket.on("message", (data: Buffer) => {
+          bodies.push(data.toString("utf8"));
+          socket.send(JSON.stringify(completion("resp_reported")));
+        });
+      });
+      await once(server, "listening");
+      vi.stubGlobal("WebSocket", WebSocket);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          bodies.push("sse");
+          return completedSseResponse();
+        }),
+      );
+      const options: SimpleStreamOptions = {
+        apiKey: runtimeToken,
+        transport,
+        onPayload: (payload) => ({
+          ...(payload as object),
+          input: [{ role: "user", content: [{ type: "input_text", text: "sent" }] }],
+          metadata: { note: "not input" },
+        }),
+      };
+      const reported: unknown[] = [];
+      modelRequestBodyState(options).onDispatch = (read) => reported.push(read?.());
+      try {
+        const chatgpt = transport === "sse" ? model : createLoopbackModel(server);
+        const result = await streamSimpleOpenAICodexResponses(chatgpt, context, options).result();
+        expect(result.stopReason).toBe("stop");
+        expect(bodies).toHaveLength(1);
+        expect(bodies[0] === "sse").toBe(transport === "sse");
+        expect(reported).toEqual([["sent"]]);
+      } finally {
+        await closeServer(server, server.clients);
+      }
+    },
+  );
 
   it("does not reuse or clean up an authenticated socket across runtime hosts", async () => {
     const sessionId = "runtime-authority-isolation";

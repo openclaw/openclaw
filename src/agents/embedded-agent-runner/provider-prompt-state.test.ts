@@ -728,6 +728,50 @@ describe("final model request gate", () => {
     },
   );
 
+  it("reports only requests a transport sends, never a prepared payload", async () => {
+    const backgroundResults = { startCall: vi.fn(), noteSent: vi.fn() };
+    const wrapped = wrapStreamFnWithProviderPromptState({
+      state,
+      effectiveContextTokenBudget: 128000,
+      backgroundResults,
+      transformPayload: async (payload) => ({ ...(payload as object), gated: true }),
+      streamFn: async (_model, _context, options) => {
+        const encode = prepareModelRequestBody(options, undefined, undefined, "input");
+        const input = (content: string) => ({ input: [{ role: "user", content }] });
+        const prepared = await options?.onPayload?.(input("sent"), model);
+        await options?.onPayload?.(input("a projection that is never sent"), model);
+        await encode(prepared);
+        return createResultStream("stop");
+      },
+    });
+    await wrapped(model, context);
+    expect(backgroundResults.startCall).toHaveBeenCalledOnce();
+    expect(backgroundResults.noteSent.mock.calls.map(([read]) => read?.())).toEqual([["sent"]]);
+  });
+
+  it("tells an attempt about each call and what it sent, but not about summaries", async () => {
+    const calls: unknown[] = [];
+    const wrapped = wrapStreamFnWithProviderPromptState({
+      state,
+      effectiveContextTokenBudget: 128000,
+      backgroundResults: {
+        startCall: () => calls.push("start"),
+        noteSent: (read) => calls.push(["sent", read?.()]),
+      },
+      streamFn: async (active, _context, options) => {
+        if (active.api === model.api) {
+          await prepareModelRequestBody(options, undefined, undefined, "input")({ input: [] });
+        }
+        return createResultStream("stop");
+      },
+    });
+    const silent = { ...model, api: "google-generative-ai", provider: "google" } as Model;
+    await wrapped(model, context);
+    await checkpointSummaryRequest.run(true, () => wrapped(model, context));
+    await wrapped(silent, context);
+    expect(calls).toEqual(["start", ["sent", []], "start"]);
+  });
+
   it("gates encode-only retries and stops an aborted request after the gate", async () => {
     const controller = new AbortController();
     const gate = vi.fn(async (payload) => payload);
