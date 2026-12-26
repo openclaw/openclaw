@@ -75,7 +75,9 @@ export async function createSystemdCommandQuery(
       deadline: deadlineAt,
       calls:
         (managerUid !== undefined ? 6 : 3) +
-        (scope === "system" && opts?.inspectStateIdentity ? 2 : 0),
+        // State identity: core isolation group, three extension properties
+        // read independently, and the manager environment.
+        (scope === "system" && opts?.inspectStateIdentity ? 5 : 0),
       boundCalls: managerUid !== undefined,
       noAutoStart: Boolean(opts?.requireLoaded),
       unitName,
