@@ -83,11 +83,19 @@ def rpc(prefix, method, params):
     return json.loads(result.stdout)
 
 
-def stop():
+def stop(prefix=None):
     global active
     if active is None:
         return
     process, log = active
+    if windows and prefix is not None and process.poll() is None:
+        owner = json.loads((state / "tmp" / "openclaw" / "gateway.state.lock").read_text(encoding="utf-8"))
+        assert owner["role"] == "gateway" and owner["port"] == port, owner
+        target = {key: owner[key] for key in ("pid", "ownerId", "port")}
+        scheduled = rpc(prefix, "gateway.stop.request", {"target": target})
+        assert scheduled["status"] == "scheduled" and scheduled["pid"] == target["pid"], scheduled
+        process.wait(120)
+        assert process.returncode == 0, process.returncode
     if process.poll() is None:
         if windows:
             subprocess.run(["taskkill.exe", "/PID", str(process.pid), "/T", "/F"], check=False, capture_output=True)
@@ -155,7 +163,7 @@ try:
     step("stableFilesRead")
     before = identity(shared)
     before_root, before_nested = access(sandbox), access(nested)
-    stop()
+    stop("stable")
     start("candidate", "02")
     step("candidateGatewayReady")
     actual = rpc("candidate", "sessions.files.get", {"sessionKey": session, "path": "a-shared.txt"})
@@ -172,7 +180,7 @@ try:
     assert not (target / managed.name).exists()
     assert (managed / "private.txt").read_text(encoding="utf-8") == "private retained\n"
     step("migratedFilesIdentityPermissionsAndPrivateExclusion")
-    stop()
+    stop("candidate")
     start("candidate", "03")
     reopened = rpc("candidate", "sessions.files.get", {"sessionKey": session, "path": "a-shared.txt"})
     assert reopened["file"]["content"] == "shared retained\n", reopened
