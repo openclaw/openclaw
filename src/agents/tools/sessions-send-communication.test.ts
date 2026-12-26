@@ -704,6 +704,13 @@ describe("sessions_send communication boundary", () => {
           { direction, endpoint: expect.objectContaining({ sessionKey: "agent:main:creator" }) },
         ]);
       }
+      endpoint("creator", { communication: { [direction]: "never" } });
+      const disabled = direction === "send" ? operation(creator) : operation(undefined, creator);
+      disabled.callGateway.mockClear();
+      await denied(
+        disabled,
+        `Session communication ${direction} is disabled for agent:main:second by a session it was created from.`,
+      );
       state.rows.delete("agent:main:creator");
       const orphaned = direction === "send" ? operation(creator) : operation(undefined, creator);
       orphaned.callGateway.mockClear();

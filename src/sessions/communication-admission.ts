@@ -70,7 +70,8 @@ export function planSessionCommunication(params: {
         return {
           allowed: false,
           error:
-            "Session communication " + direction + " is disabled for " + endpoint.sessionKey + ".",
+            `Session communication ${direction} is disabled for ${endpoints[0]?.sessionKey}` +
+            (endpoint === endpoints[0] ? "." : " by a session it was created from."),
         };
       }
       if (mode === "ask") {
