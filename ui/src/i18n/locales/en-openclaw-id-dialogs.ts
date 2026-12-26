@@ -41,12 +41,15 @@ const enOpenClawIdDialogs = {
       "This browser is too old to make a recovery kit. Update it, or use another browser.",
     remoteKitModule:
       "Couldn’t load what this browser needs to make a recovery kit. Reload the page and try again.",
-    remoteOwnerTitle: "Is this your OpenClaw ID?",
-    remoteOwnerBody:
-      "OpenClaw can’t match account ID {id} to your sign-in here. It will own remote access to this claw and can unlink it. Continue only if it’s yours.",
-    remoteOwnerEmail: "You signed in as {email}.",
-    remoteOwnerUnverified: "You signed in as {email}, but that email isn’t verified.",
-    remoteOwnerConfirm: "It’s mine",
+    remoteOwnerTitle: "Use {account} for this claw?",
+    remoteOwnerTitleUnnamed: "Use this OpenClaw ID for this claw?",
+    remoteOwnerDifferent: "You’re signed in here with a different email, {email}.",
+    remoteOwnerUnverified: "This account’s email isn’t verified.",
+    remoteOwnerNoEmail: "This account has no email to compare with your sign-in here.",
+    remoteOwnerNoSignInEmail: "Your sign-in here has no email to compare.",
+    remoteOwnerBody: "The account you choose will own this claw’s remote access.",
+    remoteOwnerConfirm: "Use this account",
+    remoteOwnerOther: "Use another account",
     remoteAccountElsewhere:
       "This OpenClaw ID belongs to someone else on this Gateway. Sign in with yours.",
     remoteAccountLinked:
