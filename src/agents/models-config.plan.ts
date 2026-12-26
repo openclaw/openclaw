@@ -599,13 +599,14 @@ export async function planOpenClawModelsJson(params: {
       const configuredOnlyModelIds: Record<string, string[]> = {};
       const pluginModelDefaults: Record<string, Record<string, unknown>> = {};
       for (const [id, provider] of Object.entries(catalogProviders)) {
-        catalogProviders[id] = {
-          ...provider,
-          models: provider.models.map((model) => ({
+        const models: ProviderConfig["models"] = [];
+        for (const model of provider.models) {
+          models.push({
             ...model,
             maxTokensDefaulted: model.maxTokensDefaulted ?? model.maxTokens === undefined,
-          })),
-        };
+          });
+        }
+        catalogProviders[id] = { ...provider, models };
         const defaults = new Map<string, Partial<ProviderConfig["models"][number]>>();
         for (const [modelId, source] of configuredModelSources.get(id) ?? []) {
           if (source === null) {

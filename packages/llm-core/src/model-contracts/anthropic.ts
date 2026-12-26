@@ -183,6 +183,16 @@ export function usesAnthropicModelOutputLimit(
   return id === undefined ? hasDeclaredModelLimit : !CLAUDE_BEFORE_5_CONTRACT.test(id);
 }
 
+export const MODEL_CATALOG_LIMIT_POLICIES: ReadonlyMap<
+  string,
+  { preserveDiscoveredMaxTokens: (ref: ClaudeModelRef) => boolean }
+> = new Map([
+  [
+    "anthropic-messages",
+    { preserveDiscoveredMaxTokens: (ref) => resolveClaudeContractId(ref) === undefined },
+  ],
+]);
+
 export function rejectsClaudeAssistantPrefill(ref: ClaudeModelRef): boolean {
   const id = resolveClaudeContractId(ref);
   return id !== undefined && !CLAUDE_ASSISTANT_PREFILL.test(id);

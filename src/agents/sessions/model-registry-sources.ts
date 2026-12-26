@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join, normalize } from "node:path";
-import { usesAnthropicModelOutputLimit } from "@openclaw/llm-core";
+import { MODEL_CATALOG_LIMIT_POLICIES } from "@openclaw/llm-core";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeConfiguredProviderCatalogModelId } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import {
@@ -341,10 +341,9 @@ export function readGeneratedPluginModelCatalogProviders<
           }
         }
         const effectiveApi = findConfiguredModel(model.id)?.api ?? configured?.api ?? routeApi;
+        const limitPolicy = MODEL_CATALOG_LIMIT_POLICIES.get(effectiveApi ?? "");
         const maxTokensSource =
-          effectiveApi === "anthropic-messages" &&
-          model.maxTokens !== undefined &&
-          usesAnthropicModelOutputLimit(model, true) !== usesAnthropicModelOutputLimit(model, false)
+          model.maxTokens !== undefined && limitPolicy?.preserveDiscoveredMaxTokens(model)
             ? model
             : metadata;
         return {
