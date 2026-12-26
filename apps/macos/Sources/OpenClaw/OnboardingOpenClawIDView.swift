@@ -489,6 +489,15 @@ struct OnboardingOpenClawIDContent: View {
                 detail: "The request to add this Mac to \(claw) was declined. Nothing was added.",
                 icon: "xmark.octagon")
             Button("Start over") { self.action(.back) }.buttonStyle(.borderedProminent)
+        case let .deviceLimit(claw):
+            self.problemHeading(
+                "Too many devices",
+                detail: """
+                Your account has as many devices as \(claw) allows. Remove one you no longer use, \
+                then try again.
+                """,
+                icon: "laptopcomputer.trianglebadge.exclamationmark")
+            Button("Try again") { self.action(.retry) }.buttonStyle(.borderedProminent)
         case let .expired(claw):
             self.problemHeading(
                 "The request expired",
