@@ -43,7 +43,6 @@ function fixture(provenanceMode?: "meta+receipt") {
 }
 function payload(request: { mock: { calls: unknown[][] } }, index = 0) {
   const call = request.mock.calls.filter(([method]) => method === "chat.send")[index];
-  expect(call?.[0]).toBe("chat.send");
   expect(call?.[2]).toEqual({ timeoutMs: null });
   return requireAcpObject(call?.[1], `chat.send payload ${index}`);
 }

@@ -28,6 +28,7 @@ function setup(phase: ApplicationGatewayPhase, stale = true, hidden = false) {
     client: {
       needsWakeReconnect: stale,
       needsReachabilityReconnect: false,
+      awaitingControlUiUpgrade: false,
       checkInboundSilence: () => {},
       gatewayUrl: "ws://localhost",
     },
@@ -104,7 +105,7 @@ it("ignores initial pageshow and removes every listener on dispose", async () =>
   expect(refreshControlUiServiceWorker).not.toHaveBeenCalled();
 });
 
-function setupRecovery() {
+function setupRecovery(clientName?: "openclaw-control-ui") {
   vi.useFakeTimers({
     toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
@@ -120,6 +121,7 @@ function setupRecovery() {
   const makeClient = () =>
     new GatewayBrowserClient({
       url: `ws://${window.location.host}`,
+      clientName,
       onConnecting: () => {
         snapshot.reconnectAt = undefined;
         notify();
@@ -197,7 +199,7 @@ async function connectRecovery() {
   return { ...recovery, socket };
 }
 const healthProbes = (socket: MockWebSocket) =>
-  socket.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.method === "health");
+  socket.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.method === "health.ping");
 
 it.each(["visibility", "focus"])(
   "probes a recently active open socket on %s and confirms silence before retiring it",
@@ -216,7 +218,7 @@ it.each(["visibility", "focus"])(
     await vi.advanceTimersByTimeAsync(0);
     const probes = healthProbes(socket);
     expect(probes).toHaveLength(1);
-    expect(probes[0].params).toEqual({ probe: false });
+    expect(probes[0].params).toBeUndefined();
     await vi.advanceTimersByTimeAsync(4_999);
     window.dispatchEvent(new FocusEvent("focus"));
     expect(healthProbes(socket)).toHaveLength(1);
@@ -226,9 +228,150 @@ it.each(["visibility", "focus"])(
     await vi.advanceTimersByTimeAsync(9_500);
     expect(socket.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
     await vi.advanceTimersByTimeAsync(0);
-    expect(wsInstances).toHaveLength(2);
+    expect(wsInstances.at(-1)).not.toBe(socket);
+    expect(wsInstances.at(-1)!.lastClose).toBeNull();
   },
 );
+
+function answerWakeCheck(check: (typeof wsInstances)[number] | undefined) {
+  check?.emitOpen();
+  check?.emitConnectChallenge({ nonce: "wake-check", ts: Date.now() });
+}
+
+async function sleepWithoutPageEvent() {
+  vi.setSystemTime(Date.now() + 40_000);
+  await vi.advanceTimersByTimeAsync(1_000);
+}
+
+it.each(["late timer", "focus"])(
+  "replaces a socket that died in sleep with a send pending once a fresh one opens (%s)",
+  async (trigger) => {
+    const { socket, snapshot } = await connectRecovery();
+    void snapshot.client.request("chat.send", {}, { resentOnReconnect: true }).catch(() => {});
+    await vi.advanceTimersByTimeAsync(2_000);
+    vi.setSystemTime(Date.now() + 40_000);
+    if (trigger === "focus") {
+      window.dispatchEvent(new FocusEvent("focus"));
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(healthProbes(socket)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(3_600);
+    expect(socket.lastClose).toBeNull();
+    const check = wsInstances.at(-1)!;
+    answerWakeCheck(check);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(check.lastClose?.code).toBe(1000);
+    expect(socket.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
+    expect(wsInstances.at(-1)!.lastClose).toBeNull();
+  },
+);
+
+it("keeps the old socket when the fresh one opens but the Gateway stays silent on it", async () => {
+  const { socket } = await connectRecovery();
+  await sleepWithoutPageEvent();
+  await vi.advanceTimersByTimeAsync(500);
+  wsInstances[1]!.emitOpen();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(socket.lastClose).toBeNull();
+  socket.emitMessage({ type: "res", id: healthProbes(socket)[0].id, ok: true, payload: {} });
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(socket.lastClose).toBeNull();
+});
+
+it("keeps a slow socket after sleep when its reply trails the fresh one", async () => {
+  const { socket } = await connectRecovery();
+  await sleepWithoutPageEvent();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(wsInstances).toHaveLength(2);
+  answerWakeCheck(wsInstances[1]!);
+  await vi.advanceTimersByTimeAsync(400);
+  socket.emitMessage({ type: "res", id: healthProbes(socket)[0].id, ok: true, payload: {} });
+  await sleepWithoutPageEvent();
+  await vi.advanceTimersByTimeAsync(600);
+  socket.emitMessage({ type: "res", id: healthProbes(socket)[1].id, ok: true, payload: {} });
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(socket.lastClose).toBeNull();
+  expect(wsInstances).toHaveLength(2);
+});
+
+it.each([
+  ["a one-time command", "chat.send", { detachedCommand: true } as const],
+  ["a message sent outside the chat box", "chat.send", undefined],
+  ["an approval decision", "approval.resolve", undefined],
+  ["a device approval", "device.pair.approve", undefined],
+  ["a device rejection", "device.pair.reject", undefined],
+  ["an ID enrollment", "openclawId.authority", undefined],
+  ["a settings change", "config.set", undefined],
+  ["a dismissed queued message", "chat.pendingInputs.own", undefined],
+  ["a setup status check", "wizard.status", undefined],
+])("keeps the full deadline for %s sent during the wake check", async (_, method, options) => {
+  const { socket, snapshot } = await connectRecovery();
+  await sleepWithoutPageEvent();
+  await vi.advanceTimersByTimeAsync(600);
+  const command = snapshot.client.request(method, {}, options);
+  answerWakeCheck(wsInstances[1]!);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(socket.lastClose).toBeNull();
+  const { id } = JSON.parse(socket.sent.findLast((frame) => frame.includes(method))!);
+  socket.emitMessage({ type: "res", id, ok: true, payload: {} });
+  await expect(command).resolves.toEqual({});
+  expect(wsInstances).toHaveLength(2);
+});
+
+it("replaces a socket that died in sleep while a read sent during the check is unanswered", async () => {
+  const { socket, snapshot } = await connectRecovery();
+  await sleepWithoutPageEvent();
+  await vi.advanceTimersByTimeAsync(600);
+  void snapshot.client.request("sessions.list", {}).catch(() => {});
+  answerWakeCheck(wsInstances[1]!);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(socket.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
+});
+
+it("keeps the full deadline while an accepted install awaits its result", async () => {
+  const { socket, snapshot } = await connectRecovery();
+  const install = snapshot.client.request("plugins.install", {});
+  const { id } = JSON.parse(socket.sent.findLast((frame) => frame.includes("plugins.install"))!);
+  socket.emitMessage({ type: "res", id, ok: true, payload: { status: "accepted" } });
+  window.dispatchEvent(new FocusEvent("focus"));
+  await vi.advanceTimersByTimeAsync(600);
+  answerWakeCheck(wsInstances[1]);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(socket.lastClose).toBeNull();
+  socket.emitMessage({ type: "res", id, ok: true, payload: { ok: true } });
+  await expect(install).resolves.toEqual({ ok: true });
+});
+
+it("starts a new wake check after a quick switch away and back", async () => {
+  const { socket, visibility } = await connectRecovery();
+  await vi.advanceTimersByTimeAsync(300);
+  window.dispatchEvent(new FocusEvent("focus"));
+  await vi.advanceTimersByTimeAsync(800);
+  answerWakeCheck(wsInstances[1]!);
+  await vi.advanceTimersByTimeAsync(200);
+  visibility.mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(100);
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(400);
+  expect(socket.lastClose).toBeNull();
+  socket.emitMessage({ type: "res", id: healthProbes(socket).at(-1)!.id, ok: true, payload: {} });
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(socket.lastClose).toBeNull();
+});
+
+it("keeps the full deadline when a stalled page still has a request uploading", async () => {
+  const { socket, snapshot } = await connectRecovery();
+  void snapshot.client.request("chat.send", {}, { resentOnReconnect: true }).catch(() => {});
+  await vi.advanceTimersByTimeAsync(1_000);
+  vi.setSystemTime(Date.now() + 5_000);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(healthProbes(socket)).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(socket.lastClose).toBeNull();
+  expect(wsInstances).toHaveLength(1);
+});
 
 it("keeps a healthy socket when its wake probe answers", async () => {
   const { socket, visibility, connect } = await connectRecovery();
@@ -259,6 +402,73 @@ it("replaces a socket silent past the tick window at once instead of probing it"
   await vi.advanceTimersByTimeAsync(0);
   expect(connect).toHaveBeenCalledOnce();
   expect(healthProbes(socket)).toEqual([]);
+});
+
+it("keeps a visible Control UI opening when HTTP is already live", async () => {
+  const { snapshot, connect, fetchProbe } = setupRecovery("openclaw-control-ui");
+  snapshot.phase = "connecting";
+  const socket = wsInstances[0]!;
+  await vi.advanceTimersByTimeAsync(32_000);
+  expect(fetchProbe).toHaveBeenCalledOnce();
+  expect(connect).not.toHaveBeenCalled();
+  expect(socket.lastClose).toBeNull();
+  socket.emitOpen();
+  await vi.advanceTimersByTimeAsync(64_999);
+  expect(socket.lastClose).toBeNull();
+  expect(socket.sent).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(socket.lastClose?.reason).toBe("connect challenge timeout");
+  expect(socket.sent).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(880);
+  expect(wsInstances).toHaveLength(2);
+  const retry = wsInstances[1]!;
+  await vi.advanceTimersByTimeAsync(64_999);
+  expect(retry.lastClose).toBeNull();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(retry.lastClose).not.toBeNull();
+  expect(snapshot.client.hello).toBeNull();
+  await vi.advanceTimersByTimeAsync(1_496);
+  expect(wsInstances).toHaveLength(3);
+  expect(connect).not.toHaveBeenCalled();
+});
+
+it("keeps a fresh Control UI upgrade after a previous connection and observes a later outage", async () => {
+  const { connect, fetchProbe } = setupRecovery("openclaw-control-ui");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(fetchProbe).toHaveBeenCalledOnce();
+  expect(connect).not.toHaveBeenCalled();
+  expect(wsInstances[0]!.lastClose).toBeNull();
+  fetchProbe.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(fetchProbe).toHaveBeenCalledTimes(3);
+  expect(connect).toHaveBeenCalledOnce();
+  expect(wsInstances).toHaveLength(2);
+});
+
+it("checks the link immediately after an offline and online transition during sign-in", async () => {
+  const { snapshot, connect, fetchProbe } = setupRecovery("openclaw-control-ui");
+  snapshot.phase = "connecting";
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(fetchProbe).toHaveBeenCalledOnce();
+  window.dispatchEvent(new Event("offline"));
+  online();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetchProbe).toHaveBeenCalledTimes(2);
+  expect(connect).toHaveBeenCalledOnce();
+  expect(wsInstances).toHaveLength(2);
+});
+
+it("restarts a first Control UI opening when HTTP returns after an outage", async () => {
+  const { snapshot, connect, fetchProbe } = setupRecovery("openclaw-control-ui");
+  snapshot.phase = "connecting";
+  fetchProbe.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await vi.advanceTimersByTimeAsync(8_750);
+  expect(connect).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(875);
+  expect(fetchProbe).toHaveBeenCalledTimes(2);
+  expect(connect).toHaveBeenCalledOnce();
+  expect(wsInstances[0]!.lastClose).not.toBeNull();
+  expect(wsInstances).toHaveLength(2);
 });
 
 it.each([false, true])(
