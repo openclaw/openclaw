@@ -16,12 +16,16 @@ afterEach(() => {
   setActivePluginRegistry(createEmptyPluginRegistry());
 });
 
-async function deliverToLoopback(text: string, chunkMode: "length" | "newline" = "length") {
+async function deliverToLoopback(
+  text: string,
+  chunkMode: "length" | "newline" = "length",
+  textChunkLimit?: number,
+) {
   const cfg = {
     channels: {
       line: {
         channelAccessToken: "synthetic-loopback-token",
-        textChunkLimit: 5,
+        textChunkLimit,
         streaming: { chunkMode },
       },
     },
@@ -75,7 +79,7 @@ async function deliverToLoopback(text: string, chunkMode: "length" | "newline" =
 it.each(["length", "newline"] as const)(
   "delivers both sides of a divider in %s mode at a five-character LINE limit",
   async (mode) => {
-    expect(await deliverToLoopback("Hello\n\n---\n\nWorld", mode)).toEqual([
+    expect(await deliverToLoopback("Hello\n\n---\n\nWorld", mode, 5)).toEqual([
       [
         { type: "text", text: "Hello" },
         { type: "text", text: "World" },
@@ -85,7 +89,19 @@ it.each(["length", "newline"] as const)(
 );
 
 it("delivers an intact Flex table with inline-code spacing at a five-character LINE limit", async () => {
-  const batches = await deliverToLoopback("| Name | Command |\n| --- | --- |\n| Run | `a  b` |");
+  const batches = await deliverToLoopback(
+    "| Name | Command |\n| --- | --- |\n| Run | `a  b` |",
+    "length",
+    5,
+  );
   expect(batches).toMatchObject([[{ type: "flex" }]]);
   expect(JSON.stringify(batches[0]?.[0]?.contents)).toContain("a  b");
+});
+
+it("normalizes prose separators without rewriting inline-code separators in paragraph mode", async () => {
+  const batches = await deliverToLoopback(
+    "Prose\u2028line then `a\u2028b` and `c\u2029d`.",
+    "newline",
+  );
+  expect(batches).toEqual([[{ type: "text", text: "Prose\nline then a\u2028b and c\u2029d." }]]);
 });

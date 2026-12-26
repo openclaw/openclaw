@@ -219,6 +219,44 @@ it.each([
   }
 });
 
+it.each(["push", "reply", "rich push recovery"] as const)(
+  "bounds the generated quick-reply text and puts both controls on the last part for %s",
+  async (route) => {
+    const cfg = { channels: { line: { textChunkLimit: 5 } } };
+    const to = "line:user:UtestAutoReplyRecovery";
+    const line = { quickReplies: ["One", "Two"] };
+    if (route === "reply") {
+      await deliverLineAutoReply({ ...baseDeliveryParams, cfg, to, payload: {}, lineData: line });
+    } else {
+      const text = route === "push" ? "" : "```js\nexample()\n```";
+      const sending = lineOutboundAdapter.sendPayload!({
+        cfg,
+        to,
+        text,
+        payload: { text, channelData: { line } },
+      });
+      if (route === "push") {
+        await sending;
+      } else {
+        await expect(sending).rejects.toMatchObject({ code: "CHANNEL_PARTIAL_DELIVERY" });
+        expect(requests[0]?.body.messages).toMatchObject([{ type: "flex" }]);
+      }
+    }
+    const sent = (route === "rich push recovery" ? requests.slice(1) : requests).flatMap(
+      ({ body }) => body.messages,
+    );
+    expect(sent.map(({ text }) => text).join("")).toBe("Options:\n- One\n- Two");
+    expect(sent.every(({ type, text }) => type === "text" && !!text && text.length <= 5)).toBe(
+      true,
+    );
+    expect(sent.filter(({ quickReply }) => quickReply)).toEqual([sent.at(-1)]);
+    expect(sent.at(-1)?.quickReply?.items.map(({ action }) => action.label)).toEqual([
+      "One",
+      "Two",
+    ]);
+  },
+);
+
 it.each([
   { name: "all-space", source: "`   `", value: "   " },
   { name: "oversized", source: `\`  ${"x".repeat(6000)}  \``, value: ` ${"x".repeat(6000)} ` },

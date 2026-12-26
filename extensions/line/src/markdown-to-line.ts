@@ -1,6 +1,8 @@
 import type { messagingApi } from "@line/bot-sdk";
 import {
   chunkTextRanges,
+  findCodeRegions,
+  isInsideCode,
   markdownToIRWithMeta,
   stripMarkdown,
   type MarkdownIR,
@@ -415,7 +417,16 @@ function convertTableToFlexBubble(table: MarkdownTableMeta): FlexBubble | undefi
   };
 }
 
-export function processLineMessage(text: string): LineMessageSegment[] {
+export function processLineMessage(
+  text: string,
+  mode: "length" | "newline" = "length",
+): LineMessageSegment[] {
+  if (mode === "newline" && /[\u2028\u2029]/u.test(text)) {
+    const code = findCodeRegions(text);
+    text = text.replace(/[\u2028\u2029]/gu, (separator, index: number) =>
+      isInsideCode(index, code) ? separator : separator === "\u2029" ? "\n\n" : "\n",
+    );
+  }
   const { ir, tables } = parseLineMarkdown(text);
   const codeSpans = ir.styles.filter((span) => span.style === "code_block");
   const plainTextInsertions: PlainTextInsertion[] = [];

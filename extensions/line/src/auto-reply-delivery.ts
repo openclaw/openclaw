@@ -14,7 +14,7 @@ import type { FlexContainer } from "./flex-templates/types.js";
 import { chunkLineText, processLineMessage } from "./markdown-to-line.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
 import { deliverLinePushBatches, getLineRecoveryText } from "./push-recovery.js";
-import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
+import { buildLineQuickReplyFallbackMessages } from "./quick-reply-fallback.js";
 import { applyLineQuoteToken, resolveLineQuoteToken } from "./quote-tokens.js";
 import { createLineQuickReply } from "./rich-messages.js";
 import { explainLineRefusal, lineReplyFailureAction } from "./send-retry.js";
@@ -128,10 +128,7 @@ export async function deliverLineAutoReply(params: {
     ...mediaMessages,
   ];
   if (quickReply && textMessages.length === 0 && richMediaMessages.length === 0) {
-    textMessages.push({
-      type: "text",
-      text: buildLineQuickReplyFallbackText(quickReply),
-    });
+    textMessages.push(...buildLineQuickReplyFallbackMessages(quickReply, textLimit));
   }
   if (quickReply) {
     const targetMessages = textMessages.length > 0 ? textMessages : richMediaMessages;
@@ -173,13 +170,14 @@ export async function deliverLineAutoReply(params: {
           pending = [...replyBatch, ...pending];
         } else {
           deliveryError ??= toLineDeliveryError(error);
-          pending = getLineRecoveryText(pending);
+          pending = getLineRecoveryText(pending, textLimit);
         }
       }
     }
     if (pending.length > 0) {
       const pushed = await deliverLinePushBatches({
         messages: pending,
+        textLimit,
         push: (batch) => pushMessagesLine(to, batch, options),
       });
       visibleReplySent = true;
