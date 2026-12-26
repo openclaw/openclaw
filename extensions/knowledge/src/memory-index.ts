@@ -54,6 +54,8 @@ type Page = {
 };
 
 const recordedAt = (record: LoadedRecord) => Date.parse(record.metadata.recorded_at);
+export const isRecent = (record: LoadedRecord, asOf: number) =>
+  asOf - recordedAt(record) <= RECENT_DAYS * DAY_MS;
 const date = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 function handle(record: LoadedRecord): string | undefined {
@@ -130,7 +132,7 @@ function collect(records: readonly LoadedRecord[], asOf: number) {
     }
     const meta = record.metadata;
     const ends = record.kind === "claim" ? (meta.entities ?? []) : [meta.from, meta.to];
-    const recent = asOf - recordedAt(record) <= RECENT_DAYS * DAY_MS;
+    const recent = isRecent(record, asOf);
     if (record.kind === "claim") {
       claims++;
     } else {

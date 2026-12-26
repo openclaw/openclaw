@@ -569,6 +569,36 @@ it("lists claims by record kind, whatever their first revision or folder", async
   expect(index).toContain("fact: Filed outside the claims folder");
 });
 
+it("lists only claims recorded in the last 14 days, whatever number of old ones is imported", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Recent page");
+  const text = "The ferry leaves at nine.";
+  const { id, raw } = await claim(f, text);
+  const day = 86_400_000;
+  const copy = (name: string, title: string, age: number) =>
+    writeFile(
+      path.join(f.root, "private", "claims", `${name}.md`),
+      raw!
+        .replaceAll(id, randomUUID())
+        .replaceAll(text, title)
+        .replace(
+          /^(\s*"?recorded_at"?:\s*)"?[^",\n]+"?/mu,
+          `$1"${new Date(Date.now() - age * day).toISOString()}"`,
+        ),
+    );
+  await copy("inside", "Recorded thirteen days ago", 13);
+  for (let n = 0; n < 200; n++) {
+    await copy(`old-${n}`, `Imported old claim ${n}`, 365);
+  }
+  await search(f);
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("- note: Recent page");
+  expect(index).toContain(`- fact: ${text}`);
+  expect(index).toContain("- fact: Recorded thirteen days ago");
+  expect(index).not.toContain("Imported old claim");
+});
+
 it("keeps later saves out of an open chat after the clock steps back", async () => {
   const f = await memoryFixture(tempDirs);
   for (const title of ["First page", "Second page", "Third page", "Fourth page"]) {

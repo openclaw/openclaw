@@ -9,7 +9,7 @@ import {
 import { annotationEvidence, annotationProblems } from "./annotations.js";
 import { EvidenceInspector } from "./evidence-files.js";
 import { EXTERNAL_OBSERVATION, type GitBatch } from "./git-history.js";
-import { EXCLUDED_PAGE_TYPES, renderRecentIndex } from "./memory-index.js";
+import { EXCLUDED_PAGE_TYPES, isRecent, renderRecentIndex } from "./memory-index.js";
 import { MAX_MERGE_HOPS, referenceIds } from "./merge.js";
 import { scopeKey, type LoadedRecord, type Scope } from "./model.js";
 import type { PublicationFiles } from "./publication-files.js";
@@ -34,6 +34,10 @@ type Entry = { record: LoadedRecord; label: LoadedRecord };
 
 class RecentRecords {
   private readonly loaded = new Map<string, LoadedRecord | undefined>();
+  private readonly stored = new Map<
+    string,
+    { path: string; raw: string; record?: LoadedRecord } | undefined
+  >();
   private readonly present = new Map<string, LoadedRecord | undefined>();
   private readonly sizes = new Map<string, number>();
   private readonly evidence: EvidenceInspector;
@@ -105,6 +109,26 @@ class RecentRecords {
       return false;
     }
   }
+  private read(id: string) {
+    if (!this.stored.has(id)) {
+      const row = executeSqliteQueryTakeFirstSync(
+        this.db,
+        getNodeSqliteKysely<StorageTables>(this.db)
+          .selectFrom("observations")
+          .select(["path", "raw"])
+          .where("scope", "=", scopeKey(this.scope))
+          .where("id", "=", id)
+          .where("hash", "!=", ""),
+      );
+      this.stored.set(id, row && { ...row, record: this.parse(row.path, row.raw) });
+    }
+    return this.stored.get(id);
+  }
+  // Checked before a record counts against the limits, so imported old claims cannot use them up.
+  isOldClaim(id: string): boolean {
+    const record = this.read(id)?.record;
+    return record?.kind === "claim" && !isRecent(record, Date.parse(this.at));
+  }
   private find(id: string): LoadedRecord | undefined {
     if (this.present.has(id)) {
       return this.present.get(id);
@@ -112,22 +136,12 @@ class RecentRecords {
     if (this.present.size >= MAX_LOADED_RECORDS) {
       throw new ScanRequired();
     }
-    const scope = scopeKey(this.scope);
-    const row = executeSqliteQueryTakeFirstSync(
-      this.db,
-      getNodeSqliteKysely<StorageTables>(this.db)
-        .selectFrom("observations")
-        .select(["path", "raw"])
-        .where("scope", "=", scope)
-        .where("id", "=", id)
-        .where("hash", "!=", ""),
-    );
-    if (row && !this.isUnchanged(`${scope}/${row.path}`, row.raw)) {
+    const row = this.read(id);
+    if (row && !this.isUnchanged(`${scopeKey(this.scope)}/${row.path}`, row.raw)) {
       throw new ScanRequired();
     }
-    const record = row && this.parse(row.path, row.raw);
-    this.present.set(id, record);
-    return record;
+    this.present.set(id, row?.record);
+    return row?.record;
   }
   private load(id: string): LoadedRecord | undefined {
     if (!this.loaded.has(id)) {
@@ -334,7 +348,9 @@ export function readRecentIndex(
     if ((pages.size >= MAX_PAGES && claims.size >= MAX_CLAIMS) || records.full) {
       break;
     }
-    add(id);
+    if (!records.isOldClaim(id)) {
+      add(id);
+    }
   }
   if (!pages.size && !claims.size) {
     throw new ScanRequired();
