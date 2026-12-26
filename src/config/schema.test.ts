@@ -266,6 +266,30 @@ describe("config schema", () => {
     ]) {
       expect(accepts(server(oauth)), JSON.stringify(oauth)).toBe(false);
     }
+
+    for (const host of ["localhost", "127.0.0.1:8080", "[::1]:8080"]) {
+      expect(accepts(server({ ...client, issuer: `http://${host}` })), host).toBe(true);
+    }
+    for (const clientSecret of [undefined, secretRef]) {
+      for (const issuer of [
+        "http://auth.example.com",
+        "http://10.0.0.5",
+        "http://127.0.0.1.nip.io",
+      ]) {
+        expect(
+          validateConfigObjectRaw(server({ ...client, issuer, clientSecret })),
+          issuer,
+        ).toMatchObject({
+          ok: false,
+          issues: [
+            {
+              path: "mcp.servers.docs.oauth.issuer",
+              message: expect.stringContaining("Expected https:// issuer URL"),
+            },
+          ],
+        });
+      }
+    }
   });
 
   it("rejects pre-registered MCP OAuth clients where sign-in is unsupported", () => {
@@ -315,14 +339,14 @@ describe("config schema", () => {
     }
 
     expect(accepts(mcpConfig({ ...http, oauth }))).toBe(true);
-    for (const oauth of [
+    for (const oauthConfig of [
       { identity: "shared" },
       { authProfileId: "docs:mcp" },
       { scope: "docs.read" },
       { redirectUrl: "http://127.0.0.1:8989/oauth/callback" },
       { clientMetadataUrl: "https://client.example/metadata" },
     ]) {
-      const server = { ...http, oauth };
+      const server = { ...http, oauth: oauthConfig };
       expect(accepts(mcpConfig(server))).toBe(true);
       expect(accepts({ nodeHost: mcpConfig(server) })).toBe(true);
     }

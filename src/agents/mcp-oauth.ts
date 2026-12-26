@@ -213,7 +213,11 @@ export async function resolveMcpOAuthAccessToken(
         refreshBoundary: boundary,
       });
       const fetchFn =
-        params.fetchFn ?? buildMcpOAuthHttpFetch({ resourceUrl: params.identity.serverUrl });
+        params.fetchFn ??
+        buildMcpOAuthHttpFetch({
+          resourceUrl: params.identity.serverUrl,
+          requireHttpsOrHttpLoopback: client !== undefined,
+        });
       let result: Awaited<ReturnType<typeof auth>>;
       try {
         result = await auth(provider, {

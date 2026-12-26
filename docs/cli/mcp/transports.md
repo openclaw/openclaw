@@ -183,6 +183,8 @@ If the provider requires your own OAuth app, set `auth: "oauth"` and add the app
 client ID and exact issuer to the server's `oauth` settings. For a confidential client,
 use a [SecretRef](/gateway/secrets) for the secret:
 
+The issuer must use HTTPS, except that a loopback issuer may use HTTP.
+
 ```json5 validate=false
 {
   clientId: "your-client-id",

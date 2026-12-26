@@ -10,9 +10,14 @@ import {
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
-import { buildMcpHttpFetch, buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
+import {
+  buildMcpHttpFetch,
+  buildMcpOAuthAuthorizationFetch,
+  buildMcpOAuthHttpFetch,
+} from "./mcp-http-fetch.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import { resolvedOAuthConfig } from "./mcp-oauth.test-support.js";
 import * as pool from "./provider-transport-dispatcher-pool.js";
 
 const testGlobal = globalThis as Record<string, unknown>;
@@ -218,6 +223,44 @@ describe("MCP HTTP fetch helpers", () => {
       });
       expect(request.keepalive).toBe(expectedKeepalive);
     }
+  });
+
+  it("keeps a pre-registered client's metadata requests off plain HTTP redirects", async () => {
+    const metadata = "https://auth.example.com/.well-known/oauth-authorization-server";
+    const requested: string[] = [];
+    let location = "";
+    useFetch(async (url) => {
+      requested.push(url instanceof Request ? url.url : url.toString());
+      return requested.length === 1
+        ? new Response(null, { status: 302, headers: { location } })
+        : Response.json({ issuer: "https://auth.example.com" });
+    });
+    const read = async (target: string, clientId?: string, resourceUrl?: string) => {
+      requested.length = 0;
+      location = target;
+      const config = resolvedOAuthConfig(
+        operatorMcpOAuthIdentity("docs", resourceUrl ?? "https://mcp.example.com/mcp"),
+      );
+      const response = await buildMcpOAuthAuthorizationFetch({
+        ...config,
+        oauth: { clientId, issuer: "https://auth.example.com" },
+      })(metadata, { redirect: "manual" });
+      return response.status;
+    };
+    const plain = "http://auth.example.com/metadata";
+    const loopback = "http://127.0.0.1:8080/metadata";
+    const secure = "https://login.example.com/metadata";
+
+    await expect(read(plain, "docs-app")).rejects.toThrow(
+      "Pre-registered OAuth discovery URLs must use https or http loopback",
+    );
+    expect(requested).toEqual([metadata]);
+    await expect(read(loopback, "docs-app", "http://127.0.0.1:8080/mcp")).resolves.toBe(200);
+    expect(requested).toEqual([metadata, loopback]);
+    await expect(read(secure, "docs-app")).resolves.toBe(200);
+    expect(requested).toEqual([metadata, secure]);
+    await expect(read(plain)).resolves.toBe(200);
+    expect(requested).toEqual([metadata, plain]);
   });
 
   it("never materializes a body-less foreign response with a lying safe length", async () => {

@@ -255,7 +255,7 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "mcp.servers.*.oauth.authProfileId":
     "Refresh-capable auth profile id used to inject the current bearer token into this remote MCP server. When set, OpenClaw resolves and refreshes the profile at runtime and does not project refresh material downstream.",
   "mcp.servers.*.oauth.issuer":
-    "Exact issuer from the authorization server metadata for the pre-registered OAuth client. Required with oauth.clientId.",
+    "Exact issuer from the authorization server metadata for the pre-registered OAuth client. Use HTTPS, except that loopback issuers may use HTTP. Required with oauth.clientId.",
   "mcp.servers.*.oauth.clientId":
     'Client ID of an OAuth app you registered with the provider. When set, OpenClaw signs in with this client and never runs dynamic client registration. Requires auth: "oauth"; register the exact callback URL the sign-in uses.',
   "mcp.servers.*.oauth.clientSecret":

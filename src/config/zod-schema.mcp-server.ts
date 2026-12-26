@@ -1,4 +1,4 @@
-import { isHttpsUrl, isHttpUrl } from "@openclaw/net-policy/url-protocol";
+import { isHttpsOrHttpLoopback, isHttpsUrl, isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { z } from "zod";
 import { SecretRefSchema } from "./zod-schema.secret-input.js";
 import { sensitive } from "./zod-schema.sensitive.js";
@@ -12,6 +12,14 @@ const McpOAuthClientMetadataUrlSchema = z
     const url = URL.parse(value);
     return url !== null && isHttpsUrl(url) && url.pathname !== "/";
   }, "Expected https:// URL with a non-root pathname");
+
+const McpOAuthIssuerUrlSchema = z
+  .string()
+  .url()
+  .refine((value) => {
+    const url = URL.parse(value);
+    return url !== null && isHttpsOrHttpLoopback(url);
+  }, "Expected https:// issuer URL or http:// loopback issuer URL");
 
 function createMcpSensitiveRecordSchema() {
   return z
@@ -33,7 +41,7 @@ const McpOAuthInputShape = {
 const McpOAuthInputSchema = z.strictObject(McpOAuthInputShape);
 const GatewayMcpOAuthInputSchema = z.strictObject({
   ...McpOAuthInputShape,
-  issuer: HttpUrlSchema.optional(),
+  issuer: McpOAuthIssuerUrlSchema.optional(),
   clientId: z.string().trim().min(1).optional(),
   clientSecret: SecretRefSchema.register(sensitive).optional(),
 });

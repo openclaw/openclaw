@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { FetchLike } from "@modelcontextprotocol/client";
+import { isHttpsOrHttpLoopback } from "@openclaw/net-policy/url-protocol";
 import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { formatPropagatedDiagnosticTraceparent } from "../infra/diagnostic-trace-propagation.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
@@ -25,6 +26,7 @@ type McpHttpFetchParams = {
   beforeRequest?: () => void;
   observeAuthorization?: (value: string) => void;
   dedicatedConnection?: boolean;
+  requireHttpsOrHttpLoopback?: boolean;
 };
 
 type McpOAuthHttpFetchParams = McpHttpFetchParams & {
@@ -92,6 +94,9 @@ function buildMcpHttpFetchWithRedirectPolicy(
     init?: RequestInit,
   ): Promise<Response> {
     const url = input instanceof Request ? input.url : input;
+    if (params.requireHttpsOrHttpLoopback && !isHttpsOrHttpLoopback(new URL(url))) {
+      throw new Error("Pre-registered OAuth discovery URLs must use https or http loopback");
+    }
     const requestInit =
       propagateTraceparent && scopedOrigin ? withMcpTraceparent(url, init, scopedOrigin) : init;
     const { fetch } = loadUndiciRuntimeDeps();
@@ -218,5 +223,6 @@ export function buildMcpOAuthAuthorizationFetch(
     timeoutMs: config.requestTimeoutMs,
     beforeRequest,
     headers: config.headers,
+    requireHttpsOrHttpLoopback: Boolean(config.oauth?.clientId),
   });
 }
