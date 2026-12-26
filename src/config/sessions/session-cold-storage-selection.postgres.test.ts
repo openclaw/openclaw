@@ -220,6 +220,15 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
       expect(event.outcome).toBe("ok");
       return [event.sql];
     });
+    const textProbes = eventReads.filter((read) =>
+      read.startsWith('select "cold"."session_id", "cold"."generation"'),
+    );
+    expect(textProbes).toHaveLength(1);
+    for (const probe of textProbes) {
+      expect(probe).toMatch(/limit \$\d+$/);
+      expect(probe).not.toMatch(/"event_(?:json|zstd|utf8_bytes)"/);
+      eventReads.splice(eventReads.indexOf(probe), 1);
+    }
     // Cleanup gets one bounded payload page, even when selection checks event membership first.
     const cleanupPage = eventReads.pop();
     expect(cleanupPage).toContain('"event_json", "event_zstd", "event_utf8_bytes"');

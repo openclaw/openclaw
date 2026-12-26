@@ -70,6 +70,11 @@ import {
   type SessionColdSourceMatches,
 } from "./session-cold-storage-source-guard.worker.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import {
+  clearSessionTranscriptTextInTransaction,
+  completeSessionTranscriptTextInTransaction,
+  insertOlderSessionTranscriptTextInTransaction,
+} from "./session-cold-storage-text.worker.js";
 import type { SessionColdMutationResult, SessionColdSource } from "./session-cold-storage.types.js";
 import type { SessionSourceValidation } from "./session-source-authority.js";
 import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
@@ -81,12 +86,7 @@ import {
   publishUnchangedSessionTranscriptAuthority,
   readStagedSessionTranscriptAuthority,
 } from "./session-transcript-authority.js";
-import {
-  clearSessionTranscriptTextInTransaction,
-  completeSessionTranscriptTextInTransaction,
-  deleteSessionTranscriptFtsRowsInTransaction,
-  insertOlderSessionTranscriptTextInTransaction,
-} from "./session-transcript-fts.js";
+import { deleteSessionTranscriptFtsRowsInTransaction } from "./session-transcript-fts.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import {
   createSessionTranscriptTurnKernel,
