@@ -71,9 +71,9 @@ repos:
 
   # Python checks for skills scripts
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: 25bcf95026b96e2dd3c0aec3090c3d6ef6ca2e6c # v0.17.3
+    rev: 580f4ecf88124e8226fb96231fe92f115d14b339 # v0.17.8
     hooks:
-      - id: ruff
+      - id: ruff-check
         files: "^skills/.*\\.py$"
         args: [--config, skills/pyproject.toml]
 

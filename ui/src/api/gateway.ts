@@ -1,6 +1,7 @@
 import {
   ConnectErrorDetailCodes,
   DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+  GATEWAY_CLIENT_NAMES,
   GatewayProtocolClient,
   GatewayProtocolRequestError,
   isGatewayProtocolResponseError,
@@ -22,6 +23,7 @@ import {
   isLongOperationRequest,
 } from "../../../packages/gateway-protocol/src/long-operation-receipts.ts";
 import {
+  CONTROL_UI_HANDSHAKE_TIMEOUT_MS,
   CONTROL_UI_OPERATOR_SCOPES,
   CONTROL_UI_ROLE_REFRESH_CAP,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
@@ -45,6 +47,7 @@ import {
   toGatewayErrorInfo,
 } from "./gateway-connect-errors.ts";
 import {
+  browserGatewayClientName,
   buildBrowserGatewayConnectPlan,
   deriveLegacyV4RecoveryScope,
   CONTROL_UI_OPERATOR_ROLE,
@@ -166,6 +169,7 @@ type SilenceProbe = {
 
 export class GatewayBrowserClient {
   readonly #client: GatewayProtocolClient<ConnectPlan>;
+  readonly #controlUiHandshake: boolean;
   #pendingOwner: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   #connectDispatch = Promise.withResolvers<boolean>();
   readonly #initialConnectDispatch = this.#connectDispatch.promise.then(() => undefined);
@@ -213,6 +217,11 @@ export class GatewayBrowserClient {
         scopes: [],
       });
     }
+    this.#controlUiHandshake =
+      !opts.nativeConnectAuth && opts.clientName === GATEWAY_CLIENT_NAMES.CONTROL_UI;
+    const timeoutMs = this.#controlUiHandshake
+      ? CONTROL_UI_HANDSHAKE_TIMEOUT_MS
+      : DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS;
     this.#client = new GatewayProtocolClient<ConnectPlan>({
       createSocket: (handlers) => {
         this.#openingStartedAt = watchTime();
@@ -221,7 +230,7 @@ export class GatewayBrowserClient {
         this.#pairingFailure = null;
         this.#reachabilityProbe?.abort();
         this.#reachabilityProbe = null;
-        return createBrowserGatewaySocket(this.#opts.url, handlers);
+        return createBrowserGatewaySocket(this.#opts.url, handlers, timeoutMs);
       },
       createRequestId: generateUUID,
       createRequestError: (error) => new GatewayRequestError(error),
@@ -375,14 +384,15 @@ export class GatewayBrowserClient {
         }
       },
       onCallbackError: (label, error) => console.error(`[gateway] ${label} handler error:`, error),
-      handshake: { mode: "require-challenge", timeoutMs: DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS },
+      handshake: { mode: "require-challenge", timeoutMs },
+      connectTimeoutMs: timeoutMs,
       reconnect: { initialMs: 800, multiplier: 1.7, maxMs: 15_000 },
       nowMs: () => performance.now(),
     });
   }
 
   static preconnect(url: string) {
-    const client = new GatewayBrowserClient({ url });
+    const client = new GatewayBrowserClient({ url, clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI });
     if (client.#remoteIngress) {
       return undefined;
     }
@@ -395,7 +405,7 @@ export class GatewayBrowserClient {
       adopt(options: GatewayBrowserClientOptions): GatewayBrowserClient | null {
         if (
           client.#pendingOwner !== pending ||
-          options.url !== url ||
+          !client.matchesTransport(options) ||
           globalThis.location?.href !== href
         ) {
           client.stop();
@@ -407,6 +417,14 @@ export class GatewayBrowserClient {
         return client;
       },
     };
+  }
+
+  matchesTransport(options: GatewayBrowserClientOptions): boolean {
+    return (
+      options.url === this.#opts.url &&
+      options.nativeConnectAuth === this.#opts.nativeConnectAuth &&
+      browserGatewayClientName(options) === browserGatewayClientName(this.#opts)
+    );
   }
 
   get instanceId(): string | undefined {
@@ -461,6 +479,10 @@ export class GatewayBrowserClient {
 
   get hello() {
     return this.#connectionHello;
+  }
+
+  get awaitingControlUiUpgrade() {
+    return this.#controlUiHandshake && !this.#retrying && this.#client.opening;
   }
 
   get needsWakeReconnect() {
@@ -939,14 +961,27 @@ export class GatewayBrowserClient {
     },
   ): Promise<T> {
     const longOperation = isLongOperationRequest(method, params);
+    const presenceReport =
+      method === "presence.activity" ||
+      method === "sessions.observer.visibility" ||
+      method === "sessions.viewers.set";
+    const timeoutMs = options?.timeoutMs;
     const requestOptions: GatewayProtocolRequestOptions = {
       ...options,
-      timeoutMs:
-        options?.detachedCommand && this.#supportsReceipts
+      timeoutMs: presenceReport
+        ? typeof timeoutMs === "number" && timeoutMs >= 0 && timeoutMs < FIRST_REPLY_TIMEOUT_MS
+          ? timeoutMs
+          : FIRST_REPLY_TIMEOUT_MS
+        : options?.detachedCommand && this.#supportsReceipts
           ? FIRST_REPLY_TIMEOUT_MS
-          : options?.timeoutMs,
+          : timeoutMs,
       expectFinal: longOperation || options?.expectFinal,
       onSent: (requestId) => {
+        if (presenceReport) {
+          this.#silentSendAt ??= watchTime();
+          options?.onSent?.(requestId);
+          return;
+        }
         const now = watchTime();
         this.#silentSendAt ??= now;
         if (

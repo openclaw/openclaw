@@ -4,6 +4,7 @@ import type {
   SessionsPatchManyParams,
 } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
 import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import * as cancelDescendants from "../../agents/subagents/cancel-descendants.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -633,4 +634,31 @@ it("accepts a surviving chat but not its deleted parent as a destination", async
   expect((await move(missing))[0]?.[0]).toBe(false);
   expect((await move(survivor))[0]?.[0]).toBe(true);
   expect(readSession(key)?.$sidebarParentKey).toBe(survivor);
+});
+
+it("does not archive a chat while a waiting subagent result could not be dropped", async () => {
+  const key = "agent:main:undropped-result";
+  await seedSession(key);
+  const stopDescendants = vi
+    .spyOn(cancelDescendants, "abortControlledSubagents")
+    .mockResolvedValueOnce({
+      status: "error",
+      error: "drop write rejected",
+      failed: 1,
+      killed: 0,
+      labels: [],
+      cancelledRequesters: [],
+      execAborted: false,
+      undroppedResults: 1,
+    });
+  try {
+    const patch = { key, archived: true, expectedSessionId: key };
+    const refused = await invokePatchSession(patch);
+    expect(refused[0]?.[0]).toBe(false);
+    expect(refused[0]?.[2]?.message).toContain("results from its subagents");
+    expect(readSession(key)?.archivedAt).toBeUndefined();
+    expect((await invokePatchSession(patch))[0]?.[0]).toBe(true);
+  } finally {
+    stopDescendants.mockRestore();
+  }
 });

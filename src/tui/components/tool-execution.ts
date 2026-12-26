@@ -139,7 +139,7 @@ function isCodeModeResult(toolName: string, result?: ToolResult): boolean {
 }
 
 export class ToolExecutionComponent extends Container {
-  private box = new Box(1, 1, theme.toolPendingBg);
+  private box: Box;
   private header = new Text("", 0, 0);
   private argsLine = new Text("", 0, 0);
   private output = new ToolOutputComponent("", 0, 0, markdownTheme, {
@@ -156,9 +156,14 @@ export class ToolExecutionComponent extends Container {
     private readonly toolName: string,
     args: unknown,
     imageRenderer?: TuiImageRenderer,
+    private readonly screenReader = false,
   ) {
     super();
-    this.addChild(new Spacer(1));
+    const padding = screenReader ? 0 : 1;
+    this.box = new Box(padding, padding, theme.toolPendingBg);
+    if (!screenReader) {
+      this.addChild(new Spacer(1));
+    }
     this.addChild(this.box);
     this.box.addChild(this.header);
     this.box.addChild(this.argsLine);
@@ -195,7 +200,7 @@ export class ToolExecutionComponent extends Container {
             .join("\n")
         : undefined;
     const argLine = formatArgs(questionText || formatToolDetail(display), args);
-    this.argsLine.setText(argLine ? theme.dim(argLine) : theme.dim(" "));
+    this.argsLine.setText(argLine ? theme.dim(argLine) : this.screenReader ? "" : theme.dim(" "));
   }
 
   setExpanded(expanded: boolean) {
@@ -239,11 +244,24 @@ export class ToolExecutionComponent extends Container {
 
   private refreshTitle() {
     const title = tuiFormatters.sanitizeRenderableLine(
-      this.activity
-        ? `${this.activity.title}${this.activity.status ? ` (${this.activity.status})` : ""}`
-        : `${this.title}${this.isPartial ? " (running)" : ""}`,
+      this.screenReader
+        ? `Tool ${this.activity?.title ?? this.title}: ${this.statusTag()}`
+        : this.activity
+          ? `${this.activity.title}${this.activity.status ? ` (${this.activity.status})` : ""}`
+          : `${this.title}${this.isPartial ? " (running)" : ""}`,
     );
     this.header.setText(theme.toolTitle(theme.bold(title)));
+  }
+
+  private statusTag() {
+    if (this.isActive) {
+      return "[running]";
+    }
+    if (!this.activity) {
+      return this.isError ? "[failed]" : "[ok]";
+    }
+    const status = this.activity.status;
+    return status === "completed" ? "[ok]" : `[${status ?? "unknown"}]`;
   }
 
   private refreshResult() {

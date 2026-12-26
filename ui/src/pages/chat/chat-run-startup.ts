@@ -13,7 +13,7 @@ export type ChatRunStartupState =
       state: "status";
       runId: string;
       phase: ChatRunStartupPhase;
-      waitReason?: "response" | "slot";
+      waitReason?: "response" | "slot" | "device";
       fallbackModel?: string;
       fallbackCause?: { route: string; reason: string };
       seq?: number;
@@ -22,6 +22,7 @@ export type ChatRunStartupState =
       state: "status";
       runId: string;
       phase: "answer" | "finishing";
+      waitReason?: never;
       fallbackModel?: never;
       fallbackCause?: never;
       seq?: number;
@@ -30,9 +31,11 @@ export type ChatRunStartupState =
       state: "status";
       runId: string;
       phase: "retrying" | "fallback";
+      waitReason?: never;
       fallbackModel?: string;
       fallbackCause?: { route: string; reason: string };
       retryAt?: number;
+      offline?: true;
       seq: number;
     }
   | { state: "activity"; runId: string; seq?: number };
@@ -84,7 +87,9 @@ export function reconcileChatRunStartup(
       (current.seq !== undefined &&
         (next.seq === undefined
           ? nextIsStatus && next.phase !== "answer" && next.phase !== "finishing"
-          : next.seq <= current.seq))
+          : next.seq < current.seq ||
+            (next.seq === current.seq &&
+              (next.state !== "status" || next.waitReason !== "device"))))
     ) {
       return;
     }
@@ -132,6 +137,9 @@ export function chatStartupStatusLabel(
   placement: ApplicationPlacementStartupStatus | null | undefined,
   environmentStartStatus: WorkerEnvironmentStartStatus | undefined = placement?.startStatus,
 ): string | undefined {
+  if (run?.waitReason === "device") {
+    return t("chat.startupStatus.waitingForDevice");
+  }
   const startStatus = environmentStartStatus;
   if (
     startStatus &&
@@ -159,7 +167,7 @@ export function chatStartupStatusLabel(
       return undefined;
     }
     if (run.phase === "retrying") {
-      return t("chat.recovery.retrying");
+      return t(run.offline ? "chat.recovery.offline" : "chat.recovery.retrying");
     }
     if (run.phase === "fallback") {
       return t("chat.recovery.tryingFallback");

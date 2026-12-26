@@ -57,7 +57,7 @@ export type TranscriptAppendCursor = {
     identities: Map<string, TranscriptIdentityInsertRow>;
     knownEventIds: Set<string>;
     keyOwners: Map<string, { eventId: string; seq: number } | undefined>;
-    preparedArray: boolean;
+    identitiesComplete: boolean;
     bytes: number;
   };
   usage?: TranscriptUsageCursor;
