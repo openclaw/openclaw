@@ -64,7 +64,7 @@ function messageImageSlots(projection: MessageMediaProjection, renderInOrder: bo
     : projection.images;
 }
 
-function rendersMediaInOrder(params: {
+export function rendersMediaInOrder(params: {
   role: string;
   markdown: string | null;
   asyncQuestions: boolean;

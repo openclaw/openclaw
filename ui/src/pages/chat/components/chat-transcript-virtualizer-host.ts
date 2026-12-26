@@ -329,6 +329,14 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     return this.#announcement.current;
   }
 
+  needsLiveStreamProse(streamKey: string): boolean {
+    return this.#announcement.needsLiveStreamProse(streamKey);
+  }
+
+  syncAnnouncement(announcement: TranscriptAnnouncement | null, announce: boolean): void {
+    this.#announcement.sync(announcement, announce);
+  }
+
   #stopGeometry?: () => void;
 
   connect(): void {
@@ -572,7 +580,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             this.#position.ownsReader,
           );
         }
-        this.#announcement.sync(snapshot.announcement, snapshot.announce);
         this.initialRange.acceptRows(rows);
         return this.renderer.render({
           applicationContext: snapshot.applicationContext,

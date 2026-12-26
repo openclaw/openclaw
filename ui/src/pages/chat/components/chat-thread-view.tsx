@@ -466,8 +466,9 @@ function ChatThreadContent(
     return current().projection.renderRows(historyHeader());
   });
   const announcement = createMemo(() => {
-    contents();
-    return current().session.liveAnnouncement;
+    const { session, projection } = current();
+    projection.syncAnnouncement();
+    return session.liveAnnouncement;
   });
   return (
     <>

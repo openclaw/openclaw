@@ -900,13 +900,30 @@ describe("chat transcript rendering", () => {
         expect(announcement.length).toBe(index === 0 ? 500 : 499);
         expect(announcement).not.toMatch(/[\uD800-\uDFFF]/u);
 
+        const editedProseSameFailure = {
+          role: "assistant",
+          content: [{ type: "text", text: "Edited summary" }, ...attachmentOnly.content],
+          runId: "attachment-run",
+        };
+        buildItems.mockReturnValue([
+          ...items.slice(0, -1),
+          {
+            ...reply,
+            messages: [createMessageEntry(`assistant:long-${index}`, editedProseSameFailure)],
+          },
+        ]);
+        renderChatInto(container, { transcript, messages: [editedProseSameFailure] });
+        expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(
+          announcement,
+        );
+
         buildItems.mockReturnValue([
           ...items.slice(0, -1),
           { ...reply, messages: [createMessageEntry(`assistant:long-${index}`, mixed)] },
         ]);
         renderChatInto(container, { transcript, messages: [mixed] });
         expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(
-          announcement,
+          "settings.toml: Not sent. OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
         );
       }
       expect(mixedAnnouncement).toBe(
@@ -914,6 +931,8630 @@ describe("chat transcript rendering", () => {
       );
     },
   );
+
+  it("omits raw MEDIA directives and announces delivered attachments across same-ID updates", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const existing = {
+      id: "existing-with-attachment",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Existing answer" },
+        {
+          type: "image",
+          alt: "history.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/history-1/full",
+        },
+      ],
+    };
+    const render = (messages: unknown[], extra: Record<string, unknown> = {}) =>
+      renderChatInto(container, { transcript, messages, ...extra });
+
+    // Initial history with a delivered attachment stays silent.
+    render([existing]);
+    await waitForElement(container, ".chat-virtual-row");
+    const region = expectDefined(
+      container.querySelector(".chat-transcript-announcement"),
+      "transcript live region",
+    );
+    expect(region.textContent).toBe("");
+
+    // Streaming a raw MEDIA: directive only stays silent.
+    render([existing], {
+      runId: "run-media-only",
+      runActive: true,
+      stream: "MEDIA:/managed/outbound/report.png",
+      streamStartedAt: 10,
+    });
+    expect(region.textContent).toBe("");
+
+    // Provisional attachment-only MEDIA: row stays silent; same-ID delivered image announces its label.
+    const provisionalOnly = {
+      id: "reply-media-only",
+      role: "assistant",
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+    };
+    render([existing, provisionalOnly]);
+    expect(region.textContent).toBe("");
+
+    const deliveredOnly = {
+      id: "reply-media-only",
+      role: "assistant",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/att-1/full",
+        },
+      ],
+    };
+    render([existing, deliveredOnly]);
+    expect(region.textContent).toBe("report.png");
+    const deliveredNode = region.firstChild;
+
+    // Re-rendering the same delivered attachment does not replay it.
+    render([existing, structuredClone(deliveredOnly)]);
+    expect(region.firstChild).toBe(deliveredNode);
+    expect(region.textContent).toBe("report.png");
+
+    // Prose + local MEDIA: provisional row announces only prose; same-ID delivered attachment announces label.
+    const provisionalMixed = {
+      id: "reply-mixed",
+      role: "assistant",
+      content: [{ type: "text", text: "Your report.\nMEDIA:/managed/outbound/summary.pdf" }],
+    };
+    render([existing, deliveredOnly, provisionalMixed]);
+    expect(region.textContent).toBe("Your report.");
+
+    const deliveredMixed = {
+      id: "reply-mixed",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Your report." },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "summary.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/att-2/full",
+          },
+        },
+      ],
+    };
+    render([existing, deliveredOnly, deliveredMixed]);
+    expect(region.textContent).toBe("summary.pdf");
+
+    // Prose + external MEDIA: URL announces prose and attachment label without raw MEDIA: directive.
+    const injectedExternal = {
+      id: "reply-injected",
+      role: "assistant",
+      content: [{ type: "text", text: "Your chart.\nMEDIA:https://example.com/chart.png" }],
+    };
+    render([existing, deliveredOnly, deliveredMixed, injectedExternal]);
+    expect(region.textContent).toBe("Your chart. chart.png");
+  });
+
+  it("handles cross-block directives, media-only stream replacements, 500-char budgets, late captions, and inline duplicate-URL labels", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const earlier = { id: "earlier-saved", role: "assistant", content: "Earlier answer" };
+    const render = (messages: unknown[], extra: Record<string, unknown> = {}) =>
+      renderChatInto(container, { transcript, messages, ...extra });
+
+    render([earlier]);
+    await waitForElement(container, ".chat-virtual-row");
+    const region = expectDefined(
+      container.querySelector(".chat-transcript-announcement"),
+      "transcript live region",
+    );
+    expect(region.textContent).toBe("");
+
+    // 1. Media-only stream replacement must not replay the older saved answer.
+    render([earlier], {
+      runId: "run-replace",
+      runActive: true,
+      stream: "Checking the report",
+      streamStartedAt: 20,
+    });
+    expect(region.textContent).toBe("Checking the report");
+    const streamNode = region.firstChild;
+    render([earlier], {
+      runId: "run-replace",
+      runActive: true,
+      stream: "MEDIA:/managed/outbound/report.png",
+      streamStartedAt: 20,
+    });
+    expect(region.firstChild).toBe(streamNode);
+    expect(region.textContent).toBe("Checking the report");
+
+    // 2. Directive in a middle block between opening/closing fences in adjacent blocks is stripped,
+    // while a fenced example inside a single block remains intact.
+    const crossBlockFence = {
+      id: "reply-cross-block",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Intro\n```" },
+        { type: "text", text: "MEDIA:/managed/outbound/secret.png" },
+        { type: "text", text: "```\nDone" },
+      ],
+    };
+    render([earlier, crossBlockFence]);
+    expect(region.textContent).not.toContain("MEDIA:");
+    expect(region.textContent).not.toContain("secret.png");
+    expect(region.textContent).toContain("Intro");
+
+    const singleBlockFence = {
+      id: "reply-single-block-fence",
+      role: "assistant",
+      content: [{ type: "text", text: "Example:\n```\nMEDIA:./demo.png\n```" }],
+    };
+    render([earlier, crossBlockFence, singleBlockFence]);
+    expect(region.textContent).toContain("MEDIA:./demo.png");
+
+    // 3. Delivered filename stays audible within the 500-char reply cap beside long prose.
+    const longProseWithAttachment = {
+      id: "reply-long-prose-attachment",
+      role: "assistant",
+      content: [
+        { type: "text", text: "p".repeat(500) },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "summary.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/att-long/full",
+          },
+        },
+      ],
+    };
+    render([earlier, crossBlockFence, singleBlockFence, longProseWithAttachment]);
+    expect(region.textContent).toContain("summary.pdf");
+    expect(region.textContent?.length).toBe(500);
+
+    // 4. First caption arriving after an attachment-only reply on the same ID is announced once;
+    // later prose edits on that same ID stay quiet.
+    const attachmentFirst = {
+      id: "reply-late-caption",
+      role: "assistant",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/att-cap/full",
+        },
+      ],
+    };
+    render([earlier, crossBlockFence, singleBlockFence, longProseWithAttachment, attachmentFirst]);
+    expect(region.textContent).toBe("report.png");
+
+    const captionAdded = {
+      id: "reply-late-caption",
+      role: "assistant",
+      content: [{ type: "text", text: "Here is the report." }, ...attachmentFirst.content],
+    };
+    render([earlier, crossBlockFence, singleBlockFence, longProseWithAttachment, captionAdded]);
+    expect(region.textContent).toBe("Here is the report.");
+    const captionNode = region.firstChild;
+
+    const captionEdited = {
+      id: "reply-late-caption",
+      role: "assistant",
+      content: [{ type: "text", text: "Here is the revised report." }, ...attachmentFirst.content],
+    };
+    render([earlier, crossBlockFence, singleBlockFence, longProseWithAttachment, captionEdited]);
+    expect(region.firstChild).toBe(captionNode);
+    expect(region.textContent).toBe("Here is the report.");
+
+    // 5. Two inline document cards pointing to the same URL with different labels are both announced.
+    const sameUrlDocs = {
+      id: "reply-same-url-docs",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Two downloads:" },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "alpha.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/shared/full",
+          },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "beta.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/shared/full",
+          },
+        },
+      ],
+    };
+    render([
+      earlier,
+      crossBlockFence,
+      singleBlockFence,
+      longProseWithAttachment,
+      captionEdited,
+      sameUrlDocs,
+    ]);
+    expect(region.textContent).toBe("Two downloads: alpha.pdf beta.pdf");
+
+    // 6. Top-level `text` containing a raw MEDIA: directive alongside a content array is stripped.
+    const topLevelTextDirective = {
+      id: "reply-top-level-text",
+      role: "assistant",
+      text: "MEDIA:/managed/outbound/report.png",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/top-1/full",
+        },
+      ],
+    };
+    render([
+      earlier,
+      crossBlockFence,
+      singleBlockFence,
+      longProseWithAttachment,
+      captionEdited,
+      sameUrlDocs,
+      topLevelTextDirective,
+    ]);
+    expect(region.textContent).toBe("report.png");
+
+    // 7. Same-ID attachment_error arriving after a delivered attachment is announced.
+    const deliveredThenFailure = {
+      id: "reply-top-level-text",
+      role: "assistant",
+      content: [
+        ...topLevelTextDirective.content,
+        {
+          type: "attachment_error",
+          attachment: { code: "file-not-found", kind: "document", label: "missing.pdf" },
+        },
+      ],
+    };
+    render([
+      earlier,
+      crossBlockFence,
+      singleBlockFence,
+      longProseWithAttachment,
+      captionEdited,
+      sameUrlDocs,
+      deliveredThenFailure,
+    ]);
+    expect(region.textContent).toBe(
+      "missing.pdf: Not sent. File not found. Check the path and try again.",
+    );
+
+    // 8. Attachment-heavy replies reserve room for a first caption instead of letting long
+    // filenames consume the entire 500-unit budget.
+    const heavyAttachmentsWithCaption = {
+      id: "reply-heavy-attachments",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Done." },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: `${"a".repeat(245)}.pdf`,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/heavy-1/full",
+          },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: `${"b".repeat(246)}.pdf`,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/heavy-2/full",
+          },
+        },
+      ],
+    };
+    render([
+      earlier,
+      crossBlockFence,
+      singleBlockFence,
+      longProseWithAttachment,
+      captionEdited,
+      sameUrlDocs,
+      deliveredThenFailure,
+      heavyAttachmentsWithCaption,
+    ]);
+    expect(region.textContent).toContain("Done.");
+    expect(region.textContent).toContain(`${"a".repeat(245)}.pdf`);
+    expect((region.textContent ?? "").length).toBeLessThanOrEqual(500);
+
+    // 9. When two stream segments share a run/boundary and the newest segment is replaced with
+    // a media-only directive, stop at the newest segment instead of replaying the earlier one.
+    const multiStream = [
+      earlier,
+      {
+        kind: "stream" as const,
+        key: "stream:seg-1",
+        text: "Opening the file",
+        startedAt: 30,
+        isStreaming: false,
+        runId: "run-multi-stream",
+        boundaryId: "send:run-multi-stream",
+      },
+      {
+        kind: "stream" as const,
+        key: "stream:seg-2",
+        text: "Checking the report",
+        startedAt: 31,
+        isStreaming: true,
+        runId: "run-multi-stream",
+        boundaryId: "send:run-multi-stream",
+      },
+    ];
+    const buildItems = vi.spyOn(chatThread, "buildCachedChatItems");
+    buildItems.mockReturnValue(
+      multiStream as unknown as ReturnType<typeof chatThread.buildCachedChatItems>,
+    );
+    renderChatInto(container, { transcript, messages: multiStream });
+    expect(region.textContent).toBe("Checking the report");
+    const seg2Node = region.firstChild;
+
+    const multiStreamReplaced = [
+      multiStream[0],
+      multiStream[1],
+      { ...multiStream[2], text: "MEDIA:/managed/outbound/report.png" },
+    ];
+    buildItems.mockReturnValue(
+      multiStreamReplaced as unknown as ReturnType<typeof chatThread.buildCachedChatItems>,
+    );
+    renderChatInto(container, { transcript, messages: multiStreamReplaced });
+    expect(region.firstChild).toBe(seg2Node);
+    expect(region.textContent).toBe("Checking the report");
+    buildItems.mockRestore();
+
+    // 10. Interrupted stream disappearing does not replay a previously saved attachment-only reply.
+    const savedImageOnly = {
+      id: "saved-image-only",
+      role: "assistant",
+      content: [
+        {
+          type: "image",
+          alt: "previous.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/saved-1/full",
+        },
+      ],
+    };
+    const interruptedTranscript = createTestTranscript();
+    const interruptedContainer = createComposerContainer();
+    const renderInterrupted = (messages: unknown[], extra: Record<string, unknown> = {}) =>
+      renderChatInto(interruptedContainer, {
+        transcript: interruptedTranscript,
+        messages,
+        ...extra,
+      });
+    renderInterrupted([savedImageOnly]);
+    await waitForElement(interruptedContainer, ".chat-virtual-row");
+    const interruptedRegion = expectDefined(
+      interruptedContainer.querySelector(".chat-transcript-announcement"),
+      "interrupted live region",
+    );
+    expect(interruptedRegion.textContent).toBe("");
+    renderInterrupted([savedImageOnly], {
+      runId: "run-aborted",
+      runActive: true,
+      stream: "Checking the report",
+      streamStartedAt: 40,
+    });
+    expect(interruptedRegion.textContent).toBe("Checking the report");
+    const abortedNode = interruptedRegion.firstChild;
+    renderInterrupted([savedImageOnly], { runId: null, runActive: false, stream: null });
+    expect(interruptedRegion.firstChild).toBe(abortedNode);
+    expect(interruptedRegion.textContent).toBe("Checking the report");
+
+    // 11. A 250-char delivered filename fits beside a 500-char caption excerpt within the 500-char cap.
+    const longBasename = `${"r".repeat(246)}.pdf`;
+    const longCaptionAndLongFilename = {
+      id: "reply-long-caption-and-filename",
+      role: "assistant",
+      content: [
+        { type: "text", text: "c".repeat(500) },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: longBasename,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/long-name/full",
+          },
+        },
+      ],
+    };
+    render([earlier, longCaptionAndLongFilename]);
+    expect(region.textContent).toContain(longBasename);
+    expect(region.textContent).toContain("c".repeat(64));
+    expect((region.textContent ?? "").length).toBe(500);
+
+    // 12. An attachment that could not fit beside an oversized failure remains pending and is
+    // announced when a same-ID update frees room.
+    const oversizedFailureWithAttachment = {
+      id: "reply-pending-attachment",
+      role: "assistant",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: {
+            code: "file-not-found",
+            kind: "document",
+            label: `${"f".repeat(460)}.pdf`,
+          },
+        },
+        {
+          type: "image",
+          alt: "deferred.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/deferred-1/full",
+        },
+      ],
+    };
+    render([earlier, longCaptionAndLongFilename, oversizedFailureWithAttachment]);
+    expect(region.textContent).not.toContain("deferred.png");
+
+    const freedSpaceUpdate = {
+      id: "reply-pending-attachment",
+      role: "assistant",
+      content: [
+        {
+          type: "image",
+          alt: "deferred.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/deferred-1/full",
+        },
+      ],
+    };
+    render([earlier, longCaptionAndLongFilename, freedSpaceUpdate]);
+    expect(region.textContent).toBe("deferred.png");
+
+    // 13. A second named failure added on the same reply ID is announced without repeating the first.
+    const firstFailure = {
+      id: "reply-multi-failure",
+      role: "assistant",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { code: "file-not-found", kind: "document", label: "missing.pdf" },
+        },
+      ],
+    };
+    render([earlier, longCaptionAndLongFilename, freedSpaceUpdate, firstFailure]);
+    expect(region.textContent).toBe(
+      "missing.pdf: Not sent. File not found. Check the path and try again.",
+    );
+
+    const secondFailureAdded = {
+      id: "reply-multi-failure",
+      role: "assistant",
+      content: [
+        ...firstFailure.content,
+        {
+          type: "attachment_error",
+          attachment: { code: "file-too-large", kind: "image", label: "chart.png" },
+        },
+      ],
+    };
+    render([earlier, longCaptionAndLongFilename, freedSpaceUpdate, secondFailureAdded]);
+    expect(region.textContent).toContain("chart.png: Not sent.");
+    expect(region.textContent).not.toContain("missing.pdf");
+
+    // 14. Opening chat mid-stream over a saved attachment-only reply keeps the saved attachment
+    // quiet when the stream disappears without a final reply.
+    const midStreamTranscript = createTestTranscript();
+    const midStreamContainer = createComposerContainer();
+    const renderMidStream = (messages: unknown[], extra: Record<string, unknown> = {}) =>
+      renderChatInto(midStreamContainer, { transcript: midStreamTranscript, messages, ...extra });
+    renderMidStream([savedImageOnly], {
+      runId: "run-mid-stream",
+      runActive: true,
+      stream: "Checking the report",
+      streamStartedAt: 50,
+    });
+    await waitForElement(midStreamContainer, ".chat-virtual-row");
+    const midStreamRegion = expectDefined(
+      midStreamContainer.querySelector(".chat-transcript-announcement"),
+      "mid-stream live region",
+    );
+    expect(midStreamRegion.textContent).toBe("");
+    renderMidStream([savedImageOnly], { runId: null, runActive: false, stream: null });
+    expect(midStreamRegion.textContent).toBe("");
+
+    // 15. A 440-char PDF basename fits beside a 500-char caption excerpt within the 500-char cap.
+    const veryLongBasename = `${"q".repeat(436)}.pdf`;
+    const veryLongFilenameWithCaption = {
+      id: "reply-very-long-filename",
+      role: "assistant",
+      content: [
+        { type: "text", text: "z".repeat(500) },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: veryLongBasename,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/very-long/full",
+          },
+        },
+      ],
+    };
+    render([earlier, veryLongFilenameWithCaption]);
+    expect(region.textContent).toContain(veryLongBasename);
+    expect(region.textContent).toContain("z".repeat(59));
+    expect((region.textContent ?? "").length).toBe(500);
+
+    // 16. Dropping an older failure while keeping one and adding a new failure on the same ID
+    // announces only the newly added failure.
+    const rotatedFailures = {
+      id: "reply-multi-failure",
+      role: "assistant",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { code: "file-too-large", kind: "image", label: "chart.png" },
+        },
+        {
+          type: "attachment_error",
+          attachment: { code: "delivery-failed", kind: "document", label: "appendix.pdf" },
+        },
+      ],
+    };
+    render([earlier, veryLongFilenameWithCaption, rotatedFailures]);
+    expect(region.textContent).toContain("appendix.pdf: Not sent.");
+    expect(region.textContent).not.toContain("chart.png");
+    expect(region.textContent).not.toContain("missing.pdf");
+
+    // 17. Opening chat directly on a provisional MEDIA: row still announces its same-ID delivery.
+    const provisionalStartTranscript = createTestTranscript();
+    const provisionalStartContainer = createComposerContainer();
+    const renderProvisionalStart = (messages: unknown[]) =>
+      renderChatInto(provisionalStartContainer, {
+        transcript: provisionalStartTranscript,
+        messages,
+      });
+    const provisionalOnLoad = {
+      id: "provisional-on-load",
+      role: "assistant",
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+    };
+    renderProvisionalStart([provisionalOnLoad]);
+    await waitForElement(provisionalStartContainer, ".chat-virtual-row");
+    const provisionalStartRegion = expectDefined(
+      provisionalStartContainer.querySelector(".chat-transcript-announcement"),
+      "provisional-start live region",
+    );
+    expect(provisionalStartRegion.textContent).toBe("");
+    renderProvisionalStart([
+      {
+        id: "provisional-on-load",
+        role: "assistant",
+        content: [
+          {
+            type: "image",
+            alt: "report.png",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/loaded-1/full",
+          },
+        ],
+      },
+    ]);
+    expect(provisionalStartRegion.textContent).toBe("report.png");
+
+    // 18. When the first delivered filename is too long after a named failure, a later fitting
+    // filename (`summary.pdf`) and caption excerpt are still selected and announced.
+    const failureWithLongAndShortFiles = {
+      id: "reply-failure-long-and-short-files",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Here is the report." },
+        {
+          type: "attachment_error",
+          attachment: { code: "file-not-found", kind: "document", label: "missing.pdf" },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: `${"m".repeat(436)}.pdf`,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/too-long/full",
+          },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "summary.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/fits/full",
+          },
+        },
+      ],
+    };
+    render([earlier, failureWithLongAndShortFiles]);
+    expect(region.textContent).toContain("missing.pdf: Not sent.");
+    expect(region.textContent).toContain("Here is the report.");
+    expect(region.textContent).toContain("summary.pdf");
+
+    // 19. An unheard second failure that could not fit beside an oversized first failure is
+    // announced once a later same-ID update removes the first failure and retains the second.
+    const oversizedAndPendingFailure = {
+      id: "reply-unheard-failure",
+      role: "assistant",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: {
+            code: "file-not-found",
+            kind: "document",
+            label: `${"e".repeat(460)}.pdf`,
+          },
+        },
+        {
+          type: "attachment_error",
+          attachment: { code: "delivery-failed", kind: "document", label: "appendix.pdf" },
+        },
+      ],
+    };
+    render([earlier, failureWithLongAndShortFiles, oversizedAndPendingFailure]);
+    expect(region.textContent).not.toContain("appendix.pdf");
+
+    const retainedSecondFailure = {
+      id: "reply-unheard-failure",
+      role: "assistant",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { code: "delivery-failed", kind: "document", label: "appendix.pdf" },
+        },
+      ],
+    };
+    render([earlier, failureWithLongAndShortFiles, retainedSecondFailure]);
+    expect(region.textContent).toContain("appendix.pdf: Not sent.");
+
+    // 20. Repeated layout redraws with an identical snapshot do not retry unspoken overflow cues,
+    // while a subsequent same-ID update that drops the first two and keeps the third announces it.
+    const file1 = `${"u".repeat(186)}.pdf`;
+    const file2 = `${"v".repeat(186)}.pdf`;
+    const file3 = `${"w".repeat(186)}.pdf`;
+    const threeLongFiles = {
+      id: "reply-three-long-files",
+      role: "assistant",
+      content: [
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: file1,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/f1/full",
+          },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: file2,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/f2/full",
+          },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: file3,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/f3/full",
+          },
+        },
+      ],
+    };
+    render([earlier, threeLongFiles]);
+    expect(region.textContent).toBe(`${file1} ${file2} +1 attached file`);
+    const threeFilesNode = region.firstChild;
+
+    // Layout-only redraw with identical snapshot stays quiet.
+    render([earlier, structuredClone(threeLongFiles)]);
+    expect(region.firstChild).toBe(threeFilesNode);
+    expect(region.textContent).toBe(`${file1} ${file2} +1 attached file`);
+
+    // Real same-ID update retaining only file3 announces file3.
+    const onlyThirdFile = {
+      id: "reply-three-long-files",
+      role: "assistant",
+      content: [threeLongFiles.content[2]],
+    };
+    render([earlier, onlyThirdFile]);
+    expect(region.textContent).toBe(file3);
+
+    // 21. Provisional local paths under /media/ stay quiet until Gateway delivers them.
+    const provisionalUnderMedia = {
+      id: "reply-provisional-under-media",
+      role: "assistant",
+      content: [{ type: "text", text: "MEDIA:/media/openclaw/media/outbound/report.png" }],
+    };
+    const mediaPathNode = region.firstChild;
+    render([earlier, provisionalUnderMedia]);
+    expect(region.firstChild).toBe(mediaPathNode);
+    expect(region.textContent).toBe(file3);
+
+    render([
+      earlier,
+      {
+        id: "reply-provisional-under-media",
+        role: "assistant",
+        content: [
+          {
+            type: "image",
+            alt: "report.png",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/media-1/full",
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe("report.png");
+
+    // 22. Attachment-only reply with an oversized (>500-char) first name and a fitting second name
+    // announces the fitting filename without truncating the oversized one.
+    const oversizedAndFitting = {
+      id: "reply-oversized-and-fitting",
+      role: "assistant",
+      content: [
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: `${"k".repeat(497)}.pdf`,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/oversized/full",
+          },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "summary.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/fitting/full",
+          },
+        },
+      ],
+    };
+    render([earlier, oversizedAndFitting]);
+    expect(region.textContent).toBe("summary.pdf +1 attached file");
+
+    // 23. Replacing history while announce=true releases displaced initial baselines so a fresh
+    // reply arriving in the replaced history is announced cleanly.
+    const replacedTranscript = createTestTranscript();
+    const replacedContainer = createComposerContainer();
+    const renderReplaced = (messages: unknown[]) =>
+      renderChatInto(replacedContainer, { transcript: replacedTranscript, messages });
+    renderReplaced([
+      {
+        id: "initial-displaced",
+        role: "assistant",
+        content: "Initial saved answer",
+      },
+    ]);
+    await waitForElement(replacedContainer, ".chat-virtual-row");
+    const replacedRegion = expectDefined(
+      replacedContainer.querySelector(".chat-transcript-announcement"),
+      "replaced history live region",
+    );
+    expect(replacedRegion.textContent).toBe("");
+    renderReplaced([
+      {
+        id: "replacement-reply",
+        role: "assistant",
+        content: [
+          {
+            type: "image",
+            alt: "fresh.png",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/fresh-1/full",
+          },
+        ],
+      },
+    ]);
+    expect(replacedRegion.textContent).toBe("fresh.png");
+
+    // 24. Temporarily muting announcements preserves pending overflow cues on an already-seen reply.
+    const mutedTranscript = createTestTranscript();
+    const mutedContainer = createComposerContainer();
+    const renderMuted = (messages: unknown[], announceTranscript = true) =>
+      renderChatInto(mutedContainer, { transcript: mutedTranscript, messages, announceTranscript });
+    renderMuted([earlier]);
+    await waitForElement(mutedContainer, ".chat-virtual-row");
+    const mutedRegion = expectDefined(
+      mutedContainer.querySelector(".chat-transcript-announcement"),
+      "muted live region",
+    );
+    renderMuted([earlier, threeLongFiles], true);
+    expect(mutedRegion.textContent).toBe(`${file1} ${file2} +1 attached file`);
+    // Mute (e.g. search open) then unmute.
+    renderMuted([earlier, threeLongFiles], false);
+    expect(mutedRegion.textContent).toBe("");
+    renderMuted([earlier, onlyThirdFile], true);
+    expect(mutedRegion.textContent).toBe(file3);
+
+    // 25. Top-level directive-only `text` falls through to `content` caption blocks.
+    const topLevelDirectiveWithContentCaption = {
+      id: "reply-top-directive-content-caption",
+      role: "assistant",
+      text: "MEDIA:/managed/outbound/report.png",
+      content: [
+        { type: "text", text: "Your report." },
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/cap-1/full",
+        },
+      ],
+    };
+    render([earlier, topLevelDirectiveWithContentCaption]);
+    expect(region.textContent).toBe("Your report. report.png");
+
+    // 26. Replacing a failure with a disjoint failure on the same reply ID announces the new failure.
+    const disjointFailureStart = {
+      id: "reply-disjoint-failure",
+      role: "assistant",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { code: "file-not-found", kind: "document", label: "missing.pdf" },
+        },
+      ],
+    };
+    render([earlier, disjointFailureStart]);
+    expect(region.textContent).toContain("missing.pdf: Not sent.");
+    render([
+      earlier,
+      {
+        id: "reply-disjoint-failure",
+        role: "assistant",
+        content: [
+          {
+            type: "attachment_error",
+            attachment: { code: "delivery-failed", kind: "document", label: "appendix.pdf" },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toContain("appendix.pdf: Not sent.");
+    expect(region.textContent).not.toContain("missing.pdf");
+
+    // 27. Caption + a single >500-char filename announces both the caption and a truncated filename.
+    const captionWithOversizedFilename = {
+      id: "reply-caption-oversized-filename",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Your report." },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: `${"n".repeat(497)}.pdf`,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/oversized-cap/full",
+          },
+        },
+      ],
+    };
+    render([earlier, captionWithOversizedFilename]);
+    expect(region.textContent).toContain("Your report.");
+    expect(region.textContent).toContain("n".repeat(100));
+    expect((region.textContent ?? "").length).toBe(500);
+
+    // 28. Top-level empty `text` or directive-only `text` falls through to string or array `content`.
+    render([
+      earlier,
+      {
+        id: "reply-top-directive-string-content",
+        role: "assistant",
+        text: "MEDIA:/managed/outbound/report.png",
+        content: "Your report.",
+      },
+    ]);
+    expect(region.textContent).toBe("Your report.");
+
+    render([
+      earlier,
+      {
+        id: "reply-empty-top-text-array-content",
+        role: "assistant",
+        text: "",
+        content: [
+          { type: "text", text: "Your report." },
+          {
+            type: "image",
+            alt: "report.png",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/empty-top-1/full",
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe("Your report. report.png");
+
+    // 29. An oversized (>500-char) filename does not squeeze `"Your report."` to 1 char; full caption + bounded filename.
+    render([
+      earlier,
+      {
+        id: "reply-usable-caption-501-file",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Your report." },
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: `${"t".repeat(497)}.pdf`,
+              url: "/api/chat/media/outgoing/agent%3Amain%3Amain/501-file/full",
+            },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toContain("Your report.");
+    expect(region.textContent).toContain("t".repeat(100));
+    expect((region.textContent ?? "").length).toBe(500);
+
+    // 30. Mixed inline attachments preserve exact display order (`summary.pdf` before `chart.png`).
+    render([
+      earlier,
+      {
+        id: "reply-mixed-inline-order",
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: "Your files.\nMEDIA:https://example.com/summary.pdf\nMEDIA:https://example.com/chart.png",
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe("Your files. summary.pdf chart.png");
+
+    // 31. Flattened top-level `text` mirroring cross-block fenced content does not bypass per-block stripping.
+    render([
+      earlier,
+      {
+        id: "reply-flattened-top-text",
+        role: "assistant",
+        text: "```\nMEDIA:/managed/outbound/report.png\n```",
+        content: [
+          { type: "text", text: "```" },
+          { type: "text", text: "MEDIA:/managed/outbound/report.png" },
+          { type: "text", text: "```" },
+        ],
+      },
+    ]);
+    expect(region.textContent).not.toContain("MEDIA:");
+    expect(region.textContent).not.toContain("report.png");
+
+    // 32. When UTF-16 truncation of a surrogate-pair filename emits "", the filename stays pending
+    // and is announced once a same-ID update frees room.
+    const emojiPending = {
+      id: "reply-emoji-utf16-pending",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Done." },
+        {
+          type: "attachment_error",
+          attachment: {
+            code: "file-not-found",
+            kind: "document",
+            label: `${"h".repeat(435)}.pdf`,
+          },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "📄.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/emoji-1/full",
+          },
+        },
+      ],
+    };
+    render([earlier, emojiPending]);
+    expect(region.textContent).not.toContain("📄");
+
+    render([
+      earlier,
+      {
+        id: "reply-emoji-utf16-pending",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Done." },
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: "📄.pdf",
+              url: "/api/chat/media/outgoing/agent%3Amain%3Amain/emoji-1/full",
+            },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toContain("📄.pdf");
+
+    // 33. An 8th failure's filename/status fills the remaining budget before prose.
+    const sevenFailures = Array.from({ length: 7 }, (_, i) => ({
+      type: "attachment_error",
+      attachment: {
+        code: "file-not-found",
+        kind: "document",
+        label: `file0${i}.pdf`,
+      },
+    }));
+    render([
+      earlier,
+      {
+        id: "reply-eighth-failure-priority",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Prose that should not crowd out the 8th failure." },
+          ...sevenFailures,
+          {
+            type: "attachment_error",
+            attachment: {
+              code: "file-not-found",
+              kind: "document",
+              label: "report.pdf",
+            },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toContain("report.pdf: Not sent.");
+    expect(region.textContent).not.toContain("Prose that should not crowd");
+
+    // 34. Independent top-level caption is preserved when `content` has a stripped MEDIA directive.
+    render([
+      earlier,
+      {
+        id: "reply-independent-top-caption",
+        role: "assistant",
+        text: "Your report.",
+        content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+      },
+    ]);
+    expect(region.textContent).toBe("Your report.");
+
+    // 35. Structured non-directive legacy /media/ links are announced as delivered attachments.
+    render([
+      earlier,
+      {
+        id: "reply-legacy-media-route",
+        role: "assistant",
+        content: [
+          {
+            type: "attachment",
+            attachment: {
+              kind: "audio",
+              label: "legacy-audio.mp3",
+              url: "/media/legacy-audio.mp3",
+            },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe("legacy-audio.mp3");
+
+    // 36. Attachment delivery on an earlier progress row inside an active run is announced even
+    // while a later stream segment remains visible.
+    const progressRunId = "run-progress-delivery";
+    const progressProvisional = {
+      id: "progress-row-1",
+      role: "assistant",
+      runId: progressRunId,
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+    };
+    render([earlier, progressProvisional], {
+      runId: progressRunId,
+      runActive: true,
+      stream: "Working...",
+      streamStartedAt: 60,
+    });
+    expect(region.textContent).toBe("Working...");
+
+    const progressDelivered = {
+      id: "progress-row-1",
+      role: "assistant",
+      runId: progressRunId,
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/prog-1/full",
+        },
+      ],
+    };
+    render([earlier, progressDelivered], {
+      runId: progressRunId,
+      runActive: true,
+      stream: "Working...",
+      streamStartedAt: 60,
+    });
+    expect(region.textContent).toBe("report.png");
+
+    // 37. Active run between stream segments still announces same-ID delivery on an earlier
+    // progress row when a later progress row already spoke its caption.
+    const betweenRunId = "run-between-segments";
+    const row1Provisional = {
+      id: "between-row-1",
+      role: "assistant",
+      runId: betweenRunId,
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+    };
+    const row2Caption = {
+      id: "between-row-2",
+      role: "assistant",
+      runId: betweenRunId,
+      content: [{ type: "text", text: "Step two." }],
+    };
+    render([earlier, row1Provisional, row2Caption], {
+      runId: betweenRunId,
+      runActive: true,
+      stream: null,
+    });
+    expect(region.textContent).toBe("Step two.");
+
+    const row1Delivered = {
+      id: "between-row-1",
+      role: "assistant",
+      runId: betweenRunId,
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/between-1/full",
+        },
+      ],
+    };
+    render([earlier, row1Delivered, row2Caption], {
+      runId: betweenRunId,
+      runActive: true,
+      stream: null,
+    });
+    expect(region.textContent).toBe("report.png");
+
+    // 38. Primary reply is budgeted before earlier progress attachments so the primary caption
+    // ("Working...") is never starved by heavy progress filenames, and normal-length filenames
+    // that don't fit in the leftover budget stay pending instead of truncating to a 2-char fragment.
+    const sharedBudgetRunId = "run-shared-budget";
+    const bigProgress1 = `${"x".repeat(244)}.pdf`;
+    const bigProgress2 = `${"y".repeat(244)}.pdf`;
+    const heavyProgressRow = {
+      id: "shared-budget-row-1",
+      role: "assistant",
+      runId: sharedBudgetRunId,
+      content: [
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: bigProgress1,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/sb-1/full",
+          },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: bigProgress2,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/sb-2/full",
+          },
+        },
+      ],
+    };
+    render([earlier, heavyProgressRow], {
+      runId: sharedBudgetRunId,
+      runActive: true,
+      stream: "Working...",
+      streamStartedAt: 70,
+    });
+    expect(region.textContent).toBe(`Working... ${bigProgress1} +1 attached file`);
+
+    // 40. Completed run budgets final answer "Done." ahead of two 248-char progress filenames.
+    const completedBudgetRunId = "run-completed-budget";
+    const completedBudgetUser = {
+      id: "completed-budget-user",
+      role: "user",
+      content: "Finish",
+      idempotencyKey: `${completedBudgetRunId}:user`,
+    };
+    const completedHeavyProgress = {
+      id: "completed-budget-progress",
+      role: "assistant",
+      runId: completedBudgetRunId,
+      phase: "commentary",
+      content: heavyProgressRow.content,
+    };
+    const completedBudgetFinal = {
+      id: "completed-budget-final",
+      role: "assistant",
+      runId: completedBudgetRunId,
+      phase: "final_answer",
+      content: [{ type: "text", text: "Done." }],
+    };
+    render([earlier, completedBudgetUser, completedHeavyProgress, completedBudgetFinal]);
+    expect(region.textContent).toBe(`Done. ${bigProgress1} +1 attached file`);
+
+    // 41. Progress row 2's normal-length filename ("report.png") is not truncated to "re" when
+    // progress row 1 leaves only 2 chars; it stays pending and announces in full on the next update.
+    const fragRunId = "run-no-fragment";
+    const fragRow1 = {
+      id: "frag-row-1",
+      role: "assistant",
+      runId: fragRunId,
+      content: [
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: `${"p".repeat(483)}.pdf`,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/frag-1/full",
+          },
+        },
+      ],
+    };
+    const fragRow2 = {
+      id: "frag-row-2",
+      role: "assistant",
+      runId: fragRunId,
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/frag-2/full",
+        },
+      ],
+    };
+    render([earlier, fragRow1, fragRow2], {
+      runId: fragRunId,
+      runActive: true,
+      stream: "Working...",
+      streamStartedAt: 80,
+    });
+    expect(region.textContent).toBe(`Working... ${"p".repeat(483)}.pdf`);
+    expect(region.textContent).not.toContain("re");
+
+    // Next transcript update: primary + row 1 are spoken, so row 2's "report.png" announces in full.
+    render([earlier, fragRow1, fragRow2], {
+      runId: fragRunId,
+      runActive: true,
+      stream: "Working... almost done.",
+      streamStartedAt: 80,
+    });
+    expect(region.textContent).toBe("report.png");
+
+    // 39. Completed run still announces a late same-ID attachment delivery on an earlier commentary row.
+    const completedRunId = "run-completed-progress";
+    const completedUser = {
+      id: "completed-user-1",
+      role: "user",
+      content: "Send report",
+      idempotencyKey: `${completedRunId}:user`,
+    };
+    const commentaryProvisional = {
+      id: "completed-commentary-1",
+      role: "assistant",
+      runId: completedRunId,
+      phase: "commentary",
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+    };
+    const finalOwner = {
+      id: "completed-final-1",
+      role: "assistant",
+      runId: completedRunId,
+      phase: "final_answer",
+      content: [{ type: "text", text: "Done." }],
+    };
+    render([earlier, completedUser, commentaryProvisional, finalOwner]);
+    expect(region.textContent).toBe("Done.");
+
+    const commentaryDelivered = {
+      id: "completed-commentary-1",
+      role: "assistant",
+      runId: completedRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/comp-1/full",
+        },
+      ],
+    };
+    render([earlier, completedUser, commentaryDelivered, finalOwner]);
+    expect(region.textContent).toBe("report.png");
+
+    // 42. Progress row 2 already announced chart.png, then gains report.png while progress row 1
+    // consumes 497 units: report.png stays pending (snapshot not overwritten) and announces next.
+    const retryProgressRunId = "run-retry-progress";
+    const retryRow1Provisional = {
+      id: "retry-row-1",
+      role: "assistant",
+      runId: retryProgressRunId,
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/big.pdf" }],
+    };
+    const retryRow2Chart = {
+      id: "retry-row-2",
+      role: "assistant",
+      runId: retryProgressRunId,
+      content: [
+        {
+          type: "image",
+          alt: "chart.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/retry-chart/full",
+        },
+      ],
+    };
+    render([earlier, retryRow1Provisional, retryRow2Chart], {
+      runId: retryProgressRunId,
+      runActive: true,
+      stream: "Working...",
+      streamStartedAt: 90,
+    });
+    expect(region.textContent).toBe("Working... chart.png");
+
+    const retryRow1Big = {
+      id: "retry-row-1",
+      role: "assistant",
+      runId: retryProgressRunId,
+      content: [
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: `${"b".repeat(493)}.pdf`,
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/retry-big/full",
+          },
+        },
+      ],
+    };
+    const retryRow2ChartAndReport = {
+      id: "retry-row-2",
+      role: "assistant",
+      runId: retryProgressRunId,
+      content: [
+        ...retryRow2Chart.content,
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/retry-report/full",
+        },
+      ],
+    };
+    render([earlier, retryRow1Big, retryRow2ChartAndReport], {
+      runId: retryProgressRunId,
+      runActive: true,
+      stream: "Working...",
+      streamStartedAt: 90,
+    });
+    expect(region.textContent).toBe(`${"b".repeat(493)}.pdf`);
+
+    // Next transcript update frees the budget and announces row 2's pending report.png.
+    render([earlier, retryRow1Big, retryRow2ChartAndReport], {
+      runId: retryProgressRunId,
+      runActive: true,
+      stream: "Working... finalizing.",
+      streamStartedAt: 90,
+    });
+    expect(region.textContent).toBe("report.png");
+
+    // 43. 491-unit failure + "Done." + "report.png" does not emit "re" or mark report.png spoken;
+    // removing the failure on a same-ID update announces "report.png" in full.
+    const squeezedFailureLabel = `${"s".repeat(431)}.pdf`;
+    render([
+      earlier,
+      {
+        id: "reply-squeezed-filename",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Done." },
+          {
+            type: "attachment_error",
+            attachment: { code: "file-not-found", kind: "document", label: squeezedFailureLabel },
+          },
+          {
+            type: "image",
+            alt: "report.png",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/squeezed/full",
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toContain("Done.");
+    expect(region.textContent).not.toMatch(/\bre$/);
+    render([
+      earlier,
+      {
+        id: "reply-squeezed-filename",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Done." },
+          {
+            type: "image",
+            alt: "report.png",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/squeezed/full",
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe("report.png");
+
+    // 44. Completed run budgets a later progress row's named failure BEFORE "Done." and earlier
+    // progress filenames (#132102).
+    const tierRunId = "run-failure-tier-priority";
+    const tierUser = {
+      id: "tier-user",
+      role: "user",
+      content: "Run",
+      idempotencyKey: `${tierRunId}:user`,
+    };
+    const tierRow1 = {
+      id: "tier-row-1",
+      role: "assistant",
+      runId: tierRunId,
+      phase: "commentary",
+      content: heavyProgressRow.content,
+    };
+    const tierRow2 = {
+      id: "tier-row-2",
+      role: "assistant",
+      runId: tierRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { code: "file-not-found", kind: "document", label: "missing.pdf" },
+        },
+      ],
+    };
+    const tierFinal = {
+      id: "tier-final",
+      role: "assistant",
+      runId: tierRunId,
+      phase: "final_answer",
+      content: [{ type: "text", text: "Done." }],
+    };
+    render([earlier, tierUser, tierRow1, tierRow2, tierFinal]);
+    expect(region.textContent).toContain(
+      "missing.pdf: Not sent. File not found. Check the path and try again. Done.",
+    );
+    expect(region.textContent).toContain(bigProgress1);
+
+    // 45. Unchanged settled commentary rows reuse cached media projections across live text deltas
+    // while a same-ID replacement recomputes and announces (#179141).
+    const cacheRunId = "run-settled-cache";
+    const commentaryRows = Array.from({ length: 5 }, (_, i) => ({
+      id: `settled-commentary-${i}`,
+      role: "assistant",
+      runId: cacheRunId,
+      phase: "commentary",
+      content: [{ type: "text", text: `Checking step ${i}` }],
+    }));
+    const mediaProjection = await import("./components/chat-message-media-projection.ts");
+    const projectSpy = vi.spyOn(mediaProjection, "projectMessageMedia");
+    try {
+      render([earlier, ...commentaryRows], {
+        runId: cacheRunId,
+        runActive: true,
+        stream: "Live delta 1",
+        streamStartedAt: 100,
+      });
+      expect(region.textContent).toBe("Live delta 1");
+      projectSpy.mockClear();
+
+      // Streaming text delta with identical commentary rows should NOT re-project commentary rows.
+      render([earlier, ...commentaryRows], {
+        runId: cacheRunId,
+        runActive: true,
+        stream: "Live delta 1 and 2",
+        streamStartedAt: 100,
+      });
+      const commentaryCalls = projectSpy.mock.calls.filter(([msg]) =>
+        commentaryRows.includes(msg as (typeof commentaryRows)[number]),
+      );
+      expect(commentaryCalls).toHaveLength(0);
+
+      // Same-ID replacement of one commentary row with a delivered image recomputes and announces.
+      const updatedRows = [
+        ...commentaryRows.slice(0, 4),
+        {
+          id: "settled-commentary-4",
+          role: "assistant",
+          runId: cacheRunId,
+          phase: "commentary",
+          content: [
+            {
+              type: "image",
+              alt: "cached-update.png",
+              url: "/api/chat/media/outgoing/agent%3Amain%3Amain/cached-1/full",
+            },
+          ],
+        },
+      ];
+      render([earlier, ...updatedRows], {
+        runId: cacheRunId,
+        runActive: true,
+        stream: "Live delta 1 and 2",
+        streamStartedAt: 100,
+      });
+      expect(region.textContent).toBe("cached-update.png");
+    } finally {
+      projectSpy.mockRestore();
+    }
+
+    // 46. Short first caption stays pending when failure tier leaves only 2 chars, and announces
+    // cleanly once the failures clear.
+    const failureSuffix = ": Not sent. File not found. Check the path and try again.";
+    const clippedCaptionBase = `${"f".repeat(165)}.pdf`;
+    const clippedCaptionFailure = {
+      type: "attachment_error",
+      attachment: {
+        kind: "document",
+        label: clippedCaptionBase,
+        code: "file-not-found",
+      },
+    };
+    render([
+      earlier,
+      {
+        id: "clipped-caption-row",
+        role: "assistant",
+        content: [
+          {
+            type: "image",
+            alt: "report.png",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/cc-1/full",
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe("report.png");
+    // Two failures totaling exactly 497 chars leave only 2 usable chars for "Done."
+    const failureLen = `${clippedCaptionBase}${failureSuffix}`.length;
+    const secondFailureLabel = `${"g".repeat(497 - failureLen - 1 - failureSuffix.length - 4)}.pdf`;
+    render([
+      earlier,
+      {
+        id: "clipped-caption-row",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Done." },
+          clippedCaptionFailure,
+          {
+            type: "attachment_error",
+            attachment: {
+              kind: "document",
+              label: secondFailureLabel,
+              code: "file-not-found",
+            },
+          },
+          {
+            type: "image",
+            alt: "report.png",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/cc-1/full",
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent?.length).toBe(497);
+    expect(region.textContent).not.toContain(" Do");
+    expect(region.textContent).not.toContain("Done.");
+    // Once failures clear on the same ID, the complete "Done." caption is announced.
+    render([
+      earlier,
+      {
+        id: "clipped-caption-row",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Done." },
+          {
+            type: "image",
+            alt: "report.png",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/cc-1/full",
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe("Done.");
+
+    // 47. A 498-char filename stays pending (no 2-char fragment) when a 491-char failure + "Done."
+    // leaves only 2 chars, and announces in full once the failure clears.
+    const long498Name = `${"q".repeat(494)}.pdf`;
+    const failure491Label = `${"x".repeat(491 - failureSuffix.length)}`;
+    render([
+      earlier,
+      {
+        id: "long498-pending-row",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Done." },
+          {
+            type: "attachment_error",
+            attachment: {
+              kind: "document",
+              label: failure491Label,
+              code: "file-not-found",
+            },
+          },
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: long498Name,
+              url: `https://example.com/${long498Name}`,
+            },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe(`${failure491Label}${failureSuffix} Done.`);
+    expect(region.textContent).not.toContain("qq");
+    render([
+      earlier,
+      {
+        id: "long498-pending-row",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Done." },
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: long498Name,
+              url: `https://example.com/${long498Name}`,
+            },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe(long498Name);
+
+    // 48. Switching UI locale (English -> German) does not re-announce an already-spoken failure
+    // on a same-ID update that adds a newly delivered attachment.
+    i18n.registerTranslation("de", {
+      chat: {
+        attachments: {
+          notSent: "Nicht gesendet",
+          failureFileNotFound: "Datei nicht gefunden. Pfad prüfen und erneut versuchen.",
+        },
+      },
+    });
+    try {
+      render([
+        earlier,
+        {
+          id: "locale-failure-row",
+          role: "assistant",
+          content: [
+            {
+              type: "attachment_error",
+              attachment: {
+                kind: "document",
+                label: "missing.pdf",
+                code: "file-not-found",
+              },
+            },
+          ],
+        },
+      ]);
+      expect(region.textContent).toBe(
+        "missing.pdf: Not sent. File not found. Check the path and try again.",
+      );
+
+      await i18n.setLocale("de");
+      render([
+        earlier,
+        {
+          id: "locale-failure-row",
+          role: "assistant",
+          content: [
+            {
+              type: "attachment_error",
+              attachment: {
+                kind: "document",
+                label: "missing.pdf",
+                code: "file-not-found",
+              },
+            },
+            {
+              type: "attachment",
+              attachment: {
+                kind: "document",
+                label: "summary.pdf",
+                url: "https://example.com/summary.pdf",
+              },
+            },
+          ],
+        },
+      ]);
+      expect(region.textContent).toBe("summary.pdf");
+    } finally {
+      await i18n.setLocale("en");
+    }
+
+    // 49. Quiet history open defers media projection in TranscriptAnnouncementState for saved
+    // assistant rows until a same-ID replacement actually needs a baseline diff.
+    const { TranscriptAnnouncementState, latestTranscriptAnnouncement } =
+      await import("./components/chat-transcript-announcement.ts");
+    const historicalRows = Array.from({ length: 12 }, (_, i) => ({
+      id: `quiet-history-${i}`,
+      role: "assistant",
+      content: [
+        { type: "text", text: `Saved answer ${i}` },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: `saved-${i}.pdf`,
+            url: `https://example.com/saved-${i}.pdf`,
+          },
+        },
+      ],
+    }));
+    const deferredSpy = vi.spyOn(mediaProjection, "projectMessageMedia");
+    try {
+      const announcementState = new TranscriptAnnouncementState();
+      // Opening quiet history mid-stream (so latestTranscriptAnnouncement reads the live stream,
+      // not saved rows) must perform ZERO projectMessageMedia calls on any saved history row.
+      announcementState.sync(
+        {
+          reply: { key: "stream:deferred", text: "Working on follow-up", structured: true },
+          messages: historicalRows,
+        },
+        true,
+      );
+      expect(announcementState.current).toBeNull();
+      expect(deferredSpy).not.toHaveBeenCalled();
+
+      // Same-ID replacement of the deferred tail row lazily projects ONLY that original saved
+      // row to compute the baseline diff and announces only the newly added attachment.
+      const replacedTail = {
+        id: "quiet-history-11",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Saved answer 11" },
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: "saved-11.pdf",
+              url: "https://example.com/saved-11.pdf",
+            },
+          },
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: "added-11.pdf",
+              url: "https://example.com/added-11.pdf",
+            },
+          },
+        ],
+      };
+      const updatedReply = latestTranscriptAnnouncement([
+        {
+          kind: "group",
+          key: "group:quiet-history-11",
+          role: "assistant",
+          messages: [createMessageEntry("assistant:quiet-history-11", replacedTail)],
+          timestamp: 1,
+          isStreaming: false,
+          visibleContent: "text",
+        },
+      ]);
+      announcementState.sync(
+        {
+          reply: updatedReply,
+          messages: [...historicalRows.slice(0, 11), replacedTail],
+        },
+        true,
+      );
+      expect(announcementState.current?.text).toBe("added-11.pdf");
+      const projectedOlderRows = deferredSpy.mock.calls.filter(([msg]) =>
+        historicalRows.slice(0, 11).includes(msg as (typeof historicalRows)[number]),
+      );
+      expect(projectedOlderRows).toHaveLength(0);
+    } finally {
+      deferredSpy.mockRestore();
+    }
+
+    // 50. Provisional MEDIA:/media/outbound/report.png waits for managed delivery instead of
+    // speaking early as a legacy route.
+    render([
+      earlier,
+      {
+        id: "provisional-media-outbound",
+        role: "assistant",
+        content: [{ type: "text", text: "MEDIA:/media/outbound/report.png" }],
+      },
+    ]);
+    expect(region.textContent).not.toContain("report.png");
+    render([
+      earlier,
+      {
+        id: "provisional-media-outbound",
+        role: "assistant",
+        content: [
+          {
+            type: "image",
+            alt: "report.png",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/mo-1/full",
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe("report.png");
+
+    // 51. Switching locale (English -> German) does not re-announce an unnamed inline image
+    // ("Image" -> "Bild") when a same-ID update adds summary.pdf.
+    i18n.registerTranslation("de", {
+      chat: {
+        imageLightbox: {
+          untitled: "Bild",
+        },
+      },
+    });
+    try {
+      render([
+        earlier,
+        {
+          id: "locale-unnamed-image-row",
+          role: "assistant",
+          content: [
+            {
+              type: "image",
+              url: "data:image/png;base64,iVBORw0KGgo=",
+            },
+          ],
+        },
+      ]);
+      expect(region.textContent).toBe("Image");
+
+      await i18n.setLocale("de");
+      render([
+        earlier,
+        {
+          id: "locale-unnamed-image-row",
+          role: "assistant",
+          content: [
+            {
+              type: "image",
+              url: "data:image/png;base64,iVBORw0KGgo=",
+            },
+            {
+              type: "attachment",
+              attachment: {
+                kind: "document",
+                label: "summary.pdf",
+                url: "https://example.com/summary.pdf",
+              },
+            },
+          ],
+        },
+      ]);
+      expect(region.textContent).toBe("summary.pdf");
+    } finally {
+      await i18n.setLocale("en");
+    }
+
+    // 52. Completed reply with 470-unit named failures + long caption starting
+    // "Done. The report is ready." preserves the 29-unit prose opening after the failures.
+    const failure470Label = "k".repeat(470 - failureSuffix.length);
+    const longCaption = "Done. The report is ready. Here are the full details for review.";
+    render([
+      earlier,
+      {
+        id: "failure-470-long-caption",
+        role: "assistant",
+        content: [
+          { type: "text", text: longCaption },
+          {
+            type: "attachment_error",
+            attachment: {
+              kind: "document",
+              label: failure470Label,
+              code: "file-not-found",
+            },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe(
+      `${failure470Label}${failureSuffix} ${longCaption.slice(0, 29)}`,
+    );
+
+    // 53. Opening a saved conversation whose latest completed run has a final answer and 20
+    // commentary rows skips projecting all 20 commentary rows on initial quiet baseline setup.
+    const savedRunId = "saved-completed-run-20";
+    const savedCommentaryRows = Array.from({ length: 20 }, (_, i) => ({
+      id: `saved-commentary-${i}`,
+      role: "assistant",
+      runId: savedRunId,
+      phase: "commentary",
+      content: [{ type: "text", text: `Commentary step ${i}` }],
+    }));
+    const savedFinalAnswer = {
+      id: "saved-final-answer",
+      role: "assistant",
+      runId: savedRunId,
+      phase: "final_answer",
+      content: [{ type: "text", text: "Final saved answer." }],
+    };
+    const savedRunSpy = vi.spyOn(mediaProjection, "projectMessageMedia");
+    try {
+      const savedRunFrame = {
+        kind: "agent-run-frame" as const,
+        key: `run:${savedRunId}`,
+        runId: savedRunId,
+        boundaryId: savedRunId,
+        outcome: {
+          kind: "completed" as const,
+          actionOwner: createMessageEntry("assistant:saved-final-answer", savedFinalAnswer),
+        },
+        parts: savedCommentaryRows.map((msg, i) => ({
+          kind: "group" as const,
+          key: `group:saved-commentary-${i}`,
+          role: "assistant",
+          messages: [createMessageEntry(`assistant:saved-commentary-${i}`, msg)],
+          timestamp: i + 1,
+          isStreaming: false,
+          visibleContent: "text" as const,
+        })),
+      };
+      const quietState = new TranscriptAnnouncementState();
+      const quietReply = latestTranscriptAnnouncement([savedRunFrame]);
+      quietState.sync(
+        {
+          reply: quietReply,
+          messages: [...savedCommentaryRows, savedFinalAnswer],
+        },
+        true,
+      );
+      expect(quietState.current).toBeNull();
+      const commentaryProjections = savedRunSpy.mock.calls.filter(([msg]) =>
+        savedCommentaryRows.includes(msg as (typeof savedCommentaryRows)[number]),
+      );
+      expect(commentaryProjections).toHaveLength(0);
+    } finally {
+      savedRunSpy.mockRestore();
+    }
+
+    // 54. Single-segment local directive MEDIA:/media/report.png stays quiet until managed
+    // delivery arrives under the same ID.
+    render([
+      earlier,
+      {
+        id: "provisional-media-single-segment",
+        role: "assistant",
+        content: [{ type: "text", text: "MEDIA:/media/report.png" }],
+      },
+    ]);
+    expect(region.textContent).not.toContain("report.png");
+    render([
+      earlier,
+      {
+        id: "provisional-media-single-segment",
+        role: "assistant",
+        content: [
+          {
+            type: "image",
+            alt: "report.png",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/ms-1/full",
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe("report.png");
+
+    // 55. Completed frame emits earlier commentary row's named failure cues intact before
+    // budgeting final prose (#132102).
+    const reserveRunId = "run-reserve-final-answer";
+    const reserveUser = {
+      id: "reserve-user",
+      role: "user",
+      content: [{ type: "text", text: "Run it" }],
+    };
+    const reserveFail1Label = `${"r".repeat(165)}.pdf`;
+    const reserveFail1Len = `${reserveFail1Label}${failureSuffix}`.length;
+    const reserveFail2Label = `${"s".repeat(497 - reserveFail1Len - 1 - failureSuffix.length - 4)}.pdf`;
+    const reserveCommentary = {
+      id: "reserve-commentary",
+      role: "assistant",
+      runId: reserveRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: reserveFail1Label, code: "file-not-found" },
+        },
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: reserveFail2Label, code: "file-not-found" },
+        },
+      ],
+    };
+    const reserveFinal = {
+      id: "reserve-final",
+      role: "assistant",
+      runId: reserveRunId,
+      phase: "final_answer",
+      content: [{ type: "text", text: "Done." }],
+    };
+    render([earlier, reserveUser, reserveCommentary, reserveFinal]);
+    expect(region.textContent).toBe(
+      `${reserveFail1Label}${failureSuffix} ${reserveFail2Label}${failureSuffix} Do`,
+    );
+
+    // 56. Overflow on a commentary row settles against transcript updates, NOT identical redraws:
+    // Done. + two 248-char filenames emits Done. + filename 1; an identical redraw stays quiet;
+    // a subsequent real transcript update emits filename 2.
+    const redrawRunId = "run-redraw-overflow";
+    const redrawUser = {
+      id: "redraw-user",
+      role: "user",
+      content: [{ type: "text", text: "Send files" }],
+    };
+    const redrawFile1 = `${"u".repeat(244)}.pdf`;
+    const redrawFile2 = `${"v".repeat(244)}.pdf`;
+    const redrawCommentary = {
+      id: "redraw-commentary",
+      role: "assistant",
+      runId: redrawRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: redrawFile1,
+            url: `https://example.com/${redrawFile1}`,
+          },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: redrawFile2,
+            url: `https://example.com/${redrawFile2}`,
+          },
+        },
+      ],
+    };
+    const redrawFinal = {
+      id: "redraw-final",
+      role: "assistant",
+      runId: redrawRunId,
+      phase: "final_answer",
+      content: [{ type: "text", text: "Done." }],
+    };
+    const redrawBatch = [earlier, redrawUser, redrawCommentary, redrawFinal];
+    render(redrawBatch);
+    expect(region.textContent).toBe(`Done. ${redrawFile1} +1 attached file`);
+
+    // Identical redraw must NOT grant a fresh budget to announce filename 2.
+    render(redrawBatch);
+    expect(region.textContent).toBe(`Done. ${redrawFile1} +1 attached file`);
+
+    // A subsequent real transcript update on the commentary row DOES announce filename 2.
+    const redrawCommentaryUpdated = {
+      ...redrawCommentary,
+      content: [
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: redrawFile2,
+            url: `https://example.com/${redrawFile2}`,
+          },
+        },
+      ],
+    };
+    render([earlier, redrawUser, redrawCommentaryUpdated, redrawFinal]);
+    expect(region.textContent).toBe(redrawFile2);
+
+    // 57. Attachment updates received while muted (announce: false) stay quiet on reactivation,
+    // while cues already pending before muting are preserved.
+    const mutedState = new TranscriptAnnouncementState();
+    const mutedBaseMsg = {
+      id: "muted-update-row",
+      role: "assistant",
+      content: [{ type: "text", text: "Your report." }],
+    };
+    const mutedBaseReply = latestTranscriptAnnouncement([
+      {
+        kind: "group",
+        key: "group:muted-update-row",
+        role: "assistant",
+        messages: [createMessageEntry("assistant:muted-update-row", mutedBaseMsg)],
+        timestamp: 1,
+        isStreaming: false,
+        visibleContent: "text",
+      },
+    ]);
+    // Initialize quiet history, then announce "Your report."
+    mutedState.sync({ reply: null, messages: [earlier] }, true);
+    mutedState.sync({ reply: mutedBaseReply, messages: [earlier, mutedBaseMsg] }, true);
+    expect(mutedState.current?.text).toBe("Your report.");
+
+    // Mute (e.g. transcript search opened), then same reply gains summary.pdf while muted.
+    const mutedUpdatedMsg = {
+      id: "muted-update-row",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Your report." },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "summary.pdf",
+            url: "https://example.com/summary.pdf",
+          },
+        },
+      ],
+    };
+    const mutedUpdatedReply = latestTranscriptAnnouncement([
+      {
+        kind: "group",
+        key: "group:muted-update-row",
+        role: "assistant",
+        messages: [createMessageEntry("assistant:muted-update-row", mutedUpdatedMsg)],
+        timestamp: 1,
+        isStreaming: false,
+        visibleContent: "text",
+      },
+    ]);
+    mutedState.sync({ reply: mutedBaseReply, messages: [earlier, mutedBaseMsg] }, false);
+    mutedState.sync({ reply: mutedUpdatedReply, messages: [earlier, mutedUpdatedMsg] }, false);
+    expect(mutedState.current).toBeNull();
+
+    // Unmute with the same transcript: summary.pdf arrived while muted, so it stays quiet.
+    mutedState.sync({ reply: mutedUpdatedReply, messages: [earlier, mutedUpdatedMsg] }, true);
+    expect(mutedState.current).toBeNull();
+
+    // 58. Completed commentary-only run (no final answer) with an earlier missing.pdf failure and
+    // a later row carrying two 248-unit delivered filenames announces missing.pdf first.
+    const noFinalRunId = "run-commentary-only-failure";
+    const noFinalUser = {
+      id: "nofinal-user",
+      role: "user",
+      content: [{ type: "text", text: "Export all" }],
+    };
+    const noFinalRow1 = {
+      id: "nofinal-row-1",
+      role: "assistant",
+      runId: noFinalRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: "missing.pdf", code: "file-not-found" },
+        },
+      ],
+    };
+    const noFinalFile1 = `${"w".repeat(244)}.pdf`;
+    const noFinalFile2 = `${"y".repeat(244)}.pdf`;
+    const noFinalRow2 = {
+      id: "nofinal-row-2",
+      role: "assistant",
+      runId: noFinalRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: noFinalFile1,
+            url: `https://example.com/${noFinalFile1}`,
+          },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: noFinalFile2,
+            url: `https://example.com/${noFinalFile2}`,
+          },
+        },
+      ],
+    };
+    const noFinalFrame = {
+      kind: "agent-run-frame" as const,
+      key: `run:${noFinalRunId}`,
+      runId: noFinalRunId,
+      boundaryId: noFinalRunId,
+      outcome: {
+        kind: "completed" as const,
+        actionOwner: null,
+      },
+      parts: [
+        {
+          kind: "group" as const,
+          key: "group:nofinal-row-1",
+          role: "assistant",
+          messages: [createMessageEntry("assistant:nofinal-row-1", noFinalRow1)],
+          timestamp: 1,
+          isStreaming: false,
+          visibleContent: "non-text" as const,
+        },
+        {
+          kind: "group" as const,
+          key: "group:nofinal-row-2",
+          role: "assistant",
+          messages: [createMessageEntry("assistant:nofinal-row-2", noFinalRow2)],
+          timestamp: 2,
+          isStreaming: false,
+          visibleContent: "non-text" as const,
+        },
+      ],
+    };
+    const noFinalState = new TranscriptAnnouncementState();
+    noFinalState.sync({ reply: null, messages: [earlier, noFinalUser] }, true);
+    const noFinalReply = latestTranscriptAnnouncement([noFinalFrame]);
+    noFinalState.sync(
+      { reply: noFinalReply, messages: [earlier, noFinalUser, noFinalRow1, noFinalRow2] },
+      true,
+    );
+    expect(noFinalState.current?.text).toBe(
+      `missing.pdf: Not sent. File not found. Check the path and try again. ${noFinalFile1} +1 attached file`,
+    );
+
+    // 59. Pending attachment cues on a non-emitted progress row survive a mute/unmute cycle
+    // (transcript search) and still announce when a later transcript update frees budget.
+    const searchPendingRunId = "run-search-pending-progress";
+    const searchRow1Big = {
+      id: "search-row-1",
+      role: "assistant",
+      runId: searchPendingRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: `${"m".repeat(493)}.pdf`,
+            url: `https://example.com/${"m".repeat(493)}.pdf`,
+          },
+        },
+      ],
+    };
+    const searchRow2Pending = {
+      id: "search-row-2",
+      role: "assistant",
+      runId: searchPendingRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/sp-2/full",
+        },
+      ],
+    };
+    const buildSearchFrame = (streamText: string, includeProgress: boolean) => ({
+      kind: "agent-run-frame" as const,
+      key: `run:${searchPendingRunId}`,
+      runId: searchPendingRunId,
+      boundaryId: searchPendingRunId,
+      outcome: { kind: "active" as const },
+      parts: [
+        ...(includeProgress
+          ? [
+              {
+                kind: "group" as const,
+                key: "group:search-row-1",
+                role: "assistant",
+                messages: [createMessageEntry("assistant:search-row-1", searchRow1Big)],
+                timestamp: 1,
+                isStreaming: false,
+                visibleContent: "non-text" as const,
+              },
+              {
+                kind: "group" as const,
+                key: "group:search-row-2",
+                role: "assistant",
+                messages: [createMessageEntry("assistant:search-row-2", searchRow2Pending)],
+                timestamp: 2,
+                isStreaming: false,
+                visibleContent: "non-text" as const,
+              },
+            ]
+          : []),
+        {
+          kind: "stream-run" as const,
+          key: "stream-run:search",
+          parts: [
+            {
+              kind: "stream" as const,
+              key: "stream:search",
+              text: streamText,
+              startedAt: 3,
+              isStreaming: true,
+            },
+          ],
+        },
+      ],
+    });
+    const searchPendingState = new TranscriptAnnouncementState();
+    searchPendingState.sync({ reply: null, messages: [earlier] }, true);
+    const searchInitialReply = latestTranscriptAnnouncement([
+      buildSearchFrame("Working...", false),
+    ]);
+    searchPendingState.sync({ reply: searchInitialReply, messages: [earlier] }, true);
+    expect(searchPendingState.current?.text).toBe("Working...");
+
+    // Next update: row 1 consumes 497 units, so row 2's report.png cannot emit yet.
+    const searchBusyReply = latestTranscriptAnnouncement([
+      buildSearchFrame("Working... step 2", true),
+    ]);
+    searchPendingState.sync(
+      { reply: searchBusyReply, messages: [earlier, searchRow1Big, searchRow2Pending] },
+      true,
+    );
+    expect(searchPendingState.current?.text).toBe(`${"m".repeat(493)}.pdf`);
+
+    // Open and close transcript search (mute -> unmute) on the unchanged transcript.
+    searchPendingState.sync(
+      { reply: searchBusyReply, messages: [earlier, searchRow1Big, searchRow2Pending] },
+      false,
+    );
+    expect(searchPendingState.current).toBeNull();
+    searchPendingState.sync(
+      { reply: searchBusyReply, messages: [earlier, searchRow1Big, searchRow2Pending] },
+      true,
+    );
+    expect(searchPendingState.current).toBeNull();
+
+    // Subsequent real transcript update frees budget -> report.png STILL announces!
+    const searchFreedReply = latestTranscriptAnnouncement([
+      buildSearchFrame("Working... step 3", true),
+    ]);
+    searchPendingState.sync(
+      { reply: searchFreedReply, messages: [earlier, searchRow1Big, searchRow2Pending] },
+      true,
+    );
+    expect(searchPendingState.current?.text).toBe("report.png");
+
+    // 60. Opening and closing transcript search on a 3-file overflow fixture without transcript
+    // changes stays quiet instead of speaking the 3rd file on unmute.
+    const threeFileMuteState = new TranscriptAnnouncementState();
+    threeFileMuteState.sync({ reply: null, messages: [earlier] }, true);
+    const threeFileMuteMsg = {
+      id: "three-file-mute-row",
+      role: "assistant",
+      content: [1, 2, 3].map((n) => ({
+        type: "attachment",
+        attachment: {
+          kind: "document",
+          label: `${String(n).repeat(186)}.pdf`,
+          url: `https://example.com/${String(n).repeat(186)}.pdf`,
+        },
+      })),
+    };
+    const threeFileMuteReply = latestTranscriptAnnouncement([
+      {
+        kind: "group",
+        key: "group:three-file-mute",
+        role: "assistant",
+        messages: [createMessageEntry("assistant:three-file-mute-row", threeFileMuteMsg)],
+        timestamp: 1,
+        isStreaming: false,
+        visibleContent: "non-text",
+      },
+    ]);
+    threeFileMuteState.sync(
+      { reply: threeFileMuteReply, messages: [earlier, threeFileMuteMsg] },
+      true,
+    );
+    expect(threeFileMuteState.current?.text).toBe(
+      `${"1".repeat(186)}.pdf ${"2".repeat(186)}.pdf +1 attached file`,
+    );
+    threeFileMuteState.sync(
+      { reply: threeFileMuteReply, messages: [earlier, threeFileMuteMsg] },
+      false,
+    );
+    threeFileMuteState.sync(
+      { reply: threeFileMuteReply, messages: [earlier, threeFileMuteMsg] },
+      true,
+    );
+    expect(threeFileMuteState.current).toBeNull();
+
+    // 61. Completed run with earlier missing.pdf failure + 500-unit final prose + delivered
+    // summary.pdf reserves room for both attachment cues alongside a bounded prose excerpt.
+    const longFinalRunId = "run-long-final-with-cues";
+    const longFinalUser = {
+      id: "longfinal-user",
+      role: "user",
+      content: [{ type: "text", text: "Summarize everything" }],
+    };
+    const longFinalCommentary = {
+      id: "longfinal-commentary",
+      role: "assistant",
+      runId: longFinalRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: "missing.pdf", code: "file-not-found" },
+        },
+      ],
+    };
+    const longFinalProse = `Summary ready. ${"z".repeat(485)}`;
+    const longFinalAnswer = {
+      id: "longfinal-answer",
+      role: "assistant",
+      runId: longFinalRunId,
+      phase: "final_answer",
+      content: [
+        { type: "text", text: longFinalProse },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "summary.pdf",
+            url: "https://example.com/summary.pdf",
+          },
+        },
+      ],
+    };
+    render([earlier, longFinalUser, longFinalCommentary, longFinalAnswer]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toContain("Summary ready.");
+    expect(region.textContent).toContain(
+      "missing.pdf: Not sent. File not found. Check the path and try again.",
+    );
+    expect(region.textContent).toContain("summary.pdf");
+
+    // 62. Active transcript search filtering to an older message still tracks unfiltered
+    // attachment updates and preserves overflow batch signatures while muted.
+    const { getTranscriptState } = await import("./components/chat-thread-interactions.ts");
+    const { compileTranscriptSearch } = await import("./chat-transcript-query.ts");
+    const searchPaneId = "search-hidden-announcement-pane";
+    const searchContainer = createComposerContainer();
+    const searchTranscript = createTestTranscript();
+    const olderNeedleMsg = {
+      id: "search-older-needle",
+      role: "assistant",
+      content: [{ type: "text", text: "Older archive needle." }],
+    };
+    const renderSearch = (messages: unknown[]) =>
+      renderChatInto(searchContainer, {
+        transcript: searchTranscript,
+        paneId: searchPaneId,
+        messages,
+      });
+
+    // (a) Spoken "Your report." -> search filters to older message -> same-ID summary.pdf
+    // arrives while filtered out -> closing search stays quiet.
+    renderSearch([olderNeedleMsg]);
+    await waitForElement(searchContainer, ".chat-virtual-row");
+    const searchRegion = expectDefined(
+      searchContainer.querySelector(".chat-transcript-announcement"),
+      "search transcript live region",
+    );
+    expect(searchRegion.textContent).toBe("");
+
+    const searchReportBase = {
+      id: "search-report-row",
+      role: "assistant",
+      content: [{ type: "text", text: "Your report." }],
+    };
+    renderSearch([olderNeedleMsg, searchReportBase]);
+    expect(searchRegion.textContent).toBe("Your report.");
+
+    const paneSearch = getTranscriptState(searchPaneId).search;
+    paneSearch.toggle();
+    paneSearch.setQuery(compileTranscriptSearch("needle"));
+    const searchReportWithPdf = {
+      id: "search-report-row",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Your report." },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "summary.pdf",
+            url: "https://example.com/summary.pdf",
+          },
+        },
+      ],
+    };
+    renderSearch([olderNeedleMsg, searchReportWithPdf]);
+    expect(searchRegion.textContent).toBe("");
+
+    paneSearch.close();
+    renderSearch([olderNeedleMsg, searchReportWithPdf]);
+    expect(searchRegion.textContent).toBe("");
+
+    // (b) 3-file overflow cue pending -> search filters to older message -> closing search
+    // with unchanged transcript stays quiet (does not announce the 3rd file).
+    const searchThreeFiles = {
+      id: "search-three-files-row",
+      role: "assistant",
+      content: [1, 2, 3].map((n) => ({
+        type: "attachment",
+        attachment: {
+          kind: "document",
+          label: `${String(n).repeat(186)}.pdf`,
+          url: `https://example.com/${String(n).repeat(186)}.pdf`,
+        },
+      })),
+    };
+    renderSearch([olderNeedleMsg, searchReportWithPdf, searchThreeFiles]);
+    expect(searchRegion.textContent).toBe(
+      `${"1".repeat(186)}.pdf ${"2".repeat(186)}.pdf +1 attached file`,
+    );
+
+    paneSearch.toggle();
+    paneSearch.setQuery(compileTranscriptSearch("needle"));
+    renderSearch([olderNeedleMsg, searchReportWithPdf, searchThreeFiles]);
+    expect(searchRegion.textContent).toBe("");
+
+    paneSearch.close();
+    renderSearch([olderNeedleMsg, searchReportWithPdf, searchThreeFiles]);
+    expect(searchRegion.textContent).toBe("");
+
+    // 63. Active search filter reuses the filtered visible cache across consecutive unchanged
+    // renders instead of clobbering it with unfiltered announcement projection.
+    const chatThreadBuild = await import("./chat-thread-build.ts");
+    const buildItemsSpy = vi.spyOn(chatThreadBuild, "buildChatItems");
+    try {
+      const stableSearchProps = {
+        transcript: searchTranscript,
+        paneId: searchPaneId,
+        messages: [olderNeedleMsg, searchReportWithPdf],
+        toolMessages: [] as unknown[],
+        queue: [] as ChatQueueItem[],
+        streamSegments: [] as never[],
+      };
+      paneSearch.toggle();
+      paneSearch.setQuery(compileTranscriptSearch("needle"));
+      renderChatInto(searchContainer, stableSearchProps);
+      buildItemsSpy.mockClear();
+      renderChatInto(searchContainer, stableSearchProps);
+      expect(buildItemsSpy).not.toHaveBeenCalled();
+    } finally {
+      paneSearch.close();
+      buildItemsSpy.mockRestore();
+    }
+
+    // 64. Same-ID reply replacing a delivered report.pdf with a distinct report.pdf at a
+    // different managed URL announces "report.pdf" again for the new delivered file.
+    const sameNameState = new TranscriptAnnouncementState();
+    const readSameNameAnnouncement = () => sameNameState.current?.text;
+    sameNameState.sync({ reply: null, messages: [earlier] }, true);
+    const sameNameMsgA = {
+      id: "same-name-new-url-row",
+      role: "assistant",
+      content: [
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "report.pdf",
+            url: "/media/managed/a/report.pdf",
+          },
+        },
+      ],
+    };
+    const sameNameReplyA = latestTranscriptAnnouncement([
+      {
+        kind: "group",
+        key: "group:same-name-new-url-row",
+        role: "assistant",
+        messages: [createMessageEntry("assistant:same-name-new-url-row", sameNameMsgA)],
+        timestamp: 1,
+        isStreaming: false,
+        visibleContent: "non-text",
+      },
+    ]);
+    sameNameState.sync({ reply: sameNameReplyA, messages: [earlier, sameNameMsgA] }, true);
+    expect(sameNameState.current?.text).toBe("report.pdf");
+
+    sameNameState.current = null;
+    const sameNameMsgB = {
+      id: "same-name-new-url-row",
+      role: "assistant",
+      content: [
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "report.pdf",
+            url: "/media/managed/b/report.pdf",
+          },
+        },
+      ],
+    };
+    const sameNameReplyB = latestTranscriptAnnouncement([
+      {
+        kind: "group",
+        key: "group:same-name-new-url-row",
+        role: "assistant",
+        messages: [createMessageEntry("assistant:same-name-new-url-row", sameNameMsgB)],
+        timestamp: 1,
+        isStreaming: false,
+        visibleContent: "non-text",
+      },
+    ]);
+    sameNameState.sync({ reply: sameNameReplyB, messages: [earlier, sameNameMsgB] }, true);
+    expect(readSameNameAnnouncement()).toBe("report.pdf");
+
+    // 65. A 495-char filename beside a long caption stays pending (cannot fit beside even the
+    // 8-unit minimum excerpt), and announces its full 495-char name when a same-ID update leaves
+    // room.
+    const long470Name = `${"n".repeat(491)}.pdf`;
+    const longCaptionFor470 =
+      "Here is the detailed quarterly summary report you requested for review.";
+    render([
+      earlier,
+      {
+        id: "long470-caption-pending",
+        role: "assistant",
+        content: [
+          { type: "text", text: longCaptionFor470 },
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: long470Name,
+              url: `https://example.com/${long470Name}`,
+            },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe(`${longCaptionFor470} +1 attached file`);
+    expect(region.textContent).not.toContain("nnnn");
+
+    render([
+      earlier,
+      {
+        id: "long470-caption-pending",
+        role: "assistant",
+        content: [
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: long470Name,
+              url: `https://example.com/${long470Name}`,
+            },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent).toBe(long470Name);
+
+    // 66. Partial streaming MEDIA: prefix stays quiet across split chunks ("MEDIA:" ->
+    // "MEDIA:/managed/outbound/report.png") and announces "report.png" once delivered.
+    const partialMediaRunId = "run-partial-media-stream";
+    const partialStreamContainer = createComposerContainer();
+    const partialStreamTranscript = createTestTranscript();
+    renderChatInto(partialStreamContainer, {
+      transcript: partialStreamTranscript,
+      messages: [earlier],
+    });
+    await waitForElement(partialStreamContainer, ".chat-virtual-row");
+    const partialStreamRegion = expectDefined(
+      partialStreamContainer.querySelector(".chat-transcript-announcement"),
+      "partial media live region",
+    );
+    expect(partialStreamRegion.textContent).toBe("");
+
+    renderChatInto(partialStreamContainer, {
+      transcript: partialStreamTranscript,
+      messages: [earlier],
+      runId: partialMediaRunId,
+      runActive: true,
+      stream: "MEDIA:",
+      streamStartedAt: 300,
+    });
+    expect(partialStreamRegion.textContent).toBe("");
+
+    renderChatInto(partialStreamContainer, {
+      transcript: partialStreamTranscript,
+      messages: [earlier],
+      runId: partialMediaRunId,
+      runActive: true,
+      stream: "MEDIA:/managed/outbound/report.png",
+      streamStartedAt: 300,
+    });
+    expect(partialStreamRegion.textContent).toBe("");
+
+    renderChatInto(partialStreamContainer, {
+      transcript: partialStreamTranscript,
+      messages: [
+        earlier,
+        {
+          id: "partial-media-delivered",
+          role: "assistant",
+          runId: partialMediaRunId,
+          content: [
+            {
+              type: "image",
+              alt: "report.png",
+              url: "/api/chat/media/outgoing/agent%3Amain%3Amain/pm-1/full",
+            },
+          ],
+        },
+      ],
+      runId: null,
+      runActive: false,
+      stream: null,
+      streamStartedAt: null,
+    });
+    expect(partialStreamRegion.textContent).toBe("report.png");
+
+    // 67. Consecutive unchanged renders with 400 saved messages perform 0 baseline-key scans.
+    const identityMod = await import("./chat-thread-item-identity.ts");
+    const fourHundredMessages = Array.from({ length: 400 }, (_, i) => ({
+      id: `saved-400-${i}`,
+      role: "assistant",
+      content: [{ type: "text", text: `History message ${i}` }],
+    }));
+    const scanState = new TranscriptAnnouncementState();
+    scanState.sync({ reply: null, messages: fourHundredMessages }, true);
+    const sourceKeySpy = vi.spyOn(identityMod, "transcriptMessageSourceKey");
+    try {
+      scanState.sync({ reply: null, messages: fourHundredMessages }, true);
+      scanState.sync({ reply: null, messages: fourHundredMessages }, false);
+      scanState.sync({ reply: null, messages: fourHundredMessages }, true);
+      expect(sourceKeySpy).not.toHaveBeenCalled();
+    } finally {
+      sourceKeySpy.mockRestore();
+    }
+
+    // 68. Unclosed wrapped directive (**MEDIA:/managed/outbound/report.png -> closed -> delivered)
+    // and lowercase directive (media: -> media:/managed/outbound/report.png -> delivered) never
+    // leak raw directives or paths into the live region.
+    const wrappedRunId = "run-wrapped-partial-media";
+    const wrappedContainer = createComposerContainer();
+    const wrappedTranscript = createTestTranscript();
+    renderChatInto(wrappedContainer, {
+      transcript: wrappedTranscript,
+      messages: [earlier],
+    });
+    await waitForElement(wrappedContainer, ".chat-virtual-row");
+    const wrappedRegion = expectDefined(
+      wrappedContainer.querySelector(".chat-transcript-announcement"),
+      "wrapped partial media live region",
+    );
+    expect(wrappedRegion.textContent).toBe("");
+
+    renderChatInto(wrappedContainer, {
+      transcript: wrappedTranscript,
+      messages: [earlier],
+      runId: wrappedRunId,
+      runActive: true,
+      stream: "**MEDIA:/managed/outbound/report.png",
+      streamStartedAt: 310,
+    });
+    expect(wrappedRegion.textContent).toBe("");
+
+    renderChatInto(wrappedContainer, {
+      transcript: wrappedTranscript,
+      messages: [earlier],
+      runId: wrappedRunId,
+      runActive: true,
+      stream: "**MEDIA:/managed/outbound/report.png**",
+      streamStartedAt: 310,
+    });
+    expect(wrappedRegion.textContent).toBe("");
+
+    renderChatInto(wrappedContainer, {
+      transcript: wrappedTranscript,
+      messages: [
+        earlier,
+        {
+          id: "wrapped-media-delivered",
+          role: "assistant",
+          runId: wrappedRunId,
+          content: [
+            {
+              type: "image",
+              alt: "report.png",
+              url: "/api/chat/media/outgoing/agent%3Amain%3Amain/wm-1/full",
+            },
+          ],
+        },
+      ],
+      runId: null,
+      runActive: false,
+      stream: null,
+      streamStartedAt: null,
+    });
+    expect(wrappedRegion.textContent).toBe("report.png");
+
+    // 69. Lowercase split media: directive stays quiet across chunks and announces report.png
+    // once delivered.
+    const lowerRunId = "run-lower-partial-media";
+    const lowerContainer = createComposerContainer();
+    const lowerTranscript = createTestTranscript();
+    renderChatInto(lowerContainer, {
+      transcript: lowerTranscript,
+      messages: [earlier],
+    });
+    await waitForElement(lowerContainer, ".chat-virtual-row");
+    const lowerRegion = expectDefined(
+      lowerContainer.querySelector(".chat-transcript-announcement"),
+      "lowercase partial media live region",
+    );
+    renderChatInto(lowerContainer, {
+      transcript: lowerTranscript,
+      messages: [earlier],
+      runId: lowerRunId,
+      runActive: true,
+      stream: "media:",
+      streamStartedAt: 320,
+    });
+    expect(lowerRegion.textContent).toBe("");
+
+    renderChatInto(lowerContainer, {
+      transcript: lowerTranscript,
+      messages: [earlier],
+      runId: lowerRunId,
+      runActive: true,
+      stream: "media:/managed/outbound/report.png",
+      streamStartedAt: 320,
+    });
+    expect(lowerRegion.textContent).toBe("");
+
+    renderChatInto(lowerContainer, {
+      transcript: lowerTranscript,
+      messages: [
+        earlier,
+        {
+          id: "lower-media-delivered",
+          role: "assistant",
+          runId: lowerRunId,
+          content: [
+            {
+              type: "image",
+              alt: "report.png",
+              url: "/api/chat/media/outgoing/agent%3Amain%3Amain/lm-1/full",
+            },
+          ],
+        },
+      ],
+      runId: null,
+      runActive: false,
+      stream: null,
+      streamStartedAt: null,
+    });
+    expect(lowerRegion.textContent).toBe("report.png");
+
+    // 70. Plain prose starting with "M" (held as possible MEDIA: prefix) is immediately announced
+    // once the live stream grows to "Morning update" without changing structural generation.
+    const proseStreamRunId = "run-withheld-prose-growth";
+    const proseStreamContainer = createComposerContainer();
+    const proseStreamTranscript = createTestTranscript();
+    const proseStreamMessages = [earlier];
+    const proseStreamToolMessages: unknown[] = [];
+    const proseStreamQueue: ChatQueueItem[] = [];
+    const proseStreamSegments: never[] = [];
+    renderChatInto(proseStreamContainer, {
+      transcript: proseStreamTranscript,
+      messages: proseStreamMessages,
+      toolMessages: proseStreamToolMessages,
+      queue: proseStreamQueue,
+      streamSegments: proseStreamSegments,
+    });
+    await waitForElement(proseStreamContainer, ".chat-virtual-row");
+    const proseStreamRegion = expectDefined(
+      proseStreamContainer.querySelector(".chat-transcript-announcement"),
+      "withheld prose growth live region",
+    );
+    renderChatInto(proseStreamContainer, {
+      transcript: proseStreamTranscript,
+      messages: proseStreamMessages,
+      toolMessages: proseStreamToolMessages,
+      queue: proseStreamQueue,
+      streamSegments: proseStreamSegments,
+      runId: proseStreamRunId,
+      runActive: true,
+      stream: "M",
+      streamStartedAt: 330,
+    });
+    expect(proseStreamRegion.textContent).toBe("");
+
+    renderChatInto(proseStreamContainer, {
+      transcript: proseStreamTranscript,
+      messages: proseStreamMessages,
+      toolMessages: proseStreamToolMessages,
+      queue: proseStreamQueue,
+      streamSegments: proseStreamSegments,
+      runId: proseStreamRunId,
+      runActive: true,
+      stream: "Morning update",
+      streamStartedAt: 330,
+    });
+    expect(proseStreamRegion.textContent).toBe("Morning update");
+
+    // 71. Incomplete media payload ("MEDIA:report" -> "MEDIA:report.png" -> delivered report.png)
+    // stays quiet during streaming and announces "report.png" once delivered.
+    const incompletePayloadRunId = "run-incomplete-media-payload";
+    const incompletePayloadContainer = createComposerContainer();
+    const incompletePayloadTranscript = createTestTranscript();
+    renderChatInto(incompletePayloadContainer, {
+      transcript: incompletePayloadTranscript,
+      messages: [earlier],
+    });
+    await waitForElement(incompletePayloadContainer, ".chat-virtual-row");
+    const incompletePayloadRegion = expectDefined(
+      incompletePayloadContainer.querySelector(".chat-transcript-announcement"),
+      "incomplete payload live region",
+    );
+    renderChatInto(incompletePayloadContainer, {
+      transcript: incompletePayloadTranscript,
+      messages: [earlier],
+      runId: incompletePayloadRunId,
+      runActive: true,
+      stream: "MEDIA:report",
+      streamStartedAt: 340,
+    });
+    expect(incompletePayloadRegion.textContent).toBe("");
+
+    renderChatInto(incompletePayloadContainer, {
+      transcript: incompletePayloadTranscript,
+      messages: [earlier],
+      runId: incompletePayloadRunId,
+      runActive: true,
+      stream: "MEDIA:report.png",
+      streamStartedAt: 340,
+    });
+    expect(incompletePayloadRegion.textContent).toBe("");
+
+    renderChatInto(incompletePayloadContainer, {
+      transcript: incompletePayloadTranscript,
+      messages: [
+        earlier,
+        {
+          id: "incomplete-payload-delivered",
+          role: "assistant",
+          runId: incompletePayloadRunId,
+          content: [
+            {
+              type: "image",
+              alt: "report.png",
+              url: "/api/chat/media/outgoing/agent%3Amain%3Amain/ip-1/full",
+            },
+          ],
+        },
+      ],
+      runId: null,
+      runActive: false,
+      stream: null,
+      streamStartedAt: null,
+    });
+    expect(incompletePayloadRegion.textContent).toBe("report.png");
+
+    // 72. When Find has 0 matching rows, a same-ID attachment delivery while muted is still
+    // baselined so closing Find stays quiet.
+    const zeroMatchPaneId = "search-zero-match-pane";
+    const zeroMatchContainer = createComposerContainer();
+    const zeroMatchTranscript = createTestTranscript();
+    const renderZeroMatch = (messages: unknown[]) =>
+      renderChatInto(zeroMatchContainer, {
+        transcript: zeroMatchTranscript,
+        paneId: zeroMatchPaneId,
+        messages,
+      });
+    renderZeroMatch([olderNeedleMsg]);
+    await waitForElement(zeroMatchContainer, ".chat-virtual-row");
+    const zeroMatchRegion = expectDefined(
+      zeroMatchContainer.querySelector(".chat-transcript-announcement"),
+      "zero-match search live region",
+    );
+    const zeroMatchBase = {
+      id: "zero-match-report",
+      role: "assistant",
+      content: [{ type: "text", text: "Your report." }],
+    };
+    renderZeroMatch([olderNeedleMsg, zeroMatchBase]);
+    expect(zeroMatchRegion.textContent).toBe("Your report.");
+
+    const zeroMatchSearch = getTranscriptState(zeroMatchPaneId).search;
+    zeroMatchSearch.toggle();
+    zeroMatchSearch.setQuery(compileTranscriptSearch("zzzz-no-match-anywhere"));
+    const zeroMatchUpdated = {
+      id: "zero-match-report",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Your report." },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "summary.pdf",
+            url: "https://example.com/summary.pdf",
+          },
+        },
+      ],
+    };
+    renderZeroMatch([olderNeedleMsg, zeroMatchUpdated]);
+    expect(zeroMatchRegion.textContent).toBe("");
+
+    zeroMatchSearch.close();
+    renderZeroMatch([olderNeedleMsg, zeroMatchUpdated]);
+    expect(zeroMatchRegion.textContent).toBe("");
+
+    // 73. Completed run with commentary attachment report.png + 500-char final answer (no
+    // failures) reserves space for report.png alongside the bounded prose excerpt.
+    const commentaryAttachRunId = "run-commentary-attach-long-final";
+    const commentaryAttachUser = {
+      id: "ca-user",
+      role: "user",
+      content: [{ type: "text", text: "Create report" }],
+    };
+    const commentaryAttachRow = {
+      id: "ca-commentary",
+      role: "assistant",
+      runId: commentaryAttachRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/ca-1/full",
+        },
+      ],
+    };
+    const commentaryLongFinal = {
+      id: "ca-final",
+      role: "assistant",
+      runId: commentaryAttachRunId,
+      phase: "final_answer",
+      content: [{ type: "text", text: `Executive summary. ${"e".repeat(481)}` }],
+    };
+    render([earlier, commentaryAttachUser, commentaryAttachRow, commentaryLongFinal]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toContain("Executive summary.");
+    expect(region.textContent).toContain("report.png");
+
+    // 74. Text-only stream deltas do not rerun transcript.render (#182993) while still
+    // rechecking withheld prose ("M" -> "Morning update") in the live region.
+    const { createChatProps: makeIsolatedChatProps, renderChatPropsInto } =
+      await import("./chat-view.test-helpers.ts");
+    const isolatedRunId = "run-isolated-stream-render";
+    const isolatedSessionKey = "agent:main:main";
+    const isolatedTranscript = createTestTranscript();
+    const isolatedSession = isolatedTranscript.renderSession(isolatedSessionKey, (s) => s);
+    const renderSpy = vi.spyOn(isolatedSession, "render");
+    const [streamRunId, setStreamRunId] = createSignal<string | null>(null);
+    const [streamActive, setStreamActive] = createSignal(false);
+    const [streamStartedAt, setStreamStartedAt] = createSignal<number | null>(null);
+    const [streamText, setStreamText] = createSignal<string | null>(null);
+    const isolatedHost = createComposerContainer();
+    const isolatedProps = makeIsolatedChatProps({
+      transcript: isolatedTranscript,
+      sessionKey: isolatedSessionKey,
+      messages: [earlier],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(isolatedProps, {
+      runId: { enumerable: true, configurable: true, get: () => streamRunId() },
+      runActive: { enumerable: true, configurable: true, get: () => streamActive() },
+      streamStartedAt: { enumerable: true, configurable: true, get: () => streamStartedAt() },
+      stream: { enumerable: true, configurable: true, get: () => streamText() },
+    });
+    renderChatPropsInto(isolatedHost, isolatedProps);
+    await waitForElement(isolatedHost, ".chat-virtual-row");
+    try {
+      const isolatedRegion = expectDefined(
+        isolatedHost.querySelector(".chat-transcript-announcement"),
+        "isolated stream live region",
+      );
+      expect(isolatedRegion.textContent).toBe("");
+
+      // Start live stream with withheld "M" prefix.
+      setStreamRunId(isolatedRunId);
+      setStreamActive(true);
+      setStreamStartedAt(350);
+      setStreamText("M");
+      flush();
+      expect(isolatedRegion.textContent).toBe("");
+      renderSpy.mockClear();
+
+      // Text-only stream deltas must NOT rerun transcript.render (#182993), while still
+      // rechecking and announcing "Morning update" in the live region.
+      setStreamText("Morning update");
+      flush();
+      expect(isolatedRegion.textContent).toBe("Morning update");
+      expect(renderSpy).not.toHaveBeenCalled();
+
+      // After prose settles, appending more text tokens must NOT rerun transcript.render OR
+      // re-run latestTranscriptAnnouncement / syncAnnouncement on every token.
+      const announcementMod = await import("./components/chat-transcript-announcement.ts");
+      const latestAnnouncementSpy = vi.spyOn(announcementMod, "latestTranscriptAnnouncement");
+      const syncAnnouncementSpy = vi.spyOn(isolatedSession, "syncAnnouncement");
+      try {
+        setStreamText("Morning update with extra tokens");
+        flush();
+        setStreamText("Morning update with even more tokens");
+        flush();
+        expect(renderSpy).not.toHaveBeenCalled();
+        expect(latestAnnouncementSpy).not.toHaveBeenCalled();
+        expect(syncAnnouncementSpy).not.toHaveBeenCalled();
+      } finally {
+        latestAnnouncementSpy.mockRestore();
+        syncAnnouncementSpy.mockRestore();
+      }
+    } finally {
+      renderSpy.mockRestore();
+    }
+
+    // 75. Split media directive starting with a spaced backtick ("` MEDIA:/managed/outbound/report.png"
+    // -> closed -> delivered report.png) stays quiet during streaming and announces "report.png".
+    const backtickRunId = "run-spaced-backtick-media";
+    const backtickContainer = createComposerContainer();
+    const backtickTranscript = createTestTranscript();
+    renderChatInto(backtickContainer, {
+      transcript: backtickTranscript,
+      messages: [earlier],
+    });
+    await waitForElement(backtickContainer, ".chat-virtual-row");
+    const backtickRegion = expectDefined(
+      backtickContainer.querySelector(".chat-transcript-announcement"),
+      "spaced backtick live region",
+    );
+    renderChatInto(backtickContainer, {
+      transcript: backtickTranscript,
+      messages: [earlier],
+      runId: backtickRunId,
+      runActive: true,
+      stream: "` MEDIA:/managed/outbound/report.png",
+      streamStartedAt: 360,
+    });
+    expect(backtickRegion.textContent).toBe("");
+
+    renderChatInto(backtickContainer, {
+      transcript: backtickTranscript,
+      messages: [earlier],
+      runId: backtickRunId,
+      runActive: true,
+      stream: "` MEDIA:/managed/outbound/report.png`",
+      streamStartedAt: 360,
+    });
+    expect(backtickRegion.textContent).toBe("");
+
+    renderChatInto(backtickContainer, {
+      transcript: backtickTranscript,
+      messages: [
+        earlier,
+        {
+          id: "spaced-backtick-delivered",
+          role: "assistant",
+          runId: backtickRunId,
+          content: [
+            {
+              type: "image",
+              alt: "report.png",
+              url: "/api/chat/media/outgoing/agent%3Amain%3Amain/sb-1/full",
+            },
+          ],
+        },
+      ],
+      runId: null,
+      runActive: false,
+      stream: null,
+      streamStartedAt: null,
+    });
+    expect(backtickRegion.textContent).toBe("report.png");
+
+    // 76. Replacing an artifact-only image (no URL) with a distinct artifactId sharing the same
+    // display name under the same reply ID announces "report.png" again.
+    const artifactState = new TranscriptAnnouncementState();
+    const readArtifactAnnouncement = () => artifactState.current?.text;
+    artifactState.sync({ reply: null, messages: [earlier] }, true);
+    const artifactMsgA = {
+      id: "artifact-only-row",
+      role: "assistant",
+      content: [
+        {
+          type: "image",
+          artifactId: "art-1",
+          fileName: "report.png",
+        },
+      ],
+    };
+    const artifactReplyA = latestTranscriptAnnouncement([
+      {
+        kind: "group",
+        key: "group:artifact-only-row",
+        role: "assistant",
+        messages: [createMessageEntry("assistant:artifact-only-row", artifactMsgA)],
+        timestamp: 1,
+        isStreaming: false,
+        visibleContent: "non-text",
+      },
+    ]);
+    artifactState.sync({ reply: artifactReplyA, messages: [earlier, artifactMsgA] }, true);
+    expect(readArtifactAnnouncement()).toBe("report.png");
+
+    artifactState.current = null;
+    const artifactMsgB = {
+      id: "artifact-only-row",
+      role: "assistant",
+      content: [
+        {
+          type: "image",
+          artifactId: "art-2",
+          fileName: "report.png",
+        },
+      ],
+    };
+    const artifactReplyB = latestTranscriptAnnouncement([
+      {
+        kind: "group",
+        key: "group:artifact-only-row",
+        role: "assistant",
+        messages: [createMessageEntry("assistant:artifact-only-row", artifactMsgB)],
+        timestamp: 1,
+        isStreaming: false,
+        visibleContent: "non-text",
+      },
+    ]);
+    artifactState.sync({ reply: artifactReplyB, messages: [earlier, artifactMsgB] }, true);
+    expect(readArtifactAnnouncement()).toBe("report.png");
+
+    // 77. Unicode horizontal whitespace after opening backtick (`\u00A0MEDIA:...`) is held back
+    // during streaming and announces report.png once delivered.
+    const nbspRunId = "run-nbsp-backtick-media";
+    const nbspContainer = createComposerContainer();
+    const nbspTranscript = createTestTranscript();
+    renderChatInto(nbspContainer, {
+      transcript: nbspTranscript,
+      messages: [earlier],
+    });
+    await waitForElement(nbspContainer, ".chat-virtual-row");
+    const nbspRegion = expectDefined(
+      nbspContainer.querySelector(".chat-transcript-announcement"),
+      "nbsp backtick live region",
+    );
+    renderChatInto(nbspContainer, {
+      transcript: nbspTranscript,
+      messages: [earlier],
+      runId: nbspRunId,
+      runActive: true,
+      stream: "`\u00A0MEDIA:/managed/outbound/report.png",
+      streamStartedAt: 370,
+    });
+    expect(nbspRegion.textContent).toBe("");
+
+    renderChatInto(nbspContainer, {
+      transcript: nbspTranscript,
+      messages: [earlier],
+      runId: nbspRunId,
+      runActive: true,
+      stream: "`\u00A0MEDIA:/managed/outbound/report.png`",
+      streamStartedAt: 370,
+    });
+    expect(nbspRegion.textContent).toBe("");
+
+    renderChatInto(nbspContainer, {
+      transcript: nbspTranscript,
+      messages: [
+        earlier,
+        {
+          id: "nbsp-backtick-delivered",
+          role: "assistant",
+          runId: nbspRunId,
+          content: [
+            {
+              type: "image",
+              alt: "report.png",
+              url: "/api/chat/media/outgoing/agent%3Amain%3Amain/nb-1/full",
+            },
+          ],
+        },
+      ],
+      runId: null,
+      runActive: false,
+      stream: null,
+      streamStartedAt: null,
+    });
+    expect(nbspRegion.textContent).toBe("report.png");
+
+    // 78. Provisional attachment-only reply (msg-1) followed by a separate newer reply (msg-2),
+    // then msg-1 is replaced under its original ID with delivered report.png -> announces report.png.
+    const msg1Provisional = {
+      id: "later-replace-msg-1",
+      role: "assistant",
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+    };
+    const msg2Newer = {
+      id: "later-replace-msg-2",
+      role: "assistant",
+      content: [{ type: "text", text: "Working on it." }],
+    };
+    render([earlier, msg1Provisional]);
+    render([earlier, msg1Provisional, msg2Newer]);
+    expect(region.textContent).toBe("Working on it.");
+
+    const msg1Delivered = {
+      id: "later-replace-msg-1",
+      role: "assistant",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/lr-1/full",
+        },
+      ],
+    };
+    render([earlier, msg1Delivered, msg2Newer]);
+    expect(region.textContent).toBe("report.png");
+
+    // 79. Completed reply with "Done." + two PDF names of 249 and 250 UTF-16 units includes a
+    // bounded cue for the omitted 2nd attachment instead of leaving it completely unheard.
+    const pdf249 = `${"a".repeat(245)}.pdf`;
+    const pdf250 = `${"b".repeat(246)}.pdf`;
+    render([
+      earlier,
+      {
+        id: "completed-two-long-pdfs",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Done." },
+          {
+            type: "attachment",
+            attachment: { kind: "document", label: pdf249, url: `https://example.com/${pdf249}` },
+          },
+          {
+            type: "attachment",
+            attachment: { kind: "document", label: pdf250, url: `https://example.com/${pdf250}` },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toBe(`Done. ${pdf249} +1 attached file`);
+
+    // 80. A 4-backtick fence containing a 3-backtick line closes properly at the 4-backtick line,
+    // so a subsequent unclosed backtick-wrapped MEDIA: directive is held back during streaming.
+    const fence4RunId = "run-fence4-partial-media";
+    const fence4Container = createComposerContainer();
+    const fence4Transcript = createTestTranscript();
+    renderChatInto(fence4Container, {
+      transcript: fence4Transcript,
+      messages: [earlier],
+    });
+    await waitForElement(fence4Container, ".chat-virtual-row");
+    const fence4Region = expectDefined(
+      fence4Container.querySelector(".chat-transcript-announcement"),
+      "4-backtick fence live region",
+    );
+    renderChatInto(fence4Container, {
+      transcript: fence4Transcript,
+      messages: [earlier],
+      runId: fence4RunId,
+      runActive: true,
+      stream: "````\n```\n````\n`MEDIA:/managed/outbound/report.png",
+      streamStartedAt: 380,
+    });
+    expect(fence4Region.textContent).not.toContain("MEDIA:");
+    expect(fence4Region.textContent).not.toContain("/managed/outbound/report.png");
+
+    renderChatInto(fence4Container, {
+      transcript: fence4Transcript,
+      messages: [earlier],
+      runId: fence4RunId,
+      runActive: true,
+      stream: "````\n```\n````\n`MEDIA:/managed/outbound/report.png`",
+      streamStartedAt: 380,
+    });
+    expect(fence4Region.textContent).not.toContain("MEDIA:");
+
+    renderChatInto(fence4Container, {
+      transcript: fence4Transcript,
+      messages: [
+        earlier,
+        {
+          id: "fence4-delivered",
+          role: "assistant",
+          runId: fence4RunId,
+          content: [
+            { type: "text", text: "````\n```\n````" },
+            {
+              type: "image",
+              alt: "report.png",
+              url: "/api/chat/media/outgoing/agent%3Amain%3Amain/f4-1/full",
+            },
+          ],
+        },
+      ],
+      runId: null,
+      runActive: false,
+      stream: null,
+      streamStartedAt: null,
+    });
+    expect(fence4Region.textContent).toContain("report.png");
+
+    // 81. Earlier row receiving delivered report.png while a newer stream is active shares its
+    // canonical receipt key when the newer stream ends without a saved reply (no duplicate speak).
+    const sharedReceiptState = new TranscriptAnnouncementState();
+    const readSharedReceipt = () => sharedReceiptState.current?.text;
+    sharedReceiptState.sync({ reply: null, messages: [earlier] }, true);
+    const sharedMsg1Provisional = {
+      id: "shared-receipt-msg-1",
+      role: "assistant",
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+    };
+    const sharedStreamReply = {
+      key: "stream:shared-receipt",
+      text: "Working...",
+      structured: true,
+      prose: "Working...",
+    };
+    sharedReceiptState.sync(
+      { reply: sharedStreamReply, messages: [earlier, sharedMsg1Provisional] },
+      true,
+    );
+    expect(readSharedReceipt()).toBe("Working...");
+
+    const sharedMsg1Delivered = {
+      id: "shared-receipt-msg-1",
+      role: "assistant",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/sr-1/full",
+        },
+      ],
+    };
+    sharedReceiptState.sync(
+      { reply: sharedStreamReply, messages: [earlier, sharedMsg1Delivered] },
+      true,
+    );
+    expect(readSharedReceipt()).toBe("report.png");
+
+    // Newer stream ends without a saved reply, so msg-1 becomes the primary reply again.
+    sharedReceiptState.current = null;
+    const sharedMsg1AsPrimary = latestTranscriptAnnouncement([
+      {
+        kind: "group",
+        key: "group:shared-receipt-msg-1",
+        role: "assistant",
+        messages: [createMessageEntry("msg:id:shared-receipt-msg-1:0", sharedMsg1Delivered)],
+        timestamp: 1,
+        isStreaming: false,
+        visibleContent: "non-text",
+      },
+    ]);
+    sharedReceiptState.sync(
+      { reply: sharedMsg1AsPrimary, messages: [earlier, sharedMsg1Delivered] },
+      true,
+    );
+    expect(readSharedReceipt()).toBeUndefined();
+
+    // 82. Completed reply with 500-unit prose + two 240-unit PDFs reserves room for "+1 attached file"
+    // alongside the prose excerpt and PDF 1 within 500 chars.
+    const prose500ForTwoPdfs = `Final summary. ${"p".repeat(485)}`;
+    const pdf240A = `${"a".repeat(236)}.pdf`;
+    const pdf240B = `${"b".repeat(236)}.pdf`;
+    render([
+      earlier,
+      {
+        id: "prose-500-two-240-pdfs",
+        role: "assistant",
+        content: [
+          { type: "text", text: prose500ForTwoPdfs },
+          {
+            type: "attachment",
+            attachment: { kind: "document", label: pdf240A, url: `https://example.com/${pdf240A}` },
+          },
+          {
+            type: "attachment",
+            attachment: { kind: "document", label: pdf240B, url: `https://example.com/${pdf240B}` },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toContain("Final summary.");
+    expect(region.textContent).toContain(pdf240A);
+    expect(region.textContent).toContain("+1 attached file");
+
+    // 83. Shared code regions handle 4-space indented code blocks and bare \r before partial
+    // MEDIA: directives during live streaming.
+    const codeRegionRunId = "run-shared-code-regions";
+    const codeRegionContainer = createComposerContainer();
+    const codeRegionTranscript = createTestTranscript();
+    renderChatInto(codeRegionContainer, {
+      transcript: codeRegionTranscript,
+      messages: [earlier],
+    });
+    await waitForElement(codeRegionContainer, ".chat-virtual-row");
+    const codeRegionLive = expectDefined(
+      codeRegionContainer.querySelector(".chat-transcript-announcement"),
+      "shared code region live region",
+    );
+    renderChatInto(codeRegionContainer, {
+      transcript: codeRegionTranscript,
+      messages: [earlier],
+      runId: codeRegionRunId,
+      runActive: true,
+      stream: "    ```\n\n`MEDIA:/managed/outbound/report.png",
+      streamStartedAt: 390,
+    });
+    expect(codeRegionLive.textContent).not.toContain("MEDIA:");
+    expect(codeRegionLive.textContent).not.toContain("/managed/outbound/report.png");
+
+    renderChatInto(codeRegionContainer, {
+      transcript: codeRegionTranscript,
+      messages: [earlier],
+      runId: "run-bare-cr-media",
+      runActive: true,
+      stream: "Ready\rMEDIA:/managed/outbound/report.png",
+      streamStartedAt: 391,
+    });
+    expect(codeRegionLive.textContent).toBe("Ready");
+
+    // 84. Earlier attachment-only reply receiving report.png while another reply streams keeps
+    // proseAnnounced=false, so when it later becomes primary and gains its first caption, that
+    // caption is announced.
+    const earlierCaptionState = new TranscriptAnnouncementState();
+    const readEarlierCaption = () => earlierCaptionState.current?.text;
+    earlierCaptionState.sync({ reply: null, messages: [earlier] }, true);
+    const ecMsg1Provisional = {
+      id: "ec-msg-1",
+      role: "assistant",
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+    };
+    const ecStream = {
+      key: "stream:ec",
+      text: "Working...",
+      structured: true,
+      prose: "Working...",
+    };
+    earlierCaptionState.sync({ reply: ecStream, messages: [earlier, ecMsg1Provisional] }, true);
+    expect(readEarlierCaption()).toBe("Working...");
+
+    const ecMsg1Delivered = {
+      id: "ec-msg-1",
+      role: "assistant",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/ec-1/full",
+        },
+      ],
+    };
+    earlierCaptionState.sync({ reply: ecStream, messages: [earlier, ecMsg1Delivered] }, true);
+    expect(readEarlierCaption()).toBe("report.png");
+
+    // Stream ends and ec-msg-1 becomes primary with its first caption.
+    const ecMsg1WithCaption = {
+      id: "ec-msg-1",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Here is the report." },
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/ec-1/full",
+        },
+      ],
+    };
+    const ecPrimaryReply = latestTranscriptAnnouncement([
+      {
+        kind: "group",
+        key: "group:ec-msg-1",
+        role: "assistant",
+        messages: [createMessageEntry("msg:id:ec-msg-1:0", ecMsg1WithCaption)],
+        timestamp: 1,
+        isStreaming: false,
+        visibleContent: "text",
+      },
+    ]);
+    earlierCaptionState.sync(
+      { reply: ecPrimaryReply, messages: [earlier, ecMsg1WithCaption] },
+      true,
+    );
+    expect(readEarlierCaption()).toBe("Here is the report.");
+
+    // 85. Earlier-row delivery arriving while muted (e.g. Find open) is baselined and stays
+    // quiet even when the newer stream ends without saving a reply and surfaces the earlier row
+    // as primary.
+    const mutedEarlierState = new TranscriptAnnouncementState();
+    const readMutedEarlier = () => mutedEarlierState.current?.text;
+    mutedEarlierState.sync({ reply: null, messages: [earlier] }, true);
+    const meMsg1Prov = {
+      id: "me-msg-1",
+      role: "assistant",
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+    };
+    const meStreamReply = {
+      key: "stream:me-newer",
+      text: "Working on newer reply...",
+      structured: true,
+      prose: "Working on newer reply...",
+    };
+    mutedEarlierState.sync({ reply: meStreamReply, messages: [earlier, meMsg1Prov] }, true);
+    expect(readMutedEarlier()).toBe("Working on newer reply...");
+
+    const meMsg1Delivered = {
+      id: "me-msg-1",
+      role: "assistant",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/me-1/full",
+        },
+      ],
+    };
+    mutedEarlierState.sync({ reply: meStreamReply, messages: [earlier, meMsg1Delivered] }, false);
+    expect(readMutedEarlier()).toBeUndefined();
+    mutedEarlierState.sync({ reply: meStreamReply, messages: [earlier, meMsg1Delivered] }, true);
+    expect(readMutedEarlier()).toBeUndefined();
+
+    // Newer stream ends without saving a reply, surfacing me-msg-1 as primary: report.png
+    // must NOT replay because it was settled while muted.
+    const meMsg1AsPrimary = latestTranscriptAnnouncement([
+      {
+        kind: "group",
+        key: "group:me-msg-1",
+        role: "assistant",
+        messages: [createMessageEntry("msg:id:me-msg-1:0", meMsg1Delivered)],
+        timestamp: 1,
+        isStreaming: false,
+        visibleContent: "non-text",
+      },
+    ]);
+    mutedEarlierState.sync({ reply: meMsg1AsPrimary, messages: [earlier, meMsg1Delivered] }, true);
+    expect(readMutedEarlier()).toBeUndefined();
+
+    // 86. Earlier-row report.png blocked when a newer reply consumes all 500 units with a failure
+    // is retried and announced on the next update when budget frees up.
+    const blockedEarlierState = new TranscriptAnnouncementState();
+    const readBlockedEarlier = () => blockedEarlierState.current?.text;
+    blockedEarlierState.sync({ reply: null, messages: [earlier] }, true);
+    const beMsg1Prov = {
+      id: "be-msg-1",
+      role: "assistant",
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+    };
+    blockedEarlierState.sync({ reply: null, messages: [earlier, beMsg1Prov] }, true);
+
+    const beMsg1Delivered = {
+      id: "be-msg-1",
+      role: "assistant",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/be-1/full",
+        },
+      ],
+    };
+    const beFail500Label = "f".repeat(500 - failureSuffix.length);
+    const beMsg2Fail = {
+      id: "be-msg-2",
+      role: "assistant",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: beFail500Label, code: "file-not-found" },
+        },
+      ],
+    };
+    const beMsg2FailReply = latestTranscriptAnnouncement([
+      {
+        kind: "group",
+        key: "group:be-msg-2",
+        role: "assistant",
+        messages: [createMessageEntry("msg:id:be-msg-2:0", beMsg2Fail)],
+        timestamp: 2,
+        isStreaming: false,
+        visibleContent: "non-text",
+      },
+    ]);
+    blockedEarlierState.sync(
+      { reply: beMsg2FailReply, messages: [earlier, beMsg1Delivered, beMsg2Fail] },
+      true,
+    );
+    expect(readBlockedEarlier()).toBe(`${beFail500Label}${failureSuffix}`);
+
+    // Next update clears msg-2's failure -> pending earlier-row report.png now announces!
+    const beMsg2Cleared = {
+      id: "be-msg-2",
+      role: "assistant",
+      content: [{ type: "text", text: "All set." }],
+    };
+    const beMsg2ClearedReply = latestTranscriptAnnouncement([
+      {
+        kind: "group",
+        key: "group:be-msg-2",
+        role: "assistant",
+        messages: [createMessageEntry("msg:id:be-msg-2:0", beMsg2Cleared)],
+        timestamp: 2,
+        isStreaming: false,
+        visibleContent: "text",
+      },
+    ]);
+    blockedEarlierState.sync(
+      { reply: beMsg2ClearedReply, messages: [earlier, beMsg1Delivered, beMsg2Cleared] },
+      true,
+    );
+    expect(readBlockedEarlier()).toBe("All set. report.png");
+
+    // 87. Attachment-only reply with labels of 250, 248, and 10 UTF-16 units fits complete
+    // filenames first (250 + 1 + 248 = 499 <= 500) before spending space on overflow counts.
+    const label250 = `${"a".repeat(246)}.pdf`;
+    const label248 = `${"b".repeat(244)}.pdf`;
+    const label10 = "report.pdf";
+    render([
+      earlier,
+      {
+        id: "attach-only-250-248-10",
+        role: "assistant",
+        content: [label250, label248, label10].map((label) => ({
+          type: "attachment",
+          attachment: { kind: "document", label, url: `https://example.com/${label}` },
+        })),
+      },
+    ]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toBe(`${label250} ${label248}`);
+
+    // 88. Earlier provisional attachment first gains a caption ("Here is the report.") while a
+    // newer reply streams, then receives report.png under its original ID; when the newer stream
+    // ends without saving a reply, "Here is the report." is announced and report.png does not replay.
+    const twoStepCaptionState = new TranscriptAnnouncementState();
+    const readTwoStepCaption = () => twoStepCaptionState.current?.text;
+    twoStepCaptionState.sync({ reply: null, messages: [earlier] }, true);
+    const tsMsg1Prov = {
+      id: "ts-msg-1",
+      role: "assistant",
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+    };
+    const tsStream = {
+      key: "stream:ts-newer",
+      text: "Streaming newer reply...",
+      structured: true,
+      prose: "Streaming newer reply...",
+    };
+    twoStepCaptionState.sync({ reply: tsStream, messages: [earlier, tsMsg1Prov] }, true);
+    expect(readTwoStepCaption()).toBe("Streaming newer reply...");
+
+    // Step 1: earlier row gains its caption while newer reply is still streaming (no attachment yet).
+    const tsMsg1WithCaptionOnly = {
+      id: "ts-msg-1",
+      role: "assistant",
+      content: [{ type: "text", text: "Here is the report.\nMEDIA:/managed/outbound/report.png" }],
+    };
+    twoStepCaptionState.sync({ reply: tsStream, messages: [earlier, tsMsg1WithCaptionOnly] }, true);
+
+    // Step 2: earlier row receives delivered report.png under its original ID.
+    const tsMsg1DeliveredWithCaption = {
+      id: "ts-msg-1",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Here is the report." },
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/ts-1/full",
+        },
+      ],
+    };
+    twoStepCaptionState.sync(
+      { reply: tsStream, messages: [earlier, tsMsg1DeliveredWithCaption] },
+      true,
+    );
+    expect(readTwoStepCaption()).toBe("report.png");
+
+    // Step 3: newer stream ends without saving a reply -> ts-msg-1 becomes primary; its
+    // never-announced caption "Here is the report." is announced and report.png does not replay.
+    const tsMsg1Primary = latestTranscriptAnnouncement([
+      {
+        kind: "group",
+        key: "group:ts-msg-1",
+        role: "assistant",
+        messages: [createMessageEntry("msg:id:ts-msg-1:0", tsMsg1DeliveredWithCaption)],
+        timestamp: 1,
+        isStreaming: false,
+        visibleContent: "text",
+      },
+    ]);
+    twoStepCaptionState.sync(
+      { reply: tsMsg1Primary, messages: [earlier, tsMsg1DeliveredWithCaption] },
+      true,
+    );
+    expect(readTwoStepCaption()).toBe("Here is the report.");
+
+    // 89. Attachment-only update with a 260-unit failure + delivered labels of 230 and 10 units
+    // (239 units remaining) reserves room for the singular overflow count before selecting the
+    // first label so the second file is always indicated within 500 chars.
+    const fail260Label = "z".repeat(260 - failureSuffix.length);
+    const label230 = `${"c".repeat(226)}.pdf`;
+    const label10b = "brief.pdf";
+    render([
+      earlier,
+      {
+        id: "fail-260-delivered-230-10",
+        role: "assistant",
+        content: [
+          {
+            type: "attachment_error",
+            attachment: { kind: "document", label: fail260Label, code: "file-not-found" },
+          },
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: label230,
+              url: `https://example.com/${label230}`,
+            },
+          },
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: label10b,
+              url: `https://example.com/${label10b}`,
+            },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toBe(`${fail260Label}${failureSuffix} ${label230}`);
+
+    // 90. Two distinct assistant rows sharing the same source ID keep distinct receipts so the
+    // second reply is announced without replaying the first.
+    const dupIdRow1 = {
+      id: "shared-source-id-row",
+      role: "assistant",
+      content: "The first report is ready.",
+    };
+    const dupIdRow2 = {
+      id: "shared-source-id-row",
+      role: "assistant",
+      content: "The second report is ready.",
+    };
+    render([earlier, dupIdRow1]);
+    expect(region.textContent).toBe("The first report is ready.");
+    render([earlier, dupIdRow1, dupIdRow2]);
+    expect(region.textContent).toBe("The second report is ready.");
+    // Re-rendering with only row1 again must not replay row1.
+    region.textContent = "";
+    render([earlier, dupIdRow1]);
+    expect(region.textContent).toBe("");
+
+    // 91. Captioned reply with a 32-unit caption, a 460-unit filename, and a 10-unit filename
+    // skips the 460-unit filename that would crowd out the overflow count and selects the
+    // 10-unit filename alongside "+1 attached file" and the full 32-unit caption.
+    const caption32 = "Here is your updated summary ok.";
+    expect(caption32.length).toBe(32);
+    const label460 = `${"k".repeat(456)}.pdf`;
+    const label10c = "digest.pdf";
+    render([
+      earlier,
+      {
+        id: "caption-32-460-10",
+        role: "assistant",
+        content: [
+          { type: "text", text: caption32 },
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: label460,
+              url: `https://example.com/${label460}`,
+            },
+          },
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: label10c,
+              url: `https://example.com/${label10c}`,
+            },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toBe(`${caption32} ${label460}`);
+
+    // 92. Adding a first caption ("Here is the report.") to an earlier attachment-only reply
+    // under its original ID after a newer reply has finished announces the caption immediately
+    // without replaying report.png.
+    const earlierAttachOnly = {
+      id: "earlier-caption-after-newer",
+      role: "assistant",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/ec-1/full",
+        },
+      ],
+    };
+    const newerFinishedReply = {
+      id: "newer-finished-reply",
+      role: "assistant",
+      content: "All caught up.",
+    };
+    render([earlier, earlierAttachOnly]);
+    expect(region.textContent).toBe("report.png");
+    render([earlier, earlierAttachOnly, newerFinishedReply]);
+    expect(region.textContent).toBe("All caught up.");
+    const earlierAttachWithCaption = {
+      id: "earlier-caption-after-newer",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Here is the report." },
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/ec-1/full",
+        },
+      ],
+    };
+    render([earlier, earlierAttachWithCaption, newerFinishedReply]);
+    expect(region.textContent).toBe("Here is the report.");
+    // Removing the newer reply must not replay either the caption or report.png.
+    region.textContent = "";
+    render([earlier, earlierAttachWithCaption]);
+    expect(region.textContent).toBe("");
+
+    // 93. Attachment-only reply with two distinct external files whose displayed labels each
+    // exceed 500 UTF-16 units reserves room for "+1 attached file" alongside the shortened first
+    // filename within the 500-unit cap.
+    const oversizedFileA = `${"m".repeat(506)}.pdf`;
+    const oversizedFileB = `${"n".repeat(506)}.pdf`;
+    render([
+      earlier,
+      {
+        id: "two-oversized-files",
+        role: "assistant",
+        content: [
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: oversizedFileA,
+              url: `https://example.com/${oversizedFileA}`,
+            },
+          },
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: oversizedFileB,
+              url: `https://example.com/${oversizedFileB}`,
+            },
+          },
+        ],
+      },
+    ]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toBe(`${oversizedFileA.slice(0, 483)} +1 attached file`);
+
+    // 94. Completed run announces a first caption added to an earlier commentary attachment row
+    // under its original ID while the final answer remains primary, without replaying report.png.
+    const compCaptionRunId = "run-completed-commentary-caption";
+    const compCaptionUser = {
+      id: "comp-cap-user-1",
+      role: "user",
+      content: "Send report",
+      idempotencyKey: `${compCaptionRunId}:user`,
+    };
+    const compCaptionProv = {
+      id: "comp-cap-commentary-1",
+      role: "assistant",
+      runId: compCaptionRunId,
+      phase: "commentary",
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+    };
+    const compCaptionFinal = {
+      id: "comp-cap-final-1",
+      role: "assistant",
+      runId: compCaptionRunId,
+      phase: "final_answer",
+      content: [{ type: "text", text: "Done." }],
+    };
+    render([earlier, compCaptionUser, compCaptionProv, compCaptionFinal]);
+    expect(region.textContent).toBe("Done.");
+
+    const compCaptionDelivered = {
+      id: "comp-cap-commentary-1",
+      role: "assistant",
+      runId: compCaptionRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/comp-cap-1/full",
+        },
+      ],
+    };
+    render([earlier, compCaptionUser, compCaptionDelivered, compCaptionFinal]);
+    expect(region.textContent).toBe("report.png");
+
+    const compCaptionWithProse = {
+      id: "comp-cap-commentary-1",
+      role: "assistant",
+      runId: compCaptionRunId,
+      phase: "commentary",
+      content: [
+        { type: "text", text: "Here is the report." },
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/comp-cap-1/full",
+        },
+      ],
+    };
+    render([earlier, compCaptionUser, compCaptionWithProse, compCaptionFinal]);
+    expect(region.textContent).toBe("Here is the report.");
+    // A subsequent no-op re-render stays quiet.
+    region.textContent = "";
+    render([earlier, compCaptionUser, compCaptionWithProse, compCaptionFinal]);
+    expect(region.textContent).toBe("");
+
+    // 95. Completed run with a 495-unit external PDF label on an earlier commentary row and a
+    // 500-unit final answer reserves room for the "+1 attached file" cue alongside the prose.
+    const compLongPdfRunId = "run-commentary-495-pdf-long-final";
+    const compLongPdfUser = {
+      id: "ca495-user",
+      role: "user",
+      content: [{ type: "text", text: "Create report" }],
+    };
+    const compLongPdfLabel = `${"p".repeat(491)}.pdf`;
+    const compLongPdfRow = {
+      id: "ca495-commentary",
+      role: "assistant",
+      runId: compLongPdfRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: compLongPdfLabel,
+            url: `https://example.com/${compLongPdfLabel}`,
+          },
+        },
+      ],
+    };
+    const compLongPdfFinal = {
+      id: "ca495-final",
+      role: "assistant",
+      runId: compLongPdfRunId,
+      phase: "final_answer",
+      content: [{ type: "text", text: `Executive summary. ${"e".repeat(481)}` }],
+    };
+    render([earlier, compLongPdfUser, compLongPdfRow, compLongPdfFinal]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toContain("Executive summary.");
+    expect(region.textContent).toContain("+1 attached file");
+
+    // 96. Commentary-only completed run (no final answer) announces the first caption added to
+    // the commentary attachment row under its original ID without replaying report.png.
+    const compOnlyCapRunId = "run-commentary-only-caption";
+    const compOnlyCapState = new TranscriptAnnouncementState();
+    const readCompOnlyCap = () => compOnlyCapState.current?.text;
+    compOnlyCapState.sync({ reply: null, messages: [earlier] }, true);
+    const compOnlyCapUser = {
+      id: "coc-user",
+      role: "user",
+      content: [{ type: "text", text: "Send report" }],
+    };
+    const compOnlyCapRowDelivered = {
+      id: "coc-commentary",
+      role: "assistant",
+      runId: compOnlyCapRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/coc-1/full",
+        },
+      ],
+    };
+    const makeCompOnlyFrame = (row: Record<string, unknown>) => ({
+      kind: "agent-run-frame" as const,
+      key: `run:${compOnlyCapRunId}`,
+      runId: compOnlyCapRunId,
+      boundaryId: compOnlyCapRunId,
+      outcome: {
+        kind: "completed" as const,
+        actionOwner: null,
+      },
+      parts: [
+        {
+          kind: "group" as const,
+          key: "group:coc-commentary",
+          role: "assistant",
+          messages: [createMessageEntry("msg:id:coc-commentary:0", row)],
+          timestamp: 1,
+          isStreaming: false,
+          visibleContent: "text" as const,
+        },
+      ],
+    });
+    compOnlyCapState.sync(
+      {
+        reply: latestTranscriptAnnouncement([makeCompOnlyFrame(compOnlyCapRowDelivered)]),
+        messages: [earlier, compOnlyCapUser, compOnlyCapRowDelivered],
+      },
+      true,
+    );
+    expect(readCompOnlyCap()).toBe("report.png");
+
+    const compOnlyCapRowWithProse = {
+      ...compOnlyCapRowDelivered,
+      content: [{ type: "text", text: "Here is the report." }, ...compOnlyCapRowDelivered.content],
+    };
+    compOnlyCapState.sync(
+      {
+        reply: latestTranscriptAnnouncement([makeCompOnlyFrame(compOnlyCapRowWithProse)]),
+        messages: [earlier, compOnlyCapUser, compOnlyCapRowWithProse],
+      },
+      true,
+    );
+    expect(readCompOnlyCap()).toBe("Here is the report.");
+    compOnlyCapState.current = null;
+    compOnlyCapState.sync(
+      {
+        reply: latestTranscriptAnnouncement([makeCompOnlyFrame(compOnlyCapRowWithProse)]),
+        messages: [earlier, compOnlyCapUser, compOnlyCapRowWithProse],
+      },
+      true,
+    );
+    expect(readCompOnlyCap()).toBeUndefined();
+
+    // 97. When one update adds a first caption ("Here is the report.") to an already-announced
+    // commentary attachment row AND completes the run with a 500-unit final answer, both an
+    // excerpt of the final answer and "Here is the report." are announced within 500 units.
+    const simCapRunId = "run-simultaneous-commentary-caption-final";
+    const simCapUser = {
+      id: "simcap-user",
+      role: "user",
+      content: [{ type: "text", text: "Create report" }],
+    };
+    const simCapRowDelivered = {
+      id: "simcap-commentary",
+      role: "assistant",
+      runId: simCapRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/simcap-1/full",
+        },
+      ],
+    };
+    render([earlier, simCapUser, simCapRowDelivered], {
+      runId: simCapRunId,
+      runActive: true,
+      stream: "Working...",
+      streamStartedAt: 90,
+    });
+    expect(region.textContent).toBe("Working... report.png");
+
+    const simCapRowWithProse = {
+      ...simCapRowDelivered,
+      content: [{ type: "text", text: "Here is the report." }, ...simCapRowDelivered.content],
+    };
+    const simCapLongFinal = {
+      id: "simcap-final",
+      role: "assistant",
+      runId: simCapRunId,
+      phase: "final_answer",
+      content: [{ type: "text", text: `Executive summary. ${"f".repeat(481)}` }],
+    };
+    render([earlier, simCapUser, simCapRowWithProse, simCapLongFinal]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toContain("Executive summary.");
+    expect(region.textContent).toContain("Here is the report.");
+    expect(region.textContent).not.toContain("report.png");
+    // Subsequent unchanged render must not replay the commentary caption.
+    region.textContent = "";
+    render([earlier, simCapUser, simCapRowWithProse, simCapLongFinal]);
+    expect(region.textContent).toBe("");
+
+    // 98. Completed commentary-only row reads its first caption from a Gateway-style
+    // textSignature phase: "commentary" block without replaying report.png.
+    const sigCapRunId = "run-commentary-text-signature-caption";
+    const sigCapState = new TranscriptAnnouncementState();
+    const readSigCap = () => sigCapState.current?.text;
+    sigCapState.sync({ reply: null, messages: [earlier] }, true);
+    const sigCapUser = {
+      id: "sigcap-user",
+      role: "user",
+      content: [{ type: "text", text: "Send report" }],
+    };
+    const sigCapDelivered = {
+      id: "sigcap-commentary",
+      role: "assistant",
+      runId: sigCapRunId,
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/sigcap-1/full",
+        },
+      ],
+    };
+    const makeSigCapFrame = (row: Record<string, unknown>) => ({
+      kind: "agent-run-frame" as const,
+      key: `run:${sigCapRunId}`,
+      runId: sigCapRunId,
+      boundaryId: sigCapRunId,
+      outcome: {
+        kind: "completed" as const,
+        actionOwner: null,
+      },
+      parts: [
+        {
+          kind: "group" as const,
+          key: "group:sigcap-commentary",
+          role: "assistant",
+          messages: [createMessageEntry("msg:id:sigcap-commentary:0", row)],
+          timestamp: 1,
+          isStreaming: false,
+          visibleContent: "text" as const,
+        },
+      ],
+    });
+    sigCapState.sync(
+      {
+        reply: latestTranscriptAnnouncement([makeSigCapFrame(sigCapDelivered)]),
+        messages: [earlier, sigCapUser, sigCapDelivered],
+      },
+      true,
+    );
+    expect(readSigCap()).toBe("report.png");
+
+    const sigCapWithSignatureProse = {
+      ...sigCapDelivered,
+      content: [
+        {
+          type: "text",
+          text: "Here is the report.",
+          textSignature: JSON.stringify({ v: 1, id: "sig-1", phase: "commentary" }),
+        },
+        ...sigCapDelivered.content,
+      ],
+    };
+    sigCapState.sync(
+      {
+        reply: latestTranscriptAnnouncement([makeSigCapFrame(sigCapWithSignatureProse)]),
+        messages: [earlier, sigCapUser, sigCapWithSignatureProse],
+      },
+      true,
+    );
+    expect(readSigCap()).toBe("Here is the report.");
+    sigCapState.current = null;
+    sigCapState.sync(
+      {
+        reply: latestTranscriptAnnouncement([makeSigCapFrame(sigCapWithSignatureProse)]),
+        messages: [earlier, sigCapUser, sigCapWithSignatureProse],
+      },
+      true,
+    );
+    expect(readSigCap()).toBeUndefined();
+
+    // 99. Switching announceTranscript off after a live stream has already announced prose clears
+    // the live region immediately instead of staying stuck on the old stream text.
+    const muteStreamRunId = "run-mute-settled-stream";
+    const [muteStreamAnnounce, setMuteStreamAnnounce] = createSignal(true);
+    const [muteStreamText, setMuteStreamText] = createSignal<string | null>(null);
+    const muteStreamHost = createComposerContainer();
+    const muteStreamTranscript = createTestTranscript();
+    const muteStreamSessionKey = "agent:main:main";
+    const muteStreamProps = makeIsolatedChatProps({
+      sessionKey: muteStreamSessionKey,
+      transcript: muteStreamTranscript,
+      messages: [
+        earlier,
+        {
+          id: "mute-stream-user",
+          role: "user",
+          content: [{ type: "text", text: "Status?" }],
+          idempotencyKey: `${muteStreamRunId}:user`,
+        },
+      ],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+      runId: muteStreamRunId,
+      runActive: true,
+      streamStartedAt: 100,
+    });
+    Object.defineProperties(muteStreamProps, {
+      stream: { enumerable: true, configurable: true, get: () => muteStreamText() },
+      announceTranscript: {
+        enumerable: true,
+        configurable: true,
+        get: () => muteStreamAnnounce(),
+      },
+    });
+    renderChatPropsInto(muteStreamHost, muteStreamProps);
+    await waitForElement(muteStreamHost, ".chat-virtual-row");
+    try {
+      const muteStreamRegion = expectDefined(
+        muteStreamHost.querySelector(".chat-transcript-announcement"),
+        "mute settled stream live region",
+      );
+      setMuteStreamText("Morning update");
+      flush();
+      expect(muteStreamRegion.textContent).toBe("Morning update");
+      expect(muteStreamRegion.getAttribute("aria-live")).toBe("polite");
+
+      setMuteStreamAnnounce(false);
+      flush();
+      expect(muteStreamRegion.getAttribute("aria-live")).toBe("off");
+      expect(muteStreamRegion.textContent).toBe("");
+
+      setMuteStreamText("Morning update with more detail");
+      flush();
+      expect(muteStreamRegion.textContent).toBe("");
+    } finally {
+      muteStreamHost.remove();
+    }
+
+    // 100. Completed commentary-only reply announces report.png, a distinct newer run starts and
+    // announces "Working on the next report.", and updating the earlier row under its original ID
+    // with report.png + a textSignature phase: "commentary" caption announces "Here is the report."
+    // immediately without replaying report.png.
+    const earlierRunId = "run-earlier-sig-commentary";
+    const nextRunId = "run-next-active-stream";
+    const earlierRunUser = {
+      id: "er-user-1",
+      role: "user",
+      content: [{ type: "text", text: "Send first report" }],
+      idempotencyKey: `${earlierRunId}:user`,
+    };
+    const earlierRunDelivered = {
+      id: "er-commentary-1",
+      role: "assistant",
+      runId: earlierRunId,
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/er-1/full",
+        },
+      ],
+    };
+    const nextRunUser = {
+      id: "nr-user-1",
+      role: "user",
+      content: [{ type: "text", text: "Send next report" }],
+      idempotencyKey: `${nextRunId}:user`,
+    };
+    render([earlier, earlierRunUser, earlierRunDelivered]);
+    expect(region.textContent).toBe("report.png");
+
+    render([earlier, earlierRunUser, earlierRunDelivered, nextRunUser], {
+      runId: nextRunId,
+      runActive: true,
+      stream: "Working on the next report.",
+      streamStartedAt: 110,
+    });
+    expect(region.textContent).toBe("Working on the next report.");
+
+    const earlierRunWithSigCaption = {
+      ...earlierRunDelivered,
+      content: [
+        {
+          type: "text",
+          text: "Here is the report.",
+          textSignature: JSON.stringify({ v: 1, id: "er-sig-1", phase: "commentary" }),
+        },
+        ...earlierRunDelivered.content,
+      ],
+    };
+    render([earlier, earlierRunUser, earlierRunWithSigCaption, nextRunUser], {
+      runId: nextRunId,
+      runActive: true,
+      stream: "Working on the next report.",
+      streamStartedAt: 110,
+    });
+    expect(region.textContent).toBe("Here is the report.");
+    expect(region.textContent).not.toContain("report.png");
+
+    // 101. Streaming "M" -> "Morning update" while Find mutes the announcer settles the quiet
+    // stream receipt so closing Find while the stream is still active does not announce it.
+    const findStreamRunId = "run-find-settle-stream";
+    const [findStreamAnnounce, setFindStreamAnnounce] = createSignal(true);
+    const [findStreamText, setFindStreamText] = createSignal<string | null>(null);
+    const findStreamHost = createComposerContainer();
+    const findStreamTranscript = createTestTranscript();
+    const findStreamProps = makeIsolatedChatProps({
+      sessionKey: "agent:main:main",
+      transcript: findStreamTranscript,
+      messages: [
+        earlier,
+        {
+          id: "find-stream-user",
+          role: "user",
+          content: [{ type: "text", text: "Status?" }],
+          idempotencyKey: `${findStreamRunId}:user`,
+        },
+      ],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+      runId: findStreamRunId,
+      runActive: true,
+      streamStartedAt: 120,
+    });
+    Object.defineProperties(findStreamProps, {
+      stream: { enumerable: true, configurable: true, get: () => findStreamText() },
+      announceTranscript: {
+        enumerable: true,
+        configurable: true,
+        get: () => findStreamAnnounce(),
+      },
+    });
+    renderChatPropsInto(findStreamHost, findStreamProps);
+    await waitForElement(findStreamHost, ".chat-virtual-row");
+    try {
+      const findStreamRegion = expectDefined(
+        findStreamHost.querySelector(".chat-transcript-announcement"),
+        "find settled stream live region",
+      );
+      // Mute (as when Find is open), then stream "M" -> "Morning update".
+      setFindStreamAnnounce(false);
+      flush();
+      setFindStreamText("M");
+      flush();
+      expect(findStreamRegion.textContent).toBe("");
+      setFindStreamText("Morning update");
+      flush();
+      expect(findStreamRegion.textContent).toBe("");
+
+      // Unmute (as when Find closes) while the stream is still active -> stays quiet.
+      setFindStreamAnnounce(true);
+      flush();
+      expect(findStreamRegion.textContent).toBe("");
+    } finally {
+      findStreamHost.remove();
+    }
+
+    // 102. When an earlier progress row that already announced report.png gains a 500-unit first
+    // caption on the same update that completes the run with a 500-unit final answer and a newly
+    // delivered summary.pdf, summary.pdf is preserved alongside both prose excerpts within 500 units.
+    const simLongCapRunId = "run-sim-long-caption-and-summary-pdf";
+    const simLongCapUser = {
+      id: "slc-user",
+      role: "user",
+      content: [{ type: "text", text: "Export summary" }],
+      idempotencyKey: `${simLongCapRunId}:user`,
+    };
+    const simLongCapRowDelivered = {
+      id: "slc-commentary",
+      role: "assistant",
+      runId: simLongCapRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/slc-1/full",
+        },
+      ],
+    };
+    render([earlier, simLongCapUser, simLongCapRowDelivered], {
+      runId: simLongCapRunId,
+      runActive: true,
+      stream: "Working...",
+      streamStartedAt: 130,
+    });
+    expect(region.textContent).toBe("Working... report.png");
+
+    const simLongCapRowWith500Caption = {
+      ...simLongCapRowDelivered,
+      content: [
+        { type: "text", text: `Earlier caption. ${"c".repeat(483)}` },
+        ...simLongCapRowDelivered.content,
+      ],
+    };
+    const simLongCapFinalWithPdf = {
+      id: "slc-final",
+      role: "assistant",
+      runId: simLongCapRunId,
+      phase: "final_answer",
+      content: [
+        { type: "text", text: `Executive summary. ${"e".repeat(481)}` },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "summary.pdf",
+            url: "https://example.com/summary.pdf",
+          },
+        },
+      ],
+    };
+    render([earlier, simLongCapUser, simLongCapRowWith500Caption, simLongCapFinalWithPdf]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toContain("Executive summary.");
+    expect(region.textContent).toContain("summary.pdf");
+    expect(region.textContent).toContain("Earlier caption.");
+
+    // 103. When an earlier progress row that already announced report.png gains a 500-unit first
+    // caption on the same update that completes the run with a 500-unit final answer and two
+    // delivered files (summary.pdf and details.pdf), BOTH filenames fit alongside both prose excerpts.
+    const simTwoPdfRunId = "run-sim-long-caption-and-two-pdfs";
+    const simTwoPdfUser = {
+      id: "stp-user",
+      role: "user",
+      content: [{ type: "text", text: "Export both" }],
+      idempotencyKey: `${simTwoPdfRunId}:user`,
+    };
+    const simTwoPdfRowDelivered = {
+      id: "stp-commentary",
+      role: "assistant",
+      runId: simTwoPdfRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/stp-1/full",
+        },
+      ],
+    };
+    render([earlier, simTwoPdfUser, simTwoPdfRowDelivered], {
+      runId: simTwoPdfRunId,
+      runActive: true,
+      stream: "Working...",
+      streamStartedAt: 140,
+    });
+    expect(region.textContent).toBe("Working... report.png");
+
+    const simTwoPdfRowWith500Caption = {
+      ...simTwoPdfRowDelivered,
+      content: [
+        { type: "text", text: `Earlier caption. ${"c".repeat(483)}` },
+        ...simTwoPdfRowDelivered.content,
+      ],
+    };
+    const simTwoPdfFinalWithTwoPdfs = {
+      id: "stp-final",
+      role: "assistant",
+      runId: simTwoPdfRunId,
+      phase: "final_answer",
+      content: [
+        { type: "text", text: `Executive summary. ${"e".repeat(481)}` },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "summary.pdf",
+            url: "https://example.com/summary.pdf",
+          },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "details.pdf",
+            url: "https://example.com/details.pdf",
+          },
+        },
+      ],
+    };
+    render([earlier, simTwoPdfUser, simTwoPdfRowWith500Caption, simTwoPdfFinalWithTwoPdfs]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toContain("Executive summary.");
+    expect(region.textContent).toContain("summary.pdf");
+    expect(region.textContent).toContain("details.pdf");
+    expect(region.textContent).toContain("Earlier caption.");
+
+    // 104. When two commentary rows that already announced report.png and chart.png gain their
+    // first captions (500-unit caption on row 1, "See the chart." on row 2) in the same update
+    // that completes the run with a 500-unit final answer, all three remain audible within 500 units.
+    const twoCapRunId = "run-two-commentary-captions-long-final";
+    const twoCapUser = {
+      id: "tc-user",
+      role: "user",
+      content: [{ type: "text", text: "Export report and chart" }],
+      idempotencyKey: `${twoCapRunId}:user`,
+    };
+    const twoCapRow1Delivered = {
+      id: "tc-commentary-1",
+      role: "assistant",
+      runId: twoCapRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/tc-1/full",
+        },
+      ],
+    };
+    const twoCapRow2Delivered = {
+      id: "tc-commentary-2",
+      role: "assistant",
+      runId: twoCapRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "image",
+          alt: "chart.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/tc-2/full",
+        },
+      ],
+    };
+    render([earlier, twoCapUser, twoCapRow1Delivered, twoCapRow2Delivered], {
+      runId: twoCapRunId,
+      runActive: true,
+      stream: "Working...",
+      streamStartedAt: 150,
+    });
+    expect(region.textContent).toBe("Working... report.png chart.png");
+
+    const twoCapRow1With500Caption = {
+      ...twoCapRow1Delivered,
+      content: [
+        { type: "text", text: `First caption. ${"a".repeat(485)}` },
+        ...twoCapRow1Delivered.content,
+      ],
+    };
+    const twoCapRow2WithShortCaption = {
+      ...twoCapRow2Delivered,
+      content: [{ type: "text", text: "See the chart." }, ...twoCapRow2Delivered.content],
+    };
+    const twoCapLongFinal = {
+      id: "tc-final",
+      role: "assistant",
+      runId: twoCapRunId,
+      phase: "final_answer",
+      content: [{ type: "text", text: `Executive summary. ${"e".repeat(481)}` }],
+    };
+    render([
+      earlier,
+      twoCapUser,
+      twoCapRow1With500Caption,
+      twoCapRow2WithShortCaption,
+      twoCapLongFinal,
+    ]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toContain("Executive summary.");
+    expect(region.textContent).toContain("First caption.");
+    expect(region.textContent).toContain("See the chart.");
+
+    // 105. Admitted minima are honored before sharing surplus space: two commentary rows gain a
+    // 500-unit caption and a 32-unit caption ("Use the chart in appendix B now.") alongside a
+    // 500-unit final answer and two final PDF labels of 210 and 214 units -> the full 32-unit
+    // caption fits alongside both PDF names, the final excerpt, and an 8-unit excerpt of row 1.
+    const minCapRunId = "run-two-captions-honor-minima";
+    const minCapUser = {
+      id: "mc-user",
+      role: "user",
+      content: [{ type: "text", text: "Export appendix" }],
+      idempotencyKey: `${minCapRunId}:user`,
+    };
+    const minCapRow1Delivered = {
+      id: "mc-commentary-1",
+      role: "assistant",
+      runId: minCapRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/mc-1/full",
+        },
+      ],
+    };
+    const minCapRow2Delivered = {
+      id: "mc-commentary-2",
+      role: "assistant",
+      runId: minCapRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "image",
+          alt: "chart.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/mc-2/full",
+        },
+      ],
+    };
+    render([earlier, minCapUser, minCapRow1Delivered, minCapRow2Delivered], {
+      runId: minCapRunId,
+      runActive: true,
+      stream: "Working...",
+      streamStartedAt: 160,
+    });
+    expect(region.textContent).toBe("Working... report.png chart.png");
+
+    const minCapRow1With500 = {
+      ...minCapRow1Delivered,
+      content: [
+        { type: "text", text: `Overview ${"v".repeat(491)}` },
+        ...minCapRow1Delivered.content,
+      ],
+    };
+    const minCapRow2With32 = {
+      ...minCapRow2Delivered,
+      content: [
+        { type: "text", text: "Use the chart in appendix B now." },
+        ...minCapRow2Delivered.content,
+      ],
+    };
+    const pdf210 = `${"a".repeat(206)}.pdf`;
+    const pdf214 = `${"b".repeat(210)}.pdf`;
+    const minCapLongFinal = {
+      id: "mc-final",
+      role: "assistant",
+      runId: minCapRunId,
+      phase: "final_answer",
+      content: [
+        { type: "text", text: `Executive summary. ${"e".repeat(481)}` },
+        {
+          type: "attachment",
+          attachment: { kind: "document", label: pdf210, url: `https://example.com/${pdf210}` },
+        },
+        {
+          type: "attachment",
+          attachment: { kind: "document", label: pdf214, url: `https://example.com/${pdf214}` },
+        },
+      ],
+    };
+    render([earlier, minCapUser, minCapRow1With500, minCapRow2With32, minCapLongFinal]);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    expect(region.textContent).toContain("Executive summary.");
+    expect(region.textContent).toContain(pdf210);
+    expect(region.textContent).toContain(pdf214);
+    expect(region.textContent).toContain("Overview");
+    expect(region.textContent).toContain("Use the chart in appendix B now.");
+
+    // 106. Unsettled remote MEDIA:https:// directive on a live agent commentary row stays quiet
+    // until Gateway rewrites the row with the settled managed image, announcing report.png once.
+    const remoteAgentRunId = "run-remote-agent-media-settle";
+    const remoteAgentUser = {
+      id: "ra-user-1",
+      role: "user",
+      content: [{ type: "text", text: "Fetch remote report" }],
+      idempotencyKey: `${remoteAgentRunId}:user`,
+    };
+    const remoteAgentProvisional = {
+      id: "ra-commentary-1",
+      role: "assistant",
+      runId: remoteAgentRunId,
+      phase: "commentary",
+      content: [{ type: "text", text: "MEDIA:https://example.com/report.png" }],
+    };
+    region.textContent = "";
+    render([earlier, remoteAgentUser, remoteAgentProvisional], {
+      runId: remoteAgentRunId,
+      runActive: true,
+      streamStartedAt: 170,
+    });
+    expect(region.textContent).toBe("");
+
+    const remoteAgentSettled = {
+      id: "ra-commentary-1",
+      role: "assistant",
+      runId: remoteAgentRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Amain/ra-1/full",
+        },
+      ],
+    };
+    render([earlier, remoteAgentUser, remoteAgentSettled], {
+      runId: remoteAgentRunId,
+      runActive: true,
+      streamStartedAt: 170,
+    });
+    expect(region.textContent).toBe("report.png");
+
+    // 107. Unsettled remote MEDIA:https:// directive on a live agent commentary row that later
+    // fails fetch announces only the attachment_error failure, never report.png as delivered first.
+    const remoteFailRunId = "run-remote-agent-media-fail";
+    const remoteFailUser = {
+      id: "rf-user-1",
+      role: "user",
+      content: [{ type: "text", text: "Fetch missing report" }],
+      idempotencyKey: `${remoteFailRunId}:user`,
+    };
+    const remoteFailProvisional = {
+      id: "rf-commentary-1",
+      role: "assistant",
+      runId: remoteFailRunId,
+      phase: "commentary",
+      content: [{ type: "text", text: "MEDIA:https://example.com/report.png" }],
+    };
+    region.textContent = "";
+    render([earlier, remoteFailUser, remoteFailProvisional], {
+      runId: remoteFailRunId,
+      runActive: true,
+      streamStartedAt: 180,
+    });
+    expect(region.textContent).toBe("");
+
+    const remoteFailSettled = {
+      id: "rf-commentary-1",
+      role: "assistant",
+      runId: remoteFailRunId,
+      phase: "commentary",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: "report.png", code: "file-not-found" },
+        },
+      ],
+    };
+    render([earlier, remoteFailUser, remoteFailSettled], {
+      runId: remoteFailRunId,
+      runActive: true,
+      streamStartedAt: 180,
+    });
+    expect(region.textContent).toBe(`report.png${failureSuffix}`);
+
+    // 108. External link committed directly via chat.inject (model: "gateway-injected") still
+    // announces immediately.
+    render([
+      earlier,
+      {
+        id: "chat-inject-remote-1",
+        role: "assistant",
+        provider: "openclaw",
+        model: "gateway-injected",
+        stopReason: "stop",
+        content: [{ type: "text", text: "MEDIA:https://example.com/injected-chart.png" }],
+      },
+    ]);
+    expect(region.textContent).toBe("injected-chart.png");
+
+    // 109. Live chat.inject reply with a permitted workspace local MEDIA: reference stays quiet
+    // while unresolved and announces project.png once the existing preview resolver resolves it.
+    const { loadAssistantAttachmentAvailability, resolveAssistantAttachmentAvailability } =
+      await import("./components/chat-message-attachment-availability.ts");
+    let resolvePreviewFetch: ((response: Response) => void) | undefined;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvePreviewFetch = resolve;
+        }),
+    );
+    try {
+      const injectedLocalHost = createComposerContainer();
+      const injectedLocalTranscript = createTestTranscript();
+      const workspaceProjectImage = "/workspace/.openclaw/tmp/proof/project.png";
+      const injectedLocalMessage = {
+        id: "chat-inject-local-1",
+        __openclaw: { id: "chat-inject-local-1" },
+        runId: "inject-chat-inject-local-1",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${workspaceProjectImage}` }],
+      };
+      renderChatInto(injectedLocalHost, {
+        sessionKey: "agent:main:main",
+        selectedSession: undefined,
+        transcript: injectedLocalTranscript,
+        messages: [earlier],
+      });
+      await waitForElement(injectedLocalHost, ".chat-virtual-row");
+      const injectedLocalRegion = expectDefined(
+        injectedLocalHost.querySelector(".chat-transcript-announcement"),
+        "injected local live region",
+      );
+      renderChatInto(injectedLocalHost, {
+        sessionKey: "agent:main:main",
+        selectedSession: undefined,
+        transcript: injectedLocalTranscript,
+        messages: [earlier, injectedLocalMessage],
+      });
+      const localPreviewOptions = {
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        messageId: "chat-inject-local-1",
+      };
+      resolveAssistantAttachmentAvailability(workspaceProjectImage, localPreviewOptions);
+      flush();
+      expect(injectedLocalRegion.textContent).toBe("");
+
+      // Existing preview resolver receives { available: true } -> live region announces project.png.
+      resolvePreviewFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(workspaceProjectImage, localPreviewOptions);
+      flush();
+      expect(injectedLocalRegion.textContent).toBe("project.png");
+      injectedLocalHost.remove();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    // 110. A single run delivering files on 65 commentary rows does not evict row #1's receipt
+    // before the final answer arrives, so row #1's old filename is never re-announced.
+    const longRunId = "run-65-commentary-rows";
+    const longRunUser = {
+      id: "lr-user-1",
+      role: "user",
+      content: [{ type: "text", text: "Generate 65 files" }],
+      idempotencyKey: `${longRunId}:user`,
+    };
+    const longRunRows: Array<Record<string, unknown>> = [];
+    for (let index = 1; index <= 65; index += 1) {
+      const row = {
+        id: `lr-commentary-${index}`,
+        role: "assistant",
+        runId: longRunId,
+        phase: "commentary",
+        content: [
+          {
+            type: "image",
+            alt: `f${index}.png`,
+            url: `/api/chat/media/outgoing/agent%3Amain%3Amain/lr-${index}/full`,
+          },
+        ],
+      };
+      longRunRows.push(row);
+      render([earlier, longRunUser, ...longRunRows], {
+        runId: longRunId,
+        runActive: true,
+        stream: "Working...",
+        streamStartedAt: 190,
+      });
+    }
+    expect(region.textContent).toBe("f65.png");
+    const longRunFinal = {
+      id: "lr-final-1",
+      role: "assistant",
+      runId: longRunId,
+      phase: "final_answer",
+      content: [{ type: "text", text: "All 65 files delivered." }],
+    };
+    render([earlier, longRunUser, ...longRunRows, longRunFinal]);
+    expect(region.textContent).toBe("All 65 files delivered.");
+
+    // 111. Injected workspace local image resolves AFTER a newer reply arrives -> earlier row
+    // announces project.png once via scoped availability.
+    let resolveEarlierLocalFetch: ((response: Response) => void) | undefined;
+    const earlierLocalFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveEarlierLocalFetch = resolve;
+        }),
+    );
+    try {
+      const earlierLocalHost = createComposerContainer();
+      const earlierLocalTranscript = createTestTranscript();
+      const earlierWorkspaceImage = "/workspace/.openclaw/tmp/proof/earlier-project.png";
+      const earlierInjectedMsg = {
+        id: "chat-inject-earlier-local",
+        __openclaw: { id: "chat-inject-earlier-local" },
+        role: "assistant",
+        provider: "openclaw",
+        model: "gateway-injected",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${earlierWorkspaceImage}` }],
+      };
+      const newerReplyMsg = {
+        id: "newer-after-local",
+        __openclaw: { id: "newer-after-local" },
+        role: "assistant",
+        content: "Next answer arrived.",
+      };
+      renderChatInto(earlierLocalHost, {
+        sessionKey: "agent:main:main",
+        selectedSession: undefined,
+        transcript: earlierLocalTranscript,
+        messages: [earlier],
+      });
+      await waitForElement(earlierLocalHost, ".chat-virtual-row");
+      const earlierLocalRegion = expectDefined(
+        earlierLocalHost.querySelector(".chat-transcript-announcement"),
+        "earlier local live region",
+      );
+      renderChatInto(earlierLocalHost, {
+        sessionKey: "agent:main:main",
+        selectedSession: undefined,
+        transcript: earlierLocalTranscript,
+        messages: [earlier, earlierInjectedMsg],
+      });
+      const earlierLocalOpts = {
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        messageId: "chat-inject-earlier-local",
+      };
+      resolveAssistantAttachmentAvailability(earlierWorkspaceImage, earlierLocalOpts);
+      flush();
+      expect(earlierLocalRegion.textContent).toBe("");
+
+      // Newer reply arrives before earlier-project.png resolves.
+      renderChatInto(earlierLocalHost, {
+        sessionKey: "agent:main:main",
+        selectedSession: undefined,
+        transcript: earlierLocalTranscript,
+        messages: [earlier, earlierInjectedMsg, newerReplyMsg],
+      });
+      flush();
+      expect(earlierLocalRegion.textContent).toBe("Next answer arrived.");
+
+      // Earlier local preview resolves -> earlier-project.png announces once.
+      resolveEarlierLocalFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(earlierWorkspaceImage, earlierLocalOpts);
+      flush();
+      expect(earlierLocalRegion.textContent).toBe("earlier-project.png");
+      earlierLocalHost.remove();
+    } finally {
+      earlierLocalFetchSpy.mockRestore();
+    }
+
+    // 112. Opening and closing Find (muted sync) after 65 commentary attachments does not evict
+    // f1.png's receipt before the final answer arrives.
+    const longMuteRunId = "run-65-commentary-muted-find";
+    const longMuteUser = {
+      id: "lm-user-1",
+      role: "user",
+      content: [{ type: "text", text: "Generate 65 files with Find" }],
+      idempotencyKey: `${longMuteRunId}:user`,
+    };
+    const longMuteRows: Array<Record<string, unknown>> = [];
+    for (let index = 1; index <= 65; index += 1) {
+      const row = {
+        id: `lm-commentary-${index}`,
+        role: "assistant",
+        runId: longMuteRunId,
+        phase: "commentary",
+        content: [
+          {
+            type: "image",
+            alt: `m${index}.png`,
+            url: `/api/chat/media/outgoing/agent%3Amain%3Amain/lm-${index}/full`,
+          },
+        ],
+      };
+      longMuteRows.push(row);
+      render([earlier, longMuteUser, ...longMuteRows], {
+        runId: longMuteRunId,
+        runActive: true,
+        stream: "Working...",
+        streamStartedAt: 200,
+      });
+    }
+    expect(region.textContent).toBe("m65.png");
+    // Open Find (mute) then close Find (unmute) before final answer.
+    render([earlier, longMuteUser, ...longMuteRows], {
+      runId: longMuteRunId,
+      runActive: true,
+      stream: "Working...",
+      streamStartedAt: 200,
+      announceTranscript: false,
+    });
+    expect(region.textContent).toBe("");
+    render([earlier, longMuteUser, ...longMuteRows], {
+      runId: longMuteRunId,
+      runActive: true,
+      stream: "Working...",
+      streamStartedAt: 200,
+      announceTranscript: true,
+    });
+    const longMuteFinal = {
+      id: "lm-final-1",
+      role: "assistant",
+      runId: longMuteRunId,
+      phase: "final_answer",
+      content: [{ type: "text", text: "All 65 muted files delivered." }],
+    };
+    render([earlier, longMuteUser, ...longMuteRows, longMuteFinal]);
+    expect(region.textContent).toBe("All 65 muted files delivered.");
+
+    // 113. Local attachment availability stays scoped to the preview policyKey: resolving under
+    // policyKey "full" does not carry over when the same message object is projected under "workspace".
+    let resolvePolicyFetch: ((response: Response) => void) | undefined;
+    const policyFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvePolicyFetch = resolve;
+        }),
+    );
+    try {
+      const outsidePath = "/outside/selected.png";
+      const policyMsg = {
+        id: "policy-scoped-local-1",
+        __openclaw: { id: "policy-scoped-local-1" },
+        role: "assistant",
+        provider: "openclaw",
+        model: "gateway-injected",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${outsidePath}` }],
+      };
+      const fullOpts = {
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        policyKey: "full-policy",
+        messageId: "policy-scoped-local-1",
+      };
+      const workspaceOpts = {
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        policyKey: "workspace-policy",
+        messageId: "policy-scoped-local-1",
+      };
+      const policyItems = [
+        {
+          kind: "group" as const,
+          key: "group:policy-scoped-local-1",
+          role: "assistant",
+          messages: [createMessageEntry("msg:id:policy-scoped-local-1:0", policyMsg)],
+          timestamp: 1,
+          isStreaming: false,
+          visibleContent: "text" as const,
+        },
+      ];
+      resolveAssistantAttachmentAvailability(outsidePath, fullOpts);
+      resolvePolicyFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(outsidePath, fullOpts);
+
+      const underFull = latestTranscriptAnnouncement(
+        policyItems,
+        undefined,
+        false,
+        undefined,
+        fullOpts,
+      );
+      expect(underFull?.deliveredAttachments?.map((cue) => cue.kind)).toEqual(["named"]);
+
+      // Same message object under "workspace-policy" must NOT count outsidePath as delivered.
+      const underWorkspace = latestTranscriptAnnouncement(
+        policyItems,
+        undefined,
+        false,
+        undefined,
+        workspaceOpts,
+      );
+      expect(underWorkspace).toBeNull();
+    } finally {
+      policyFetchSpy.mockRestore();
+    }
+
+    // 114. Injected workspace image whose preview resolves while a newer live stream is already
+    // settled (having announced its first prose) still announces delayed-project.png immediately.
+    let resolveDuringStreamFetch: ((response: Response) => void) | undefined;
+    const duringStreamFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveDuringStreamFetch = resolve;
+        }),
+    );
+    try {
+      const duringStreamHost = createComposerContainer();
+      const duringStreamTranscript = createTestTranscript();
+      const delayedStreamImage = "/workspace/.openclaw/tmp/proof/delayed-project.png";
+      const delayedStreamInjectedMsg = {
+        id: "chat-inject-delayed-stream",
+        __openclaw: { id: "chat-inject-delayed-stream" },
+        runId: "inject-chat-inject-delayed-stream",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${delayedStreamImage}` }],
+      };
+      const duringStreamRunId = "run-newer-settled-stream";
+      const duringStreamUser = {
+        id: "ds-user-1",
+        role: "user",
+        content: [{ type: "text", text: "Continue" }],
+        idempotencyKey: `${duringStreamRunId}:user`,
+      };
+      const [dsMessages, setDsMessages] = createSignal<unknown[]>([earlier]);
+      const [dsRunId, setDsRunId] = createSignal<string | null>(null);
+      const [dsRunActive, setDsRunActive] = createSignal(false);
+      const [dsStream, setDsStream] = createSignal<string | null>(null);
+      const [dsStreamStartedAt, setDsStreamStartedAt] = createSignal<number | null>(null);
+      const dsProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:main",
+        selectedSession: undefined,
+        transcript: duringStreamTranscript,
+        messages: [earlier],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(dsProps, {
+        messages: { enumerable: true, configurable: true, get: () => dsMessages() },
+        runId: { enumerable: true, configurable: true, get: () => dsRunId() },
+        runActive: { enumerable: true, configurable: true, get: () => dsRunActive() },
+        stream: { enumerable: true, configurable: true, get: () => dsStream() },
+        streamStartedAt: { enumerable: true, configurable: true, get: () => dsStreamStartedAt() },
+      });
+      renderChatPropsInto(duringStreamHost, dsProps);
+      await waitForElement(duringStreamHost, ".chat-virtual-row");
+      const duringStreamRegion = expectDefined(
+        duringStreamHost.querySelector(".chat-transcript-announcement"),
+        "delayed local during settled stream live region",
+      );
+
+      // Inject delayed-project.png while its preview request is still pending.
+      setDsMessages([earlier, delayedStreamInjectedMsg]);
+      const delayedStreamOpts = {
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        messageId: "chat-inject-delayed-stream",
+      };
+      resolveAssistantAttachmentAvailability(delayedStreamImage, delayedStreamOpts);
+      flush();
+      expect(duringStreamRegion.textContent).toBe("");
+
+      // Start a newer live stream that announces its first prose and enters the settled fast path.
+      setDsMessages([earlier, delayedStreamInjectedMsg, duringStreamUser]);
+      setDsRunId(duringStreamRunId);
+      setDsRunActive(true);
+      setDsStreamStartedAt(210);
+      setDsStream("Streaming newer update.");
+      flush();
+      expect(duringStreamRegion.textContent).toBe("Streaming newer update.");
+      // Append extra stream tokens so the settled-stream shortcut is active.
+      setDsStream("Streaming newer update. More tokens...");
+      flush();
+      expect(duringStreamRegion.textContent).toBe("Streaming newer update.");
+
+      // Resolve delayed-project.png while the settled stream is still active -> announces immediately.
+      resolveDuringStreamFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(delayedStreamImage, delayedStreamOpts);
+      flush();
+      expect(duringStreamRegion.textContent).toBe("delayed-project.png");
+      duringStreamHost.remove();
+    } finally {
+      duringStreamFetchSpy.mockRestore();
+    }
+
+    // Restoring a saved chat whose last assistant reply contains "Your chart." and a permitted
+    // workspace project.png preview (metadata request still pending) must stay quiet when the
+    // preview later resolves, while still announcing a genuinely new same-ID attachment.
+    let resolveRestoredFetch: ((response: Response) => void) | undefined;
+    const restoredFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveRestoredFetch = resolve;
+        }),
+    );
+    try {
+      const restoredHost = createComposerContainer();
+      const restoredTranscript = createTestTranscript();
+      const restoredImage = "/workspace/.openclaw/tmp/proof/restored-project.png";
+      const restoredMsg = {
+        id: "chat-restored-workspace-preview",
+        __openclaw: { id: "chat-restored-workspace-preview" },
+        model: "gateway-injected",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `Your chart.\nMEDIA:${restoredImage}` }],
+      };
+      const [restoredMessages, setRestoredMessages] = createSignal<unknown[]>([
+        earlier,
+        restoredMsg,
+      ]);
+      const restoredProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:main",
+        selectedSession: undefined,
+        transcript: restoredTranscript,
+        messages: [earlier, restoredMsg],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(restoredProps, {
+        messages: { enumerable: true, configurable: true, get: () => restoredMessages() },
+      });
+      renderChatPropsInto(restoredHost, restoredProps);
+      await waitForElement(restoredHost, ".chat-virtual-row");
+      const restoredRegion = expectDefined(
+        restoredHost.querySelector(".chat-transcript-announcement"),
+        "restored workspace preview live region",
+      );
+      const restoredOpts = {
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        messageId: "chat-restored-workspace-preview",
+      };
+      resolveAssistantAttachmentAvailability(restoredImage, restoredOpts);
+      flush();
+      expect(restoredRegion.textContent).toBe("");
+
+      // Resolve the restored card's metadata request -> live region must remain quiet.
+      resolveRestoredFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(restoredImage, restoredOpts);
+      flush();
+      expect(restoredRegion.textContent).toBe("");
+
+      // A genuinely new attachment added on the same ID still announces cleanly.
+      setRestoredMessages([
+        earlier,
+        {
+          ...restoredMsg,
+          content: [
+            { type: "text", text: `Your chart.\nMEDIA:${restoredImage}` },
+            {
+              type: "attachment",
+              attachment: {
+                kind: "document",
+                label: "summary.pdf",
+                url: "/api/chat/media/outgoing/agent%3Amain%3Amain/att-restored-1/full",
+              },
+            },
+          ],
+        },
+      ]);
+      flush();
+      expect(restoredRegion.textContent).toBe("summary.pdf");
+      restoredHost.remove();
+    } finally {
+      restoredFetchSpy.mockRestore();
+    }
+
+    // Pending workspace preview pushed beyond the 64-message tail window still announces once
+    // resolved, and a pending row removed from the transcript retires cleanly without announcing.
+    let resolveDeepFetch: ((response: Response) => void) | undefined;
+    let resolveRemovedFetch: ((response: Response) => void) | undefined;
+    const deepImage = "/workspace/.openclaw/tmp/proof/deep-project.png";
+    const removedImage = "/workspace/.openclaw/tmp/proof/removed-project.png";
+    const deepFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      return new Promise<Response>((resolve) => {
+        if (url.includes("removed-project.png")) {
+          resolveRemovedFetch = resolve;
+        } else {
+          resolveDeepFetch = resolve;
+        }
+      });
+    });
+    try {
+      const deepHost = createComposerContainer();
+      const deepTranscript = createTestTranscript();
+      const deepMsg = {
+        id: "chat-inject-deep-tail",
+        __openclaw: { id: "chat-inject-deep-tail" },
+        runId: "inject-chat-inject-deep-tail",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${deepImage}` }],
+      };
+      const removedMsg = {
+        id: "chat-inject-removed-tail",
+        __openclaw: { id: "chat-inject-removed-tail" },
+        runId: "inject-chat-inject-removed-tail",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${removedImage}` }],
+      };
+      const [deepMessages, setDeepMessages] = createSignal<unknown[]>([earlier]);
+      const deepProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:main",
+        selectedSession: undefined,
+        transcript: deepTranscript,
+        messages: [earlier],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(deepProps, {
+        messages: { enumerable: true, configurable: true, get: () => deepMessages() },
+      });
+      renderChatPropsInto(deepHost, deepProps);
+      await waitForElement(deepHost, ".chat-virtual-row");
+      const deepRegion = expectDefined(
+        deepHost.querySelector(".chat-transcript-announcement"),
+        "deep tail local preview live region",
+      );
+
+      // Inject both pending previews.
+      setDeepMessages([earlier, deepMsg, removedMsg]);
+      const deepOpts = {
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        messageId: "chat-inject-deep-tail",
+      };
+      const removedOpts = {
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        messageId: "chat-inject-removed-tail",
+      };
+      resolveAssistantAttachmentAvailability(deepImage, deepOpts);
+      resolveAssistantAttachmentAvailability(removedImage, removedOpts);
+      flush();
+      expect(deepRegion.textContent).toBe("");
+
+      // Push deepMsg past the 64-message tail window and drop removedMsg from the transcript.
+      const filler = Array.from({ length: 66 }, (_, index) => ({
+        id: `deep-filler-${index}`,
+        __openclaw: { id: `deep-filler-${index}` },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `Filler message ${index}.` }],
+      }));
+      setDeepMessages([earlier, deepMsg, ...filler]);
+      flush();
+      expect(deepRegion.textContent).toBe("Filler message 65.");
+
+      // Resolving removedMsg after it left the transcript stays quiet.
+      resolveRemovedFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(removedImage, removedOpts);
+      flush();
+      expect(deepRegion.textContent).toBe("Filler message 65.");
+
+      // Resolving deepMsg beyond the 64-message tail window announces deep-project.png.
+      resolveDeepFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(deepImage, deepOpts);
+      flush();
+      expect(deepRegion.textContent).toBe("deep-project.png");
+      deepHost.remove();
+    } finally {
+      deepFetchSpy.mockRestore();
+    }
+
+    // An expired retained mediaTicket must NOT be treated as confirmed availability until a fresh
+    // valid ticket resolves.
+    let ticketAttempt = 0;
+    const ticketImage = "/workspace/.openclaw/tmp/proof/ticket-project.png";
+    const ticketFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      ticketAttempt += 1;
+      if (ticketAttempt === 1) {
+        return new Response(
+          JSON.stringify({
+            available: true,
+            mediaTicket: "expired-ticket",
+            mediaTicketExpiresAt: new Date(Date.now() - 10_000).toISOString(),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          available: true,
+          mediaTicket: "fresh-ticket",
+          mediaTicketExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    try {
+      const ticketHost = createComposerContainer();
+      const ticketTranscript = createTestTranscript();
+      const ticketMsg = {
+        id: "chat-inject-expired-ticket",
+        __openclaw: { id: "chat-inject-expired-ticket" },
+        runId: "inject-chat-inject-expired-ticket",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${ticketImage}` }],
+      };
+      const [ticketMessages, setTicketMessages] = createSignal<unknown[]>([earlier]);
+      const ticketProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:main",
+        selectedSession: undefined,
+        transcript: ticketTranscript,
+        messages: [earlier],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(ticketProps, {
+        messages: { enumerable: true, configurable: true, get: () => ticketMessages() },
+      });
+      renderChatPropsInto(ticketHost, ticketProps);
+      await waitForElement(ticketHost, ".chat-virtual-row");
+      const ticketRegion = expectDefined(
+        ticketHost.querySelector(".chat-transcript-announcement"),
+        "expired ticket local preview live region",
+      );
+      const ticketOpts = {
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        messageId: "chat-inject-expired-ticket",
+      };
+      // Populate retained cache with an already-expired ticket.
+      await loadAssistantAttachmentAvailability(ticketImage, ticketOpts);
+      setTicketMessages([earlier, ticketMsg]);
+      flush();
+      expect(ticketRegion.textContent).toBe("");
+
+      // Rechecking availability rejects the expired ticket, then a fresh valid ticket announces.
+      resolveAssistantAttachmentAvailability(ticketImage, ticketOpts);
+      await loadAssistantAttachmentAvailability(ticketImage, ticketOpts);
+      flush();
+      expect(ticketRegion.textContent).toBe("ticket-project.png");
+      ticketHost.remove();
+    } finally {
+      ticketFetchSpy.mockRestore();
+    }
+
+    // Pending workspace previews arriving while Find is open stay quiet after Find closes and
+    // meta=1 resolves, while previews already pending before Find opened still announce.
+    let resolveMutedFindFetch: ((response: Response) => void) | undefined;
+    let resolvePreFindFetch: ((response: Response) => void) | undefined;
+    const mutedFindImage = "/workspace/.openclaw/tmp/proof/find-muted-project.png";
+    const preFindImage = "/workspace/.openclaw/tmp/proof/pre-find-project.png";
+    const findFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      return new Promise<Response>((resolve) => {
+        if (url.includes("find-muted-project.png")) {
+          resolveMutedFindFetch = resolve;
+        } else {
+          resolvePreFindFetch = resolve;
+        }
+      });
+    });
+    try {
+      const findHost = createComposerContainer();
+      const findTranscript = createTestTranscript();
+      const preFindMsg = {
+        id: "chat-inject-pre-find",
+        __openclaw: { id: "chat-inject-pre-find" },
+        runId: "inject-chat-inject-pre-find",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${preFindImage}` }],
+      };
+      const mutedFindMsg = {
+        id: "chat-inject-muted-find",
+        __openclaw: { id: "chat-inject-muted-find" },
+        runId: "inject-chat-inject-muted-find",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `Your chart.\nMEDIA:${mutedFindImage}` }],
+      };
+      const [findMessages, setFindMessages] = createSignal<unknown[]>([earlier]);
+      const [findAnnounce, setFindAnnounce] = createSignal(true);
+      const findProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:find-preview-scope",
+        selectedSession: undefined,
+        transcript: findTranscript,
+        messages: [earlier],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(findProps, {
+        messages: { enumerable: true, configurable: true, get: () => findMessages() },
+        announceTranscript: { enumerable: true, configurable: true, get: () => findAnnounce() },
+      });
+      renderChatPropsInto(findHost, findProps);
+      await waitForElement(findHost, ".chat-virtual-row");
+      const findRegion = expectDefined(
+        findHost.querySelector(".chat-transcript-announcement"),
+        "find preview scope live region",
+      );
+
+      // 1) preFindMsg arrives BEFORE Find opens while its preview is still pending.
+      const preFindOpts = {
+        sessionKey: "agent:main:find-preview-scope",
+        agentId: "main",
+        messageId: "chat-inject-pre-find",
+      };
+      setFindMessages([earlier, preFindMsg]);
+      resolveAssistantAttachmentAvailability(preFindImage, preFindOpts);
+      flush();
+      expect(findRegion.textContent).toBe("");
+
+      // 2) Open Find (mute announcements) and inject mutedFindMsg while its preview is held.
+      setFindAnnounce(false);
+      flush();
+      const mutedFindOpts = {
+        sessionKey: "agent:main:find-preview-scope",
+        agentId: "main",
+        messageId: "chat-inject-muted-find",
+      };
+      setFindMessages([earlier, preFindMsg, mutedFindMsg]);
+      resolveAssistantAttachmentAvailability(mutedFindImage, mutedFindOpts);
+      flush();
+      expect(findRegion.textContent).toBe("");
+
+      // 3) Close Find -> release mutedFindMsg first: must stay quiet because it arrived while muted.
+      setFindAnnounce(true);
+      flush();
+      expect(findRegion.textContent).toBe("");
+      resolveMutedFindFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(mutedFindImage, mutedFindOpts);
+      flush();
+      expect(findRegion.textContent).toBe("");
+
+      // 4) Release preFindMsg -> must announce because it was already pending before Find opened.
+      resolvePreFindFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(preFindImage, preFindOpts);
+      flush();
+      expect(findRegion.textContent).toBe("pre-find-project.png");
+      findHost.remove();
+    } finally {
+      findFetchSpy.mockRestore();
+    }
+
+    // Settling a preview in Chat A must NOT trigger announcement sync in an unrelated mounted
+    // Chat B, and permanently unavailable files must retire from pending scans.
+    let resolveChatAFetch: ((response: Response) => void) | undefined;
+    let resolveTerminalFetch: ((response: Response) => void) | undefined;
+    const chatAImage = "/workspace/.openclaw/tmp/proof/chat-a-preview.png";
+    const chatBImage = "/workspace/.openclaw/tmp/proof/chat-b-pending.png";
+    const terminalImage = "/workspace/.openclaw/tmp/proof/terminal-missing.png";
+    const scopedFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      return new Promise<Response>((resolve) => {
+        if (url.includes("chat-a-preview.png")) {
+          resolveChatAFetch = resolve;
+        } else if (url.includes("terminal-missing.png")) {
+          resolveTerminalFetch = resolve;
+        }
+        // Leave chat-b-pending.png intentionally unresolved.
+      });
+    });
+    try {
+      const chatAHost = createComposerContainer();
+      const chatBHost = createComposerContainer();
+      const chatATranscript = createTestTranscript();
+      const chatBTranscript = createTestTranscript();
+      const chatAMsg = {
+        id: "chat-a-msg",
+        __openclaw: { id: "chat-a-msg" },
+        runId: "inject-chat-a-msg",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${chatAImage}` }],
+      };
+      const chatBMsg = {
+        id: "chat-b-msg",
+        __openclaw: { id: "chat-b-msg" },
+        runId: "inject-chat-b-msg",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${chatBImage}` }],
+      };
+      const terminalMsg = {
+        id: "chat-b-terminal-msg",
+        __openclaw: { id: "chat-b-terminal-msg" },
+        runId: "inject-chat-b-terminal-msg",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${terminalImage}` }],
+      };
+      const chatBFiller = Array.from({ length: 66 }, (_, index) => ({
+        id: `chat-b-filler-${index}`,
+        __openclaw: { id: `chat-b-filler-${index}` },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `Chat B filler ${index}.` }],
+      }));
+      const [chatAMessages, setChatAMessages] = createSignal<unknown[]>([earlier]);
+      const [chatBMessages, setChatBMessages] = createSignal<unknown[]>([earlier]);
+      const chatAProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:scope-chat-a",
+        selectedSession: undefined,
+        transcript: chatATranscript,
+        messages: [earlier],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(chatAProps, {
+        messages: { enumerable: true, configurable: true, get: () => chatAMessages() },
+      });
+      const chatBProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:scope-chat-b",
+        selectedSession: undefined,
+        transcript: chatBTranscript,
+        messages: [earlier],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(chatBProps, {
+        messages: { enumerable: true, configurable: true, get: () => chatBMessages() },
+      });
+      renderChatPropsInto(chatAHost, chatAProps);
+      renderChatPropsInto(chatBHost, chatBProps);
+      await waitForElement(chatAHost, ".chat-virtual-row");
+      await waitForElement(chatBHost, ".chat-virtual-row");
+      const chatARegion = expectDefined(
+        chatAHost.querySelector(".chat-transcript-announcement"),
+        "chat A live region",
+      );
+
+      const chatAOpts = {
+        sessionKey: "agent:main:scope-chat-a",
+        agentId: "main",
+        messageId: "chat-a-msg",
+      };
+      const chatBOpts = {
+        sessionKey: "agent:main:scope-chat-b",
+        agentId: "main",
+        messageId: "chat-b-msg",
+      };
+      const terminalOpts = {
+        sessionKey: "agent:main:scope-chat-b",
+        agentId: "main",
+        messageId: "chat-b-terminal-msg",
+      };
+      setChatAMessages([earlier, chatAMsg]);
+      setChatBMessages([earlier, chatBMsg, terminalMsg]);
+      resolveAssistantAttachmentAvailability(chatAImage, chatAOpts);
+      resolveAssistantAttachmentAvailability(chatBImage, chatBOpts);
+      resolveAssistantAttachmentAvailability(terminalImage, terminalOpts);
+      flush();
+      // Now push both pending rows past the 64-message tail window.
+      setChatBMessages([earlier, chatBMsg, terminalMsg, ...chatBFiller]);
+      flush();
+
+      // Spy on Chat B's syncAnnouncement; settling Chat A must NOT wake Chat B.
+      let chatBSyncCalls = 0;
+      chatBTranscript.renderSession("agent:main:scope-chat-b", (session) => {
+        const origChatBSync = session.syncAnnouncement.bind(session);
+        session.syncAnnouncement = (announcement, announce) => {
+          chatBSyncCalls += 1;
+          origChatBSync(announcement, announce);
+        };
+      });
+      resolveChatAFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(chatAImage, chatAOpts);
+      flush();
+      expect(chatARegion.textContent).toBe("chat-a-preview.png");
+      expect(chatBSyncCalls).toBe(0);
+
+      // Settling terminal-missing.png as permanently unavailable wakes Chat B once to retire it
+      // and never announces it.
+      resolveTerminalFetch?.(
+        new Response(JSON.stringify({ available: false, retryable: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(terminalImage, terminalOpts);
+      flush();
+      expect(chatBSyncCalls).toBe(1);
+      const chatBRegion = expectDefined(
+        chatBHost.querySelector(".chat-transcript-announcement"),
+        "chat B live region",
+      );
+      expect(chatBRegion.textContent).toBe("Chat B filler 65.");
+
+      chatAHost.remove();
+      chatBHost.remove();
+    } finally {
+      scopedFetchSpy.mockRestore();
+    }
+
+    // Adding a pending workspace preview to an already-announced reply while Find is open must
+    // keep that newly added preview quiet after Find closes and meta=1 resolves.
+    let resolveAddedDuringFindFetch: ((response: Response) => void) | undefined;
+    const addedDuringFindImage = "/workspace/.openclaw/tmp/proof/added-during-find.png";
+    const addedFindFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveAddedDuringFindFetch = resolve;
+        }),
+    );
+    try {
+      const addedFindHost = createComposerContainer();
+      const addedFindTranscript = createTestTranscript();
+      const baseChartMsg = {
+        id: "chat-existing-chart-find",
+        __openclaw: { id: "chat-existing-chart-find" },
+        runId: "inject-chat-existing-chart-find",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Your chart." }],
+      };
+      const [addedFindMessages, setAddedFindMessages] = createSignal<unknown[]>([earlier]);
+      const [addedFindAnnounce, setAddedFindAnnounce] = createSignal(true);
+      const addedFindProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:added-during-find",
+        selectedSession: undefined,
+        transcript: addedFindTranscript,
+        messages: [earlier],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(addedFindProps, {
+        messages: { enumerable: true, configurable: true, get: () => addedFindMessages() },
+        announceTranscript: {
+          enumerable: true,
+          configurable: true,
+          get: () => addedFindAnnounce(),
+        },
+      });
+      renderChatPropsInto(addedFindHost, addedFindProps);
+      await waitForElement(addedFindHost, ".chat-virtual-row");
+      const addedFindRegion = expectDefined(
+        addedFindHost.querySelector(".chat-transcript-announcement"),
+        "added during find live region",
+      );
+
+      // Announce "Your chart." before opening Find.
+      setAddedFindMessages([earlier, baseChartMsg]);
+      flush();
+      expect(addedFindRegion.textContent).toBe("Your chart.");
+
+      // Open Find, then update the same message ID to add a held workspace preview.
+      setAddedFindAnnounce(false);
+      flush();
+      const addedFindOpts = {
+        sessionKey: "agent:main:added-during-find",
+        agentId: "main",
+        messageId: "chat-existing-chart-find",
+      };
+      setAddedFindMessages([
+        earlier,
+        {
+          ...baseChartMsg,
+          content: [{ type: "text", text: `Your chart.\nMEDIA:${addedDuringFindImage}` }],
+        },
+      ]);
+      resolveAssistantAttachmentAvailability(addedDuringFindImage, addedFindOpts);
+      flush();
+
+      // Close Find and release meta=1 -> must stay quiet.
+      setAddedFindAnnounce(true);
+      flush();
+      expect(addedFindRegion.textContent).toBe("");
+      resolveAddedDuringFindFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(addedDuringFindImage, addedFindOpts);
+      flush();
+      expect(addedFindRegion.textContent).toBe("");
+      addedFindHost.remove();
+    } finally {
+      addedFindFetchSpy.mockRestore();
+    }
+
+    // Earlier workspace preview that exhausts automatic retries (dropped from pending tracking)
+    // still announces when the user explicitly retries and succeeds after a newer reply is visible.
+    let retryAttempt = 0;
+    const retryImage = "/workspace/.openclaw/tmp/proof/retry-recovered.png";
+    const retryFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      retryAttempt += 1;
+      if (retryAttempt === 1) {
+        return new Response(null, { status: 404 });
+      }
+      return new Response(JSON.stringify({ available: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    try {
+      const retryHost = createComposerContainer();
+      const retryTranscript = createTestTranscript();
+      const retryMsg = {
+        id: "chat-retry-earlier",
+        __openclaw: { id: "chat-retry-earlier" },
+        runId: "inject-chat-retry-earlier",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${retryImage}` }],
+      };
+      const newerReply = {
+        id: "chat-retry-newer",
+        __openclaw: { id: "chat-retry-newer" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Later update." }],
+      };
+      const [retryMessages, setRetryMessages] = createSignal<unknown[]>([earlier]);
+      const retryProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:retry-recovery",
+        selectedSession: undefined,
+        transcript: retryTranscript,
+        messages: [earlier],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(retryProps, {
+        messages: { enumerable: true, configurable: true, get: () => retryMessages() },
+      });
+      renderChatPropsInto(retryHost, retryProps);
+      await waitForElement(retryHost, ".chat-virtual-row");
+      const retryRegion = expectDefined(
+        retryHost.querySelector(".chat-transcript-announcement"),
+        "retry recovery live region",
+      );
+      const retryOpts = {
+        sessionKey: "agent:main:retry-recovery",
+        agentId: "main",
+        messageId: "chat-retry-earlier",
+      };
+      setRetryMessages([earlier, retryMsg]);
+      await loadAssistantAttachmentAvailability(retryImage, retryOpts);
+      flush();
+      expect(retryRegion.textContent).toBe("");
+
+      // Newer reply arrives while retryMsg is terminal unavailable (retired from pending tracking).
+      setRetryMessages([earlier, retryMsg, newerReply]);
+      flush();
+      expect(retryRegion.textContent).toBe("Later update.");
+
+      // Explicit user Retry succeeds -> targeted settled notification recovers retryMsg and speaks it.
+      await loadAssistantAttachmentAvailability(retryImage, retryOpts, true);
+      flush();
+      expect(retryRegion.textContent).toBe("retry-recovered.png");
+      retryHost.remove();
+    } finally {
+      retryFetchSpy.mockRestore();
+    }
+
+    // Hidden/parked chat must NOT run syncAnnouncement on preview settlement while hidden, and
+    // must catch up once when it becomes visible again (#194752).
+    let resolveHiddenFetch: ((response: Response) => void) | undefined;
+    const hiddenImage = "/workspace/.openclaw/tmp/proof/hidden-parked.png";
+    const hiddenFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveHiddenFetch = resolve;
+        }),
+    );
+    try {
+      const hiddenHost = createComposerContainer();
+      const hiddenTranscript = createTestTranscript();
+      const hiddenMsg = {
+        id: "chat-hidden-preview",
+        __openclaw: { id: "chat-hidden-preview" },
+        runId: "inject-chat-hidden-preview",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${hiddenImage}` }],
+      };
+      const [hiddenMessages, setHiddenMessages] = createSignal<unknown[]>([earlier]);
+      const [hiddenVisible, setHiddenVisible] = createSignal(true);
+      const hiddenProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:hidden-parked",
+        selectedSession: undefined,
+        transcript: hiddenTranscript,
+        messages: [earlier],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(hiddenProps, {
+        messages: { enumerable: true, configurable: true, get: () => hiddenMessages() },
+        transcriptVisible: { enumerable: true, configurable: true, get: () => hiddenVisible() },
+      });
+      renderChatPropsInto(hiddenHost, hiddenProps);
+      await waitForElement(hiddenHost, ".chat-virtual-row");
+      const hiddenRegion = expectDefined(
+        hiddenHost.querySelector(".chat-transcript-announcement"),
+        "hidden parked live region",
+      );
+      const hiddenOpts = {
+        sessionKey: "agent:main:hidden-parked",
+        agentId: "main",
+        messageId: "chat-hidden-preview",
+      };
+      setHiddenMessages([earlier, hiddenMsg]);
+      resolveAssistantAttachmentAvailability(hiddenImage, hiddenOpts);
+      flush();
+      expect(hiddenRegion.textContent).toBe("");
+
+      // Park the chat (hidden pane) and spy on syncAnnouncement.
+      setHiddenVisible(false);
+      flush();
+      let hiddenSyncCalls = 0;
+      hiddenTranscript.renderSession("agent:main:hidden-parked", (session) => {
+        const origHiddenSync = session.syncAnnouncement.bind(session);
+        session.syncAnnouncement = (announcement, announce) => {
+          hiddenSyncCalls += 1;
+          origHiddenSync(announcement, announce);
+        };
+      });
+
+      // Settle preview while hidden -> parked projection does NOT wake syncAnnouncement.
+      resolveHiddenFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(hiddenImage, hiddenOpts);
+      flush();
+      expect(hiddenSyncCalls).toBe(0);
+      expect(hiddenRegion.textContent).toBe("");
+
+      // Return visibility -> catches up once and announces hidden-parked.png.
+      setHiddenVisible(true);
+      flush();
+      expect(hiddenSyncCalls).toBe(1);
+      expect(hiddenRegion.textContent).toBe("hidden-parked.png");
+      hiddenHost.remove();
+    } finally {
+      hiddenFetchSpy.mockRestore();
+    }
+  });
+
+  const loadPreviewTestHelpers = async () => {
+    const { createChatProps: makeIsolatedChatProps, renderChatPropsInto } =
+      await import("./chat-view.test-helpers.ts");
+    const { loadAssistantAttachmentAvailability, resolveAssistantAttachmentAvailability } =
+      await import("./components/chat-message-attachment-availability.ts");
+    return {
+      makeIsolatedChatProps,
+      renderChatPropsInto,
+      loadAssistantAttachmentAvailability,
+      resolveAssistantAttachmentAvailability,
+    };
+  };
+
+  it("keeps restored workspace previews beyond 64 newer saved messages quiet when resolved later", async () => {
+    const {
+      makeIsolatedChatProps,
+      renderChatPropsInto,
+      loadAssistantAttachmentAvailability,
+      resolveAssistantAttachmentAvailability,
+    } = await loadPreviewTestHelpers();
+    let resolveOldRestoredFetch: ((response: Response) => void) | undefined;
+    const oldRestoredImage = "/workspace/.openclaw/tmp/proof/old-restored-project.png";
+    const oldRestoredFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveOldRestoredFetch = resolve;
+        }),
+    );
+    try {
+      const oldRestoredHost = createComposerContainer();
+      const oldRestoredTranscript = createTestTranscript();
+      const earlierMsg = {
+        id: "old-restored-earlier",
+        __openclaw: { id: "old-restored-earlier" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Earlier saved message." }],
+      };
+      const oldRestoredMsg = {
+        id: "chat-old-restored-preview",
+        __openclaw: { id: "chat-old-restored-preview" },
+        model: "gateway-injected",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `Earlier chart.\nMEDIA:${oldRestoredImage}` }],
+      };
+      const newerSaved = Array.from({ length: 66 }, (_, index) => ({
+        id: `old-restored-newer-${index}`,
+        __openclaw: { id: `old-restored-newer-${index}` },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `Saved reply ${index}.` }],
+      }));
+      const initialSaved = [earlierMsg, oldRestoredMsg, ...newerSaved];
+      const oldRestoredProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:old-restored-preview",
+        selectedSession: undefined,
+        transcript: oldRestoredTranscript,
+        messages: initialSaved,
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      renderChatPropsInto(oldRestoredHost, oldRestoredProps);
+      await waitForElement(oldRestoredHost, ".chat-virtual-row");
+      const oldRestoredRegion = expectDefined(
+        oldRestoredHost.querySelector(".chat-transcript-announcement"),
+        "old restored preview live region",
+      );
+      expect(oldRestoredRegion.textContent).toBe("");
+
+      const oldRestoredOpts = {
+        sessionKey: "agent:main:old-restored-preview",
+        agentId: "main",
+        messageId: "chat-old-restored-preview",
+      };
+      resolveAssistantAttachmentAvailability(oldRestoredImage, oldRestoredOpts);
+      resolveOldRestoredFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(oldRestoredImage, oldRestoredOpts);
+      flush();
+      expect(oldRestoredRegion.textContent).toBe("");
+      oldRestoredHost.remove();
+    } finally {
+      oldRestoredFetchSpy.mockRestore();
+    }
+  });
+
+  it("preserves same-ID workspace previews added before Find opens", async () => {
+    const {
+      makeIsolatedChatProps,
+      renderChatPropsInto,
+      loadAssistantAttachmentAvailability,
+      resolveAssistantAttachmentAvailability,
+    } = await loadPreviewTestHelpers();
+    let resolvePreFindSameIdFetch: ((response: Response) => void) | undefined;
+    const preFindSameIdImage = "/workspace/.openclaw/tmp/proof/pre-find-same-id.png";
+    const preFindSameIdFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvePreFindSameIdFetch = resolve;
+        }),
+    );
+    try {
+      const preFindSameIdHost = createComposerContainer();
+      const preFindSameIdTranscript = createTestTranscript();
+      const earlierMsg = {
+        id: "pre-find-same-id-earlier",
+        __openclaw: { id: "pre-find-same-id-earlier" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Earlier saved message." }],
+      };
+      const preFindBaseMsg = {
+        id: "chat-pre-find-same-id",
+        __openclaw: { id: "chat-pre-find-same-id" },
+        runId: "inject-chat-pre-find-same-id",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Your chart." }],
+      };
+      const [preFindSameIdMessages, setPreFindSameIdMessages] = createSignal<unknown[]>([
+        earlierMsg,
+      ]);
+      const [preFindSameIdAnnounce, setPreFindSameIdAnnounce] = createSignal(true);
+      const preFindSameIdProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:pre-find-same-id",
+        selectedSession: undefined,
+        transcript: preFindSameIdTranscript,
+        messages: [earlierMsg],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(preFindSameIdProps, {
+        messages: { enumerable: true, configurable: true, get: () => preFindSameIdMessages() },
+        announceTranscript: {
+          enumerable: true,
+          configurable: true,
+          get: () => preFindSameIdAnnounce(),
+        },
+      });
+      renderChatPropsInto(preFindSameIdHost, preFindSameIdProps);
+      await waitForElement(preFindSameIdHost, ".chat-virtual-row");
+      const preFindSameIdRegion = expectDefined(
+        preFindSameIdHost.querySelector(".chat-transcript-announcement"),
+        "pre-find same-id live region",
+      );
+
+      setPreFindSameIdMessages([earlierMsg, preFindBaseMsg]);
+      flush();
+      expect(preFindSameIdRegion.textContent).toBe("Your chart.");
+
+      const preFindSameIdOpts = {
+        sessionKey: "agent:main:pre-find-same-id",
+        agentId: "main",
+        messageId: "chat-pre-find-same-id",
+      };
+      setPreFindSameIdMessages([
+        earlierMsg,
+        {
+          ...preFindBaseMsg,
+          content: [{ type: "text", text: `Your chart.\nMEDIA:${preFindSameIdImage}` }],
+        },
+      ]);
+      resolveAssistantAttachmentAvailability(preFindSameIdImage, preFindSameIdOpts);
+      flush();
+      expect(preFindSameIdRegion.textContent).toBe("Your chart.");
+
+      setPreFindSameIdAnnounce(false);
+      flush();
+      setPreFindSameIdAnnounce(true);
+      flush();
+      resolvePreFindSameIdFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(preFindSameIdImage, preFindSameIdOpts);
+      flush();
+      expect(preFindSameIdRegion.textContent).toBe("pre-find-same-id.png");
+      preFindSameIdHost.remove();
+    } finally {
+      preFindSameIdFetchSpy.mockRestore();
+    }
+  });
+
+  it("preserves the first live workspace preview across Find in an initially empty chat", async () => {
+    const {
+      makeIsolatedChatProps,
+      renderChatPropsInto,
+      loadAssistantAttachmentAvailability,
+      resolveAssistantAttachmentAvailability,
+    } = await loadPreviewTestHelpers();
+    let resolveEmptyFirstFetch: ((response: Response) => void) | undefined;
+    const emptyFirstImage = "/workspace/.openclaw/tmp/proof/empty-chat-first.png";
+    const emptyFirstFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveEmptyFirstFetch = resolve;
+        }),
+    );
+    try {
+      const emptyHost = createComposerContainer();
+      const emptyTranscript = createTestTranscript();
+      const firstInjectedMsg = {
+        id: "chat-empty-first-preview",
+        __openclaw: { id: "chat-empty-first-preview" },
+        runId: "inject-chat-empty-first-preview",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${emptyFirstImage}` }],
+      };
+      const [emptyMessages, setEmptyMessages] = createSignal<unknown[]>([]);
+      const [emptyAnnounce, setEmptyAnnounce] = createSignal(true);
+      const emptyProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:empty-chat-first",
+        selectedSession: undefined,
+        transcript: emptyTranscript,
+        messages: [],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(emptyProps, {
+        messages: { enumerable: true, configurable: true, get: () => emptyMessages() },
+        announceTranscript: { enumerable: true, configurable: true, get: () => emptyAnnounce() },
+      });
+      renderChatPropsInto(emptyHost, emptyProps);
+      flush();
+      const emptyRegion = expectDefined(
+        emptyHost.querySelector(".chat-transcript-announcement"),
+        "empty chat first preview live region",
+      );
+      expect(emptyRegion.textContent).toBe("");
+
+      const emptyFirstOpts = {
+        sessionKey: "agent:main:empty-chat-first",
+        agentId: "main",
+        messageId: "chat-empty-first-preview",
+      };
+      setEmptyMessages([firstInjectedMsg]);
+      resolveAssistantAttachmentAvailability(emptyFirstImage, emptyFirstOpts);
+      flush();
+      expect(emptyRegion.textContent).toBe("");
+
+      // Open and close Find before releasing metadata -> must NOT re-seed first live row as saved history.
+      setEmptyAnnounce(false);
+      flush();
+      setEmptyAnnounce(true);
+      flush();
+      resolveEmptyFirstFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(emptyFirstImage, emptyFirstOpts);
+      flush();
+      expect(emptyRegion.textContent).toBe("empty-chat-first.png");
+      emptyHost.remove();
+    } finally {
+      emptyFirstFetchSpy.mockRestore();
+    }
+  });
+
+  it("keeps workspace previews added to earlier replies during Find quiet after Find closes", async () => {
+    const {
+      makeIsolatedChatProps,
+      renderChatPropsInto,
+      loadAssistantAttachmentAvailability,
+      resolveAssistantAttachmentAvailability,
+    } = await loadPreviewTestHelpers();
+    let resolveEarlierFindFetch: ((response: Response) => void) | undefined;
+    const earlierFindImage = "/workspace/.openclaw/tmp/proof/earlier-during-find.png";
+    const earlierFindFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveEarlierFindFetch = resolve;
+        }),
+    );
+    try {
+      const earlierFindHost = createComposerContainer();
+      const earlierFindTranscript = createTestTranscript();
+      const savedBase = {
+        id: "earlier-find-saved-base",
+        __openclaw: { id: "earlier-find-saved-base" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Saved baseline." }],
+      };
+      const chartMsg = {
+        id: "earlier-find-chart",
+        __openclaw: { id: "earlier-find-chart" },
+        runId: "inject-earlier-find-chart",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Your chart." }],
+      };
+      const nextReply = {
+        id: "earlier-find-next",
+        __openclaw: { id: "earlier-find-next" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Next reply." }],
+      };
+      const [earlierFindMessages, setEarlierFindMessages] = createSignal<unknown[]>([savedBase]);
+      const [earlierFindAnnounce, setEarlierFindAnnounce] = createSignal(true);
+      const earlierFindProps = makeIsolatedChatProps({
+        sessionKey: "agent:main:earlier-during-find",
+        selectedSession: undefined,
+        transcript: earlierFindTranscript,
+        messages: [savedBase],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(earlierFindProps, {
+        messages: { enumerable: true, configurable: true, get: () => earlierFindMessages() },
+        announceTranscript: {
+          enumerable: true,
+          configurable: true,
+          get: () => earlierFindAnnounce(),
+        },
+      });
+      renderChatPropsInto(earlierFindHost, earlierFindProps);
+      await waitForElement(earlierFindHost, ".chat-virtual-row");
+      const earlierFindRegion = expectDefined(
+        earlierFindHost.querySelector(".chat-transcript-announcement"),
+        "earlier during find live region",
+      );
+
+      // 1) Announce "Your chart.", then a newer reply "Next reply.".
+      setEarlierFindMessages([savedBase, chartMsg]);
+      flush();
+      expect(earlierFindRegion.textContent).toBe("Your chart.");
+      setEarlierFindMessages([savedBase, chartMsg, nextReply]);
+      flush();
+      expect(earlierFindRegion.textContent).toBe("Next reply.");
+
+      // 2) Open Find and add a held workspace preview to the earlier chartMsg under its same ID.
+      setEarlierFindAnnounce(false);
+      flush();
+      const earlierFindOpts = {
+        sessionKey: "agent:main:earlier-during-find",
+        agentId: "main",
+        messageId: "earlier-find-chart",
+      };
+      setEarlierFindMessages([
+        savedBase,
+        {
+          ...chartMsg,
+          content: [{ type: "text", text: `Your chart.\nMEDIA:${earlierFindImage}` }],
+        },
+        nextReply,
+      ]);
+      resolveAssistantAttachmentAvailability(earlierFindImage, earlierFindOpts);
+      flush();
+
+      // 3) Close Find and resolve meta=1 -> must stay quiet because it was added during Find.
+      setEarlierFindAnnounce(true);
+      flush();
+      expect(earlierFindRegion.textContent).toBe("");
+      resolveEarlierFindFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(earlierFindImage, earlierFindOpts);
+      flush();
+      expect(earlierFindRegion.textContent).toBe("");
+      earlierFindHost.remove();
+    } finally {
+      earlierFindFetchSpy.mockRestore();
+    }
+  });
+
+  it("keeps attachment-only workspace preview replacements on earlier replies during Find quiet", async () => {
+    const {
+      makeIsolatedChatProps,
+      renderChatPropsInto,
+      loadAssistantAttachmentAvailability,
+      resolveAssistantAttachmentAvailability,
+    } = await loadPreviewTestHelpers();
+    let resolveEarlierOnlyFetch: ((response: Response) => void) | undefined;
+    const earlierOnlyImage =
+      "/workspace/.openclaw/tmp/proof/earlier-attachment-only-during-find.png";
+    const earlierOnlyFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveEarlierOnlyFetch = resolve;
+        }),
+    );
+    try {
+      const host = createComposerContainer();
+      const transcript = createTestTranscript();
+      const savedBase = {
+        id: "earlier-only-find-saved-base",
+        __openclaw: { id: "earlier-only-find-saved-base" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Saved baseline." }],
+      };
+      const chartMsg = {
+        id: "earlier-only-find-chart",
+        __openclaw: { id: "earlier-only-find-chart" },
+        runId: "inject-earlier-only-find-chart",
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Your chart." }],
+      };
+      const nextReply = {
+        id: "earlier-only-find-next",
+        __openclaw: { id: "earlier-only-find-next" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Next reply." }],
+      };
+      const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+      const [announce, setAnnounce] = createSignal(true);
+      const props = makeIsolatedChatProps({
+        sessionKey: "agent:main:earlier-attachment-only-find",
+        selectedSession: undefined,
+        transcript,
+        messages: [savedBase],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(props, {
+        messages: { enumerable: true, configurable: true, get: () => messages() },
+        announceTranscript: { enumerable: true, configurable: true, get: () => announce() },
+      });
+      renderChatPropsInto(host, props);
+      await waitForElement(host, ".chat-virtual-row");
+      const region = expectDefined(
+        host.querySelector(".chat-transcript-announcement"),
+        "earlier attachment-only during find live region",
+      );
+
+      // 1) Announce "Your chart.", then a newer reply "Next reply.".
+      setMessages([savedBase, chartMsg]);
+      flush();
+      expect(region.textContent).toBe("Your chart.");
+      setMessages([savedBase, chartMsg, nextReply]);
+      flush();
+      expect(region.textContent).toBe("Next reply.");
+
+      // 2) Open Find and replace the earlier reply under its existing ID with an attachment-only
+      // workspace preview (no caption) while its metadata request is held.
+      setAnnounce(false);
+      flush();
+      const opts = {
+        sessionKey: "agent:main:earlier-attachment-only-find",
+        agentId: "main",
+        messageId: "earlier-only-find-chart",
+      };
+      setMessages([
+        savedBase,
+        {
+          ...chartMsg,
+          content: [{ type: "text", text: `MEDIA:${earlierOnlyImage}` }],
+        },
+        nextReply,
+      ]);
+      resolveAssistantAttachmentAvailability(earlierOnlyImage, opts);
+      flush();
+
+      // 3) Close Find and resolve meta=1 -> must stay quiet.
+      setAnnounce(true);
+      flush();
+      expect(region.textContent).toBe("");
+      resolveEarlierOnlyFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(earlierOnlyImage, opts);
+      flush();
+      expect(region.textContent).toBe("");
+      host.remove();
+    } finally {
+      earlierOnlyFetchSpy.mockRestore();
+    }
+  });
+
+  it("announces attachments from an earlier reply and a newer reply arriving in the same history delta", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "same-delta-saved-base",
+      __openclaw: { id: "same-delta-saved-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:same-delta-attachments",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "same delta attachments live region",
+    );
+    expect(region.textContent).toBe("");
+
+    // Receive an attachment-only reply containing report.png and a newer reply saying "Done."
+    // in one single history delta.
+    const reportReply = {
+      id: "same-delta-report",
+      __openclaw: { id: "same-delta-report" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Asame-delta-attachments/report-1/full",
+        },
+      ],
+    };
+    const doneReply = {
+      id: "same-delta-done",
+      __openclaw: { id: "same-delta-done" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Done." }],
+    };
+    setMessages([savedBase, reportReply, doneReply]);
+    flush();
+    expect(region.textContent).toBe("Done. report.png");
+    host.remove();
+  });
+
+  it("keeps a two-reply attachment and prose delta arriving while Find is open quiet after Find closes", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "same-delta-find-saved-base",
+      __openclaw: { id: "same-delta-find-saved-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const [announce, setAnnounce] = createSignal(true);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:same-delta-find",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+      announceTranscript: { enumerable: true, configurable: true, get: () => announce() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "same delta during find live region",
+    );
+    expect(region.textContent).toBe("");
+
+    setAnnounce(false);
+    flush();
+    const reportReply = {
+      id: "same-delta-find-report",
+      __openclaw: { id: "same-delta-find-report" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Asame-delta-find/report-1/full",
+        },
+      ],
+    };
+    const doneReply = {
+      id: "same-delta-find-done",
+      __openclaw: { id: "same-delta-find-done" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Done." }],
+    };
+    setMessages([savedBase, reportReply, doneReply]);
+    flush();
+    expect(region.textContent).toBe("");
+
+    setAnnounce(true);
+    flush();
+    expect(region.textContent).toBe("");
+    host.remove();
+  });
+
+  it("emits two 185-char commentary failure cues completely before budgeting long final prose", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "two-185-failures-base",
+      __openclaw: { id: "two-185-failures-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:two-185-failures",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "two 185-char failures live region",
+    );
+    expect(region.textContent).toBe("");
+
+    const runId = "run-two-185-failures";
+    const fail1Label = `${"a".repeat(181)}.pdf`;
+    const fail2Label = `${"b".repeat(181)}.pdf`;
+    const suffix = ": Not sent. File not found. Check the path and try again.";
+    const userMsg = {
+      id: "two-185-user",
+      role: "user",
+      content: [{ type: "text", text: "Send both files" }],
+      idempotencyKey: `${runId}:user`,
+    };
+    const commentary1 = {
+      id: "two-185-commentary-1",
+      __openclaw: { id: "two-185-commentary-1" },
+      role: "assistant",
+      runId,
+      phase: "commentary",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail1Label, code: "file-not-found" },
+        },
+      ],
+    };
+    const commentary2 = {
+      id: "two-185-commentary-2",
+      __openclaw: { id: "two-185-commentary-2" },
+      role: "assistant",
+      runId,
+      phase: "commentary",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail2Label, code: "file-not-found" },
+        },
+      ],
+    };
+    const finalReply = {
+      id: "two-185-final",
+      __openclaw: { id: "two-185-final" },
+      role: "assistant",
+      runId,
+      phase: "final_answer",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Here is the complete summary of the run. ".repeat(15) }],
+    };
+    setMessages([savedBase, userMsg, commentary1, commentary2, finalReply]);
+    flush();
+    const expectedCue1 = `${fail1Label}${suffix}`;
+    const expectedCue2 = `${fail2Label}${suffix}`;
+    expect(region.textContent).toContain(expectedCue1);
+    expect(region.textContent).toContain(expectedCue2);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    host.remove();
+  });
+
+  it("keeps the UTF-16-safe reply excerpt after two complete 185-char attachment failures", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "two-185-ordinary-base",
+      __openclaw: { id: "two-185-ordinary-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:two-185-ordinary",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "two 185-char ordinary failures live region",
+    );
+    expect(region.textContent).toBe("");
+
+    const fail1Label = `${"a".repeat(181)}.pdf`;
+    const fail2Label = `${"b".repeat(181)}.pdf`;
+    const suffix = ": Not sent. File not found. Check the path and try again.";
+    const ordinaryReply = {
+      id: "two-185-ordinary-reply",
+      __openclaw: { id: "two-185-ordinary-reply" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        { type: "text", text: "Done. The report is ready." },
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail1Label, code: "file-not-found" },
+        },
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail2Label, code: "file-not-found" },
+        },
+      ],
+    };
+    setMessages([savedBase, ordinaryReply]);
+    flush();
+    const expectedCue1 = `${fail1Label}${suffix}`;
+    const expectedCue2 = `${fail2Label}${suffix}`;
+    expect(region.textContent).toBe(`${expectedCue1} ${expectedCue2} Done. The repo`);
+    expect(region.textContent?.length).toBe(500);
+    host.remove();
+  });
+
+  it("announces a fitting complete filename when the overflow count cannot fit after failures", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "overflow-fallback-base",
+      __openclaw: { id: "overflow-fallback-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:overflow-fallback",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "overflow fallback live region",
+    );
+    expect(region.textContent).toBe("");
+
+    const fail1Label = `${"a".repeat(181)}.pdf`;
+    const fail2Label = `${"b".repeat(181)}.pdf`;
+    const suffix = ": Not sent. File not found. Check the path and try again.";
+    const reply = {
+      id: "overflow-fallback-reply",
+      __openclaw: { id: "overflow-fallback-reply" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail1Label, code: "file-not-found" },
+        },
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail2Label, code: "file-not-found" },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "ok.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Aoverflow-fallback/ok-1/full",
+          },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "more.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Aoverflow-fallback/more-1/full",
+          },
+        },
+      ],
+    };
+    setMessages([savedBase, reply]);
+    flush();
+    const expectedCue1 = `${fail1Label}${suffix}`;
+    const expectedCue2 = `${fail2Label}${suffix}`;
+    expect(region.textContent).toBe(`${expectedCue1} ${expectedCue2} ok.pdf`);
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    host.remove();
+  });
+
+  it("uses the 8-unit minimum excerpt when a 32-unit reservation would suppress a fitting filename", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "eight-unit-excerpt-base",
+      __openclaw: { id: "eight-unit-excerpt-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:eight-unit-excerpt",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "eight-unit excerpt live region",
+    );
+    expect(region.textContent).toBe("");
+
+    const fail1Label = `${"a".repeat(181)}.pdf`;
+    const fail2Label = `${"b".repeat(181)}.pdf`;
+    const suffix = ": Not sent. File not found. Check the path and try again.";
+    const reply = {
+      id: "eight-unit-excerpt-reply",
+      __openclaw: { id: "eight-unit-excerpt-reply" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        { type: "text", text: "Done now. The report is ready to review." },
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail1Label, code: "file-not-found" },
+        },
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail2Label, code: "file-not-found" },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "a.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Aeight-unit-excerpt/a-1/full",
+          },
+        },
+      ],
+    };
+    setMessages([savedBase, reply]);
+    flush();
+    const expectedCue1 = `${fail1Label}${suffix}`;
+    const expectedCue2 = `${fail2Label}${suffix}`;
+    expect(region.textContent).toBe(`${expectedCue1} ${expectedCue2} Done now a.pdf`);
+    expect(region.textContent?.length).toBe(500);
+    host.remove();
+  });
+
+  it("retries with the 8-unit minimum excerpt when 32-unit reservation leaves 3 units for a.pdf", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "three-unit-left-base",
+      __openclaw: { id: "three-unit-left-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:three-unit-left",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "three-unit left live region",
+    );
+    expect(region.textContent).toBe("");
+
+    const fail1Label = `${"a".repeat(170)}.pdf`;
+    const fail2Label = `${"b".repeat(170)}.pdf`;
+    const suffix = ": Not sent. File not found. Check the path and try again.";
+    const reply = {
+      id: "three-unit-left-reply",
+      __openclaw: { id: "three-unit-left-reply" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        { type: "text", text: "Done now. The report is ready to review." },
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail1Label, code: "file-not-found" },
+        },
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail2Label, code: "file-not-found" },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "a.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Athree-unit-left/a-1/full",
+          },
+        },
+      ],
+    };
+    setMessages([savedBase, reply]);
+    flush();
+    const expectedCue1 = `${fail1Label}${suffix}`;
+    const expectedCue2 = `${fail2Label}${suffix}`;
+    expect(region.textContent).toContain(expectedCue1);
+    expect(region.textContent).toContain(expectedCue2);
+    expect(region.textContent).toContain("Done now.");
+    expect(region.textContent).toContain("a.pdf");
+    expect(region.textContent?.length).toBeLessThanOrEqual(500);
+    host.remove();
+  });
+
+  it("announces the first commentary-tagged caption on the latest active-run attachment row", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "active-commentary-base",
+      __openclaw: { id: "active-commentary-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const runId = "run-active-commentary-caption";
+    const userMsg = {
+      id: "active-commentary-user",
+      role: "user",
+      content: [{ type: "text", text: "Generate report" }],
+      idempotencyKey: `${runId}:user`,
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const [activeRunId, setActiveRunId] = createSignal<string | null>(null);
+    const [runActive, setRunActive] = createSignal(false);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:active-commentary-caption",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+      runId: { enumerable: true, configurable: true, get: () => activeRunId() },
+      runActive: { enumerable: true, configurable: true, get: () => runActive() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "active commentary caption live region",
+    );
+    expect(region.textContent).toBe("");
+
+    // 1) Active run latest row announces report.png between stream segments.
+    const reportRow = {
+      id: "active-commentary-report",
+      __openclaw: { id: "active-commentary-report" },
+      role: "assistant",
+      runId,
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Aactive-commentary-caption/report-1/full",
+        },
+      ],
+    };
+    setActiveRunId(runId);
+    setRunActive(true);
+    setMessages([savedBase, userMsg, reportRow]);
+    flush();
+    expect(region.textContent).toBe("report.png");
+
+    // 2) Same row updates with a commentary-tagged caption while run is still active.
+    setMessages([
+      savedBase,
+      userMsg,
+      {
+        ...reportRow,
+        content: [
+          {
+            type: "text",
+            text: "Here is the report.",
+            textSignature: JSON.stringify({ v: 1, id: "sig-1", phase: "commentary" }),
+          },
+          ...reportRow.content,
+        ],
+      },
+    ]);
+    flush();
+    expect(region.textContent).toBe("Here is the report.");
+    host.remove();
+  });
+
+  const createFilenameBudgetFixture = async (slug: string) => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: `${slug}-base`,
+      __openclaw: { id: `${slug}-base` },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: `agent:main:${slug}`,
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      `${slug} live region`,
+    );
+    expect(region.textContent).toBe("");
+    const fail1Label = `${"a".repeat(160)}.pdf`;
+    const fail2Label = `${"b".repeat(160)}.pdf`;
+    const suffix = ": Not sent. File not found. Check the path and try again.";
+    const failureBlocks = [
+      {
+        type: "attachment_error",
+        attachment: { kind: "document", label: fail1Label, code: "file-not-found" },
+      },
+      {
+        type: "attachment_error",
+        attachment: { kind: "document", label: fail2Label, code: "file-not-found" },
+      },
+    ];
+    const attachmentBlock = (label: string, id: string) => ({
+      type: "attachment",
+      attachment: {
+        kind: "document",
+        label,
+        url: `/api/chat/media/outgoing/agent%3Amain%3A${slug}/${id}/full`,
+      },
+    });
+    const publishAndAssert = (
+      extraMessages: unknown[],
+      expectedFilenames: string | readonly string[],
+      forbiddenCountCue: string,
+      expectedCaption = "Done now.",
+    ) => {
+      setMessages([savedBase, ...extraMessages]);
+      flush();
+      expect(region.textContent).toContain(`${fail1Label}${suffix}`);
+      expect(region.textContent).toContain(`${fail2Label}${suffix}`);
+      expect(region.textContent).toContain(expectedCaption);
+      for (const expectedFilename of typeof expectedFilenames === "string"
+        ? [expectedFilenames]
+        : expectedFilenames) {
+        expect(region.textContent).toContain(expectedFilename);
+      }
+      expect(region.textContent).not.toContain(forbiddenCountCue);
+      expect(region.textContent?.length).toBeLessThanOrEqual(500);
+      host.remove();
+    };
+    return { failureBlocks, attachmentBlock, publishAndAssert };
+  };
+
+  it("prefers a fitting 30-char filename over +1 attached file when 56 units remain after failures", async () => {
+    const { failureBlocks, attachmentBlock, publishAndAssert } = await createFilenameBudgetFixture(
+      "prefer-filename-over-count",
+    );
+    publishAndAssert(
+      [
+        {
+          id: "prefer-filename-over-count-reply",
+          __openclaw: { id: "prefer-filename-over-count-reply" },
+          role: "assistant",
+          stopReason: "stop",
+          content: [
+            { type: "text", text: "Done now. The report is ready to review." },
+            ...failureBlocks,
+            attachmentBlock("quarterly-financial-report.pdf", "qfr-1"),
+          ],
+        },
+      ],
+      "quarterly-financial-report.pdf",
+      "+1 attached file",
+    );
+  });
+
+  it("names a fitting 31-char delivered file instead of +2 attached files when a second 60-char file is omitted", async () => {
+    const { failureBlocks, attachmentBlock, publishAndAssert } = await createFilenameBudgetFixture(
+      "prefer-first-name-two-files",
+    );
+    const longSecondLabel = `${"c".repeat(56)}.pdf`;
+    publishAndAssert(
+      [
+        {
+          id: "prefer-first-name-two-files-reply",
+          __openclaw: { id: "prefer-first-name-two-files-reply" },
+          role: "assistant",
+          stopReason: "stop",
+          content: [
+            { type: "text", text: "Done now. The report is ready to review." },
+            ...failureBlocks,
+            attachmentBlock("quarterly-financial-reports.pdf", "qfr-1"),
+            attachmentBlock(longSecondLabel, "qfr-2"),
+          ],
+        },
+      ],
+      "quarterly-financial-reports.pdf",
+      "+2 attached files",
+    );
+  });
+
+  it("reserves space for a fitting 31-char filename on an earlier commentary row beside primary final prose", async () => {
+    const { failureBlocks, attachmentBlock, publishAndAssert } =
+      await createFilenameBudgetFixture("cross-row-first-name");
+    const longSecondLabel = `${"c".repeat(56)}.pdf`;
+    publishAndAssert(
+      [
+        {
+          id: "cross-row-first-name-commentary",
+          __openclaw: { id: "cross-row-first-name-commentary" },
+          role: "assistant",
+          phase: "commentary",
+          content: [
+            attachmentBlock("quarterly-financial-reports.pdf", "qfr-1"),
+            attachmentBlock(longSecondLabel, "qfr-2"),
+          ],
+        },
+        {
+          id: "cross-row-first-name-final",
+          __openclaw: { id: "cross-row-first-name-final" },
+          role: "assistant",
+          phase: "final_answer",
+          stopReason: "stop",
+          content: [
+            { type: "text", text: "Done now. The report is ready to review." },
+            ...failureBlocks,
+          ],
+        },
+      ],
+      "quarterly-financial-reports.pdf",
+      "+2 attached files",
+    );
+  });
+
+  it("fits a 31-char filename on a second earlier row before reserving an overflow count for a 60-char file on the first earlier row", async () => {
+    const { failureBlocks, attachmentBlock, publishAndAssert } =
+      await createFilenameBudgetFixture("multi-row-first-name");
+    const longFirstLabel = `${"c".repeat(56)}.pdf`;
+    publishAndAssert(
+      [
+        {
+          id: "multi-row-first-name-commentary-1",
+          __openclaw: { id: "multi-row-first-name-commentary-1" },
+          role: "assistant",
+          phase: "commentary",
+          content: [attachmentBlock(longFirstLabel, "qfr-1")],
+        },
+        {
+          id: "multi-row-first-name-commentary-2",
+          __openclaw: { id: "multi-row-first-name-commentary-2" },
+          role: "assistant",
+          phase: "commentary",
+          content: [attachmentBlock("quarterly-financial-reports.pdf", "qfr-2")],
+        },
+        {
+          id: "multi-row-first-name-final",
+          __openclaw: { id: "multi-row-first-name-final" },
+          role: "assistant",
+          phase: "final_answer",
+          stopReason: "stop",
+          content: [
+            { type: "text", text: "Done now. The report is ready to review." },
+            ...failureBlocks,
+          ],
+        },
+      ],
+      "quarterly-financial-reports.pdf",
+      "+1 attached file",
+    );
+  });
+
+  it("fits the final reply filename before reserving an earlier commentary row overflow count", async () => {
+    const { failureBlocks, attachmentBlock, publishAndAssert } = await createFilenameBudgetFixture(
+      "final-name-before-earlier-count",
+    );
+    const longEarlierLabel = `${"c".repeat(56)}.pdf`;
+    publishAndAssert(
+      [
+        {
+          id: "final-name-before-earlier-count-commentary",
+          __openclaw: { id: "final-name-before-earlier-count-commentary" },
+          role: "assistant",
+          phase: "commentary",
+          content: [attachmentBlock(longEarlierLabel, "qfr-1")],
+        },
+        {
+          id: "final-name-before-earlier-count-final",
+          __openclaw: { id: "final-name-before-earlier-count-final" },
+          role: "assistant",
+          phase: "final_answer",
+          stopReason: "stop",
+          content: [
+            { type: "text", text: "Done now. The report is ready to review." },
+            ...failureBlocks,
+            attachmentBlock("quarterly-financial-reports.pdf", "qfr-2"),
+          ],
+        },
+      ],
+      "quarterly-financial-reports.pdf",
+      "+1 attached file",
+    );
+  });
+
+  it("emits all three short final filenames planned by the reply-wide budget beside the 32-unit caption", async () => {
+    const { failureBlocks, attachmentBlock, publishAndAssert } = await createFilenameBudgetFixture(
+      "emit-planned-short-final-names",
+    );
+    const longLabel = `${"c".repeat(56)}.pdf`;
+    publishAndAssert(
+      [
+        {
+          id: "emit-planned-short-final-names-commentary",
+          __openclaw: { id: "emit-planned-short-final-names-commentary" },
+          role: "assistant",
+          phase: "commentary",
+          content: [attachmentBlock(longLabel, "c-1")],
+        },
+        {
+          id: "emit-planned-short-final-names-final",
+          __openclaw: { id: "emit-planned-short-final-names-final" },
+          role: "assistant",
+          phase: "final_answer",
+          stopReason: "stop",
+          content: [
+            { type: "text", text: "Done now. The report is ready to review." },
+            ...failureBlocks,
+            attachmentBlock("a.pdf", "f-1"),
+            attachmentBlock("b.pdf", "f-2"),
+            attachmentBlock("budget.pdf", "f-3"),
+            attachmentBlock(longLabel, "f-4"),
+          ],
+        },
+      ],
+      ["a.pdf", "b.pdf", "budget.pdf"],
+      "+3 attached files",
+      "Done now. The report is ready to",
+    );
+  });
+
+  it("emits all three short filenames for a standalone reply without reserving +3 attached files first", async () => {
+    const { failureBlocks, attachmentBlock, publishAndAssert } = await createFilenameBudgetFixture(
+      "standalone-short-final-names",
+    );
+    const longLabel = `${"c".repeat(56)}.pdf`;
+    publishAndAssert(
+      [
+        {
+          id: "standalone-short-final-names-final",
+          __openclaw: { id: "standalone-short-final-names-final" },
+          role: "assistant",
+          stopReason: "stop",
+          content: [
+            { type: "text", text: "Done now. The report is ready to review." },
+            ...failureBlocks,
+            attachmentBlock("a.pdf", "s-1"),
+            attachmentBlock("b.pdf", "s-2"),
+            attachmentBlock("budget.pdf", "s-3"),
+            attachmentBlock(longLabel, "s-4"),
+          ],
+        },
+      ],
+      ["a.pdf", "b.pdf", "budget.pdf"],
+      "+3 attached files",
+      "Done now. The report is ready to",
+    );
+  });
+
+  it("announces a managed Gateway delivery even after 66 newer messages push the provisional row past the tail window", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "deep-managed-base",
+      __openclaw: { id: "deep-managed-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:deep-managed-tail",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "deep managed delivery live region",
+    );
+    expect(region.textContent).toBe("");
+
+    const provisionalManaged = {
+      id: "deep-managed-row",
+      __openclaw: { id: "deep-managed-row" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "MEDIA:/managed/outbound/deep-managed.png" }],
+    };
+    setMessages([savedBase, provisionalManaged]);
+    flush();
+    expect(region.textContent).toBe("");
+
+    const fillerMessages = Array.from({ length: 66 }, (_, index) => ({
+      id: `deep-managed-filler-${index}`,
+      __openclaw: { id: `deep-managed-filler-${index}` },
+      role: index % 2 === 0 ? "user" : "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: `Follow-up ${index}.` }],
+    }));
+    setMessages([savedBase, provisionalManaged, ...fillerMessages]);
+    flush();
+    expect(region.textContent).toBe("Follow-up 65.");
+
+    const deliveredManaged = {
+      id: "deep-managed-row",
+      __openclaw: { id: "deep-managed-row" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        {
+          type: "image",
+          alt: "deep-managed.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Adeep-managed-tail/dm-1/full",
+        },
+      ],
+    };
+    setMessages([savedBase, deliveredManaged, ...fillerMessages]);
+    flush();
+    expect(region.textContent).toBe("deep-managed.png");
+    host.remove();
+  });
+
+  it("retains a pending managed Gateway delivery arrived during Find across 66 newer messages after Find closes", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "find-deep-managed-base",
+      __openclaw: { id: "find-deep-managed-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const [announce, setAnnounce] = createSignal(true);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:find-deep-managed-tail",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+      announceTranscript: { enumerable: true, configurable: true, get: () => announce() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "find deep managed delivery live region",
+    );
+    expect(region.textContent).toBe("");
+
+    // Open Find (mute announcements), then receive a provisional captioned reply with a managed
+    // MEDIA directive.
+    setAnnounce(false);
+    flush();
+    const provisionalManaged = {
+      id: "find-deep-managed-row",
+      __openclaw: { id: "find-deep-managed-row" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        { type: "text", text: "Your report.\nMEDIA:/managed/outbound/find-deep-managed.png" },
+      ],
+    };
+    setMessages([savedBase, provisionalManaged]);
+    flush();
+    expect(region.textContent).toBe("");
+
+    // Close Find; the muted caption stays quiet.
+    setAnnounce(true);
+    flush();
+    expect(region.textContent).toBe("");
+
+    // Append 66 newer messages pushing the provisional row past the 64-message tail window.
+    const fillerMessages = Array.from({ length: 66 }, (_, index) => ({
+      id: `find-deep-managed-filler-${index}`,
+      __openclaw: { id: `find-deep-managed-filler-${index}` },
+      role: index % 2 === 0 ? "user" : "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: `Follow-up ${index}.` }],
+    }));
+    setMessages([savedBase, provisionalManaged, ...fillerMessages]);
+    flush();
+    expect(region.textContent).toBe("Follow-up 65.");
+
+    // Gateway replaces the provisional row under the same ID with the delivered image.
+    const deliveredManaged = {
+      id: "find-deep-managed-row",
+      __openclaw: { id: "find-deep-managed-row" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        { type: "text", text: "Your report." },
+        {
+          type: "image",
+          alt: "find-deep-managed.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Afind-deep-managed-tail/fdm-1/full",
+        },
+      ],
+    };
+    setMessages([savedBase, deliveredManaged, ...fillerMessages]);
+    flush();
+    expect(region.textContent).toBe("find-deep-managed.png");
+    host.remove();
+  });
+
+  it("retries an unspoken delivered filename from an earlier primary reply when a separate reply arrives with room", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "primary-overflow-retry-base",
+      __openclaw: { id: "primary-overflow-retry-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:primary-overflow-retry",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "primary overflow retry live region",
+    );
+    expect(region.textContent).toBe("");
+
+    const suffix = ": Not sent. File not found. Check the path and try again.";
+    const fail500Label = "f".repeat(500 - suffix.length);
+    const firstReply = {
+      id: "primary-overflow-retry-first",
+      __openclaw: { id: "primary-overflow-retry-first" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail500Label, code: "file-not-found" },
+        },
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Aprimary-overflow-retry/r-1/full",
+        },
+      ],
+    };
+    setMessages([savedBase, firstReply]);
+    flush();
+    expect(region.textContent).toBe(`${fail500Label}${suffix}`);
+
+    // A separate newer reply arrives while firstReply stays unchanged: both "Done." and the
+    // previously unspoken "report.png" are announced.
+    const secondReply = {
+      id: "primary-overflow-retry-second",
+      __openclaw: { id: "primary-overflow-retry-second" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Done." }],
+    };
+    setMessages([savedBase, firstReply, secondReply]);
+    flush();
+    expect(region.textContent).toBe("Done. report.png");
+    host.remove();
+  });
+
+  it("announces a newly delivered attachment at the start of a 65-message history delta alongside the newest reply", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "large-delta-attachment-base",
+      __openclaw: { id: "large-delta-attachment-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:large-delta-attachment",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "large delta attachment live region",
+    );
+    expect(region.textContent).toBe("");
+
+    const deliveredReport = {
+      id: "large-delta-report",
+      __openclaw: { id: "large-delta-report" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Alarge-delta-attachment/r-1/full",
+        },
+      ],
+    };
+    const newerRows = Array.from({ length: 64 }, (_, index) => ({
+      id: `large-delta-newer-${index}`,
+      __openclaw: { id: `large-delta-newer-${index}` },
+      role: index % 2 === 0 ? "user" : "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: `Reply ${index}.` }],
+    }));
+    setMessages([savedBase, deliveredReport, ...newerRows]);
+    flush();
+    expect(region.textContent).toBe("Reply 63. report.png");
+    host.remove();
+  });
+
+  it("retries an unspoken delivered filename for a row using a projected identity when a newer reply arrives", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "projected-overflow-retry-base",
+      __openclaw: { id: "projected-overflow-retry-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:projected-overflow-retry",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "projected overflow retry live region",
+    );
+    expect(region.textContent).toBe("");
+
+    const suffix = ": Not sent. File not found. Check the path and try again.";
+    const fail500Label = "f".repeat(500 - suffix.length);
+    // Row without a unique source ID (shares savedBase's ID, so it receives a :projection: key)
+    // carrying a short caption, report.png, and a 500-unit failure.
+    const projectedFirstReply = {
+      id: "projected-overflow-retry-base",
+      __openclaw: { id: "projected-overflow-retry-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        { type: "text", text: "See report." },
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail500Label, code: "file-not-found" },
+        },
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Aprojected-overflow-retry/r-1/full",
+        },
+      ],
+    };
+    setMessages([savedBase, projectedFirstReply]);
+    flush();
+    expect(region.textContent).toBe(`${fail500Label}${suffix}`);
+
+    // Full chat.history snapshot refresh returning brand-new message objects (not reusing
+    // projectedFirstReply's object reference) alongside a newer reply: announces the newer reply,
+    // the unspoken filename, AND the unspoken short caption.
+    const refreshedSavedBase = {
+      id: "projected-overflow-retry-base",
+      __openclaw: { id: "projected-overflow-retry-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const refreshedProjectedFirstReply = {
+      id: "projected-overflow-retry-base",
+      __openclaw: { id: "projected-overflow-retry-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        { type: "text", text: "See report." },
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail500Label, code: "file-not-found" },
+        },
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Aprojected-overflow-retry/r-1/full",
+        },
+      ],
+    };
+    const secondReply = {
+      id: "projected-overflow-retry-second",
+      __openclaw: { id: "projected-overflow-retry-second" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Done." }],
+    };
+    setMessages([refreshedSavedBase, refreshedProjectedFirstReply, secondReply]);
+    flush();
+    expect(region.textContent).toBe("Done. report.png See report.");
+    host.remove();
+  });
+
+  it("keeps newly arrived deliveries on a pending projected row quiet during Find while still announcing the pre-existing pending filename after Find closes", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const makeBase = () => ({
+      id: "projected-find-muted-base",
+      __openclaw: { id: "projected-find-muted-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    });
+    const suffix = ": Not sent. File not found. Check the path and try again.";
+    const fail500Label = "f".repeat(500 - suffix.length);
+    const makeProjectedRow = (withSummary: boolean) => ({
+      id: "projected-find-muted-base",
+      __openclaw: { id: "projected-find-muted-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        {
+          type: "attachment_error",
+          attachment: { kind: "document", label: fail500Label, code: "file-not-found" },
+        },
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Aprojected-find-muted/r-1/full",
+        },
+        ...(withSummary
+          ? [
+              {
+                type: "attachment",
+                attachment: {
+                  kind: "document",
+                  label: "summary.pdf",
+                  url: "/api/chat/media/outgoing/agent%3Amain%3Aprojected-find-muted/s-1/full",
+                },
+              },
+            ]
+          : []),
+      ],
+    });
+    const [messages, setMessages] = createSignal<unknown[]>([makeBase()]);
+    const [announce, setAnnounce] = createSignal(true);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:projected-find-muted",
+      selectedSession: undefined,
+      transcript,
+      messages: [makeBase()],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+      announceTranscript: { enumerable: true, configurable: true, get: () => announce() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "projected find muted live region",
+    );
+    expect(region.textContent).toBe("");
+
+    // 1) Repeated-ID row emits its 500-unit failure while report.png waits for space.
+    setMessages([makeBase(), makeProjectedRow(false)]);
+    flush();
+    expect(region.textContent).toBe(`${fail500Label}${suffix}`);
+
+    // 2) Open Find, refresh history with a newer reply AND add summary.pdf to the displaced row.
+    setAnnounce(false);
+    flush();
+    const newerReply = {
+      id: "projected-find-muted-newer",
+      __openclaw: { id: "projected-find-muted-newer" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Done." }],
+    };
+    const refreshedMessages = [makeBase(), makeProjectedRow(true), newerReply];
+    setMessages(refreshedMessages);
+    flush();
+    expect(region.textContent).toBe("");
+
+    // 3) Close Find -> only report.png (which was already pending before Find opened) announces;
+    // summary.pdf and Done. (arrived during Find) stay quiet.
+    setAnnounce(true);
+    flush();
+    expect(region.textContent).toBe("report.png");
+    host.remove();
+  });
+
+  it("announces a delivered file added in place or via full snapshot to an older saved reply beyond 64 newer rows", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const makeSavedOlder = (withSummary: boolean) => ({
+      id: "older-saved-inplace-0",
+      __openclaw: { id: "older-saved-inplace-0" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        { type: "text", text: "Earlier saved reply." },
+        ...(withSummary
+          ? [
+              {
+                type: "attachment",
+                attachment: {
+                  kind: "document",
+                  label: "summary.pdf",
+                  url: "/api/chat/media/outgoing/agent%3Amain%3Aolder-saved-inplace/s-1/full",
+                },
+              },
+            ]
+          : []),
+      ],
+    });
+    const makeNewerRows = () =>
+      Array.from({ length: 65 }, (_, index) => ({
+        id: `older-saved-inplace-newer-${index}`,
+        __openclaw: { id: `older-saved-inplace-newer-${index}` },
+        role: index % 2 === 0 ? "user" : "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `Saved follow-up ${index}.` }],
+      }));
+
+    const initialOlder = makeSavedOlder(false);
+    const initialNewer = makeNewerRows();
+    const [messages, setMessages] = createSignal<unknown[]>([initialOlder, ...initialNewer]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:older-saved-inplace",
+      selectedSession: undefined,
+      transcript,
+      messages: [initialOlder, ...initialNewer],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "older saved in-place delivery live region",
+    );
+    expect(region.textContent).toBe("");
+
+    // 1) In-place replacement at index 0 adds summary.pdf under the existing ID.
+    const updatedOlder = makeSavedOlder(true);
+    setMessages([updatedOlder, ...initialNewer]);
+    flush();
+    expect(region.textContent).toBe("summary.pdf");
+
+    // 2) Full chat.history snapshot refresh with fresh objects adds appendix.pdf to row 0 while
+    // leaving all 65 newer rows unchanged -> only appendix.pdf announces (no replay).
+    const snapshotOlder = {
+      ...makeSavedOlder(true),
+      content: [
+        ...makeSavedOlder(true).content,
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "appendix.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Aolder-saved-inplace/a-1/full",
+          },
+        },
+      ],
+    };
+    setMessages([snapshotOlder, ...makeNewerRows()]);
+    flush();
+    expect(region.textContent).toBe("appendix.pdf");
+    host.remove();
+  });
+
+  it("announces a workspace preview added to an older saved reply beyond 64 newer rows once its metadata resolves", async () => {
+    const {
+      makeIsolatedChatProps,
+      renderChatPropsInto,
+      loadAssistantAttachmentAvailability,
+      resolveAssistantAttachmentAvailability,
+    } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const previewPath = "/workspace/older-saved-preview/project.png";
+    let resolvePreviewFetch: ((response: Response) => void) | undefined;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvePreviewFetch = resolve;
+        }),
+    );
+    try {
+      const initialOlder = {
+        id: "older-saved-preview-0",
+        __openclaw: { id: "older-saved-preview-0" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Earlier saved reply." }],
+      };
+      const newerRows = Array.from({ length: 65 }, (_, index) => ({
+        id: `older-saved-preview-newer-${index}`,
+        __openclaw: { id: `older-saved-preview-newer-${index}` },
+        role: index % 2 === 0 ? "user" : "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `Saved follow-up ${index}.` }],
+      }));
+      const [messages, setMessages] = createSignal<unknown[]>([initialOlder, ...newerRows]);
+      const props = makeIsolatedChatProps({
+        sessionKey: "agent:main:older-saved-preview",
+        selectedSession: undefined,
+        transcript,
+        messages: [initialOlder, ...newerRows],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(props, {
+        messages: { enumerable: true, configurable: true, get: () => messages() },
+      });
+      renderChatPropsInto(host, props);
+      await waitForElement(host, ".chat-virtual-row");
+      const region = expectDefined(
+        host.querySelector(".chat-transcript-announcement"),
+        "older saved workspace preview live region",
+      );
+      expect(region.textContent).toBe("");
+
+      // Replace older row 0 in place to introduce a pending workspace preview while meta=1 is held.
+      const previewOpts = {
+        sessionKey: "agent:main:older-saved-preview",
+        agentId: "main",
+        messageId: "older-saved-preview-0",
+      };
+      const updatedOlder = {
+        ...initialOlder,
+        content: [{ type: "text", text: `Earlier saved reply.\nMEDIA:${previewPath}` }],
+      };
+      setMessages([updatedOlder, ...newerRows]);
+      resolveAssistantAttachmentAvailability(previewPath, previewOpts);
+      flush();
+      expect(region.textContent).toBe("");
+
+      // Resolve metadata -> targeted settlement announces project.png without replaying prose.
+      resolvePreviewFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(previewPath, previewOpts);
+      flush();
+      expect(region.textContent).toBe("project.png");
+      host.remove();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("keeps an unresolved saved workspace preview beyond 64 rows quiet after Find adds another pending preview", async () => {
+    const {
+      makeIsolatedChatProps,
+      renderChatPropsInto,
+      loadAssistantAttachmentAvailability,
+      resolveAssistantAttachmentAvailability,
+    } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedPreviewPath = "/workspace/older-restored-find/project.png";
+    const addedPreviewPath = "/workspace/older-restored-find/added.png";
+    const resolvers = new Map<string, (response: Response) => void>();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      return new Promise<Response>((resolve) => {
+        if (url.includes("project.png")) {
+          resolvers.set("project.png", resolve);
+        } else if (url.includes("added.png")) {
+          resolvers.set("added.png", resolve);
+        } else {
+          resolve(new Response(JSON.stringify({ available: false }), { status: 404 }));
+        }
+      });
+    });
+    try {
+      const initialOlder = {
+        id: "older-restored-find-0",
+        __openclaw: { id: "older-restored-find-0" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${savedPreviewPath}` }],
+      };
+      const newerRows = Array.from({ length: 65 }, (_, index) => ({
+        id: `older-restored-find-newer-${index}`,
+        __openclaw: { id: `older-restored-find-newer-${index}` },
+        role: index % 2 === 0 ? "user" : "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: `Saved follow-up ${index}.` }],
+      }));
+      const [messages, setMessages] = createSignal<unknown[]>([initialOlder, ...newerRows]);
+      const [announce, setAnnounce] = createSignal(true);
+      const props = makeIsolatedChatProps({
+        sessionKey: "agent:main:older-restored-find",
+        selectedSession: undefined,
+        transcript,
+        messages: [initialOlder, ...newerRows],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(props, {
+        messages: { enumerable: true, configurable: true, get: () => messages() },
+        announceTranscript: { enumerable: true, configurable: true, get: () => announce() },
+      });
+      renderChatPropsInto(host, props);
+      await waitForElement(host, ".chat-virtual-row");
+      const region = expectDefined(
+        host.querySelector(".chat-transcript-announcement"),
+        "older restored find preview live region",
+      );
+      expect(region.textContent).toBe("");
+
+      const previewOpts = {
+        sessionKey: "agent:main:older-restored-find",
+        agentId: "main",
+        messageId: "older-restored-find-0",
+      };
+      resolveAssistantAttachmentAvailability(savedPreviewPath, previewOpts);
+
+      // While Find is open, add another pending preview to the older attachment-only saved row.
+      setAnnounce(false);
+      flush();
+      const updatedOlder = {
+        ...initialOlder,
+        content: [{ type: "text", text: `MEDIA:${savedPreviewPath}\nMEDIA:${addedPreviewPath}` }],
+      };
+      setMessages([updatedOlder, ...newerRows]);
+      resolveAssistantAttachmentAvailability(addedPreviewPath, previewOpts);
+      flush();
+
+      // Close Find and resolve the restored project.png preview -> must stay quiet!
+      setAnnounce(true);
+      flush();
+      resolvers.get("project.png")?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(savedPreviewPath, previewOpts);
+      flush();
+      expect(region.textContent).toBe("");
+      host.remove();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("announces a late in-place delivery on an older repeated-ID row after its caption finished with no pending cues", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "repeated-id-late-delivery",
+      __openclaw: { id: "repeated-id-late-delivery" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:repeated-id-late-delivery",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "repeated-id late delivery live region",
+    );
+    expect(region.textContent).toBe("");
+
+    // 1) Repeated-ID older row announces its caption with no pending cues.
+    const olderRepeated = {
+      id: "repeated-id-late-delivery",
+      __openclaw: { id: "repeated-id-late-delivery" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "First repeated reply." }],
+    };
+    setMessages([savedBase, olderRepeated]);
+    flush();
+    expect(region.textContent).toBe("First repeated reply.");
+
+    // 2) Append a newer reply.
+    const newerReply = {
+      id: "repeated-id-late-delivery-newer",
+      __openclaw: { id: "repeated-id-late-delivery-newer" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Second reply." }],
+    };
+    setMessages([savedBase, olderRepeated, newerReply]);
+    flush();
+    expect(region.textContent).toBe("Second reply.");
+
+    // 3) Deliver summary.pdf in place on the older repeated-ID row -> announces summary.pdf.
+    const olderRepeatedWithPdf = {
+      ...olderRepeated,
+      content: [
+        { type: "text", text: "First repeated reply." },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "summary.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Arepeated-id-late-delivery/s-1/full",
+          },
+        },
+      ],
+    };
+    setMessages([savedBase, olderRepeatedWithPdf, newerReply]);
+    flush();
+    expect(region.textContent).toBe("summary.pdf");
+    host.remove();
+  });
+
+  it("announces a late delivery on a repeated-ID provisional row when replacing its MEDIA directive changes its text digest", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "repeated-id-directive-delivery",
+      __openclaw: { id: "repeated-id-directive-delivery" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:repeated-id-directive-delivery",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "repeated-id directive delivery live region",
+    );
+    expect(region.textContent).toBe("");
+
+    // 1) Provisional repeated-ID row announces its caption while MEDIA directive awaits delivery.
+    const provisionalRepeated = {
+      id: "repeated-id-directive-delivery",
+      __openclaw: { id: "repeated-id-directive-delivery" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        { type: "text", text: "First repeated reply.\nMEDIA:/managed/outbound/summary.pdf" },
+      ],
+    };
+    setMessages([savedBase, provisionalRepeated]);
+    flush();
+    expect(region.textContent).toBe("First repeated reply.");
+
+    // 2) Append a newer reply that stays primary.
+    const newerReply = {
+      id: "repeated-id-directive-delivery-newer",
+      __openclaw: { id: "repeated-id-directive-delivery-newer" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Second reply." }],
+    };
+    setMessages([savedBase, provisionalRepeated, newerReply]);
+    flush();
+    expect(region.textContent).toBe("Second reply.");
+
+    // 3) Delivery replaces the MEDIA directive with the card and revises the caption, changing the
+    // raw text digest -> announces summary.pdf once and leaves the edited caption quiet while
+    // keeping savedBase (which shares the same ID) separate.
+    const deliveredRepeated = {
+      id: "repeated-id-directive-delivery",
+      __openclaw: { id: "repeated-id-directive-delivery" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        { type: "text", text: "First repeated reply, revised." },
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "summary.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Arepeated-id-directive-delivery/s-1/full",
+          },
+        },
+      ],
+    };
+    setMessages([savedBase, deliveredRepeated, newerReply]);
+    flush();
+    expect(region.textContent).toBe("summary.pdf");
+    host.remove();
+  });
+
+  it("announces the first caption added to an earlier attachment-only row pushed beyond 64 newer messages", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "deep-first-caption-base",
+      __openclaw: { id: "deep-first-caption-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:deep-first-caption",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "deep first caption live region",
+    );
+    expect(region.textContent).toBe("");
+
+    const attachmentOnlyRow = {
+      id: "deep-first-caption-row",
+      __openclaw: { id: "deep-first-caption-row" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Adeep-first-caption/r-1/full",
+        },
+      ],
+    };
+    setMessages([savedBase, attachmentOnlyRow]);
+    flush();
+    expect(region.textContent).toBe("report.png");
+
+    // Push attachmentOnlyRow beyond 64 newer messages while a newer reply stays primary.
+    const newerRows = Array.from({ length: 66 }, (_, index) => ({
+      id: `deep-first-caption-newer-${index}`,
+      __openclaw: { id: `deep-first-caption-newer-${index}` },
+      role: index % 2 === 0 ? "user" : "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: `Follow-up ${index}.` }],
+    }));
+    setMessages([savedBase, attachmentOnlyRow, ...newerRows]);
+    flush();
+    expect(region.textContent).toBe("Follow-up 65.");
+
+    // Add first caption "Here is the report." under the original ID beyond the 64-message tail.
+    const captionedRow = {
+      ...attachmentOnlyRow,
+      content: [{ type: "text", text: "Here is the report." }, ...attachmentOnlyRow.content],
+    };
+    setMessages([savedBase, captionedRow, ...newerRows]);
+    flush();
+    expect(region.textContent).toBe("Here is the report.");
+    host.remove();
+  });
+
+  it("announces the first caption on an earlier repeated-ID attachment-only row pushed beyond 64 newer messages while keeping the other repeated-ID entry separate", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const host = createComposerContainer();
+    const transcript = createTestTranscript();
+    const savedBase = {
+      id: "repeated-id-deep-caption-base",
+      __openclaw: { id: "repeated-id-deep-caption-base" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Saved baseline." }],
+    };
+    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+    const props = makeIsolatedChatProps({
+      sessionKey: "agent:main:repeated-id-deep-caption",
+      selectedSession: undefined,
+      transcript,
+      messages: [savedBase],
+      toolMessages: [],
+      queue: [],
+      streamSegments: [],
+    });
+    Object.defineProperties(props, {
+      messages: { enumerable: true, configurable: true, get: () => messages() },
+    });
+    renderChatPropsInto(host, props);
+    await waitForElement(host, ".chat-virtual-row");
+    const region = expectDefined(
+      host.querySelector(".chat-transcript-announcement"),
+      "repeated-id deep caption live region",
+    );
+    expect(region.textContent).toBe("");
+
+    // Two distinct replies share the same ID: an earlier attachment-only reply and a separate reply.
+    const firstRepeatedAttachment = {
+      id: "shared-deep-caption-id",
+      __openclaw: { id: "shared-deep-caption-id" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        {
+          type: "image",
+          alt: "report.png",
+          url: "/api/chat/media/outgoing/agent%3Amain%3Arepeated-id-deep-caption/r-1/full",
+        },
+      ],
+    };
+    const secondRepeatedReply = {
+      id: "shared-deep-caption-id",
+      __openclaw: { id: "shared-deep-caption-id" },
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Separate repeated reply." }],
+    };
+    setMessages([savedBase, firstRepeatedAttachment]);
+    flush();
+    expect(region.textContent).toBe("report.png");
+
+    setMessages([savedBase, firstRepeatedAttachment, secondRepeatedReply]);
+    flush();
+    expect(region.textContent).toBe("Separate repeated reply.");
+
+    // Push firstRepeatedAttachment beyond 64 newer messages while a newer reply stays primary.
+    const newerRows = Array.from({ length: 66 }, (_, index) => ({
+      id: `repeated-id-deep-newer-${index}`,
+      __openclaw: { id: `repeated-id-deep-newer-${index}` },
+      role: index % 2 === 0 ? "user" : "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: `Follow-up ${index}.` }],
+    }));
+    setMessages([savedBase, firstRepeatedAttachment, secondRepeatedReply, ...newerRows]);
+    flush();
+    expect(region.textContent).toBe("Follow-up 65.");
+
+    // Add first caption "Here is the report." to the earlier repeated-ID attachment-only row ->
+    // announces "Here is the report." without replaying report.png or "Separate repeated reply.".
+    const captionedRepeated = {
+      ...firstRepeatedAttachment,
+      content: [{ type: "text", text: "Here is the report." }, ...firstRepeatedAttachment.content],
+    };
+    setMessages([savedBase, captionedRepeated, secondRepeatedReply, ...newerRows]);
+    flush();
+    expect(region.textContent).toBe("Here is the report.");
+
+    // Updating the other distinct repeated-ID entry remains completely separate.
+    const updatedSecondRepeated = {
+      ...secondRepeatedReply,
+      content: [
+        ...secondRepeatedReply.content,
+        {
+          type: "attachment",
+          attachment: {
+            kind: "document",
+            label: "notes.pdf",
+            url: "/api/chat/media/outgoing/agent%3Amain%3Arepeated-id-deep-caption/n-1/full",
+          },
+        },
+      ],
+    };
+    setMessages([savedBase, captionedRepeated, updatedSecondRepeated, ...newerRows]);
+    flush();
+    expect(region.textContent).toBe("notes.pdf");
+    host.remove();
+  });
+
+  it("reconciles an earlier pending workspace preview settlement when the earlier reply has no Gateway message ID", async () => {
+    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+    const { loadAssistantAttachmentAvailability, resolveAssistantAttachmentAvailability } =
+      await import("./components/chat-message-attachment-availability.ts");
+    let resolvePreviewFetch: ((response: Response) => void) | undefined;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvePreviewFetch = resolve;
+        }),
+    );
+    const host = createComposerContainer();
+    try {
+      const transcript = createTestTranscript();
+      const savedBase = {
+        id: "untargeted-settlement-base",
+        __openclaw: { id: "untargeted-settlement-base" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Saved baseline." }],
+      };
+      const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+      const props = makeIsolatedChatProps({
+        sessionKey: "agent:main:untargeted-settlement",
+        selectedSession: undefined,
+        transcript,
+        messages: [savedBase],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(props, {
+        messages: { enumerable: true, configurable: true, get: () => messages() },
+      });
+      renderChatPropsInto(host, props);
+      await waitForElement(host, ".chat-virtual-row");
+      const region = expectDefined(
+        host.querySelector(".chat-transcript-announcement"),
+        "untargeted settlement live region",
+      );
+      expect(region.textContent).toBe("");
+
+      // Live reply WITHOUT a Gateway message ID renders a pending workspace preview project.png.
+      const workspaceProjectImage = "/workspace/.openclaw/tmp/proof/untargeted-project.png";
+      const earlierWithoutId = {
+        role: "assistant",
+        provider: "openclaw",
+        model: "gateway-injected",
+        stopReason: "stop",
+        content: [{ type: "text", text: `MEDIA:${workspaceProjectImage}` }],
+      };
+      const newerReply = {
+        id: "untargeted-settlement-newer",
+        __openclaw: { id: "untargeted-settlement-newer" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Newer primary reply." }],
+      };
+      setMessages([savedBase, earlierWithoutId]);
+      const previewOpts = {
+        sessionKey: "agent:main:untargeted-settlement",
+        agentId: "main",
+      };
+      resolveAssistantAttachmentAvailability(workspaceProjectImage, previewOpts);
+      flush();
+      expect(region.textContent).toBe("");
+
+      // Newer reply becomes primary while untargeted-project.png is still loading.
+      setMessages([savedBase, earlierWithoutId, newerReply]);
+      flush();
+      expect(region.textContent).toBe("Newer primary reply.");
+
+      // Metadata settles without a messageId -> pending-row reconciliation announces untargeted-project.png.
+      resolvePreviewFetch?.(
+        new Response(JSON.stringify({ available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await loadAssistantAttachmentAvailability(workspaceProjectImage, previewOpts);
+      flush();
+      expect(region.textContent).toBe("untargeted-project.png");
+    } finally {
+      fetchSpy.mockRestore();
+      host.remove();
+    }
+  });
 });
 
 describe("chat composer workbench", () => {
