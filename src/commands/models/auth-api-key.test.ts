@@ -21,6 +21,7 @@ import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/pro
 import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-override.js";
 import * as authStoreRuntime from "../../agents/auth-profiles/store-runtime.js";
 import type { ApiKeyCredential, AuthProfileCredential } from "../../agents/auth-profiles/types.js";
+import { resolveProviderEntryApiKeyProfileReference } from "../../agents/model-auth-provider-config.js";
 import { registerRuntimeConfigWriteListener } from "../../config/runtime-snapshot.js";
 import {
   getRuntimeConfigWriteApplication,
@@ -312,6 +313,7 @@ describe("provider alias API-key updates", () => {
   it.each([
     { provider: "minimax-cn", stored: "minimax" },
     { provider: "minimax", stored: "minimax-cn" },
+    { provider: "minimax-cn", stored: "minimax-cn" },
   ])("updates $stored:manual in place via $provider", async ({ provider, stored }) => {
     const profileId = `${stored}:manual`;
     writeConfig({
@@ -319,39 +321,56 @@ describe("provider alias API-key updates", () => {
       auth: { profiles: { [profileId]: { provider: stored, mode: "api_key" } } },
       agents: { defaults: { modelPolicy: { allow: ["other/*"] } } },
     });
-    await replaceCredential(profileId, keyCredential("old-key", stored), "writer");
+    const metadata = {
+      copyToAgents: false,
+      displayName: "Saved alias",
+      email: "saved@example.test",
+    };
+    await replaceCredential(
+      profileId,
+      { ...keyCredential("old-key", stored), ...metadata },
+      "writer",
+    );
 
     expect(await save("new-key", undefined, { provider })).toMatchObject({ profileId });
 
-    expect(profiles()).toEqual({ [profileId]: keyCredential("new-key", "minimax") });
+    expect(profiles()).toEqual({
+      [profileId]: { ...keyCredential("new-key", stored), ...metadata },
+    });
     const cfg = await readConfig();
-    expect(cfg.auth?.profiles?.[profileId]).toEqual({ provider: "minimax", mode: "api_key" });
+    expect(cfg.auth?.profiles?.[profileId]).toEqual({ provider: stored, mode: "api_key" });
     expect(cfg.agents?.defaults?.modelPolicy?.allow).toEqual(["other/*", `${provider}/*`]);
   });
 
   it.each([
-    { provider: "minimax-cn", canonical: "minimax", baseUrl: connection.baseUrl },
-    { provider: "arcee", canonical: "openrouter", baseUrl: "https://openrouter.ai/api/v1" },
+    { provider: "minimax-cn", stored: "minimax", baseUrl: connection.baseUrl },
+    { provider: "arcee", stored: "arcee", baseUrl: "https://openrouter.ai/api/v1" },
+    { provider: "arcee", stored: "openrouter", baseUrl: "https://openrouter.ai/api/v1" },
   ])(
-    "keeps the $provider connection bound to $canonical:manual",
-    async ({ provider, canonical, baseUrl }) => {
-      const profileId = `${canonical}:manual`;
+    "keeps the $provider connection bound to $stored:manual",
+    async ({ provider, stored, baseUrl }) => {
+      const profileId = `${stored}:manual`;
       const binding = { baseUrl, models: [], apiKey: profileId };
       writeConfig({
         plugins: { allow: ["minimax", "arcee", "openrouter"] },
         models: { providers: { [provider]: binding } },
       });
-      await replaceCredential(profileId, keyCredential("old-key", canonical));
+      await replaceCredential(profileId, keyCredential("old-key", stored));
 
       expect(await save("new-key", undefined, { provider })).toMatchObject({ profileId });
 
-      expect(savedProfile(profileId, null)).toEqual(keyCredential("new-key", canonical));
+      expect(savedProfile(profileId, null)).toEqual(keyCredential("new-key", stored));
       const cfg = await readConfig();
       expect(cfg.models?.providers?.[provider]).toEqual(binding);
-      expect(cfg.auth?.profiles?.[profileId]).toEqual({ provider: canonical, mode: "api_key" });
+      expect(cfg.auth?.profiles?.[profileId]).toEqual({ provider: stored, mode: "api_key" });
       const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir("writer"));
-      for (const id of [provider, canonical]) {
-        expect(resolveAuthProfileOrder({ cfg, store, provider: id })).toEqual([profileId]);
+      expect(resolveProviderEntryApiKeyProfileReference({ cfg, store, provider })).toMatchObject({
+        kind: "profile",
+        profileId,
+      });
+      if (provider !== stored) {
+        expect(resolveAuthProfileOrder({ cfg, store, provider })).toEqual([profileId]);
+        expect(resolveAuthProfileOrder({ cfg, store, provider: stored })).toEqual([profileId]);
       }
     },
   );

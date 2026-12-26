@@ -20,7 +20,10 @@ import {
   isAgentKeyProfileId,
   resolveDefaultTokenProfileId,
 } from "../../agents/auth-profiles/identity.js";
-import { isStoredCredentialCompatibleWithAuthProvider, resolveAuthProfileOrderWithMetadata } from "../../agents/auth-profiles/order.js";
+import {
+  isStoredCredentialCompatibleWithAuthProvider,
+  resolveAuthProfileOrderWithMetadata,
+} from "../../agents/auth-profiles/order.js";
 import { resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
 import { isSharedAuthProfileWrite } from "../../agents/auth-profiles/shared-store-bootstrap.js";
@@ -113,7 +116,6 @@ export async function saveModelProviderApiKey(params: {
     throw new Error(validationError);
   }
   const config = params.config ?? (await loadValidConfigSnapshotOrThrow()).runtimeConfig;
-  const authProvider = resolveProviderIdForAuth(provider, { config });
   const validateCurrentCredential = (existing: AuthProfileCredential | undefined) => {
     if (existing?.type === "api_key" && existing.keyRef) {
       throw new Error(
@@ -123,11 +125,12 @@ export async function saveModelProviderApiKey(params: {
     if (
       existing &&
       (existing.type !== "api_key" ||
-        !isStoredCredentialCompatibleWithAuthProvider({
-          cfg: config,
-          provider,
-          credential: existing,
-        }))
+        (normalizeProviderId(existing.provider) !== provider &&
+          !isStoredCredentialCompatibleWithAuthProvider({
+            cfg: config,
+            provider,
+            credential: existing,
+          })))
     ) {
       throw new Error(
         "The API-key profile belongs to another sign-in. Manage that saved sign-in first.",
@@ -233,6 +236,8 @@ export async function saveModelProviderApiKey(params: {
       : accounts.hasExplicitOrder ||
         (saved !== undefined && accounts.profileIds.every((id) => id === existingId)));
   const profileId = agentKey && !keepsId ? `${provider}:agent-key-${randomUUID()}` : existingId;
+  const authProvider =
+    store.profiles[profileId]?.provider ?? resolveProviderIdForAuth(provider, { config });
   const agentDir = agentKey ? params.agentDir : ownerDir;
   const replacesOwnKey = hasOwnStore && saved !== undefined && ownerDir !== undefined;
   const listProfile = (cfg: OpenClawConfig) =>
@@ -267,6 +272,11 @@ export async function saveModelProviderApiKey(params: {
     params.assertCurrent?.();
     validateSharedBinding();
     validateCurrentCredential(existing);
+    if (existing && normalizeProviderId(existing.provider) !== normalizeProviderId(authProvider)) {
+      throw new Error(
+        "The saved provider changed during the key update. Reopen the connection and try again.",
+      );
+    }
   };
   const withCurrentCredentials = async <T>(operation: () => T | Promise<T>): Promise<T> => {
     for (;;) {
