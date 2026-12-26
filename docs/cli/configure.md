@@ -40,6 +40,7 @@ You first choose where the Gateway runs. Remote mode saves only the connection. 
 - Token auth needs a token before you install the service. If the token is a SecretRef that cannot be resolved, the installation stops and explains the fix.
 - If both `gateway.auth.token` and `gateway.auth.password` are set, set `gateway.auth.mode` first.
 - **Reinstall** keeps the current service until the new one is ready.
+- If you enter a port other than the suggested one, an install or **Reinstall** also saves it as `gateway.port` once the installed service is set to use it. The Gateway may restart once after that. **Restart** and **Skip** do not save it. Other commands still use `OPENCLAW_GATEWAY_PORT` first.
 - If the Gateway is not detected afterward, run `openclaw health`.
 
 ## Model section

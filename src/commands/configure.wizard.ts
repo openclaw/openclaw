@@ -15,6 +15,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createChannelSetupHooks, setupChannels } from "../flows/channel-setup.js";
 import { validateGatewayPortInput } from "../gateway/gateway-config-prompts.shared.js";
 import { resolveGatewayProbeAuthSafeWithSecretInputs } from "../gateway/probe-auth.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { canAccess } from "../infra/path-existence.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
 import { formatWindowsGatewayFirewallGuidance } from "../infra/windows-gateway-firewall-diagnostics.js";
@@ -428,6 +429,30 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       logConfigUpdated(runtime);
     };
 
+    const saveDaemonPort = async () => {
+      const previousConfig = nextConfig;
+      nextConfig = { ...nextConfig, gateway: { ...nextConfig.gateway, port: gatewayPort } };
+      hasPendingConfig = true;
+      try {
+        await persistPendingConfig();
+      } catch (error) {
+        nextConfig = previousConfig;
+        hasPendingConfig = false;
+        note(
+          `The service uses port ${gatewayPort}, but gateway.port was not saved, so other commands may not find it. ${formatErrorMessage(error)}`,
+          "Gateway",
+        );
+        return;
+      }
+      const activePort = resolveGatewayPort(nextConfig);
+      if (activePort !== gatewayPort) {
+        note(
+          `OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${gatewayPort} so other commands find this Gateway.`,
+          "Gateway",
+        );
+      }
+    };
+
     const configureWorkspace = async () => {
       const target = await resolveSetupTarget();
       const workspaceInput = await prompts.text({
@@ -552,7 +577,11 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           });
           gatewayPort = parseTcpPort(portInput) ?? gatewayPort;
         }
-        daemonSetupOutcome = await maybeInstallDaemon({ port: gatewayPort });
+        const isNewPort = !didConfigureGateway && gatewayPort !== resolveGatewayPort(nextConfig);
+        daemonSetupOutcome = await maybeInstallDaemon({
+          port: gatewayPort,
+          savePort: isNewPort ? saveDaemonPort : undefined,
+        });
       },
       health: async () => {
         healthCheckOutcome = await runGatewayHealthCheck({

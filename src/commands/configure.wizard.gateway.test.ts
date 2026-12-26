@@ -4,6 +4,7 @@ import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import type { WizardSection } from "./configure.shared.js";
 import {
+  EMPTY_CONFIG_SNAPSHOT,
   queueWizardTestPrompts as queueWizardPrompts,
   runConfigureWizard,
   setupWizardTestDefaults,
@@ -97,6 +98,70 @@ it("commits every interactive section before running the next section", async ()
 
   expect(events).toEqual(["model", "commit", "gateway", "commit", "channels", "commit"]);
   expect(mocks.writeConfigFile).toHaveBeenCalledTimes(3);
+});
+
+it("saves a new Daemon port and lets a later Gateway section change it back", async () => {
+  setupBaseWizardState({ gateway: { mode: "local", port: 18789 } });
+  mocks.resolveGatewayPort.mockImplementation(
+    (cfg?: OpenClawConfig) => cfg?.gateway?.port ?? 18789,
+  );
+  mocks.writeConfigFile.mockImplementation(async (config) => {
+    mocks.readConfigFileSnapshot.mockResolvedValue({ ...EMPTY_CONFIG_SNAPSHOT, config });
+  });
+  queueWizardPrompts({
+    select: ["local", "daemon", "daemon", "gateway", "__continue"],
+    confirm: [],
+    text: "19500",
+  });
+  maybeInstallDaemon.mockImplementation(async ({ savePort }) => {
+    await savePort?.();
+    return "succeeded";
+  });
+  mocks.promptGatewayConfig.mockImplementationOnce(async (config: OpenClawConfig) => ({
+    config: { ...config, gateway: { ...config.gateway, port: 18789 } },
+    port: 18789,
+  }));
+
+  await configure();
+
+  expect(maybeInstallDaemon.mock.calls).toEqual([
+    [{ port: 19500, savePort: expect.any(Function) }],
+    [{ port: 19500 }],
+  ]);
+  expect(mocks.writeConfigFile.mock.calls.map(([config]) => config.gateway?.port)).toEqual([
+    19500, 18789,
+  ]);
+});
+
+it("keeps the installed service when its new port cannot be saved", async () => {
+  localGateway();
+  queueWizardPrompts({ select: ["local"], confirm: [], text: "19500" });
+  mocks.writeConfigFile.mockRejectedValueOnce(new Error("config is read-only"));
+  maybeInstallDaemon.mockImplementationOnce(async ({ savePort }) => {
+    await savePort?.();
+    return "succeeded";
+  });
+
+  await configure(["daemon"]);
+
+  expect(noted("Gateway")).toContain("gateway.port was not saved");
+  expect(noted("Gateway")).toContain("config is read-only");
+  expect(mocks.clackOutro).toHaveBeenCalledWith("Daemon setup completed.");
+});
+
+it("says when OPENCLAW_GATEWAY_PORT overrides the saved Daemon port", async () => {
+  localGateway();
+  mocks.resolveGatewayPort.mockReturnValue(19001);
+  queueWizardPrompts({ select: ["local"], confirm: [], text: "19500" });
+  maybeInstallDaemon.mockImplementationOnce(async ({ savePort }) => {
+    await savePort?.();
+    return "succeeded";
+  });
+
+  await configure(["daemon"]);
+
+  expect(written().gateway?.port).toBe(19500);
+  expect(noted("Gateway")).toContain("OPENCLAW_GATEWAY_PORT currently selects port 19001");
 });
 
 it.each([

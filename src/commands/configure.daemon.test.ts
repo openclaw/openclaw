@@ -271,3 +271,46 @@ it("carries installed pin intent through setup", async () => {
   });
   expect(select).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  { service: "uses it", args: ["--port", "29890"], saved: 1 },
+  { service: "keeps an overridden port", args: ["--port", "18790"], saved: 0 },
+  { service: "takes its port from the environment", args: [], saved: 0 },
+  { service: "cannot be read", args: undefined, saved: 0 },
+])("saves a new port $saved times when the installed service $service", async ({ args, saved }) => {
+  const savePort = vi.fn(async () => {});
+  service.install.mockImplementationOnce(async () => {
+    expect(savePort).not.toHaveBeenCalled();
+    if (args) {
+      service.readCommand.mockResolvedValue({
+        programArguments: ["openclaw", "gateway", "run", ...args],
+      });
+    } else {
+      service.readCommand.mockRejectedValue(new Error("unreadable"));
+    }
+  });
+
+  expect(await maybeInstallDaemon({ port: 29890, savePort })).toBe("succeeded");
+  expect(service.readCommand).toHaveBeenLastCalledWith(process.env, { requireEffective: true });
+  expect(savePort).toHaveBeenCalledTimes(saved);
+});
+
+it("saves a new port on Reinstall, but not on Restart, Skip or a failed install", async () => {
+  const savePort = vi.fn(async () => {});
+  service.isLoaded.mockResolvedValue(true);
+  service.readCommand.mockResolvedValue({
+    programArguments: ["openclaw", "gateway", "run", "--port", "29890"],
+  });
+  for (const action of ["restart", "skip"]) {
+    select.mockResolvedValueOnce(action);
+    await maybeInstallDaemon({ port: 29890, savePort });
+  }
+  reinstall();
+  service.install.mockRejectedValueOnce(new Error("start failed"));
+  expect(await maybeInstallDaemon({ port: 29890, savePort })).toBe("failed");
+  expectUncalled(savePort);
+
+  reinstall();
+  expect(await maybeInstallDaemon({ port: 29890, savePort })).toBe("succeeded");
+  expect(savePort).toHaveBeenCalledOnce();
+});
