@@ -1,3 +1,5 @@
+import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
+import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports";
 import { expectDefined } from "@openclaw/normalization-core";
 import {
   AssistantMessageEventStream,
@@ -7,6 +9,16 @@ import {
 } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { onTestFinished, expect, it, vi } from "vitest";
+import {
+  captureToolLoop,
+  makeTool,
+} from "../../packages/agent-core/src/agent-loop.test-support.js";
+import {
+  completedResponse,
+  outputItem,
+  wireCall,
+  wireMessage,
+} from "../../packages/ai/src/transports/openai-stream-cases.test-support.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import * as agentEvents from "../infra/agent-events.js";
 import type { AssistantHistoryMessage, HistoryUsage } from "../llm/types.js";
@@ -281,6 +293,86 @@ it.each(["error", "stop"] as const)(
   },
 );
 
+it.each(["streamed", "recovered"])(
+  "counts %s text before an async tool only on the response tail",
+  async (arrival) => {
+    const model = makeProviderModelFixture<"openai-responses">({
+      id: "gpt-6-astra",
+      provider: "openai",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      cost: { input: 10, cacheRead: 1, cacheWrite: 12.5, output: 50 },
+    });
+    const text = { ...wireMessage("msg_progress", "Checking."), phase: "commentary" };
+    const call = { ...wireCall("lookup", "lookup"), status: "completed", async: true };
+    const events = [
+      ...(arrival === "streamed"
+        ? [
+            outputItem("added", { ...text, status: "in_progress", content: [] }),
+            outputItem("done", text),
+            outputItem("added", { ...call, status: "in_progress", arguments: "" }, 1),
+            outputItem("done", call, 1),
+          ]
+        : []),
+      completedResponse("resp_lookup", [text, call], {
+        model: model.id,
+        object: "response",
+        end_turn: false,
+        usage: {
+          input_tokens: 1200,
+          input_tokens_details: { cached_tokens: 1024, cache_write_tokens: 0 },
+          output_tokens: 50,
+          output_tokens_details: { reasoning_tokens: 0 },
+          total_tokens: 1250,
+        },
+      }),
+    ];
+    const host = createAiTransportHost({
+      buildModelFetch: () => async () =>
+        new Response(
+          events
+            .map(
+              (event, sequence_number) =>
+                `data: ${JSON.stringify({ ...event, sequence_number })}\n\n`,
+            )
+            .join(""),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    });
+    const onAgentEvent = vi.fn();
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: `usage-${arrival}`,
+      lifecycleGeneration: agentEvents.getAgentEventLifecycleGeneration(),
+      onAgentEvent,
+    });
+    const executed: string[] = [];
+    const messages = await runWithAiTransportHost(
+      host,
+      () =>
+        captureToolLoop({
+          tools: [makeTool("lookup", executed), { ...makeTool("sessions_yield"), async: false }],
+          config: { model, apiKey: "test-key", transport: "sse", shouldStopAfterTurn: () => true },
+          streamFn: createOpenAIResponsesTransportStreamFn(),
+          onEvent: emit,
+        }).run,
+    );
+    await subscription.waitForPendingEvents();
+    expect(executed).toEqual(["lookup"]);
+    expect(messages.filter((message) => message.role === "assistant")).toMatchObject([
+      { stopReason: "toolUse", usage: { totalTokens: 0, cost: { total: 0 } } },
+      { stopReason: "stop", usage: { totalTokens: 1250, cost: { total: 0.005284 } } },
+    ]);
+    expect(subscription.getUsageTotals()).toMatchObject({
+      input: 176,
+      cacheRead: 1024,
+      output: 50,
+      total: 1250,
+      cost: { total: 0.005284 },
+    });
+    expect(usageEvents(onAgentEvent)).toEqual([{ stream: "usage", data: { outputTokens: 50 } }]);
+  },
+);
+
 it("accounts queued message_end delivery across a retry", async () => {
   const deliveryGate = createEnteredGate();
   const secondCompleted = createDeferred();
@@ -378,6 +470,7 @@ it.each([
   [
     "authoritative zero token report",
     {
+      streamedUsage: makeUsage({ input: 7, output: 5, cost: 0.1 }),
       usage: makeUsage({
         usageReport: { state: "available" },
         contextUsage: { state: "available", promptTokens: 0, totalTokens: 0 },
