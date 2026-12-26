@@ -98,13 +98,13 @@ describe("createSessionReferences", () => {
   });
 
   it("drops an answer that arrives after the list closed", async () => {
-    let answer!: (value: { sessions: GatewaySessionRow[] }) => void;
-    const list = vi.fn(() => new Promise((resolve) => (answer = resolve)));
+    const answer = Promise.withResolvers<{ sessions: GatewaySessionRow[] }>();
+    const list = vi.fn(() => answer.promise);
     const { references, publish } = setup([], list);
     references.suggest("rel");
     await vi.advanceTimersByTimeAsync(200);
     references.reset();
-    answer({ sessions: [row("late", "Release late")] });
+    answer.resolve({ sessions: [row("late", "Release late")] });
     await vi.runAllTimersAsync();
     expect(publish).not.toHaveBeenCalled();
   });
