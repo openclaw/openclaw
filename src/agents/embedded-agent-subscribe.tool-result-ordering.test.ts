@@ -685,6 +685,35 @@ describe("tool result ordering", () => {
   };
   const unavailableApproval = { status: "approval-unavailable", reason: "no-approval-route" };
 
+  it("does not publish an approval request when a nested terminal resumes after unsubscribe", async () => {
+    const h = deliveryHarness();
+    const entered = createDeferred();
+    const terminal = createDeferred();
+    const result = { content: [], details: pendingApproval };
+    const nested = h.subscription.runToolLifecycle({
+      toolName: "exec",
+      toolCallId: "nested-approval",
+      parentToolCallId: "outer",
+      args: {},
+      execute: async () => result,
+      onTerminal: () => {
+        entered.resolve();
+        return terminal.promise;
+      },
+    });
+    await entered.promise;
+    h.subscription.unsubscribe();
+    const before = h.onAgentEvent.mock.calls.length;
+    terminal.resolve();
+    expect(await nested).toEqual(result);
+    expect(h.subscription.toolMetas).toContainEqual(
+      expect.objectContaining({ toolCallId: "nested-approval" }),
+    );
+    expect(h.onToolResult).not.toHaveBeenCalled();
+    expect(h.onAgentEvent.mock.calls.filter(([event]) => event.stream === "approval")).toEqual([]);
+    expect(h.onAgentEvent).toHaveBeenCalledTimes(before);
+  });
+
   function holdApproval() {
     const onToolStreamBoundary = vi.fn();
     const h = deliveryHarness({ onToolStreamBoundary });

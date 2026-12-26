@@ -134,6 +134,7 @@ it("preserves a run-budget timeout when abort blocks prompt submission", async (
 const approvalCases = [
   ["abort", "aborted"],
   ["abort before end", "aborted"],
+  ["awaited agent_end", "ok"],
   ["deadline", "failed"],
   ["budget deadline", "timeout"],
   ["budget grace", "timeout"],
@@ -147,66 +148,69 @@ function approvalSession(mode: (typeof approvalCases)[number][0]) {
       receive(event);
     }
   };
-  const session = createDefaultEmbeddedSession({
-    prompt: async ({ sessionManager }) => {
-      const sibling = { toolName: "message", toolCallId: "settled-reply" };
-      const tool = { toolName: "exec", toolCallId: "approval-1" };
-      const unavailable = mode === "budget deadline";
-      const details = unavailable
-        ? { status: "approval-unavailable", reason: "no-approval-route" }
-        : {
-            status: "approval-pending",
-            host: "gateway",
-            command: "echo fixture",
-            approvalId: "12345678-1234-4234-a234-123456789012",
-            approvalSlug: "12345678",
-          };
-      if (mode === "abort before end") {
-        emit({
-          type: "tool_execution_start",
-          ...sibling,
-          args: { action: "send", message: "settled", final: true },
-        });
-      }
-      emit({ type: "tool_execution_start", ...tool, args: {} });
-      emit({ type: "tool_execution_end", ...tool, isError: unavailable, result: { details } });
-      if (mode === "deadline") {
-        throw new Error("Prompt failed before agent_end");
-      }
-      if (mode === "abort before end") {
-        const messageDelivery = {
-          status: "settled",
-          sourceReplyDelivered: true,
-          partialDelivery: false,
-          createdThreadIds: [],
+  const session = createDefaultEmbeddedSession();
+  session.prompt = async (_prompt, options) => {
+    options?.preflightResult?.(true);
+    const { sessionManager } = session;
+    const sibling = { toolName: "message", toolCallId: "settled-reply" };
+    const tool = { toolName: "exec", toolCallId: "approval-1" };
+    const unavailable = mode === "budget deadline";
+    const details = unavailable
+      ? { status: "approval-unavailable", reason: "no-approval-route" }
+      : {
+          status: "approval-pending",
+          host: "gateway",
+          command: "echo fixture",
+          approvalId: "12345678-1234-4234-a234-123456789012",
+          approvalSlug: "12345678",
         };
-        recordEmbeddedToolReceipt(sessionManager, sibling.toolCallId, { messageDelivery }, true);
-        emit({ type: "tool_execution_end", ...sibling, isError: false, result: { content: [] } });
-        await aborted.promise;
-      } else if (mode !== "budget grace") {
-        const message = makeAgentAssistantMessage({
-          content: [{ type: "text", text: "queued answer" }],
+    if (mode === "abort before end") {
+      emit({
+        type: "tool_execution_start",
+        ...sibling,
+        args: { action: "send", message: "settled", final: true },
+      });
+    }
+    emit({ type: "tool_execution_start", ...tool, args: {} });
+    emit({ type: "tool_execution_end", ...tool, isError: unavailable, result: { details } });
+    if (mode === "deadline") {
+      throw new Error("Prompt failed before agent_end");
+    }
+    if (mode === "abort before end") {
+      const messageDelivery = {
+        status: "settled",
+        sourceReplyDelivered: true,
+        partialDelivery: false,
+        createdThreadIds: [],
+      };
+      recordEmbeddedToolReceipt(sessionManager, sibling.toolCallId, { messageDelivery }, true);
+      emit({ type: "tool_execution_end", ...sibling, isError: false, result: { content: [] } });
+      await aborted.promise;
+    } else if (mode === "abort" || mode === "budget deadline") {
+      const text = "queued answer".padEnd(128, ".");
+      const message = makeAgentAssistantMessage({
+        content: [{ type: "text", text }],
+      });
+      emit({ type: "message_start", message });
+      for (const delta of text) {
+        emit({
+          type: "message_update",
+          message,
+          assistantMessageEvent: {
+            type: "text_delta",
+            contentIndex: 0,
+            delta,
+            partial: message,
+          },
         });
-        emit({ type: "message_start", message });
-        for (let index = 0; index < 128; index++) {
-          emit({
-            type: "message_update",
-            message,
-            assistantMessageEvent: {
-              type: "text_delta",
-              contentIndex: 0,
-              delta: "x",
-              partial: message,
-            },
-          });
-        }
-        emit({ type: "message_end", message });
       }
-      for (const receive of listeners) {
-        await receive({ type: "agent_end", messages: [], willRetry: false });
-      }
-    },
-  });
+      emit({ type: "message_end", message });
+      emit({ type: "turn_end", message, toolResults: [] });
+    }
+    for (const receive of listeners) {
+      await receive({ type: "agent_end", messages: [], willRetry: false });
+    }
+  };
   session.abort = async () => aborted.resolve();
   session.subscribe = (listener) => {
     listeners.add(listener);
@@ -231,6 +235,7 @@ it.each(approvalCases)(
     const delivery = createDeferred();
     const entered = createDeferred();
     const atStreamSettlement = vi.fn();
+    const onAttemptTimeout = vi.fn();
     const onBlockReply = vi.fn();
     const onToolStreamBoundary = vi.fn();
     const lifecycle: Record<string, unknown>[] = [];
@@ -244,6 +249,7 @@ it.each(approvalCases)(
     const budget = 10_000;
     const grace = mode === "budget grace";
     const timed = terminal !== "aborted";
+    const budgetExpires = terminal === "timeout";
     if (timed) {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     }
@@ -252,8 +258,9 @@ it.each(approvalCases)(
       attemptOverrides: {
         runId,
         abortSignal: controller.signal,
+        onAttemptTimeout,
         deferTerminalLifecycle: timed,
-        timeoutMs: mode === "deadline" ? 2 * RUN_LIVENESS_JOIN_TIMEOUT_MS : budget,
+        timeoutMs: budgetExpires ? budget : 2 * RUN_LIVENESS_JOIN_TIMEOUT_MS,
         onToolResult: (payload) => {
           if (payload.channelData?.execApproval || payload.channelData?.execApprovalUnavailable) {
             entered.resolve();
@@ -278,7 +285,7 @@ it.each(approvalCases)(
       expect(lifecycle).toEqual([]);
       if (timed) {
         await vi.advanceTimersByTimeAsync(
-          (mode === "deadline" ? 0 : budget) + RUN_LIVENESS_JOIN_TIMEOUT_MS - 1,
+          (budgetExpires ? budget : 0) + RUN_LIVENESS_JOIN_TIMEOUT_MS - 1,
         );
         expect(subscription.getLastToolError()).toBeUndefined();
         expect(lifecycle).toEqual([]);
@@ -286,6 +293,7 @@ it.each(approvalCases)(
           delivery.resolve();
         } else {
           await vi.advanceTimersByTimeAsync(1);
+          expect(subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
         }
       } else {
         controller.abort();
@@ -293,8 +301,19 @@ it.each(approvalCases)(
       }
       vi.useRealTimers();
       const result = await attempt;
+      expect(onAttemptTimeout).toHaveBeenCalledTimes(budgetExpires ? 1 : 0);
       expect(result.terminal.kind).toBe(terminal);
-      expect(onBlockReply).not.toHaveBeenCalled();
+      const recovered = mode === "budget deadline" || mode === "abort";
+      const answer = "queued answer".padEnd(128, ".");
+      expect(result.assistantTexts).toEqual(recovered ? [answer] : []);
+      if (recovered) {
+        expect(onBlockReply).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ text: answer }),
+          expect.anything(),
+        );
+      } else {
+        expect(onBlockReply).not.toHaveBeenCalled();
+      }
       expect(onToolStreamBoundary).toHaveBeenCalledTimes(
         mode === "abort before end" || grace ? 1 : 0,
       );
@@ -320,19 +339,17 @@ it.each(approvalCases)(
           sourceReplyDeliveryState: result.sourceReplyDeliveryState,
           lastToolError: result.lastToolError,
         });
+        const text = recovered ? answer : expect.stringContaining("delivery is unconfirmed");
         expect(payloads).toEqual(
-          mode === "abort before end"
-            ? []
-            : [
-                expect.objectContaining({
-                  text: expect.stringContaining("delivery is unconfirmed"),
-                }),
-              ],
+          mode === "abort before end" ? [] : [expect.objectContaining({ text })],
         );
       }
       if (mode !== "deadline") {
         expect(lifecycle).toEqual([
-          expect.objectContaining({ phase: timed ? "finishing" : "end", aborted: true }),
+          expect.objectContaining({
+            phase: timed ? "finishing" : "end",
+            aborted: terminal !== "ok",
+          }),
         ]);
         expect(lifecycle[0]?.toolErrorSummary).toEqual(
           grace ? undefined : expect.stringContaining("delivery is unconfirmed"),
@@ -344,6 +361,7 @@ it.each(approvalCases)(
         delivery.resolve();
       }
       await subscription.waitForPendingEvents();
+      expect(onBlockReply).toHaveBeenCalledTimes(recovered ? 1 : 0);
       expect(lifecycle).toHaveLength(mode === "deadline" ? 0 : 1);
       expect(subscription.didSendDeterministicApprovalPrompt()).toBe(grace);
       expect(subscription.getLastToolError()).toEqual(result.lastToolError);

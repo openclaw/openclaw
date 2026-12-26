@@ -498,6 +498,9 @@ export async function prepareToolExecutionEnd(
   return Object.assign(terminal, { isError: observerIsError, publishPresentation });
 
   async function publish(): Promise<void> {
+    if (ctx.state.unsubscribed) {
+      return;
+    }
     if (planUpdate) {
       const planEvent = {
         stream: "plan" as const,

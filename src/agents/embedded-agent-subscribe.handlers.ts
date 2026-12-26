@@ -28,24 +28,13 @@ import {
 } from "./embedded-agent-widget-preview.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
 
-function isMessageEvent(evt: AgentSessionEvent) {
-  return (
-    evt.type === "message_start" || evt.type === "message_update" || evt.type === "message_end"
-  );
-}
-
 export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscribeContext) {
   const widgetInputs = createWidgetInputPreviewCapture();
   let assistantSource: AgentAssistantSourceReceipt | undefined;
   let assistantReplyToId: string | undefined;
   const scheduleEvent = (evt: AgentSessionEvent, handler: () => unknown): void | Promise<void> => {
     const run = () => {
-      if (
-        ctx.state.unsubscribed ||
-        (ctx.state.approvalDelivery === "unconfirmed" &&
-          isMessageEvent(evt) &&
-          evt.message.role === "assistant")
-      ) {
+      if (ctx.state.unsubscribed) {
         return undefined;
       }
       try {
@@ -96,7 +85,9 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
       widgetInputs.clear();
     }
     if (
-      isMessageEvent(evt) &&
+      (evt.type === "message_start" ||
+        evt.type === "message_update" ||
+        evt.type === "message_end") &&
       evt.message.role === "assistant" &&
       !isSubscribeTranscriptOnlyOpenClawAssistantMessage(evt.message)
     ) {

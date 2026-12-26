@@ -8,6 +8,7 @@ import { EmbeddedBlockChunker } from "./embedded-agent-block-chunker.js";
 import { MAX_MESSAGING_HISTORY_ENTRIES } from "./embedded-agent-messaging-history.js";
 import { hasCommittedMessagingToolDeliveryEvidence } from "./embedded-agent-runner/delivery-evidence.js";
 import { mergeEmbeddedRunReplayState } from "./embedded-agent-runner/replay-state.js";
+import { joinWithRunLivenessDeadline } from "./embedded-agent-runner/run/abortable.js";
 import { installToolAuthoredSourceReplyTerminalHook } from "./embedded-agent-runner/run/message-tool-terminal.js";
 import { consumeEmbeddedToolReceipt } from "./embedded-agent-runner/tool-send-receipts.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
@@ -374,9 +375,6 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       state.messagingToolSourceReplyPayloads.push(...payloads);
     },
   });
-  const sessionUnsubscribe = params.session.subscribe(createEmbeddedAgentSessionEventHandler(ctx));
-  setSessionModelUsageSink(params.session.sessionManager, recordAuxiliaryUsage);
-
   const interruptApprovalDelivery = () => {
     const delivery = state.approvalDelivery;
     if (typeof delivery === "string") {
@@ -387,6 +385,25 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     delivery?.stopWaiting.resolve();
     return delivery ? (state.pendingEventChain ?? undefined) : undefined;
   };
+
+  const handleEvent = createEmbeddedAgentSessionEventHandler(ctx);
+  const sessionUnsubscribe = params.session.subscribe((event) => {
+    const pending = state.pendingEventChain;
+    const handled = handleEvent(event);
+    if (event.type !== "agent_end" || !pending || !params.onToolResult) {
+      return handled;
+    }
+    return joinWithRunLivenessDeadline({
+      joinWork: () => pending,
+      runAbortSignal: params.runAbortSignal,
+      onTimeout: () => {
+        if (typeof state.approvalDelivery === "object") {
+          void interruptApprovalDelivery();
+        }
+      },
+    }).then(() => handled);
+  });
+  setSessionModelUsageSink(params.session.sessionManager, recordAuxiliaryUsage);
 
   const getLastToolError = (): ToolErrorSummary | undefined => {
     const error = state.lastToolError;

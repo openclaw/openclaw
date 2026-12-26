@@ -58,6 +58,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   | "internalEvents"
 > & {
   session: AgentSession;
+  runAbortSignal?: AbortSignal;
   getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
   toolUsageRecorder?: RunToolUsageRecorder;
   toolUsageIdsByName?: ReadonlyMap<string, string>;
