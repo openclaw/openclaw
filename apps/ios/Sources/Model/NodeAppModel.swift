@@ -7120,6 +7120,11 @@ extension NodeAppModel {
     }
 
     private func makeWatchTalkStatus() -> OpenClawWatchAppStatus {
+        if self.talkMode.isAudioInterrupted {
+            return OpenClawWatchAppStatus(
+                code: .talkFailure,
+                verbatim: ChatProTab.voiceAccessibilityStatus(appModel: self))
+        }
         if self.talkMode.isSpeaking {
             return OpenClawWatchAppStatus(code: .talkSpeaking)
         }

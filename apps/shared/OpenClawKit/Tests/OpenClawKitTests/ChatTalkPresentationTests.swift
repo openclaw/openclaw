@@ -39,6 +39,9 @@ final class ChatTalkPresentationTests: XCTestCase {
         XCTAssertEqual(self.presentation(self.control(.listening, muted: true)).text, "Muted")
         XCTAssertEqual(self.presentation(self.control(.issue(.offline))).text, "Offline")
         XCTAssertEqual(self.presentation(self.control(.issue(.replyFailed))).text, "Couldn’t get a reply")
+        XCTAssertEqual(
+            self.presentation(self.control(.issue(.audioInterrupted))).text,
+            "Audio interrupted. If it doesn’t resume, restart Talk.")
     }
 
     func testMarksFollowTheState() {

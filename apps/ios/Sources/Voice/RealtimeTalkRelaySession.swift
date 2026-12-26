@@ -1,5 +1,6 @@
 import AVFAudio
 import Foundation
+import Observation
 import OpenClawKit
 
 private func makeRealtimeAudioTapBlock(
@@ -23,6 +24,7 @@ private func makeRealtimeAudioTapBlock(
 }
 
 @MainActor
+@Observable
 final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     private static let bufferSize: AVAudioFrameCount = 2048
     /// With voice processing the reply player renders on this engine too: echo cancellation only
@@ -38,7 +40,6 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     /// Restarting the engine stops attached nodes; the owner of the reply player resumes it.
     var onEngineRestarted: (@MainActor () -> Void)?
     var activateAudioSession: (@MainActor () throws -> Void)?
-    var onInterruptionChanged: (@MainActor () -> Void)?
 
     init(voiceProcessing: Bool) {
         self.voiceProcessing = voiceProcessing
@@ -137,25 +138,18 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     }
 
     private func restartAfterConfigurationChange() {
+        guard self.tappedInputNode != nil, !self.audioEngine.isRunning else { return }
         guard !self.isInterrupted else {
             self.resumeIfInterrupted()
             return
         }
-        do {
-            try self.restartStoppedEngine()
-        } catch {
-            // The relay presents this inside its localized "Realtime audio failed" issue.
-            self.onFailure?(error.localizedDescription)
-        }
+        self.restartEngine()
     }
 
     private func handleInterruption(_ type: AVAudioSession.InterruptionType) {
         guard self.tappedInputNode != nil else { return }
         self.isInterrupted = type == .began
-        guard type == .ended else {
-            self.onInterruptionChanged?()
-            return
-        }
+        guard type == .ended else { return }
         do {
             try self.activateAudioSession?()
         } catch {
@@ -179,25 +173,23 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
 
     private func resumeCapture() {
         self.isInterrupted = false
-        do {
-            if !self.audioEngine.isRunning {
-                // Otherwise iOS skips the audio that was left when the interruption stopped the engine.
-                for case let player as AVAudioPlayerNode in self.audioEngine.attachedNodes {
-                    player.pause()
-                }
-                try self.restartStoppedEngine()
-            }
-            self.onInterruptionChanged?()
-        } catch {
-            self.onFailure?(error.localizedDescription)
+        guard !self.audioEngine.isRunning else { return }
+        // Otherwise iOS skips the audio that was left when the interruption stopped the engine.
+        for case let player as AVAudioPlayerNode in self.audioEngine.attachedNodes {
+            player.pause()
         }
+        self.restartEngine()
     }
 
-    private func restartStoppedEngine() throws {
-        guard self.tappedInputNode != nil, !self.audioEngine.isRunning else { return }
-        self.audioEngine.prepare()
-        try self.audioEngine.start()
-        self.onEngineRestarted?()
+    private func restartEngine() {
+        do {
+            self.audioEngine.prepare()
+            try self.audioEngine.start()
+            self.onEngineRestarted?()
+        } catch {
+            // The relay presents this inside its localized "Realtime audio failed" issue.
+            self.onFailure?(error.localizedDescription)
+        }
     }
 }
 

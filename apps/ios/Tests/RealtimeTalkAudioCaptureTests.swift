@@ -1,4 +1,6 @@
 import AVFAudio
+import Observation
+import OpenClawChatUI
 import XCTest
 @testable import OpenClaw
 
@@ -118,15 +120,72 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
     func testCaptureWithoutVoiceProcessingIgnoresInterruptions() throws {
         let capture = try self.startCaptureWithoutHardware(voiceProcessing: false)
         defer { capture.stop() }
-        var changes = 0
-        capture.onInterruptionChanged = { changes += 1 }
 
         self.postInterruption(.began)
+        XCTAssertFalse(capture.isInterrupted)
         capture.audioEngine.pause()
         self.postInterruption(.ended)
 
         XCTAssertFalse(capture.audioEngine.isRunning)
-        XCTAssertEqual(changes, 0)
+    }
+
+    func testTalkSaysThatAudioIsInterruptedUntilItResumes() throws {
+        let (capture, manager) = try self.startTalkWithoutHardware()
+        defer { capture.stop() }
+        manager._test_handleRealtimeRelayStatus("Listening (Realtime)")
+        let changed = self.expectation(description: "the shown phase changes")
+        withObservationTracking { _ = manager.chatPhase } onChange: { changed.fulfill() }
+
+        self.postInterruption(.began)
+        self.wait(for: [changed], timeout: 0)
+        XCTAssertEqual(manager.chatPhase, .issue(.audioInterrupted))
+        XCTAssertFalse(manager.isListening)
+
+        capture.audioEngine.pause()
+        self.postInterruption(.ended)
+        XCTAssertEqual(manager.chatPhase, .listening)
+        XCTAssertTrue(manager.isListening)
+    }
+
+    func testRelayThatGetsReadyDuringAnInterruptionDoesNotShowListening() throws {
+        let (capture, manager) = try self.startTalkWithoutHardware()
+        defer { capture.stop() }
+        manager._test_handleRealtimeRelayStatus("Waiting for realtime…")
+        self.postInterruption(.began)
+        capture.audioEngine.pause()
+
+        manager._test_handleRealtimeRelayStatus("Listening (Realtime)")
+        XCTAssertEqual(manager.chatPhase, .issue(.audioInterrupted))
+        XCTAssertFalse(manager.isListening)
+
+        self.postInterruption(.ended)
+        XCTAssertEqual(manager.chatPhase, .listening)
+    }
+
+    func testOnlyAReplyThatWasNotClearedDuringAnInterruptionShowsSpeakingAfterwards() throws {
+        for (isCleared, phase) in [(false, OpenClawChatTalkPhase.speaking), (true, .listening)] {
+            let (capture, manager) = try self.startTalkWithoutHardware()
+            defer { capture.stop() }
+            manager._test_handleRealtimeRelayStatus("Thinking…")
+            self.postInterruption(.began)
+            capture.audioEngine.pause()
+
+            manager.handleRealtimeRelaySpeaking(true)
+            XCTAssertEqual(manager.chatPhase, .issue(.audioInterrupted))
+            XCTAssertFalse(manager.isSpeaking)
+            if isCleared { manager.handleRealtimeRelaySpeaking(false) }
+
+            self.postInterruption(.ended)
+            XCTAssertEqual(manager.chatPhase, phase)
+            XCTAssertEqual(manager.isSpeaking, !isCleared)
+        }
+    }
+
+    private func startTalkWithoutHardware() throws -> (IOSRealtimeTalkAudioCapture, TalkModeManager) {
+        let capture = try self.startCaptureWithoutHardware()
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        manager.realtimeRelayCapture = capture
+        return (capture, manager)
     }
 
     private func startCaptureWithoutHardware(
