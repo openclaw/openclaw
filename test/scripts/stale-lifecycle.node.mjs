@@ -896,10 +896,20 @@ describe("Barnacle maintainer handoffs", () => {
       since: start,
       priority: "remind",
     });
+    const review = h.state.comments.at(-1);
+    const original = review.body;
+    review.body = review.body.replace("state:ready", "state:needs-changes").replace(start, RECENT);
+    review.updated_at = RECENT;
+    assert.deepEqual((await runStaleLifecycle(h.options)).maintainerQueue, result.maintainerQueue);
     h.state.pr.labels = [];
     const end = statusEvent(READY, RECENT, "unlabeled");
     h.state.timeline.push(end);
     assert.deepEqual((await runStaleLifecycle(h.options)).maintainerQueue, result.maintainerQueue);
+    h.state.timeline[0].actor = human;
+    assert.deepEqual((await runStaleLifecycle(h.options)).maintainerQueue, []);
+    h.state.timeline[0].actor = statusEvent(READY, start).actor;
+    review.body = original;
+    review.updated_at = start;
     const later = await runStaleLifecycle({ ...h.options, now: () => NOW + 4 * DAY });
     assert.equal(later.maintainerQueue[0]?.priority, "escalate");
     end.created_at = new Date(NOW - 2 * DAY).toISOString();

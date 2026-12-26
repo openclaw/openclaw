@@ -1,4 +1,5 @@
 export const BARNACLE: Map<number, number>;
+export const CLAWSWEEPER: number;
 export const READY_FOR_MAINTAINER: string;
 export const WAITING: string;
 export const DECISION: string;

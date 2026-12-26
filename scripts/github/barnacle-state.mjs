@@ -2,7 +2,7 @@ export const BARNACLE = new Map([
   [257215752, 2729701],
   [264559031, 2971289],
 ]);
-const CLAWSWEEPER = 274271284;
+export const CLAWSWEEPER = 274271284;
 export const READY_FOR_MAINTAINER = "status: 👀 ready for maintainer look";
 export const WAITING = "status: ⏳ waiting on maintainer";
 export const DECISION = "status: needs maintainer proof decision";

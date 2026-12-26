@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { hasVerifiedResponseClosure } from "./barnacle-auto-response.mjs";
 import {
   BARNACLE,
+  CLAWSWEEPER,
   READY_FOR_MAINTAINER,
   WAITING,
   DECISION,
@@ -339,7 +340,7 @@ function reminderStart(snapshot, ci, handoff) {
     return ci.since;
   }
   const marker = reviewMarker(snapshot);
-  if (!marker || marker.head !== snapshot.pr.head.sha || marker.at > ci.since) {
+  if (!marker || marker.head !== snapshot.pr.head.sha) {
     return ci.since;
   }
   const timeline = snapshot.timeline.filter((entry) => time(entry.created_at) <= ci.since);
@@ -348,6 +349,24 @@ function reminderStart(snapshot, ci, handoff) {
     snapshot.timeline.filter((entry) => time(entry.created_at) > ci.since),
     new Set([...PR_HANDOFFS, ...AUTHOR_STATUSES]),
   );
+  if (marker.at > ci.since) {
+    const active = PR_HANDOFFS.filter((name) => labels.includes(name));
+    if (active.length !== 1 || labels.some((name) => AUTHOR_STATUSES.includes(name))) {
+      return ci.since;
+    }
+    const applied = timeline.findLast(
+      (event) => event.event === "labeled" && event.label?.name?.toLowerCase() === active[0],
+    );
+    const since = time(applied?.created_at);
+    if (
+      !since ||
+      applied.actor?.id !== CLAWSWEEPER ||
+      (snapshot.changeRequestedAt > since && snapshot.changeRequestedAt <= ci.since)
+    ) {
+      return ci.since;
+    }
+    return since;
+  }
   const prior = labelHandoff(
     {
       ...snapshot,
