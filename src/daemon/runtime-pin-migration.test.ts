@@ -36,6 +36,7 @@ describe("runtime pin migration before service resume", () => {
   ] as const)(
     "refuses a $damage service database with $engine shared state and leaves it intact",
     async ({ engine, damage, container }) => {
+      vi.spyOn(containerEnvironment, "isContainerEnvironment").mockReturnValue(false);
       await withOpenClawTestState({ label: "runtime-pin-corruption" }, async (state) => {
         withDaemonRuntimePinStore(state.env, true, () => undefined);
         const file = resolveDaemonRuntimePinStorePath(state.env);
@@ -99,7 +100,9 @@ describe("runtime pin migration before service resume", () => {
           expect(warning).toContain(disable);
           expect(warning).toContain("--force");
           expect(warning).toContain("only after that command succeeds");
-          expect(warning.indexOf(disable)).toBeLessThan(warning.indexOf("doctor --fix"));
+          expect(warning.indexOf(disable)).toBeLessThan(warning.lastIndexOf("doctor --fix"));
+          expect(warning).toContain("OPENCLAW_STATE_DIR");
+          expect(warning).toContain("OPENCLAW_CONFIG_PATH");
         }
         expect(warning).toContain("no service is registered");
         expect(warning).toContain("-wal");
@@ -120,7 +123,11 @@ describe("runtime pin migration before service resume", () => {
         configPath: state.configPath,
         configIncludedPaths: [],
         stateDir: state.stateDir,
-        env: { ...state.env, OPENCLAW_PROFILE: "test-service" },
+        env: {
+          ...state.env,
+          OPENCLAW_PROFILE: "test-service",
+          OPENCLAW_CONTAINER_HINT: undefined,
+        },
       }).run();
       expect(result.warnings).toHaveLength(1);
       const [warning] = result.warnings;
