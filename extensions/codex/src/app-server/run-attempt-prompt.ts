@@ -641,13 +641,34 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     }
     return false;
   };
+  const bindingBeforeStartup = mutable.startupBinding;
   const applyNoContextEngineContinuityProjection = async (
     action: "started" | "resumed" | "forked",
     binding?: NonNullable<typeof mutable.startupBinding>,
   ) => {
     nativeThreadAction = action;
     if (action === "started") {
-      await readCompleteHistory();
+      try {
+        await readCompleteHistory();
+      } catch (error) {
+        if (
+          bindingBeforeStartup?.threadId &&
+          binding?.threadId &&
+          binding.threadId !== bindingBeforeStartup.threadId
+        ) {
+          await bindingStore.mutate(
+            bindingIdentity,
+            {
+              kind: "replace-thread",
+              expectedThreadId: binding.threadId,
+              binding: bindingBeforeStartup,
+            },
+            connection.assertCurrent,
+            connection.authority,
+          );
+        }
+        throw error;
+      }
     }
     return (
       (await applyThreadContinuityProjection(action, binding)) ||
