@@ -80,11 +80,12 @@ export function resolveCodexDynamicToolsLoadingForRuntime(
   options: {
     connectionClass?: CodexAppServerConnectionClass;
     nativeToolSurfaceEnabled?: boolean;
+    hostCodeModeDiscovery?: boolean;
   } = {},
 ): CodexDynamicToolsLoading {
   const loading = resolveCodexDynamicToolsLoading(config);
   return loading === "searchable" &&
-    (options.nativeToolSurfaceEnabled === false ||
+    ((options.nativeToolSurfaceEnabled === false && !options.hostCodeModeDiscovery) ||
       shouldDisableCodexToolSearchForModel(modelId) ||
       options.connectionClass === "remote")
     ? "direct"
