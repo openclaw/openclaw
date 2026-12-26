@@ -241,6 +241,7 @@ it.each([
       update_id: 1011,
       edited_message: { ...groupCommand(command), edit_date: messageBase.date + 1 },
     });
+    const answerCallbackQuery = vi.spyOn(bot.api, "answerCallbackQuery");
     await bot.handleUpdate({
       update_id: 1012,
       callback_query: {
@@ -251,6 +252,9 @@ it.each([
         message: groupCommand(command),
       },
     });
+    expect(answerCallbackQuery).toHaveBeenCalledOnce();
+    await answerCallbackQuery.mock.results[0]?.value;
+    answerCallbackQuery.mockRestore();
     expect(apiPayloads("answerCallbackQuery")).toEqual([
       expect.objectContaining({ text: "You are not authorized to stop this run." }),
     ]);
