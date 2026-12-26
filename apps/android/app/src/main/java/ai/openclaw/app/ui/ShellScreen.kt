@@ -139,6 +139,8 @@ fun ShellScreen(
     var conversationScreenWasActive by rememberSaveable { mutableStateOf(false) }
     val pendingTrust by viewModel.pendingGatewayTrust.collectAsState()
     val gatewayAddition by viewModel.gatewayAdditionRequest.collectAsState()
+    var gatewayPickerOpen by remember { mutableStateOf(false) }
+    val shellLayerOpen = commandOpen || pendingTrust != null || gatewayAddition != null || gatewayPickerOpen
     FoldAwareContent(
       features = features,
       modifier = modifier.background(ClawTheme.colors.canvas),
@@ -201,7 +203,7 @@ fun ShellScreen(
         conversationScreenWasActive = conversationScreenActive
       }
 
-      val chatVisible = nav.activeTab == Tab.Chat && !commandOpen && !chatCovered
+      val chatVisible = nav.activeTab == Tab.Chat && !shellLayerOpen && !chatCovered
       val visibilityScope = rememberCoroutineScope()
       LifecycleStartEffect(viewModel, runtimeInitialized, chatVisible) {
         val shown =
@@ -287,6 +289,7 @@ fun ShellScreen(
               showCloseButton = !permanentSidebar,
               onClose = closeSidebar,
               onDragActiveChange = { sidebarRowDragging = it },
+              onGatewayPickerOpenChange = { gatewayPickerOpen = it },
               onNewSession = {
                 viewModel.startNewChat(worktree = false)
                 openChat()

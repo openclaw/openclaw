@@ -9,26 +9,34 @@ import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import com.google.mlkit.common.sdkinternal.MlKitContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -58,6 +66,8 @@ class ChatReadMarkTest {
   @Volatile private var chatOpens = CompletableDeferred(Unit)
 
   @Volatile private var reconnects = CompletableDeferred(Unit)
+
+  @Volatile private var readMarks = CompletableDeferred(Unit)
 
   private val sessions get() = runtime.chat.sessions.value
 
@@ -100,7 +110,10 @@ class ChatReadMarkTest {
         }
 
         "sessions.patch" -> {
-          if (request.params["unread"] == JsonPrimitive(false)) unreadRows.remove(key)
+          if (request.params["unread"] == JsonPrimitive(false)) {
+            readMarks.await()
+            unreadRows.remove(key, reminder(request.params["expectedMarkedUnreadAt"]?.jsonPrimitive?.longOrNull))
+          }
           "{}"
         }
 
@@ -175,6 +188,60 @@ class ChatReadMarkTest {
         click("Close search")
       },
     )
+
+  @Test
+  fun answerBehindTheAddGatewayDialogIsReadWhenItCloses() =
+    verifyReadOnReturn(
+      leave = {
+        MlKitContext.initializeIfNeeded(app)
+        model.openGatewayAddition()
+        composeRule.onNodeWithTag("gateway-addition").assertExists()
+      },
+      comeBack = { model.dismissGatewayAddition(checkNotNull(model.gatewayAdditionRequest.value)) },
+    )
+
+  @Test
+  fun answerBehindTheCertificateDialogIsReadWhenItCloses() {
+    val prompts = ReflectionHelpers.getField<MutableStateFlow<NodeRuntime.GatewayTrustPrompt?>>(runtime, "_pendingGatewayTrust")
+    verifyReadOnReturn(
+      leave = {
+        prompts.value = NodeRuntime.GatewayTrustPrompt(gateway.endpoint, "aa", NodeRuntime.GatewayConnectAuth(null, null, null))
+        composeRule.onNodeWithText("Trust this gateway?").assertExists()
+      },
+      comeBack = { prompts.value = null },
+    )
+  }
+
+  @Test
+  @Config(qualifiers = "w1000dp-h800dp-mdpi")
+  fun answerBehindTheGatewayPickerIsReadWhenItCloses() {
+    listOf(gateway.endpoint.stableId, GONE_GATEWAY).forEach {
+      runtime.prefs.gatewayRegistry.upsert(GatewayRegistryEntry(it, GatewayRegistryEntryKind.MANUAL, "Gateway"))
+    }
+    verifyReadOnReturn(
+      leave = {
+        composeRule.onNodeWithTag("sidebar-gateway-control").performClick()
+        composeRule.onNodeWithTag("gateway-picker-sheet").assertExists()
+      },
+      comeBack = { composeRule.onNodeWithContentDescription("Drag handle").performSemanticsAction(SemanticsActions.Dismiss) },
+    )
+  }
+
+  @Test
+  fun reminderThatOvertakesAReadMarkIsClearedWhenTheChatIsOpenedAgain() {
+    select(CHAT)
+    readMarks = CompletableDeferred()
+    publishUnread(CHAT)
+    composeRule.waitUntil(timeoutMillis = 5_000) { markedRead.isNotEmpty() }
+    publishUnread(CHAT, markedUnreadAt = 100)
+    readMarks.complete(Unit)
+    awaitMarkedRead(CHAT)
+    publish(CHAT)
+    awaitMarkedRead(CHAT)
+    model.switchChatSession(CHAT)
+    composeRule.waitUntil(timeoutMillis = 5_000) { unreadRows.isEmpty() }
+    assertEquals(listOf(CHAT, CHAT), markedRead)
+  }
 
   @Test
   fun answerInANewChatIsReadOnScreen() {
@@ -463,13 +530,15 @@ class ChatReadMarkTest {
     key: String,
     markedUnreadAt: Long? = null,
   ) {
-    unreadRows[key] = markedUnreadAt?.let { ""","markedUnreadAt":$it""" }.orEmpty()
+    unreadRows[key] = reminder(markedUnreadAt)
     publish(key)
   }
 
   private fun publish(key: String) {
     runtime.chat.handleGatewayEvent("sessions.changed", """{"sessionKey":"$key","session":${row(key)}}""")
   }
+
+  private fun reminder(markedUnreadAt: Long?): String = markedUnreadAt?.let { ""","markedUnreadAt":$it""" }.orEmpty()
 
   private fun row(key: String): String = """{"key":"$key","agentId":"${key.split(":")[1]}","unread":${key in unreadRows}${unreadRows[key].orEmpty()}}"""
 

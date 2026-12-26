@@ -9266,6 +9266,7 @@ class ChatController internal constructor(
       if (entry.key != _sessionKey.value) return
       if (!unreadActivationObserved) {
         unreadActivationObserved = true
+        if (entry.markedUnreadAt != unreadActivationMarkedUnreadAt) unreadPatchRequested = false
         unreadActivationMarkedUnreadAt = entry.markedUnreadAt
       }
       if (entry.unread == false) {
