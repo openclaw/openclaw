@@ -379,6 +379,34 @@ describe("connect cli", () => {
     await expect(fs.readFile(targetFile)).resolves.toEqual(contents);
   });
 
+  it("rejects an explicit empty --target-file during option parsing before target resolution", async () => {
+    await expect(runConnect(["--target-file="])).rejects.toThrow(
+      "--target-file must not be empty.",
+    );
+    expect(mocks.runNodeHost).not.toHaveBeenCalled();
+    expect(mocks.runNodeJoin).not.toHaveBeenCalled();
+    expect(mocks.loadResumableNodeHostGateway).not.toHaveBeenCalled();
+  });
+
+  it("reads and removes a relative whitespace-only --target-file without trimming its name", async () => {
+    const root = tempDirs.make("openclaw-connect-space-only-file-");
+    const realFile = path.join(root, "actual-setup-code");
+    await fs.writeFile(realFile, setupCode(), { mode: 0o600 });
+    const realpathSpy = vi
+      .spyOn(fs, "realpath")
+      .mockImplementation(async (file) => (file === "   " ? realFile : String(file)));
+    const rmSpy = vi.spyOn(fs, "rm").mockResolvedValue(undefined);
+    try {
+      await runConnect(["--target-file", "   ", "--ephemeral"]);
+      expect(realpathSpy).toHaveBeenCalledWith("   ");
+      expect(rmSpy).toHaveBeenCalledWith("   ", { force: true });
+      expect(mocks.runtime.error).not.toHaveBeenCalled();
+    } finally {
+      rmSpy.mockRestore();
+      realpathSpy.mockRestore();
+    }
+  });
+
   it.each(["--service", "--session-host"])("rejects --ephemeral with %s", async (flag) => {
     await runConnect([setupCode(), "--ephemeral", flag]);
     expectFailure(`--ephemeral cannot be combined with ${flag}.`);

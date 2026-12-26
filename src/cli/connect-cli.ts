@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import type { Command } from "commander";
+import { InvalidArgumentError, type Command } from "commander";
 import {
   buildCloudflareAccessHeaders,
   CF_ACCESS_CLIENT_ID_HEADER,
@@ -197,10 +197,10 @@ async function resolveConnectTarget(
   if (target) {
     return target;
   }
-  const filePath = readNonBlankString(targetFile);
-  if (!filePath) {
+  if (targetFile === undefined) {
     return undefined;
   }
+  const filePath = targetFile;
   let buffer: Buffer;
   try {
     const resolvedFilePath = await fs.realpath(filePath);
@@ -238,7 +238,16 @@ export function registerConnectCli(program: Command): void {
       "Host worker sessions (process-scoped unless installed as a service)",
       false,
     )
-    .option("--target-file <path>", "Read the connect target from a private file and remove it")
+    .option(
+      "--target-file <path>",
+      "Read the connect target from a private file and remove it",
+      (value) => {
+        if (value === "") {
+          throw new InvalidArgumentError("--target-file must not be empty.");
+        }
+        return value;
+      },
+    )
     .option("--display-name <name>", "Override the node display name")
     .option("--discovery-url <url>", "Discovery API origin for an openclaw-node invitation")
     .option("--debug", "Show stack traces and nested error details on startup failure", false)
