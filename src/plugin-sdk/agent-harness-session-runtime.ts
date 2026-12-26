@@ -1,4 +1,3 @@
-/** Production-private native session coordination for official harness plugins. */
 export {
   createNativeSessionBindingLifecycle,
   createNativeSessionBindingLifecycleV2,
@@ -41,3 +40,15 @@ export {
   wrapNativeSessionDeletionMutation,
   isNativeSessionDeletionUnresolved,
 } from "../agents/harness/native-session/deletion-participant.js";
+
+export {
+  type ContextHandoffRecord,
+  emitContextHandoff,
+  selectNativeSwitchHistory,
+  withContextHandoff,
+} from "../agents/harness/context-handoff.js";
+export {
+  createTranscriptModelProjector,
+  projectTranscriptForModel,
+  type TranscriptModelOptions,
+} from "../shared/transcript-model-context.js";

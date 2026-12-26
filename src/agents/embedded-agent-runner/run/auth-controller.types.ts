@@ -1,4 +1,3 @@
-import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import type { Model } from "../../../llm/types.js";
 import type { ProviderModelRouteAuthRequirement } from "../../../plugin-sdk/provider-model-types.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
@@ -19,7 +18,6 @@ export type EmbeddedRunAuthState = {
   runtimeAuthState: RuntimeAuthState | null;
   runtimeAuthRefreshCancelled: boolean;
   profileIndex: number;
-  thinkLevel: ThinkLevel;
 };
 
 export type LogLike = {
@@ -29,7 +27,6 @@ export type LogLike = {
 };
 
 export type EmbeddedRunAuthControllerParams = {
-  authProfileBinding?: RunEmbeddedAgentParams["authProfileBinding"];
   config: RunEmbeddedAgentParams["config"];
   agentDir: string;
   workspaceDir: string;
@@ -37,8 +34,6 @@ export type EmbeddedRunAuthControllerParams = {
   authStorage: { setRuntimeApiKey(provider: string, apiKey: string): void };
   profileCandidates: Array<string | undefined>;
   lockedProfileId?: string;
-  initialThinkLevel: ThinkLevel;
-  attemptedThinking: Set<ThinkLevel>;
   fallbackConfigured: boolean;
   allowTransientCooldownProbe: boolean;
   authProfileFailurePolicy?: AuthProfileFailurePolicy;

@@ -6,6 +6,7 @@ import type {
   SessionsListResult,
   SessionsPatchResult,
 } from "../../api/types.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import {
   sessionRpcHarness as permissionHarness,
@@ -258,10 +259,8 @@ it.each(["success", "failure"])(
 
     const older = sessions.patch(key, { permissionMode: "workspace" });
     await vi.waitFor(() => expect(listCalls).toBe(2));
-    emitEvent({
-      type: "event",
-      event: "sessions.changed",
-      payload: {
+    emitEvent(
+      gatewayEventFrame("sessions.changed", {
         sessionKey: key,
         key,
         kind: "direct",
@@ -269,8 +268,8 @@ it.each(["success", "failure"])(
         permissionMode: "full",
         sessionId,
         updatedAt: 3,
-      },
-    });
+      }),
+    );
     if (outcome === "failure") {
       refreshA.reject(new Error("obsolete refresh failed"));
     } else {

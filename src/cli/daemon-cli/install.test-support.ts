@@ -39,7 +39,7 @@ vi.mock("../program/config-guard.js", () => ({ ensureConfigReady: ensureConfigRe
 const actionState = vi.hoisted(() => ({
   warnings: [] as string[],
   emitted: [] as DaemonActionResponse[],
-  failed: [] as Array<{ message: string; hints?: string[] }>,
+  failed: [] as Array<{ message: string; hints?: string[]; result?: string }>,
 }));
 const service = vi.hoisted(() => ({
   loadedText: "loaded",
@@ -48,7 +48,8 @@ const service = vi.hoisted(() => ({
   readDefinitionMutationCapability: vi.fn(async () => ({ kind: "writable" as const })),
   readCommand: vi.fn<() => Promise<GatewayServiceCommandConfig | null>>(async () => null),
 }));
-vi.mock("../../bootstrap/node-startup-env.js", () => ({
+vi.mock("../../bootstrap/node-startup-env.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../bootstrap/node-startup-env.js")>()),
   resolveNodeStartupTlsEnvironment: resolveNodeStartupTlsEnvironmentMock,
 }));
 vi.mock("../../process/exec.js", async (importOriginal) => ({
@@ -95,7 +96,6 @@ vi.mock("./shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared.js")>()),
   createDaemonInstallActionContext: (jsonFlag: unknown) => {
     const json = Boolean(jsonFlag);
-    // Plan decisions only; the integration suite exercises actual CLI output.
     const emit = (payload: DaemonActionResponse) => {
       actionState.emitted.push(payload);
     };
@@ -112,8 +112,8 @@ vi.mock("./shared.js", async (importOriginal) => ({
           defaultRuntime.log(message);
         }
       },
-      fail: (message: string, hints?: string[]) => {
-        actionState.failed.push({ message, hints });
+      fail: (message: string, hints?: string[], result?: string) => {
+        actionState.failed.push({ message, hints, result });
       },
     };
   },

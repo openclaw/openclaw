@@ -1,9 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as stateReads from "../../../state/openclaw-state-db-readonly.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { expectCollected } from "../../../test-utils/retention.js";
 import { compactSubagentRunForMemory, subagentRuns } from "../registry/subagent-registry-memory.js";
+import * as registryQueries from "../registry/subagent-registry-queries.js";
 import { persistRegistryFixture } from "../registry/subagent-registry-state.fixture.test-support.js";
-import { clearSubagentRunsReadCacheForTest } from "../registry/subagent-registry-state.js";
+import * as registryState from "../registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { copySubagentRunRuntimeOwner } from "../registry/subagent-run-generation.js";
 import { createRequesterDescendantReader } from "./subagent-announce.requester-settle-descendants.js";
@@ -12,7 +14,7 @@ import { makeSettledChild } from "./subagent-announce.requester-settle-wake.test
 afterEach(() => {
   vi.restoreAllMocks();
   subagentRuns.clear();
-  clearSubagentRunsReadCacheForTest();
+  registryState.clearSubagentRunsReadCacheForTest();
 });
 
 function fixture() {
@@ -61,11 +63,11 @@ it("counts resident and durable descendants without restoring settled text", asy
         ...completed,
         cleanupCompletedAt: undefined,
         execution: { status: "terminal", endedAt: 5 },
-        delivery: { status: "failed", disposition: "retryable" },
+        delivery: { status: "failed" },
       });
       persistRegistryFixture(new Map([entry, completed, pending].map((row) => [row.runId, row])));
       subagentRuns.set(completed.runId, compactSubagentRunForMemory(completed));
-      clearSubagentRunsReadCacheForTest();
+      registryState.clearSubagentRunsReadCacheForTest();
       const values = vi.spyOn(subagentRuns, "values");
       const execute = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
       await expect(read()).resolves.toEqual({
@@ -77,8 +79,6 @@ it("counts resident and durable descendants without restoring settled text", asy
         { status: "delivered" },
         { status: "not_required" },
         { status: "discarded" },
-        { status: "failed", disposition: "intentional_non_delivery" },
-        { status: "failed", disposition: "permanent_failure" },
       ] as const) {
         persistRegistryFixture(new Map([[pending.runId, { ...pending, delivery }]]), [
           pending.runId,
@@ -92,6 +92,71 @@ it("counts resident and durable descendants without restoring settled text", asy
       expect(values).not.toHaveBeenCalled();
     },
   );
+});
+
+it("releases a replaced registry while a requester stays live", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
+    async () => {
+      const { entry, read, child } = fixture();
+      persistRegistryFixture(new Map([[entry.runId, entry]]));
+      await expect(read()).resolves.toEqual({ unsettled: false, active: 0 });
+      const previous = new WeakRef(registryState.getSubagentSessionListReadSnapshotIdentity()!);
+
+      const running = child("running", {
+        execution: { status: "running", startedAt: 4 },
+        requesterSettleWake: undefined,
+      });
+      persistRegistryFixture(new Map([entry, running].map((row) => [row.runId, row])));
+
+      await expectCollected(previous);
+      await expect(read()).resolves.toEqual({ unsettled: true, active: 1 });
+    },
+  );
+});
+
+it("shares a requester snapshot across frozen wakes and observes descendant changes", async () => {
+  const { entry, params, child } = fixture();
+  const sibling = child("sibling");
+  const other = child("other", { requesterSessionKey: "agent:main:other" });
+  const running = child("running", {
+    requesterSessionKey: entry.childSessionKey,
+    execution: { status: "running", startedAt: 4 },
+    requesterSettleWake: undefined,
+  });
+  for (const run of [sibling, other, running]) {
+    subagentRuns.set(run.runId, run);
+  }
+  const snapshot = vi.spyOn(registryState, "getSubagentSessionListRunsSnapshotForSessions");
+  const check = vi.spyOn(registryQueries, "buildScopedSubagentRunReadIndexFromRuns");
+  const readFrozen = (settledEntry: SubagentRunRecord) =>
+    createRequesterDescendantReader({
+      ...params,
+      settledEntry,
+      requesterSessionKey: settledEntry.requesterSessionKey,
+      rootRunIds: new Set([settledEntry.runId]),
+    });
+  const read = readFrozen(entry);
+  const otherRead = readFrozen(other);
+  const siblingRead = readFrozen(sibling);
+  await expect(Promise.all([read(), otherRead(), siblingRead(), read()])).resolves.toEqual([
+    { unsettled: true, active: 1 },
+    { unsettled: false, active: 0 },
+    { unsettled: false, active: 0 },
+    { unsettled: true, active: 1 },
+  ]);
+  expect(snapshot).toHaveBeenCalledTimes(2);
+  expect(check).toHaveBeenCalledTimes(3);
+
+  subagentRuns.set(other.runId, { ...other, cleanupCompletedAt: 6 });
+  await expect(read()).resolves.toEqual({ unsettled: true, active: 1 });
+  expect(check).toHaveBeenCalledTimes(3);
+  subagentRuns.set(running.runId, {
+    ...running,
+    execution: { status: "terminal", endedAt: 5 },
+    cleanupCompletedAt: 6,
+  });
+  await expect(read()).resolves.toEqual({ unsettled: false, active: 0 });
 });
 
 it.each(["removed", "replaced", "rearmed"] as const)(

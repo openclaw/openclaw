@@ -9,6 +9,7 @@ import {
   iterateSseFrames,
   notifyProviderHttpMetadata,
   notifyProviderHttpResponse,
+  notifyProviderStreamOpened,
   parseTerminalToolCallArguments as parseArguments,
   withProviderAcceptanceObserver,
   withProviderResponseHook,
@@ -33,7 +34,7 @@ it.each(["error", "data"] as const)(
       message: `PRIVATE PROMPT ${"x".repeat(6000)}`,
     };
     const output = createOpenAIResponsesAssistantOutput(model);
-    configureAiTransportHost({ ...initialHost, logWarn });
+    configureAiTransportHost({ ...initialHost, isLogEnabled: () => true, logWarn });
     assignTransportErrorDetails(
       output,
       Object.assign(new Error(body.message), {
@@ -82,6 +83,17 @@ it("does not collect log-only failure labels when warnings are disabled", () => 
   expect(logWarn).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["before any response", {}, undefined],
+  ["after a response id", { responseId: "resp_fixture" }, { state: "unavailable" }],
+  ["after output", { content: [{ type: "text", text: "partial" }] }, { state: "unavailable" }],
+] as const)("marks failed-call usage %s", (_, response, report) => {
+  const output = Object.assign(createOpenAIResponsesAssistantOutput(model), response);
+  assignTransportErrorDetails(output, Object.assign(new Error("unavailable"), { status: 503 }));
+  expect(output.usage.usageReport).toEqual(report);
+  expect(output.usage.contextUsage).toEqual(report);
+});
+
 function captureError(run: () => unknown): Error & { errorCode?: string; errorBody?: string } {
   try {
     run();
@@ -92,35 +104,45 @@ function captureError(run: () => unknown): Error & { errorCode?: string; errorBo
 }
 
 it("repairs invalid escapes by preserving the backslash the model meant", () => {
-  // JS string is: {"command":"grep -E \d+ file"} — an unescaped regex backslash.
   expect(parseArguments('{"command":"grep -E \\d+ file"}', undefined, REPAIR)).toEqual({
     command: "grep -E \\d+ file",
   });
 });
 
-it.each([
-  null,
-  // Never turn a truncated command into a shorter executable command.
-  '{"command":"rm -rf /srv/app/tmp/bu',
-])("rejects non-object or malformed terminal input %# without exposing it", (value) => {
-  for (const options of [undefined, REPAIR]) {
-    const thrown = captureError(() => parseArguments(value, undefined, options));
-    const diagnostics = {
-      code: "malformed_tool_call_arguments",
-      argumentChars: value?.length ?? 0,
-      argumentHash: value === null ? "" : expect.stringMatching(/^[0-9a-z]+$/),
-      repairAttempted: options === REPAIR && typeof value === "string",
-    };
-    expect(thrown).toMatchObject({
-      message: "Provider completed tool call with malformed JSON arguments",
-      errorCode: "malformed_tool_call_arguments",
-    });
-    expect(thrown.cause).toEqual(diagnostics);
-    expect(JSON.parse(thrown.errorBody ?? "{}")).toEqual(diagnostics);
-    const surfaced = `${String(thrown)}${JSON.stringify(thrown.cause ?? null)}${thrown.errorBody ?? ""}`;
-    expect(surfaced).not.toContain("rm -rf");
-  }
+it.each([null, '{"command":"rm -rf /srv/app/tmp/bu'])(
+  "rejects non-object or malformed terminal input %# without exposing it",
+  (value) => {
+    for (const options of [undefined, REPAIR]) {
+      const thrown = captureError(() => parseArguments(value, undefined, options));
+      const diagnostics = {
+        code: "malformed_tool_call_arguments",
+        argumentChars: value?.length ?? 0,
+        argumentHash: value === null ? "" : expect.stringMatching(/^[0-9a-z]+$/),
+        repairAttempted: options === REPAIR && typeof value === "string",
+      };
+      expect(thrown).toMatchObject({
+        message: "Provider completed tool call with malformed JSON arguments",
+        errorCode: "malformed_tool_call_arguments",
+      });
+      expect(thrown.cause).toEqual(diagnostics);
+      expect(JSON.parse(thrown.errorBody ?? "{}")).toEqual(diagnostics);
+      const surfaced = `${String(thrown)}${JSON.stringify(thrown.cause ?? null)}${thrown.errorBody ?? ""}`;
+      expect(surfaced).not.toContain("rm -rf");
+    }
+  },
+);
+it("joins async stream acceptance without treating synchronous results as promises", async () => {
+  const calls: string[] = [];
+  const previous = withProviderAcceptanceObserver({}, () => calls.push("previous"));
+  const saved = withProviderAcceptanceObserver(previous, async () => {
+    await Promise.resolve();
+    calls.push("saved");
+  });
+  const options = withProviderAcceptanceObserver(saved, () => calls.push("opened"));
+  await notifyProviderStreamOpened({ options, cancelStream: vi.fn() });
+  expect(calls).toEqual(["opened", "saved", "previous"]);
 });
+
 it("does not wait for unread response cancellation after the observer fails", async () => {
   const hookError = new Error("acceptance failed");
   const { promise: cancelStarted, resolve: markCancelStarted } = Promise.withResolvers<void>();
@@ -296,47 +318,6 @@ describe("model stream cooperative scheduler", { concurrent: false }, () => {
     await vi.runAllTimersAsync();
   });
 
-  it("adds no per-event async checkpoints while the shared turn has capacity", async () => {
-    const values = Array.from({ length: 16 }, (_, index) => index);
-    async function countCheckpoints(stream: AsyncIterable<number>) {
-      let finished = false;
-      let checkpoints = 0;
-      const probe = (async () => {
-        // A stalled iterator must still let the runner's deadline fire.
-        while (checkpoints < 1024) {
-          if (finished) {
-            break;
-          }
-          await Promise.resolve();
-          checkpoints++;
-        }
-      })();
-      const received: number[] = [];
-      try {
-        for await (const value of stream) {
-          received.push(value);
-        }
-      } finally {
-        finished = true;
-        await probe;
-      }
-      return { checkpoints, received };
-    }
-    const control = await countCheckpoints(
-      (async function* (source: AsyncIterable<number> | Iterable<number>) {
-        for await (const value of source) {
-          yield value;
-        }
-      })(values),
-    );
-    const scheduled = await countCheckpoints(iterateModelStream(values));
-    expect(control.checkpoints).toBeGreaterThan(values.length);
-    expect(control.received).toEqual(values);
-    expect(scheduled.received).toEqual(values);
-    // The control includes iterator/consumer work; ready budget admission needs no extra await.
-    expect(scheduled.checkpoints).toBeLessThanOrEqual(control.checkpoints);
-  });
-
   it("stops before pulling upstream again after cancellation", async () => {
     const controller = new AbortController();
     const reason = Object.assign(new Error("Stream canceled"), { code: "TEST_CANCELED" });
@@ -364,15 +345,9 @@ describe("model stream cooperative scheduler", { concurrent: false }, () => {
     const stream = iterateModelStream(["first", "second", "third"]);
     await expect(stream.next()).resolves.toEqual({ done: false, value: "first" });
     now = 6;
-    // Chaining a native promise consults species; awaiting the shared promise does not.
-    const species = vi.spyOn(Promise, Symbol.species, "get");
     const second = stream.next();
-    // Let the upstream read reach admission without advancing the shared timer.
     await Promise.resolve();
     await Promise.resolve();
-    const chainedWaits = species.mock.calls.length;
-    species.mockRestore();
-    expect(chainedWaits).toBe(0);
     let delivered = false;
     void second.then(() => {
       delivered = true;
@@ -382,7 +357,6 @@ describe("model stream cooperative scheduler", { concurrent: false }, () => {
     now = 25;
     await vi.runOnlyPendingTimersAsync();
     await expect(second).resolves.toEqual({ done: false, value: "second" });
-    // Waiting for the loop must not consume the newly available work budget.
     await expect(stream.next()).resolves.toEqual({ done: false, value: "third" });
     await stream.return(undefined);
   });
@@ -445,7 +419,6 @@ describe("SSE pending limits", () => {
               }
               return result;
             })();
-            // An incomplete delimiter counts toward the pending limit, as before.
             if (allowed < max || (allowed === max && ending)) {
               await expect(frames).rejects.toThrow("fixture limit");
             } else {

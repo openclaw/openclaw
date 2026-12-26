@@ -1,13 +1,30 @@
-import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type {
+  ChatInputReceipts,
+  ChatPendingInputsPage,
+} from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 
 export type ChatPendingInputAction =
   | { kind: "steer"; runId: string }
-  | { kind: "dismiss"; inputId: string };
+  | { kind: "dismiss" | "copy"; inputId: string };
+
+export type CommitOwnInputs = (apply: () => void) => void;
+
+export type PendingInputHistory = {
+  page?: ChatPendingInputsPage;
+  receipts?: ChatInputReceipts;
+};
 
 export type PendingInputRequest = {
   before?: number;
   kind: "navigation" | "refresh" | "discovery";
+  refreshAfterRequest?: boolean;
+  accepted?: Pick<ChatPendingInputView, "page" | "queuedInputs">;
+  observeHistory?: (
+    page: ChatPendingInputsPage,
+    options: { receipts?: ChatInputReceipts; queriedRunIds?: readonly string[]; merge?: boolean },
+    queued: ChatPendingInputView["queuedInputs"],
+  ) => void;
   client: GatewayBrowserClient;
   connectionEpoch: number;
 };
@@ -17,8 +34,12 @@ export type ChatPendingInputView = {
   sessionId: string | null;
   agentId: string | undefined;
   page: ChatPendingInputsPage;
-  /** Live custody receipts keep the queue independent of retained-input pagination. */
-  queuedInputs: ChatPendingInputsPage["items"];
+  revision: number;
+  ownOnly?: true;
+  ownCancellationRuns?: Map<string, { id: string; confirmed?: true }>;
+  queuedInputs: Array<
+    ChatPendingInputsPage["items"][number] & Pick<ChatPendingInputsPage, "waitingFor">
+  >;
   receiptRunIds: string[];
   queuedCount: number;
   queueBefore?: number;
@@ -26,8 +47,7 @@ export type ChatPendingInputView = {
   readonly loading: boolean;
   error?: string;
   request?: PendingInputRequest;
-  /** Optimistic dismissals keyed to the request that owns each; failure restores only its own. */
+  cancelling?: Set<string>;
   dismissing?: Map<string, object>;
-  /** Gateway-confirmed dismissals hide late pages read before the tombstone committed. */
   dismissed?: ReadonlySet<string>;
 };

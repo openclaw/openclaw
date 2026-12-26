@@ -23,7 +23,10 @@ import {
   expectFiles,
   writeFiles,
 } from "./openshell-fs.test-support.js";
-import { createOpenShellBackendSandboxConfig } from "./openshell.test-support.js";
+import {
+  createOpenShellBackendSandboxConfig,
+  trustedOpenShellRuntimeOutput,
+} from "./openshell.test-support.js";
 
 beforeAll(installOpenShellBackendMocks);
 afterAll(uninstallOpenShellBackendMocks);
@@ -51,6 +54,7 @@ async function createBackend(
     ...config
   } = params;
   const factory = createFactory({
+    config: {},
     pluginConfig: resolveOpenShellPluginConfig(config),
   });
   const backend = await factory({
@@ -103,7 +107,6 @@ async function withExec(
 
 function startExec(backend: SandboxBackendHandle, command = "true") {
   const pending = prepare(backend, command);
-  // Observe failures immediately, including when an earlier assertion starts cleanup.
   void pending.catch(() => {});
   let finalization: Promise<void> | undefined;
   const finish = () =>
@@ -150,7 +153,6 @@ function createBridge(
 async function createAdoptedRemoteBackend(probeStdout = "1\n", skillsWorkspaceDir?: string) {
   const workspaceDir = await createWorkspace("remote-seed");
   await writeFiles(workspaceDir, { "seed.txt": "seed" });
-  // A successful get adopts the sandbox left by the previous gateway process.
   sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
     sshResult(String(remoteCommand).includes("ls -A") ? probeStdout : ""),
   );
@@ -160,7 +162,11 @@ async function createAdoptedRemoteBackend(probeStdout = "1\n", skillsWorkspaceDi
   });
 }
 
-const cliResult = (stdout = "", stderr = "", code = 0) => ({ stdout, stderr, code });
+const cliResult = (stdout = trustedOpenShellRuntimeOutput(), stderr = "", code = 0) => ({
+  stdout,
+  stderr,
+  code,
+});
 const sshResult = (stdout = "") => ({
   stdout: Buffer.from(stdout),
   stderr: Buffer.alloc(0),
@@ -229,12 +235,23 @@ it("validates locally and uploads the workspace once when exec begins", async ()
     "/sandbox",
   );
   const bridge = createBridge(backend, workspaceDir);
+  let uploadedText: string | undefined;
+  cliMocks.runOpenShellCli.mockImplementation(async ({ args }) => {
+    if (args[1] === "upload" && args.at(-1) === "/sandbox/nested/note.txt") {
+      uploadedText = await fs.readFile(args.at(-2)!, "utf8");
+    }
+    return cliResult();
+  });
   await bridge.writeFile({ filePath: "nested/note.txt", data: "nested", mkdir: true });
   expect(cliMocks.runOpenShellCli).toHaveBeenLastCalledWith({
     context: expect.objectContaining({ sandboxName: backend.runtimeId }),
-    args: uploadArgs(path.join(workspaceDir, "nested/note.txt"), "/sandbox/nested/note.txt"),
+    args: uploadArgs(
+      expect.stringMatching(/\/openclaw-openshell-upload-[^/]+\/note\.txt$/),
+      "/sandbox/nested/note.txt",
+    ),
     cwd: workspaceDir,
   });
+  expect(uploadedText).toBe("nested");
   expect(backend.runtimeId).toMatch(/^oc-[a-f0-9]{16}$/u);
   expect([execSpec.env.OPENAI_API_KEY, execSpec.env.ANTHROPIC_API_KEY]).toEqual([
     undefined,
@@ -269,6 +286,12 @@ it.each([
   ["filesystem root", "/", null],
   ["ordinary directory", "/sandbox/nested", "/sandbox/nested"],
   ["excluded directory", "/sandbox/.git/nested", null],
+  [
+    "stage-shaped user directory",
+    "/sandbox/nested/.openclaw-mirror-config",
+    "/sandbox/nested/.openclaw-mirror-config",
+  ],
+  ["owned mirror stage", "/sandbox/nested/.openclaw-mirror-Ab12Cd", null],
   ["nested repository metadata", "/sandbox/nested/.git", null],
   ["spaced nested directory", "/sandbox/nested/ .git ", "/sandbox/nested/ .git "],
   ["mid-path symlink", "/sandbox/link/nested", null],
@@ -291,6 +314,10 @@ it.each([
       await fs.mkdir(path.join(root, "nested"));
     }
     await fs.mkdir(path.join(workspaceDir, "nested", ".git"));
+    await fs.mkdir(path.join(workspaceDir, "nested", ".openclaw-mirror-config"));
+    await writeFiles(workspaceDir, {
+      "nested/.openclaw-mirror-Ab12Cd/.openclaw-mirror-owner/.git": "",
+    });
     await fs.mkdir(path.join(workspaceDir, "nested", " .git "));
     for (const excluded of [".git", "hooks", "git-hooks"]) {
       await fs.mkdir(path.join(workspaceDir, excluded, "nested"), { recursive: true });
@@ -311,6 +338,22 @@ it.each([
   },
 );
 
+it("validates a Unicode workdir against the host's actual lookup", async () => {
+  const { workspaceDir, backend } = await createRoots("agent:validation:unicode");
+  for (const name of ["hooks", "hookſ"]) {
+    await fs.mkdir(path.join(workspaceDir, name, "nested"), { recursive: true });
+  }
+  const [protectedEntry, candidate] = await Promise.all([
+    fs.lstat(path.join(workspaceDir, "hooks")),
+    fs.lstat(path.join(workspaceDir, "hookſ")),
+  ]);
+  const aliases = protectedEntry.dev === candidate.dev && protectedEntry.ino === candidate.ino;
+  await expect(backend.validateWorkdir?.("/sandbox/hookſ/nested")).resolves.toBe(
+    aliases ? null : "/sandbox/hookſ/nested",
+  );
+  expectNoRemoteWork();
+});
+
 it.runIf(process.platform !== "win32")(
   "rejects a workdir omitted from the authoritative overlapping root",
   async () => {
@@ -330,6 +373,7 @@ it.runIf(process.platform !== "win32")(
 it.each([
   ["/sandbox/primary", "/sandbox", ["agent-only", "host-only"]],
   ["/sandbox", "/sandbox", ["host-only", "agent-only"]],
+  ["/sandbox", "/sandbox/", ["host-only", "agent-only"]],
   ["/sandbox", "/sandbox/hooks", ["host-only", "agent-only"]],
 ] satisfies [string, string, string[]][])(
   "clears each overlapping root immediately before upload: %s -> %s",
@@ -498,7 +542,6 @@ it("reserves both workspace keys while waiting without blocking independent work
       const canonicalPath = await canonicalize(...args);
       const admitted = admissions.get(args[0]);
       if (admitted) {
-        // Resume the test after the real caller's path continuation reserves its keys.
         queueMicrotask(() => admitted.resolve());
       }
       return canonicalPath;
@@ -528,14 +571,12 @@ it("reserves both workspace keys while waiting without blocking independent work
     await unrelated.finish();
     await held.finish();
     await waiting.pending;
-    // Repeated completed-token cleanup must not release the successor's lease.
     await finalize(first, firstExec.finalizeToken);
     expectRuntimeLookups(first, independent, second);
     await waiting.finish();
     await later.pending;
     expectRuntimeLookups(first, independent, second, third);
   } finally {
-    // Start every finalizer together: either historical admission order can otherwise deadlock.
     cleanupResults = await Promise.allSettled(cleanups.map((finish) => finish()));
     pathSpy.mockRestore();
   }
@@ -649,7 +690,6 @@ it("serializes initial seed publication across handles without serializing later
       args: expect.arrayContaining([expect.stringMatching(/\/seed\.txt$/), "/sandbox/"]),
     });
   } finally {
-    // An assertion or preparation failure must not leave work using a deleted workspace.
     releaseSeed.resolve();
     try {
       await held.finish();

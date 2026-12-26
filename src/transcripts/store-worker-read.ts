@@ -1,7 +1,7 @@
-import { ok } from "@openclaw/normalization-core/result";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
+import { transcriptReadResult } from "./library-read.read.worker.js";
 import { ensureMeetingTranscriptsSchema } from "./sqlite-schema.js";
 import {
   queryTranscriptReadEntries,
@@ -9,7 +9,6 @@ import {
   readStoredTranscriptNotes,
   readTranscriptEntry,
   readTranscriptLibraryEntry,
-  TranscriptLibraryError,
 } from "./store-read.js";
 import {
   readTranscriptCanonicalSessionRow,
@@ -30,7 +29,6 @@ import {
 } from "./store-sqlite.js";
 import type { TranscriptReadOperations, TranscriptReadRequests } from "./store-worker-contract.js";
 
-/** Expected reader refusals retain their domain type; native failures use the shared codec. */
 function readTranscript<Key extends keyof TranscriptReadRequests>(
   read: (
     database: EngineConnection,
@@ -47,17 +45,7 @@ function readTranscript<Key extends keyof TranscriptReadRequests>(
       ...context.stateOptions(),
       readOnly: input.readOnly,
     });
-    try {
-      return ok(read(database.db, input.params));
-    } catch (error) {
-      if (!(error instanceof TranscriptLibraryError)) {
-        throw error;
-      }
-      return {
-        ok: false as const,
-        error: { type: error.type, message: error.message, maxBytes: error.maxBytes },
-      };
-    }
+    return transcriptReadResult<Key>(() => read(database.db, input.params));
   };
 }
 
@@ -76,9 +64,9 @@ export const transcriptReadOperations = {
     (db, { exportKey }) => readTranscriptExportPathOwners(db, exportKey),
   ),
   "transcripts.summarySnapshot": readTranscript<"transcripts.summarySnapshot">(
-    (db, { session, maxUtterances }) =>
+    (db, { session, maxUtterances, minimumNextSequence }) =>
       runSqliteReadSnapshotSync(db, () =>
-        readTranscriptSummarySnapshot(db, session, maxUtterances),
+        readTranscriptSummarySnapshot(db, session, maxUtterances, minimumNextSequence),
       ),
   ),
   "transcripts.sessionEntries": readTranscript<"transcripts.sessionEntries">(

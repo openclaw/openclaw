@@ -58,7 +58,6 @@ function createFixture(
 ) {
   const fixture = createDeclarationFixture(command, groups, root, extraEntrypoints);
   if (extraEntrypoints?.includes("tsdown.ai.config.ts")) {
-    // The real AI build copies its bundled dependencies' licenses alongside every output.
     for (const name of ["@mistralai/mistralai", "openai", "ws"]) {
       const license = `node_modules/${name}/LICENSE`;
       fixture.write(license, fs.readFileSync(license, "utf8"));
@@ -161,7 +160,6 @@ it.concurrent("bounds standalone package builds while preserving public declarat
       "node_modules/standalone-dependency/value.js":
         'export const externalValue = "package-owned";',
       "packages/sdk/src/index.ts": 'export const sdkMarker = "sdk";\n',
-      // TS4094 in an unselected helper must not poison package compilation.
       "src/unrelated.test-support.ts":
         "export const hidden = new (class { private value = 1; })();\n",
       "packages/gateway-client/dist/obsolete.d.mts": "export declare const retired: 1;",
@@ -242,7 +240,6 @@ for (const kind of [
             ["/d", "/c", 'for %I in ("%DECLARATION_ALIAS_ROOT%") do @echo %~sI'],
             {
               encoding: "utf8",
-              // cmd.exe owns this command's quotes; libuv must not backslash-escape them.
               windowsVerbatimArguments: true,
               env: { ...process.env, DECLARATION_ALIAS_ROOT: root },
             },
@@ -266,22 +263,18 @@ for (const kind of [
           fs.symlinkSync(target, alias, "junction");
         }
         if (kind.startsWith("directory alias targeting")) {
-          // Keep all three inputs distinct even when the runtime canonicalizes the
-          // case-only target before realpath returns it.
           expect(alias).not.toBe(target);
           expect(target).not.toBe(root);
         }
         const dist = path.join(root, "dist");
         fs.mkdirSync(dist, { recursive: true });
-        // An installed alias exposes live output to topology scanning. Its physical
-        // owner must still be excluded when the writer starts through a short cwd.
         fs.symlinkSync(dist, path.join(root, "node_modules/fixture-published"), "junction");
         const cold = await runWriter(command, alias);
         expect(cold.status, cold.stdout + cold.stderr).toBe(0);
         const inputs = declarationCacheRecords(root).flatMap((record) => record.inputs ?? []);
         expect(inputs).toEqual(expect.arrayContaining([localInput, "src/shared.ts"]));
         expect(inputs.some((file) => file.endsWith("/lib.es2023.d.ts"))).toBe(true);
-        expect(inputs.some((file) => file.endsWith("synthetic-core/package.json"))).toBe(true);
+        expect(inputs.some((file) => file.endsWith("synthetic-core/package.json"))).toBe(false);
         for (const input of inputs) {
           const relative = path.relative(root, fs.realpathSync(path.resolve(root, input)));
           expect(
@@ -305,6 +298,14 @@ for (const kind of [
         expect(warm.stdout + warm.stderr).not.toContain("[tsdown-build] invocation");
         expect(treeHashes(dist)).toEqual(published);
         expect(treeHashes(cache)).toEqual(cached);
+        const manifest = path.join(root, path.dirname(localInput), "package.json");
+        fs.writeFileSync(
+          manifest,
+          fs.readFileSync(manifest, "utf8").replace(/\}\s*$/u, ',"description":"rekeyed"}\n'),
+        );
+        const rekeyed = await runWriter(command, alias);
+        expect(rekeyed.status, rekeyed.stdout + rekeyed.stderr).toBe(0);
+        expect(rekeyed.stdout + rekeyed.stderr).toContain("cache miss");
         expectStagingClean(root);
       }),
   );
@@ -431,28 +432,33 @@ export default [
 `,
       );
       await run(`
-import { Program } from "typescript/async";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { build } from "tsdown";
 const buildFixture = makeBuild(build);
 const output = path.join(root, "packages/output-producer/dist");
 const alias = ${JSON.stringify(alias)};
 assert.equal(fs.existsSync(output), false, "the producer must start cold");
-const originalEmit = Program.prototype.emitToString;
+const originalExecFile = childProcess.execFile;
 const started = Promise.withResolvers();
 const written = Promise.withResolvers();
 let compilers = 0;
 globalThis.consumerStarted = started.promise;
 globalThis.finishProducer = written.resolve;
-Program.prototype.emitToString = async function (...args) {
-  const output = await originalEmit.apply(this, args);
-  if ((await this.getSourceFileNames()).includes(path.join(root, "src/consumer.ts"))) {
-    compilers++;
+// The declaration compiler is one command-line pass; hold the consumer's result.
+childProcess.execFile = function (file, args, options, callback) {
+  const project = args.includes("--listFiles") ? args[args.indexOf("-p") + 1] : undefined;
+  if (!project || !fs.readFileSync(project, "utf8").includes(path.join(root, "src/consumer.ts"))) {
+    return originalExecFile.call(this, file, args, options, callback);
+  }
+  compilers++;
+  return originalExecFile.call(this, file, args, options, (...result) => {
     started.resolve();
     // Delay only result delivery until the real sibling build writes its output.
-    await written.promise;
-  }
-  return output;
+    void written.promise.then(() => callback(...result));
+  });
 };
+syncBuiltinESMExports();
 try {
   const { bundles } = await buildFixture({ config: "tsdown.sibling.config.mts" });
   await dispose(bundles);
@@ -462,7 +468,8 @@ try {
   }
 } finally {
   written.resolve();
-  Program.prototype.emitToString = originalEmit;
+  childProcess.execFile = originalExecFile;
+  syncBuiltinESMExports();
 }
 `);
     }),
@@ -596,36 +603,47 @@ for (const failure of [false, true]) {
 `);
   }));
 
+it.concurrent("builds through a parent package link that resolves back inside the checkout", ({
+  command,
+}) =>
+  command.lifetime.run(async () => {
+    const { root, write, ancestorInput, localInput } = nestedFixture(command);
+    fs.rmSync(path.dirname(ancestorInput), { recursive: true });
+    fs.symlinkSync(
+      path.join(root, path.dirname(localInput)),
+      path.dirname(ancestorInput),
+      "junction",
+    );
+    write("src/shared.ts", 'export type { Marker as Shared } from "synthetic-core";');
+    fs.appendFileSync(
+      path.join(root, "src/shared.ts"),
+      '\nexport const inferredOrigin = "unused";\n',
+    );
+    const built = await runWriter(command, root);
+    expect(built.status, built.stdout + built.stderr).toBe(0);
+    const inputs = declarationCacheRecords(root).flatMap((record) => record.inputs ?? []);
+    expect(inputs).toEqual(expect.arrayContaining([localInput]));
+    expect(inputs.some((file) => path.isAbsolute(file) || file.startsWith(".."))).toBe(false);
+    expectStagingClean(root);
+  }));
+
 it.concurrent.for([
   "ancestor module",
-  "ancestor package alias",
   "ancestor ambient types",
   "package symlink",
   "source symlink",
   "source reference",
 ])("refuses an escaped %s before publication", (kind, { command }) =>
   command.lifetime.run(async () => {
-    const ancestorLookup = [
-      "ancestor module",
-      "ancestor package alias",
-      "ancestor ambient types",
-    ].includes(kind);
-    const { root, write, ancestorInput, localInput } = ancestorLookup
+    const ancestorLookup = ["ancestor module", "ancestor ambient types"].includes(kind);
+    const { root, write, ancestorInput } = ancestorLookup
       ? nestedFixture(command)
       : containedFixture(command);
     let rejectedPath = ancestorLookup ? path.dirname(ancestorInput) : `${root}-outside`;
     const outside = `${root}-outside`;
     fs.mkdirSync(outside);
     fs.writeFileSync(path.join(outside, "index.d.ts"), "export interface Marker { escaped: true }");
-    if (kind === "ancestor module" || kind === "ancestor package alias") {
-      if (kind === "ancestor package alias") {
-        fs.rmSync(path.dirname(ancestorInput), { recursive: true });
-        fs.symlinkSync(
-          path.join(root, path.dirname(localInput)),
-          path.dirname(ancestorInput),
-          "junction",
-        );
-      }
+    if (kind === "ancestor module") {
       write("src/shared.ts", 'export type { Marker as Shared } from "synthetic-core";');
     } else if (kind === "ancestor ambient types") {
       const ambient = path.join(path.dirname(path.dirname(ancestorInput)), "synthetic-ambient");
@@ -681,13 +699,18 @@ it.concurrent.for([
     const before = treeHashes(path.join(root, "dist"));
     const failed = await runWriter(command, root);
     expect(failed.status, failed.stdout + failed.stderr).toBeGreaterThan(0);
-    if (["ancestor module", "ancestor package alias"].includes(kind)) {
-      expect(failed.stdout + failed.stderr).toContain("TS2307");
-    } else if (kind.includes("reference") || kind === "ancestor ambient types") {
-      expect(failed.stdout + failed.stderr).toContain("TS6053");
+    const output = failed.stdout + failed.stderr;
+    if (kind === "ancestor module") {
+      expect(output).toContain("TS2307: Cannot find module 'synthetic-core'");
+      expect(output).not.toContain("Declaration input escapes checkout");
     } else {
-      expect(failed.stdout + failed.stderr).toContain("Declaration input escapes checkout");
-      expect(failed.stdout + failed.stderr).toContain(rejectedPath);
+      const ancestorOrReference = kind === "ancestor ambient types" || kind === "source reference";
+      expect(output).toContain(
+        ancestorOrReference ? "TS6053" : "Declaration input escapes checkout",
+      );
+      expect(output).toContain(
+        ancestorOrReference ? rejectedPath.replaceAll(path.sep, "/") : rejectedPath,
+      );
     }
     expect(treeHashes(path.join(root, "dist"))).toEqual(before);
     expectStagingClean(root);

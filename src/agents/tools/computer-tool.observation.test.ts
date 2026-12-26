@@ -2,15 +2,10 @@ import { createHash } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionState } from "../../logging/diagnostic-session-state.js";
 import { getImageMetadata } from "../../media/image-ops.js";
 import { createSolidPngBuffer } from "../../plugin-sdk/test-helpers/image-fixtures.js";
 import type { ComputerActResult } from "../../plugins/computer-use-contract.js";
-import {
-  detectToolCallLoop,
-  recordToolCall,
-  recordToolCallOutcome,
-} from "../tool-loop-detection.js";
+import { extractToolErrorMessage } from "../embedded-agent-tool-results.js";
 import type { ComputerToolTransport } from "./computer-tool-shared.js";
 import {
   createVisionComputerTool,
@@ -118,6 +113,87 @@ function createObservedTool(
 describe("computer targeted action observations", () => {
   beforeEach(resetComputerToolMocks);
 
+  it("keeps window screenshots by default and supports text-only reads for batches", async () => {
+    const computerUse = v2Descriptor(["get_window_state", "run_steps", "bring_to_front"]);
+    let reads = 0;
+    const invoke = vi.fn<ComputerToolTransport["invoke"]>(async ({ commandParams }) => {
+      const result = observationResult(++reads);
+      if (commandParams.includeScreenshot === false || commandParams.action === "run_steps") {
+        delete result.observation!.base64;
+      }
+      return result;
+    });
+    const tool = createVisionComputerTool({
+      transport: {
+        computerUse,
+        resolveNode: async () => ({ nodeId: "desk", computerUse }),
+        invoke,
+      },
+    });
+    const windowRef = "editor";
+    const observationId = "observation-1";
+    const initial = await tool.execute("read", {
+      action: "get_window_state",
+      windowRef,
+      includeScreenshot: false,
+    });
+    expect(initial.content.some((b) => b.type === "image")).toBe(false);
+    const steps = [{ type: " title ", elementRef: "element-1" }, { click: "element-1" }];
+    await expect(
+      tool.execute("bad", {
+        action: "run_steps",
+        windowRef,
+        observationId,
+        steps: [{ type: "no target" }],
+      }),
+    ).rejects.toThrow("run_steps");
+    await expect(
+      tool.execute("misplaced", {
+        action: "run_steps",
+        windowRef,
+        observationId,
+        elementRef: "element-1",
+        steps,
+      }),
+    ).rejects.toThrow("run_steps");
+    invoke.mockResolvedValueOnce({
+      ...observationResult(2),
+      ok: false,
+      details: { displayText: "private receipt", failedStep: 2, recovery: "Check the window." },
+    });
+    const stopped = await tool.execute("batch", {
+      action: "run_steps",
+      windowRef,
+      observationId,
+      steps,
+    });
+    expect(extractToolErrorMessage(stopped)).toBe("Step 2 failed. Check the window.");
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke.mock.calls[1]?.[0].commandParams).toMatchObject({
+      windowRef,
+      observationId,
+      steps,
+    });
+    await expect(
+      tool.execute("stale", { action: "run_steps", windowRef, observationId, steps }),
+    ).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+    invoke
+      .mockResolvedValueOnce({ ok: false, details: { failedStep: 1 } })
+      .mockRejectedValueOnce(new Error("window closed"));
+    const failed = await tool.execute("closed", {
+      action: "run_steps",
+      windowRef,
+      observationId: "observation-2",
+      steps,
+    });
+    expect(failed.details).toMatchObject({ ok: false, result: { details: { failedStep: 1 } } });
+    expect(extractToolErrorMessage(failed)).toBe(
+      "Batch failed. Check the window before continuing.",
+    );
+    const image = await tool.execute("pixels", { action: "get_window_state", windowRef });
+    expect(image.content.some((b) => b.type === "image")).toBe(true);
+  });
+
   it("invalidates old frames and targeted refs before taking control", async () => {
     const computerUse = v2Descriptor(["screenshot", "get_window_state", "left_click"]);
     const invoke = vi.fn<ComputerToolTransport["invoke"]>(async (request) => {
@@ -167,40 +243,77 @@ describe("computer targeted action observations", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    "detects unchanged window reads without discarding fresh refs (changing=%s)",
-    async (changing) => {
-      let revision = 1;
-      const fixture = createObservedTool({
-        followUp: () => {
-          const result = observationResult(++revision);
-          if (changing) {
-            result.observation!.elements![0]!.label = `Save ${revision}`;
-          }
-          return result;
+  it.each([
+    { observation: "list_windows", tracked: true, response: "text", keeps: true },
+    { observation: "list_windows", tracked: false, response: "text", keeps: true },
+    { observation: "list_windows", tracked: true, response: "failure", keeps: false },
+    { observation: "get_cursor_position", tracked: false, response: "text", keeps: true },
+    { observation: "get_window_state", tracked: true, response: "text", keeps: true },
+    { observation: "get_window_state", tracked: true, response: "image", keeps: false },
+  ] as const)(
+    "binds desktop coordinates after $observation (tracked $tracked, response $response)",
+    async ({ observation, tracked, response, keeps }) => {
+      const image = response === "image";
+      const computerUse = v2Descriptor([
+        "screenshot",
+        "list_windows",
+        "get_cursor_position",
+        "get_window_state",
+        "left_click",
+      ]);
+      const invoke = vi.fn<ComputerToolTransport["invoke"]>(async (request) => {
+        if (request.command === "screen.snapshot") {
+          return {
+            format: "png",
+            width: 1,
+            height: 1,
+            base64: TINY_PNG_BASE64,
+            displayFrameId: "frame",
+          };
+        }
+        if (request.commandParams.action !== "get_window_state") {
+          return { ok: response !== "failure" };
+        }
+        const result = observationResult(1);
+        if (!image) {
+          delete result.observation!.base64;
+        }
+        return result;
+      });
+      const tool = createVisionComputerTool({
+        ...(tracked ? { contextEpoch: { value: 0 } } : {}),
+        transport: {
+          computerUse,
+          resolveNode: async () => ({ nodeId: "desktop-1", computerUse }),
+          invoke,
         },
       });
-      const state: SessionState = { lastActivity: 0, state: "processing", queueDepth: 0 };
-      const params = { action: "get_window_state", windowRef: "window-1" };
-      for (let index = 1; index <= 20; index++) {
-        const id = `read-${index}`;
-        recordToolCall(state, "computer", params, id);
-        const result = await fixture.tool.execute(id, params);
-        expect(JSON.stringify(result.content)).toContain(`observation-${index}`);
-        expect(JSON.stringify(result.content)).toContain(`element-${index}`);
-        recordToolCallOutcome(state, {
-          toolName: "computer",
-          toolParams: params,
-          toolCallId: id,
-          result,
-        });
+      const shot = await tool.execute("shot", { action: "screenshot" });
+      if (!isRecord(shot.details)) {
+        throw new Error("Expected screenshot details");
       }
-      expect(detectToolCallLoop(state, "computer", params)).toMatchObject({
-        stuck: true,
-        level: changing ? "warning" : "critical",
+      await tool.execute("read", {
+        action: observation,
+        ...(observation === "get_window_state"
+          ? { windowRef: "window-1", includeScreenshot: image }
+          : {}),
       });
-      await expect(fixture.click(1)).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
-      expect(fixture.counts().mutations).toBe(0);
+      invoke.mockClear();
+      const click = tool.execute("click", {
+        action: "left_click",
+        frameId: shot.details.frameId,
+        coordinate: [0, 0],
+      });
+      if (!keeps) {
+        await expect(click).rejects.toThrow("no screenshot of this computer");
+        expect(invoke).not.toHaveBeenCalled();
+        return;
+      }
+      await click;
+      expect(invoke.mock.calls[0]?.[0]).toMatchObject({
+        command: "computer.act",
+        commandParams: { action: "left_click", displayFrameId: "frame" },
+      });
     },
   );
 

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, mapArray, merge } from "solid-js";
+import { createMemo, For, mapArray, merge, Show } from "solid-js";
 import type { AgentIdentityResult, GatewayAgentRow } from "../api/types.ts";
 import type { NavigationRouteId } from "../app-navigation.ts";
 import { pathForAgentPanel } from "../app-route-paths.ts";
@@ -34,6 +34,7 @@ type SidebarAgentMenuSwitcherParams = {
   resolveAvatarUrl: (url: string) => string | null;
   avatarErrorHandler: (url: string) => () => void;
   agentUnreadCount: (agentId: string) => number;
+  onAgentShare?: (agentId: string) => void;
   onAgentSettings: (agentId: string) => void;
 };
 
@@ -100,6 +101,31 @@ function renderAgentGroupAvatar(
   );
 }
 
+function AgentRowAction(props: {
+  controls?: MenuControls;
+  icon: "share" | "settings";
+  label: string;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      ref={props.controls?.ref()}
+      type="button"
+      class={["sidebar-agent-menu__action", `sidebar-agent-menu__${props.icon}`]}
+      aria-label={props.label}
+      tabindex="-1"
+      data-form-control
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        props.onSelect();
+      }}
+    >
+      <Icon name={props.icon} />
+    </button>
+  );
+}
+
 function renderAgentRow(
   readAgent: () => GatewayAgentRow,
   params: SidebarAgentMenuSwitcherParams,
@@ -153,21 +179,22 @@ function renderAgentRow(
               <span class="btn__spinner" aria-hidden="true" />
             </span>
           ) : (
-            <button
-              ref={controls?.ref()}
-              type="button"
-              class="sidebar-agent-menu__settings"
-              aria-label={t("agentChip.namedSettings", { name: label() })}
-              tabindex="-1"
-              data-form-control
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                params.onAgentSettings(agentId());
-              }}
-            >
-              <Icon name="settings" />
-            </button>
+            <>
+              <Show when={params.onAgentShare}>
+                <AgentRowAction
+                  controls={controls}
+                  icon="share"
+                  label={t("agentChip.namedShare", { name: label() })}
+                  onSelect={() => params.onAgentShare?.(agentId())}
+                />
+              </Show>
+              <AgentRowAction
+                controls={controls}
+                icon="settings"
+                label={t("agentChip.namedSettings", { name: label() })}
+                onSelect={() => params.onAgentSettings(agentId())}
+              />
+            </>
           )}
         </span>
       </span>
@@ -179,14 +206,19 @@ function renderSidebarAgentMenuSwitcher(
   params: SidebarAgentMenuSwitcherParams,
   controls?: MenuControls,
 ): () => MenuEntry[] {
-  const agents = createMemo(() => {
-    const pending = params.pendingAgent;
-    const roster = pending
-      ? [pending, ...params.agents.filter((agent) => normalizeAgentId(agent.id) !== pending.id)]
-      : [...params.agents];
-    const firstId = pending?.id ?? params.recentlyCreatedAgentId;
-    return roster.toSorted((a, b) => Number(b.id === firstId) - Number(a.id === firstId));
-  });
+  const agents = createMemo(
+    () => {
+      const pending = params.pendingAgent;
+      const roster = pending
+        ? [pending, ...params.agents.filter((agent) => normalizeAgentId(agent.id) !== pending.id)]
+        : params.agents;
+      const firstId = pending?.id ?? params.recentlyCreatedAgentId;
+      return firstId === undefined
+        ? roster
+        : roster.toSorted((a, b) => Number(b.id === firstId) - Number(a.id === firstId));
+    },
+    { equals: (a, b) => a?.length === b.length && a.every((row, i) => row === b[i]) },
+  );
   const autofocusAll = createMemo(
     () => params.openMode === "click" && params.allAgentsScope && agents().length > 1,
   );
@@ -221,7 +253,6 @@ function renderSidebarAgentMenuSwitcher(
       </span>
     ),
   };
-  // Embedded controls share their agent row's lifetime, not an inventory refresh.
   const rows = mapArray(
     agents,
     (agent) => renderAgentRow(agent, params, () => agent() === autofocusAgent(), controls),
@@ -231,7 +262,10 @@ function renderSidebarAgentMenuSwitcher(
 }
 
 export function renderSidebarAgentMenu(
-  params: Omit<SidebarAgentMenuSwitcherParams, "allAgentsScope" | "onAgentSettings"> & {
+  params: Omit<
+    SidebarAgentMenuSwitcherParams,
+    "allAgentsScope" | "onAgentShare" | "onAgentSettings"
+  > & {
     position: { x: number; top: number; placement?: "right-start" };
     anchor?: HTMLElement;
     basePath: string;
@@ -243,6 +277,7 @@ export function renderSidebarAgentMenu(
     onPointerLeave: () => void;
     onAfterShow: () => void;
     onSwitchAgent: (agentId: string) => void;
+    onShareAgent?: (agentId: string) => void;
     onClose: (restoreFocus?: boolean) => void;
     onNavigate: (routeId: NavigationRouteId, options?: ApplicationNavigationOptions) => void;
     ref?: (handle: MenuHandle) => void;
@@ -302,6 +337,16 @@ export function renderSidebarAgentMenu(
       get allAgentsScope() {
         return params.rosterMode && hasMultipleAgents();
       },
+      get onAgentShare() {
+        const share = params.onShareAgent;
+        return (
+          share &&
+          ((agentId: string) => {
+            params.onClose(false);
+            share(agentId);
+          })
+        );
+      },
       onAgentSettings: (agentId: string) => {
         params.onClose(false);
         params.onNavigate("agents", {
@@ -311,8 +356,9 @@ export function renderSidebarAgentMenu(
     }),
     controls,
   );
+  const showAgentsTitle = createMemo(() => params.agents.length > 0);
   const items = createMemo<MenuEntry[]>(() => [
-    ...(params.agents.length > 0
+    ...(showAgentsTitle()
       ? [
           {
             kind: "content" as const,

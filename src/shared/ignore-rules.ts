@@ -5,14 +5,10 @@ import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import ignore from "ignore";
 
 const IGNORE_FILE_NAMES = [".gitignore", ".ignore", ".fdignore"];
-// Ignore files are line-oriented pattern lists; a few MiB is generous headroom
-// for monorepos while preventing a malicious or runaway file from OOMing the
-// workspace scanner.
 const IGNORE_FILE_MAX_BYTES = 4 * 1024 * 1024;
 const IGNORE_MATCHER_MAX_PATTERNS = 20_000;
 const IGNORE_PATTERN_MAX_CHARS = 16 * 1024;
 const IGNORE_MATCHER_MAX_PATTERN_CHARS = IGNORE_FILE_MAX_BYTES;
-// An oversized ignore file excludes its subtree instead of discarding its rules.
 const OVERSIZED_IGNORE_FILE = Symbol("oversizedIgnoreFile");
 const COMPLEX_IGNORE_FILE = Symbol("complexIgnoreFile");
 
@@ -74,7 +70,7 @@ function parseIgnorePatterns(
 ): { patterns: string[]; chars: number } | typeof COMPLEX_IGNORE_FILE {
   const patterns: string[] = [];
   let patternChars = 0;
-  let lineStart = 0;
+  let lineStart = content.startsWith("\uFEFF") ? 1 : 0;
 
   while (lineStart <= content.length) {
     const newline = content.indexOf("\n", lineStart);
@@ -101,7 +97,6 @@ function parseIgnorePatterns(
 
 export const normalizeNativePathSeparators = (pathValue: string) => pathValue.split(sep).join("/");
 
-/** Adds nested rules, optionally continuing a matcher previously returned for this scan. */
 export function addIgnoreRules(dir: string, rootDir: string, ig?: IgnoreMatcher): IgnoreMatcher {
   const state = getIgnoreMatcherState(ig);
   const matcher = state.matcher;
@@ -115,11 +110,6 @@ export function addIgnoreRules(dir: string, rootDir: string, ig?: IgnoreMatcher)
     }
     const content = readIgnoreFileContent(ignorePath);
     if (content === OVERSIZED_IGNORE_FILE) {
-      // Fail closed: an oversized ignore file cannot be parsed, so conservatively
-      // exclude its whole subtree. Skipping it would drop every exclusion and let
-      // the scan surface files the user asked to hide. Stop here so a later
-      // ignore file in this directory cannot negate the exclusion and reopen a
-      // subtree whose policy could not be parsed.
       addFailClosedSubtree(state, prefix);
       break;
     }
@@ -141,9 +131,6 @@ export function addIgnoreRules(dir: string, rootDir: string, ig?: IgnoreMatcher)
 }
 
 function readIgnoreFileContent(ignorePath: string): string | typeof OVERSIZED_IGNORE_FILE {
-  // readRegularFileSync rejects symlink final paths, but legacy ignore-file
-  // loading followed symlinks. Resolve any symlink chain to the final regular
-  // target so the bounded read still honors the original semantics.
   const resolvedPath = realpathSync(ignorePath);
   try {
     const { buffer } = readRegularFileSync({
@@ -160,8 +147,7 @@ function readIgnoreFileContent(ignorePath: string): string | typeof OVERSIZED_IG
 }
 
 function prefixIgnorePattern(line: string, prefix: string): string {
-  const trimmed = line.trim();
-  if (!trimmed || (trimmed.startsWith("#") && !trimmed.startsWith("\\#"))) {
+  if (!line.trim() || line.startsWith("#")) {
     return "";
   }
 
@@ -169,10 +155,8 @@ function prefixIgnorePattern(line: string, prefix: string): string {
   const pattern = negated ? line.slice(1) : line;
   const anchored = pattern.startsWith("/");
   const normalized = anchored ? pattern.slice(1) : pattern;
-  // Git trims spaces only; escaped slashes still anchor rather than broaden nested rules.
   const matchPattern = normalized.replace(/ +$/, "");
   const depthGlob = prefix && !anchored && !matchPattern.slice(0, -1).includes("/") ? "**/" : "";
-  // Escape the literal parent only; authored patterns and scan-root anchors retain their syntax.
   const literalPrefix = prefix.replace(/[\\*?[\]#!]/g, "\\$&");
   return (negated ? "!" : "") + (prefix ? `${literalPrefix}${depthGlob}${normalized}` : pattern);
 }

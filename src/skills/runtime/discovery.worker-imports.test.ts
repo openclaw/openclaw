@@ -15,9 +15,7 @@ const worker = vi.hoisted(() => ({
 }));
 vi.mock("../../infra/worker-task-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/worker-task-server.js")>()),
-  serveWorkerTasks: (
-    read: (input: SkillsDiscoveryInput) => SkillsDiscoveryOutput | Promise<SkillsDiscoveryOutput>,
-  ) => {
+  serveWorkerTasks: (read: NonNullable<typeof worker.read>) => {
     worker.read = read;
   },
 }));
@@ -38,6 +36,15 @@ vi.mock("../discovery/status-files.js", () => {
   throw new Error("Skill scans must not load status readers");
 });
 
+// mock-isolation: Selection materialization needs instructions, not bundle validation.
+vi.mock("../library/bundle.js", () => {
+  throw new Error("Skill selection must not load manifest validation");
+});
+// mock-isolation: Selection and discovery do not validate protocol schemas.
+vi.mock("typebox", () => {
+  throw new Error("Skill selection must not load TypeBox");
+});
+
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.unstubAllEnvs());
 
@@ -55,7 +62,9 @@ it("scans workspace and prepared plugin skills without loading metadata discover
   }
   const result = await worker.read({
     kind: "scan",
+    nativeMode: "auto",
     path: "",
+    released: new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
     requests: [
       {
         key: "workspace",
@@ -125,6 +134,47 @@ it("scans workspace and prepared plugin skills without loading metadata discover
       roots: expect.arrayContaining([
         expect.objectContaining({ dir: skillRoot, source: "openclaw-extra", tier: "extra" }),
       ]),
+    },
+  });
+  const pin = {
+    skillId: "00000000-0000-4000-8000-000000000001",
+    revision: "a".repeat(64),
+    name: "selected-guide",
+    ownerProfileId: null,
+  };
+  const selectedDir = path.join(
+    workspaceDir,
+    "skill-library",
+    pin.skillId,
+    "revisions",
+    pin.revision,
+  );
+  await writeSkill({ dir: selectedDir, name: "guide", description: "Selected instructions" });
+  await expect(
+    worker.read({
+      kind: "library",
+      nativeMode: "off",
+      input: {
+        kind: "selection",
+        selections: [pin],
+        revisions: [{ description: "Selected instructions", slug: "guide" }],
+        stateDir: workspaceDir,
+      },
+    }),
+  ).resolves.toMatchObject({
+    kind: "library",
+    result: {
+      kind: "selection",
+      entries: [
+        {
+          skill: {
+            name: pin.name,
+            description: "Selected instructions",
+            filePath: path.join(selectedDir, "SKILL.md"),
+          },
+          librarySlug: "guide",
+        },
+      ],
     },
   });
 });

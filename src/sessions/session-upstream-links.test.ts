@@ -328,7 +328,6 @@ describe("session upstream links", () => {
     expect(await upsertWithSource(child, { ...database, ifAbsent: true }, sourceCurrent)).toBe(
       true,
     );
-    // The retained worker must see a commit from the released synchronous owner.
     upsert({ ...source, threadId: "replacement" }, database);
     await withoutHostSql(async () => {
       expect(await prepareLink(reader, key, "main")).toMatchObject({
@@ -361,6 +360,20 @@ describe("session upstream links", () => {
       expect([...(await listWatched(database))]).toEqual([]);
       expect(listRequests()).toHaveLength(1);
       if (order === "watch-then-link") {
+        expect(
+          await recordSessionStateEventAsync(
+            {
+              sessionKey: key,
+              agentId: "main",
+              kind: "human_direct_message",
+              actorType: "human",
+              summary: "Advance the existing watch",
+            },
+            database,
+          ),
+        ).toBeDefined();
+        expect([...(await listWatched(database))]).toEqual([]);
+        expect(listRequests()).toHaveLength(1);
         expect(
           await upsertAsync(
             linkInput(key, {

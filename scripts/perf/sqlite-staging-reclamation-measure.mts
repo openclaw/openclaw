@@ -1,5 +1,3 @@
-// Synthetic only. Run with --root <disposable directory>; defaults reproduce a 35 GiB store.
-// --gib 0.125 --sessions 32 --workspace-files 0 --stop-mib 1 --pairs 1 is the CI-sized proof.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -54,14 +52,10 @@ if (
 const nodeArgs = ["--import", loader, "--input-type=module", "--eval"];
 const records: unknown[] = [];
 async function measuredSweep(baseline: boolean) {
-  const { resolvePrivateSqliteSnapshotStagingRoot } = await import(
-    sourceUrl("sqlite-private-directory")
-  );
-  const { reclaimSqliteSnapshotsInProcess } = await import(
+  const { reclaimSqliteSnapshotInstallationInProcess } = await import(
     sourceUrl("sqlite-snapshot-reclamation")
   );
   const { cleanupSnapshotOperations } = await import(sourceUrl("sqlite-readonly-location-cleanup"));
-  const stagingRoot = resolvePrivateSqliteSnapshotStagingRoot();
   const session = new Session();
   session.connect();
   await session.post("HeapProfiler.startSampling", {
@@ -73,7 +67,7 @@ async function measuredSweep(baseline: boolean) {
     at = performance.now();
   const result = baseline
     ? (await cleanupSnapshotOperations(), { removed: 0, bytes: 0, skipped: 0 })
-    : await reclaimSqliteSnapshotsInProcess(stagingRoot);
+    : await reclaimSqliteSnapshotInstallationInProcess();
   const wallMs = performance.now() - at,
     cpu = process.cpuUsage(cpuAt);
   const { profile } = await session.post("HeapProfiler.stopSampling");
@@ -193,7 +187,6 @@ try {
             break;
           }
         }
-        // Wait for filesystem progress from the actual native copy, without replacing its backend.
         await setImmediate();
       }
       const ready = { parent, location, copiedBytes: fs.statSync(location).size };
@@ -213,12 +206,10 @@ try {
       }
       child.kill("SIGKILL");
       await closed;
-      // SIGSTOP delivery can lag the observed write; count the final stopped payload.
       ready.copiedBytes = fs.statSync(ready.location).size;
       if (ready.copiedBytes >= fs.statSync(source).size) {
         throw new Error("Creator completed the copy before SIGKILL");
       }
-      // Model the next eligible sweep after the creator and failed probes stop changing metadata.
       age(ready.parent);
       const journalLeft = fs.existsSync(
         path.join(path.dirname(ready.location), "owner.sqlite-journal"),

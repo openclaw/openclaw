@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { parseDateFirstTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -12,7 +13,6 @@ import { containsAsciiControlCharacter } from "openclaw/plugin-sdk/string-normal
 import {
   childDirectories,
   createCatalogJsonReader,
-  desktopSessionsDir,
   setBoundedCache,
 } from "./session-catalog-scan.js";
 import {
@@ -39,24 +39,14 @@ type LevelDbValue = {
   value: Uint8Array;
 };
 
-// Desktop spreads group state across more than one Local Storage key, and the key
-// names are private to it. Select by record shape instead of key name so a rename
-// degrades to "no groups" rather than silently wrong ones, and so only matching
-// values are retained in memory. Accepted tradeoff: a deletion tombstone carries no
-// records, so clearing Desktop's site data can leave stale labels until compaction.
 const GROUP_RECORD_MARKER = /"code:local_[a-f0-9-]+":"cg-|"id":"cg-[a-f0-9-]+","name":"/i;
 
 const LEVELDB_VALUE_KIND = 1;
 const EMPTY_VALUE = new Uint8Array();
 
-/**
- * Chromium stores a Local Storage value as UTF-16 whenever it holds a character that
- * Latin-1 cannot represent, so ASCII JSON arrives with interleaved NUL bytes. Dropping
- * them yields one scannable form for both encodings; without this a single emoji in any
- * group name hides every record in that value.
- */
 function localStorageText(value: Uint8Array): string {
-  return Buffer.from(value).toString("latin1").replaceAll("\0", "");
+  const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  return bytes.toString(value[0] === 0 ? "utf16le" : "latin1", 1);
 }
 
 function readVarint(bytes: Uint8Array, offset: number): [number, number] {
@@ -205,7 +195,6 @@ function levelDbDataBlocks(file: Uint8Array): Uint8Array[] {
   if (file.length < LEVELDB_FOOTER_BYTES) {
     return [];
   }
-  // Footer layout: metaindex handle (offset+size), then index handle (offset+size).
   const footer = file.subarray(file.length - LEVELDB_FOOTER_BYTES);
   const [, afterMetaindexOffset] = readVarint(footer, 0);
   const [, afterMetaindexHandle] = readVarint(footer, afterMetaindexOffset);
@@ -236,16 +225,12 @@ function collectLevelDbValues(block: Uint8Array, values: Map<string, LevelDbValu
     if (current && sequence <= current.sequence) {
       return;
     }
-    // Record the newest entry for every key even when it holds no group records, so a
-    // deletion or a store whose last group was removed cannot lose to an older value.
-    // Only marker-bearing payloads are retained, which keeps this bounded in memory.
     const live = kind === LEVELDB_VALUE_KIND && GROUP_RECORD_MARKER.test(localStorageText(value));
     values.set(userKey, { sequence, value: live ? value : EMPTY_VALUE });
   });
 }
 
-function scanGroupRecords(raw: Uint8Array, parsed: ParsedGroups): void {
-  const text = localStorageText(raw);
+function scanGroupRecords(text: string, parsed: ParsedGroups): void {
   for (const match of text.matchAll(/"id":"(cg-[a-f0-9-]+)","name":"([^"\\]{1,500})"/gi)) {
     const [, id, name] = match;
     if (id && name && !containsAsciiControlCharacter(name) && !parsed.groups.has(id)) {
@@ -260,22 +245,11 @@ function scanGroupRecords(raw: Uint8Array, parsed: ParsedGroups): void {
   }
 }
 
-/**
- * Claude Desktop stores Code custom groups in Chromium Local Storage, not beside the session JSON.
- * This reads only labels and local-session assignments; it never mutates Desktop account state.
- */
 async function readClaudeDesktopCustomGroups(
-  homeDir: string,
+  dataDir: string,
   forceRefresh = false,
 ): Promise<Map<string, string>> {
-  const root = path.join(
-    homeDir,
-    "Library",
-    "Application Support",
-    "Claude",
-    "Local Storage",
-    "leveldb",
-  );
+  const root = path.join(dataDir, "Local Storage", "leveldb");
   const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
   const files = await Promise.all(
     entries
@@ -315,7 +289,9 @@ async function readClaudeDesktopCustomGroups(
       continue;
     }
     if (!file.filePath.endsWith(".ldb")) {
-      scanGroupRecords(raw, parsed);
+      scanGroupRecords(raw.toString("latin1"), parsed);
+      scanGroupRecords(raw.toString("utf16le"), parsed);
+      scanGroupRecords(raw.toString("utf16le", 1), parsed);
       continue;
     }
     try {
@@ -323,15 +299,11 @@ async function readClaudeDesktopCustomGroups(
         collectLevelDbValues(block, levelDbValues);
       }
     } catch {
-      // Chromium can compact while discovery is reading its local store.
       complete = false;
     }
   }
-  // The write-ahead log holds writes that have not been flushed into an SSTable yet, so
-  // it seeds the result first and wins on conflict. It is scanned raw rather than replayed,
-  // so its own internal ordering stays best-effort; SSTables then fill in the rest.
   for (const { value } of levelDbValues.values()) {
-    scanGroupRecords(value, parsed);
+    scanGroupRecords(localStorageText(value), parsed);
   }
   const assignments = new Map<string, string>();
   for (const [sessionId, groupId] of parsed.assignments) {
@@ -380,8 +352,6 @@ function pullRequestState(value: unknown): SessionCatalogPullRequestSummary["sta
     : undefined;
 }
 
-// Desktop retains historical PRs in order and marks hidden ones as dismissed;
-// the top-level pair identifies the current PR whose state labels the row.
 function desktopPullRequestSummary(
   metadata: Record<string, unknown>,
 ): SessionCatalogPullRequestSummary | undefined {
@@ -410,7 +380,6 @@ function desktopPullRequestSummary(
   let currentState = currentNumber ? visibleByNumber.get(currentNumber) : undefined;
   if (currentNumber && !dismissed.has(currentNumber)) {
     currentState = pullRequestState(metadata.prState) ?? currentState;
-    // Reinsert the current PR at the tail so truncation always retains it.
     visibleByNumber.delete(currentNumber);
     visibleByNumber.set(currentNumber, currentState);
   }
@@ -430,7 +399,6 @@ function desktopPullRequestSummary(
 
 function compactString(value: unknown, maxLength: number): string | undefined {
   const normalized = readBoundedString(value, maxLength);
-  // trim() can leave a short catalog value retaining a large whitespace-padded string.
   return normalized === undefined
     ? undefined
     : Buffer.from(normalized, "utf16le").toString("utf16le");
@@ -488,13 +456,12 @@ export function parsePullRequestSummary(
 }
 
 async function readDesktopMetadata(
-  homeDir: string,
+  sessionsDir: string,
+  { active, archived }: DesktopOverlay,
   forceRefresh?: boolean,
-): Promise<DesktopOverlay> {
-  const active = new Map<string, DesktopSessionMetadata>();
-  const archived = new Set<string>();
-  const customGroups = await readClaudeDesktopCustomGroups(homeDir, forceRefresh);
-  for (const accountDir of await childDirectories(desktopSessionsDir(homeDir))) {
+): Promise<void> {
+  const customGroups = await readClaudeDesktopCustomGroups(path.dirname(sessionsDir), forceRefresh);
+  for (const accountDir of await childDirectories(sessionsDir)) {
     for (const workspaceDir of await childDirectories(accountDir)) {
       const entries = await fs.readdir(workspaceDir).catch(() => []);
       for (const name of entries) {
@@ -524,11 +491,10 @@ async function readDesktopMetadata(
       }
     }
   }
-  return { active, archived };
 }
 
 type DesktopOverlayCacheEntry = {
-  watch?: DirtyDirectoryWatch;
+  watches: Map<string, DirtyDirectoryWatch>;
   refreshedAt: number;
   refreshing: boolean;
   overlay: Promise<DesktopOverlay>;
@@ -539,11 +505,21 @@ export const emptyDesktopOverlay: DesktopOverlay = {
   archived: new Set(),
 };
 
+function desktopStorageRoot(homeDir: string): string {
+  if (process.platform !== "win32") {
+    return path.join(homeDir, "Library", "Application Support", "Claude");
+  }
+  const localAppData =
+    path.relative(homeDir, os.homedir()) === "" ? process.env.LOCALAPPDATA?.trim() : undefined;
+  return path.join(localAppData || path.join(homeDir, "AppData", "Local"), "Claude-Data");
+}
+
 export async function readDesktopOverlay(
   homeDir: string,
   forceRefresh?: boolean,
 ): Promise<DesktopOverlay> {
-  const entry = desktopOverlays.get(homeDir);
+  const root = desktopStorageRoot(homeDir);
+  const entry = desktopOverlays.get(root);
   if (entry?.refreshing) {
     if (!forceRefresh) {
       return entry.overlay;
@@ -551,42 +527,61 @@ export async function readDesktopOverlay(
     await entry.overlay;
     return readDesktopOverlay(homeDir, forceRefresh);
   }
-  const dirty = entry?.watch?.takeDirty();
-  // Groups live in Local Storage outside this watch. Keep the 60s Desktop refresh even
-  // with clean session metadata; it must not invalidate the independent CLI scan.
+  let changed = false;
+  for (const watch of entry?.watches.values() ?? []) {
+    const dirty = watch.takeDirty();
+    if (dirty === "all" || dirty.size > 0) {
+      changed = true;
+    }
+  }
   if (
     !forceRefresh &&
     entry &&
     entry.refreshedAt + CLAUDE_DESKTOP_SCAN_TTL_MS > performance.now() &&
-    dirty !== "all" &&
-    !(dirty instanceof Set && dirty.size > 0)
+    !changed
   ) {
-    setBoundedCache(desktopOverlays, homeDir, entry, 8);
+    setBoundedCache(desktopOverlays, root, entry, 8);
     return entry.overlay;
   }
-  const watch = entry?.watch ?? createDirtyDirectoryWatch(desktopSessionsDir(homeDir), 3);
+  const dataDirs =
+    process.platform === "win32"
+      ? [
+          path.join(root, "claude_pzs8sxrjxfjjc"),
+          path.join(root, "anthropicpbc.claude_fnn82j28hfe8t"),
+        ]
+      : [root];
+  const watches = new Map<string, DirtyDirectoryWatch>();
+  for (const dataDir of dataDirs) {
+    const dir = path.join(dataDir, "claude-code-sessions");
+    watches.set(dir, entry?.watches.get(dir) ?? createDirtyDirectoryWatch(dir, 3));
+  }
   const current: DesktopOverlayCacheEntry = {
-    watch,
+    watches,
     refreshedAt: performance.now(),
     refreshing: true,
     overlay: Promise.resolve(emptyDesktopOverlay),
   };
   current.overlay = (async () => {
-    const stat = await fs.stat(desktopSessionsDir(homeDir)).catch(() => undefined);
-    if (!stat?.isDirectory()) {
-      // An absent Desktop store is rechecked on the 60s overlay TTL, never on each CLI poll.
-      await watch.close();
-      current.watch = undefined;
-      return emptyDesktopOverlay;
+    const overlay: DesktopOverlay = { active: new Map(), archived: new Set() };
+    for (const [dir, watch] of watches) {
+      const stat = await fs.stat(dir).catch(() => undefined);
+      if (!stat?.isDirectory()) {
+        await watch.close();
+        watches.delete(dir);
+        continue;
+      }
+      await readDesktopMetadata(dir, overlay, forceRefresh);
     }
-    return readDesktopMetadata(homeDir, forceRefresh);
+    return watches.size ? overlay : emptyDesktopOverlay;
   })().finally(() => {
     current.refreshing = false;
   });
-  setBoundedCache(desktopOverlays, homeDir, current, 8, (evicted) => {
-    void evicted.watch?.close().catch((error: unknown) => {
-      log.warn(`Claude Desktop catalog watcher cleanup failed: ${String(error)}`);
-    });
+  setBoundedCache(desktopOverlays, root, current, 8, (evicted) => {
+    for (const watch of evicted.watches.values()) {
+      void watch.close().catch((error: unknown) => {
+        log.warn(`Claude Desktop catalog watcher cleanup failed: ${String(error)}`);
+      });
+    }
   });
   return current.overlay;
 }

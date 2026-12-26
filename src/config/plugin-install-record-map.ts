@@ -132,10 +132,6 @@ export function inspectPluginInstallRecordMap(value: unknown): PluginInstallReco
   return records ? { status: "valid", records } : { status: "invalid" };
 }
 
-/**
- * Object enumeration reorders integer-index keys, so persisted bytes must be
- * assembled from sorted entries instead of relying on object insertion order.
- */
 export function serializePluginInstallRecordMap(
   records: Readonly<Record<string, PluginInstallRecord>>,
 ): string {

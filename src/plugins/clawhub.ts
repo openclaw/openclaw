@@ -3,6 +3,8 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { normalizeOpenClawVersionBase } from "../config/version.js";
 import {
   DEFAULT_MAX_ARCHIVE_BYTES_ZIP,
   DEFAULT_MAX_ENTRIES,
@@ -10,7 +12,10 @@ import {
   DEFAULT_MAX_ENTRY_BYTES,
   type ArchiveEntryKind,
 } from "../infra/archive.js";
-import { downloadClawHubPackageArchive } from "../infra/clawhub-artifacts.js";
+import {
+  downloadClawHubPackageArchive,
+  type ClawHubInstallSource,
+} from "../infra/clawhub-artifacts.js";
 import {
   ClawHubRequestError,
   isDefaultClawHubBaseUrl,
@@ -25,6 +30,7 @@ import {
   fetchClawHubPackageArtifact,
   fetchClawHubPackageDetail,
   fetchClawHubPackageVersion,
+  listClawHubPackageVersions,
   resolveLatestVersionFromPackage,
   type ClawHubPackageArtifactSummary,
   type ClawHubPackageArtifactResolverResponse,
@@ -38,6 +44,8 @@ import { formatErrorMessage } from "../infra/errors.js";
 import type { ExtractedArchiveVerification } from "../infra/install-flow.js";
 import type { TimedInstallModeOptions } from "../infra/install-mode-options.js";
 import { withInstallActivity } from "../infra/install-progress.js";
+import { isExactSemverVersion, isPrereleaseSemverVersion } from "../infra/npm-registry-spec.js";
+import { comparePackageUpdateVersions } from "../infra/package-update-utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import type { RuntimeVersionEnv } from "../version.js";
 import {
@@ -62,6 +70,7 @@ import {
   logClawHubPackageSummary,
   type PluginInstallLogger,
 } from "./clawhub-presentation.js";
+import { prepareClawHubInstalledRetention } from "./clawhub-retained-install.js";
 import type { InstallSafetyOverrides } from "./install-security-scan.js";
 import { copyPluginInstallTransactionRequest } from "./install-transaction.js";
 import type { PluginInstallArtifactCallbacks } from "./install-types.js";
@@ -70,8 +79,8 @@ import {
   PLUGIN_INSTALL_ERROR_CODE,
   type InstallPluginResult,
 } from "./install.js";
-import { checkMinHostVersion } from "./min-host-version.js";
-import { satisfiesPluginApiRange } from "./package-compat.js";
+import { checkMinHostVersion, parseMinHostVersionRequirement } from "./min-host-version.js";
+import { isValidPluginApiRange, satisfiesPluginApiRange } from "./package-compat.js";
 
 export { CLAWHUB_INSTALL_ERROR_CODE };
 
@@ -114,18 +123,6 @@ const CLAWHUB_ARCHIVE_LIMITS = {
   maxExtractedBytes: DEFAULT_MAX_EXTRACTED_BYTES,
   maxEntryBytes: DEFAULT_MAX_ENTRY_BYTES,
 };
-
-function resolveClawHubClawPackArtifactSha256(
-  clawpack: ClawHubPackageArtifactSummary | ClawHubPackageClawPackSummary | null | undefined,
-): string | null {
-  const isNpmPackArtifact =
-    clawpack && "kind" in clawpack && normalizeOptionalString(clawpack.kind) === "npm-pack";
-  const isLegacyClawPack = clawpack && "available" in clawpack && clawpack.available;
-  if ((!isNpmPackArtifact && !isLegacyClawPack) || typeof clawpack.sha256 !== "string") {
-    return null;
-  }
-  return normalizeClawHubSha256Hex(clawpack.sha256);
-}
 
 function resolveClawHubNpmPackArtifact(
   version: Pick<ClawHubArtifactResolverVersion, "artifact" | "clawpack">,
@@ -417,14 +414,8 @@ async function resolveCompatiblePackageVersion(params: {
   }
   const resolvedVersion = normalizeOptionalString(artifactVersion.version) ?? requestedVersion;
   const latestVersion = resolveLatestVersionFromPackage(params.detail);
-  // Only fall back to package-level compatibility when the resolved version is the
-  // package latest. Older pinned versions should not inherit the latest version's
-  // compatibility requirements.
   const packageCompatibilityFallback =
     resolvedVersion === latestVersion ? (params.detail.package?.compatibility ?? null) : null;
-  // When the artifact endpoint returns sparse metadata (no compatibility) for a
-  // pinned older version, fetch the version endpoint which may have the real
-  // version-specific compatibility data.
   let versionEndpointCompatibility: ClawHubPackageCompatibility | null = null;
   if (!artifactVersion.compatibility && resolvedVersion !== latestVersion) {
     try {
@@ -464,7 +455,7 @@ async function resolveCompatiblePackageVersion(params: {
     params.detail.package?.name ?? "unknown",
     resolvedVersion,
   );
-  if (!verificationState.ok && !resolveClawHubClawPackArtifactSha256(clawpack)) {
+  if (!verificationState.ok && !normalizeClawHubClawPackInstallFields(clawpack).clawpackSha256) {
     return verificationState;
   }
   return {
@@ -477,6 +468,133 @@ async function resolveCompatiblePackageVersion(params: {
       : null,
     clawpack,
   };
+}
+
+function validateClawHubReleaseCompatibility(
+  packageName: string,
+  compatibility: ClawHubPackageCompatibility | null | undefined,
+  runtimeVersion: string,
+): ClawHubInstallFailure | null {
+  if (
+    compatibility?.pluginApiRange &&
+    !satisfiesPluginApiRange(runtimeVersion, compatibility.pluginApiRange)
+  ) {
+    return buildClawHubInstallFailure(
+      `Plugin "${packageName}" requires plugin API ${compatibility.pluginApiRange}, but this OpenClaw runtime exposes ${runtimeVersion}. Upgrade OpenClaw or choose an explicit compatible plugin version.`,
+      CLAWHUB_INSTALL_ERROR_CODE.INCOMPATIBLE_PLUGIN_API,
+    );
+  }
+
+  const minGatewayVersion = compatibility?.minGatewayVersion;
+  if (minGatewayVersion) {
+    const minGatewayVersionCheck = checkMinHostVersion({
+      currentVersion: runtimeVersion,
+      minHostVersion: minGatewayVersion,
+      allowLegacyBareSemver: true,
+    });
+    if (!minGatewayVersionCheck.ok) {
+      if (minGatewayVersionCheck.kind === "invalid") {
+        return buildClawHubInstallFailure(
+          `ClawHub package "${packageName}" declares invalid minGatewayVersion metadata "${sanitizeTerminalText(minGatewayVersion)}"; report the package metadata to its publisher.`,
+          CLAWHUB_INSTALL_ERROR_CODE.INVALID_GATEWAY_VERSION,
+        );
+      }
+      if (minGatewayVersionCheck.kind === "unknown_host_version") {
+        return buildClawHubInstallFailure(
+          `Plugin "${packageName}" requires OpenClaw >=${minGatewayVersionCheck.requirement.minimumLabel}, but this host version could not be determined. Re-run from a released build or set OPENCLAW_VERSION and retry.`,
+          CLAWHUB_INSTALL_ERROR_CODE.UNKNOWN_GATEWAY_VERSION,
+        );
+      }
+      return buildClawHubInstallFailure(
+        `Plugin "${packageName}" requires OpenClaw >=${minGatewayVersionCheck.requirement.minimumLabel}, but this host is ${minGatewayVersionCheck.currentVersion}. Upgrade OpenClaw or choose an explicit compatible plugin version.`,
+        CLAWHUB_INSTALL_ERROR_CODE.INCOMPATIBLE_GATEWAY,
+      );
+    }
+  }
+  return null;
+}
+
+async function resolveCompatibleCodePluginUpdate(
+  params: Parameters<typeof resolveCompatiblePackageVersion>[0] & {
+    spec: string;
+    latest: ClawHubInstallArtifactDecision;
+    runtimeVersion: string;
+    expectedIntegrity?: string | null;
+    acceptCodePluginUpdate?: (version: string) => boolean;
+    logger?: PluginInstallLogger;
+  },
+): Promise<({ ok: true } & ClawHubInstallArtifactDecision) | undefined> {
+  const { latest, runtimeVersion, acceptCodePluginUpdate } = params;
+  const pkg = params.detail.package;
+  const { pluginApiRange, minGatewayVersion } = latest.compatibility ?? {};
+  if (
+    pkg?.family !== "code-plugin" ||
+    !acceptCodePluginUpdate ||
+    (params.requestedVersion && params.requestedVersion.toLowerCase() !== "latest") ||
+    params.expectedIntegrity ||
+    !normalizeOpenClawVersionBase(runtimeVersion) ||
+    (pluginApiRange && !isValidPluginApiRange(pluginApiRange)) ||
+    (minGatewayVersion &&
+      !parseMinHostVersionRequirement(minGatewayVersion, { allowLegacyBareSemver: true }))
+  ) {
+    return undefined;
+  }
+  let target = `${pkg.name} versions`;
+  try {
+    const versions: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await listClawHubPackageVersions({
+        ...params,
+        name: pkg.name,
+        limit: 100,
+        cursor,
+      });
+      versions.push(...page.items.map((item) => item.version));
+      cursor = page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : undefined;
+    } while (cursor);
+    const candidates = versions
+      .filter(
+        (version) =>
+          isExactSemverVersion(version) &&
+          !isPrereleaseSemverVersion(version) &&
+          comparePackageUpdateVersions(version, latest.version) < 0 &&
+          acceptCodePluginUpdate(version),
+      )
+      .toSorted((left, right) => comparePackageUpdateVersions(right, left));
+    for (const version of candidates) {
+      target = `${pkg.name}@${version}`;
+      const candidate = await resolveCompatiblePackageVersion({
+        ...params,
+        requestedVersion: version,
+      });
+      if (!candidate.ok) {
+        if (candidate.code === CLAWHUB_INSTALL_ERROR_CODE.VERSION_NOT_FOUND) {
+          continue;
+        }
+        throw new Error(candidate.error);
+      }
+      if (
+        candidate.version === version &&
+        normalizeClawHubClawPackInstallFields(candidate.clawpack).clawpackSha256 &&
+        !validateClawHubReleaseCompatibility(pkg.name, candidate.compatibility, runtimeVersion)
+      ) {
+        params.logger?.warn?.(
+          sanitizeTerminalText(
+            `Resolved ${params.spec} to ${pkg.name}@${latest.version}, but that version is incompatible with this OpenClaw runtime (${runtimeVersion}); using newest compatible ${target}.`,
+          ),
+        );
+        return candidate;
+      }
+    }
+  } catch (error) {
+    params.logger?.warn?.(
+      sanitizeTerminalText(
+        `Could not inspect ${target} while looking for a compatible plugin version: ${formatErrorMessage(error)}`,
+      ),
+    );
+  }
+  return undefined;
 }
 
 export async function installPluginFromClawHub(
@@ -493,6 +611,9 @@ export async function installPluginFromClawHub(
       confirmOnUpdate?: boolean;
       confirmInstall?: (warning?: string) => boolean | Promise<boolean>;
       requireClawHubTrust?: boolean;
+      retainInstalled?: { record: PluginInstallRecord; installPath: string };
+      acceptCodePluginUpdate?: (version: string) => boolean;
+      clawhubInstallSource?: ClawHubInstallSource;
     },
 ): Promise<
   | ({
@@ -500,6 +621,7 @@ export async function installPluginFromClawHub(
     } & Extract<InstallPluginResult, { ok: true }> & {
         clawhub: ClawHubPluginInstallRecordFields;
         packageName: string;
+        unchanged?: true;
         warning?: string;
       })
   | ClawHubInstallFailure
@@ -539,18 +661,18 @@ export async function installPluginFromClawHub(
         name: parsed.name,
       });
     }
-    const versionState = await resolveCompatiblePackageVersion({
+    const versionRequest = {
       detail,
       requestedVersion: parsed.version,
       baseUrl: params.baseUrl,
       token: params.token,
       timeoutMs: params.timeoutMs,
-    });
+    };
+    let versionState = await resolveCompatiblePackageVersion(versionRequest);
     if (!versionState.ok) {
       return versionState;
     }
     const runtimeVersion = resolveCompatibilityHostVersion(params.env);
-    const compatibility = versionState.compatibility;
     const pkg = detail.package;
     if (!pkg) {
       return buildClawHubInstallFailure(
@@ -578,41 +700,25 @@ export async function installPluginFromClawHub(
       );
     }
 
-    if (
-      compatibility?.pluginApiRange &&
-      !satisfiesPluginApiRange(runtimeVersion, compatibility.pluginApiRange)
-    ) {
-      return buildClawHubInstallFailure(
-        `Plugin "${pkg.name}" requires plugin API ${compatibility.pluginApiRange}, but this OpenClaw runtime exposes ${runtimeVersion}. Upgrade OpenClaw or choose an explicit compatible plugin version.`,
-        CLAWHUB_INSTALL_ERROR_CODE.INCOMPATIBLE_PLUGIN_API,
-      );
-    }
-
-    const minGatewayVersion = compatibility?.minGatewayVersion;
-    if (minGatewayVersion) {
-      const minGatewayVersionCheck = checkMinHostVersion({
-        currentVersion: runtimeVersion,
-        minHostVersion: minGatewayVersion,
-        allowLegacyBareSemver: true,
+    const compatibilityFailure = validateClawHubReleaseCompatibility(
+      pkg.name,
+      versionState.compatibility,
+      runtimeVersion,
+    );
+    if (compatibilityFailure) {
+      const compatibleUpdate = await resolveCompatibleCodePluginUpdate({
+        ...versionRequest,
+        spec: formatClawHubSpecifier(parsed),
+        latest: versionState,
+        runtimeVersion,
+        expectedIntegrity,
+        acceptCodePluginUpdate: params.acceptCodePluginUpdate,
+        logger: params.logger,
       });
-      if (!minGatewayVersionCheck.ok) {
-        if (minGatewayVersionCheck.kind === "invalid") {
-          return buildClawHubInstallFailure(
-            `ClawHub package "${pkg.name}" declares invalid minGatewayVersion metadata "${sanitizeTerminalText(minGatewayVersion)}"; report the package metadata to its publisher.`,
-            CLAWHUB_INSTALL_ERROR_CODE.INVALID_GATEWAY_VERSION,
-          );
-        }
-        if (minGatewayVersionCheck.kind === "unknown_host_version") {
-          return buildClawHubInstallFailure(
-            `Plugin "${pkg.name}" requires OpenClaw >=${minGatewayVersionCheck.requirement.minimumLabel}, but this host version could not be determined. Re-run from a released build or set OPENCLAW_VERSION and retry.`,
-            CLAWHUB_INSTALL_ERROR_CODE.UNKNOWN_GATEWAY_VERSION,
-          );
-        }
-        return buildClawHubInstallFailure(
-          `Plugin "${pkg.name}" requires OpenClaw >=${minGatewayVersionCheck.requirement.minimumLabel}, but this host is ${minGatewayVersionCheck.currentVersion}. Upgrade OpenClaw or choose an explicit compatible plugin version.`,
-          CLAWHUB_INSTALL_ERROR_CODE.INCOMPATIBLE_GATEWAY,
-        );
+      if (!compatibleUpdate) {
+        return compatibilityFailure;
       }
+      versionState = compatibleUpdate;
     }
     const clawhubFamily = pkg.family;
     const expectedPluginIdInput = params.expectedPluginId;
@@ -642,6 +748,7 @@ export async function installPluginFromClawHub(
       ok: true as const,
       detail,
       versionState,
+      rejectedLatest: compatibilityFailure,
       expectedPluginId: resolvedExpectedPluginId,
       clawhubFamily,
     };
@@ -649,8 +756,16 @@ export async function installPluginFromClawHub(
   if (!resolved.ok) {
     return resolved;
   }
-  const { detail, versionState, expectedPluginId, clawhubFamily } = resolved;
-  const expectedClawPackSha256 = resolveClawHubClawPackArtifactSha256(versionState.clawpack);
+  const { detail, versionState, rejectedLatest, expectedPluginId, clawhubFamily } = resolved;
+  const refuseFallback =
+    rejectedLatest &&
+    ((reason: string) => {
+      params.logger?.warn?.(sanitizeTerminalText(`Keeping the installed plugin: ${reason}`));
+      return rejectedLatest;
+    });
+  const expectedClawPackSha256 = normalizeClawHubClawPackInstallFields(
+    versionState.clawpack,
+  ).clawpackSha256;
   const canonicalPackageName = detail.package?.name ?? parsed.name;
   const officialClawHubPackage = detail.package
     ? isDefaultOfficialClawHubPackage({ baseUrl: params.baseUrl, pkg: detail.package })
@@ -705,6 +820,7 @@ export async function installPluginFromClawHub(
         baseUrl: params.baseUrl,
         token: params.token,
         timeoutMs: params.timeoutMs,
+        installSource: params.clawhubInstallSource,
       }),
     );
   } catch (error) {
@@ -716,9 +832,10 @@ export async function installPluginFromClawHub(
         versionState.version,
       );
     }
-    // Fix-me(clawhub): remove this npm hint once ClawHub ClawPack artifact
-    // routing is live for official package installs.
     const downloadErrorMessage = formatErrorMessage(error);
+    if (refuseFallback) {
+      return refuseFallback(`could not download ${releaseLabel}: ${downloadErrorMessage}`);
+    }
     return buildClawHubInstallFailure(
       expectedClawPackSha256 && error instanceof ClawHubRequestError
         ? `ClawHub artifact download for "${canonicalPackageName}@${versionState.version}" is not available yet (${downloadErrorMessage}). Use "npm:${canonicalPackageName}@${versionState.version}" for launch installs while ClawHub artifact routing is being rolled out.`
@@ -814,49 +931,62 @@ export async function installPluginFromClawHub(
       };
     }
     const clawhubRegistry = resolveClawHubBaseUrl(params.baseUrl);
-    const clawhubAuthority = isDefaultClawHubBaseUrl(params.baseUrl) ? "openclaw" : "third-party";
-    const installResult = await installPluginFromArchive<ClawHubInstallFailure>(
-      copyPluginInstallTransactionRequest(params, {
-        archivePath: archive.archivePath,
-        verification,
-        onInstallPolicyWarning: params.onInstallPolicyWarning,
-        trustedSourceLinkedOfficialInstall: officialClawHubPackage,
-        config: params.config,
-        logger: params.logger,
-        mode: params.mode,
-        extensionsDir: params.extensionsDir,
-        timeoutMs: params.timeoutMs,
-        workTimeoutMs: params.workTimeoutMs,
-        dryRun: params.dryRun,
-        expectedPluginId,
-        beforePersistentApply: params.beforePersistentApply,
-        onPluginArtifactInspect: params.onPluginArtifactInspect,
-        onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit
-          ? (artifact) =>
-              params.onBeforePluginArtifactCommit!({
-                ...artifact,
-                sourceRecord: {
-                  source: "clawhub",
-                  spec: params.spec,
-                  clawhubUrl: clawhubRegistry,
-                  clawhubPackage: canonicalPackageName,
-                  clawhubChannel: detail.package!.channel,
-                  integrity: archive.integrity,
-                },
-              })
-          : undefined,
-        installPolicyRequest: {
-          kind: "plugin-archive",
-          requestedSpecifier: params.spec,
-          source: {
-            kind: "clawhub",
-            authority: officialClawHubPackage ? "official" : clawhubAuthority,
-            mutable: false,
-            network: true,
-          },
-        },
-      }),
-    );
+    const retention = await prepareClawHubInstalledRetention({
+      install: { ...params, expectedPluginId },
+      officialClawHubPackage,
+      clawhubAuthority: isDefaultClawHubBaseUrl(params.baseUrl) ? "openclaw" : "third-party",
+      canonicalPackageName,
+      version: versionState.version,
+      artifactKind: expectedClawPackSha256 ? "npm-pack" : "legacy-zip",
+      hasAttestedDigest: Boolean(
+        expectedClawPackSha256 || versionState.verification?.kind === "archive-integrity",
+      ),
+      integrity: archive.integrity,
+    });
+    const sourceRecord = {
+      source: "clawhub" as const,
+      spec: params.spec,
+      clawhubUrl: clawhubRegistry,
+      clawhubPackage: canonicalPackageName,
+      clawhubChannel: detail.package!.channel,
+      integrity: archive.integrity,
+    };
+    const installResult =
+      retention.retainedResult ??
+      (await installPluginFromArchive<ClawHubInstallFailure>(
+        copyPluginInstallTransactionRequest(params, {
+          archivePath: archive.archivePath,
+          repairDependencies: retention.repairDependencies,
+          verification,
+          verifyNativePackage:
+            refuseFallback &&
+            ((manifest) =>
+              manifest?.version === versionState.version
+                ? null
+                : refuseFallback(
+                    `ClawHub release ${releaseLabel} does not contain native plugin version ${versionState.version} (found ${manifest ? String(manifest.version) : "no native plugin"}).`,
+                  )),
+          onInstallPolicyWarning: params.onInstallPolicyWarning,
+          trustedSourceLinkedOfficialInstall: officialClawHubPackage,
+          config: params.config,
+          logger: params.logger,
+          mode: params.mode,
+          extensionsDir: params.extensionsDir,
+          timeoutMs: params.timeoutMs,
+          workTimeoutMs: params.workTimeoutMs,
+          dryRun: params.dryRun,
+          expectedPluginId,
+          beforePersistentApply: params.beforePersistentApply,
+          onPluginArtifactInspect: params.onPluginArtifactInspect,
+          onPluginArtifactAccept:
+            params.onPluginArtifactAccept &&
+            ((artifact) => params.onPluginArtifactAccept!({ ...artifact, sourceRecord })),
+          onBeforePluginArtifactCommit:
+            params.onBeforePluginArtifactCommit &&
+            ((artifact) => params.onBeforePluginArtifactCommit!({ ...artifact, sourceRecord })),
+          installPolicyRequest: retention.installPolicyRequest,
+        }),
+      ));
     if (!installResult.ok) {
       return installResult;
     }
@@ -879,6 +1009,7 @@ export async function installPluginFromClawHub(
     const expectedTarballName = normalizeOptionalString(versionState.clawpack?.npmTarballName);
     return {
       ...installResult,
+      ...(retention.retainedResult ? { unchanged: true as const } : {}),
       ...(trustResult?.warning ? { warning: trustResult.warning } : {}),
       packageName: canonicalPackageName,
       clawhub: {
@@ -888,8 +1019,6 @@ export async function installPluginFromClawHub(
         clawhubFamily,
         clawhubChannel: pkg.channel,
         version: installResult.version ?? versionState.version,
-        // For fallback installs this is the observed download digest, not a
-        // server-attested sha256hash from ClawHub version metadata.
         integrity: archive.integrity,
         resolvedAt: new Date().toISOString(),
         ...clawpackFields,
@@ -908,4 +1037,3 @@ export async function installPluginFromClawHub(
     });
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

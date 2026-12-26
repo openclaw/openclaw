@@ -1,4 +1,3 @@
-// Msteams tests cover mentions plugin behavior.
 import { describe, expect, it } from "vitest";
 import { buildMSTeamsMessageActivity } from "./message-activity.js";
 
@@ -26,8 +25,6 @@ describe("MSTeams message mentions", () => {
   });
 
   it("skips mention-like patterns with non-Teams IDs (e.g. in code blocks)", () => {
-    // This reproduces the actual failing payload: the message contains a real mention
-    // plus `@[表示名](ユーザーID)` as documentation text inside backticks.
     const input =
       "@[タナカ タロウ](a1b2c3d4-e5f6-7890-abcd-ef1234567890) スキル化完了しました！📋\n\n" +
       "**作成したスキル:** `teams-mention`\n" +
@@ -36,16 +33,27 @@ describe("MSTeams message mentions", () => {
       "- ユーザーのID `a1b2c3d4-e5f6-7890-abcd-ef1234567890` を登録済み";
     const result = buildMSTeamsMessageActivity(input);
 
-    // Only the real mention should be parsed; the documentation example should be left as-is
     const firstEntity = requireMentionEntity(result);
     expect(firstEntity).toMatchObject({
       mentioned: { id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890" },
     });
     expect(firstEntity).toMatchObject({ mentioned: { name: "タナカ タロウ" } });
 
-    // The documentation pattern must remain untouched in the text
     expect(result.text).toContain("`@[表示名](ユーザーID)`");
   });
+
+  it.each(["@[a", "@[", "@[a\\", "@[a](b"])(
+    "parses long unclosed %j runs in linear time",
+    (unit) => {
+      const tail = unit.repeat(32_000);
+      const startedAt = performance.now();
+      const result = buildMSTeamsMessageActivity(`@[Bot](29:abc) ${tail}`);
+
+      expect(performance.now() - startedAt).toBeLessThan(250);
+      expect(result.text).toBe(`<at>Bot</at> ${tail}`);
+      expect(requireMentionEntity(result)).toMatchObject({ mentioned: { id: "29:abc" } });
+    },
+  );
 
   it("accepts Bot Framework IDs with non-hex payloads (29:xxx)", () => {
     const result = buildMSTeamsMessageActivity("@[Bot](29:08q2j2o3jc09au90eucae)");

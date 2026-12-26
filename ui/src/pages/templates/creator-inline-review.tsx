@@ -13,7 +13,6 @@ import { templateDraftUnavailableReason } from "./draft-navigation.ts";
 
 registerEnglishCatalog(registerTemplateCreatorEnglish);
 
-/** The durable descriptor selects a private resource, never supplies bytes or permission. */
 export function TemplateCreatorInlineReview(props: {
   context: ApplicationContext;
   payload: unknown;
@@ -55,13 +54,15 @@ export function TemplateCreatorInlineReview(props: {
         <Show
           when={!unavailable()}
           fallback={
-            <InlineAlert tone="warning">
-              {t(
-                unavailable() === "disabled"
-                  ? "templatesDraft.reviewDisabled"
-                  : "templatesDraft.reviewUnavailable",
-              )}
-            </InlineAlert>
+            unavailable() !== "loading" && (
+              <InlineAlert tone="warning">
+                {t(
+                  unavailable() === "disabled"
+                    ? "templatesDraft.reviewDisabled"
+                    : "templatesDraft.reviewUnavailable",
+                )}
+              </InlineAlert>
+            )
           }
         >
           <For each={[gateway().read().client]}>

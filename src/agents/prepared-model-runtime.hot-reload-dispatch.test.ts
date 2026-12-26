@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   getPreparedModelRuntimeTestApi,
@@ -306,7 +305,6 @@ describe("Gateway plugin reload run admission", () => {
           events.push("old-cleanup-finished");
         }
       }
-      // A cancelled callback may still return; publication must reject its old facts.
       return { entries: [] };
     });
     const publications: Array<{ config: OpenClawConfig; models: string[] }> = [];
@@ -450,7 +448,6 @@ describe("Gateway plugin reload run admission", () => {
         await expect(catalogRequest).resolves.toMatchObject({ config: retained });
         finishDrainage.resolve();
         await expect(reload).rejects.toBe(pluginFailure);
-        // Execution resumes only after rollback or replacement publication settles.
         await expect(request).resolves.toMatchObject({
           config: outcome === "rollback" ? retained : committed,
         });
@@ -610,6 +607,7 @@ describe("retained config and committed model publication", () => {
           sourceConfig: committed,
           isCurrent: () => true,
           publish: async (commit) => {
+            setRuntimeConfigSnapshot(committed, committed);
             await commit();
             const catalog = getSnapshot(ownerInput(committed));
             if (rebuild) {
@@ -693,7 +691,6 @@ describe("retained config and committed model publication", () => {
     const admission = acquireRun({
       ...ownerInput(retained),
       workspaceDir: fixture.state.path("failed-run-workspace"),
-      // Require a separate owner so admission still exercises failed preparation.
       skipCredentials: true,
     });
     const result = admission.catch((error: unknown) => error);
@@ -701,7 +698,6 @@ describe("retained config and committed model publication", () => {
       await Promise.race([entered.promise, result]);
       markPreparedModelRuntimeSnapshotsStale(undefined, { waitForReplacement: true });
       release.resolve();
-      // Finish replacement so a mistaken retry would return a lease, not hang this assertion.
       await publish(retained);
       expect(await result).toBe(failure);
     } finally {
@@ -883,7 +879,6 @@ it.for(["config write", "plugins.reload"] as const)(
         } catch (error) {
           failure = error;
           events.push("operation failed");
-          // The real request/watcher still holds its lease; restart must not await it here.
           expect(emitRestart).not.toHaveBeenCalled();
           throw error;
         }
@@ -922,7 +917,6 @@ it.for(["config write", "plugins.reload"] as const)(
         "Plugin runtime rollback could not republish the model runtime",
       );
       expect(failure).toMatchObject({ details: { phase: "drain", committed: false } });
-      // This synchronous observation fails on the base, before waiting for absent restart work.
       expect(handler.hasOutstandingGatewayRestart() || emitRestart.mock.calls.length === 1).toBe(
         true,
       );
@@ -932,7 +926,6 @@ it.for(["config write", "plugins.reload"] as const)(
       expect(configOwner.onConfigApplied).not.toHaveBeenCalled();
     } finally {
       handler.stopRestartRetries();
-      // The simulated emitter has no run loop to retire its signal fence.
       resetGatewayRestartStateForInProcessRestart();
       await closeTestConfigReloaders();
       configOwner.watcher.restore();

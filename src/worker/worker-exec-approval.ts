@@ -27,11 +27,14 @@ function bindExecution({ env, ...input }: ExecApprovalExecution): WorkerExecAppr
 }
 
 export function createWorkerExecApprovalTransport(
-  client: Pick<WorkerConnection, "requestExecApproval" | "captureExecApprovalAuthority">,
+  client: Pick<WorkerConnection, "requestExecApproval" | "captureExecApprovalAuthority" | "state">,
   toolCallId: string,
   signal?: AbortSignal,
+  observeToolAttempts = false,
 ): ExecApprovalTransport {
   const assertConnection = client.captureExecApprovalAuthority();
+  const reportEnvOrigin =
+    client.state.kind === "ready" && client.state.hello.reportExecReviewEnvOrigin;
   let binding: WorkerExecApprovalBinding | undefined;
   let approved: string | undefined;
   const assertCurrent = () => {
@@ -77,6 +80,7 @@ export function createWorkerExecApprovalTransport(
     return binding;
   };
   return {
+    observeToolAttempts,
     bindExecution(input) {
       assertCurrent();
       binding = bindExecution(input);
@@ -93,16 +97,20 @@ export function createWorkerExecApprovalTransport(
         );
       }
     },
-    async review(input) {
-      const { argv, resolvedPath, envKeys, reason, analysis } = input;
+    async review(input, reviewId) {
+      const { argv, resolvedPath, envKeys, hostAddedEnvKeys, reason, analysis } = input;
       const result = await request({
         operation: "review",
+        ...(observeToolAttempts ? { reviewId } : {}),
         toolCallId,
         binding: currentBinding(),
         review: {
           argv: argv ? [...argv] : undefined,
           resolvedPath,
           envKeys: envKeys ? [...envKeys] : undefined,
+          ...(reportEnvOrigin && hostAddedEnvKeys?.length
+            ? { hostAddedEnvKeys: [...hostAddedEnvKeys] }
+            : {}),
           reason,
           analysis,
         },

@@ -13,6 +13,7 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { runPreparedReply } from "./get-reply-run.js";
 import { finalizeInboundContextForSdk } from "./inbound-context.js";
+import type { buildInboundUserContext } from "./inbound-meta.js";
 import { createModelSelectionStateFixture } from "./model-selection.test-support.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
 
@@ -45,6 +46,11 @@ export async function cleanupPreparedReplyFixtures() {
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
   replyRunTempDirs.cleanup();
+}
+
+export function createInboundUserContextMock(builder: typeof buildInboundUserContext) {
+  return (text: string, hasHistory = false) =>
+    vi.mocked(builder).mockReturnValueOnce({ text, hasHistory });
 }
 
 export function jsonContext(label: string, value: unknown) {
@@ -150,7 +156,15 @@ export function baseParams(
     blockStreamingEnabled: false,
     resolvedBlockStreamingBreak: "message_end",
     modelState: {
+      allowedModelCatalog: [],
       resolveDefaultThinkingLevel: async () => "medium",
+      resolvePreparedThinkingDefault: async (
+        _selection: unknown,
+        preparedModelProfile: unknown,
+      ) => ({
+        level: "medium",
+        preparedModelProfile,
+      }),
       resolveThinkingCatalog: async () => [],
     } as never,
     provider: "anthropic",
@@ -211,6 +225,10 @@ export function nonReasoningModelState(): Parameters<typeof runPreparedReply>[0]
   return {
     ...createModelSelectionStateFixture({ agentCfg: {}, provider: "openai", model: "chat-latest" }),
     resolveDefaultThinkingLevel: async () => "high",
+    resolvePreparedThinkingDefault: async (_selection, preparedModelProfile) => ({
+      level: "high",
+      preparedModelProfile,
+    }),
     resolveThinkingCatalog: async () => [
       { provider: "openai", id: "chat-latest", name: "Chat Latest", reasoning: false },
     ],

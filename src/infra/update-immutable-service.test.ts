@@ -94,9 +94,6 @@ it("refuses a current symlink redirected to another generation", async () => {
   );
 });
 
-// Native manager mutation is covered by systemd-service-identity.test; this fixture
-// exercises the immutable generation, process and preservation boundary above it.
-
 vi.mock("../daemon/service-operation-lock.js", () => ({
   withGatewayServiceOperationLock: async (
     _env: unknown,
@@ -193,6 +190,13 @@ describe("immutable activation service", () => {
         return `populated ${populated ? 1 : 0}\nfrozen 0\n`;
       }
       return read(file, ...args);
+    });
+    const lstat = fsSync.lstatSync;
+    vi.spyOn(fsSync, "lstatSync").mockImplementation((file, ...args) => {
+      if ([pid, currentPid].some((candidate) => String(file) === `/proc/${candidate}`)) {
+        return alive ? lstat(root, ...args) : undefined;
+      }
+      return lstat(file, ...args);
     });
     const readlink = fsSync.readlinkSync;
     vi.spyOn(fsSync, "readlinkSync").mockImplementation((file, ...args) => {
@@ -308,27 +312,16 @@ describe("immutable activation service", () => {
     ).rejects.toBe(failure);
   });
 
-  it.each(["physical"])(
-    "permits %s direct-entry adoption but refuses activation before effects",
-    async (entry) => {
-      command.programArguments = [
-        node,
-        path.join(
-          entry === "current" ? path.join(root, "current") : generation,
-          "dist",
-          "index.js",
-        ),
-        "gateway",
-      ];
-      command.workingDirectory = generation;
-      await expect(readImmutableService(service, root, generation, node)).resolves.toMatchObject({
-        command,
-      });
-      await expect(inspect()).rejects.toThrow("packaged stable Gateway launcher");
-      expect(lifecycle.stopSystemdService).not.toHaveBeenCalled();
-      expect(lifecycle.startSystemdService).not.toHaveBeenCalled();
-    },
-  );
+  it("permits physical direct-entry adoption but refuses activation before effects", async () => {
+    command.programArguments = [node, path.join(generation, "dist", "index.js"), "gateway"];
+    command.workingDirectory = generation;
+    await expect(readImmutableService(service, root, generation, node)).resolves.toMatchObject({
+      command,
+    });
+    await expect(inspect()).rejects.toThrow("packaged stable Gateway launcher");
+    expect(lifecycle.stopSystemdService).not.toHaveBeenCalled();
+    expect(lifecycle.startSystemdService).not.toHaveBeenCalled();
+  });
 
   it("observes an acknowledged start with no PID without granting stopped-service authority", async () => {
     alive = false;
@@ -360,34 +353,31 @@ describe("immutable activation service", () => {
     expect(lifecycle.stopSystemdService).not.toHaveBeenCalled();
   });
 
-  it.each(["activating"])(
-    "waits for the exact stable launcher to execve from its inherited cwd (%s)",
-    async (state) => {
-      activating = state === "activating";
-      processGeneration = root;
-      launcherPending = true;
-      const observed = await inspectImmutableActivationService({
+  it("waits for the exact stable launcher to execve from its inherited cwd (activating)", async () => {
+    activating = true;
+    processGeneration = root;
+    launcherPending = true;
+    const observed = await inspectImmutableActivationService({
+      descriptor,
+      generationPath: generation,
+      allowStarting: true,
+      assertCurrent,
+    });
+    expect(observed).toMatchObject({ phase: "starting", pid, state: { running: false } });
+    expect(() => assertImmutableServiceProcessCurrent(observed)).toThrow("not running");
+    launcherPending = false;
+    await expect(
+      inspectImmutableActivationService({
         descriptor,
         generationPath: generation,
         allowStarting: true,
         assertCurrent,
-      });
-      expect(observed).toMatchObject({ phase: "starting", pid, state: { running: false } });
-      expect(() => assertImmutableServiceProcessCurrent(observed)).toThrow("not running");
-      launcherPending = false;
-      await expect(
-        inspectImmutableActivationService({
-          descriptor,
-          generationPath: generation,
-          allowStarting: true,
-          assertCurrent,
-        }),
-      ).rejects.toThrow("physical generation");
-      processGeneration = generation;
-      activating = false;
-      await expect(inspect()).resolves.toMatchObject({ phase: "running", pid });
-    },
-  );
+      }),
+    ).rejects.toThrow("physical generation");
+    processGeneration = generation;
+    activating = false;
+    await expect(inspect()).resolves.toMatchObject({ phase: "running", pid });
+  });
 
   it.each(["generation", "runtime", "caller"])(
     "refuses the wrong %s before any native effect",

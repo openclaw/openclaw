@@ -44,7 +44,6 @@ export const CronJobNotFoundErrorDetailsSchema = closedObject({
   jobId: NonEmptyString,
 });
 
-/** Missing operator-scope details shared by WebSocket and HTTP responses. */
 export const MissingScopeErrorDetailsSchema = closedObject({
   code: Type.Literal(GatewayErrorDetailCodes.MISSING_SCOPE),
   missingScope: NonEmptyString,
@@ -102,7 +101,6 @@ export const SessionWorkspaceRecoveryRequiredErrorDetailsSchema = closedObject({
   }),
 });
 
-/** Structured details emitted by method-level failures. */
 export const TaskWorktreeSourceRequiredErrorDetailsSchema = closedObject({
   code: Type.Literal(GatewayErrorDetailCodes.TASK_WORKTREE_SOURCE_REQUIRED),
   cwd: NonEmptyString,
@@ -123,7 +121,6 @@ export const PendingInputNotRetiredErrorDetailsSchema = closedObject({
   inputIds: Type.Array(NonEmptyString, { minItems: 1, maxItems: 100 }),
 });
 
-/** Structured details emitted by method-level failures. */
 export const GatewayErrorDetailsSchema = Type.Union([
   CronJobNotFoundErrorDetailsSchema,
   MissingScopeErrorDetailsSchema,
@@ -144,7 +141,6 @@ export const GatewayErrorDetailsSchema = Type.Union([
   closedObject({ code: Type.Literal(GatewayErrorDetailCodes.OPENCLAW_CONFIG_READONLY) }),
 ]);
 
-/** Builds the canonical gateway error payload while preserving optional retry metadata. */
 export function errorShape(
   code: ErrorCode,
   message: string,
@@ -157,7 +153,6 @@ export function errorShape(
   };
 }
 
-/** Builds structured details for a missing operator scope. */
 export function buildMissingScopeErrorDetails(params: {
   missingScope: string;
   requiredScopes: readonly string[];
@@ -171,7 +166,6 @@ export function buildMissingScopeErrorDetails(params: {
   };
 }
 
-/** Builds a forbidden error for a missing operator scope without message parsing. */
 export function missingScopeErrorShape(params: {
   missingScope: string;
   requiredScopes: readonly string[];

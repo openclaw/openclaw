@@ -3,6 +3,17 @@ import OpenClawKit
 import WebKit
 
 extension ControlUIDocumentHost {
+    func installDocumentScripts() {
+        self.installWindowChromeScript()
+        let config = self.webView.configuration
+        guard !config.websiteDataStore.isPersistent else { return }
+        let script = "window.__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__ = true;"
+        config.userContentController.addUserScript(WKUserScript(
+            source: Self.scopedDashboardScript(script, url: self.currentURL),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
+    }
+
     func installNativeAuthScript() {
         let controller = self.webView.configuration.userContentController
         // WebKit only supports removing all scripts. Preserve other capabilities

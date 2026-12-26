@@ -21,7 +21,7 @@ Settings for individual built-in tools. Whether a run may call them at all is de
       cleanupMs: 1800000,
       approvalRunningNoticeMs: 10000,
       notifyOnExit: true,
-      notifyOnExitEmptySuccess: false,
+      notifyOnExitEmptySuccess: true,
       commandHighlighting: false,
       applyPatch: {
         enabled: true,
@@ -32,24 +32,28 @@ Settings for individual built-in tools. Whether a run may call them at all is de
 }
 ```
 
-Values shown are defaults except `applyPatch.allowModels` (empty/unset by default, meaning any compatible model may use `apply_patch`). `approvalRunningNoticeMs` emits a running notice when approval-backed exec runs long; `0` disables it.
+The example shows the defaults, except `applyPatch.allowModels`. It is unset by default, which allows any compatible model.
 
-`tools.exec.grantExpiryDays` (unset by default) sets the default lifetime, in days (1–3650), for standing grants minted by Always allow on automation approvals. Unset keeps grants valid until revoked or the owning automation's substantive definition changes; pausing and re-enabling the same definition does not revoke them. Terms freeze at mint, so changing the value affects only future grants; see [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations).
+| Key                       | Description                                                                                                                                                                                                                             |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backgroundMs`            | A command still running after this long moves to the background.                                                                                                                                                                        |
+| `timeoutSeconds`          | Command timeout.                                                                                                                                                                                                                        |
+| `approvalRunningNoticeMs` | Post a notice when an approved command runs longer than this. `0` disables it.                                                                                                                                                          |
+| `grantExpiryDays`         | Days (1–3650) that **Always allow** lasts for automations. When unset, it lasts until you revoke it or change the automation. Applies to new grants only. See [Standing grants](/tools/exec-approvals#standing-grants-for-automations). |
 
 ## `tools.openclaw`
 
-`tools.openclaw.autoApproveChanges` controls approval for persistent setup and
-repair changes delegated through the `openclaw` tool.
+`autoApproveChanges` decides whether the agent can change OpenClaw's own setup
+through the `openclaw` tool without asking you.
 
-| Value   | Effect                                                                                                          |
-| ------- | --------------------------------------------------------------------------------------------------------------- |
-| Omitted | Use effective Full Access or another independently valid authority; restricted defaults require human approval. |
-| `false` | Require human approval, including in Full Access.                                                               |
-| `true`  | Grant standing authorization for permitted delegated administration.                                            |
+| Value   | Effect                                                              |
+| ------- | ------------------------------------------------------------------- |
+| Omitted | Sessions with Full access do not ask. Restricted sessions do.       |
+| `false` | Always ask, unless the operator chose Full access for this session. |
+| `true`  | Do not ask for permitted changes.                                   |
 
-The per-agent setting is
-`agents.entries.<agentId>.tools.openclaw.autoApproveChanges`. It overrides the
-global value; an omitted per-agent value inherits the global setting.
+Set it for one agent with
+`agents.entries.<agentId>.tools.openclaw.autoApproveChanges`.
 
 To require approval for every agent by default:
 
@@ -63,28 +67,25 @@ To require approval for every agent by default:
 }
 ```
 
-`true` authorizes administration that can enable host code execution, including
-service configuration and plugin installation, even when direct execution or
-editing tools are denied. Filesystem, sandbox, inherited-authority, and operation
-restrictions still apply. Grant broadening requires direct operator administration
-or exact human approval. See [Delegated setup and repair](/gateway/permission-modes#delegated-setup-and-repair)
-for Full Access inference, revocation, and approval delivery.
+<Warning>
+With `true`, the agent can change services and install plugins, which can run code
+on the host. This applies even when its exec or edit tools are denied.
+</Warning>
+
+See [Delegated setup and repair](/gateway/permission-modes#delegated-setup-and-repair).
 
 ## `tools.loopDetection`
 
-Rolling tool-loop detection is **disabled by default**. Set `enabled: true` to activate it. Settings can be defined globally in `tools.loopDetection` and overridden per-agent at `agents.entries.*.tools.loopDetection`.
-
-Independently, three consecutive identical tool errors always end the turn with
-a recorded failure and recovery guidance, even when `enabled` is `false`.
-Changed arguments or results and successful calls reset that error streak.
-See [Tool-loop detection](/tools/loop-detection) for the separate post-compaction
-guard and rolling detection behavior.
+OpenClaw stops an agent that repeats the same tool call. The third identical call
+gets a warning. The twentieth ends the turn with `tool_repeat_limit`. This is on
+by default. Set it for one agent with `agents.entries.*.tools.loopDetection`. See
+[Tool-loop detection](/tools/loop-detection).
 
 ```json5
 {
   tools: {
     loopDetection: {
-      enabled: true,
+      enabled: false, // turn the repeat guard off
     },
   },
 }
@@ -129,11 +130,15 @@ guard and rolling detection behavior.
 }
 ```
 
-Web-search provider credentials belong under `plugins.entries.<plugin>.config.webSearch`, as shown for Brave; see [Web search](/tools/web#storing-api-keys). The `tools.web` values shown are defaults except `provider` and `userAgent`. `maxResponseBytes` clamps to 32000–10000000; `maxChars` clamps to `maxCharsCap` (raise `maxCharsCap` to allow larger responses).
+The `tools.web` values shown are the defaults, except `provider` and `userAgent`.
+
+- Put search API keys under `plugins.entries.<plugin>.config.webSearch`. See [Web search](/tools/web#storing-api-keys).
+- `maxChars` cannot exceed `maxCharsCap`. Raise both for longer pages.
+- `maxResponseBytes` must be between 32,000 and 10,000,000.
 
 ## `tools.media`
 
-Configures inbound media understanding (image/audio/video):
+Lets the agent understand images, audio, and video that people send:
 
 ```json5
 {
@@ -159,38 +164,30 @@ Configures inbound media understanding (image/audio/video):
 }
 ```
 
-`tools.media.models` is the only configured model list. Every entry declares the capabilities it handles. The optional `preferredModel` selector accepts `provider/model`, a model id, `provider:<id>` for provider-default entries, or `cli:command`; matching entries move to the front of that capability's fallback order. Per-capability prompts, limits, request settings, scope, attachment policy, and audio transcript echo remain defaults for configured and auto-detected models; a model entry can override model-specific fields.
+Each entry in `models` lists what it can handle. If a model fails, the next one is tried. `preferredModel` moves a model to the front. It accepts `provider/model`, a model id, `provider:<id>`, or `cli:command`.
 
-<AccordionGroup>
-  <Accordion title="Media model entry fields">
-    **Provider entry** (`type: "provider"` or omitted):
+Settings such as `maxBytes` and `timeoutSeconds` under `audio`, `image`, and `video` are defaults. A model entry can override them.
 
-    - `provider`: API provider id (`openai`, `anthropic`, `google`/`gemini`, `groq`, etc.)
-    - `model`: model id override
-    - `profile` / `preferredProfile`: stored auth-profile selection
+<a id="media-model-entry-fields" />
 
-    **CLI entry** (`type: "cli"`):
+### Model entry keys
 
-    - `command`: executable to run
-    - `args`: templated args (supports `{{AttachmentPath}}`, `{{AttachmentUrl}}`, `{{AttachmentContentType}}`, `{{AttachmentDir}}`, `{{AttachmentIndex}}`, `{{Prompt}}`, `{{MaxChars}}`, etc.; `openclaw doctor --fix` migrates deprecated `{input}` placeholders to `{{AttachmentPath}}`). The older `{{MediaPath}}`, `{{MediaUrl}}`, `{{MediaType}}`, and `{{MediaDir}}` aliases remain available during their compatibility window but are deprecated.
+| Key                                                            | Applies to | Description                                                                                                                       |
+| -------------------------------------------------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `capabilities`                                                 | all        | `image`, `audio`, `video`, or several.                                                                                            |
+| `prompt`, `maxChars`, `maxBytes`, `timeoutSeconds`, `language` | all        | Overrides for this model. `timeoutSeconds` on an image model also applies to the `view_image` tool.                               |
+| `type`                                                         | all        | `"provider"` (default) or `"cli"`.                                                                                                |
+| `provider`, `model`                                            | provider   | Provider and model id.                                                                                                            |
+| `profile`, `preferredProfile`                                  | provider   | Auth profile to use.                                                                                                              |
+| `command`, `args`                                              | cli        | Program to run and its arguments. `args` accepts [template variables](/gateway/config-automation#media-model-template-variables). |
 
-    **Common fields:**
-
-    - `capabilities`: list containing one or more of `image`, `audio`, and `video`.
-    - `prompt`, `maxChars`, `maxBytes`, `timeoutSeconds`, `language`: per-entry overrides.
-    - Matching image model `timeoutSeconds` entries also apply when the agent calls the explicit `view_image` tool. For image understanding, this timeout applies to the request itself and is not reduced by earlier preparation work.
-    - Failures fall back to the next entry.
-
-    Provider auth follows standard order: SQLite auth profiles → env vars → `models.providers.*.apiKey`.
-
-  </Accordion>
-</AccordionGroup>
+`openclaw doctor --fix` changes the old `{input}` placeholder to `{{AttachmentPath}}`.
 
 <a id="toolsupdateplan"></a>
 
 ## `tools.updatePlan`
 
-Kill switch for `progress_card`, the durable plan and status note used for non-trivial multi-step work tracking.
+`progress_card` is the tool agents use to show a plan and status for longer work. It is on by default for every model. Set `false` to remove it:
 
 ```json5
 {
@@ -200,8 +197,6 @@ Kill switch for `progress_card`, the durable plan and status note used for non-t
 }
 ```
 
-- Default: `true` for every provider and model. Set `false` to keep the tool off; there is no model-specific auto-enable rule.
-- The tool description tells the model to keep the plan current, use at most one `in_progress` step, and add Markdown only when it contributes information beyond the steps.
-- Use `progress_card` in new `tools.allow` and `tools.deny` policies. Existing policies that name `update_plan` map to `progress_card`, so shipped allowlists and denylists keep their meaning.
+In tool policies, use the name `progress_card`. The old name `update_plan` still works.
 
-Older configs used `tools.experimental.planTool`. Run `openclaw doctor --fix` to move the value to `tools.updatePlan`.
+`openclaw doctor --fix` moves the older `tools.experimental.planTool` setting here.

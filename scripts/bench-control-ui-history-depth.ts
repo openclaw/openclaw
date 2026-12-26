@@ -1,5 +1,3 @@
-// Real-Gateway older-history depth benchmark. Run with node --import ./scripts/tsx.mjs.
-// Usage and interpretation: scripts/bench-control-ui-history-depth.md.
 import { randomUUID } from "node:crypto";
 import { cp, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { availableParallelism, loadavg } from "node:os";
@@ -27,13 +25,19 @@ import {
   summarizeCpuProfile,
   type ColdLoadCpuProfile,
 } from "./lib/control-ui-cold-load-trace.ts";
-import { startEngineMeasurement } from "./lib/control-ui-engine-metrics.ts";
+import { startEngineMeasurement, type EngineMetrics } from "./lib/control-ui-engine-metrics.ts";
+import { trackHistoryRpc, type HistoryRpc } from "./lib/control-ui-history-rpc.ts";
+import { createControlUiInjectionCommitOwner } from "./lib/control-ui-injection-commit.ts";
 import { launchControlUiObservationBrowser } from "./lib/control-ui-observation-browser.ts";
 import { formatErrorMessage } from "./lib/error-format.mts";
 
 const { values } = parseArgs({
   options: {
     "bundle-dir": { type: "string", default: "dist/control-ui" },
+    scenario: { type: "string", default: "depth" },
+    variant: { type: "string", default: "candidate" },
+    "branch-results": { type: "string" },
+    "profile-branch-phase": { type: "string", default: "" },
     "compare-bundle-dir": { type: "string" },
     pairs: { type: "string", default: "1" },
     messages: { type: "string", default: "30000" },
@@ -54,9 +58,31 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
+    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--scenario depth|branch-demand --variant baseline|candidate] [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
   );
   process.exit(0);
+}
+if (
+  !["depth", "branch-demand"].includes(values.scenario) ||
+  !["baseline", "candidate"].includes(values.variant)
+) {
+  throw new Error("Expected --scenario depth|branch-demand and --variant baseline|candidate");
+}
+if (values.scenario === "branch-demand" && (values["compare-bundle-dir"] || values.pairs !== "1")) {
+  throw new Error("Branch comparisons require one full-stack invocation per ABAB observation");
+}
+if (values["branch-results"]) {
+  await summarizeBranchResults(
+    values["branch-results"].split(","),
+    values.output ?? ".artifacts/branch-demand-summary",
+  );
+  process.exit();
+}
+if (
+  values["profile-branch-phase"] &&
+  !["warm-return", "versions-open", "observed-final"].includes(values["profile-branch-phase"])
+) {
+  throw new Error("Expected --profile-branch-phase warm-return|versions-open|observed-final");
 }
 const integer = (flag: keyof typeof values, min: number, max: number) =>
   parseBenchmarkInteger(String(values[flag]), `--${flag}`, min, max);
@@ -89,27 +115,33 @@ const bundles = [
     ? [{ label: "head", dir: path.resolve(values["compare-bundle-dir"]) }]
     : []),
 ];
+if (
+  values.scenario === "branch-demand" &&
+  (await realpath(bundles[0]!.dir)) !== (await realpath(path.resolve("dist/control-ui")))
+) {
+  throw new Error("Branch demand requires this checkout's own dist/control-ui and Gateway build");
+}
 const output = path.resolve(
   values.output ??
     `.artifacts/control-ui-history-depth/${new Date().toISOString().replaceAll(":", "-")}`,
 );
 const sessionKey = "agent:main:history-depth-proof";
+const branchKeys = Array.from({ length: 4 }, (_, index) => `agent:main:branch-demand-${index}`);
 const viewport = { width: 1440, height: 900 };
-// One wheel event reaches the top with smooth scrolling disabled, like a reader's flick.
 const wheelDeltaY = -1_000_000;
 const wheelAttempts = 3;
 const wheelAttemptTimeoutMs = 5_000;
 const pageTimeoutMs = 120_000;
-// Crowding sessions are small; they exist to receive background writes.
 const otherSessionMessages = 200;
 
 type BenchPane = HTMLElement & {
   sessionKey: string;
-  transcriptLoading: boolean;
+  transcriptLoading?: boolean;
   loadingOlder: boolean;
   historyIntentTimer: number | null;
-  // Absent until the pane binds its session.
-  state?: { chatMessages: unknown[] };
+  state?: {
+    chatMessages: unknown[];
+  };
 };
 type ProbeResult = {
   before: number;
@@ -127,19 +159,7 @@ type ProbeWindow = typeof window & {
     result: () => ProbeResult;
   };
 };
-type HistoryRpc = {
-  method: string;
-  sentAt: number;
-  receivedAt?: number;
-  ok?: boolean;
-  cursor: boolean;
-  olderCursor?: boolean;
-  messages?: number;
-  responseBytes?: number;
-};
 
-// Deterministic, realistic transcript content: markdown, links, tables, fenced code,
-// and tool call -> tool result (20-220 lines) -> reply turns.
 function seedTranscript(count: number, label: string, baseTime: number) {
   const topics = ["session routing", "history paging", "model catalog", "plugin loader"];
   const files = ["gateway/server", "ui/chat-thread", "agents/runtime", "plugins/registry"];
@@ -206,12 +226,152 @@ function seedTranscript(count: number, label: string, baseTime: number) {
   return messages;
 }
 
+async function summarizeBranchResults(files: string[], destination: string) {
+  const expectedPhases = [
+    "cold-open",
+    "switch-away",
+    "warm-return",
+    "unobserved-final",
+    "menu-open",
+    "versions-open",
+    "versions-reopen",
+    "observed-final",
+  ];
+  const phases = new Map<string, BranchPhase[]>();
+  // File copies must not count the same producer run or browser twice.
+  const runIds = new Set<string>();
+  const observationIds = new Set<string>();
+  const physicalFiles = await Promise.all(files.map((file) => realpath(file)));
+  if (new Set(physicalFiles).size !== files.length) {
+    throw new Error("Each branch report may be counted only once");
+  }
+  for (const file of files) {
+    const report = JSON.parse(await readFile(file, "utf8"));
+    if (typeof report.runId !== "string" || !report.runId || runIds.has(report.runId)) {
+      throw new Error(`Missing or duplicated run identity: ${file}`);
+    }
+    runIds.add(report.runId);
+    const sessionKeys = new Set<string>();
+    if (report.options?.scenario !== "branch-demand" || report.options.profileBranchPhase) {
+      throw new Error(`Not a branch demand report: ${file}`);
+    }
+    if (report.gateway?.cleanup?.ok !== true) {
+      throw new Error(`Gateway cleanup was not confirmed: ${file}`);
+    }
+    const variant = report.options.variant;
+    if (variant !== "baseline" && variant !== "candidate") {
+      throw new Error(`Unknown variant in ${file}`);
+    }
+    for (const sample of report.samples) {
+      if (sample.error || sample.branchSamples?.length !== 4) {
+        throw new Error(`Failed or incomplete branch sample: ${file}`);
+      }
+      for (const browser of sample.branchSamples) {
+        const identity = browser.branchDemand?.observationId;
+        const session = browser.branchDemand?.sessionKey;
+        if (
+          typeof identity !== "string" ||
+          !identity ||
+          observationIds.has(identity) ||
+          typeof session !== "string" ||
+          !session ||
+          sessionKeys.has(session)
+        ) {
+          throw new Error(`Missing or duplicated observation identity: ${file}`);
+        }
+        observationIds.add(identity);
+        sessionKeys.add(session);
+        if (
+          !browser.verification?.ok ||
+          browser.browserCleanup?.ok !== true ||
+          !browser.branchDemand?.observations
+        ) {
+          throw new Error(`Unverified branch observation: ${file}`);
+        }
+        const observedPhases = browser.branchDemand.observations.map(
+          (phase: BranchPhase) => phase.phase,
+        );
+        if (
+          observedPhases.length !== expectedPhases.length ||
+          expectedPhases.some(
+            (phase) => observedPhases.filter((item: string) => item === phase).length !== 1,
+          )
+        ) {
+          throw new Error(`Missing or duplicated phase in ${file}`);
+        }
+        for (const phase of browser.branchDemand.observations as BranchPhase[]) {
+          if (!Number.isFinite(phase.durationMs)) {
+            throw new Error("Invalid phase timing");
+          }
+          const key = `${variant}:${phase.phase}`;
+          const cohort = phases.get(key) ?? [];
+          cohort.push(phase);
+          phases.set(key, cohort);
+        }
+      }
+    }
+  }
+  for (const variant of ["baseline", "candidate"]) {
+    for (const phase of expectedPhases) {
+      if (!phases.has(`${variant}:${phase}`)) {
+        throw new Error(`Missing ${variant}:${phase}`);
+      }
+    }
+  }
+  const summary = Object.fromEntries(
+    [...phases].map(([key, rows]) => {
+      if (rows.length < 20) {
+        throw new Error(`${key} needs at least20 observations`);
+      }
+      return [
+        key,
+        {
+          latency: summarizeBenchmarkTimings(rows.map((row) => row.durationMs)),
+          branchCalls: rows.reduce((sum, row) => sum + row.branchCalls, 0),
+          decodedBytes: rows.reduce((sum, row) => sum + row.decodedBytes, 0),
+          heapBytes: rows.flatMap((row) => (row.heapBytes === null ? [] : [row.heapBytes])),
+        },
+      ];
+    }),
+  );
+  const regressions: string[] = [];
+  const worsened: string[] = [];
+  for (const [key, candidate] of Object.entries(summary)) {
+    if (!key.startsWith("candidate:")) {
+      continue;
+    }
+    const baseline = summary[key.replace("candidate:", "baseline:")];
+    if (!baseline) {
+      throw new Error(`Missing baseline for ${key}`);
+    }
+    for (const quantile of ["p50", "p95"] as const) {
+      if (candidate.latency[quantile]! > baseline.latency[quantile]!) {
+        worsened.push(`${key} ${quantile} worsened; requires owner assessment`);
+      }
+      if (candidate.latency[quantile]! > baseline.latency[quantile]! * 1.2) {
+        regressions.push(`${key} ${quantile} exceeds baseline by20%`);
+      }
+    }
+  }
+  if (!Object.keys(summary).some((key) => key.startsWith("candidate:"))) {
+    throw new Error("Missing candidate cohorts");
+  }
+  await mkdir(destination, { recursive: true });
+  await writeFile(
+    path.join(destination, "summary.json"),
+    JSON.stringify({ files, summary, worsened, regressions }, null, 2),
+  );
+  console.log(JSON.stringify({ summary, worsened, regressions }, null, 2));
+  if (regressions.length) {
+    process.exitCode = 1;
+  }
+}
+
 function median(numbers: number[]) {
   return numbers.length ? summarizeBenchmarkTimings(numbers).p50 : null;
 }
 
 async function cliJson(owner: OpenClawTestInstance, args: string[]) {
-  // The handoff CLI is a separate process on a loaded host; retry transient failures.
   let lastError = "";
   for (let attempt = 1; attempt <= 4; attempt += 1) {
     const result = await owner.cli(["--no-color", ...args], { timeoutMs: 120_000 });
@@ -236,58 +396,12 @@ async function readBuildId(dir: string) {
   return /EMBEDDED_CACHE_VERSION = "([^"]+)"/u.exec(source)?.[1] ?? null;
 }
 
-function trackHistoryRpc(page: Page) {
-  const records: HistoryRpc[] = [];
-  const pending = new Map<string, HistoryRpc>();
-  page.on("websocket", (socket) => {
-    socket.on("framesent", ({ payload }) => {
-      const frame = JSON.parse(payload.toString()) as {
-        id?: unknown;
-        method?: unknown;
-        params?: Record<string, unknown>;
-      };
-      const params = frame.params ?? {};
-      const initial = params.initialHistory as Record<string, unknown> | undefined;
-      const history = frame.method === "chat.history" ? params : initial;
-      if (
-        typeof frame.id !== "string" ||
-        !history ||
-        (params.sessionKey ?? params.key) !== sessionKey
-      ) {
-        return;
-      }
-      const record: HistoryRpc = {
-        method: String(frame.method),
-        sentAt: Date.now(),
-        cursor: typeof history.cursor === "string",
-      };
-      records.push(record);
-      pending.set(frame.id, record);
-    });
-    socket.on("framereceived", ({ payload }) => {
-      const text = payload.toString();
-      const frame = JSON.parse(text) as { id?: unknown; ok?: unknown; payload?: unknown };
-      const record = typeof frame.id === "string" ? pending.get(frame.id) : undefined;
-      if (!record || typeof frame.id !== "string") {
-        return;
-      }
-      pending.delete(frame.id);
-      const body = (frame.payload ?? {}) as Record<string, unknown>;
-      const initial = body.initialHistory as Record<string, unknown> | undefined;
-      const history = (
-        record.method === "chat.history" ? body : (initial?.payload ?? {})
-      ) as Record<string, unknown>;
-      record.receivedAt = Date.now();
-      record.ok = frame.ok === true;
-      record.responseBytes = Buffer.byteLength(text);
-      record.olderCursor = typeof history.olderCursor === "string";
-      record.messages = Array.isArray(history.messages) ? history.messages.length : undefined;
-    });
-  });
-  return { records, inFlight: () => pending.size };
-}
-
-async function waitForHistoryQuiet(page: Page, inFlight: () => number, settleMs: number) {
+async function waitForHistoryQuiet(
+  page: Page,
+  inFlight: () => number,
+  settleMs: number,
+  isReady?: (remainingMs: number) => Promise<boolean>,
+) {
   const deadline = Date.now() + pageTimeoutMs;
   const quiet = () =>
     page.evaluate(() => {
@@ -296,12 +410,19 @@ async function waitForHistoryQuiet(page: Page, inFlight: () => number, settleMs:
       );
       return Boolean(pane && !pane.loadingOlder && pane.historyIntentTimer === null);
     });
-  // A committed page stages its successor; wait for that read so each page measures a commit.
   for (let settled = 0; settled < 2;) {
     if (Date.now() > deadline) {
-      throw new Error("Older history did not become quiet");
+      throw new Error(
+        isReady
+          ? "Injected message persistence did not settle"
+          : "Older history did not become quiet",
+      );
     }
-    if (inFlight() === 0 && (await quiet())) {
+    if (
+      (!isReady || (await isReady(Math.max(1, deadline - Date.now())))) &&
+      inFlight() === 0 &&
+      (await quiet())
+    ) {
       settled += 1;
       await sleep(settled === 1 ? settleMs : 0);
     } else {
@@ -331,7 +452,6 @@ async function installProbe(page: Page) {
       idleAt?: number;
     };
     let current: Sample | undefined;
-    // Read live, not per frame: a long commit can block frames while input queues.
     const started = (sample: Sample) =>
       sample.changeAt !== undefined ||
       pane.state!.chatMessages[0] !== sample.first ||
@@ -340,8 +460,6 @@ async function installProbe(page: Page) {
     pane.addEventListener(
       "wheel",
       (event) => {
-        // Capture runs before the pane consumes the intent. Only a wheel that found no
-        // load underway starts the interval; a retry replaces an ineffective wheel.
         if (current && !started(current)) {
           current.wheelAt = event.timeStamp;
           current.wheels += 1;
@@ -382,7 +500,6 @@ async function installProbe(page: Page) {
       result() {
         const sample = current!;
         const start = sample.wheelAt ?? Infinity;
-        // Same interval as the CPU counters: through the staged successor read.
         const end = performance.now();
         const durations = longTasks
           .filter((task) => task.end >= start && task.start <= end)
@@ -434,16 +551,271 @@ type PageRecord = ProbeResult & {
   cpuProfile?: string;
 };
 
+type BranchPhase = {
+  phase: string;
+  durationMs: number;
+  branchCalls: number;
+  decodedBytes: number;
+  heapBytes: number | null;
+  engine: EngineMetrics | null;
+};
+
+async function runBranchActions(
+  page: Page,
+  client: Awaited<ReturnType<typeof acquireGatewayTestClient>>,
+  key: string,
+  rpc: ReturnType<typeof trackHistoryRpc>,
+  bootMs: number,
+  sampleDir: string,
+  profileSource: Parameters<typeof mapColdLoadCpuProfile>[1],
+) {
+  const observationId = randomUUID();
+  const observations: BranchPhase[] = [];
+  const finish = async (phase: string, durationMs: number, engine: EngineMetrics | null = null) => {
+    if (!rpc.eventsComplete) {
+      throw new Error("History event trace exceeded its bounded metadata budget");
+    }
+    await waitForHistoryQuiet(page, rpc.inFlight, options.settleMs);
+    if (!rpc.eventsComplete) {
+      throw new Error("History event trace exceeded its bounded metadata budget");
+    }
+    const reads = rpc.records.filter(
+      (read) => read.phase === phase && read.method === "sessions.branches.list",
+    );
+    if (reads.some((read) => !read.ok || read.receivedAt === undefined)) {
+      throw new Error(`Branch read did not succeed in ${phase}`);
+    }
+    observations.push({
+      phase,
+      durationMs,
+      branchCalls: reads.length,
+      decodedBytes: reads.reduce((sum, read) => sum + (read.responseBytes ?? 0), 0),
+      heapBytes: engine?.jsHeapUsedBytes ?? null,
+      engine,
+    });
+  };
+  const measure = async (phase: string, action: () => Promise<void>) => {
+    rpc.setPhase(phase);
+    const metric = await startEngineMeasurement(page, "chromium", {
+      trace: false,
+      cpuProfile: values["profile-branch-phase"] === phase,
+    });
+    const started = Date.now();
+    let engine: EngineMetrics | null;
+    let durationMs: number;
+    try {
+      await action();
+      durationMs = Date.now() - started;
+      await waitForHistoryQuiet(page, rpc.inFlight, options.settleMs);
+    } finally {
+      const measured = await metric.stop();
+      engine = measured.metrics;
+      if (measured.profile) {
+        const mapped = await mapColdLoadCpuProfile(
+          measured.profile as ColdLoadCpuProfile,
+          profileSource,
+        );
+        const summary = summarizeCpuProfile(mapped.profile, { includeTables: true });
+        await writeFile(
+          path.join(sampleDir, `${phase}.cpuprofile`),
+          JSON.stringify(mapped.profile),
+        );
+        await writeFile(
+          path.join(sampleDir, `${phase}.cpu.txt`),
+          `${formatCpuTables(`${phase} (profiled; excluded from timing cohorts)`, summary.tables!)}\nMapped frames: ${mapped.mappedFrames}; unmapped: ${mapped.unmappedFrames}\n`,
+        );
+      }
+    }
+    await finish(phase, durationMs!, engine);
+  };
+  const activePane = () =>
+    page.locator("openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])");
+  const navigate = async (target: string) => {
+    await page.locator(`openclaw-app-sidebar [data-session-key="${target}"] > a`).first().click();
+    await page.waitForFunction(
+      (expected) => {
+        const pane = document.querySelector<BenchPane>(
+          "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
+        );
+        return (
+          pane?.sessionKey === expected &&
+          !pane.transcriptLoading &&
+          JSON.stringify(pane.state?.chatMessages.at(-1)).includes(expected)
+        );
+      },
+      target,
+      { timeout: pageTimeoutMs },
+    );
+  };
+  const inject = async (phase: string) => {
+    const marker = `${key} ${phase}`;
+    const owner = await page.evaluateHandle(createControlUiInjectionCommitOwner, key);
+    let outcome: { marker: string; messageId: string };
+    try {
+      const readPersistence = rpc.capturePersistence(key);
+      const result = await client.request<{ messageId: string }>("chat.inject", {
+        sessionKey: key,
+        message: marker,
+      });
+      if (!result.messageId) {
+        throw new Error("Injection did not return its message identity");
+      }
+      await activePane().getByText(marker, { exact: false }).first().waitFor({ state: "visible" });
+      // Injected text arrives before persistence notification and its history reconciliation.
+      await waitForHistoryQuiet(page, rpc.inFlight, 0, async (remainingMs) => {
+        const sequence = readPersistence(result.messageId);
+        if (sequence === undefined) {
+          await owner.evaluate((owned) => owned.assertCurrent());
+          return false;
+        }
+        const committed = await page.waitForFunction(
+          ({ owned, messageId, sequence: expectedSequence }) =>
+            owned.isCommitted(messageId, expectedSequence),
+          { owned: owner, messageId: result.messageId, sequence },
+          { timeout: remainingMs },
+        );
+        await committed.dispose();
+        return readPersistence(result.messageId) === sequence;
+      });
+      outcome = { marker, messageId: result.messageId };
+    } catch (error) {
+      try {
+        await owner.dispose();
+      } catch (cleanupError) {
+        console.warn(
+          `[history-depth] failed to release injection handle: ${formatErrorMessage(cleanupError)}`,
+        );
+      }
+      throw error;
+    }
+    await owner.dispose();
+    return outcome;
+  };
+  try {
+    await finish("cold-open", bootMs);
+    const buddy = branchKeys[(branchKeys.indexOf(key) + 1) % branchKeys.length]!;
+    await measure("switch-away", () => navigate(buddy));
+    await measure("warm-return", () => navigate(key));
+    await measure("unobserved-final", async () => {
+      await inject("unobserved-final");
+    });
+    await measure("menu-open", async () => {
+      await activePane().locator(".chat-header-session-menu__trigger").first().click();
+      await activePane().locator('[data-value="submenu:versions"]').waitFor({ state: "visible" });
+    });
+    await measure("versions-open", async () => {
+      await activePane().locator('[data-value="submenu:versions"]').click();
+      await activePane().locator('[data-value^="version:"]').nth(1).waitFor({ state: "visible" });
+    });
+    await measure("versions-reopen", async () => {
+      const trigger = activePane().locator('[data-value="submenu:versions"]');
+      await trigger.click();
+      await trigger.click();
+      await activePane().locator('[data-value^="version:"]').nth(1).waitFor({ state: "visible" });
+    });
+    let injected: { marker: string; messageId: string } | undefined;
+    await measure("observed-final", async () => {
+      injected = await inject("observed-final");
+      const row = activePane().locator(
+        `[data-value="version:${injected.messageId}"][data-active="true"]`,
+      );
+      await row.waitFor({ state: "visible" });
+      if (!(await row.textContent())?.includes(injected.marker)) {
+        throw new Error("Visible active branch does not show the injected final");
+      }
+    });
+    const refreshed = rpc.records.findLast(
+      (read) =>
+        read.phase === "observed-final" &&
+        read.method === "sessions.branches.list" &&
+        read.sessionKey === key,
+    );
+    if (
+      !injected ||
+      refreshed?.activeLeaf !== injected.messageId ||
+      !refreshed.activeHeadline?.includes(injected.marker)
+    ) {
+      throw new Error("Observed final did not publish the injected active branch");
+    }
+    if (values.variant === "candidate") {
+      const expected: Record<string, number> = {
+        "cold-open": 0,
+        "switch-away": 0,
+        "warm-return": 0,
+        "unobserved-final": 0,
+        "menu-open": 0,
+        "versions-open": 1,
+        "versions-reopen": 0,
+        "observed-final": 1,
+      };
+      for (const phase of observations) {
+        const expectedKey = phase.phase === "switch-away" ? buddy : key;
+        if (
+          rpc.records.some(
+            (read) =>
+              read.phase === phase.phase &&
+              read.method === "sessions.branches.list" &&
+              read.sessionKey !== expectedKey,
+          )
+        ) {
+          throw new Error(`Unexpected branch request target in ${phase.phase}`);
+        }
+        if (phase.branchCalls !== expected[phase.phase]) {
+          throw new Error(
+            `${phase.phase}: expected ${expected[phase.phase]} branch reads, received ${phase.branchCalls}`,
+          );
+        }
+      }
+    }
+    return {
+      observationId,
+      observations,
+      rpc: rpc.records,
+      events: rpc.events,
+      sockets: rpc.sockets,
+      eventsComplete: rpc.eventsComplete,
+      variant: values.variant,
+      sessionKey: key,
+    };
+  } finally {
+    await writeFile(
+      path.join(sampleDir, "branch-demand.json"),
+      JSON.stringify(
+        {
+          observationId,
+          observations,
+          rpc: rpc.records,
+          events: rpc.events,
+          sockets: rpc.sockets,
+          eventsComplete: rpc.eventsComplete,
+          variant: values.variant,
+          sessionKey: key,
+        },
+        null,
+        2,
+      ),
+    );
+  }
+}
+
 async function runSample(params: {
   owner: OpenClawTestInstance;
   bundle: (typeof bundles)[number];
   sampleDir: string;
+  branchTarget?: string;
+  client?: Awaited<ReturnType<typeof acquireGatewayTestClient>>;
 }) {
   const { owner, bundle, sampleDir } = params;
+  const targetKey = params.branchTarget ?? sessionKey;
   await mkdir(sampleDir, { recursive: true });
   const handoff = await cliJson(owner, ["dashboard", "--json"]);
   const baseUrl = `http://127.0.0.1:${owner.port}/`;
-  const url = new URL(controlUiSessionUrl(baseUrl, sessionKey));
+  // Session routes do not move assets; map profiles against the served bundle.
+  const profileSource = {
+    assetBaseUrl: new URL("assets/", baseUrl).href,
+    assetDirectory: path.join(bundle.dir, "assets"),
+  };
+  const url = new URL(controlUiSessionUrl(baseUrl, targetKey));
   url.hash = new URL(String(handoff.value.browserUrl)).hash;
   const browser = await launchControlUiObservationBrowser({
     viewport,
@@ -453,22 +825,26 @@ async function runSample(params: {
     args: ["--disable-smooth-scrolling"],
   });
   const pages: PageRecord[] = [];
-  // The real-Gateway E2E adapter exposes the pane's history owner (messages, loading state).
-  await browser.context.addInitScript({ content: createControlUiPaneRuntimeTestAdapterScript() });
-  // tsx keeps function names with a helper that page.evaluate callbacks do not carry.
-  await browser.context.addInitScript("globalThis.__name = (fn) => fn");
-  const page = await browser.context.newPage();
+  let page!: Page;
+  let rpc: ReturnType<typeof trackHistoryRpc> | undefined;
+  const browserCleanup: { ok: boolean; error?: string } = { ok: true };
   try {
+    await browser.context.addInitScript({ content: createControlUiPaneRuntimeTestAdapterScript() });
+    await browser.context.addInitScript("globalThis.__name = (fn) => fn");
+    page = await browser.context.newPage();
     await page.addInitScript(() =>
       window.localStorage.setItem(
-        "openclaw:control-ui:community-invite:v2",
+        "openclaw:control-ui:community-invite:v3",
         JSON.stringify({ dismissedAtMs: 1770000000000 }),
       ),
     );
-    const rpc = trackHistoryRpc(page);
+    rpc = trackHistoryRpc(page, {
+      sessionKeys: values.scenario === "branch-demand" ? branchKeys : [sessionKey],
+      trackBranches: values.scenario === "branch-demand",
+      traceEvents: values.scenario === "branch-demand",
+    });
     const bootStarted = Date.now();
     await page.goto(url.toString());
-    // The handoff opens the public document; its login link enters the app.
     const login = page.getByRole("link", { name: "Log in", exact: true });
     const entryUrl = await login.evaluate((element: HTMLAnchorElement) => element.href);
     const [navigation] = await Promise.all([
@@ -482,27 +858,47 @@ async function runSample(params: {
     }
     await waitForControlUiGatewayReady(page, pageTimeoutMs);
     await page.waitForFunction(
-      (key) => {
+      ({ key, requireMarker }) => {
         const pane = document.querySelector<BenchPane>(
           "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
         );
         return (
           pane?.sessionKey === key &&
           !pane.transcriptLoading &&
-          (pane.state?.chatMessages.length ?? 0) > 0
+          (pane.state?.chatMessages.length ?? 0) > 0 &&
+          (!requireMarker || JSON.stringify(pane.state?.chatMessages.at(-1)).includes(key))
         );
       },
-      sessionKey,
+      { key: targetKey, requireMarker: Boolean(params.branchTarget) },
       { timeout: pageTimeoutMs },
     );
     const bootMs = Date.now() - bootStarted;
+    if (params.branchTarget && params.client) {
+      const branchDemand = await runBranchActions(
+        page,
+        params.client,
+        params.branchTarget,
+        rpc,
+        bootMs,
+        sampleDir,
+        profileSource,
+      );
+      await page.screenshot({ path: path.join(sampleDir, "final.png") });
+      return {
+        handoffAttempts: handoff.attempts,
+        bootMs,
+        pages: [],
+        branchDemand,
+        browserCleanup,
+        verification: { ok: true, complete: true },
+      };
+    }
     const pane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])");
     const box = await pane.locator(".chat-thread").boundingBox();
     if (!box) {
       throw new Error("Chat thread has no layout box");
     }
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    // Emulation state belongs to its CDP session; keep it attached for the whole sample.
     const throttle = await page.context().newCDPSession(page);
     await throttle.send("Emulation.setCPUThrottlingRate", { rate: options.cpuThrottle });
     await installProbe(page);
@@ -523,7 +919,6 @@ async function runSample(params: {
       const probeState = () =>
         page.evaluate(() => (window as ProbeWindow).historyDepthProbe.state());
       let started = false;
-      // Retry only a wheel that started no load; a slow load keeps its first wheel.
       for (let attempt = 0; attempt < wheelAttempts && !started; attempt += 1) {
         await page.mouse.wheel(0, wheelDeltaY);
         started = await page
@@ -532,7 +927,6 @@ async function runSample(params: {
           })
           .then(
             () => true,
-            // A blocked main thread cannot answer the poll; ask once more after it yields.
             async () => (await probeState()).started,
           );
       }
@@ -542,7 +936,6 @@ async function runSample(params: {
           null,
           { timeout: pageTimeoutMs },
         );
-        // Include the staged successor read that this commit starts.
         await waitForHistoryQuiet(page, rpc.inFlight, options.settleMs);
       }
       const profile = await stopProfiler?.();
@@ -566,15 +959,14 @@ async function runSample(params: {
             Object.assign({}, read, {
               sentAt: read.sentAt - startedAt,
               receivedAt: read.receivedAt === undefined ? undefined : read.receivedAt - startedAt,
+              closedAt: read.closedAt === undefined ? undefined : read.closedAt - startedAt,
+              disposedAt: read.disposedAt === undefined ? undefined : read.disposedAt - startedAt,
               latencyMs: read.receivedAt === undefined ? undefined : read.receivedAt - read.sentAt,
             }),
           ),
       };
       if (profile) {
-        const mapped = await mapColdLoadCpuProfile(profile, {
-          assetBaseUrl: new URL("assets/", baseUrl).href,
-          assetDirectory: path.join(bundle.dir, "assets"),
-        });
+        const mapped = await mapColdLoadCpuProfile(profile, profileSource);
         const summary = summarizeCpuProfile(mapped.profile, { includeTables: true });
         record.cpuProfile = path.join(sampleDir, `page-${index}.cpuprofile`);
         await writeFile(record.cpuProfile, JSON.stringify(mapped.profile));
@@ -593,7 +985,6 @@ async function runSample(params: {
       }
     }
     await throttle.send("Emulation.setCPUThrottlingRate", { rate: 1 });
-    // Each loaded row must appear once, in transcript order.
     const verification = await pane.evaluate((element) => {
       const metadata = (
         (element as BenchPane).state!.chatMessages as Array<
@@ -615,6 +1006,7 @@ async function runSample(params: {
     await page.screenshot({ path: path.join(sampleDir, "final.png") });
     return {
       handoffAttempts: handoff.attempts,
+      browserCleanup,
       bootMs,
       initialMessages,
       stalled,
@@ -630,7 +1022,9 @@ async function runSample(params: {
       },
     };
   } catch (error) {
-    // Failed samples keep what the page showed and each pane's binding.
+    if (!page) {
+      throw error;
+    }
     await page.screenshot({ path: path.join(sampleDir, "failure.png") }).catch(() => {});
     const panes = await page
       .evaluate(() =>
@@ -648,7 +1042,18 @@ async function runSample(params: {
     );
     throw error;
   } finally {
-    await browser.close().catch((error: unknown) => {
+    rpc?.dispose();
+    await browser.close().catch(async (error: unknown) => {
+      process.exitCode = 1;
+      browserCleanup.ok = false;
+      browserCleanup.error = formatErrorMessage(error);
+      await writeFile(
+        path.join(sampleDir, "browser-cleanup.json"),
+        JSON.stringify({
+          ok: false,
+          error: formatErrorMessage(error),
+        }),
+      );
       console.warn(`[history-depth] browser close failed: ${formatErrorMessage(error)}`);
     });
   }
@@ -683,7 +1088,6 @@ function readMetric(page: PageRecord, name: MetricName): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-// Early pages run against a short loaded history, late pages against nearly all of it.
 function summarize(samples: ReadonlyArray<{ label: string; pages?: PageRecord[] }>) {
   return Object.fromEntries(
     bundles.flatMap(({ label }) => {
@@ -778,9 +1182,16 @@ await mkdir(output, { recursive: true });
 const resultsPath = path.join(output, "results.json");
 const report: Record<string, unknown> = {
   benchmark: "control-ui-history-depth",
+  runId: randomUUID(),
   startedAt: new Date().toISOString(),
   argv: process.argv.slice(2),
-  options: { ...options, profilePages: [...options.profilePages] },
+  options: {
+    ...options,
+    scenario: values.scenario,
+    variant: values.variant,
+    profileBranchPhase: values["profile-branch-phase"],
+    profilePages: [...options.profilePages],
+  },
   bundles: await Promise.all(
     bundles.map(async (bundle) => ({
       ...bundle,
@@ -798,8 +1209,6 @@ const samples: Array<Record<string, unknown> & { label: string; pages?: PageReco
 const save = () =>
   writeFile(resultsPath, `${JSON.stringify({ ...report, hostLoad, gateway, samples }, null, 2)}\n`);
 
-// A source-run script must spawn the Gateway under the built process-tree anchor;
-// the anchor cannot load this process's source hooks.
 bindInheritedNativeProcessOwner(
   resolveRuntimeWorkerUrl({
     ...runtimeProcessEntrypoints.serviceChildGroupAnchor,
@@ -808,13 +1217,10 @@ bindInheritedNativeProcessOwner(
 );
 const owner = await createOpenClawTestInstance({
   name: "history-depth",
-  // Full Gateway, as in the real-Gateway loading E2E.
   env: { OPENCLAW_TEST_MINIMAL_GATEWAY: "0" },
-  // Readiness on a loaded shared host can exceed the helper's default.
   startTimeoutMs: options.gatewayStartTimeoutMs,
   stopTimeoutMs: options.gatewayStopTimeoutMs,
 });
-// Env-less lookups in this process must resolve the isolated state, never the operator's.
 for (const key of ["OPENCLAW_HOME", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"]) {
   process.env[key] = owner.env[key];
 }
@@ -831,9 +1237,6 @@ try {
     );
   }
   await mkdir(workspace, { recursive: true });
-  // A configured root opts out of the bundled build-identity check, so any built bundle
-  // can connect. Root reads are uncached and path-based, so samples rename their staged
-  // copy into this fixed served path.
   const servedRoot = owner.state.path("control-ui");
   const stagedRoot = (label: string) => owner.state.path(`control-ui-${label}`);
   for (const bundle of bundles) {
@@ -853,7 +1256,6 @@ try {
     },
   };
   await owner.state.writeConfig(config);
-  // Seed the shared-secret owner before any client could adopt this machine's account name.
   ensureGatewayOwnerProfile("Synthetic Viewer", { env: owner.env });
   const gatewayStarted = Date.now();
   await owner.startGateway();
@@ -870,7 +1272,6 @@ try {
       mode: "cli",
       role: "operator",
       instanceId: randomUUID(),
-      // chat.inject requires admin; the same client seeds sessions.
       scopes: ["operator.admin"],
       caps: ["ultrafast"],
       deviceIdentity: null,
@@ -891,7 +1292,9 @@ try {
     (_, index) => `agent:main:history-depth-other-${index}`,
   );
   for (const [key, count] of [
-    [sessionKey, options.messages] as const,
+    ...(values.scenario === "branch-demand" ? branchKeys : [sessionKey]).map(
+      (branchKey) => [branchKey, options.messages] as const,
+    ),
     ...otherKeys.map((other) => [other, otherSessionMessages] as const),
   ]) {
     const created = await client.request("sessions.create", {
@@ -914,6 +1317,34 @@ try {
       );
     }
   }
+  if (values.scenario === "branch-demand") {
+    for (const key of branchKeys) {
+      const history = await client.request<{ messages: Array<Record<string, unknown>> }>(
+        "chat.history",
+        {
+          sessionKey: key,
+          limit: 80,
+          maxBytes: 256 * 1024,
+        },
+      );
+      const question = history.messages.findLast((message) => message.role === "user");
+      const id = (question?.["__openclaw"] as { id?: string } | undefined)?.id;
+      if (!id) {
+        throw new Error("Branch fixture has no user entry identity");
+      }
+      await client.request("sessions.rewind", { sessionKey: key, entryId: id });
+      await client.request("chat.inject", {
+        sessionKey: key,
+        message: `${key} alternate branch fixture`,
+      });
+      const result = await client.request<{ branches: unknown[] }>("sessions.branches.list", {
+        sessionKey: key,
+      });
+      if (result.branches.length < 2) {
+        throw new Error("Branch fixture did not create an alternate leaf");
+      }
+    }
+  }
   Object.assign(gateway, {
     seedMs: Date.now() - seedStarted,
     skills: options.skills,
@@ -922,7 +1353,6 @@ try {
   console.log(`[history-depth] Seeded transcripts in ${String(gateway.seedMs)} ms`);
 
   if (otherKeys.length > 0) {
-    // Fixed-interval background writes keep session events flowing to the browser.
     const injection = {
       intervalMs: options.injectIntervalMs,
       sent: 0,
@@ -958,7 +1388,6 @@ try {
   }
 
   for (let pair = 0; pair < options.pairs; pair += 1) {
-    // Alternate the order each pair so drift on a shared host does not favor one bundle.
     for (const bundle of pair % 2 === 0 ? bundles : bundles.toReversed()) {
       if (served !== bundle.label) {
         await rename(servedRoot, stagedRoot(served));
@@ -967,8 +1396,25 @@ try {
       }
       const sampleDir = path.join(output, `pair-${pair + 1}-${bundle.label}`);
       const loadBefore = loadavg();
+      let branchSamples: Awaited<ReturnType<typeof runSample>>[] | undefined;
       try {
-        const result = await runSample({ owner, bundle, sampleDir });
+        if (values.scenario === "branch-demand") {
+          branchSamples = [];
+          for (const key of branchKeys) {
+            branchSamples.push(
+              await runSample({
+                owner,
+                bundle,
+                client,
+                branchTarget: key,
+                sampleDir: path.join(sampleDir, key.split(":").at(-1)!),
+              }),
+            );
+          }
+        }
+        const result = branchSamples
+          ? { pages: [], branchSamples, verification: { ok: true, complete: true } }
+          : await runSample({ owner, bundle, sampleDir });
         samples.push({
           label: bundle.label,
           pair: pair + 1,
@@ -977,6 +1423,9 @@ try {
           ...result,
         });
         if (!result.verification.ok || !result.verification.complete) {
+          if (!result.verification.ok || options.pages === 0) {
+            process.exitCode = 1;
+          }
           console.warn(
             `[history-depth] ${bundle.label} verification: ${JSON.stringify(result.verification)}`,
           );
@@ -987,7 +1436,9 @@ try {
           pair: pair + 1,
           loadBefore,
           error: formatErrorMessage(error),
+          ...(branchSamples ? { branchSamples } : {}),
         });
+        process.exitCode = 1;
         console.error(
           `[history-depth] ${bundle.label} pair ${pair + 1} failed: ${formatErrorMessage(error)}`,
         );
@@ -996,35 +1447,41 @@ try {
     }
   }
 } finally {
-  await stopInjection?.();
-  hostLoad.end = loadavg();
-  report.finishedAt = new Date().toISOString();
-  const summary = summarize(samples);
-  report.summary = summary;
-  await save();
-  if (Object.keys(summary).length > 0) {
-    const text = formatSummary(summary, hostLoad);
-    await writeFile(path.join(output, "summary.md"), `${text}\n`);
-    console.log(text);
-  }
-  await writeFile(
-    path.join(output, "gateway.log"),
-    [owner.gatewayToken, owner.hookToken].reduce(
-      (log, token) => log.replaceAll(token, "[redacted]"),
-      owner.logs(),
-    ),
-  );
-  // Results are already on disk; a slow teardown is reported, never allowed to lose them.
   try {
-    await setupClient?.stopAndWait({ timeoutMs: 5_000 });
-    await owner.cleanup();
-    gateway.cleanup = { ok: true };
-  } catch (error) {
-    gateway.cleanup = { ok: false, error: formatErrorMessage(error) };
-    console.warn(
-      `[history-depth] Gateway cleanup failed; results kept: ${formatErrorMessage(error)}`,
+    await stopInjection?.();
+    hostLoad.end = loadavg();
+    report.finishedAt = new Date().toISOString();
+    const summary = summarize(samples);
+    report.summary = summary;
+    await save();
+    if (Object.keys(summary).length > 0) {
+      const text = formatSummary(summary, hostLoad);
+      await writeFile(path.join(output, "summary.md"), `${text}\n`);
+      console.log(text);
+    }
+    await writeFile(
+      path.join(output, "gateway.log"),
+      [owner.gatewayToken, owner.hookToken].reduce(
+        (log, token) => log.replaceAll(token, "[redacted]"),
+        owner.logs(),
+      ),
     );
+  } finally {
+    try {
+      try {
+        await setupClient?.stopAndWait({ timeoutMs: 5_000 });
+      } finally {
+        await owner.cleanup();
+      }
+      gateway.cleanup = { ok: true };
+    } catch (error) {
+      process.exitCode = 1;
+      gateway.cleanup = { ok: false, error: formatErrorMessage(error) };
+      console.warn(
+        `[history-depth] Gateway cleanup failed; results kept: ${formatErrorMessage(error)}`,
+      );
+    }
+    await save();
+    console.log(`[history-depth] Results: ${resultsPath}`);
   }
-  await save();
-  console.log(`[history-depth] Results: ${resultsPath}`);
 }

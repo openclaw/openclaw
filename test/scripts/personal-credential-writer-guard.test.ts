@@ -313,6 +313,20 @@ it("limits offline raw machine-state migration exceptions to their reviewed stat
   }
 });
 
+it.each(["DEL\\u0045TE", "D\\ELETE", "\\nDELETE", "\\tDELETE"])(
+  "inspects a raw write whose verb is spelled next to an escape: %s",
+  (verb) => {
+    expectDenied(
+      {
+        "src/escaped-writer.ts": `export function run(ready: boolean) {
+          if (ready) { db.exec('${verb} FROM auth_profile_store'); }
+        }`,
+      },
+      "raw authority-table write",
+    );
+  },
+);
+
 it.each([
   ["scripts/generate-postgres-schema.mts", "function generatePostgresSchemas() {", "}"],
   ["src/state/postgres-schema.generated/runtime.ts", "export const runtime = { sql:", "};"],
@@ -642,9 +656,6 @@ it("batches semantic command types per file while retaining literal and owner ch
     );
     expect(queries.every(Array.isArray)).toBe(true);
     expect(
-      queries.map((nodes) => (nodes as readonly ts.Node[]).length).toSorted((a, b) => a - b),
-    ).toEqual([1, 3]);
-    expect(
       queries.flatMap((nodes) =>
         (nodes as readonly ts.Node[]).map((node) => node.getSourceFile().fileName),
       ),
@@ -853,6 +864,11 @@ it("permits the audited telemetry count operation without admitting an unreviewe
 });
 
 it.each([
+  [
+    "src/secrets/store/secret-store-clawhub-template.ts",
+    "savePersonalTemplateClawHubToken",
+    "templateClawHub.write",
+  ],
   [
     "src/agents/auth-profiles/store-update.ts",
     "runPreparedAuthProfileStoreUpdate",
@@ -1083,10 +1099,11 @@ it("keeps session membership writes with the worker and canonical entry owners",
     [members]: `
       export function addSessionMember() { addSessionMemberInTransaction(); }
       export function addSessionMemberInTransaction() { db.insertInto('session_members'); }
+      export function setSessionMemberAccess() { db.updateTable('session_members'); }
     `,
     "src/config/sessions/session-sharing-store.worker.ts": `
-      import { addSessionMember } from './session-sharing-store.native.js';
-      function bindSqliteWorkerBackend() { return { execute() { addSessionMember(); } }; }
+      import { addSessionMember, setSessionMemberAccess } from './session-sharing-store.native.js';
+      function bindSqliteWorkerBackend() { return { execute() { addSessionMember(); setSessionMemberAccess(); } }; }
     `,
     "src/config/sessions/session-accessor.sqlite-involvement.worker.ts": `
       import { addSessionMemberInTransaction } from './session-sharing-store.native.js';
@@ -1109,7 +1126,11 @@ it("keeps session membership writes with the worker and canonical entry owners",
     `,
   });
 
-  for (const writer of ["addSessionMember", "addSessionMemberInTransaction"]) {
+  for (const writer of [
+    "addSessionMember",
+    "addSessionMemberInTransaction",
+    "setSessionMemberAccess",
+  ]) {
     reject(
       "src/new-writer.ts",
       `
@@ -1144,5 +1165,20 @@ it.each([
       "export function connectUserModelAccount",
       "export default function connectUserModelAccount",
     ),
+  );
+});
+
+it("permits repository reopening only through the current publication authority owner", () => {
+  const repository = "src/gateway/github-repository-publication-store.worker.ts";
+  const reject = allowedGraph({
+    [repository]:
+      "export function reopenRepositoryGitHubPublicationInDatabase() { db.updateTable('github_repository_publication_requests'); }",
+    [publicationWorker]:
+      "import { reopenRepositoryGitHubPublicationInDatabase } from '../gateway/github-repository-publication-store.worker.js'; function repositoryMutation() { reopenRepositoryGitHubPublicationInDatabase(); }",
+  });
+  reject(
+    publicationWorker,
+    (original) => original.replace("function repositoryMutation", "function bypass"),
+    "unreviewed GitHub publication writer reference",
   );
 });

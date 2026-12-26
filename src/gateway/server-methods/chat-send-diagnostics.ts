@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { createQueuedDiagnosticPhaseEmitter } from "../../infra/diagnostic-events.js";
 import type { AdmissionDiagnostics } from "../../infra/diagnostics-timeline.js";
 import { formatAdmissionDiagnostics } from "../../process/command-lane-diagnostics.js";
-import { createPhaseTimings } from "./phase-timings.js";
+import { createPhaseTimings, emitRecordedPhaseTimings } from "./phase-timings.js";
 
 const PHASES = [
   "authority",
@@ -19,6 +19,7 @@ const PHASES = [
   "effects",
   "response",
   "dispatch",
+  "run",
 ] as const;
 type ChatSendPhase = (typeof PHASES)[number] | `detail.${string}`;
 type PostAckStage = "startup" | "steer" | "queued";
@@ -29,7 +30,6 @@ export type ChatSendDiagnostics = ReturnType<typeof startChatSendDiagnostics>;
 
 const requestDiagnostics = new WeakMap<object, ChatSendDiagnostics>();
 
-/** Internal request attachment; handler spans do not expand the public plugin options. */
 export function bindChatSendDiagnostics(
   request: object,
   diagnostics: ChatSendDiagnostics | undefined,
@@ -43,11 +43,11 @@ export function readChatSendDiagnostics(request: object): ChatSendDiagnostics | 
   return requestDiagnostics.get(request);
 }
 
-/** Request-owned totals; nested and parallel phases can overlap. */
 export function startChatSendDiagnostics(log: { info(message: string): void }) {
   const emit = createQueuedDiagnosticPhaseEmitter();
-  const timing = createPhaseTimings<ChatSendPhase>();
+  const timing = createPhaseTimings<ChatSendPhase>(emit !== undefined);
   const { totals } = timing;
+  let dispatchScope: ReturnType<typeof timing.scope> | undefined;
   let stage: "request" | PostAckStage = "request";
   let startedAt = performance.now();
   let acknowledgedMs: number | undefined;
@@ -59,48 +59,36 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
   let finished = false;
   let identity: { sessionId: string; runId: string } | undefined;
 
+  const orderedPhases = (): ChatSendPhase[] => [
+    ...PHASES,
+    ...[...totals.keys()].filter((name) => name.startsWith("detail.")).toSorted(),
+  ];
+
   const report = () => {
     const now = performance.now();
     timing.flush(now);
     const elapsedMs = now - startedAt;
-    const slow = elapsedMs >= 1_000;
-    if (!slow && !emit) {
-      totals.clear();
-      dependencyRetireVerifyAttempts = 0;
-      admissionState = undefined;
-      laneMs = writerMs = placementMs = 0;
-      startedAt = now;
-      return elapsedMs;
-    }
-    const endedAt = emit ? Date.now() : 0;
     try {
-      let message = slow ? `slow chat send ${Math.round(elapsedMs)}ms stage=${stage}` : "";
-      if (slow && identity) {
-        message += ` sessionId=${identity.sessionId} runId=${identity.runId}`;
-      }
-      if (slow && acknowledgedMs !== undefined) {
-        message += ` ack=${Math.round(acknowledgedMs)}ms`;
-      }
-      for (const phase of [
-        ...PHASES,
-        ...[...totals.keys()].filter((name) => name.startsWith("detail.")).toSorted(),
-      ]) {
-        const durationMs = totals.get(phase);
-        if (durationMs === undefined) {
-          continue;
-        }
-        emit?.({
-          name: `chat.send.${phase}`,
-          startedAt: endedAt - elapsedMs,
-          endedAt,
-          durationMs,
+      if (emit) {
+        emitRecordedPhaseTimings(emit, "chat.send", timing, startedAt, now, {
           details: { stage, ...identity },
+          phases: orderedPhases(),
         });
-        if (slow) {
-          message += ` ${phase}=${Math.round(durationMs)}ms`;
-        }
       }
-      if (slow) {
+      if (elapsedMs >= 1_000) {
+        let message = `slow chat send ${Math.round(elapsedMs)}ms stage=${stage}`;
+        if (identity) {
+          message += ` sessionId=${identity.sessionId} runId=${identity.runId}`;
+        }
+        if (acknowledgedMs !== undefined) {
+          message += ` ack=${Math.round(acknowledgedMs)}ms`;
+        }
+        for (const phase of orderedPhases()) {
+          const durationMs = totals.get(phase);
+          if (durationMs !== undefined) {
+            message += ` ${phase}=${Math.round(durationMs)}ms`;
+          }
+        }
         if (dependencyRetireVerifyAttempts) {
           message += ` detail.${DEPENDENCY_RETIRE_VERIFY}.attempts=${dependencyRetireVerifyAttempts}`;
         }
@@ -109,10 +97,8 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
         }
         log.info(message);
       }
-    } catch {
-      // Diagnostic failures must not change acknowledgement or dispatch outcomes.
-    }
-    totals.clear();
+    } catch {}
+    timing.clear();
     dependencyRetireVerifyAttempts = 0;
     admissionState = undefined;
     laneMs = writerMs = placementMs = 0;
@@ -136,7 +122,13 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
       timing.close();
     }
   };
-  const scope = (phase: ChatSendPhase) => (finished ? undefined : timing.scope(phase));
+  const scope = (phase: ChatSendPhase) => {
+    const current = finished ? undefined : timing.scope(phase);
+    if (phase === "dispatch") {
+      dispatchScope = current;
+    }
+    return current;
+  };
   return {
     setRunIdentity(sessionId: string, runId: string) {
       identity = { sessionId, runId };
@@ -177,11 +169,20 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
       }
       const phase = `detail.${spanName}` as const;
       if (durationMs !== undefined) {
-        totals.set(phase, (totals.get(phase) ?? 0) + durationMs);
+        const endedAt = performance.now();
+        timing.add(phase, endedAt - durationMs, endedAt);
         return undefined;
       }
       if (spanName === DEPENDENCY_RETIRE_VERIFY) {
         dependencyRetireVerifyAttempts++;
+      }
+      if (spanName === "reply.run_prepared_reply") {
+        dispatchScope?.mark("run");
+        const detail = scope(phase);
+        return () => {
+          detail?.finish();
+          dispatchScope?.mark("dispatch");
+        };
       }
       return scope(phase)?.finish;
     },

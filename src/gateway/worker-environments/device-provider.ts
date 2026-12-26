@@ -17,7 +17,6 @@ import type {
 } from "../node-registry-private.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import { workerInferencePlacement } from "./inference-placement.js";
-import { createNodeWorkerLaunchAdapter } from "./node-launch-adapter.js";
 
 export { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 const DEVICE_WORKER_DORMANCY_MS = 14 * 24 * 60 * 60 * 1_000;
@@ -86,7 +85,7 @@ export async function reconcileDeviceWorker(
   return reconcile ? await reconcile(deviceId) : [];
 }
 
-function requireDeviceId(profile: WorkerProfile): string {
+export function requireDeviceId(profile: WorkerProfile): string {
   workerInferencePlacement({
     providerId: DEVICE_WORKER_PROVIDER_ID,
     profileSnapshot: { settings: profile },
@@ -104,8 +103,6 @@ function hasPairedNodeRole(device: PairedDevice | null): device is PairedDevice 
 
 function isWithinDeviceDormancy(device: PairedDevice, nowMs: number): boolean {
   const disconnectedAtMs = device.nodeSurface?.lastDisconnectedAtMs;
-  // Legacy or crash-interrupted records have no exact disconnect boundary. Keep
-  // them fail-safe dormant until a later connection lifecycle records one.
   return disconnectedAtMs === undefined || nowMs - disconnectedAtMs < DEVICE_WORKER_DORMANCY_MS;
 }
 
@@ -115,18 +112,15 @@ function deviceLeaseId(deviceId: string, operationId: string): string {
   return `device:${deviceHash}:${operationHash.slice(0, 32)}`;
 }
 
-/** Core runtime for already-paired node hosts; pairing remains the durable trust owner. */
 export function createDeviceWorkerRuntime(options: DeviceWorkerRuntimeOptions) {
   const now = options.now ?? Date.now;
   let nodeTransport: NodeWorkerSupervisorTransport | undefined;
-  const launchAdapter = createNodeWorkerLaunchAdapter({ getTransport: () => nodeTransport });
   const resolveAvailability = async (deviceId: string): Promise<DeviceWorkerAvailability> => {
     const [paired, connected] = await Promise.all([
       options.getPairedDevice(deviceId),
       nodeTransport?.getCurrentNode(deviceId),
     ]);
     const current = connected && nodeTransport?.isCurrent(connected) ? connected : undefined;
-    // Transport availability is runtime-neutral; only worker-turn placement consumes a slot.
     const unavailableReason = !hasPairedNodeRole(paired)
       ? "unpaired"
       : !current
@@ -192,7 +186,6 @@ export function createDeviceWorkerRuntime(options: DeviceWorkerRuntimeOptions) {
   return {
     provider,
     resolveAvailability,
-    launchNodeWorker: launchAdapter.launch,
     getNodeTransport: () => nodeTransport,
     bindNodeTransport: (transport: NodeWorkerSupervisorTransport) => {
       nodeTransport = transport;

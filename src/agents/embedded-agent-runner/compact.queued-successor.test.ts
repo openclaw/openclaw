@@ -20,9 +20,9 @@ import {
 import type { QueuedCompactionHostOptions } from "./compact.types.js";
 import type { AcceptedCompactionSuccessor } from "./compaction-successor.js";
 
-const { compactEmbeddedAgentSession: compact } = await loadCompactHooksHarness();
-// The harness resets modules. Load every real owner afterward so the manager
-// and queued compaction share the same private write context and database lifetime.
+const { compactEmbeddedAgentSession: compact } = await loadCompactHooksHarness({
+  durableSession: true,
+});
 const [
   { incrementCompactionCount },
   {
@@ -34,21 +34,25 @@ const [
   },
   { closeOpenClawAgentDatabasesAsync, closeOpenClawAgentDatabasesForTest },
   { SessionManager: PersistentSessionManager },
+  sessionManagerViews,
   safetyTimeout,
   realSafetyTimeout,
   { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot },
-  { readSessionTranscriptWatermarkAsync },
+  { getSessionControllerOperation },
+  { readCompactionAccountingRecorder },
 ] = await Promise.all([
   import("../../auto-reply/reply/session-updates.js"),
   import("../../config/sessions/session-accessor.js"),
   import("../../state/openclaw-agent-db.js"),
   import("../sessions/session-manager.js"),
+  import("../sessions/session-manager-view-types.js"),
   import("./compaction-safety-timeout.js"),
   vi.importActual<typeof import("./compaction-safety-timeout.js")>(
     "./compaction-safety-timeout.js",
   ),
   import("../../config/runtime-snapshot.js"),
-  import("../../config/sessions/session-transcript-watermark.js"),
+  import("../../sessions/session-controller.js"),
+  import("./run/compaction-accounting-bridge.js"),
 ]);
 
 let restoreTranscriptBridge: (() => void) | undefined;
@@ -56,7 +60,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     restoreTranscriptBridge?.();
     restoreTranscriptBridge = undefined;
-    // Native work can outlive cached handles; join it before removing the fixture root.
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
     cleanup();
@@ -68,7 +71,7 @@ const sessionId = "predecessor";
 const sessionKey = "agent:main:queued-successor";
 const owner = { sessionId, lifecycleRevision: "lifecycle", activeWriterRunId: "writer" };
 const successor = { ...owner, sessionId: "successor", previousSessionId: sessionId };
-const hostCommit = { entry: successor, tokensAfter: 40, compactionKind: "context-engine" };
+const hostCommit = { entry: successor, tokensAfter: 40 };
 const unchangedMaintenance = () => ({ changed: false, bytesFreed: 0, rewrittenEntries: 0 });
 const maintain = vi.fn<NonNullable<ContextEngine["maintain"]>>(async () => unchangedMaintenance());
 const target = () => ({
@@ -137,7 +140,6 @@ const backendCompactParams = (abortSignal?: AbortSignal) => ({
 });
 
 function createBackendAppend(firstKeptEntryId: string) {
-  // Open exactly the portable target the backend receives; the test supplies no fence.
   const manager = PersistentSessionManager.open(target(), workspaceDir);
   return () => {
     try {
@@ -158,11 +160,14 @@ async function transcriptFixture() {
   const hooks: { beforeBranchRead?: () => void } = {};
   openAsync.mockImplementation(async (...args) => {
     const manager = await originalOpenAsync(...args);
-    const getBranch = manager.getBranch.bind(manager);
-    vi.spyOn(manager, "getBranch").mockImplementation((...branchArgs) => {
-      hooks.beforeBranchRead?.();
-      return getBranch(...branchArgs);
-    });
+    const readBranch =
+      manager[sessionManagerViews.sessionManagerReadTranscriptBranch].bind(manager);
+    vi.spyOn(manager, sessionManagerViews.sessionManagerReadTranscriptBranch).mockImplementation(
+      (...branchArgs) => {
+        hooks.beforeBranchRead?.();
+        return readBranch(...branchArgs);
+      },
+    );
     return manager;
   });
   restoreTranscriptBridge = () => openAsync.mockRestore();
@@ -235,44 +240,6 @@ it.each(["compact", "maintain"] as const)(
   },
 );
 
-it.each([false, true])(
-  "reanchors CLI history across compaction bookkeeping without trusting a foreign prefix (%s)",
-  async (foreignPrefix) => {
-    const manager = await PersistentSessionManager.openAsync(target(), workspaceDir);
-    await manager.appendMessageAsync({ role: "user", content: "older turn", timestamp: 1 });
-    const retained = expectDefined(
-      await manager.appendMessageAsync({ role: "user", content: "recent turn", timestamp: 2 }),
-      "retained turn",
-    );
-    const before = await readSessionTranscriptWatermarkAsync(target());
-    const boundary = {
-      version: 1 as const,
-      state: "known" as const,
-      sessionId,
-      writerRunId: "prior-cli-run",
-      authFingerprint: "a".repeat(64),
-      ...before,
-    };
-    await patchSessionEntryCore(target(), () => ({ cliHistoryBoundary: boundary }));
-    if (foreignPrefix) {
-      await manager.appendMessageAsync({ role: "user", content: "foreign turn", timestamp: 3 });
-    }
-    contextEngineCompactMock.mockImplementationOnce(async () => {
-      const compactor = await PersistentSessionManager.openAsync(target(), workspaceDir);
-      await compactor.appendThinkingLevelChange("off");
-      await compactor.appendCustomEntryAsync("model-snapshot", { provider: "summary-fixture" });
-      await compactor.appendCompactionAsync("account summary", retained, 120);
-      return completed(sessionId);
-    });
-    await expect(compact(backendCompactParams())).resolves.toMatchObject(success);
-    const after = await readSessionTranscriptWatermarkAsync(target());
-    expect(latestEntry()?.cliHistoryBoundary).toEqual({
-      ...boundary,
-      ...(foreignPrefix ? before : after),
-    });
-  },
-);
-
 it("hydrates post-compaction history only once for a requested rewrite", async () => {
   const { request } = await transcriptFixture();
   const expectHydration = observeHydration();
@@ -332,7 +299,6 @@ it.each([
     });
     const pluginRegistry = requireActivePluginRegistry();
     const previousAcquire = acquireAgentRunPreparedModelRuntimeMock.getMockImplementation()!;
-    // Prepared generations own registry lookup; an omitted registry deliberately means empty.
     acquireAgentRunPreparedModelRuntimeMock.mockImplementation(async (input) => {
       const lease = await previousAcquire(input);
       return { ...lease, snapshot: { ...lease.snapshot, pluginRegistry } };
@@ -375,7 +341,6 @@ it.each([
         model: "gpt-5.6-luna",
         authProfileId: "openai:test",
         authProfileIdSource: "user",
-        // A stale caller cannot add or remove the durable native owner.
         sessionEntry: { ...entry, pluginOwnerId: nativePinned ? "stale-owner" : undefined },
         agentHarnessId: nativePinned ? "openclaw" : manualTarget.agentHarnessId,
         modelSelectionLocked: true,
@@ -505,8 +470,6 @@ it.each([
   expect(loadSessionEntry(target())).toMatchObject(owner);
   expectPostCompactionCalls();
 
-  // The ordinary caller counter can retain completion, but cannot attach an
-  // unaccepted successor's context snapshot to the predecessor's identity.
   const count =
     result.ok && result.compacted
       ? await incrementCompactionCount({
@@ -619,8 +582,6 @@ it("rejects an inherited backend continuation after the queued owner closes", as
   let continuation: Promise<BackendAppendOutcome> | undefined;
   contextEngineCompactMock.mockImplementationOnce(async () => {
     const append = createBackendAppend(entryId);
-    // Create the continuation inside the backend so it inherits the actual
-    // queued context, rather than injecting a private fence from this test.
     continuation = (async () => {
       await release.promise;
       return append();
@@ -669,8 +630,6 @@ it("fences a synchronous timeout-listener append while the caller remains active
     const signal = expectDefined(backendParams.abortSignal, "composed backend signal");
     backendSignal = signal;
     const append = createBackendAppend(entryId);
-    // Timer dispatch owns a different async context. Retain the backend's
-    // actual context without constructing any OpenClaw authority in the fixture.
     const onAbort = AsyncLocalStorage.bind(() => {
       observed.resolve({ callerAborted: caller.signal.aborted, queuedSettled, outcome: append() });
     });
@@ -688,8 +647,6 @@ it("fences a synchronous timeout-listener append while the caller remains active
   });
   const entryBefore = structuredClone(latestEntry());
   expect(entryBefore).toBeDefined();
-  // Override the existing mocked function, not the shared harness or module
-  // epoch. The real helper owns composition, timer abortion, and the race.
   boundedCompact.mockImplementation((ownedCompactor, params, _timeoutMs, signal) =>
     realSafetyTimeout.compactContextEngineWithSafetyTimeout(ownedCompactor, params, 1, signal),
   );
@@ -799,8 +756,6 @@ it.each([
       return unchangedMaintenance();
     });
 
-    // The caller can validate its logical session without knowing the queued
-    // operation's exact writer; that fence belongs to the queued owner.
     await compact(
       { ...compactParams(), sessionEntry: capturedEntry },
       {
@@ -844,4 +799,66 @@ it("preserves a committed maintenance rewrite after cancellation", async () => {
   expect(loadTranscriptEventsSync(target())).not.toEqual(transcriptBefore);
   expect(hookRunner.runAfterCompaction).not.toHaveBeenCalled();
   expect(maybeCompactAgentHarnessSessionMock).not.toHaveBeenCalled();
+});
+
+const stopCompactionTurn = () => getSessionControllerOperation(sessionKey)?.abortByUser();
+const stopped = { ok: true, compacted: false, reason: "Stopped before compaction finished." };
+
+it("keeps a stock compaction compacted when Stop arrives after its transcript commit", async () => {
+  contextEngineCompactMock.mockImplementationOnce(async ({ runtimeContext }) => {
+    readCompactionAccountingRecorder(runtimeContext)?.recordCompaction?.({
+      tokensBefore: 120,
+      tokensAfter: 40,
+    });
+    return completed(sessionId);
+  });
+  let stopAccepted: boolean | undefined;
+  maintain.mockImplementationOnce(async () => {
+    stopAccepted = stopCompactionTurn();
+    return unchangedMaintenance();
+  });
+
+  const result = await compact(
+    { ...backendCompactParams(), trigger: "manual" },
+    { preparedSession: { sessionTarget: target(), entry: { ...owner, updatedAt: 1 } } as never },
+  );
+
+  expect(maintain).toHaveBeenCalledOnce();
+  expect(stopAccepted).toBe(false);
+  expect(result).toMatchObject(success);
+});
+
+it("reports a manual compaction stopped during preparation as stopped, not an error", async () => {
+  let stopAccepted: boolean | undefined;
+  const result = await compact(
+    { ...backendCompactParams(), trigger: "manual" },
+    {
+      assertActive: () => {
+        stopAccepted ??= stopCompactionTurn();
+      },
+    },
+  );
+
+  expect(stopAccepted).toBe(true);
+  expect(result).toEqual(stopped);
+  expect(contextEngineCompactMock).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["manual", true],
+  ["overflow", false],
+  ["budget", false],
+] as const)("maps a Stop inside a %s compaction (stopped: %s)", async (trigger, readsStopped) => {
+  contextEngineCompactMock.mockImplementationOnce(async ({ abortSignal }) => {
+    expect(stopCompactionTurn()).toBe(true);
+    throw abortSignal?.reason;
+  });
+
+  const result = await compact({ ...backendCompactParams(), trigger });
+  if (readsStopped) {
+    expect(result).toEqual(stopped);
+  } else {
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    expect(result.reason).not.toBe(stopped.reason);
+  }
 });

@@ -1,12 +1,12 @@
 import { expect, it } from "vitest";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
+import { resolveSettledTurnFinalizationRequest as resolveRequest } from "./incomplete-turn-recovery.js";
 import {
   createSettledFinalizationTestInput as makeInput,
   createSettledProviderFailureAttempt as providerFailure,
   projectSettledProviderFailureAttempt as projectFailure,
 } from "./settled-turn-finalization.test-support.js";
 import { prepareEmbeddedRunTerminal } from "./terminal-preparation.js";
-import { resolveSettledTurnFinalizationRequest as resolveRequest } from "./terminal-resolution.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 function prepareRequest(
@@ -71,7 +71,7 @@ it.each(["no prior text", "prior NO_REPLY", "cross-chat send", "cron tool NO_REP
     if (kind === "no prior text" || kind === "prior NO_REPLY") {
       request.runParams.terminalReplyExpectation = "result-required";
     }
-    expect(resolveRequest(request)).toContain("Do not repeat completed tool calls");
+    expect(resolveRequest(request)).toContain("Answer from the results already recorded.");
   },
 );
 
@@ -123,7 +123,7 @@ it.each(["provider refusal", "permanent WebSocket close"])(
       {
         isError: true,
         text: expect.stringContaining(
-          failure === "provider refusal" ? "refused this request" : PROVIDER_ERROR,
+          failure === "provider refusal" ? "declined to answer" : PROVIDER_ERROR,
         ),
       },
     ]);

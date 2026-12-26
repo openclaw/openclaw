@@ -1,20 +1,20 @@
 ---
-summary: "Zalo personal account support via native zca-js (QR login), capabilities, and configuration"
+summary: "Connect a personal Zalo account with QR login: setup, access control, and configuration"
 read_when:
   - Setting up Zalo Personal for OpenClaw
   - Debugging Zalo Personal login or message flow
 title: "Zalo personal"
 ---
 
-Status: experimental. This integration automates a **personal Zalo account** via native `zca-js`, in-process, with no external CLI binary.
+Status: experimental. This plugin automates a **personal Zalo account** through the unofficial `zca-js` library. Use it when the [Zalo Bot API](/channels/zalo) does not fit. The channel id is `zalouser`.
 
 <Warning>
-This is an unofficial integration and may result in account suspension or ban. Use at your own risk.
+This is an unofficial integration. Zalo may suspend or ban the account. Use at your own risk.
 </Warning>
 
 ## Install
 
-Zalo Personal is an official external plugin, not bundled in core. Install it before use:
+Zalo Personal is an official external plugin. Install it before use:
 
 ```bash
 openclaw plugins install @openclaw/zalouser
@@ -46,16 +46,8 @@ openclaw plugins install @openclaw/zalouser
 4. Check `openclaw channels status --probe`; start the Gateway if it is offline. Config changes follow [hot reload](/gateway/configuration/hot-reload).
 5. DM access defaults to pairing; approve the pairing code on first contact.
 
-## What it is
-
-- Runs entirely in-process via the `zca-js` library (no external `zca`/`openzca` binary).
-- Uses native event listeners (`message`, `error`) to receive inbound messages.
-- Sends replies directly through the JS API (text/media/link).
-- Designed for "personal account" use cases where the Zalo Bot API is not available.
-
-## Naming
-
-Channel id is `zalouser` to make it explicit this automates a **personal Zalo user account** (unofficial). `zalo` is the separate [Zalo Bot API](/channels/zalo) integration.
+<a id="what-it-is" />
+<a id="naming" />
 
 ## Finding IDs (directory)
 
@@ -65,34 +57,29 @@ openclaw directory peers list --channel zalouser --query "name"
 openclaw directory groups list --channel zalouser --query "work"
 ```
 
+Use `zalouser:<id>` or `user:<id>` for a direct chat. For a group, use `group:<id>` as listed by `directory groups list`. The agent's Zalo tool calls this ID `threadId`.
+
 ## Limits
 
 - Outbound text is chunked to 2000 characters (Zalo client limit).
-- Canceling or replacing a send stops its later requests after preparation. Messages already submitted may still arrive, and previously reported message IDs remain recorded when a later chunk or audio step fails.
-- `channels.zalouser.mediaMaxMb` limits each inbound and outbound attachment in MiB. The selected channel account's `mediaMaxMb` overrides the root, then `agents.defaults.mediaMaxMb` supplies the fallback. Outbound images may be optimized; omitted limits preserve the shared loader defaults.
-- Inbound files, photos, and videos are downloaded from Zalo CDN hosts after sender and mention checks. If a download fails, the agent receives an attachment-unavailable notice with the original message.
+- `channels.zalouser.mediaMaxMb` limits each attachment in MiB. An account's own `mediaMaxMb` overrides it, and `agents.defaults.mediaMaxMb` is the fallback.
+- If an inbound attachment cannot be downloaded, the agent gets the message with a notice that the attachment is unavailable.
+- Cancelling a send does not recall messages that were already submitted.
 - Block streaming is off by default. Set `agents.defaults.blockStreamingDefault` to `"on"` to send completed reply blocks as separate messages; see [Streaming and chunking](/concepts/streaming).
-- Completed inbound message ids are retained for 30 days, bounded to the 1000 most recent entries per account.
 
-The optional `zalouser` tool selects a credential profile, not a channel account.
-Its image action uses the current delivery account's cap only when that account
-uses the selected profile. Otherwise it uses the channel root and agent fallback;
-it does not search other accounts that happen to share the profile. Profile
-selection and the tool's literal `default` profile remain unchanged.
+The agent's `zalouser` tool sends from a saved login profile. Without one, it uses the profile named `default`.
 
-## Inbound durability
+<a id="inbound-durability" />
 
-OpenClaw stores each raw `zca-js` message callback before processing it. Pending messages resume from the account queue after a Gateway restart, and processing stays serialized per direct chat or group.
-
-The `zca-js` socket listener does not expose a delivery acknowledgement or automatically replay old messages after reconnect. The durable queue therefore protects the local crash window after a callback reaches OpenClaw; it cannot recover a message the socket never delivered. Replay tombstones are mostly a safeguard against a repeated callback with the same Zalo message id.
+Messages that OpenClaw received but had not processed resume after a Gateway restart. Zalo does not resend messages that arrive while the Gateway is offline.
 
 ## Access control (DMs)
 
 `channels.zalouser.dmPolicy`: `pairing | allowlist | open | disabled` (default: `pairing`).
 
-`channels.zalouser.allowFrom` should use stable Zalo user IDs. It can also reference static sender access groups (`accessGroup:<name>`). During interactive setup, entered names can be resolved to IDs using the plugin's in-process contact lookup.
+`channels.zalouser.allowFrom` takes Zalo user IDs or static sender access groups (`accessGroup:<name>`). Interactive setup can turn names into IDs for you.
 
-If a raw name remains in config, startup resolves it only when `channels.zalouser.dangerouslyAllowNameMatching: true` is enabled. Without that opt-in, runtime sender checks are ID-only and raw names are ignored for authorization.
+Names in config are ignored unless `channels.zalouser.dangerouslyAllowNameMatching: true` is set. Names can change, so prefer IDs.
 
 Approve via:
 
@@ -105,12 +92,9 @@ Approve via:
 - Open all groups: `channels.zalouser.groupPolicy = "open"`.
 - Block all groups: `channels.zalouser.groupPolicy = "disabled"`.
 - With `groupPolicy = "allowlist"`:
-  - `channels.zalouser.groups` keys should be stable group IDs; names resolve to IDs on startup only when `channels.zalouser.dangerouslyAllowNameMatching: true` is enabled.
-  - `channels.zalouser.groupAllowFrom` controls which senders in allowed groups can trigger the bot; static sender access groups can be referenced with `accessGroup:<name>`.
-- The configure wizard can prompt for group allowlists.
-- Group allowlist matching is ID-only by default. Unresolved names are ignored for auth unless `channels.zalouser.dangerouslyAllowNameMatching: true` is enabled.
-- `channels.zalouser.dangerouslyAllowNameMatching: true` is a break-glass compatibility mode that re-enables mutable startup name resolution and runtime group-name matching.
-- `groupAllowFrom` does **not** fall back to `allowFrom` for normal group messages: leaving it empty on an allowlisted group opens that group to any sender. Authorized control commands (for example `/new`) are the exception; command sender checks fall back to `allowFrom` when `groupAllowFrom` is empty.
+  - `channels.zalouser.groups` keys are group IDs. Names are ignored unless `channels.zalouser.dangerouslyAllowNameMatching: true` is set.
+  - `channels.zalouser.groupAllowFrom` controls which senders in allowed groups can trigger the bot. It also accepts `accessGroup:<name>`.
+- `groupAllowFrom` does **not** fall back to `allowFrom` for normal group messages: leaving it empty on an allowlisted group opens that group to any sender. Control commands such as `/new` do fall back to `allowFrom`.
 
 Example:
 
@@ -122,7 +106,6 @@ Example:
       groupAllowFrom: ["1471383327500481391"],
       groups: {
         "123456789": { enabled: true },
-        "Work Chat": { enabled: true },
       },
     },
   },
@@ -130,18 +113,15 @@ Example:
 ```
 
 <Note>
-`channels.zalouser.groups.<id>.allow` is a legacy field name; current config uses `enabled`. `openclaw doctor --fix` migrates `allow` to `enabled` automatically.
+`openclaw doctor --fix` renames the legacy `channels.zalouser.groups.<id>.allow` field to `enabled`.
 </Note>
 
 ### Group mention gating
 
-- `channels.zalouser.groups.<group>.requireMention` controls whether group replies require a mention.
-- Resolution order: group id -> `group:<id>` alias -> group name/slug (name-based candidates only apply when `dangerouslyAllowNameMatching: true`) -> `*` -> default (`true`).
-- Applies both to allowlisted groups and open group mode.
-- Quoting a bot message counts as an implicit mention for group activation.
-- Authorized control commands (for example `/new`) can bypass mention gating.
-- When a group message is skipped because a mention is required, OpenClaw stores it as pending group history and includes it on the next processed group message.
-- Group history limit: `channels.zalouser.historyLimit`, then `messages.groupChat.historyLimit`, then a fallback of `50`.
+- `channels.zalouser.groups.<group>.requireMention` controls whether group replies require a mention. The default is `true`. Use the `*` key to set it for all groups.
+- Quoting a bot message counts as a mention.
+- Authorized control commands (for example `/new`) work without a mention.
+- Messages skipped for lack of a mention are included as context in the next reply. Set how many with `channels.zalouser.historyLimit`, then `messages.groupChat.historyLimit`; the default is `50`.
 
 Example:
 
@@ -152,7 +132,7 @@ Example:
       groupPolicy: "allowlist",
       groups: {
         "*": { enabled: true, requireMention: true },
-        "Work Chat": { enabled: true, requireMention: false },
+        "123456789": { enabled: true, requireMention: false },
       },
     },
   },
@@ -161,7 +141,7 @@ Example:
 
 ## Multi-account
 
-Accounts map to `zalouser` profiles in OpenClaw state. Example:
+Each account uses a saved login profile. Example:
 
 ```json5
 {
@@ -180,29 +160,21 @@ Accounts map to `zalouser` profiles in OpenClaw state. Example:
 
 ## Environment variables
 
-Profile selection can also come from environment variables:
-
 | Var                | Purpose                                                                    |
 | ------------------ | -------------------------------------------------------------------------- |
 | `ZALOUSER_PROFILE` | Profile name to use when no `profile` is set in channel or account config. |
 | `ZCA_PROFILE`      | Legacy fallback, used only when `ZALOUSER_PROFILE` is not set.             |
 
-Profile names select the saved Zalo login credentials in OpenClaw state. Resolution order:
+If none of these is set, the profile is the account id, or `default` for the default account.
 
-1. Explicit `profile` in config.
-2. `ZALOUSER_PROFILE`.
-3. `ZCA_PROFILE`.
-4. The account id for non-default accounts, or `default` for the default account.
+With several accounts, set `profile` on each account. Otherwise one environment variable makes them all share the same login.
 
-For multi-account setups, prefer setting `profile` on each account in config so one environment variable does not make multiple accounts share the same login session.
+<a id="typing-reactions-and-delivery-acknowledgements" />
 
-## Typing, reactions, and delivery acknowledgements
+## Reactions and receipts
 
-- OpenClaw sends a typing event before dispatching a reply (best-effort).
-- Message reaction action `react` is supported for `zalouser` in channel actions.
-  - Use `remove: true` to remove a specific reaction emoji from a message.
-  - Reaction semantics: [Reactions](/tools/reactions)
-- For inbound messages that include event metadata, OpenClaw sends delivered + seen acknowledgements (best-effort).
+- Agents can add a reaction with the `react` action. Use `remove: true` to remove one. See [Reactions](/tools/reactions).
+- OpenClaw shows a typing indicator and sends delivered and seen receipts when it can.
 
 ## Troubleshooting
 
@@ -211,17 +183,13 @@ For multi-account setups, prefer setting `profile` on each account in config so 
 - `openclaw channels status --probe`
 - Re-login: `openclaw channels logout --channel zalouser && openclaw channels login --channel zalouser`
 
-**Allowlist/group name didn't resolve:**
+**Allowlist or group name is ignored:**
 
-- Use numeric IDs in `allowFrom`/`groupAllowFrom` and stable group IDs in `groups`. If you intentionally need exact friend/group names, enable `channels.zalouser.dangerouslyAllowNameMatching: true`.
-
-**Upgraded from an old external `zca`/CLI-based setup:**
-
-- Remove any external `zca` process assumptions; the channel now runs fully in-process via `zca-js`, with no external CLI binary.
+- Use numeric user IDs in `allowFrom` and `groupAllowFrom`, and group IDs in `groups`. See [Finding IDs](#finding-ids-directory).
 
 **DM history is missing after an upgrade:**
 
-- Run `openclaw doctor --fix` to repair supported legacy DM session keys. Doctor checks every configured agent, including named agents, and preserves genuine group sessions.
+- Run `openclaw doctor --fix`. It repairs old DM session keys for every configured agent.
 
 ## Related
 

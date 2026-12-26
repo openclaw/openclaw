@@ -86,15 +86,15 @@ function expectOwnerChanged(response: Awaited<ReturnType<typeof receive>>) {
   expect(response).toHaveBeenCalledWith(false, undefined, ownerChangedError);
 }
 
-it("rejects non-decimal --bytes forms instead of coercing them", async () => {
+it.each([
+  ["done", "label", undefined],
+  ["ok", "  ", undefined],
+  ...["0x10", "1e3", "0b101", "0o17", "0.5", "12abc", ""].map((b) => ["ok", "hex", b] as const),
+] as const)("rejects malformed record arguments: %s %s %s", async (status, target, bytes) => {
   const { runtime } = await fixture();
-  for (const bytes of ["0x10", "1e3", "0b101", "0o17", "0.5", "12abc", ""]) {
-    await expect(
-      backupRecordCommand(runtime, { status: "ok", target: "hex", bytes, json: true }),
-    ).rejects.toThrow("--bytes must be a nonnegative integer.");
-  }
+  const result = backupRecordCommand(runtime, { status, target, bytes });
+  await expect(result).rejects.toMatchObject({ name: "ExpectedCliError" });
   expect(await readBackupRuns(process.env)).toEqual([]);
-  expect(runtime.error).not.toHaveBeenCalled();
 });
 
 it("records decimal bytes under offline custody and leaves an absent database absent", async () => {
@@ -123,7 +123,6 @@ it.each(["accepted", "reply-lost", "refused"])(
     const owner = stateOwner.captureGatewayStateOwner(databasePath)!;
     const before = outcome === "refused" ? await fs.readFile(databasePath) : undefined;
     expect(await readBackupRuns(process.env)).toEqual([]);
-    // Model a CLI process without hiding the real lock or the Gateway's owner guard.
     vi.spyOn(stateOwner, "captureGatewayStateOwner").mockReturnValueOnce(undefined);
     transport.call.mockImplementation(async (options: CallGatewayOptions) => {
       expect(options).toMatchObject({

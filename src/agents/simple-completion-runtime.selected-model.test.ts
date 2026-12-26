@@ -1,18 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
-import * as sessionEntryRuntime from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { WorkerInferenceExecutionParams } from "../gateway/worker-environments/inference-runtime.js";
-import { executeWorkerInference } from "../gateway/worker-environments/inference.js";
-import { identityFor, REQUEST } from "../gateway/worker-environments/inference.test-support.js";
-import * as workerTurnOwner from "../gateway/worker-environments/placement-turn-claim-events.js";
-import { prepareWorkerTurnModel } from "../gateway/worker-environments/worker-turn-model.js";
 import { resetPluginLoaderTestStateForTest } from "../plugins/loader.test-fixtures.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import * as sessionAuthRuntime from "./auth-profiles/session-override.js";
-import { acquireAgentRunPreparedModelRuntime } from "./prepared-model-runtime.js";
+import { runIsolatedCompletion } from "./isolated-completion.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
-import type { BoundAgentRunSessionTarget } from "./run-session-target.types.js";
+import { ModelRegistry } from "./sessions/model-registry.js";
 import {
   acquireSimpleCompletionModelForAgent,
   completeWithPreparedSimpleCompletionModel,
@@ -23,6 +16,7 @@ import {
   completionConfig,
   completionContext,
   completionModel,
+  completionModelDefinition,
   startCompletionServer,
 } from "./simple-completion.test-support.js";
 
@@ -35,12 +29,15 @@ afterEach(async () => {
 
 it.each([
   { mode: "agent", api: undefined },
-  { mode: "worker", api: "openai-completions" },
+  { mode: "isolated", api: "openai-completions" },
 ] as const)(
   "normalizes initial $mode completion once without ambient runtime (API $api)",
   async ({ mode, api }) => {
     await withOpenClawTestState({ label: "selected-completion" }, async (state) => {
       const requests: string[] = [];
+      const credentials: Array<string | undefined> = [];
+      let concurrent = false;
+      const pendingReplies: Array<() => void> = [];
       await using server = await startCompletionServer((request, response) => {
         let body = "";
         request.setEncoding("utf8");
@@ -50,8 +47,19 @@ it.each([
         request.on("end", () => {
           const { model } = JSON.parse(body) as { model: string };
           requests.push(model);
-          response.writeHead(200, { "content-type": "text/event-stream" });
-          response.end(completionChunk(`materialized:${model}`, model));
+          credentials.push(request.headers.authorization);
+          const reply = () => {
+            response.writeHead(200, { "content-type": "text/event-stream" });
+            response.end(completionChunk(`materialized:${model}`, model));
+          };
+          if (concurrent) {
+            pendingReplies.push(reply);
+            if (pendingReplies.length === 2) {
+              pendingReplies.forEach((send) => send());
+            }
+          } else {
+            reply();
+          }
         });
       });
       const { baseUrl } = server;
@@ -102,7 +110,7 @@ module.exports = {
           api,
           baseUrl,
           apiKey: "synthetic-fixture",
-          models: [],
+          models: mode === "agent" ? [completionModelDefinition({ id: "entry" })] : [],
         },
         {
           agents: {
@@ -123,73 +131,39 @@ module.exports = {
         },
       );
       await state.writeConfig(cfg);
-      const sessionTarget: BoundAgentRunSessionTarget = {
-        agentId: "main",
-        sessionId: "selected-test",
-        sessionKey: "agent:main:main",
-        storePath: state.path("unused-session-store.sqlite"),
-      };
-      if (mode === "worker") {
-        vi.spyOn(workerTurnOwner, "readWorkerTurnPromptCacheContext").mockReturnValue({
-          boundaryCount: 0,
-        });
-        vi.spyOn(sessionEntryRuntime, "readSessionEntryInWorker").mockImplementation(
-          async (target) => {
-            expect(target).toEqual(sessionTarget);
-            return { sessionId: "selected-test", updatedAt: 0 };
+      if (mode === "isolated") {
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: {
+            [`${provider}:first`]: { type: "api_key", provider, key: "synthetic-first" },
+            [`${provider}:second`]: { type: "api_key", provider, key: "synthetic-second" },
           },
-        );
-        vi.spyOn(sessionAuthRuntime, "resolveSessionAuthSelection").mockResolvedValue(undefined);
+        });
       }
+      const isolated = (model: string, authProfileId?: string) =>
+        runIsolatedCompletion({
+          config: cfg,
+          agentId: "main",
+          agentDir: state.agentDir(),
+          workspaceDir: state.workspaceDir,
+          provider,
+          model,
+          authProfileId,
+          agentHarnessRuntimeOverride: "openclaw",
+          systemPrompt: "Return text.",
+          prompt: "Synthetic input.",
+          timeoutMs: 30000,
+        });
 
       for (const [raw, expected] of [
         ["entry", "middle"],
         ["middle", "final"],
         ["plain", "plain"],
       ] as const) {
-        if (mode === "worker") {
-          await using lease = await acquireAgentRunPreparedModelRuntime({
-            config: cfg,
-            agentId: "main",
-            agentDir: state.agentDir(),
-            workspaceDir: state.workspaceDir,
-          });
-          const start = {
-            ...REQUEST,
-            sessionId: sessionTarget.sessionId,
-            runId: "selected-test",
-            turnId: "selected-test",
-            modelRef: { provider, model: raw },
-            context: completionContext("Synthetic input.", 0),
-            options: { maxTokens: 64 },
-          };
-          const request: WorkerInferenceExecutionParams = {
-            sessionTarget,
-            request: start,
-            identity: { ...identityFor(start), credentialExpiresAtMs: Number.MAX_SAFE_INTEGER },
-            signal: new AbortController().signal,
-            isCurrent: () => true,
-            emit: () => {},
-          };
-          const { inference } = await prepareWorkerTurnModel({
-            target: sessionTarget,
-            modelRef: request.request.modelRef,
-            runtimeSnapshot: lease.snapshot,
-            inferencePlacement: "gateway",
-            turn: { workspaceDir: state.workspaceDir },
-            assertCurrent() {},
-          });
-          vi.spyOn(workerTurnOwner, "getWorkerTurnInference").mockReturnValue(inference);
-          const result = await executeWorkerInference(request);
-          expect(result).toMatchObject({
-            type: "done",
-            message: {
-              provider,
-              model: expected,
-              content: [{ type: "text", text: `materialized:${expected}` }],
-            },
-          });
+        if (mode === "isolated") {
+          expect(await isolated(raw)).toMatchObject({ text: `materialized:${expected}` });
         } else {
+          const fork = vi.spyOn(ModelRegistry.prototype, "fork").mockClear();
           const acquired = await acquireSimpleCompletionModelForAgent({
             cfg,
             agentId: "main",
@@ -199,6 +173,7 @@ module.exports = {
           assertPrepared(acquired);
           await using prepared = acquired;
           expect(prepared.model.id).toBe(expected);
+          expect(fork.mock.lastCall?.[2]).toEqual({ provider, modelId: expected });
           const result = await completeWithPreparedSimpleCompletionModel({
             cfg,
             model: prepared.model,
@@ -212,6 +187,20 @@ module.exports = {
         }
       }
       expect(requests).toEqual(["middle", "final", "plain"]);
+      if (mode === "isolated") {
+        concurrent = true;
+        const replies = await Promise.all([
+          isolated("plain", `${provider}:first`),
+          isolated("plain", `${provider}:second`),
+        ]);
+        expect(replies.map((reply) => reply.text)).toEqual([
+          "materialized:plain",
+          "materialized:plain",
+        ]);
+        expect(credentials.slice(-2)).toEqual(
+          expect.arrayContaining(["Bearer synthetic-first", "Bearer synthetic-second"]),
+        );
+      }
     });
   },
 );

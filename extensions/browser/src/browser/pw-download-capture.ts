@@ -11,6 +11,12 @@ type BrowserDownloadCaptureState = {
   downloadWaiterDepth: number;
 };
 
+export type PendingBrowserDownload = {
+  download: Download;
+  saved: Promise<BrowserDownloadResult>;
+  claimed?: boolean;
+};
+
 type BrowserDownloadPage = {
   on(event: "download", handler: (download: Download) => void): unknown;
   on(event: "close", handler: () => void): unknown;
@@ -19,7 +25,8 @@ type BrowserDownloadPage = {
 };
 
 export type BrowserDownloadCaptureOptions = {
-  beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
+  beforeSave?: (download: BrowserDownloadCandidate, signal?: AbortSignal) => Promise<void> | void;
+  pendingDownload?: PendingBrowserDownload;
   cancelOnBeforeSaveError?: (error: unknown) => boolean;
   mode?: "passive" | "explicit";
   outputPath?: string;
@@ -34,7 +41,6 @@ function buildManagedDownloadPath(rootDir: string, fileName: string): string {
   return path.join(rootDir, `${id}-${safeName}`);
 }
 
-/** Validate metadata and atomically save one Playwright download. */
 export async function saveBrowserDownload(
   download: Download,
   opts: BrowserDownloadCaptureOptions = {},
@@ -46,9 +52,13 @@ export async function saveBrowserDownload(
     suggestedFilename,
   };
   try {
-    await opts.beforeSave?.(candidate);
+    if (opts.pendingDownload) {
+      await opts.beforeSave?.(candidate, opts.signal);
+    } else {
+      await opts.beforeSave?.(candidate);
+    }
   } catch (error) {
-    if (!opts.signal?.aborted && opts.cancelOnBeforeSaveError?.(error)) {
+    if (!opts.pendingDownload && !opts.signal?.aborted && opts.cancelOnBeforeSaveError?.(error)) {
       await download.cancel().catch(() => {});
     }
     throw error;
@@ -56,6 +66,16 @@ export async function saveBrowserDownload(
   opts.signal?.throwIfAborted();
   const requestedPath = readNonBlankString(opts.outputPath);
   const implicitRoot = opts.outputRoot ?? DEFAULT_DOWNLOAD_DIR;
+  if (
+    opts.pendingDownload &&
+    !requestedPath &&
+    path.resolve(implicitRoot) === path.resolve(DEFAULT_DOWNLOAD_DIR)
+  ) {
+    const result = await opts.pendingDownload.saved;
+    opts.signal?.throwIfAborted();
+    onReadyToPublish?.();
+    return result;
+  }
   const managedPath = requestedPath || buildManagedDownloadPath(implicitRoot, suggestedFilename);
   const savedPath = await writeExternalFileWithinOutputRoot({
     rootDir: requestedPath ? opts.outputRoot : implicitRoot,
@@ -66,9 +86,7 @@ export async function saveBrowserDownload(
       onReadyToPublish?.();
     },
   }).catch((error: unknown) => {
-    // Admission failures can belong to a superseded waiter. Only failed saves
-    // cancel here; an aborted capture already owns its cancellation.
-    if (!opts.signal?.aborted) {
+    if (!opts.pendingDownload && !opts.signal?.aborted) {
       void download.cancel().catch(() => {});
     }
     throw error;
@@ -76,7 +94,6 @@ export async function saveBrowserDownload(
   return { ...candidate, path: savedPath };
 }
 
-/** Arm one page download while maintaining explicit/passive ownership depth. */
 export function createDownloadCaptureForPage(
   page: BrowserDownloadPage,
   state: BrowserDownloadCaptureState,
@@ -87,8 +104,6 @@ export function createDownloadCaptureForPage(
   promise: Promise<BrowserDownloadResult>;
   cancel: () => void;
 } {
-  // Passive action capture yields to an explicit wait/download owner. Explicit
-  // waiters may overlap; their arm id decides which one is allowed to save.
   if (opts.mode !== "explicit" && state.downloadWaiterDepth > 0) {
     return {
       armed: false,
@@ -110,7 +125,6 @@ export function createDownloadCaptureForPage(
     if (handler) {
       state.downloadWaiterDepth = Math.max(0, state.downloadWaiterDepth - 1);
       page.off("download", handler);
-      // An accepted transfer can outlive its page; close only interrupts the event wait.
       page.off("close", onClose);
       handler = undefined;
     }
@@ -142,11 +156,9 @@ export function createDownloadCaptureForPage(
       if (done) {
         return;
       }
-      activeDownload = download;
+      activeDownload = opts.pendingDownload ? undefined : download;
       releaseWaiter();
-      void saveBrowserDownload(activeDownload, { ...opts, signal: operation.signal }, () => {
-        // Atomic publication cannot be revoked, so a later abort must not
-        // report cancellation while its completed file is being published.
+      void saveBrowserDownload(download, { ...opts, signal: operation.signal }, () => {
         opts.signal?.removeEventListener("abort", abort);
         retireDeadline();
       })
@@ -169,6 +181,8 @@ export function createDownloadCaptureForPage(
     opts.signal?.addEventListener("abort", abort, { once: true });
     if (opts.signal?.aborted) {
       abort();
+    } else if (opts.pendingDownload) {
+      handler(opts.pendingDownload.download);
     }
   });
 

@@ -5,7 +5,7 @@ import type { ConfigSnapshot } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { t } from "../../i18n/index.ts";
-import { REDACTED_SENTINEL } from "../config-form-utils.ts";
+import { configChildValue, REDACTED_SENTINEL } from "../config-form-utils.ts";
 import { listen } from "../reactive/listener.ts";
 import { showToast } from "../toast.ts";
 import type { ConfigPatchAck } from "./config-draft-model.ts";
@@ -19,31 +19,20 @@ const fieldKey = (path: ConfigPath) => JSON.stringify(path);
 
 const MISSING = Symbol("missing");
 
-/** The saved value at a path, or MISSING when the snapshot can't say. */
 function savedValue(snapshot: ConfigSnapshot | null | undefined, path: ConfigPath): unknown {
   let node: unknown = resolveEditableSnapshotConfig(snapshot);
   if (node === null) {
     return MISSING;
   }
   for (const segment of path) {
-    // A SecretRef's parts are a reference too; none of them is a value to type over.
     if (isRecord(node) && isSecretRefShape(node)) {
       return REDACTED_SENTINEL;
     }
-    node =
-      isRecord(node) || Array.isArray(node)
-        ? (node as Record<string, unknown>)[segment]
-        : undefined;
+    node = configChildValue(node, segment);
   }
   return isRecord(node) && isSecretRefShape(node) ? REDACTED_SENTINEL : node;
 }
 
-/**
- * Whether a held edit may still go out. Only a stored secret proven to be plain text in the file is
- * written over. A reference, or a ${VAR} the field wasn't showing when typing began, can arrive
- * from elsewhere while the edit is held; Save never writes over either. Undefined means the
- * snapshot can't tell yet, and the edit waits.
- */
 function canWriteOver(
   snapshot: ConfigSnapshot | null | undefined,
   path: ConfigPath,
@@ -59,7 +48,6 @@ function canWriteOver(
   return !(typeof saved === "string" && saved.includes("${") && saved !== baseline);
 }
 
-/** What a form may do with the stored secret at a path. */
 export type StoredSecretSources = {
   source: (path: ConfigPath) => StoredSecretSource;
 };
@@ -77,17 +65,12 @@ type SecretFieldsContext = Pick<
   "runtimeConfig" | "gateway" | "router" | "navigate"
 >;
 
-/**
- * Unsaved secret fields stay here, outside the config draft, so no autosave can carry them.
- * They survive the field unmounting, and a field Save is the only way they reach the Gateway.
- */
 function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFields {
   const runtime = context.runtimeConfig;
   const entries = new Map<
     string,
     {
       path: ConfigPath;
-      /** The saved value the field showed when typing began. */
       baseline: unknown;
       label: string;
       text: string;
@@ -105,8 +88,6 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
     }
   };
   const currentScope = () => gatewayPresentationScope(context.gateway).key;
-  // A different Gateway never inherits a secret typed for the previous one.
-  // The edit is dropped, never carried over, and the person is told which field lost it.
   const syncScope = () => {
     if (entries.size > 0 && scope !== currentScope()) {
       const dropped = [...entries.values()];
@@ -121,7 +102,6 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
       }
     }
   };
-  // A stored secret's source can change with the saved config, so fields re-read it.
   let seenSnapshot = runtime.state.configSnapshot;
   runtime.subscribe(() => {
     if (runtime.state.configSnapshot !== seenSnapshot) {
@@ -129,14 +109,12 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
       notify();
     }
   });
-  // Draft rows that moved or vanished would put the value on another saved row.
   const rowsMatch = (path: ConfigPath) => {
     const base = resolveEditableSnapshotConfig(runtime.state.configSnapshot);
     return !base || secretRowMatchesSavedList({ base, draft: runtime.state.configForm, path });
   };
   const writable = (path: ConfigPath) =>
     canWriteOver(runtime.state.configSnapshot, path, entries.get(fieldKey(path))?.baseline);
-  // An edit over something that turned into a reference is dropped, so the field shows that instead.
   const dropUnwritable = () => {
     let dropped = false;
     for (const [key, entry] of entries) {
@@ -213,7 +191,6 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
         });
       },
       {
-        // Checked against the snapshot the patch is built from, right before it goes out.
         canDispatch: () =>
           saveScope === currentScope() && writable(path) !== false && rowsMatch(path),
         configWriteAck: (ack) => ack,
@@ -224,7 +201,6 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
     if (entries.delete(fieldKey(path))) {
       notify();
     }
-    // The field now shows what's saved there, which says why nothing was written.
     return { ok: false as const, error: "" };
   };
   return {
@@ -267,7 +243,6 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
       }
       let result = await write(path, value, saveScope);
       if (!result.ok && result.reason === "conflict" && saveScope === currentScope()) {
-        // Only this field goes out, so the latest saved config can safely take it.
         await runtime.refresh({ background: true });
         if (saveScope !== currentScope()) {
           return { ok: false, error: "" };

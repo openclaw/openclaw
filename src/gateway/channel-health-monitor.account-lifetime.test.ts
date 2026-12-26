@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { ChannelGatewayContextV2 } from "../channels/plugins/types.adapters.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import {
@@ -36,8 +36,7 @@ describe("health monitor account admission", () => {
     const clock = createGatewaySchedulerClock(Date.now());
     const scheduler = createTestGatewayScheduler(clock.clock);
     vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const contexts = new Map<string, ChannelGatewayContextV2<TestAccount>>();
     const starts: string[] = [];
     const stops: string[] = [];
@@ -61,8 +60,7 @@ describe("health monitor account admission", () => {
       stopAccount: async ({ accountId }) => {
         stops.push(accountId);
         if (accountId === "first") {
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
         }
       },
     });
@@ -75,7 +73,7 @@ describe("health monitor account admission", () => {
     const monitor = startChannelHealthMonitor({ scheduler, channelManager: manager });
     const check = clock.advanceBy(60_001);
     try {
-      await entered.promise;
+      await gate.entered;
       expect(stops).toEqual(["first"]);
       const oldSecond = contexts.get("second")!;
       if (change === "replacement ready") {
@@ -100,7 +98,7 @@ describe("health monitor account admission", () => {
       const stopsBeforeRelease = stops.length;
       const startsBeforeRelease = starts.length;
       const second = contexts.get("second")!;
-      release.resolve();
+      gate.release();
       await check;
       const shouldRestart = change === "still unhealthy" || change === "reconnect grace expires";
       expect(stops.slice(stopsBeforeRelease)).toEqual(shouldRestart ? ["second"] : []);
@@ -115,7 +113,7 @@ describe("health monitor account admission", () => {
         expect(second === oldSecond).toBe(change === "same lifetime ready");
       }
     } finally {
-      release.resolve();
+      gate.release();
       monitor.shutdown();
       await check;
       resumeReload?.("rollback");
@@ -124,7 +122,7 @@ describe("health monitor account admission", () => {
     }
   });
 
-  it("resets before failed start preparation after the captured stop", async () => {
+  it.each(["stop", "prepare"])("halts recovery on %s failure", async (failure) => {
     const clock = createGatewaySchedulerClock(Date.now());
     const scheduler = createTestGatewayScheduler(clock.clock);
     vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
@@ -149,7 +147,10 @@ describe("health monitor account admission", () => {
       },
       stopAccount: async () => {
         events.push("stop");
-        failPreparation = true;
+        if (failure === "stop" && events.length === 1) {
+          throw new Error("stop failed");
+        }
+        failPreparation = failure === "prepare";
       },
     });
     const registry = createTestChannelRegistry(plugin);
@@ -160,10 +161,16 @@ describe("health monitor account admission", () => {
       reset(...args);
     });
     await manager.startChannels();
+    const start = vi.spyOn(manager, "startChannel");
     const monitor = startChannelHealthMonitor({ scheduler, channelManager: manager });
     try {
       await clock.advanceBy(60_001);
-      expect(events.slice(0, 3)).toEqual(["stop", "reset", "prepare"]);
+      if (failure === "stop") {
+        expect(events).toEqual(["stop"]);
+        expect(start).not.toHaveBeenCalled();
+      } else {
+        expect(events.slice(0, 3)).toEqual(["stop", "reset", "prepare"]);
+      }
     } finally {
       failPreparation = false;
       monitor.shutdown();

@@ -4,6 +4,11 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as terminalNote from "../../packages/terminal-core/src/note.js";
 import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+} from "../../test/helpers/promise.js";
 import { readSessionEntryCount } from "../config/sessions/session-accessor.sqlite-entry-inventory.js";
 import { loadExactSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
 import { runSessionStartupMigration } from "../config/sessions/startup-migration-runtime.js";
@@ -18,10 +23,17 @@ import { createLegacyDatabaseFixture } from "../infra/state-migrations.media-per
 import { DoctorStateMigrationRefusalError } from "../infra/state-migrations.messages.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
 import {
+  hasOpenClawAgentDatabaseAsyncResources,
+  isAgentDatabaseClosing,
+  registerOpenClawAgentDatabaseAsyncResource,
+} from "../state/openclaw-agent-db-resources.js";
+import {
+  closeOpenClawAgentDatabaseByPathAsync,
   closeOpenClawAgentDatabasesForTest,
   OPENCLAW_AGENT_SCHEMA_VERSION,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
+import { ensureSessionPendingInputsSchema } from "../state/openclaw-agent-pending-inputs-schema.js";
 import * as quarantine from "../state/openclaw-quarantine-store.js";
 import {
   createOpenClawTestState,
@@ -141,17 +153,7 @@ it("backs up and retires terminal unmatched restart custody only in Doctor", asy
     activeWriterRunId: "live-writer",
   });
   const nonterminal = seedEntry("nonterminal-unmatched", { ...custody, status: "interrupted" });
-  const notice = {
-    createdAt: 1,
-    context: { channel: "telegram", to: "synthetic-recipient" },
-    intentId: "retained",
-    state: "acknowledged",
-  };
-  const terminal = seedEntry("done-unmatched", {
-    ...custody,
-    status: "done",
-    pendingDeliveryNotice: notice,
-  });
+  const terminal = seedEntry("done-unmatched", { ...custody, status: "done" });
   const matched = seedEntry("matched", {
     mainRestartRecovery: {
       cycleId: "matched-cycle",
@@ -174,7 +176,7 @@ it("backs up and retires terminal unmatched restart custody only in Doctor", asy
   }
   expect(matched.read()).toMatchObject({
     status: "interrupted",
-    resumeAfterRestart: { queuedInputIds: [] },
+    resumeAfterRestart: {},
   });
   expect(archived.read()).toEqual({
     sessionId: "session-terminal-unmatched",
@@ -193,13 +195,26 @@ it("backs up and retires terminal unmatched restart custody only in Doctor", asy
     updatedAt: 42,
     delivery: { kind: "none" },
     status: "done",
-    pendingDeliveryNotice: notice,
     activeWriterRunId: "different-writer",
     lifecycleRunId: "different-lifecycle",
   });
   expect(nonterminal.readRaw()).toBe(nonterminal.raw);
   using backup = readBackup(archived.databasePath);
   expect(archived.readStored(backup)).toBe(archived.raw);
+});
+
+it("reads each valid startup entry once and keeps repair and ACP identity checks separate", async () => {
+  const running = seedEntry("active", { status: "running" });
+  const stale = seedEntry("stale", {});
+  stale.writeRaw(JSON.stringify({ sessionId: "other", updatedAt: 42, status: "queued", acp: {} }));
+  const parse = vi.spyOn(JSON, "parse");
+  const plan = await entryRepairs.startupSessionReadOperations["startupSessions.repairs"](
+    { agentId: "main", expectedIdentity: readDatabasePathIdentitySync(running.databasePath) },
+    { env: state.env, path: running.databasePath, assertCurrent: () => {} },
+  );
+  expect(plan.runKeys).toEqual(new Set([running.sessionKey, stale.sessionKey]));
+  expect(plan.embeddedAcpSessionKey).toBeUndefined();
+  expect(parse.mock.calls.filter(([input]) => input === running.raw)).toHaveLength(1);
 });
 
 it("aggregates startup guidance for terminal unmatched custody without retiring it", async () => {
@@ -231,6 +246,98 @@ it("aggregates startup guidance for terminal unmatched custody without retiring 
   expect(second.readRaw()).toBe(second.raw);
 });
 
+it("moves only matching legacy queued sources into their durable rows before startup reads", async () => {
+  const source = {
+    kind: "gateway",
+    snapshot: {
+      profileId: "operator",
+      scopes: ["operator.admin"],
+      assignedRole: null,
+      githubLogin: null,
+      grant: null,
+      aliasBindingIds: [],
+      authPolicy: {
+        generation: "",
+        grantGeneration: "grant-generation",
+        role: "operator",
+        authMethod: "token",
+      },
+      controlUiAdmin: false,
+      localOperator: true,
+      sourceIngress: "internal",
+    },
+  };
+  const inputs = [
+    { id: "valid", source },
+    { id: "malformed", source: { kind: "gateway", snapshot: {} } },
+    { id: "unavailable", source: { kind: "unavailable" } },
+    { id: "wrong-run", source },
+    { id: "wrong-session", source },
+    { id: "terminal", source },
+    { id: "consumed", source },
+    { id: "already-recorded", source },
+  ];
+  const legacy = seedEntry("legacy-queued-sources", {
+    resumeAfterRestart: {
+      operatorSource: { kind: "unavailable" },
+      queuedInputIds: inputs.map(({ id }) => id),
+      queuedInputSources: Object.fromEntries(
+        inputs.map(({ id, source: inputSource }) => [
+          id,
+          { runId: `run-${id}`, source: inputSource },
+        ]),
+      ),
+    },
+  });
+  const database = agentDatabase();
+  seedEntry("other-queued-session", {});
+  ensureSessionPendingInputsSchema(database.db);
+  const existingSourceJson = JSON.stringify({ kind: "unavailable" });
+  for (const { id } of inputs) {
+    database.db
+      .prepare(
+        `INSERT INTO session_pending_inputs
+       (input_id, session_key, session_id, idempotency_key, run_id, request_hash,
+        message_json, lifecycle_generation, state, accepted_at, consumed_event_id, origin_source_json)
+       VALUES (?, ?, ?, ?, ?, 'request-hash', ?, 'previous-process', ?, 42, ?, ?)`,
+      )
+      .run(
+        id,
+        legacy.sessionKey,
+        id === "wrong-session" ? "session-other-queued-session" : "session-legacy-queued-sources",
+        `key-${id}`,
+        id === "wrong-run" ? "different-run" : `run-${id}`,
+        JSON.stringify({ role: "user", content: id, timestamp: 42 }),
+        id === "terminal" ? "cancelled" : "queued",
+        id === "consumed" ? "committed-event" : null,
+        id === "already-recorded" ? existingSourceJson : null,
+      );
+  }
+  await runSessionStartupMigration({
+    cfg: {},
+    env: state.env,
+    log: { info() {}, warn() {} },
+  });
+  expect(legacy.read().resumeAfterRestart).toEqual({ operatorSource: { kind: "unavailable" } });
+  expect(
+    database.db
+      .prepare("SELECT input_id, origin_source_json FROM session_pending_inputs ORDER BY input_id")
+      .all(),
+  ).toEqual(
+    inputs
+      .map(({ id }) => ({
+        input_id: id,
+        origin_source_json:
+          id === "valid"
+            ? JSON.stringify(source)
+            : id === "already-recorded"
+              ? existingSourceJson
+              : null,
+      }))
+      .toSorted((left, right) => left.input_id.localeCompare(right.input_id)),
+  );
+});
+
 it("backs up and repairs retained ISO endedAt without losing session data or repeating repair", async () => {
   const notes = vi.spyOn(terminalNote, "note").mockImplementation(() => {});
   const legacy = seedEntry("june-ended-at", {
@@ -258,6 +365,52 @@ it("backs up and repairs retained ISO endedAt without losing session data or rep
   expect(await applyRepair()).toEqual({ found: 0, repaired: 0, scannedStores: 1 });
   expect(legacy.readRaw()).toBe(repaired);
   expect(notes).not.toHaveBeenCalled();
+});
+
+it("drains the repaired database close before the next repair reopens it", async () => {
+  vi.spyOn(terminalNote, "note").mockImplementation(() => {});
+  const legacy = seedEntry("close-before-next-repair", {
+    status: "done",
+    endedAt: "2026-06-11T17:50:58.538Z",
+  });
+  await closeOpenClawAgentDatabaseByPathAsync(legacy.databasePath);
+  const target = { agentId: "main", path: legacy.databasePath };
+  const closeEntered = createDeferred();
+  const closeHeld = createDeferred();
+  const rewriteEntries = entryRepairs.rewriteDoctorSessionEntries;
+  vi.spyOn(entryRepairs, "rewriteDoctorSessionEntries").mockImplementationOnce((params) => {
+    const repaired = rewriteEntries(params);
+    registerOpenClawAgentDatabaseAsyncResource({
+      ...target,
+      revoke() {},
+      close: () => {
+        closeEntered.resolve();
+        return closeHeld.promise;
+      },
+    });
+    return repaired;
+  });
+  let settled = false;
+  const repaired = applyRepair().finally(() => {
+    settled = true;
+  });
+  try {
+    await awaitGateBeforeSettlement(
+      closeEntered.promise,
+      repaired,
+      "Session entry repair settled before closing its database",
+    );
+    for (let turn = 0; turn < 100; turn += 1) {
+      await nextEventLoopTurn();
+    }
+    expect(settled).toBe(false);
+    expect(isAgentDatabaseClosing(target)).toBe(true);
+  } finally {
+    closeHeld.resolve();
+  }
+  await expect(repaired).resolves.toEqual({ found: 1, repaired: 1, scannedStores: 1 });
+  expect(hasOpenClawAgentDatabaseAsyncResources(target)).toBe(false);
+  expect(await applyRepair()).toEqual({ found: 0, repaired: 0, scannedStores: 1 });
 });
 
 it.each([
@@ -560,6 +713,13 @@ it.each(["snapshot failure", "retired owner", "retired room introduced after sca
     expect(() => loadExactSessionEntryReadOnly(legacy.scope)).toThrow(/openclaw doctor --fix/);
   },
 );
+
+it("keeps the schema remedy in the session-entry refusal after redacting the database path", async () => {
+  createLegacyDatabaseFixture({ env: state.env, schemaVersion: 42, eventsBySession: {} });
+  await expect(repair(false)).rejects.toThrow(
+    /session-entry-state .*schema version 42.*openclaw doctor --fix.*\[redacted-path\]/u,
+  );
+});
 
 it.each([false, true])(
   "refuses a failed raw scan with schema deferral %s",

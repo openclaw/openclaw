@@ -40,7 +40,7 @@ merge_outcome_stop() {
     [ "$capture_state" = absent ] && [ "$captures" = false ]; then
     echo "Confirmed pre-dispatch abort: no merge request was sent by this attempt. Next: rerun merge-run; if the operation lock was retained, first run its exact lock-recover command after verifying no child tools remain." >&2
   else
-    echo 'Next: investigate the retained outcome. Follow docs/reference/scripts/merge-recovery.md for reconciliation or explicit recovery. No automatic merge retry.' >&2
+    echo 'Next: investigate the retained outcome. Follow contributing/reference/scripts/merge-recovery.md for reconciliation or explicit recovery. No automatic merge retry.' >&2
   fi
   return 1
 }
@@ -141,6 +141,50 @@ merge_outcome_init() {
   fi
 }
 
+# Use the same jq predicate for acceptance at intent composition and reload.
+merge_outcome_jq_definitions() {
+  printf '%s\n' '
+    def oid: type == "string" and test("^[0-9a-f]{40}$");
+    def fork_repository($base):
+      (.id | type == "number" and floor == . and . > 0) and (.id | tostring) != ($base.id | tostring) and
+      (.nameWithOwner | test("\\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\\z")) and
+      (.nameWithOwner | ascii_downcase) != ($base.nameWithOwner | ascii_downcase) and
+      .url == (($base.url | rtrimstr($base.nameWithOwner)) + .nameWithOwner);
+    def valid_pending_proof_acceptance:
+      if has("pendingProofAcceptance") then . as $record |
+        (.pendingProofAcceptance |
+          keys == ["findings","headSha","kind","reviewOid","treeOid","version"] and
+          .version == 1 and .kind == "maintainer-accepted-pending-proof" and
+          .headSha == $record.head and .headSha == $record.localHead and
+          (.reviewOid | oid) and (.treeOid | oid) and
+          (.findings | type == "array" and length > 0 and
+            all(.[]; keys == ["id","reason"] and (.id | test("^[A-Za-z0-9_.-]+$")) and
+              (.reason | type == "string" and (test("[\\p{Cc}\\p{Zl}\\p{Zp}]") | not) and
+                test("[^\\p{Zs}\\p{Cf}]"))) and
+            (map(.id) | length == (unique | length))))
+      else true end;
+  '
+}
+
+merge_retention_transition() {
+  jq -es --arg prior "$1" '.[0] as $before | .[1] as $after |
+    $before.version == 2 and $after.version == 2 and
+    (if $before.attempt != $after.attempt then
+      def identity: del(.main,.attempt,.previous,.recovery,.workflowRecovery);
+      ($before | identity) == ($after | identity) and
+      ($before | .phase == "intent" and .accepted == false and (has("transport") | not)) and
+      $after.recovery.outcome == $prior and $after.recovery.attempt == $before.attempt and
+      $after.workflowRecovery.binding == $before.retention.binding.oid and
+      $after.recovery.providerRejection.kind == "github-base-modified-graphql"
+    else
+      ($before | del(.phase,.accepted,.landed,.asyncMerge,.previous)) ==
+        ($after | del(.phase,.accepted,.landed,.asyncMerge,.previous)) and
+      ({intent:["intent","merged"],merged:["commenting","commented"],
+        commenting:["commented"],commented:["commented","retained"],retained:["retained"]}[$before.phase] |
+        index($after.phase) != null)
+    end)'
+}
+
 # Cleanup validates retained proof locally (Git 2.45+ prevents lazy fetch). Admission also
 # supplies the freshly resolved repository identity; local validity is not reconciliation.
 merge_outcome_load_local() {
@@ -158,8 +202,7 @@ merge_outcome_load_local() {
     local parents retained
     [ "$(GIT_NO_LAZY_FETCH=1 pr_git cat-file -t "$MERGE_OUTCOME_OID")" = commit ] || { merge_outcome_stop "outcome ref is not a commit"; return 1; }
     MERGE_OUTCOME_RECORD=$(GIT_NO_LAZY_FETCH=1 pr_git show "$MERGE_OUTCOME_OID:outcome.json" | jq -ce \
-      --argjson repo "$expected_repo" --argjson pr "$pr" '
-      def oid: type == "string" and test("^[0-9a-f]{40}$");
+      --argjson repo "$expected_repo" --argjson pr "$pr" "$(merge_outcome_jq_definitions)"'
       def attempt: type == "string" and test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
       def recovery:
         if has("recovery") then . as $record | .recovery |
@@ -172,7 +215,9 @@ merge_outcome_load_local() {
           (if has("preDispatchRefusal") then (.preDispatchRefusal | type == "object") else true end) and
           (if has("providerRejection") then (.providerRejection | type == "object") and
             (has("replacementHead") | not) and
-            $record.route == "admin" and $record.priorCiAdmin.dispatchTransport == "rest"
+            (($record.route == "admin" and $record.priorCiAdmin.dispatchTransport == "rest") or
+             ($record.version == 2 and ($record | has("transport") | not) and
+              .providerRejection.kind == "github-base-modified-graphql"))
            else true end) and
           (if has("staleHeadRetirement") then (.staleHeadRetirement | type == "object") and
             has("replacementHead") and ($record.route | IN("auto", "immediate")) and
@@ -186,10 +231,41 @@ merge_outcome_load_local() {
           (.outcome | oid) and (.attempt | attempt) and
           (.actor | type == "string" and length > 0) and .reason == "explicit-operator-recovery"
         else true end;
-      select(.version == 1 and ($repo == null or .repo == $repo) and .pr == $pr and .base == "main" and
+      def retention:
+        . as $record |
+        if .version == 1 then (has("retention") | not) and (has("previous") | not) and .phase != "retained"
+        else .version == 2 and .route == "immediate" and .method == "squash" and
+          ((keys - ["version","repo","pr","prId","base","head","localHead","main","method","route",
+            "attempt","phase","accepted","landed","transport","asyncMerge","recovery",
+            "pendingProofAcceptance","retention","previous","workflowRecovery"]) == []) and
+          (if has("workflowRecovery") or has("recovery") then
+            .workflowRecovery.binding == .retention.binding.oid and .previous != null and
+            .recovery.providerRejection.kind == "github-base-modified-graphql"
+           else true end) and
+          .phase != "complete" and (has("priorCiAdmin") | not) and (has("headDrift") | not) and
+          (has("previous") and (.previous == null or (.previous | oid))) and
+          (.retention | keys == ["binding","localRefs","nativeHead","nativeIdentity","nativeTree","remote"] and
+            .nativeHead == $record.localHead and (.nativeTree | oid) and
+            (.nativeIdentity | type == "string" and test("^[0-9]+:[0-9]+$")) and
+            (.binding | keys == ["oid","ref"] and (.oid | oid) and
+              .ref == ("refs/openclaw/pr-workflow-bindings/" + ($record.pr | tostring))) and
+            (.localRefs | keys == ["pr-\($record.pr)","pr-\($record.pr)-prep","temp/pr-\($record.pr)"] and
+              all(.[]; . == null or oid)) and
+            (.remote | keys == ["head","protection","ref","repository"] and .head == $record.head and
+              (.ref | type == "string" and startswith("refs/heads/")) and
+              (.repository | keys == ["id","nameWithOwner","url"]) and
+              (.repository as $remote | .protection |
+                . == {kind:"auto-delete-disabled"} or . == {kind:"classic"} or
+                (keys == ["kind","ruleset"] and .kind == "ruleset" and
+                  (.ruleset | type == "number" and floor == . and . > 0)) or
+                (keys == ["kind","writer"] and .kind == "fork-writer-no-push" and
+                  (.writer | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9_-]*(?:\\[bot\\])?\\z")) and
+                  ($remote | fork_repository($record.repo))))))
+        end;
+      select(retention and ($repo == null or .repo == $repo) and .pr == $pr and .base == "main" and
         (.prId | type == "string" and length > 0) and (.head | oid) and (.main | oid) and
         (if has("localHead") then (.localHead | oid) else true end) and
-        (.attempt | attempt) and recovery and
+        (.attempt | attempt) and recovery and valid_pending_proof_acceptance and
         (if has("workflowAdmission") then
           (.workflowAdmission | keys == ["binding","from","to"] and all(.[]; oid))
          else true end) and
@@ -229,6 +305,25 @@ merge_outcome_load_local() {
             (.evidenceSha256 | test("^[0-9a-f]{64}$")) and (.deltaSha256 | test("^[0-9a-f]{64}$")) and
             (.actor | type == "string" and length > 0) and
             (if .changeKind == "pre-existing-failure" then (.testedMerge | oid) else true end)) else true end) and
+        (if has("forkSource") then . as $record | .version == 1 and .route == "admin" and
+          .method == "squash" and .priorCiAdmin.dispatchTransport == "rest" and
+          (.forkSource | keys == ["ref","repository"] and (.ref | type == "string" and startswith("refs/heads/")) and
+            (.repository | keys == ["id","nameWithOwner","url"] and fork_repository($record.repo)))
+         else true end) and
+        (if has("admittedFork") then . as $record | .version == 1 and
+          (.admittedFork | keys == ["head","ref","repository","repositoryNodeId"] and .head == $record.head and
+            (.ref | type == "string" and startswith("refs/heads/") and length > 11) and
+            (.repositoryNodeId | type == "string" and length > 0 and . != $record.repo.id) and
+            (.repository | keys == ["id","nameWithOwner","url"] and fork_repository($record.repo)) and
+            (($record | has("forkSource") | not) or {repository,ref} == $record.forkSource))
+         else true end) and
+        (if has("forkRefusalRecovery") then has("forkSource") and (has("recovery") | not) and
+          (.forkRefusalRecovery | (keys - ["workflow"]) == ["actor","attempt","outcome"] and
+            (.outcome | oid) and (.attempt | attempt) and (.actor | type == "string" and length > 0) and
+            (if has("workflow") then (.workflow | keys == ["binding","from","to"] and all(.[]; oid)) else true end))
+         else true end) and
+        (if has("forkDispatchRefusal") then has("forkSource") and .accepted == false
+         else true end) and
         (.accepted | type == "boolean") and
         (if has("asyncMerge") then . as $record |
           .transport == "rest" and .route == "immediate" and .method == "squash" and
@@ -241,25 +336,49 @@ merge_outcome_load_local() {
             (if .status == "merged" then (.sha | oid) else .sha == null end))
          else true end) and
         (if .phase == "intent" then .landed == null else
-          (.phase == "merged" or .phase == "commenting" or .phase == "commented" or .phase == "complete") and (.landed | oid) end))
+          (.phase == "merged" or .phase == "commenting" or .phase == "commented" or .phase == "complete" or .phase == "retained") and (.landed | oid) end))
     ') || { merge_outcome_stop "corrupt or mismatched retained record"; return 1; }
     printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c .repo | merge_outcome_repo_identity >/dev/null || {
       merge_outcome_stop "invalid retained repository identity"; return 1;
     }
     parents=$(GIT_NO_LAZY_FETCH=1 pr_git cat-file commit "$MERGE_OUTCOME_OID" | awk 'NF == 0 {exit} $1 == "parent" {printf "%s ", $2}') || return 1
-    for retained in $(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r '[.head,.main,.landed,.localHead,.legacyRefusal.head,.legacyRefusal.preparedBase,.priorCiAdmin.priorHead,.priorCiAdmin.testedMerge,.headDrift.mergedHead,.cancellation.observedHead,.workflowRecovery.binding,.workflowRecovery.from,.workflowRecovery.to] | .[] | select(. != null)'); do
+    if jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+      merge_outcome_verify_fork_refusal_record "$MERGE_OUTCOME_OID" || return 1
+    fi
+    if jq -e 'has("forkRefusalRecovery")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+      retained=$(jq -er .forkRefusalRecovery.outcome <<< "$MERGE_OUTCOME_RECORD") || return 1
+      merge_outcome_verify_fork_refusal "$retained" "git:$MERGE_OUTCOME_OID" || return 1
+    fi
+    if [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ]; then
+      local previous previous_record
+      previous=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r '.previous // empty') || return 1
+      if [ -n "$previous" ]; then
+        case " $parents " in *" $previous "*) ;; *) merge_outcome_stop "retention predecessor is not retained"; return 1 ;; esac
+        previous_record=$(GIT_NO_LAZY_FETCH=1 pr_git show "$previous:outcome.json") || return 1
+        printf '%s\n%s\n' "$previous_record" "$MERGE_OUTCOME_RECORD" | merge_retention_transition "$previous" >/dev/null || {
+          merge_outcome_stop "retention metadata or phase changed"; return 1;
+        }
+      else
+        printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e '.phase == "intent" and .accepted == false' >/dev/null || {
+          merge_outcome_stop "retention outcome has no original intent"; return 1;
+        }
+      fi
+      printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c .retention.remote.repository | merge_outcome_repo_identity >/dev/null || return 1
+      pr_git check-ref-format "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .retention.remote.ref)" || return 1
+      [ "$(GIT_NO_LAZY_FETCH=1 pr_git rev-parse "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .retention.nativeHead)^{tree}")" = \
+        "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .retention.nativeTree)" ] || return 1
+    fi
+    for retained in $(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r '[.head,.main,.landed,.localHead,.legacyRefusal.head,.legacyRefusal.preparedBase,.priorCiAdmin.priorHead,.priorCiAdmin.testedMerge,.headDrift.mergedHead,.cancellation.observedHead,(if .version == 2 then (.retention.binding.oid,.retention.localRefs[]) else empty end),.workflowRecovery.binding,.workflowRecovery.from,.workflowRecovery.to] | .[] | select(. != null)'); do
       case " $parents " in *" $retained "*) ;; *) merge_outcome_stop "record does not retain required commit $retained"; return 1 ;; esac
       GIT_NO_LAZY_FETCH=1 pr_git cat-file -e "$retained^{commit}" || { merge_outcome_stop "required historical commit $retained is unavailable"; return 1; }
     done
-    local workflow_kind workflow_field workflow_binding workflow_from workflow_to
-    for workflow_kind in Admission Retirement; do
-      workflow_field="workflow$workflow_kind"
-      if ! printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e --arg field "$workflow_field" 'has($field)' >/dev/null; then
-        continue
-      fi
+    local workflow_field workflow_proof workflow_binding workflow_from workflow_to
+    for workflow_field in workflowAdmission workflowRetirement forkRefusalRecovery.workflow; do
+      workflow_proof=$(jq -c --arg field "$workflow_field" 'getpath($field | split(".")) // empty' <<< "$MERGE_OUTCOME_RECORD") || return 1
+      [ -n "$workflow_proof" ] || continue
       # Older bound writers preserve unknown fields and their predecessor, but
       # do not add new provenance fields as direct parents. Ancestry retains it.
-      IFS=$'\t' read -r workflow_binding workflow_from workflow_to < <(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r --arg field "$workflow_field" '.[$field] | [.binding,.from,.to] | @tsv')
+      IFS=$'\t' read -r workflow_binding workflow_from workflow_to < <(jq -r '[.binding,.from,.to] | @tsv' <<< "$workflow_proof")
       for retained in "$workflow_binding" "$workflow_from" "$workflow_to"; do
         GIT_NO_LAZY_FETCH=1 pr_git merge-base --is-ancestor "$retained" "$MERGE_OUTCOME_OID" || {
           merge_outcome_stop "unretained $workflow_field provenance"; return 1;
@@ -296,12 +415,21 @@ merge_outcome_load_local() {
       [ "$local_tree" = "$head_tree" ] || { merge_outcome_stop "local and hosted prepared trees differ"; return 1; }
     fi
     if printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e 'has("recovery")' >/dev/null; then
+      local original
       retained=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .recovery.outcome)
       if ! GIT_NO_LAZY_FETCH=1 pr_git merge-base --is-ancestor "$retained" "$MERGE_OUTCOME_OID" ||
-        ! { GIT_NO_LAZY_FETCH=1 pr_git show "$retained:outcome.json" || exit 1; printf '\n%s\n' "$MERGE_OUTCOME_RECORD"; } | jq -se '
+        ! original=$(GIT_NO_LAZY_FETCH=1 pr_git show "$retained:outcome.json") ||
+        ! printf '%s\n%s\n' "$original" "$MERGE_OUTCOME_RECORD" | jq -se '
           select(length == 2) | .[1] as $next | .[0] |
           .phase == "intent" and
-          (if $next.recovery.providerRejection != null then
+          (if has("forkDispatchRefusal") then
+             ($next.recovery | keys == ["actor","attempt","outcome","reason"]) and
+             .forkSource != null and .forkSource == $next.forkSource and
+             .head == $next.head and .attempt != $next.attempt and $next.route == "admin"
+           elif $next.version == 2 then
+             .version == 2 and .accepted == false and .route == "immediate" and (has("transport") | not) and
+             .head == $next.head and .retention == $next.retention and .attempt != $next.attempt
+           elif $next.recovery.providerRejection != null then
              .accepted == false and .route == "admin" and $next.route == "admin" and
              .priorCiAdmin.dispatchTransport == "rest" and .head == $next.head
            elif $next.recovery.asyncFailure != null then
@@ -326,6 +454,9 @@ merge_outcome_load_local() {
           .base == $next.base and .method == $next.method and .attempt == $next.recovery.attempt
         ' >/dev/null; then
         merge_outcome_stop "invalid or unretained operator recovery provenance"; return 1
+      fi
+      if jq -e 'has("forkDispatchRefusal")' <<< "$original" >/dev/null; then
+        merge_outcome_verify_fork_refusal "$retained" "git:$MERGE_OUTCOME_OID" || return 1
       fi
     fi
     if printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e '.recovery.providerRejection != null' >/dev/null; then
@@ -396,12 +527,74 @@ merge_outcome_load_local() {
   fi
 }
 
+merge_outcome_verify_fork_refusal() {
+  node "${BASH_SOURCE[0]%/*}/merge-prior-ci.mjs" fork-dispatch-refusal "$@" >/dev/null
+}
+
+merge_outcome_verify_fork_refusal_record() {
+  node "${BASH_SOURCE[0]%/*}/merge-prior-ci.mjs" fork-refusal-record "$@" >/dev/null
+}
+
+merge_outcome_record_fork_refusal() {
+  local gate="$1" refused
+  refused=$(jq -ce --arg intent "$MERGE_OUTCOME_OID" --arg gate "$gate" '
+    select(.phase == "intent" and .accepted == false and .forkSource != null) |
+    .forkDispatchRefusal={intent:$intent,gate:$gate}' <<< "$MERGE_OUTCOME_RECORD") || return 1
+  merge_outcome_write "$refused" || return 1
+  merge_outcome_fork_refusal_guidance
+}
+
+merge_outcome_fork_refusal_guidance() {
+  local workflow="" reason="${1:-Native fork admin check refused before dispatch.}"
+  if jq -e '.workflowAdmission != null or .workflowRecovery != null or .forkRefusalRecovery.workflow != null' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+    workflow=" --current-workflow"
+  fi
+  echo "$reason After investigation, retry only with fresh admission: scripts/pr merge-recover ${MERGE_OUTCOME_REF##*/} $MERGE_OUTCOME_OID --confirmed-operator-recovery --admin-evidence <path> --confirmed-operator-admin$workflow" >&2
+  return 1
+}
+
+merge_outcome_verify_fork_intent() {
+  local record="$1" pr="$2" attempt="$3" proof="$4" version=1 head resources reader=retention-select
+  [ -n "$proof" ] || version=2
+  [ "$MERGE_OUTCOME_REF" = "refs/openclaw/pr-merge-outcomes/$pr" ] &&
+    head=$(jq -er --argjson pr "$pr" --arg attempt "$attempt" --argjson version "$version" --argjson entry "$MERGE_ENTRY_OBSERVATION" '
+      select($entry.isCrossRepository == true and .pr == $pr and .head == $entry.headRefOid and
+        .version == $version and .phase == "intent" and .accepted == false and .attempt == $attempt and
+        (if .version == 2 then .method == "squash" and .route == "immediate" and
+           (.previous == null or (.previous == .recovery.outcome and .recovery.providerRejection.kind == "github-base-modified-graphql"))
+         else (.route | IN("immediate","auto","queue")) end)) | .head' <<< "$record") || {
+      merge_outcome_stop "fork proof does not match the admitted merge intent"; return 1;
+    }
+  if [ "$version" = 1 ]; then
+    merge_outcome_default_fork_proof "$pr" "$head" "$proof" >/dev/null
+  else
+    resources=$(jq -ce .retention <<< "$record") || return 1
+    if jq -e '(.transport // "graphql") == "graphql" and .retention.remote.protection.kind == "fork-writer-no-push"' <<< "$record" >/dev/null; then
+      reader=retention-sync
+    fi
+    merge_retention_verify "$pr" "$resources" "$head" "$reader"
+  fi
+}
+
 merge_outcome_write() {
-  local record="$1" blob tree next parent entries capture
+  local fork_pr="" fork_attempt="" fork_proof=""
+  if [ "$1" = fork-intent ]; then
+    fork_pr="$2" fork_attempt="$3" fork_proof="$4"
+    shift 4
+  fi
+  local record="$1" blob tree next parent entries capture expected_oid
   shift
+  if [ -n "${MERGE_OUTCOME_RECORD:-}" ] && [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ]; then
+    printf '%s\n%s\n' "$MERGE_OUTCOME_RECORD" "$record" | merge_retention_transition "$MERGE_OUTCOME_OID" >/dev/null || {
+      merge_outcome_stop "retention metadata or phase changed"; return 1;
+    }
+  fi
+  if [ "$(printf '%s\n' "$record" | jq -r .version)" = 2 ]; then
+    record=$(printf '%s\n' "$record" | jq -c --arg previous "$MERGE_OUTCOME_OID" '.previous = (if $previous == "" then null else $previous end)') || return 1
+  fi
   mark_pr_operation_side_effects_started || return 1
   local parents=()
-  for parent in $(printf '%s\n' "$record" | jq -r '[.head,.main,.landed,.localHead,.legacyRefusal.head,.legacyRefusal.preparedBase,.priorCiAdmin.priorHead,.priorCiAdmin.testedMerge,.headDrift.mergedHead,.cancellation.observedHead,.workflowRecovery.binding,.workflowRecovery.from,.workflowRecovery.to,.workflowAdmission.binding,.workflowAdmission.from,.workflowAdmission.to,.workflowRetirement.binding,.workflowRetirement.from,.workflowRetirement.to] | unique | .[] | select(. != null)'); do
+  for parent in $(printf '%s\n' "$record" | jq -r '[.head,.main,.landed,.localHead,.legacyRefusal.head,.legacyRefusal.preparedBase,.priorCiAdmin.priorHead,.priorCiAdmin.testedMerge,.headDrift.mergedHead,.cancellation.observedHead,(if .version == 2 then (.retention.binding.oid,.retention.localRefs[]) else empty end),.workflowRecovery.binding,.workflowRecovery.from,.workflowRecovery.to,.workflowAdmission.binding,.workflowAdmission.from,.workflowAdmission.to,.workflowRetirement.binding,.workflowRetirement.from,.workflowRetirement.to,.forkRefusalRecovery.workflow.binding,.forkRefusalRecovery.workflow.from,.forkRefusalRecovery.workflow.to] | unique | .[] | select(. != null)'); do
     parents+=(-p "$parent")
   done
   [ -z "$MERGE_OUTCOME_OID" ] || parents+=(-p "$MERGE_OUTCOME_OID")
@@ -459,7 +652,7 @@ merge_outcome_write() {
     if [ -n "$MERGE_OUTCOME_OID" ]; then
       prior_attempt=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .attempt) || return 1
       if printf '%s\n%s\n' "$record" "$MERGE_OUTCOME_RECORD" | jq -se --arg outcome "$MERGE_OUTCOME_OID" '
-          select(length == 2) | .[1] as $prior | .[0] |
+          select(length == 2) | .[1] as $prior | select($prior | has("forkDispatchRefusal") | not) | .[0] |
           (.recovery != null and
             ((.phase == "intent" and .recovery.outcome == $outcome and
                 .recovery.attempt == $prior.attempt) or
@@ -475,6 +668,9 @@ merge_outcome_write() {
                     ($prior | has("cancellation") | not) and
                     (.cancellation.observedHead | type == "string" and test("^[0-9a-f]{40}$")) and
                     .cancellation.observedHead != .head))))))) or
+          (.forkRefusalRecovery != null and .forkRefusalRecovery == $prior.forkRefusalRecovery and
+            $prior.phase == "intent" and $prior.accepted == false and .attempt == $prior.attempt and
+            (.accepted == true or .phase != "intent")) or
           (.recovery == null and $prior.recovery == null and $prior.phase == "intent" and
             .phase == "intent" and .route == "auto" and
             .cancellation.outcome == $outcome and .attempt == $prior.attempt)
@@ -579,8 +775,25 @@ merge_outcome_write() {
   fi
   tree=$(printf '%s\n' "$entries" | pr_git mktree) || return 1
   next=$(printf 'Native PR merge outcome\n' | pr_git -c commit.gpgsign=false commit-tree "$tree" "${parents[@]}") || return 1
+  if jq -e 'has("forkDispatchRefusal")' <<< "$record" >/dev/null; then
+    merge_outcome_verify_fork_refusal_record "$next" .local || return 1
+  elif jq -e 'has("forkDispatchRefusal")' <<< "${MERGE_OUTCOME_RECORD:-null}" >/dev/null &&
+    jq -e '.phase == "intent"' <<< "$record" >/dev/null; then
+    merge_outcome_verify_fork_refusal "$MERGE_OUTCOME_OID" "git:$next" .local || return 1
+  fi
+  expected_oid="$MERGE_OUTCOME_OID"
+  [ -n "$expected_oid" ] || expected_oid=$(pr_operation_lock_zero_oid) || return 1
+  if [ "${retained_graphql:-false}" = true ] && [ "$MERGE_OUTCOME_OID" = "$recovery_oid" ]; then
+    verify_retained_graphql_recovery "${MERGE_OUTCOME_REF##*/}" || return 1
+    if [ -z "$fork_pr" ]; then
+      merge_retention_verify "${MERGE_OUTCOME_REF##*/}" "$retention_resources" "$PREP_HEAD_SHA" "$retention_reader" || return 1
+    fi
+  fi
+  if [ -n "$fork_pr" ]; then
+    merge_outcome_verify_fork_intent "$record" "$fork_pr" "$fork_attempt" "$fork_proof" || return 1
+  fi
   if pr_git symbolic-ref -q "$MERGE_OUTCOME_REF" >/dev/null 2>&1 ||
-    ! pr_git update-ref --no-deref "$MERGE_OUTCOME_REF" "$next" "${MERGE_OUTCOME_OID:-$(pr_operation_lock_zero_oid)}"; then
+    ! pr_git update-ref --no-deref "$MERGE_OUTCOME_REF" "$next" "$expected_oid"; then
     merge_outcome_stop "outcome owner changed; preserved successor, no dispatch or completion action"
     return 1
   fi
@@ -674,6 +887,9 @@ merge_read() {
   for transport in "$first" "$second"; do
     status=0
     if [ "$transport" = rest ]; then
+      if [ "${MERGE_RETENTION_SYNC_REQUIRED:-false}" = true ] && [ -z "${MERGE_OUTCOME_OID:-}" ]; then
+        merge_outcome_stop "writer-specific fork retention requires synchronous GraphQL $mode evidence; no intent recorded" >&2; return 1
+      fi
       response=$(merge_rest "$mode" "$pr") || return 1
       if printf '%s\n' "$response" | jq -e '. == {restUnavailable:true}' >/dev/null 2>&1; then
         continue
@@ -1062,7 +1278,7 @@ merge_outcome_stable() {
           [ "$prior_ci_round" = false ] || MERGE_PRIOR_CI_UNKNOWN_DELAY="$settle_delay"
           continue
         fi
-        verify_merge_route_projection "$1" "$reread" "$route" "${strict_immediate_recovery:-false}" || return 1
+        verify_merge_route_projection "$1" "$reread" "$route" "${strict_immediate_admission:-false}" || return 1
         if ! printf '%s\n' "$reread" | jq -e --argjson observed "$MERGE_OBSERVATION" '
           .pr.mergeable == $observed.pr.mergeable and .pr.mergeStateStatus == $observed.pr.mergeStateStatus
         ' >/dev/null; then
@@ -1201,6 +1417,11 @@ merge_outcome_reconcile() {
     fi
     merge_outcome_stop "PR identity/head/base drift from the retained attempt"; return 1
   fi
+  if [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ] &&
+    printf '%s\n%s\n' "$MERGE_OUTCOME_RECORD" "$MERGE_OBSERVATION" | jq -es '
+      .[0].asyncMerge.status == "enqueued" or .[1].pr.isInMergeQueue or .[1].pr.autoMergeRequest != null' >/dev/null; then
+    merge_outcome_stop "retention dispatch entered auto/queue; retained unresolved, no resubmission"; return 1
+  fi
   state=$(printf '%s\n' "$MERGE_OBSERVATION" | jq -r .pr.state)
   phase=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .phase)
   if [ "$state" != MERGED ]; then
@@ -1228,6 +1449,22 @@ merge_outcome_reconcile() {
       echo "Run scripts/pr merge-run $pr again to reconcile only; inspect GitHub queue/auto status if it does not complete."
       [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .accepted)" = true ] && return 0
     fi
+    if [ "$state" = OPEN ] && [ "$phase" = intent ] &&
+      jq -e '.forkSource != null and .accepted == false' <<< "$MERGE_OUTCOME_RECORD" >/dev/null &&
+      jq -e '.pr.isInMergeQueue == false and .pr.autoMergeRequest == null' <<< "$MERGE_OBSERVATION" >/dev/null; then
+      if jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+        merge_outcome_fork_refusal_guidance
+        return 1
+      fi
+      local root worktree
+      if root=$(repo_root) && worktree="$root/.worktrees/pr-$pr" &&
+        [ -d "$worktree" ] && [ ! -L "$worktree" ] && [ ! -L "$root/.worktrees" ] &&
+        ( cd "$worktree" && node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" \
+          provider-rejection "$MERGE_OUTCOME_OID" .local <<< "$MERGE_OUTCOME_RECORD" ) >/dev/null 2>&1; then
+        merge_outcome_fork_refusal_guidance "GitHub rejected the fork admin request: base branch modified (HTTP 405)."
+        return 1
+      fi
+    fi
     merge_outcome_stop "prior dispatch unresolved (state=$state, phase=$phase); OPEN, process death, head changes, and elapsed time do not prove non-execution"
     return 1
   fi
@@ -1251,6 +1488,8 @@ merge_outcome_reconcile() {
   fi
   if printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e 'has("headDrift")' >/dev/null; then
     echo "MERGED pushed head $head (retained auto head $(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .head)) as $landed; receipt retained at $MERGE_OUTCOME_REF."
+  elif jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+    echo "MERGED exact prepared head $head as $landed. This attempt sent no merge request; receipt retained at $MERGE_OUTCOME_REF."
   else
     echo "MERGED exact attempted head $head as $landed; receipt retained at $MERGE_OUTCOME_REF."
   fi
@@ -1407,8 +1646,16 @@ merge_outcome_comment_body() {
   local pr="$1" head landed method route label ci_url
   head=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .head) || return 1
   landed=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .landed) || return 1
+  if jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+    printf 'Verified that prepared head [%s](%s/pull/%s/commits/%s) landed as commit [%s](%s/commit/%s). This attempt sent no merge request: a local check stopped it before dispatch.' \
+      "$head" "$MERGE_REPO_URL" "$pr" "$head" "$landed" "$MERGE_REPO_URL" "$landed"
+    return
+  fi
   method=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .method) || return 1
   route=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .route) || return 1
+  if [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ]; then
+    printf 'Merged; native checkout, local refs, workflow binding and original remote branch retained. Cleanup was not performed.\n\n'
+  fi
   case "$route:$method" in
     admin:*)
       if printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e 'has("priorCiAdmin")' >/dev/null; then
@@ -1484,17 +1731,133 @@ merge_outcome_post_comment() {
   merge_outcome_write "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c '.phase="commented"')"
 }
 
-merge_outcome_head_branch() {
-  local pr="$1" head_json
-  head_json=$(pr_gh_plain pr view "$pr" --repo "$MERGE_REPO_URL" --json headRefOid,headRefName,headRepository,headRepositoryOwner) || return 1
-  MERGE_HEAD_REF=$(printf '%s\n' "$head_json" | jq -er --arg head "$(merge_outcome_receipt_head)" \
-    'select(.headRefOid == $head) | .headRefName | select(type == "string" and length > 0)') || return 1
-  MERGE_HEAD_REPO=$(printf '%s\n' "$head_json" | jq -er '.headRepositoryOwner.login + "/" + .headRepository.name | select(test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))') || return 1
-  pr_git check-ref-format "refs/heads/$MERGE_HEAD_REF"
+merge_outcome_same_repository_ref() {
+  local pr="$1" head="$2" current ref
+  current=$(read_pr_observation "$pr") || return 1
+  ref=$(jq -er --argjson entry "$MERGE_ENTRY_OBSERVATION" --argjson repo "$MERGE_REPO" --argjson pr "$pr" --arg head "$head" '
+    def identity: {number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,isCrossRepository};
+    .baseRepository as $base |
+    select(identity == ($entry | identity) and .number == $pr and .url == ($repo.url + "/pull/" + ($pr | tostring)) and
+      ($base | {id,nameWithOwner,url} == $repo or {id:.databaseId,nameWithOwner,url} == $repo) and
+      ($base.id | type == "string" and length > 0) and .baseRefName == "main" and .isCrossRepository == false and
+      (.headRepository | {id,nameWithOwner,url}) == ($base | {id,nameWithOwner,url}) and .headRefOid == $head and
+      .headRefName != .baseRefName and (.headRefName | type == "string" and length > 0 and (test("[[:cntrl:]]") | not))) |
+    "refs/heads/" + .headRefName' <<< "$current") || return 1
+  pr_git check-ref-format "$ref" && printf '%s\n' "$ref"
+}
+
+merge_outcome_bind_completion_fork() {
+  MERGE_COMPLETION_FORK=$(jq -c --argjson inline "${1:-null}" '
+    .admittedFork // ($inline | del(.protection)) // .forkSource // empty' <<< "$MERGE_OUTCOME_RECORD") || return 1
+  [ -z "$MERGE_COMPLETION_FORK" ] || jq -e '.isCrossRepository == true' <<< "$MERGE_ENTRY_OBSERVATION" >/dev/null || {
+    merge_outcome_stop "cannot verify the original contributor fork; completion remains pending"; return 1;
+  }
+}
+
+merge_outcome_matches_acquired_head() {
+  jq -e --argjson entry "$MERGE_ENTRY_OBSERVATION" --argjson source "${MERGE_COMPLETION_FORK:-null}" '
+    .head == $entry.headRefOid and .ref == ("refs/heads/" + $entry.headRefName) and
+    .repository.nameWithOwner == $entry.headRepository.nameWithOwner and .repository.url == $entry.headRepository.url and
+    ($entry.headRepository.id | type == "string" and length > 0) and
+    ($entry.isCrossRepository == ($entry.headRepository.id != $entry.baseRepository.id)) and
+    ($entry.isCrossRepository == (.repository.id != $entry.baseRepository.databaseId)) and
+    .repositoryNodeId == $entry.headRepository.id and
+    ($source == null or (.ownership == "fork" and .repository == $source.repository and .ref == $source.ref and
+      (($source | has("repositoryNodeId") | not) or .repositoryNodeId == $source.repositoryNodeId)))
+  ' <<< "$1" >/dev/null
+}
+
+merge_outcome_verify_completion_fork() {
+  local pr="$1" MERGE_COMPLETION_FORK head remote
+  merge_outcome_bind_completion_fork "${2:-null}" || return 1
+  [ -n "$MERGE_COMPLETION_FORK" ] || return 0
+  head=$(merge_outcome_receipt_head) || return 1
+  remote=$(merge_rest head-ownership "$pr" "$head") && merge_outcome_matches_acquired_head "$remote" || {
+    merge_outcome_stop "cannot verify the original contributor fork; completion remains pending"; return 1;
+  }
+}
+
+merge_outcome_default_fork_proof() {
+  local pr="$1" head="$2" expected="${3:-null}" remote
+  remote=$(merge_rest retention "$pr" "$head") &&
+    merge_outcome_matches_acquired_head "$remote" &&
+    jq -ce --argjson expected "$expected" '
+      select((.protection.kind | IN("auto-delete-disabled","classic","ruleset")) and
+        ($expected == null or . == $expected))
+    ' <<< "$remote" || {
+      merge_outcome_stop "cannot verify the original contributor fork and its pinned retention proof; writer-specific proof is only eligible for explicit --retain-resources on immediate squash" >&2
+      return 1
+    }
+}
+
+merge_retention_resources() {
+  local pr="$1" head="$2" root path binding refs='{}' branch oid status native_head native_tree native_identity remote
+  root=$(repo_root) || return 1
+  path="$root/.worktrees/pr-$pr"
+  [ -d "$path" ] && [ ! -L "$path" ] &&
+    [ "$(worktree_registration_state "$path")" = registered ] || {
+      merge_outcome_stop "retention requires the original registered native checkout"; return 1;
+    }
+  native_identity=$(pr_worktree_state "$path" | jq -er .identity) || return 1
+  native_head=$(pr_git -C "$path" rev-parse HEAD) || return 1
+  native_tree=$(pr_git -C "$path" rev-parse HEAD^{tree}) || return 1
+  binding=$(pr_git rev-parse --verify "refs/openclaw/pr-workflow-bindings/$pr") || return 1
+  for branch in "pr-$pr" "pr-$pr-prep" "temp/pr-$pr"; do
+    status=0
+    oid=""
+    pr_git show-ref --quiet --verify "refs/heads/$branch" || status=$?
+    [ "$status" -le 1 ] || return "$status"
+    [ "$status" -ne 0 ] || oid=$(pr_git rev-parse --verify "refs/heads/$branch") || return 1
+    refs=$(printf '%s\n' "$refs" | jq -c --arg branch "$branch" --arg oid "$oid" '.[$branch] = (if $oid == "" then null else $oid end)') || return 1
+  done
+  remote=$(merge_rest "${3:-retention}" "$pr" "$head") || return 1
+  merge_outcome_matches_acquired_head "$remote" || { merge_outcome_stop "retention no longer matches the acquired PR head repository or ref"; return 1; }
+  jq -cn --argjson remote "$remote" --argjson refs "$refs" --arg head "$native_head" --arg tree "$native_tree" \
+    --arg identity "$native_identity" --arg binding "$binding" --arg ref "refs/openclaw/pr-workflow-bindings/$pr" \
+    '{remote:($remote | del(.repositoryNodeId)),localRefs:$refs,nativeHead:$head,nativeTree:$tree,nativeIdentity:$identity,binding:{ref:$ref,oid:$binding}}'
+}
+
+merge_retention_verify() {
+  local pr="$1" expected="$2" head="$3" actual
+  actual=$(merge_retention_resources "$pr" "$head" "${4:-retention}") || return 1
+  printf '%s\n%s\n' "$expected" "$actual" | jq -es '.[0] == .[1]' >/dev/null || {
+    merge_outcome_stop "retained resources or deletion policy changed; no reset or recreation"; return 1;
+  }
+}
+
+merge_retention_complete() {
+  local pr="$1" phase expected head body mode=retention-select MERGE_COMPLETION_COMMENT_URL
+  phase=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .phase) || return 1
+  expected=$(jq -ce 'select(.phase | IN("merged","commenting","commented","retained")) | .retention' <<< "$MERGE_OUTCOME_RECORD") || return 1
+  if jq -e --argjson entry "$MERGE_ENTRY_OBSERVATION" '
+    .remote.protection.kind == "fork-writer-no-push" or
+    (.remote.protection.kind == "ruleset" and $entry.isCrossRepository == true)
+  ' <<< "$expected" >/dev/null; then
+    mode=retained-fork
+    expected=$(jq -c 'del(.remote.protection)' <<< "$expected") || return 1
+  fi
+  head=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .head) || return 1
+  merge_retention_verify "$pr" "$expected" "$head" "$mode" || return 1
+  if [ "$phase" = retained ]; then
+    echo "Merge confirmed; resources retained for PR #$pr. No cleanup or binding retirement."
+    return 0
+  fi
+  merge_outcome_find_comment "$pr" || return 1
+  if [ -n "$MERGE_COMPLETION_COMMENT_URL" ]; then
+    merge_outcome_write "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c '.phase="commented"')" || return 1
+  elif [ "$phase" = merged ]; then
+    body=$(merge_outcome_comment_body "$pr") || return 1
+    merge_outcome_post_comment "$pr" "$body" || return 1
+  else
+    merge_outcome_stop "retention completion comment missing or uncertain; no second POST"; return 1
+  fi
+  merge_retention_verify "$pr" "$expected" "$head" "$mode" || return 1
+  merge_outcome_write "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c '.phase="retained"')" || return 1
+  echo "Merge confirmed; resources retained for PR #$pr. Cleanup was not performed."
 }
 
 merge_outcome_require_cleanup_absent() {
-  local pr="$1" root worktrees branch ref_status=0
+  local pr="$1" root worktrees branch head ref remote ref_status=0
   root=$(repo_root) || return 1
   worktrees=$(pr_git worktree list --porcelain) || return 1
   if [ -e "$root/.worktrees/pr-$pr" ] || [ -L "$root/.worktrees/pr-$pr" ] ||
@@ -1502,14 +1865,22 @@ merge_outcome_require_cleanup_absent() {
     echo "Completion requires the native worktree to be absent; inspect its ownership before cleanup." >&2
     return 1
   fi
-  merge_outcome_head_branch "$pr" || return 1
   for branch in "temp/pr-$pr" "pr-$pr" "pr-$pr-prep"; do
     ref_status=0
     pr_git show-ref --verify --quiet "refs/heads/$branch" || ref_status=$?
     [ "$ref_status" -eq 1 ] || { echo "Completion requires local branch $branch to be absent; no deletion attempted." >&2; return 1; }
   done
+  head=$(merge_outcome_receipt_head) || return 1
+  if jq -e '.isCrossRepository == true' <<< "$MERGE_ENTRY_OBSERVATION" >/dev/null; then
+    remote=$(merge_rest head-ownership "$pr" "$head") &&
+      jq -e '.ownership == "fork"' <<< "$remote" >/dev/null && merge_outcome_matches_acquired_head "$remote" || {
+        merge_outcome_stop "cannot verify the original contributor fork; completion remains pending"; return 1;
+      }
+    return 0
+  fi
+  ref=$(merge_outcome_same_repository_ref "$pr" "$head") || { merge_outcome_stop "cannot verify exact PR head ownership; never delete a fork branch"; return 1; }
   ref_status=0
-  pr_remote_branch_sha "https://$MERGE_REPO_HOST/$MERGE_HEAD_REPO.git" "$MERGE_HEAD_REF" >/dev/null || ref_status=$?
+  pr_remote_branch_sha "$MERGE_REPO_URL.git" "${ref#refs/heads/}" >/dev/null || ref_status=$?
   [ "$ref_status" -eq 2 ] || { echo "Completion requires authoritative remote branch absence; no deletion attempted." >&2; return 1; }
 }
 
@@ -1524,7 +1895,7 @@ merge_complete() {
   local pr="$1" expected_oid="$2" phase body="" audit
   local MERGE_OUTCOME_REF MERGE_OUTCOME_OID MERGE_OUTCOME_RECORD MERGE_REPO
   local MERGE_REPO_URL MERGE_REPO_HOST MERGE_REPO_NAME MERGE_OBSERVATION MERGE_ENTRY_OBSERVATION
-  local MERGE_HEAD_REF MERGE_HEAD_REPO MERGE_COMPLETION_COMMENT_URL
+  local MERGE_COMPLETION_COMMENT_URL MERGE_COMPLETION_FORK=""
   merge_outcome_init "$pr" || return 1
   if [ "$MERGE_OUTCOME_OID" != "$expected_oid" ] ||
     ! printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e '.phase != "intent"' >/dev/null; then
@@ -1532,8 +1903,13 @@ merge_complete() {
     return 1
   fi
   merge_outcome_reconcile "$pr" || return 1
+  if [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ]; then
+    merge_retention_complete "$pr"
+    return
+  fi
   phase=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .phase) || return 1
   if [ "$phase" = complete ]; then
+    [ -z "${PR_WORKFLOW_BINDING_OID:-}" ] || merge_outcome_verify_completion_fork "$pr" || return 1
     retire_pr_workflow_binding "$pr" || return 1
     echo "merge-complete already complete for PR #$pr; no side effects."
     return 0
@@ -1547,7 +1923,7 @@ merge_complete() {
       "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .landed)" \
       "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .main)") || return 1
     body=$(merge_outcome_comment_body "$pr") || return 1
-    printf -v body '%s\n- Reconstructed after merge landing-parent audit: %s (retained admission main `%s`, actual parent `%s`). No original at-landing audit is claimed.' \
+    printf -v body '%s\n- Reconstructed after merge landing-parent audit: %s (main recorded for this attempt `%s`, actual parent `%s`). No original at-landing audit is claimed.' \
       "$body" "$(printf '%s\n' "$audit" | jq -r .status)" \
       "$(printf '%s\n' "$audit" | jq -r .expectedParentSha)" \
       "$(printf '%s\n' "$audit" | jq -r .actualParentSha)"
@@ -1555,6 +1931,7 @@ merge_complete() {
     echo "Reconstructed after merge landing-parent audit: $(printf '%s\n' "$audit" | jq -c .)"
   fi
   # Delayed completion only observes cleanup; it never deletes recreated resources.
+  merge_outcome_bind_completion_fork || return 1
   merge_outcome_require_cleanup_absent "$pr" || return 1
   merge_outcome_find_comment "$pr" || return 1
   if [ -n "$MERGE_COMPLETION_COMMENT_URL" ]; then
@@ -1576,8 +1953,9 @@ merge_complete() {
 
 merge_outcome_print_cleanup_guidance() {
   local pr="$1"
+  echo "Never delete a contributor fork branch: delayed completion checks remote absence only for a verified same-repository head."
   echo "After checking ownership and releasing the checkout's session cwd, run from the persistent checkout with a qualified wrapper."
-  echo "Replace the placeholder path with its absolute path. See docs/reference/scripts/merge-recovery.md#delayed-completion."
+  echo "Replace the placeholder path with its absolute path. See contributing/reference/scripts/merge-recovery.md#delayed-completion."
   printf '/path/to/qualified-checkout/scripts/pr gc --pr %s &&\n' "$pr"
   printf '%s\n' "  pr_cleanup_outcome=\$(git rev-parse --verify refs/openclaw/pr-merge-outcomes/$pr) &&"
   printf '%s\n' "  /path/to/qualified-checkout/scripts/pr merge-complete $pr \"\$pr_cleanup_outcome\" --confirmed-operator-completion"
@@ -1588,7 +1966,12 @@ merge_outcome_resume() {
   merge_outcome_reconcile "$pr" || return 1
   phase=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .phase)
   [ "$phase" != intent ] || return 0
+  if [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ]; then
+    merge_retention_complete "$pr"
+    return
+  fi
   if [ "$phase" = commenting ]; then
+    merge_outcome_verify_completion_fork "$pr" || return 1
     # Absence never permits a second POST: the first response may have been lost.
     if merge_outcome_find_comment "$pr" && [ -n "$MERGE_COMPLETION_COMMENT_URL" ]; then
       echo "Completion comment observed: $MERGE_COMPLETION_COMMENT_URL"
@@ -1596,6 +1979,7 @@ merge_outcome_resume() {
     fi
   fi
   if [ "$phase" = complete ]; then
+    [ -z "${PR_WORKFLOW_BINDING_OID:-}" ] || merge_outcome_verify_completion_fork "$pr" || return 1
     echo "merge-run already complete for PR #$pr; no side effects."
     retire_pr_workflow_binding "$pr" || return 1
   else

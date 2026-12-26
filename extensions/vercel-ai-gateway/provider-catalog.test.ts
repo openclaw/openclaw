@@ -41,11 +41,21 @@ it("falls back to the static provider on HTTP 503", async () => {
 });
 
 it("preserves thinking and vision for live-only upstream models", () => {
+  expect(resolveModel("mistral/nemochonk-flash-422b-a24b-preview")).toMatchObject({
+    api: "anthropic-messages",
+    reasoning: true,
+    input: ["text", "image"],
+  });
   expect(resolveModel("openai/gpt-5.5")).toMatchObject({
     reasoning: true,
     input: ["text", "image"],
   });
   expect(resolveModel("anthropic/claude-sonnet-4-6").input).toEqual(["text", "image"]);
+  expect(resolveModel("openai/gpt-6.2-sol")).toMatchObject({
+    reasoning: true,
+    input: ["text", "image"],
+  });
+  expect(resolveModel("anthropic/claude-fable-5").input).toEqual(["text", "image"]);
 });
 
 it("filters non-language models and preserves vision and legacy rows", async () => {
@@ -54,11 +64,13 @@ it("filters non-language models and preserves vision and legacy rows", async () 
     { id, type: "language", tags: ["vision", "reasoning"] },
     { id: "alibaba/qwen3-embedding-0.6b", type: "embedding" },
     { id: "custom/legacy-model" },
+    { id: "anthropic/claude-fable-5", type: "language" },
   ]);
 
   expect((await buildProvider()).models).toMatchObject([
     { id, reasoning: true, input: ["text", "image"] },
     { id: "custom/legacy-model", input: ["text"] },
+    { id: "anthropic/claude-fable-5", reasoning: true, input: ["text", "image"] },
   ]);
   expect(fetchMock).toHaveBeenCalledWith(
     expect.objectContaining({ mode: "trusted_env_proxy", url: endpoint }),
@@ -74,7 +86,6 @@ it("propagates a malformed model list row", async () => {
 });
 
 it.each(["1e400", "1e308"])("normalizes limits and prices (%s)", async (price) => {
-  // Keep the wire number: JSON.stringify would turn numeric Infinity into null.
   const release = mockResponse(
     new Response(`{"data":[
             {"id":"anthropic/claude-opus-4.6","name":"Opus","context_window":-1,"max_tokens":128000.5,"pricing":{"input":${price}}},

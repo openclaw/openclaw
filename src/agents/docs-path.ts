@@ -1,11 +1,9 @@
-/**
- * Locates local OpenClaw docs/source roots for references shown to agents.
- */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveSandboxPathMapping } from "./path-policy.js";
+import { resolveSandboxReferencePath } from "./sandbox/fs-bridge.js";
 import type { SandboxContext } from "./sandbox/types.js";
 
 export const OPENCLAW_DOCS_URL = "https://docs.openclaw.ai";
@@ -19,7 +17,6 @@ type ResolveOpenClawReferencePathParams = {
   sandbox?: Pick<SandboxContext, "enabled" | "fsBridge"> | null;
 };
 
-/** Resolve docs and source from one package root, preferring workspace docs. */
 export async function resolveOpenClawReferencePaths(
   params: ResolveOpenClawReferencePathParams,
 ): Promise<{
@@ -38,10 +35,11 @@ export async function resolveOpenClawReferencePaths(
         return null;
       }
       const mappings = bridge.pathMappings;
-      const resolved = bridge.resolvePath({ filePath: mappings ? directory : hostPath });
+      const resolved = await resolveSandboxReferencePath(bridge, {
+        filePath: mappings ? directory : hostPath,
+      });
       const mapped = mappings ? resolveSandboxPathMapping(mappings, resolved.containerPath) : null;
       const backingPath = mappings ? mapped?.hostPath : resolved.hostPath;
-      // Preserve mount aliases, but reject shadows and symlinks outside the selected source.
       return backingPath &&
         (await fs.realpath(backingPath)) === hostPath &&
         (!mapped || isPathInside(await fs.realpath(mapped.mapping.hostRoot), hostPath))

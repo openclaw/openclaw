@@ -3,6 +3,7 @@ import type { Command } from "commander";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { colorize, isRich, theme } from "../../../packages/terminal-core/src/theme.js";
 import type { HealthSummary } from "../../commands/health.js";
+import { isReadOnlyGatewayCliCall } from "../../gateway/cli-read-policy.js";
 import type { CostUsageSummary } from "../../infra/session-cost-usage.js";
 import type { DiagnosticStabilitySnapshot } from "../../logging/diagnostic-stability.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -30,7 +31,7 @@ import { normalizeStabilityBundleTarget } from "./stability-bundle-target.js";
 import { formatStabilityBytes, formatStabilityEvent } from "./stability-format.js";
 import { runGatewayResume, runGatewaySuspend } from "./suspend-cli.js";
 
-type GatewayRpcOpts = Parameters<typeof callGatewayFromCliWithTransport>[1];
+type GatewayRpcOpts = Parameters<typeof callGatewayFromCliWithTransport>[1] & { admin?: boolean };
 
 const loadWideAreaDnsModule = createLazyPromise(() => import("../../infra/widearea-dns.js"));
 const loadCostUsageRenderer = createLazyPromise(() => import("./usage-cost-renderer.js"));
@@ -49,20 +50,14 @@ function gatewayCallOpts(cmd: Command): Command {
   );
 }
 
-async function callGatewayReadOnlyCli(
-  method: string,
-  opts: GatewayRpcOpts,
-  params?: unknown,
-  signal?: AbortSignal,
-) {
+async function callGatewayReadOnlyCli(method: string, opts: GatewayRpcOpts, params?: unknown) {
   return await callGatewayFromCliWithTransport(method, opts, params, {
     defaultTimeoutMs: DEFAULT_GATEWAY_RPC_TIMEOUT_MS,
     sharedStateMode: "read-only",
-    signal,
+    ...(opts.admin ? { scopes: ["operator.admin"] } : {}),
   });
 }
 
-/** Ctrl+C owns the exit; a reply that lands after it must not be printed. */
 async function callGatewayReadOnlyCliUnlessAborted(
   method: string,
   opts: GatewayRpcOpts,
@@ -71,7 +66,7 @@ async function callGatewayReadOnlyCliUnlessAborted(
   const signal = getAsyncWorkSignal();
   let result: unknown;
   try {
-    result = await callGatewayReadOnlyCli(method, opts, params, signal);
+    result = await callGatewayReadOnlyCli(method, opts, params);
   } catch (error) {
     if (!signal?.aborted) {
       throw error;
@@ -97,7 +92,6 @@ function parseDaysOption(raw: unknown): number {
     if (parsed !== undefined) {
       return parsed;
     }
-    // A present but malformed value is operator error, like an invalid --timeout.
     throw new Error(`Invalid --days. Use a positive integer, e.g. --days 30. Received: "${raw}".`);
   }
   return 30;
@@ -125,13 +119,17 @@ function renderStabilitySummary(snapshot: DiagnosticStabilitySnapshot, rich: boo
     }`,
   ];
 
-  const topTypes = Object.entries(snapshot.summary.byType)
+  const types = Object.entries(snapshot.summary.byType);
+  const topTypes = types
     .toSorted((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, 8)
-    .map(([type, count]) => `${type}=${count}`)
-    .join(", ");
-  if (topTypes) {
-    lines.push(`${colorize(rich, theme.muted, "Types:")} ${topTypes}`);
+    .map(([type, count]) => `${type}=${count}`);
+  if (topTypes.length > 0) {
+    const omitted = types.length - topTypes.length;
+    if (omitted > 0) {
+      topTypes.push(`+${omitted} more`);
+    }
+    lines.push(`${colorize(rich, theme.muted, "Types:")} ${topTypes.join(", ")}`);
   }
 
   const memory = snapshot.summary.memory;
@@ -193,13 +191,13 @@ async function writeSupportExportFromCli(opts: {
     logMaxBytes: parseOptionalPositiveInteger(opts.logBytes, "--log-bytes", "."),
     stabilityBundle: opts.stabilityBundle,
     readStatusSnapshot: async () => {
-      const { gatherDaemonStatus } = await import("../daemon-cli/status.gather.js");
-      return await gatherDaemonStatus({
-        rpc,
-        probe: true,
-        requireRpc: false,
-        deep: false,
-      });
+      const [{ gatherDaemonStatus }, { maskStatusCommandLines }] = await Promise.all([
+        import("../daemon-cli/status.gather.js"),
+        import("../daemon-cli/status.port-format.js"),
+      ]);
+      return maskStatusCommandLines(
+        await gatherDaemonStatus({ rpc, probe: true, requireRpc: false, deep: false }),
+      );
     },
     readHealthSnapshot: async () => await callGatewayReadOnlyCli("health", rpc),
     readGatewayCapabilities: async () =>
@@ -270,10 +268,13 @@ export function registerGatewayCli(program: Command) {
         "Fail if the resolved Gateway URL differs; preserves configured authentication",
       )
       .option("--params <json>", "JSON object string for params", "{}")
+      .option(
+        "--admin",
+        "Request admin access (operator.admin), subject to Gateway approval",
+        false,
+      )
       .action(
         gatewayAction(async (method, opts, command) => {
-          // Setup detection owns a 30s worker deadline; its transport must
-          // leave enough grace for the Gateway to return the typed outcome.
           const callOpts =
             method === "openclaw.setup.detect" &&
             command.getOptionValueSource("timeout") === "default"
@@ -281,7 +282,14 @@ export function registerGatewayCli(program: Command) {
               : opts;
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(callOpts, command);
           const params = parseGatewayCallParams(String(opts.params ?? "{}"));
-          const result = await callGatewayReadOnlyCli(method, rpcOpts, params);
+          const abortable = isReadOnlyGatewayCliCall(method, params);
+          const reply = abortable
+            ? await callGatewayReadOnlyCliUnlessAborted(method, rpcOpts, params)
+            : { result: await callGatewayReadOnlyCli(method, rpcOpts, params) };
+          if (!reply) {
+            return;
+          }
+          const result = reply.result;
           if (rpcOpts.json) {
             defaultRuntime.writeJson(result);
             return;
@@ -345,8 +353,6 @@ export function registerGatewayCli(program: Command) {
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(opts, command);
           const days = parseDaysOption(opts.days);
           const agentId = typeof opts.agent === "string" ? opts.agent.trim() : undefined;
-          // The gateway honors agentScope only when no agentId is set, so reject the
-          // ambiguous combination here instead of silently dropping --all-agents.
           if (agentId && opts.allAgents) {
             throw new Error("Use --agent or --all-agents, not both");
           }
@@ -376,7 +382,7 @@ export function registerGatewayCli(program: Command) {
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(opts, command);
           let result: unknown;
           try {
-            result = await callGatewayReadOnlyCli("health", rpcOpts, undefined, signal);
+            result = await callGatewayReadOnlyCli("health", rpcOpts);
           } catch (error) {
             if (signal?.aborted) {
               return;
@@ -390,6 +396,7 @@ export function registerGatewayCli(program: Command) {
               timeoutMs: parseTimeoutMsWithFallback(rpcOpts.timeout, 10_000, {
                 invalidType: "error",
               }),
+              ...(rpcOpts.url ? { url: rpcOpts.url } : {}),
               token: rpcOpts.token,
               password: rpcOpts.password,
               localPortOverride: rpcOpts.localPortOverride,

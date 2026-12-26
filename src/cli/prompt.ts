@@ -4,7 +4,6 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { isYes } from "../globals.js";
 import { toErrorObject } from "../infra/errors.js";
 
-/** Signals that an interactive prompt lost stdin before a complete answer arrived. */
 export class PromptInputClosedError extends Error {
   constructor() {
     super("Prompt input closed before an answer was received.");
@@ -12,20 +11,23 @@ export class PromptInputClosedError extends Error {
   }
 }
 
-/** Prompts for yes/no input, honoring global `--yes` before opening stdin. */
-export async function promptYesNo(question: string, defaultYes = false): Promise<boolean> {
+export async function promptYesNo(
+  question: string,
+  defaultYes = false,
+  signal?: AbortSignal,
+): Promise<boolean> {
   if (isYes()) {
     return true;
   }
   const suffix = defaultYes ? " [Y/n] " : " [y/N] ";
-  const answer = normalizeLowercaseStringOrEmpty(await promptText(`${question}${suffix}`));
+  const answer = normalizeLowercaseStringOrEmpty(await promptText(`${question}${suffix}`, signal));
   if (!answer) {
     return defaultYes;
   }
   return answer.startsWith("y");
 }
 
-export function promptText(question: string): Promise<string> {
+export function promptText(question: string, signal?: AbortSignal): Promise<string> {
   const rl = readline.createInterface({ input, output });
   return new Promise<string>((resolve, reject) => {
     const finish = (complete: () => void) => {
@@ -34,9 +36,8 @@ export function promptText(question: string): Promise<string> {
     };
     const onClose = () => finish(() => reject(new PromptInputClosedError()));
 
-    // readline.question does not reject on interface close, so race it with the close event.
     rl.once("close", onClose);
-    void rl.question(question).then(
+    void rl.question(question, { signal }).then(
       (answer) => finish(() => resolve(answer)),
       (error: unknown) => finish(() => reject(toErrorObject(error, "Non-Error rejection"))),
     );

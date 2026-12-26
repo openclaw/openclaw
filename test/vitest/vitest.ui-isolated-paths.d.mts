@@ -1,2 +1,2 @@
-export const uiIsolatedTestFiles: string[];
-export function isUiIsolatedTestFile(file: string): boolean;
+export function getUiIsolatedTestFiles(cwd?: string): string[];
+export function isUiIsolatedTestFile(file: string, cwd?: string): boolean;

@@ -34,7 +34,7 @@ import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycl
 import { isSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import type { Message } from "../../llm/types.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { openOpenClawAgentSqliteWorkerStore } from "../../state/openclaw-agent-worker-store.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
 import type { BashExecutionMessage, CustomMessage } from "./messages.js";
@@ -67,7 +67,6 @@ export function appendSessionTranscriptMessage(
 export function appendSessionTranscriptMessage(
   input: TranscriptAppendInput<TranscriptAppendMessage>,
 ): Promise<SessionTranscriptAppendResult<TranscriptAppendMessage>>;
-/** The existing session domain owns the transaction; only committed facts return to its caller. */
 export async function appendSessionTranscriptMessage(
   input: TranscriptAppendInput<TranscriptAppendMessage>,
 ): Promise<SessionTranscriptAppendResult<TranscriptAppendMessage>> {
@@ -162,6 +161,7 @@ async function appendOwnedActorTranscriptMessage(
       toolUsageRecorder,
       toolResult: false,
       message: prepared.persistedMessage,
+      preparedMessage: prepared.persistedMessage,
       assertCurrent,
       append: {
         kind: "message",
@@ -197,7 +197,6 @@ async function appendOwnedActorTranscriptMessage(
   }
 }
 
-/** Released unbound SDK calls retain their native metadata adapter. */
 async function appendUnboundSdkTranscriptMessage(
   input: TranscriptAppendInput<TranscriptAppendMessage> & { candidate: SessionStoreReadCandidate },
   prepared: PreparedTranscriptMessage,
@@ -215,7 +214,7 @@ async function appendUnboundSdkTranscriptMessage(
     undefined,
     prepared.persistedMessage,
   );
-  const execution = captureOpenClawAgentDatabaseExecution(options);
+  const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
   const publication = createSessionManagerPublicationHooks({
     agentId: input.target.agentId,
     storePath: execution.path,
@@ -241,8 +240,8 @@ async function appendUnboundSdkTranscriptMessage(
         observeAdmission: publication.observeAdmission,
       },
     );
-    await worker.run(async (scope) => {
-      const reply = await scope.execute({
+    const reply = await worker.execute(
+      {
         type: "session.transcript.appendMessage",
         input: {
           scope: { ...writeTarget, storePath: execution.path },
@@ -250,20 +249,21 @@ async function appendUnboundSdkTranscriptMessage(
           cwd: input.cwd,
           ...admission.control,
         },
+      },
+      assertCurrent,
+    );
+    if (!reply.ok) {
+      throw new SessionTranscriptWriterClaimReboundError(reply.refusal);
+    }
+    committed = readCommittedMessage(reply.value, prepared);
+    admission.publish(reply.value.pendingInputReceipt);
+    assertCurrent();
+    if (reply.value.projectionNeedsReconcile) {
+      startSessionTranscriptIndexReconcile({
+        ...options,
+        preferredSessionId: input.target.sessionId,
       });
-      if (!reply.ok) {
-        throw new SessionTranscriptWriterClaimReboundError(reply.refusal);
-      }
-      committed = readCommittedMessage(reply.value, prepared);
-      admission.publish(reply.value.pendingInputReceipt);
-      assertCurrent();
-      if (reply.value.projectionNeedsReconcile) {
-        startSessionTranscriptIndexReconcile({
-          ...options,
-          preferredSessionId: input.target.sessionId,
-        });
-      }
-    }, assertCurrent);
+    }
   } catch (error) {
     failures.push(error);
   } finally {

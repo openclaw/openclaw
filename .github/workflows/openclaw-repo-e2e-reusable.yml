@@ -66,6 +66,7 @@ env:
 
 jobs:
   build:
+    cache-mode: read
     name: Build repo E2E (${{ inputs.build_profile }})
     runs-on: &linux_runner_xlarge >-
       ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
@@ -76,6 +77,7 @@ jobs:
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       artifact_run_id: ${{ github.run_id }}
+      ui_overflow: ${{ steps.ui_overflow.outputs.enabled }}
     steps:
       - &checkout_target
         name: Checkout selected ref
@@ -83,6 +85,19 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 1
+      - name: Detect FRV UI overflow support
+        id: ui_overflow
+        if: >-
+          github.workflow == 'OpenClaw Release Checks' &&
+          startsWith(github.event.inputs.dispatch_id, 'full-release-validation-') &&
+          endsWith(github.event.inputs.dispatch_id, '-release-checks-independent') &&
+          inputs.build_profile == 'ciArtifacts' && !inputs.requires_sandbox_image
+        shell: bash
+        run: |
+          if git grep -Fq 'process.env.OPENCLAW_FRV_UI_E2E_OVERFLOW' HEAD -- test/vitest/vitest.ui-e2e.sequencer.ts; then
+            echo 'enabled=1' >> "$GITHUB_OUTPUT"
+          fi
+
       - &checkout_harness
         name: Checkout trusted artifact harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,6 +110,7 @@ jobs:
           # The native artifact entrypoint imports the shared private-plugin policy.
           sparse-checkout: |
             /.github/actions/setup-playwright-chromium/
+            /.github/actions/setup-playwright-webkit/
             /package.json
             /scripts/
             /src/shared/non-packaged-plugin-dirs.ts
@@ -103,7 +119,7 @@ jobs:
         uses: ./.github/actions/setup-node-env
         with:
           cache-mode: restore
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "true"
           build-all-cache-scope: full
       - name: Build dist for repo E2E
@@ -149,7 +165,7 @@ jobs:
         uses: ./.github/actions/setup-node-env
         with:
           cache-mode: restore
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "true"
           native-secret-service: ${{ startsWith(matrix.command, 'pnpm test:e2e:gateway') && 'true' || 'false' }}
       - name: Download repo E2E build
@@ -164,12 +180,22 @@ jobs:
           BUILD_PROFILE: ${{ inputs.build_profile }}
         run: node .release-harness/scripts/repo-e2e-artifacts.mts restore "$RUNNER_TEMP/repo-e2e-build" "$BUILD_PROFILE"
       - name: Install Playwright Chromium
+        timeout-minutes: 15
         uses: ./.release-harness/.github/actions/setup-playwright-chromium
         with:
           cache-mode: restore
       - name: Install Playwright WebKit for Control UI E2E
         if: startsWith(matrix.command, 'pnpm test:ui:e2e')
-        run: pnpm --dir ui exec playwright install --with-deps webkit
+        uses: ./.release-harness/.github/actions/setup-playwright-webkit
+      - name: Install media tools for Control UI E2E
+        if: startsWith(matrix.command, 'pnpm test:ui:e2e')
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f ui/src/e2e/chat-video-original.real-gateway.e2e.test.ts ]]; then
+            bash .release-harness/scripts/ci-install-ui-media.sh
+          fi
       - name: Build sandbox image
         if: inputs.requires_sandbox_image
         run: scripts/sandbox-setup.sh
@@ -190,11 +216,17 @@ jobs:
           "$bun_dir/bun" --version
           "$bun_dir/bun" --revision
           echo "$bun_dir" >> "$GITHUB_PATH"
+
       - name: Run repo E2E suite
-        env:
+        id: run_suite
+        env: &repo_e2e_env
+          OPENCLAW_FRV_UI_E2E_OVERFLOW: ${{ needs.build.outputs.ui_overflow }}
           OPENCLAW_VITEST_RUNTIME: ${{ inputs.test_runtime }}
           OPENCLAW_E2E_WORKERS: "2"
           OPENCLAW_E2E_USE_PREBUILT_DIST: "1"
+          # Reuse only deployment fixtures; retain every ordinary UI shard file.
+          OPENCLAW_UI_E2E_DEPLOYMENT_ARTIFACT_ROOT: ${{ github.workspace }}/dist/control-ui
+          OPENCLAW_UI_E2E_DIAGNOSTIC_DIR: .artifacts/control-ui-e2e-timeouts/repo-e2e-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}
           TARGET_REQUIRED_SCRIPT: ${{ matrix.target_script || '' }}
         run: |
           set -euo pipefail
@@ -210,6 +242,25 @@ jobs:
             exit 0
           fi
           ${{ matrix.command }}
+
+      - name: Run FRV UI overflow
+        if: >-
+          !cancelled() && needs.build.outputs.ui_overflow == '1' &&
+          matrix.target_script == 'test:e2e:agent-plugin-gateway' &&
+          (steps.run_suite.outcome == 'success' || steps.run_suite.outcome == 'failure')
+        env: *repo_e2e_env
+        run: pnpm test:ui:e2e --shard=5/5
+
+      - name: Upload public repo E2E timeout diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repo-e2e-timeout-${{ strategy.job-index }}-${{ github.run_attempt }}
+          # Raw diagnostics and screenshots remain private.
+          path: .artifacts/control-ui-e2e-timeouts/repo-e2e-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}/failure-*/failure.public.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
 
       # This fixture uses synthetic documents and a mocked Gateway; exclude other UI artifacts.
       - name: Upload synthetic widget prompt failure evidence

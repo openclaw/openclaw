@@ -1,0 +1,177 @@
+import AppKit
+import AuthenticationServices
+import CryptoKit
+import Foundation
+import OpenClawKit
+
+/// Where this build signs in and finds claws. The issuer and client id only authenticate the person
+/// to Discovery; claw access always comes from an owner approval, the recovery kit or an invite.
+struct MacOpenClawIDConfiguration: Equatable {
+    static let callbackScheme = "ai.openclaw.mac"
+    static let redirectURI = "ai.openclaw.mac:/oauth/callback"
+    static let stagingIssuer = "https://openclaw-id-staging.services-91b.workers.dev/api/auth"
+    static let stagingClientID = "DulSrXtaYtPaLEnzEyHGuAHpVNWmaNbf"
+    static let stagingDiscovery = "https://openclaw-discovery-staging.services-91b.workers.dev"
+
+    static let stagingRelay = "https://relay.staging.crabd.xyz/"
+
+    let issuer: URL
+    let clientID: String
+    let discoveryOrigin: URL
+    var relayURL = URL(string: Self.stagingRelay)!
+
+    static func current(info: [String: Any] = Bundle.main.infoDictionary ?? [:]) -> Self? {
+        let value = { (key: String, fallback: String) in (info[key] as? String) ?? fallback }
+        let clientID = value("OpenClawIDClientID", Self.stagingClientID).trimmingCharacters(in: .whitespaces)
+        guard !clientID.isEmpty,
+              let issuer = URL(string: value("OpenClawIDIssuer", Self.stagingIssuer)), issuer.scheme == "https",
+              let discovery = try? OpenClawIDNodeEnrollmentLink.discoveryOrigin(
+                  value("OpenClawIDDiscoveryURL", Self.stagingDiscovery)),
+              let relay = try? OpenClawIDNodeEnrollmentLink.discoveryOrigin(
+                  value("OpenClawIDRelayURL", Self.stagingRelay))
+        else { return nil }
+        return .init(issuer: issuer, clientID: clientID, discoveryOrigin: discovery, relayURL: relay)
+    }
+}
+
+enum MacOpenClawIDSignInError: Error, Equatable {
+    case cancelled, stateMismatch, issuerMismatch, refused, malformed
+}
+
+/// Native OpenClaw ID sign-in: ASWebAuthenticationSession with PKCE S256 and a state check against
+/// the issuer's authorization endpoint. Returns the ID token, which is only exchanged for a
+/// Discovery account session and never stored, and the refresh token that renews that session.
+@MainActor
+final class MacOpenClawIDSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
+    private let configuration: MacOpenClawIDConfiguration
+    private let http: any OpenClawIDNodeEnrollmentHTTP
+    private var session: ASWebAuthenticationSession?
+
+    init(
+        configuration: MacOpenClawIDConfiguration,
+        http: any OpenClawIDNodeEnrollmentHTTP = OpenClawIDNodeEnrollmentURLSession())
+    {
+        self.configuration = configuration
+        self.http = http
+    }
+
+    func cancel() {
+        self.session?.cancel()
+        self.session = nil
+    }
+
+    private var issuer: OpenClawIDIssuer {
+        .init(issuer: self.configuration.issuer, clientID: self.configuration.clientID, http: self.http)
+    }
+
+    func signIn(freshLogin: Bool = false) async throws -> OpenClawIDIssuerTokens {
+        let issuer = self.issuer
+        let metadata = try await issuer.metadata()
+        let verifier = Self.base64URL(Self.random(32))
+        let state = Self.base64URL(Self.random(16))
+        let nonce = Self.base64URL(Self.random(16))
+        let authorize = try self.authorizationURL(
+            endpoint: metadata.authorization, verifier: verifier, state: state, nonce: nonce, freshLogin: freshLogin)
+        let callback = try await self.authenticate(authorize)
+        let code = try Self.code(from: callback, state: state, issuer: self.configuration.issuer)
+        let tokens = try await issuer.exchange(
+            code: code,
+            verifier: verifier,
+            redirectURI: MacOpenClawIDConfiguration.redirectURI,
+            endpoint: metadata.token)
+        guard Self.nonce(of: tokens.idToken) == nonce else { throw MacOpenClawIDSignInError.stateMismatch }
+        return tokens
+    }
+
+    /// A fresh login asks the issuer to authenticate again rather than reuse its browser session.
+    /// `offline_access` asks for the refresh token that renews the Discovery session.
+    func authorizationURL(
+        endpoint: URL,
+        verifier: String,
+        state: String,
+        nonce: String,
+        freshLogin: Bool) throws -> URL
+    {
+        guard var url = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
+            throw MacOpenClawIDSignInError.malformed
+        }
+        url.queryItems = [
+            .init(name: "response_type", value: "code"),
+            .init(name: "client_id", value: self.configuration.clientID),
+            .init(name: "redirect_uri", value: MacOpenClawIDConfiguration.redirectURI),
+            .init(name: "scope", value: "openid profile email offline_access"),
+            .init(name: "state", value: state),
+            .init(name: "nonce", value: nonce),
+            .init(name: "code_challenge", value: Self.base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))),
+            .init(name: "code_challenge_method", value: "S256"),
+        ]
+        if freshLogin { url.queryItems?.append(.init(name: "prompt", value: "login")) }
+        guard let authorize = url.url else { throw MacOpenClawIDSignInError.malformed }
+        return authorize
+    }
+
+    /// Checks the callback's path, state and (RFC 9207) issuer, and returns the authorization code.
+    static func code(from callback: URL, state: String, issuer: URL) throws -> String {
+        guard let parts = URLComponents(url: callback, resolvingAgainstBaseURL: false),
+              parts.scheme == MacOpenClawIDConfiguration.callbackScheme, parts.path == "/oauth/callback"
+        else { throw MacOpenClawIDSignInError.malformed }
+        let pairs = (parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }
+        let items = Dictionary(pairs, uniquingKeysWith: { first, _ in first })
+        guard items["state"] == state else { throw MacOpenClawIDSignInError.stateMismatch }
+        if let iss = items["iss"], iss != issuer.absoluteString { throw MacOpenClawIDSignInError.issuerMismatch }
+        if items["error"] != nil { throw MacOpenClawIDSignInError.refused }
+        guard let code = items["code"], !code.isEmpty else { throw MacOpenClawIDSignInError.malformed }
+        return code
+    }
+
+    /// The token's `nonce` claim, read without verification: Discovery verifies the token itself.
+    static func nonce(of idToken: String) -> String? {
+        let parts = idToken.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var text = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        text += String(repeating: "=", count: (4 - text.count % 4) % 4)
+        guard let data = Data(base64Encoded: text),
+              let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return claims["nonce"] as? String
+    }
+
+    private func authenticate(_ url: URL) async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            let session = ASWebAuthenticationSession(
+                url: url, callbackURLScheme: MacOpenClawIDConfiguration.callbackScheme)
+            { @Sendable callback, error in
+                // AuthenticationServices calls this on its XPC reply queue, so it must not inherit
+                // this class's main-actor isolation; it only resumes the continuation.
+                if let callback {
+                    continuation.resume(returning: callback)
+                } else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
+                    continuation.resume(throwing: MacOpenClawIDSignInError.cancelled)
+                } else {
+                    continuation.resume(throwing: MacOpenClawIDSignInError.refused)
+                }
+            }
+            session.presentationContextProvider = self
+            self.session = session
+            guard session.start() else {
+                self.session = nil
+                continuation.resume(throwing: MacOpenClawIDSignInError.refused)
+                return
+            }
+        }
+    }
+
+    nonisolated func presentationAnchor(for _: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        MainActor.assumeIsolated { NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor() }
+    }
+
+    private static func random(_ count: Int) -> Data {
+        var bytes = Data(count: count)
+        _ = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, count, $0.baseAddress!) }
+        return bytes
+    }
+
+    static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+}

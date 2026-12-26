@@ -38,6 +38,7 @@ import {
   type SessionTranscriptTurnExpectedState,
   type TranscriptEntryAnchor,
 } from "./session-accessor.js";
+import { readTranscriptEventMessage } from "./session-accessor.sqlite-read.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope.js";
 import type {
   LatestTranscriptAssistantText,
@@ -52,6 +53,7 @@ import { withSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.j
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { readLatestTranscriptAssistantTextAsync } from "./session-transcript-assistant-read.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
+import { findTranscriptEvent } from "./session-transcript-match.js";
 import type {
   SessionLifecycleRevisionExpectation,
   SessionTranscriptTurnLifecyclePatch,
@@ -113,6 +115,7 @@ type InternalSessionTranscriptDeliveryMirror =
       kind: typeof CRON_DIRECT_DELIVERY_CONTEXT_KIND;
     }
   | PluginNotice
+  | (Pick<ModelFallbackNotice, "kind" | "runId"> & { phase: "retry" | "speed" })
   | ModelFallbackNotice;
 
 export type SessionTranscriptAssistantMessage = Parameters<SessionManager["appendMessage"]>[0] & {
@@ -183,9 +186,9 @@ export function readRecentUserAssistantTextForSession(
   return readRecentUserAssistantTurnsForSession(params, false);
 }
 
-/** Internal channel reconciliation projection; the SDK reader above stays text-only. */
 export async function readRecentUserAssistantTurnsForSession(
-  params: ReadRecentSessionConversationTextParams,
+  params: ReadRecentSessionConversationTextParams &
+    Pick<ReadRecentSessionConversationTurnOptions, "candidateMessageIds">,
   includeTurnIdentity = true,
 ): Promise<SessionRecentConversationTurn[]> {
   const sessionKey = params.sessionKey.trim();
@@ -276,15 +279,14 @@ type SessionTranscriptAssistantAppendOptions = {
   eventId?: string;
   idempotencyKey?: string;
   runId?: string;
-  /** Optional override for store path (mostly for tests). */
   storePath?: string;
   updateMode?: SessionTranscriptUpdateMode;
   config?: OpenClawConfig;
   beforeMessageWrite?: AssistantBeforeMessageWrite;
   assertCurrent?: () => void;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
+  prepareDisplayContent?: () => Promise<Array<Record<string, unknown>> | undefined>;
   contextFreeCommand?: true;
-  /** Delivered command exchanges are replayable conversation, not delivery bookkeeping. */
   command?: { text: string; idempotencyKey: string };
 };
 
@@ -428,7 +430,9 @@ async function appendExactAssistantMessageWithSource(
     return {
       ok: false,
       code: "session-rebound",
-      reason: `session rebound for sessionKey: ${sessionKey}`,
+      reason: entry
+        ? `session rebound for sessionKey: ${sessionKey}`
+        : `session-entry-missing for sessionKey: ${sessionKey}`,
     };
   }
   if (!entry && params.command) {
@@ -489,14 +493,14 @@ async function appendExactAssistantMessageWithSource(
     sessionKey: normalizedKey,
     storePath,
   };
-  if (isRedundantDeliveryMirror(params.message) && !explicitIdempotencyKey) {
-    // Reconciliation needs the writer queue. Wait before entering it, then
-    // read the current projected tail again inside the guarded append.
+  if (
+    isRedundantDeliveryMirror(params.message) &&
+    !explicitIdempotencyKey &&
+    !params.prepareDisplayContent
+  ) {
     await waitForSessionTranscriptProjection(target);
   }
   let equivalentAssistant: { messageId: string; assertCurrent: () => void } | undefined;
-  // Keyed mirrors use strict replay identity; text-only suppression must not
-  // hide conflicting media or collapse distinct source messages.
   const turn = await persistSessionTranscriptTurn(target, {
     assertCurrent: params.assertCurrent,
     cwd: entry.spawnedCwd,
@@ -515,6 +519,7 @@ async function appendExactAssistantMessageWithSource(
     ...(params.runId ? { runId: params.runId } : {}),
     updateMode: params.updateMode ?? "inline",
     onMessageCommitted: params.onMessageCommitted,
+    publishWhen: params.prepareDisplayContent ? "always" : undefined,
     touchSessionEntry: true,
     messages: [
       ...(params.command
@@ -553,7 +558,9 @@ async function appendExactAssistantMessageWithSource(
           : {}),
         shouldAppend: async (appendTarget) => {
           const messageId =
-            isRedundantDeliveryMirror(params.message) && !explicitIdempotencyKey
+            isRedundantDeliveryMirror(params.message) &&
+            !explicitIdempotencyKey &&
+            !params.prepareDisplayContent
               ? await findLatestEquivalentAssistantMessageId(
                   appendTarget,
                   preparedUnkeyedMessage as SessionTranscriptAssistantMessage,
@@ -562,6 +569,24 @@ async function appendExactAssistantMessageWithSource(
           equivalentAssistant = messageId
             ? { messageId, assertCurrent: captureOwnedTranscriptWriteAssertion(appendTarget) }
             : undefined;
+          if (!equivalentAssistant && params.prepareDisplayContent) {
+            const prior = explicitIdempotencyKey
+              ? await findTranscriptEvent(
+                  { ...appendTarget, sessionId: target.sessionId },
+                  { kind: "idempotency", key: explicitIdempotencyKey },
+                )
+              : undefined;
+            const displayContent = prior
+              ? asOptionalRecord(readTranscriptEventMessage(prior.event))?.[
+                  ASSISTANT_DISPLAY_CONTENT_FIELD
+                ]
+              : await params.prepareDisplayContent();
+            if (displayContent) {
+              Object.assign(preparedUnkeyedMessage, {
+                [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent,
+              });
+            }
+          }
           return !equivalentAssistant;
         },
       },
@@ -655,7 +680,6 @@ async function readLatestVisibleTranscriptMessage(scope: {
     };
   } catch (error) {
     rethrowIncognitoSessionError(error);
-    // Mirror deduplication remains best-effort when transcript reads are unavailable.
     return undefined;
   }
 }

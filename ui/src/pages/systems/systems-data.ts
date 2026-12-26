@@ -4,7 +4,6 @@ import type {
   SystemInfoResult,
 } from "@openclaw/gateway-protocol";
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
-import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 export type SystemsInventory = {
   environments: EnvironmentSummary[];
@@ -14,20 +13,12 @@ export type SystemsInventory = {
   errors: { nodes?: string; systemInfo?: string };
 };
 
-type SystemsSessionRelation = {
-  // These are recorded bindings, not proof that a model turn ran on the host.
-  kind: "placement" | "retained-placement" | "runner" | "exec-binding" | "gateway";
-  session: GatewaySessionRow;
-};
-
 export type SystemsInventoryRow = {
   environment: EnvironmentSummary;
   node?: NodeListNode;
   gatewaySystemInfo?: SystemInfoResult;
-  sessions: SystemsSessionRelation[];
 };
 
-/** The page owner schedules and publishes this canonical membership read. */
 export async function loadSystemsInventory(
   gateway: ApplicationGateway,
   options: { signal?: AbortSignal },
@@ -36,7 +27,6 @@ export async function loadSystemsInventory(
   if (!client) {
     return undefined;
   }
-  // Only this list owns membership. Optional measurements load independently in the page owner.
   const inventory = await client.request<EnvironmentsListResult>(
     "environments.list",
     { includeDesktopSetup: true },
@@ -51,58 +41,20 @@ export async function loadSystemsInventory(
   };
 }
 
-/** Join only exact Gateway identities; desktop capability never determines row membership. */
-export function projectSystemsInventory(
-  inventory: SystemsInventory,
-  sessions: readonly GatewaySessionRow[],
-): SystemsInventoryRow[] {
-  const relations = new Map<string, SystemsSessionRelation[]>();
-  const add = (id: string, kind: SystemsSessionRelation["kind"], session: GatewaySessionRow) => {
-    const existing = relations.get(id) ?? [];
-    existing.push({ kind, session });
-    relations.set(id, existing);
-  };
-  for (const session of sessions) {
-    const placement = session.placement;
-    if (placement && placement.state !== "local") {
-      if (placement.state === "requested") {
-        continue;
-      }
-      if (placement.environmentId) {
-        add(
-          placement.environmentId,
-          placement.state === "reclaimed" || placement.state === "failed"
-            ? "retained-placement"
-            : "placement",
-          session,
-        );
-      }
-      if (placement.state === "active" && placement.runner?.deviceId) {
-        add(`node:${placement.runner.deviceId}`, "runner", session);
-      }
-      continue;
-    }
-    const execNode = session.execNode?.trim();
-    add(execNode ? `node:${execNode}` : "gateway", execNode ? "exec-binding" : "gateway", session);
-  }
+export function projectSystemsInventory(inventory: SystemsInventory): SystemsInventoryRow[] {
   return projectSystemsTelemetry(
     inventory.environments
       .filter((environment) => {
-        // Terminal worker records remain in Gateway history after their machine is gone.
         return (
           environment.type !== "worker" ||
           (environment.worker?.state !== "destroyed" && environment.worker?.state !== "failed")
         );
       })
-      .map((environment) => ({
-        environment,
-        sessions: relations.get(environment.id) ?? [],
-      })),
+      .map((environment) => ({ environment })),
     inventory,
   );
 }
 
-/** Measurements enrich existing membership and relationships without rebuilding them. */
 export function projectSystemsTelemetry(
   rows: readonly SystemsInventoryRow[],
   patch: Partial<Pick<SystemsInventory, "nodes" | "gatewaySystemInfo">>,

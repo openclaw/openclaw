@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { ClawHubTrustErrorCode } from "../infra/clawhub-install-trust.js";
@@ -22,7 +21,7 @@ import {
   expectedIntegrityForUpdate,
   readInstalledPackageVersion,
 } from "../infra/package-update-utils.js";
-import type { UpdateChannel } from "../infra/update-channels.js";
+import { selectNpmChannelVersion, type UpdateChannel } from "../infra/update-channels.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import type { PluginCapabilityConsentHandler } from "./capability-consent.js";
 import type { ExternalizedBundledPluginBridge } from "./externalized-bundled-plugins.js";
@@ -35,15 +34,12 @@ import {
 import type { InstallSafetyOverrides } from "./install-security-scan.types.js";
 import type { PluginInstallArtifactConsentHandler } from "./install-types.js";
 import type { OperatorManagedPluginUpdate } from "./installed-plugin-package-ownership.js";
-import { checkMinHostVersion } from "./min-host-version.js";
 import * as officialInstallRecords from "./official-external-install-records.js";
 import {
   getOfficialExternalPluginCatalogEntry,
   resolveOfficialExternalPluginInstall,
 } from "./official-external-plugin-catalog.js";
-import { satisfiesPluginApiRange, resolvePackagePluginApiRange } from "./package-compat.js";
 
-/** Logger surface used by plugin update flows. */
 export type PluginUpdateLogger = {
   info?: (message: string) => void;
   warn?: (message: string) => void;
@@ -51,7 +47,6 @@ export type PluginUpdateLogger = {
   terminalLinks?: boolean;
 };
 
-/** The staged artifact, including compatibility fallback, must stay on the stable core line. */
 export function createStablePluginUpdateVersionPolicy(params: {
   pluginId: string;
   currentVersion?: string;
@@ -161,7 +156,6 @@ export type UpdateInstalledPluginsParams = {
   syncOfficialPluginInstalls?: boolean;
   retainOnUnavailable?: boolean;
   timeoutMs?: number;
-  /** Null removes the forward-work deadline while metadata remains bounded. */
   workTimeoutMs?: number | null;
   dryRun?: boolean;
   updateChannel?: UpdateChannel;
@@ -170,12 +164,12 @@ export type UpdateInstalledPluginsParams = {
   versionBoundPluginIds?: ReadonlySet<string>;
   onInstallPolicyWarning?: InstallSafetyOverrides["onInstallPolicyWarning"];
   specOverrides?: Record<string, string>;
-  /** Prepared package targets that preserve the recorded update selector. */
   npmInstallSpecOverrides?: Record<string, string>;
   onIntegrityDrift?: (params: PluginUpdateIntegrityDriftParams) => boolean | Promise<boolean>;
   onCapabilityConsent?: PluginCapabilityConsentHandler;
   beforePersistentEffect?: () => void | Promise<void>;
   packagePluginIds?: Readonly<Record<string, readonly string[]>>;
+  signal?: AbortSignal;
 };
 
 export type UpdatablePluginInstallRecord = PluginInstallRecord & {
@@ -193,7 +187,6 @@ export function isPluginInstallRecordUpdateSource(
   );
 }
 
-/** Return whether update identity compatibility can migrate an unscoped install key. */
 export function pluginInstallRecordMayMigrateConfigId(params: {
   pluginId: string;
   record: PluginInstallRecord | undefined;
@@ -203,8 +196,6 @@ export function pluginInstallRecordMayMigrateConfigId(params: {
     return false;
   }
   if (params.record?.source !== "npm") {
-    // Generic package/archive installers can resolve an unscoped tracked key
-    // to a scoped package id; the exact package identity is unavailable preflight.
     return !params.pluginId.includes("/");
   }
   const packageName =
@@ -312,8 +303,6 @@ export async function resolveNewerExactPinnedNpmDefaultLine(params: {
   if (!params.currentVersion || !params.probeNpmVersion || !params.recordedSpec) {
     return undefined;
   }
-  // Core alignment can produce an exact install target without changing user intent.
-  // Only the recorded selector owns pin diagnostics.
   const packageName = resolveNpmSpecPackageName(params.recordedSpec);
   const exactVersion = resolveExactNpmSpecVersion(params.recordedSpec);
   const probeNpmVersion = normalizeExactSemverVersion(params.probeNpmVersion);
@@ -382,51 +371,17 @@ export async function resolveNewerExactPinnedClawHubDefaultLine(params: {
   if (detail.package.tags?.[parsed.version] != null) {
     return undefined;
   }
-  const betaVersion = detail.package.tags?.beta;
-  const registryLine = params.updateChannel === "beta" && betaVersion ? "beta" : "latest";
-  const version = registryLine === "beta" ? betaVersion : resolveLatestVersionFromPackage(detail);
+  const latest = { version: resolveLatestVersionFromPackage(detail) };
+  const selected =
+    params.updateChannel === "beta"
+      ? selectNpmChannelVersion({ version: detail.package.tags?.beta ?? null }, latest)
+      : latest;
+  const { version } = selected;
   if (!version || comparePackageUpdateVersions(version, params.currentVersion) <= 0) {
     return undefined;
   }
+  const registryLine = selected === latest ? "latest" : "beta";
   return { packageName: parsed.name, registryLine, version };
-}
-
-export function isNpmMetadataCompatibleWithCurrentHost(
-  metadata: NpmSpecResolution,
-  options: { hostVersion?: string; allowLegacyBareSemver?: boolean } = {},
-): boolean {
-  const hostVersion = options.hostVersion ?? resolveCompatibilityHostVersion();
-  const installMetadata = metadata.packageOpenClaw?.install;
-  const minHostVersionCheck = checkMinHostVersion({
-    currentVersion: hostVersion,
-    minHostVersion: isRecord(installMetadata) ? installMetadata.minHostVersion : undefined,
-    allowLegacyBareSemver: options.allowLegacyBareSemver,
-  });
-  if (!minHostVersionCheck.ok) {
-    return false;
-  }
-  const pluginApiRangeCheck = resolvePackagePluginApiRange(metadata.packageOpenClaw);
-  if (!pluginApiRangeCheck.ok) {
-    return false;
-  }
-  const pluginApiRange = pluginApiRangeCheck.range;
-  if (!pluginApiRange) {
-    return true;
-  }
-  return satisfiesPluginApiRange(hostVersion, pluginApiRange);
-}
-
-export function formatChannelFallbackOutcomeSuffix(params: {
-  fallbackLabel: string | undefined;
-  fallbackSpec: string | undefined;
-  verb: "used" | "would use";
-  channel: "stable" | "beta";
-}): string {
-  if (!params.fallbackSpec) {
-    return "";
-  }
-  const target = params.fallbackLabel ?? `${params.channel} target`;
-  return ` (warning: ${params.channel} channel fallback ${params.verb} ${params.fallbackSpec} because ${target} could not be used).`;
 }
 
 export function resolveNpmSpecPackageName(spec: string | undefined): string | undefined {
@@ -466,7 +421,6 @@ export function isTrustedSourceLinkedOfficialBridgeNpmInstall(params: {
   return Boolean(officialPackageName && requestedPackageName === officialPackageName);
 }
 
-/** Older managed releases resume the catalog's update policy after a successful update. */
 function resolveUnpinnedOfficialReleaseSpec(params: {
   spec?: string;
   officialSpec?: string;
@@ -489,7 +443,6 @@ function resolveUnpinnedOfficialReleaseSpec(params: {
   return order !== null && order <= 0 ? official.raw : undefined;
 }
 
-/** Apply selector and release-pin policy before automatic cohort targets. */
 export function resolveNpmUpdateTarget(params: {
   record: PluginInstallRecord;
   trustedOfficialInstall?: ReturnType<
@@ -545,7 +498,7 @@ export function resolveNpmUpdateTarget(params: {
   };
 }
 
-export function resolveClawHubUpdateSpecs(params: {
+export async function resolveClawHubUpdateSpecs(params: {
   record: PluginInstallRecord;
   officialSpec?: string;
   officialSpecOverride?: string;
@@ -553,13 +506,13 @@ export function resolveClawHubUpdateSpecs(params: {
   officialPackageName?: string;
   coreVersion?: string;
   versionBoundToCore?: boolean;
-}): {
+  timeoutMs?: number;
+}): Promise<{
   installSpec?: string;
   recordSpec?: string;
   fallbackSpec?: string;
-  fallbackLabel?: string;
   minimumStableVersion?: string;
-} {
+}> {
   const clawhubPackage =
     params.record.clawhubPackage ??
     parseClawHubPluginSpec(params.record.spec ?? "")?.name ??
@@ -592,6 +545,8 @@ export function resolveClawHubUpdateSpecs(params: {
   return resolveClawHubInstallSpecsForUpdateChannel({
     spec: stableSpec || unpinnedSpec ? `clawhub:${stableSpec ?? unpinnedSpec}` : recordSpec,
     updateChannel: params.updateChannel,
+    baseUrl: params.record.clawhubUrl,
+    timeoutMs: params.timeoutMs,
     officialPackageName: params.officialPackageName,
     coreVersion: params.coreVersion ?? (stableSpec ? resolveCompatibilityHostVersion() : undefined),
     versionBoundToCore: params.versionBoundToCore,
@@ -599,7 +554,6 @@ export function resolveClawHubUpdateSpecs(params: {
   });
 }
 
-/** Only a catalog-declared alternate may satisfy an implicit exact ClawHub target. */
 export function resolveClawHubNpmUpdateFallback(
   officialInstall: ReturnType<
     typeof officialInstallRecords.resolveTrustedSourceLinkedOfficialClawHubInstall
@@ -629,7 +583,6 @@ export function resolveClawHubNpmUpdateFallback(
   };
 }
 
-/** Identity matching permits id/path cleanup, never an implicit registry-source switch. */
 export function isBridgeRegistryInstall(
   bridge: ExternalizedBundledPluginBridge,
   record: PluginInstallRecord,

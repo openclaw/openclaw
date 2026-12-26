@@ -40,15 +40,14 @@ export async function waitForGatewayHealthyListener(params: {
   const configuredProbe = createConfiguredGatewayLocalProbe(probeContext.config);
 
   let attempt = 0;
+  let port = params.port;
   let expectedListenerPid: number | undefined;
   if (previousLockIdentity) {
     const waitIndefinitelyForPreviousOwner = params.waitIndefinitelyForPreviousOwner === true;
     let attemptsUsed = 0;
     let previousOwnerReleased = false;
     for (;;) {
-      // An accepted interrupt stops the wait; the root signal owner records the exit status.
       params.signal?.throwIfAborted();
-      // A failed inspection is not evidence that the previous owner released its lock.
       const currentLockIdentity = await readActiveGatewayLockIdentity({ env: params.env }).catch(
         () => null,
       );
@@ -70,6 +69,7 @@ export async function waitForGatewayHealthyListener(params: {
         !isSameGatewayLockIdentity(previousLockIdentity, currentLockIdentity)
       ) {
         attempt = attemptsUsed;
+        port = currentLockIdentity.port;
         expectedListenerPid = currentLockIdentity.pid;
         break;
       }
@@ -95,21 +95,32 @@ export async function waitForGatewayHealthyListener(params: {
   }
 
   for (;;) {
-    // An accepted interrupt stops the wait; the root signal owner records the exit status.
     params.signal?.throwIfAborted();
     const snapshot = await inspectGatewayPortHealth({
-      port: params.port,
+      port,
       auth: probeContext.auth,
       config: probeContext.config,
       configuredProbe,
       expectedListenerPid,
+      requireVerifiedListener: port !== params.port,
       signal: params.signal,
     });
-    // Inspection runs an in-flight probe; an interrupt during it must not report health.
     params.signal?.throwIfAborted();
     if (!snapshot.healthy && attempt < attempts) {
       attempt += 1;
       await sleep(delayMs, params.signal);
+      if (previousLockIdentity) {
+        const currentLockIdentity = await readActiveGatewayLockIdentity({ env: params.env }).catch(
+          () => null,
+        );
+        if (
+          currentLockIdentity &&
+          !isSameGatewayLockIdentity(previousLockIdentity, currentLockIdentity)
+        ) {
+          port = currentLockIdentity.port;
+          expectedListenerPid = currentLockIdentity.pid;
+        }
+      }
       continue;
     }
     return snapshot;

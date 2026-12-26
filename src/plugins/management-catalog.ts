@@ -1,4 +1,3 @@
-// Prepares presentation-only catalog facts and owns their metadata-scoped cache.
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { PluginCatalogEntry } from "../../packages/gateway-protocol/src/schema/plugins.js";
@@ -12,7 +11,9 @@ import {
 } from "../infra/clawhub-plugin-catalog.js";
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
+import { normalizeCatalogIconUrl } from "./catalog-icon-registry.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
+import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import { createInstalledPluginOwnershipResolver } from "./installed-plugin-package-ownership.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
@@ -39,10 +40,40 @@ import {
   withPluginCache,
 } from "./plugin-cache.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
+import { resolveManifestProviderAuthChoices } from "./provider-auth-choices.js";
+import { listRecommendedToolInstalls } from "./recommended-tool-installs.js";
+
+export function resolveManagedSetupCatalogIconUrl(params: {
+  config: OpenClawConfig;
+  iconUrl: string;
+}): string | undefined {
+  const requested = normalizeCatalogIconUrl(normalizeOptionalString(params.iconUrl) ?? "");
+  if (!requested) {
+    return undefined;
+  }
+  const allowedUrls = [
+    ...resolveManifestProviderAuthChoices({
+      config: params.config,
+      includeUntrustedWorkspacePlugins: false,
+      includeWorkspacePlugins: false,
+    }).map((choice) => choice.icon),
+    ...listRecommendedToolInstalls().map((install) => install.icon),
+  ];
+  return allowedUrls.some(
+    (iconUrl) => normalizeCatalogIconUrl(normalizeOptionalString(iconUrl) ?? "") === requested,
+  )
+    ? requested
+    : undefined;
+}
 
 export type ManagedPluginCatalogEntry = PluginCatalogEntry;
 
-export type ManagedPluginIconSource = { kind: "file"; path: string; rootPath: string };
+export type ManagedPluginIconSource = {
+  kind: "file";
+  path: string;
+  rootPath: string;
+  rejectHardlinks: boolean;
+};
 export type ManagedPluginClawHubIconSource = {
   kind: "clawhub";
   baseUrl: string;
@@ -77,7 +108,15 @@ export function resolvePluginIconSource(params: {
   const manifest = params.metadata.byPluginId.get(normalizedPluginId);
   const localIconPath = normalizeOptionalString(manifest?.iconPath);
   if (localIconPath && manifest) {
-    return { kind: "file", path: localIconPath, rootPath: manifest.rootDir };
+    return {
+      kind: "file",
+      path: localIconPath,
+      rootPath: manifest.rootDir,
+      rejectHardlinks: shouldRejectHardlinkedPluginFiles({
+        origin: manifest.origin,
+        rootDir: manifest.rootDir,
+      }),
+    };
   }
   return undefined;
 }
@@ -135,7 +174,17 @@ export function resolvePluginActivityIconSource(params: {
       ? overrides[params.toolName]
       : undefined;
   const iconPath = override ?? manifest.activityIconPath;
-  return iconPath ? { kind: "file", path: iconPath, rootPath: manifest.rootDir } : undefined;
+  return iconPath
+    ? {
+        kind: "file",
+        path: iconPath,
+        rootPath: manifest.rootDir,
+        rejectHardlinks: shouldRejectHardlinkedPluginFiles({
+          origin: manifest.origin,
+          rootDir: manifest.rootDir,
+        }),
+      }
+    : undefined;
 }
 function getManagedPluginCache(metadata?: PluginMetadataSnapshot) {
   if (metadata) {
@@ -159,7 +208,6 @@ export function withManagedPluginCache<
   return (params) => withPluginCache(getManagedPluginCache(params.metadata), () => run(params));
 }
 
-/** Clear process-stable catalog snapshots after an explicit owner reload. */
 export function clearManagedPluginCatalogCache(): void {
   const cache = getManagedPluginCache();
   cache.officialCatalog = undefined;
@@ -228,15 +276,9 @@ type PreparedCatalogEntry = ReturnType<typeof prepareCatalogEntry>;
 
 export function prepareCatalogEntries(entries: readonly OfficialExternalPluginCatalogEntry[]) {
   let prepared: PreparedCatalogEntry[] | undefined;
-  // Unknown local installs never need package identities from the official catalog.
-  // Resolve each collection only when provenance admits a lookup, then reuse its facts.
   return () => (prepared ??= entries.map(prepareCatalogEntry));
 }
 
-/**
- * Overlay local runtime identity and ordering after an exact package/source match.
- * Hosted curation wins; bundled Featured state survives only in fallback mode.
- */
 function overlayBundledOfficialPluginCatalogMetadata(
   entries: readonly OfficialExternalPluginCatalogEntry[],
   options: { hostedFeaturedAuthoritative: boolean },
@@ -308,7 +350,6 @@ export async function loadOfficialCatalog(cachedOnly = false): Promise<OfficialC
       }
     });
   }
-  // Remote presentation never holds the Gateway's installed inventory behind network I/O.
   return cachedOnly ? fact.value : (fact.pending ?? fact.value);
 }
 
@@ -316,7 +357,6 @@ export function pluginVersionKey(name: string, version: string): string {
   return JSON.stringify([name, version]);
 }
 
-/** Publisher identity is registry-owned, never inferred from package names or manifests. */
 export async function loadInstalledPluginPublisherHandle(
   source: ManagedPluginClawHubIconSource,
   cachedOnly = false,
@@ -343,11 +383,9 @@ export async function loadInstalledPluginPublisherHandle(
     fact = { pending };
     cache.set(key, fact);
   }
-  // Retain unavailable facts until explicit refresh, just like category enrichment.
   return "value" in fact ? fact.value : cachedOnly ? undefined : (await fact.pending).value;
 }
 
-/** Undefined is pending, null is unavailable until this catalog generation is refreshed. */
 export async function loadInstalledPluginCategories(params: {
   baseUrl: string;
   packages: Array<{ name: string; version: string }>;
@@ -398,14 +436,12 @@ export function normalizeFeaturedAt(value: unknown): number | undefined {
   return asSafeIntegerInRange(value, { min: 0 });
 }
 
-/** Keep authored purpose separate from capability-derived discovery memberships. */
 export function projectPluginCatalogCategoryFacts(
   manifest: PluginManifestRecord | undefined,
   enabled: boolean,
 ): Pick<PluginCatalogEntry, "categories" | "category" | "capabilityCategories"> {
   const category = deriveLegacyPluginCategory(manifest);
   const categories = manifest?.categories;
-  // Speech/transcription alone belongs in Voice; only generation contracts add Media.
   const mediaGeneration =
     enabled &&
     Boolean(
@@ -420,7 +456,6 @@ export function projectPluginCatalogCategoryFacts(
   };
 }
 
-/** Preserve the shipped coarse category projection for older catalog clients. */
 function deriveLegacyPluginCategory(
   manifest: PluginManifestRecord | undefined,
 ): string | undefined {
@@ -516,7 +551,6 @@ export function resolveInstalledPluginPresentation(params: {
   hostedListingAuthoritative: boolean;
 }): Pick<ManagedPluginCatalogEntry, "name" | "description" | "version"> {
   const { record, manifest, officialEntry, hostedListingAuthoritative } = params;
-  // Registry names may be backfilled with npm specifiers, which are not display labels.
   const manifestName = manifest?.name !== record.packageName ? manifest?.name : undefined;
   const localName = manifestName ?? manifest?.channelCatalogMeta?.label ?? record.pluginId;
   const localDescription =

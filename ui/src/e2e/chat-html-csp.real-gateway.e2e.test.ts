@@ -1,4 +1,3 @@
-// File admission, resource delivery, browser policy and grant retirement are native paths.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -21,7 +20,7 @@ import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-scr
 import { clickBoardWidgetControl } from "../test-helpers/control-ui-e2e-widget.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { selectFileAction } from "./chat-file-actions.test-support.ts";
-import { connectChatGateway, runGatewayCli } from "./chat-real-gateway.test-support.ts";
+import { createChatGatewayFixture, runGatewayCli } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { readUiBundle } from "./device-gateway.test-support.ts";
 
@@ -68,19 +67,12 @@ exportButton.onclick = () => document.querySelector("#exported").value = JSON.st
 };
 const viewport = { width: 1440, height: 1000 };
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 let workspace: string;
 const suite = createControlUiE2eSuite({
   name: "HTML CSP files through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     instance = await createOpenClawTestInstance({
       name: "html-csp-proof",
@@ -181,7 +173,7 @@ async function assertSourceAndDownload(
 type PreviewGrant = { previewId: string; sandboxPath: string };
 suite.define(() => {
   it("loads allowed relative assets without relaxing authored policy or retaining revoked readers", async () => {
-    const session = await client.request<{ sessionId: string }>("sessions.create", {
+    const session = await getClient().request<{ sessionId: string }>("sessions.create", {
       key: sessionKey,
       agentId: "main",
       cwd: workspace,
@@ -203,7 +195,6 @@ suite.define(() => {
         },
       },
     );
-    // Pair before recording so the single-use handoff never appears in proof media.
     const setup = await suite.newBrowserContext({
       viewport,
       permissions: ["local-network-access"],
@@ -291,7 +282,6 @@ suite.define(() => {
           });
           await writeFile(path.join(artifactDir, name), frame.png);
         };
-        // The same scenario captures the honest uninitialized base before its decisive assertion.
         await capture("preview-initial.png");
         await expect.poll(() => document.locator("#count").textContent()).toBe("3");
         expect(await document.locator("#order").textContent()).toBe("data → app; DOM ready");
@@ -360,12 +350,12 @@ suite.define(() => {
         expect(refused.status).toBe("unsupported");
         expect(refused.html).toBe(importHtml);
         expect(refused.previewId).toBeUndefined();
-        const foreign = await client.request<PreviewGrant>("sessions.files.preview", {
+        const foreign = await getClient().request<PreviewGrant>("sessions.files.preview", {
           ...grant.source,
           html,
         });
         expect(
-          await client.request("sessions.files.preview.release", {
+          await getClient().request("sessions.files.preview.release", {
             ...grant.source,
             previewId: grant.previewId,
           }),
@@ -377,7 +367,7 @@ suite.define(() => {
         );
         expect((await page.request.get(mixed.href)).status()).toBe(404);
         expect(
-          await client.request("sessions.files.preview.release", {
+          await getClient().request("sessions.files.preview.release", {
             ...grant.source,
             previewId: foreign.previewId,
           }),
@@ -421,7 +411,7 @@ suite.define(() => {
         await page.locator('a.markdown-file-link[data-file-path="unsupported.html"]').click();
         await panel
           .getByRole("status")
-          .filter({ hasText: "Use Source or Download for the original file." })
+          .filter({ hasText: "Switch to Source to see the HTML." })
           .waitFor();
         await assertSourceAndDownload(page, panel, unsupportedHtml, "unsupported.html");
         await page
@@ -429,7 +419,6 @@ suite.define(() => {
           .filter({ hasText: "index.html" })
           .click();
         await heading.waitFor();
-        // Exercise the native element's existing mode input while retaining its real Gateway owner.
         const preview = panel.locator("openclaw-chat-html-preview");
         const beforeStrictAsset = new URL("app.js", (await outer.getAttribute("src"))!).href;
         expect((await page.request.get(beforeStrictAsset)).status()).toBe(200);
@@ -464,7 +453,7 @@ suite.define(() => {
           );
         }
         expect(deviceId).not.toBe("");
-        await client.request("device.token.revoke", { deviceId, role: "operator" });
+        await getClient().request("device.token.revoke", { deviceId, role: "operator" });
         expect((await page.request.get(currentAsset)).status()).toBe(404);
         for (const [name, content] of Object.entries({
           "index.html": html,

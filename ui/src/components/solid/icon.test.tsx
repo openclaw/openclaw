@@ -1,6 +1,7 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
+import { navigationFilledIconNames } from "../icon-data-navigation.ts";
 import { BrandIcon, Icon, KeyboardIcon, type IconName } from "./icon.tsx";
 
 afterEach(cleanup);
@@ -60,9 +61,10 @@ describe("Solid icons", () => {
     const svgs = [...view.container.querySelectorAll("svg")];
     expect(svgs).toHaveLength(3);
     expect(svgs[0]?.getAttribute("viewBox")).toBe("0 0 120 120");
-    expect(svgs[0]?.querySelector("linearGradient")?.getAttribute("id")).toBe("lob-g");
+    const gradientId = svgs[0]?.querySelector("linearGradient")?.getAttribute("id");
+    expect(gradientId).toMatch(/^lob-g-/u);
     expect(svgs[0]?.querySelectorAll("stop")).toHaveLength(2);
-    expect(svgs[0]?.querySelector("path")?.getAttribute("fill")).toBe("url(#lob-g)");
+    expect(svgs[0]?.querySelector("path")?.getAttribute("fill")).toBe(`url(#${gradientId})`);
     expect(svgs[1]?.getAttribute("width")).toBe("16");
     expect(svgs[1]?.classList.contains("icon--filled")).toBe(true);
     expect(svgs[1]?.classList.contains("brand-icon")).toBe(true);
@@ -71,6 +73,36 @@ describe("Solid icons", () => {
     expect(
       [...view.container.querySelectorAll("*")].every((node) => node.namespaceURI === svgNamespace),
     ).toBe(true);
+  });
+
+  it("gives each masked icon instance its own mask id", () => {
+    const view = render(() => (
+      <>
+        <Icon name="usageFilled" />
+        <Icon name="usageFilled" />
+      </>
+    ));
+    const masks = [...view.container.querySelectorAll("mask")].map((mask) => mask.id);
+    const references = [...view.container.querySelectorAll("[mask]")].map((node) =>
+      node.getAttribute("mask"),
+    );
+    expect(new Set(masks).size).toBe(2);
+    expect(references).toEqual(masks.map((id) => `url(#${id})`));
+  });
+
+  it("keeps filled navigation shapes stroke-free so translucent ink never double-composites", () => {
+    for (const filledName of Object.values(navigationFilledIconNames)) {
+      const view = render(() => <Icon name={filledName} />);
+      const filledShapes = [...view.container.querySelectorAll('svg [fill="currentColor"]')];
+      expect(filledShapes.length, filledName).toBeGreaterThan(0);
+      for (const shape of filledShapes) {
+        const ownOrGroupStroke =
+          shape.getAttribute("stroke") ??
+          shape.closest("[stroke]:not(svg)")?.getAttribute("stroke");
+        expect(ownOrGroupStroke, `${filledName} ${shape.tagName}`).toBe("none");
+      }
+      view.unmount();
+    }
   });
 
   it("keeps independent instances and only exposes explicitly named icons to assistive technology", () => {

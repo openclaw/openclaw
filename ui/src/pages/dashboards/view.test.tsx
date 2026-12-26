@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { createMemo, createSignal } from "solid-js";
+import { createSignal } from "solid-js";
 import { expect, it, vi } from "vitest";
 import type { SessionsListResult } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
@@ -36,9 +36,21 @@ function routeData(sessions: SessionsListResult["sessions"], basePath = ""): Das
     error: null,
     basePath,
     fallbackAgentId: "main",
+    agents: [{ id: "main", name: "Molty" }],
     mainKey: "main",
     globalScope: false,
   };
+}
+
+function mountGallery(props: Partial<Parameters<typeof DashboardsView>[0]> = {}) {
+  return mountSolid(() => (
+    <DashboardsView
+      data={routeData([dashboard])}
+      filters={filters}
+      handlers={handlers}
+      {...props}
+    />
+  )).container;
 }
 
 it.each([
@@ -56,16 +68,8 @@ it.each([
       label: `Author ${Math.min(2, Math.floor(index / 5))}`,
     },
   }));
-  const { container } = mountSolid(() => (
-    <DashboardsView
-      data={routeData(rows)}
-      readReady={() => undefined}
-      filters={{ ...filters, view, group }}
-      handlers={handlers}
-    />
-  ));
+  const container = mountGallery({ data: routeData(rows), filters: { ...filters, view, group } });
 
-  // Inspect the first render, before browser geometry admits virtual tracks.
   const cards = container.querySelectorAll("[data-dashboard-session]");
   expect(cards).toHaveLength(12);
   expect(cards[11]?.getAttribute("data-dashboard-session")).toBe("agent:main:dashboard:volume-11");
@@ -82,13 +86,9 @@ it.each([
   ["error", '[role="alert"]', "Dashboard service unavailable"],
 ])("resolves the accessible dashboard skeleton to %s", async (outcome, selector, message) => {
   const [value, setValue] = createSignal<DashboardsRouteData>();
-  const pending = Promise.withResolvers<void>();
-  const { container } = mountSolid(() => {
-    const ready = createMemo(() => pending.promise);
-    return (
-      <DashboardsView data={value()} readReady={ready} filters={filters} handlers={handlers} />
-    );
-  });
+  const { container } = mountSolid(() => (
+    <DashboardsView data={value()} filters={filters} handlers={handlers} />
+  ));
 
   const busy = container.querySelector('[aria-busy="true"]');
   expect(busy).not.toBeNull();
@@ -111,11 +111,6 @@ it.each([
     data.error = "Dashboard service unavailable";
   }
   setValue(data);
-  if (outcome === "error") {
-    pending.reject(new Error(data.error!));
-  } else {
-    pending.resolve();
-  }
 
   await waitForSolid(() => {
     expect(busy?.isConnected).toBe(false);
@@ -123,7 +118,7 @@ it.each([
   });
   if (outcome === "empty") {
     expect(container.querySelector(selector)?.textContent).toContain(
-      "Dashboards created in your sessions appear here.",
+      "Ask your agent to make a dashboard in any conversation.",
     );
   }
   if (outcome === "error") {
@@ -136,29 +131,26 @@ it.each([
   [{ ownerIds: ["riley"], sort: "updated" }, true],
   [{ ownerIds: [], sort: "title" }, false],
 ] as const)("marks the author filter trigger for %j", (selected, active) => {
-  const { container } = mountSolid(() => (
-    <DashboardsView
-      data={routeData([dashboard])}
-      readReady={() => undefined}
-      filters={{ ...filters, sort: selected.sort, ownerIds: [...selected.ownerIds] }}
-      handlers={handlers}
-    />
-  ));
+  const container = mountGallery({
+    filters: { ...filters, ...selected, ownerIds: [...selected.ownerIds] },
+  });
 
   const trigger = container.querySelector('button[aria-label="Filter by author"]');
   expect(trigger?.classList.contains("active")).toBe(active);
 });
 
+it("names an agent-authored dashboard by its agent", () => {
+  const container = mountGallery();
+
+  expect(container.querySelector(".dashboard-card__author-name")?.textContent).toBe("Molty");
+});
+
 it.each(["", "/openclaw"])("navigates dashboard links with base path %s", (basePath) => {
   const onNavigate = vi.fn();
-  const { container } = mountSolid(() => (
-    <DashboardsView
-      data={routeData([dashboard], basePath)}
-      readReady={() => undefined}
-      filters={filters}
-      handlers={{ ...handlers, onNavigate }}
-    />
-  ));
+  const container = mountGallery({
+    data: routeData([dashboard], basePath),
+    handlers: { ...handlers, onNavigate },
+  });
 
   const row = container.querySelector<HTMLElement>("[data-dashboard-session]");
   expect(row?.textContent).toContain("Deploy monitor");
@@ -168,7 +160,6 @@ it.each(["", "/openclaw"])("navigates dashboard links with base path %s", (baseP
   let intercepted = false;
   container.addEventListener("click", (event) => {
     intercepted = event.defaultPrevented;
-    // Observe the card's routing decision without navigating the jsdom document.
     event.preventDefault();
   });
   link.dispatchEvent(click());

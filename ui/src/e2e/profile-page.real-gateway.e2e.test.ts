@@ -48,7 +48,6 @@ suite.define(() => {
     await runQaGatewayFixture(
       async () => {
         const guest = ensureProfileForEmail(authenticatedUser);
-        // Reproduce a profile created before opaque proxy subjects stopped becoming names.
         setDisplayName(guest.id, authenticatedUser);
         setUserProfileRole(ensureProfileForEmail(administrator).id, "administrator");
         const origin = new URL(suite.server.baseUrl).origin;
@@ -111,7 +110,6 @@ suite.define(() => {
           sidecarStartup: "defer",
         });
 
-        // Chromium does not consistently apply extraHTTPHeaders to WebSocket upgrades.
         proxy = await createGatewayProxy(state.workspaceDir, {
           "/admin": {
             ...gatewayProxyRoute(port, administrator, "192.0.2.11"),
@@ -196,14 +194,16 @@ suite.define(() => {
             await nameInput.fill("Remote Person");
             await nameInput.press("Enter");
             await text(".profile-hero__name").toBe("Remote Person");
-            await editor.locator('#settings-profile-identity input[type="file"]').setInputFiles({
-              name: "avatar.png",
-              mimeType: "image/png",
-              buffer: Buffer.from(
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a6kAAAAASUVORK5CYII=",
-                "base64",
-              ),
-            });
+            await editor
+              .locator('#settings-profile-identity input[type="file"]:enabled')
+              .setInputFiles({
+                name: "avatar.png",
+                mimeType: "image/png",
+                buffer: Buffer.from(
+                  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a6kAAAAASUVORK5CYII=",
+                  "base64",
+                ),
+              });
             const image = editor.locator(".identity-avatar-control img");
             await expect
               .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
@@ -239,7 +239,7 @@ suite.define(() => {
             const panel = page.locator("#sidebar-issues-panel");
             await panel.getByRole("tab", { name: /System/u }).click();
             await capture("guest-inbox.png", "#sidebar-issues-panel");
-            await expect.poll(() => inbox.getAttribute("aria-label")).toBe("0 inbox items");
+            await expect.poll(() => inbox.getAttribute("aria-label")).toBe("0 notifications");
             expect(await panel.locator('[data-attention-kind="scopeUpgrade"]').count()).toBe(0);
             expect(await page.locator(".sidebar-issues-button__count").count()).toBe(0);
             await page.goto(new URL("settings/profile", suite.server.baseUrl).href);

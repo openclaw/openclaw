@@ -1,18 +1,7 @@
-// OpenClaw ID sign-in for the Control UI's account menu, for a public client.
-// On this machine: an OpenID Connect authorization code flow with PKCE. The browser
-// opens the authorization URL in a popup and hands the returned code back; the
-// Gateway holds the verifier and redeems the code, because the issuer serves no CORS.
-// Elsewhere (a Control UI the issuer cannot redirect to): the device authorization
-// grant (RFC 8628). The Gateway gets a user code for the browser to show, then polls
-// the token endpoint for the ID token.
-// Either way the ID token goes back to the browser, which keeps the account; the
-// Gateway keeps only display claims in its claw record through the trusted completion
-// callback, which only the loopback flow supplies.
 import { createHash, randomBytes } from "node:crypto";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawIdAccount } from "./claw-store.js";
 
-/** A refusal with a stable code, mapped to an RPC error by the method handler. */
 export type OpenClawIdSignInRefusal = { ok: false; code: string; detail: string };
 
 type IssuerMetadata = {
@@ -27,14 +16,14 @@ type PendingDeviceSignIn = {
   tokenEndpoint: string;
   clientId: string;
   deviceCode: string;
-  /** The connection identity that started it; only that identity may poll it. */
   owner: string;
   intervalMs: number;
   nextPollAt: number;
   expiresAt: number;
 };
 
-/** The user code and where to enter it, for the browser to show while the Gateway polls. */
+type HeldSignIn = { owner: string; issuer: string; clientId: string; exp: number };
+
 export type OpenClawIdDeviceSignIn = {
   state: string;
   userCode: string;
@@ -60,16 +49,17 @@ type IdTokenClaims = {
   exp?: unknown;
   nonce?: unknown;
   email?: unknown;
+  email_verified?: unknown;
   name?: unknown;
 };
 
-/** Where the Control UI receives the issuer's redirect (registered per client). */
 const SIGN_IN_CALLBACK_PATH = "/openclaw-id/callback";
 
 const PENDING_TTL_MS = 10 * 60_000;
 const MAX_PENDING = 16;
+const MAX_DEVICE_SIGN_INS = 256;
+const MAX_HELD = 256;
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
-// RFC 8628 section 3.2 defaults and the slow_down increment (section 3.5).
 const DEFAULT_DEVICE_INTERVAL_S = 5;
 const SLOW_DOWN_INCREMENT_MS = 5_000;
 
@@ -85,11 +75,8 @@ function trimSlash(value: string): string {
   return value.replace(/\/+$/, "");
 }
 
-// Hostnames a Control UI on this machine is served from (RFC 8252 section 7.3).
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
-// Accepts only a loopback Control UI callback URL: http(s), the fixed path, no
-// query, fragment or credentials. The issuer must also have it registered.
 function isCallbackUrl(value: unknown): value is string {
   if (typeof value !== "string") {
     return false;
@@ -110,8 +97,6 @@ function isCallbackUrl(value: unknown): value is string {
   }
 }
 
-// Decodes a JWT payload. The token arrives straight from the issuer's token
-// endpoint over TLS, which OIDC Core 3.1.3.7 accepts in place of a signature check.
 function decodeClaims(idToken: string): IdTokenClaims | null {
   const payload = idToken.split(".")[1];
   if (!payload) {
@@ -128,8 +113,6 @@ function decodeClaims(idToken: string): IdTokenClaims | null {
 
 type JsonResponse = { status: number; httpOk: boolean; body: unknown };
 
-// Fetches and parses JSON; a network failure or unreadable body becomes a
-// refusal with `code` instead of an exception.
 async function fetchJson(
   fetchImpl: typeof fetch,
   url: string | URL,
@@ -157,7 +140,6 @@ function isRefusal(value: object): value is OpenClawIdSignInRefusal {
   return "ok" in value && value.ok === false;
 }
 
-// True when `endpoint` is an absolute URL on the same origin as `issuerUrl`.
 function onIssuerOrigin(endpoint: unknown, issuerUrl: string): endpoint is string {
   try {
     return typeof endpoint === "string" && new URL(endpoint).origin === new URL(issuerUrl).origin;
@@ -170,9 +152,6 @@ function optionalText(value: unknown): string | null {
   return typeof value === "string" && value ? value : null;
 }
 
-// Checks the claims the browser relies on: issuer, audience, nonce, expiry and subject.
-// A device grant carries no nonce (`null`): its token answers only the device code the
-// Gateway itself holds, so there is no front channel to inject a token into.
 function acceptedClaims(
   claims: IdTokenClaims | null,
   expected: { issuer: string; clientId: string; nonce: string | null; nowMs: number },
@@ -193,12 +172,17 @@ function acceptedClaims(
   );
 }
 
+function tokenHash(idToken: string): string {
+  return createHash("sha256").update(idToken).digest("base64url");
+}
+
 function accountFrom(claims: IdTokenClaims & { sub: string; exp: number }): OpenClawIdAccount {
   return {
     sub: claims.sub,
     email: optionalText(claims.email),
     name: optionalText(claims.name),
     exp: claims.exp,
+    emailVerified: claims.email_verified === true,
   };
 }
 
@@ -211,11 +195,6 @@ function httpUrl(value: unknown): value is string {
   }
 }
 
-/**
- * Creates the sign-in flow for one Gateway. `begin` returns the authorization
- * URL for the popup; `complete` redeems the returned code once; `enrollmentCode`
- * asks Discovery for a link code with the signed-in account's ID token.
- */
 export function createOpenClawIdSignIn(
   deps: { fetchImpl?: typeof fetch; now?: () => number } = {},
 ) {
@@ -223,8 +202,8 @@ export function createOpenClawIdSignIn(
   const now = deps.now ?? Date.now;
   const pending = new Map<string, PendingSignIn>();
   const pendingDevices = new Map<string, PendingDeviceSignIn>();
+  const held = new Map<string, HeldSignIn>();
 
-  // Drops expired sign-ins, then the oldest ones past the cap (Map keeps insertion order).
   const prune = () => {
     for (const [state, entry] of pending) {
       if (now() - entry.createdAt > PENDING_TTL_MS || pending.size >= MAX_PENDING) {
@@ -232,14 +211,34 @@ export function createOpenClawIdSignIn(
       }
     }
     for (const [state, entry] of pendingDevices) {
-      if (now() >= entry.expiresAt || pendingDevices.size >= MAX_PENDING) {
+      if (now() >= entry.expiresAt) {
         pendingDevices.delete(state);
+      }
+    }
+    for (const [hash, entry] of held) {
+      if (entry.exp * 1000 <= now()) {
+        held.delete(hash);
       }
     }
   };
 
-  // Reads the issuer's discovery document and checks it names this issuer and
-  // keeps its token endpoint on the issuer's origin.
+  const makeRoom = <T extends { owner: string }>(map: Map<string, T>, max: number) => {
+    if (map.size < max) {
+      return;
+    }
+    const counts = new Map<string, number>();
+    for (const entry of map.values()) {
+      counts.set(entry.owner, (counts.get(entry.owner) ?? 0) + 1);
+    }
+    const most = Math.max(...counts.values());
+    for (const [key, entry] of map) {
+      if (counts.get(entry.owner) === most) {
+        map.delete(key);
+        return;
+      }
+    }
+  };
+
   const metadata = async (issuerUrl: string): Promise<IssuerMetadata | OpenClawIdSignInRefusal> => {
     const response = await fetchJson(
       fetchImpl,
@@ -273,7 +272,6 @@ export function createOpenClawIdSignIn(
   };
 
   return {
-    /** Starts a sign-in and returns the issuer URL the browser opens in a popup. */
     async begin(params: {
       issuerUrl: string;
       clientId: string;
@@ -315,11 +313,9 @@ export function createOpenClawIdSignIn(
       return { authorizationUrl: url.href, state };
     },
 
-    /** Redeems the code for a pending sign-in (once) and returns the account and ID token. */
     async complete(params: {
       state: unknown;
       code: unknown;
-      /** Gateway-owned sink, called only after all issuer-token checks pass. */
       onVerifiedAccount?: (account: OpenClawIdAccount) => Promise<void>;
     }): Promise<{ account: OpenClawIdAccount; idToken: string } | OpenClawIdSignInRefusal> {
       const entry = typeof params.state === "string" ? pending.get(params.state) : undefined;
@@ -383,10 +379,6 @@ export function createOpenClawIdSignIn(
       return { idToken, account };
     },
 
-    /**
-     * Starts a device sign-in for `owner` (the connection identity that may poll it) and
-     * returns the user code and verification page the browser shows.
-     */
     async beginDevice(params: {
       issuerUrl: string;
       clientId: string;
@@ -438,9 +430,9 @@ export function createOpenClawIdSignIn(
           ? body.interval
           : DEFAULT_DEVICE_INTERVAL_S;
       const state = base64url(randomBytes(16));
-      // Never hold a code longer than a popup sign-in, whatever the issuer offers.
       const expiresAt = now() + Math.min(body.expires_in * 1000, PENDING_TTL_MS);
       prune();
+      makeRoom(pendingDevices, MAX_DEVICE_SIGN_INS);
       pendingDevices.set(state, {
         issuer: meta.issuer,
         tokenEndpoint: meta.token_endpoint,
@@ -461,10 +453,6 @@ export function createOpenClawIdSignIn(
       };
     },
 
-    /**
-     * Polls the token endpoint once for `owner`'s device sign-in. Returns `pending` until
-     * the user approves, then the account and ID token (once). Never records the account.
-     */
     async pollDevice(params: {
       state: unknown;
       owner: string;
@@ -475,7 +463,6 @@ export function createOpenClawIdSignIn(
     > {
       const state = typeof params.state === "string" ? params.state : "";
       const entry = pendingDevices.get(state);
-      // Another identity's state is unknown to this caller; it must not cancel the owner's sign-in.
       if (!entry || entry.owner !== params.owner || now() >= entry.expiresAt) {
         if (entry?.owner === params.owner) {
           pendingDevices.delete(state);
@@ -504,7 +491,6 @@ export function createOpenClawIdSignIn(
         "token_exchange_failed",
       );
       if (isRefusal(response)) {
-        // A transient network failure keeps the sign-in; the next poll tries again.
         return { pending: true, interval: Math.ceil(entry.intervalMs / 1000) };
       }
       const body = asRecord(response.body);
@@ -538,10 +524,47 @@ export function createOpenClawIdSignIn(
       if (!acceptedClaims(claims, expected)) {
         return refusal("id_token_invalid", "the issuer returned an unusable ID token");
       }
+      prune();
+      makeRoom(held, MAX_HELD);
+      held.set(tokenHash(idToken), {
+        owner: entry.owner,
+        issuer: entry.issuer,
+        clientId: entry.clientId,
+        exp: claims.exp,
+      });
       return { idToken, account: accountFrom(claims) };
     },
 
-    /** Asks Discovery for a one-time link code for the signed-in account. */
+    verifyHeld(params: {
+      idToken: unknown;
+      owner: string;
+      issuerUrl: string;
+      clientId: string;
+    }): { account: OpenClawIdAccount } | OpenClawIdSignInRefusal {
+      const idToken = typeof params.idToken === "string" ? params.idToken : "";
+      const entry = idToken ? held.get(tokenHash(idToken)) : undefined;
+      if (
+        !entry ||
+        entry.owner !== params.owner ||
+        trimSlash(entry.issuer) !== trimSlash(params.issuerUrl) ||
+        entry.clientId !== params.clientId
+      ) {
+        return refusal("sign_in_not_held", "this sign-in is not one this claw can reuse");
+      }
+      const claims = decodeClaims(idToken);
+      const expected = {
+        issuer: entry.issuer,
+        clientId: entry.clientId,
+        nonce: null,
+        nowMs: now(),
+      };
+      if (!acceptedClaims(claims, expected)) {
+        held.delete(tokenHash(idToken));
+        return refusal("sign_in_not_held", "this sign-in expired; sign in again");
+      }
+      return { account: accountFrom(claims) };
+    },
+
     async enrollmentCode(params: {
       discoveryUrl: string;
       idToken: unknown;

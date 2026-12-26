@@ -6,7 +6,7 @@ read_when:
 title: "Timezones"
 ---
 
-OpenClaw standardizes timestamps so the model sees a **single reference time** instead of a mix of provider-local clocks. Three surfaces show timezones, each with its own purpose:
+OpenClaw gives the model a **single reference time** instead of a mix of provider-local clocks.
 
 ## Three timezone surfaces
 
@@ -16,7 +16,7 @@ OpenClaw standardizes timestamps so the model sees a **single reference time** i
 | Tool payloads     | Channel `readMessages`-style tools return raw provider time plus normalized `timestampMs` / `timestampUtc` | UTC fields always present             | Not configurable; preserves provider-native timestamps |
 | Runtime context   | A per-turn `Temporal Context` block with the local date and time zone; exact time remains tool-backed      | Host timezone if `userTimezone` unset | `agents.defaults.userTimezone`                         |
 
-The date and zone travel in the current-turn runtime context, outside the system prompt. Day rollover updates that context while preserving the complete system prompt and earlier conversation bytes for prefix-cache reuse. The context deliberately omits the live clock; when the agent needs exact current time and `session_status` is available, it calls that tool.
+The runtime context has the date but not the time. For the exact time, the agent calls the `session_status` tool.
 
 ## Setting the user timezone
 
@@ -30,13 +30,11 @@ The date and zone travel in the current-turn runtime context, outside the system
 }
 ```
 
-If `userTimezone` is unset, OpenClaw resolves the host timezone at runtime via
-`Intl.DateTimeFormat().resolvedOptions().timeZone` without writing config. The same
-resolved zone is used for message envelopes, queued system events, the prompt's local
-date, and heartbeat active hours.
+If `userTimezone` is unset, OpenClaw uses the host timezone. Message envelopes, queued
+system events, the prompt's local date, and heartbeat active hours all use the same zone.
 
-Clock rendering follows the host operating-system and locale preference. There is no
-separate 12-hour or 24-hour config setting.
+The 12-hour or 24-hour clock follows the host's operating system and locale. There is no
+config setting for it.
 
 For provider examples and elapsed-time formatting, see [Date & Time](/date-time).
 

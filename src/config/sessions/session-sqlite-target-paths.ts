@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import fs from "node:fs";
 import path from "node:path";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { ignoreMissingPath } from "../../infra/errno.js";
@@ -13,7 +13,6 @@ export function resolveConcreteSessionStorePath(storePath: string | undefined): 
   return trimmed;
 }
 
-/** Resolves only the legacy unsuffixed target, without reading ownership state. */
 export function resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath: string): {
   agentId?: string;
   path: string;
@@ -46,7 +45,6 @@ export function resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath: str
   };
 }
 
-/** List inspection candidates without opening stores or assigning writable ownership. */
 export function listSqliteTargetCandidatePathsForSessionStorePath(
   storePath: string,
   agentId?: string,
@@ -60,7 +58,7 @@ export function listSqliteTargetCandidatePathsForSessionStorePath(
   const prefix = agentId ? `${baseName}.${normalizeAgentId(agentId)}` : undefined;
   const candidateNames = new Set([path.basename(unsuffixedTarget.path)]);
   try {
-    for (const fileName of readdirSync(directory)) {
+    for (const fileName of fs.readdirSync(directory)) {
       const databaseName = fileName.replace(/-(?:wal|shm|journal)$/u, "");
       if (
         databaseName.startsWith(`${baseName}.`) &&
@@ -93,8 +91,7 @@ export function parseSqliteTargetSuffixIndex(fileName: string, prefix: string): 
     : undefined;
 }
 
-/** Extracts the agent id from the canonical per-agent SQLite database path. */
-function resolveAgentIdFromSqliteDatabasePath(databasePath: string): string | undefined {
+export function resolveAgentIdFromSqliteDatabasePath(databasePath: string): string | undefined {
   if (path.basename(databasePath) !== "openclaw-agent.sqlite") {
     return undefined;
   }

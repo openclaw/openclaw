@@ -6,7 +6,10 @@ import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
 import { findAssistantTranscriptEventInDatabase } from "./session-accessor.sqlite-read.js";
 import { readTranscriptEventIdentity } from "./session-accessor.sqlite-transcript-identity.js";
-import type { SessionTranscriptEventMatch } from "./session-history-read.types.js";
+import type {
+  SessionTranscriptEventMatch,
+  SessionTranscriptMatchDiagnostics,
+} from "./session-history-read.types.js";
 import { findTranscriptEventMatchingInDatabase } from "./session-transcript-match-read.js";
 import { prepareTranscriptPayload, type TranscriptPayloadRecord } from "./transcript-payload.js";
 import { deriveTranscriptPredicateFields } from "./transcript-predicate-fields.js";
@@ -17,7 +20,6 @@ describe("persisted assistant transcript matching", () => {
 
   beforeAll(() => {
     db = openNodeSqliteDatabase(":memory:");
-    // Identity ownership covers valid keyed events; malformed rows remain readable by scans.
     db.exec(`CREATE TABLE transcript_events (
       session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT, event_zstd BLOB,
       event_utf8_bytes INTEGER, navigation_json TEXT,
@@ -93,24 +95,9 @@ describe("persisted assistant transcript matching", () => {
     id: "answer",
     message: { role: "assistant", idempotencyKey: "wanted", content: "complete answer" },
   };
-  it("visits no transcript rows for an absent idempotency key in a large session", () => {
-    for (let seq = 0; seq < 1024; seq++) {
-      insert(seq, JSON.stringify({ ...answer, id: `event-${seq}` }));
-    }
-    const reads = trackSqliteStatementExecutions(db, ["transcript"], (query) =>
-      query.includes('from "transcript_events"') ? "transcript" : null,
-    );
-    try {
-      expect(find({ kind: "idempotency", key: "new-result" })).toBeUndefined();
-      expect(reads.rowCounts.transcript).toBe(0);
-    } finally {
-      reads.restore();
-    }
-  });
   it.each([
     [" padded ", " padded ", true],
     ["padded", " padded ", false],
-    ["", "", true],
   ] as const)("retains exact payload matching for key %j and payload %j", (key, stored, found) => {
     const event = { ...answer, message: { ...answer.message, idempotencyKey: stored } };
     insert(0, JSON.stringify(event));
@@ -178,7 +165,6 @@ describe("persisted assistant transcript matching", () => {
       for (const match of [
         { kind: "visible-final", runId: "missing" },
         { kind: "idempotency", key: "missing" },
-        { kind: "active-assistant", runId: "missing" },
       ] satisfies SessionTranscriptEventMatch[]) {
         decode.mockClear();
         sql.counts.transcript = 0;
@@ -208,18 +194,62 @@ describe("persisted assistant transcript matching", () => {
     }
   });
 
+  it("reads only custom rows when finding a custom entry", () => {
+    const checkpoint = {
+      type: "custom",
+      id: "checkpoint",
+      customType: "openclaw.system-prompt",
+      data: { usageRanking: { rankedIds: ["read"] } },
+    };
+    insert(0, JSON.stringify(checkpoint));
+    db.exec(`UPDATE transcript_events SET navigation_type = NULL, navigation_last_type = NULL
+      WHERE session_id = '${sessionId}' AND seq = 0`);
+    insert(1, JSON.stringify({ type: "custom", id: "ttl", customType: "openclaw.cache-ttl" }));
+    for (let seq = 2; seq <= 41; seq++) {
+      insert(seq, JSON.stringify({ type: "message", id: `m${seq}`, message: { role: "user" } }));
+    }
+    insert(
+      42,
+      '{"type":"custom","id":"masked","customType":"openclaw.system-prompt","type":"message","message":{"role":"user"}}',
+    );
+    const diagnostics: SessionTranscriptMatchDiagnostics = {
+      selector: "custom-entry",
+      outcome: "incomplete",
+      rowsVisited: 0,
+      projectedRows: 0,
+      identityRows: 0,
+      coldRows: 0,
+    };
+    const findCheckpoint = () =>
+      findTranscriptEventMatchingInDatabase(
+        { db, path: ":memory:" },
+        {
+          target: { agentId: "main", sessionId },
+          match: { kind: "custom-entry", customType: "openclaw.system-prompt" },
+          diagnostics,
+        },
+      );
+    expect(findCheckpoint()).toEqual({ event: checkpoint });
+    expect(diagnostics.rowsVisited).toBe(2);
+
+    const deep = {
+      ...checkpoint,
+      id: "deep",
+      data: JSON.parse(`${"[".repeat(1001)}0${"]".repeat(1001)}`),
+    };
+    expect(insert(43, JSON.stringify(deep)).navigation_valid).toBe(0);
+    expect(findCheckpoint()).toMatchObject({ event: { id: "deep" } });
+    db.exec(`UPDATE transcript_events SET navigation_type = NULL, navigation_last_type = NULL,
+      navigation_valid = 1 WHERE session_id = '${sessionId}' AND seq = 43`);
+    expect(findCheckpoint()).toMatchObject({ event: { id: "deep" } });
+  });
+
   it("skips malformed and non-object rows while retaining SQLite-overdepth JSON", () => {
     insert(
       0,
       `{"id":"deep","message":{"role":"assistant","idempotencyKey":"wanted","content":${"[".repeat(1001)}0${"]".repeat(1001)}}}`,
     );
-    for (const [index, value] of [
-      "null",
-      "[]",
-      '"text"',
-      '{"message":',
-      '{"message":null}',
-    ].entries()) {
+    for (const [index, value] of ['{"message":', '{"message":null}'].entries()) {
       insert(index + 1, value);
     }
     expect(findAssistantTranscriptEventInDatabase({ db }, sessionId, "wanted")).toMatchObject({

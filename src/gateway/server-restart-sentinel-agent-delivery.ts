@@ -6,8 +6,8 @@ import {
 import type { CliDeps } from "../cli/deps.types.js";
 import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { resolveDeliveryQueueMediaDir } from "../config/paths.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import type { SessionDeliveryGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { sessionMatchesExpectedTranscriptTurn } from "../config/sessions/session-transcript-turn-state.js";
 import { appendAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
@@ -33,11 +33,14 @@ import {
   type QueuedSessionDelivery,
 } from "../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { canShareVideoUrl } from "../media-generation/video-url.js";
 import { getMediaDir } from "../media/store.js";
+import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { isSessionControllerWorkActive } from "../sessions/session-controller.lifecycle.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
+import { ManagedMediaTooLargeError } from "./managed-image-attachments.errors.js";
 import {
   attachManagedOutgoingMediaToMessage,
   createManagedOutgoingMediaBlocks,
@@ -47,8 +50,6 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-w
 
 const log = createSubsystemLogger("gateway/restart-sentinel");
 const AGENT_DELIVERY_OWNERSHIP_RETRY_MS = 1_000;
-// Outbound receipts dedupe a host media send across crashes between the send
-// and durable queue settlement.
 const GENERATED_MEDIA_DELIVERY_COMPLETION_RETENTION = {
   idPrefix: "generated-media-delivery:v1:",
   maxAgeMs: 24 * 60 * 60_000,
@@ -74,7 +75,29 @@ function resolveQueuedAgentRunId(entry: QueuedAgentTurnSessionDelivery) {
   return entry.agentRunAttempt ? `${base}:attempt:${entry.agentRunAttempt}` : base;
 }
 
-/** Persist generated media into an internal-route transcript as one idempotent host message. */
+function buildLargeVideoLinkBlocks(
+  mediaUrl: string,
+  attachment: { type?: string; name?: string } | undefined,
+  error: unknown,
+): Array<Record<string, unknown>> {
+  if (
+    attachment?.type !== "video" ||
+    !(error instanceof ManagedMediaTooLargeError) ||
+    (error.kind !== undefined && error.kind !== "video") ||
+    !canShareVideoUrl(mediaUrl)
+  ) {
+    throw error;
+  }
+  const destination = new URL(mediaUrl).href.replace(/&(?=#?\w+;)|\\/gu, "\\$&");
+  return [
+    {
+      type: "text",
+      text: `[Open video](<${destination}>)`,
+      publicAttachmentName: attachment.name ?? "Video",
+    },
+  ];
+}
+
 async function persistQueuedGeneratedMedia(params: {
   entry: QueuedAgentTurnSessionDelivery;
   mediaUrls: string[];
@@ -111,20 +134,23 @@ async function persistQueuedGeneratedMedia(params: {
           },
         ],
         stateDir,
-        localRoots: [getMediaDir()],
-      });
+        localRoots: [
+          getMediaDir(),
+          ...(entry.reviewedTaskId ? [resolveDeliveryQueueMediaDir(stateDir)] : []),
+        ],
+      }).catch((error: unknown) => buildLargeVideoLinkBlocks(mediaUrl, attachment, error));
       if (
         !blocks.some(
           (block) =>
             block.type === "image" ||
             block.type === "audio" ||
             block.type === "video" ||
-            block.type === "attachment",
+            block.type === "attachment" ||
+            block.type === "text",
         )
       ) {
         throw new Error("queued internal generated media could not be prepared");
       }
-      // Retries reuse the first prepared blocks so the transcript write stays idempotent.
       blocks = await mergeSessionDeliveryPreparedMediaBlocks(
         entry.id,
         mediaUrl,
@@ -150,13 +176,12 @@ async function persistQueuedGeneratedMedia(params: {
         null),
     content: [],
     displayContent: content,
-    // Distinct from the retired agent-turn key so a legacy partial delivery
-    // cannot collide; stable across retries of this attempt's host stage.
     idempotencyKey: `${resolveQueuedAgentRunId(entry)}:generated-media-host-transcript`,
     updateMode: "inline",
     onMessageCommitted: (receipt, acceptCompletion) => {
       acceptCompletion(async () => {
         if (
+          content.some((block) => block.type !== "text") &&
           !(await attachManagedOutgoingMediaToMessage({
             messageId: receipt.messageId,
             blocks: readAssistantDisplayContent(receipt.message),
@@ -183,10 +208,6 @@ async function persistQueuedGeneratedMedia(params: {
   params.queueContext.admission.assertCurrent();
 }
 
-/**
- * Delivers a durable generated-media completion: the host sends the media to the
- * original route or transcript. It never starts another model turn.
- */
 export async function deliverQueuedGeneratedMediaCompletion(params: {
   canonicalKey: string;
   agentId: string;
@@ -290,9 +311,6 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
     );
   }
   if (mediaUrls.length > 0) {
-    // The media task enqueues only after its originating turn settles, so an
-    // external send needs no session gate. A transcript append still waits for
-    // any running turn: it must not land inside that turn's transcript writes.
     if (route.channel === INTERNAL_MESSAGE_CHANNEL) {
       if (
         isSessionControllerWorkActive(
@@ -310,6 +328,7 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
           "queued generated-media transcript write is waiting for the running turn",
         );
       }
+      await markSessionDeliveryAttemptStarted(entry, params.queueContext);
       await persistQueuedGeneratedMedia({
         ...params,
         entry,
@@ -318,18 +337,15 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
       });
     } else {
       assertRequesterAdmissionCurrent();
-      const sessionId = sessionEntry?.sessionId?.trim();
-      const sessionGeneration: SessionDeliveryGeneration | undefined =
-        binding ??
-        (sessionId
-          ? {
+      const sessionGeneration: ChatRef | undefined = binding
+        ? chatRef(binding)
+        : sessionEntry?.sessionId?.trim()
+          ? chatRef({
               agentId: params.agentId,
               storePath: params.storePath,
               sessionKey: params.canonicalKey,
-              sessionId,
-              lifecycleRevision: sessionEntry?.lifecycleRevision ?? null,
-            }
-          : undefined);
+            })
+          : undefined;
       if (!sessionGeneration) {
         return await deadLetterSessionDelivery(
           entry,
@@ -339,7 +355,6 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
       }
       const { agentId, canonicalKey, deps, queueContext } = params;
       const cfg = resolveConfig();
-      // The outbound receipt settles the external media send exactly once.
       const sendQueuedGeneratedMedia = async (): Promise<void> => {
         const deliveryIntentId = `${GENERATED_MEDIA_DELIVERY_COMPLETION_RETENTION.idPrefix}${entry.id}`;
         const deliveryQueueContext: DeliveryQueueStateContext = {
@@ -371,8 +386,6 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
           );
         };
         if (entry.deliveryStartedAt !== undefined) {
-          // A started send settles only from its outbound receipt. An expired,
-          // failed or missing receipt cannot prove the media is absent, so never resend.
           const receipt = await inspectReceipt();
           if (receipt.status === "completed") {
             return;
@@ -391,6 +404,17 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
             accountId: route.accountId,
             replyToId: route.replyToId,
             threadId: route.threadId,
+            replyPayloadSendingHook: {
+              kind: "final",
+              channel: route.channel,
+              sessionKey: canonicalKey,
+              context: {
+                channelId: route.channel,
+                accountId: route.accountId,
+                conversationId: route.to,
+                sessionKey: canonicalKey,
+              },
+            },
             payloads: [{ mediaUrls }],
             session: buildOutboundSessionContext({
               cfg,
@@ -406,15 +430,17 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
           },
           undefined,
           deliveryQueueContext,
-          // Outbound custody re-checks the requester before every platform send,
-          // including a recovery replay after the requester was reset or replaced.
           sessionGeneration,
         );
         queueContext.admission.assertCurrent();
-        if (result.status === "sent") {
+        if (
+          result.status === "sent" ||
+          (result.status === "suppressed" &&
+            (result.reason === "cancelled_by_reply_payload_sending_hook" ||
+              result.reason === "empty_after_reply_payload_sending_hook"))
+        ) {
           return;
         }
-        // A replayed intent sends nothing new; its durable receipt owns the outcome.
         const receipt = await inspectReceipt();
         if (receipt.status === "completed") {
           return;
@@ -422,12 +448,9 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
         if (receipt.status === "pending") {
           return await deferToOutboundOwner();
         }
-        // A terminally failed intent may have sent before failing; a fresh intent
-        // attempt would bypass the outbound owner and could duplicate the media.
         if (receipt.status === "failed" || durableMessageBatchMayHaveReachedRecipient(result)) {
           return await deadLetterAmbiguous({ status: result.status, receipt: receipt.status });
         }
-        // Proven unsent: the queue releases this attempt's fence before the retry.
         throw new SessionDeliverySafeRetryError(
           "queued generated-media send did not reach the chat",
           {

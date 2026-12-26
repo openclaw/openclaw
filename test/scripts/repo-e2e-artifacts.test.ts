@@ -32,7 +32,6 @@ function transferThroughWorkflowHarness(
       throw new Error("Expected the workflow's bounded artifact-harness checkout");
     }
     harness = path.join(tempDirs.make("repo-e2e-sparse-harness-"), "harness");
-    // Real Git acquisition and native Node expose hidden checkout/loader dependencies.
     execFileSync("git", ["clone", "--quiet", "--shared", "--no-checkout", process.cwd(), harness]);
     const cone = checkout["sparse-checkout-cone-mode"] === false ? "--no-cone" : "--cone";
     execFileSync("git", ["sparse-checkout", "set", cone, "--stdin"], {
@@ -40,7 +39,6 @@ function transferThroughWorkflowHarness(
       input: checkout["sparse-checkout"],
     });
     git(harness, "checkout", "--quiet", "--detach", "HEAD");
-    // Copy working changes only for materialized paths (not skip-worktree `S` entries).
     const selectedPaths = checkout["sparse-checkout"]
       .trim()
       .split("\n")
@@ -76,6 +74,8 @@ function fixture() {
   const artifact = path.join(root, "artifacts");
   const browserEntry = `dist/control-ui/${"a".repeat(64)}/index.js`;
   const assets = {
+    "dist/control-ui/index.html": "<!doctype html>production UI\n",
+    "dist/build-info.json": '{"buildId":"production-build"}\n',
     "extensions/demo/assets/.bundle.hash": "generated-hash\n",
     "extensions/demo/assets/runtime.js": "generated-runtime\n",
     "extensions/demo/dist/openclaw.plugin.json": JSON.stringify({
@@ -157,6 +157,26 @@ describe("repo E2E artifact transfer", () => {
   beforeEach(() => vi.stubEnv("OPENCLAW_BUILD_PRIVATE_QA", "1"));
   afterEach(() => vi.unstubAllEnvs());
 
+  it("reuses restored deployment assets without selecting a reduced UI inventory", () => {
+    const workflow = parse(
+      fs.readFileSync(".github/workflows/openclaw-repo-e2e-reusable.yml", "utf8"),
+    );
+    const steps = workflow.jobs.test.steps;
+    const runIndex = steps.findIndex(
+      (step: { name: string }) => step.name === "Run repo E2E suite",
+    );
+    const restoreIndex = steps.findIndex(
+      (step: { name: string }) => step.name === "Restore repo E2E build",
+    );
+    expect(restoreIndex).toBeGreaterThanOrEqual(0);
+    expect(runIndex).toBeGreaterThan(restoreIndex);
+    expect(steps[runIndex].env.OPENCLAW_UI_E2E_DEPLOYMENT_ARTIFACT_ROOT).toBe(
+      "${{ github.workspace }}/dist/control-ui",
+    );
+    expect(steps[runIndex].env.OPENCLAW_UI_E2E_PRODUCTION_ARTIFACT_ROOT).toBeUndefined();
+    expect(steps[runIndex].env.OPENCLAW_E2E_WORKERS).toBe("2");
+  });
+
   it.each(["full", "ciArtifacts"])(
     "restores a complete %s build through the workflow harness without rebuilding",
     (profile) => {
@@ -170,7 +190,6 @@ describe("repo E2E artifact transfer", () => {
         "extensions/demo/assets",
         "extensions/demo/dist",
       );
-      // Clean Git state outranks archive mtimes; restore still refreshes the local stamp.
       execFileSync("tar", ["-xzf", path.join(artifact, "repo-e2e-build.tar.gz")], { cwd: root });
       expect(requirement(root)).toEqual({ shouldBuild: false, reason: "clean" });
       expect(mtime("dist/.buildstamp")).toBeLessThan(mtime("package.json"));

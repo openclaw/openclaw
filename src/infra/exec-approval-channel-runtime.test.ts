@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { GatewayClient } from "../gateway/client.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { withGatewayNativeApprovalRuntime } from "./approval-gateway-runtime-context.js";
 import type { GatewayNativeApprovalRuntime } from "./approval-gateway-runtime.types.js";
-// Covers gateway-backed approval channel runtime behavior.
 import {
   createExecRequest,
   createSystemAgentChangeRequest,
@@ -68,7 +68,7 @@ function lastGatewayEventClientParams(): GatewayEventClientParams | undefined {
 function emitPluginApprovalRequested(clientParams = lastGatewayEventClientParams()) {
   clientParams?.onEvent?.({
     event: "plugin.approval.requested",
-    payload: createPluginReplayRequest("plugin:abc"),
+    payload: createPluginReplayRequest(),
   });
 }
 
@@ -76,9 +76,9 @@ function createExecReplayRequest(id = "abc"): ExecApprovalRequest {
   return createExecRequest(id, "echo abc", 1000, 2000);
 }
 
-function createPluginReplayRequest(id = "plugin:abc"): PluginApprovalRequest {
+function createPluginReplayRequest(): PluginApprovalRequest {
   return {
-    id,
+    id: "plugin:abc",
     request: {
       title: "Plugin approval",
       description: "Let plugin proceed",
@@ -179,10 +179,7 @@ beforeEach(() => {
   }));
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 beforeAll(async () => {
   ({ createExecApprovalChannelRuntime, ExecApprovalChannelRuntimeTerminalStartError } =
@@ -287,7 +284,7 @@ describe("createExecApprovalChannelRuntime", () => {
       finalizeResolved,
     });
 
-    const requestPromise = runtime.handleRequested(createPluginReplayRequest("plugin:abc"));
+    const requestPromise = runtime.handleRequested(createPluginReplayRequest());
     await runtime.handleResolved({
       id: "plugin:abc",
       decision: "allow-once",

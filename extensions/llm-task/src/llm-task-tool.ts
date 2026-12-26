@@ -65,7 +65,6 @@ export function createLlmTaskTool(api: OpenClawPluginApi) {
           defaultProvider,
           aliasIndex,
         });
-        // Selected providers own nested model IDs, but configured aliases still own their target.
         if (!(requestProvider || (!requestModel && configuredProvider)) || resolved?.alias) {
           selectedModelRef = resolved?.ref ?? selectedModelRef;
         }
@@ -78,7 +77,6 @@ export function createLlmTaskTool(api: OpenClawPluginApi) {
 
       const providerId = provider?.trim();
       const modelId = model?.trim();
-      // Without an override, the completion runtime owns default model selection.
       if (hasModelOverride && (!providerId || !modelId)) {
         throw new Error(
           `provider/model could not be resolved (provider=${provider ?? ""}, model=${model ?? ""})`,

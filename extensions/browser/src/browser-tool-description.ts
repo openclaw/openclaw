@@ -10,7 +10,6 @@ import {
 import { resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
 
-/** Lazy registration and execution expose exactly the same configured tool. */
 export function createBrowserToolDefinition(
   opts:
     | {
@@ -38,6 +37,7 @@ export function createBrowserToolDefinition(
           : undefined;
       return resolveBrowserToolCapabilities({
         canJudge: Boolean(opts?.decisions && opts.agentId),
+        allowHostControl: opts?.allowHostControl,
         tabBound: Boolean(binding),
         evaluateEnabled: config?.browser?.evaluateEnabled !== false,
         ...(profile ? { profileCapabilities: getBrowserProfileCapabilities(profile) } : {}),
@@ -53,10 +53,14 @@ export function createBrowserToolDefinition(
   const evaluateEnabled = capabilities.actKinds.includes("evaluate");
   const lines = [
     `Control the browser via OpenClaw's browser control server. Available actions: ${capabilities.actions.join(", ")}.`,
+    actions.has("requestLogin")
+      ? `If the user says the page is open, start with action=tabs and use that tab’s targetId. Do not open another copy, even when given a URL. A compact snapshot shows controls and can omit the answer. Before requesting sign-in, check the page content on that tab with action=${actions.has("text") ? "text" : "snapshot"}. If the task can be completed, do it even if a sign-in link is visible. Only when the site requires sign-in to continue, call browser with {"action":"requestLogin","target":"host","targetId":"<that tab>"} before replying.`
+      : undefined,
+    "Never ask for an email, password or code in chat.",
     ...(actions.has("profiles")
       ? [
           "Browser choice: omit profile to use the configured default (normally the isolated OpenClaw-managed `openclaw` browser).",
-          "When existing logins/cookies matter, use action=profiles to inspect available profiles, then select the appropriate profile by name. Do not assume a profile name.",
+          "When existing logins/cookies matter, use action=profiles to inspect selected-route profiles and read-only nodeRoutes candidates. Attach/permission failures are route-local: follow the browser-automation skill to verify authorized alternatives before login/permission handoff. Never silently reroute actions or assume accounts match. Do not assume a profile name.",
         ]
       : []),
     actions.has("importprofile")

@@ -20,7 +20,7 @@ scenario:
   docsRefs:
     - docs/tools/music-generation.md
     - docs/concepts/models.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/agents/tools/music-generate-tool.ts
     - src/music-generation/runtime.ts

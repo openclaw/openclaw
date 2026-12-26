@@ -1,6 +1,9 @@
 {
   "id": "meta",
   "categories": ["models"],
+  "homepage": "https://dev.meta.ai/",
+  "privacyPolicyUrl": "https://www.facebook.com/privacy/policy/",
+  "termsOfServiceUrl": "https://dev.meta.ai/legal/terms-of-service",
   "activation": {
     "onStartup": false
   },
@@ -8,6 +11,9 @@
   "providers": [
     "meta"
   ],
+  "providerNames": {
+    "meta": "Meta"
+  },
   "providerEndpoints": [
     {
       "endpointClass": "meta-native",

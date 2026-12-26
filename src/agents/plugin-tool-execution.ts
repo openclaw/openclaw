@@ -1,4 +1,3 @@
-import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
@@ -12,21 +11,19 @@ import {
   bindOperatorModelExecution,
   type AdmittedRunOperatorAuthority,
 } from "./admitted-run-context.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./sandbox/constants.js";
-import { resolveProtectedSandboxDirectory } from "./sandbox/fs-paths.js";
 import { prepareSandboxProcessCleanup } from "./sandbox/process-cleanup.js";
 import { shellEscape } from "./sandbox/remote-shell-command.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import { assertCompleteToolResult, resolveToolResultBudget } from "./tool-result-limits.js";
-import { canonicalizePath } from "./utils/paths.js";
 
 export type PluginToolExecutionCapabilities = Pick<
   OpenClawPluginToolContext<2>,
-  "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
+  "sessionExec" | "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
 >;
 
-/** Capture once at assembly; a retained plugin never resolves a later run's sandbox or identity. */
 export function preparePluginToolExecutionCapabilities(params: {
   sandbox?: SandboxContext | null;
   skillsSnapshot?: SkillSnapshot;
@@ -65,24 +62,14 @@ export function preparePluginToolExecutionCapabilities(params: {
       ) {
         continue;
       }
-      // Prompt preparation remaps filePath; selection retains the canonical source identity.
       const source = snapshot?.skills.find((entry) => entry.name === skill.name)?.source;
       if (source?.fileHost === "workspace") {
         continue;
       }
       const selectedSourceFile = source?.filePath ?? skill.filePath;
-      const sourceFile = canonicalizePath(selectedSourceFile);
-      const usage = sandbox.skillUsagePaths?.find(
-        (entry) => entry.skillName === skill.name && entry.skillFile === sourceFile,
-      );
-      if (!usage) {
-        continue;
-      }
-      const root = resolveProtectedSandboxDirectory(
-        sandbox,
-        path.dirname(usage.readPath),
-        path.dirname(selectedSourceFile),
-      );
+      const root = sandbox.fsPreparation?.protectedSkills.find(
+        (entry) => entry.name === skill.name && entry.sourceFile === selectedSourceFile,
+      )?.containerRoot;
       if (root) {
         installedSkillRoots[skill.name] = root;
       }
@@ -120,7 +107,6 @@ export function preparePluginToolExecutionCapabilities(params: {
               const assertCallerCurrent = () => {
                 callerSignal.throwIfAborted();
                 assertInvocationCurrent();
-                authority.assertCurrent();
               };
               assertCallerCurrent();
               const [
@@ -148,7 +134,7 @@ export function preparePluginToolExecutionCapabilities(params: {
               const visibility = createModelVisibilityPolicy({
                 ...modelContext,
                 catalog: params.preparedModelRuntime?.modelCatalog.entries ?? [],
-                defaultProvider: primary.provider,
+                defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
                 defaultModel: primary,
               });
               const requested =
@@ -157,14 +143,14 @@ export function preparePluginToolExecutionCapabilities(params: {
                   : resolveModelRefFromString({
                       ...modelContext,
                       raw: selection.model,
-                      defaultProvider: primary.provider,
+                      defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
                       aliasIndex: visibility.selectionAliasIndex,
                     })?.ref;
               const allowed =
                 requested &&
                 (visibility.allows(requested)
                   ? requested
-                  : selection.explicit
+                  : selection.explicit || !primary
                     ? undefined
                     : visibility.resolveSelection({ ...primary, routeResolution: "resolved" }));
               if (!allowed) {
@@ -253,11 +239,62 @@ export function preparePluginToolExecutionCapabilities(params: {
                   await runOutsideCommandProcessScope(() => cleanup.terminate());
                 }
               });
-              assertCurrent();
-              spec.assertCurrent?.();
+              if (spec.launch) {
+                await spec.prepareCurrent?.();
+                assertCurrent();
+                spec.assertCurrent?.();
+                const remote = await spec.launch(combined);
+                resources.defer(() => remote.dispose());
+                const output = { stdout: "", stderr: "" };
+                let outputBytes = 0;
+                let outputLimitExceeded = false;
+                const capture = (stream: keyof typeof output) => (chunk: string) => {
+                  if (outputLimitExceeded) {
+                    return;
+                  }
+                  outputBytes += Buffer.byteLength(chunk);
+                  if (outputBytes > maxOutputBytes) {
+                    outputLimitExceeded = true;
+                    remote.kill("SIGKILL");
+                    return;
+                  }
+                  output[stream] += chunk;
+                };
+                remote.onStdout(capture("stdout"));
+                remote.onStderr(capture("stderr"));
+                const stdin = remote.stdin;
+                if (input !== undefined) {
+                  if (!stdin) {
+                    throw new Error("This sandbox backend does not support piped command input.");
+                  }
+                  await new Promise<void>((resolve, reject) => {
+                    stdin.write(input, (error) => {
+                      if (error) {
+                        reject(error);
+                      } else {
+                        resolve();
+                      }
+                    });
+                  });
+                }
+                stdin?.end();
+                const exit = await remote.wait();
+                exitCode = exit.code;
+                completed = !outputLimitExceeded && exit.code !== null;
+                assertCurrent();
+                if (!completed) {
+                  throw new Error(
+                    `Sandbox command did not complete (${outputLimitExceeded ? "output-limit" : "signal"}).`,
+                  );
+                }
+                return { ...output, code: exit.code ?? 1 };
+              }
               if (input !== undefined && spec.stdinMode !== "pipe-open") {
                 throw new Error("This sandbox backend does not support piped command input.");
               }
+              await spec.prepareCurrent?.();
+              assertCurrent();
+              spec.assertCurrent?.();
               const result = await runCommandWithTimeout(spec.argv, {
                 executionIntent: "agent-tool",
                 executionScopeKey: params.sessionKey,

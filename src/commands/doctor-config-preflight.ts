@@ -1,9 +1,14 @@
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { resolveFutureConfigActionBlock } from "../config/future-version-guard.js";
-import { tryGetLegacyDefaultAgentId } from "../config/legacy.default-agent-owner.js";
+import { createConfigIO } from "../config/io.js";
+import {
+  inheritLegacyDefaultAgentId,
+  tryGetLegacyDefaultAgentId,
+} from "../config/legacy.default-agent-owner.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
+import { copyConfigResolutionFactsThroughRewrite } from "../config/resolution-facts.js";
 import { describeConfigSnapshotInputChange } from "../config/snapshot-inputs.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -55,13 +60,11 @@ import { shouldSkipLegacyUpdateDoctorConfigWrite } from "./doctor/shared/update-
 const loadState = createLazyRuntimeModule(() => import("../infra/state-migrations.state-dir.js"));
 const loadCronRepair = createLazyRuntimeModule(() => import("./doctor/cron/legacy-repair.js"));
 
-/** Preserve retired state inputs before the main Doctor config repair flow. */
 export async function runDoctorConfigPreflight(
   options: DoctorConfigPreflightOptions = {},
 ): Promise<DoctorConfigPreflightResult> {
   await using snapshots = createConfigPreflightSnapshotReader();
   let result: DoctorConfigPreflightResult;
-  // Reuse child imports for this state operation; every read still acquires fresh admission.
   if (
     options.migrateState !== false &&
     (options.doctorOnlyStateMigrations === true || options.automaticHeartbeatRepair)
@@ -96,8 +99,8 @@ async function runDoctorConfigPreflightOperation(
         recoverOrphanedSidecars: true,
       });
       if (existsSync(databasePath)) {
-        // Harden before SQLite can retain a read-only handle for an owned 0444 file.
         ensureOpenClawStatePermissions(databasePath, process.env);
+        closeSync(openSync(databasePath, "r+"));
       }
     });
   }
@@ -137,10 +140,9 @@ async function runDoctorConfigPreflightOperation(
     stateMigrationUnsettled ||=
       result.outcome === "deferred" ||
       (result.warnings.length > 0 && result.warningDisposition !== "recoverable");
-    pluginMigrations.observe(result);
+    pluginMigrations.observe(result, configSnapshotRead?.pluginMetadataSnapshot);
     noteDoctorMigrationResult(result, { prefix: "- " });
   };
-  // One preflight owns completion; each read still checks the current update phase.
   let rehearsalCompleted = false;
   const prepareSnapshot = async (configSnapshot: ConfigFileSnapshot) => {
     if (rehearsalCompleted) {
@@ -168,7 +170,10 @@ async function runDoctorConfigPreflightOperation(
     process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1"
       ? prepareSnapshot
       : undefined;
-  const planScopedConfigRepair = (configSnapshot: ConfigFileSnapshot) =>
+  const planScopedConfigRepair = (
+    configSnapshot: ConfigFileSnapshot,
+    modelMetadata?: { config: OpenClawConfig; changes: string[] },
+  ) =>
     pluginMetadata.run(
       { config: configSnapshot.sourceConfig ?? configSnapshot.config ?? {} },
       async () => {
@@ -176,28 +181,32 @@ async function runDoctorConfigPreflightOperation(
           const { normalizeHeartbeatRepairSource } =
             await import("./doctor-automatic-heartbeat-repair.js");
           const { tryProjectRetiredHeartbeatConfig } = await import("./doctor-heartbeat-legacy.js");
-          const migrated = normalizeHeartbeatRepairSource(configSnapshot);
+          const source = modelMetadata
+            ? { ...configSnapshot, sourceConfig: modelMetadata.config }
+            : configSnapshot;
+          const migrated = normalizeHeartbeatRepairSource(source);
           const projected = tryProjectRetiredHeartbeatConfig(migrated.sourceConfig);
-          if (projected && !isDeepStrictEqual(projected, configSnapshot.sourceConfig)) {
+          if (projected && !isDeepStrictEqual(projected, source.sourceConfig)) {
             return planAutomaticConfigRepair(configSnapshot, {
               config: projected,
-              changes: migrated.changes,
+              changes: [
+                ...(modelMetadata?.changes ?? []),
+                ...migrated.changes,
+                ...migrated.warnings,
+              ],
               pendingStateMigration: true,
             });
           }
         }
-        return planAutomaticConfigRepair(configSnapshot);
+        return planAutomaticConfigRepair(configSnapshot, modelMetadata);
       },
     );
-  // Updater-managed rewrites may leave plugin validation stale until convergence.
   const planAdmittedConfigRepair = (
     configSnapshot: ConfigFileSnapshot,
     prepared: Awaited<ReturnType<typeof planAutomaticConfigRepair>> = null,
   ) =>
     (options.repairPrefixedConfig === true ||
       (stateMigrationsRequested && options.migrateLegacyConfig !== false)) &&
-    // A released updater may omit cron identity while injecting retired heartbeat
-    // config. Only its disposable, cron-disabled copy may project without migration.
     (!heartbeatMigrationDeferred || rehearsalCronMigrationDeferred) &&
     canPlanAutomaticConfigRepair(configSnapshot) &&
     !skipLegacyParentConfigWrite &&
@@ -234,7 +243,6 @@ async function runDoctorConfigPreflightOperation(
     enabled: options.migrateLegacyConfig !== false,
     measure: measurePreflightStep,
   });
-  // State-root relocation can move the canonical plugin index before config-dependent imports.
   configSnapshotRead = await readConfigSnapshotForPreflight(!stateDirMigrations);
   const recovery = await prepareDoctorConfigRecovery({
     enabled: options.repairPrefixedConfig === true && !skipLegacyParentConfigWrite,
@@ -252,10 +260,15 @@ async function runDoctorConfigPreflightOperation(
     invalidConfigNote: options.invalidConfigNote,
     activeRepair: activeConfigRepair !== null,
   });
+  const configIo = createConfigIO({ configPath: snapshot.path });
+  const notice =
+    options.invocationPurpose === "doctor" && (await configIo.readConfigShrinkNotice(snapshot));
+  if (notice) {
+    note(notice, "Config");
+  }
   let baseConfig = snapshot.sourceConfig ?? snapshot.config ?? {};
   let automaticConfigRepair = await planAdmittedConfigRepair(snapshot, activeConfigRepair);
   if (options.doctorOnlyStateMigrations === true && stateDirMigrations) {
-    // Pending plugin obligations need current SQL even if a later repair fails.
     const { prepareLegacyStateDatabaseSchema } =
       await import("../infra/state-migrations.doctor.js");
     const receipt =
@@ -316,7 +329,6 @@ async function runDoctorConfigPreflightOperation(
     }
   }
   if (options.invocationPurpose === "doctor" || options.doctorOnlyStateMigrations === true) {
-    // Plugin and legacy-state repairs can inspect sessions during config preflight.
     const { repairLegacySessionEntryStates } = await import("./doctor-session-delivery-state.js");
     const repair = options.doctorOnlyStateMigrations === true && stateDirMigrations !== undefined;
     const entryState = await measurePreflightStep("session-entry-state", () =>
@@ -364,10 +376,9 @@ async function runDoctorConfigPreflightOperation(
     snapshot = refreshed.snapshot;
     baseConfig = snapshot.sourceConfig ?? snapshot.config ?? {};
     automaticConfigRepair = await planAdmittedConfigRepair(snapshot);
-    // Core migrations use the validated runtime projection; plugins retain source locators.
     postConvergenceStateConfig = automaticConfigRepair?.snapshot.config;
   }
-  const stateMigrationInput = resolveStateMigrationConfigInput({
+  const stateMigrationInput = await resolveStateMigrationConfigInput({
     snapshot,
     baseConfig,
     postConvergenceConfig: postConvergenceStateConfig,
@@ -384,7 +395,6 @@ async function runDoctorConfigPreflightOperation(
         withOpenClawStateDatabaseReadSnapshot,
       } = await import("../state/openclaw-state-db-readonly.js");
       const stateDir = resolveStateDir(process.env);
-      // Invalid config cannot drive the general graph; its root policy can still recover.
       noteDoctorStateMigrationResult(
         await measurePreflightStep("exec-approvals-migration", async () => {
           const detected = await withOpenClawStateDatabaseReadSnapshot(async () => {
@@ -400,8 +410,6 @@ async function runDoctorConfigPreflightOperation(
       );
     }
     if (stateMigrationInput) {
-      // Retired cron.store selects a persisted SQLite partition. Preserve it in machine state
-      // before config repair removes the only custom-partition evidence.
       if (stateMigrationInput.cfg) {
         const { autoMigrateLegacyState } = await import("../infra/state-migrations.doctor.js");
         const migrationConfig = stateMigrationInput.cfg;
@@ -498,12 +506,10 @@ async function runDoctorConfigPreflightOperation(
     noteDoctorStateMigrationResult(retirement);
     preflightWarnings.push(...retirement.warnings);
   }
-  // Import retired locators before removing them from the authored config.
   if (await pluginMigrations.complete()) {
     const previousSnapshot = snapshot;
     configSnapshotRead = await readConfigSnapshotForPreflight(false);
     snapshot = configSnapshotRead.snapshot;
-    // Ledger settlement alone is not a config change; releasing excluded settings can be.
     configChanged ||=
       Boolean(describeConfigSnapshotInputChange(previousSnapshot, snapshot)) ||
       previousSnapshot.valid !== snapshot.valid ||
@@ -519,6 +525,7 @@ async function runDoctorConfigPreflightOperation(
           cfg: automaticConfigRepair?.config ?? baseConfig,
           env: process.env,
           registeredDatabases: options.agentDatabaseMigrationDiscovery?.registeredAgentDatabases,
+          integrityCheck: options.integrityCheck,
         }),
       ),
     );
@@ -527,17 +534,36 @@ async function runDoctorConfigPreflightOperation(
   if (automaticHeartbeatRepair && !cronStoreSelectionUnresolved) {
     const { commitAutomaticHeartbeatRepair } =
       await import("./doctor-automatic-heartbeat-repair.js");
-    const changes = await measurePreflightStep("automatic-heartbeat-config-repair", () =>
+    const migration = await measurePreflightStep("automatic-heartbeat-config-repair", () =>
       pluginMetadata.run({ config: snapshot.sourceConfig }, () =>
         commitAutomaticHeartbeatRepair(automaticHeartbeatRepair, snapshot),
       ),
     );
-    noteDoctorMigrationResult({ changes, warnings: [] });
-    configChanged ||= changes.length > 0;
+    noteDoctorMigrationResult(migration);
+    configChanged = true;
     configSnapshotRead = await readConfigSnapshotForPreflight(false);
     snapshot = configSnapshotRead.snapshot;
     baseConfig = snapshot.sourceConfig ?? snapshot.config ?? {};
     automaticConfigRepair = await planAdmittedConfigRepair(snapshot);
+  }
+  if (
+    automaticConfigRepair &&
+    options.invocationPurpose === "doctor" &&
+    options.repairPrefixedConfig === true &&
+    baseConfig.models?.providers
+  ) {
+    const { repairSnapshotModelMetadata } =
+      await import("./doctor/shared/model-metadata-corruption-repair.js");
+    const { writeConfig } = automaticConfigRepair;
+    const metadata = pluginMetadata.run({ config: baseConfig }, () =>
+      repairSnapshotModelMetadata(baseConfig, snapshot, writeConfig),
+    );
+    if (metadata.changes.length > 0) {
+      inheritLegacyDefaultAgentId(baseConfig, metadata.config);
+      copyConfigResolutionFactsThroughRewrite(baseConfig, metadata.config);
+      automaticConfigRepair =
+        (await planScopedConfigRepair(snapshot, metadata)) ?? automaticConfigRepair;
+    }
   }
   if (automaticConfigRepair && !skipLegacyParentConfigWrite) {
     configChanged = true;
@@ -551,8 +577,6 @@ async function runDoctorConfigPreflightOperation(
           snapshot,
           options.doctorOnlyStateMigrations === true && !cronStoreSelectionUnresolved
             ? async (currentSnapshot) => {
-                // Roster promotion must see canonical jobs, including implicit monitors
-                // written by a published Gateway without authored heartbeat settings.
                 const { retireHeartbeatWithDoctor } =
                   await import("./doctor-heartbeat-retirement.js");
                 const { normalizeHeartbeatRepairSource } =

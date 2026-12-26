@@ -1,24 +1,33 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { describe, expect, it } from "vitest";
+import { bundledModuleRegions } from "../../scripts/lib/bundled-module-regions.mjs";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
+import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import type { LegacyStateMigrationPlan } from "../infra/state-migrations.types.js";
 import { CONTROL_PLANE_UPDATE_SENTINEL_META_ENV } from "../infra/update-control-plane-sentinel.js";
 import { getUpdateRun } from "../infra/update-run-ledger.js";
+import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
+import { createIndex } from "../plugins/manifest-registry-installed.test-helpers.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { claimOpenClawStateOwnership } from "../state/openclaw-state-ownership-operations.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
 import { formatCliProcessFailure, runCliProcessChild } from "./cli-process-child.test-helpers.js";
+import { updateExecutorNativeEntrypoints } from "./update-cli/update-command-executor-native-runtime.test-support.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 const blockedStep = { outcome: "deferred", refusal: { code: "blocked-by-prior-refusal" } };
 const clearedChildEnv = Object.fromEntries(
   (
@@ -68,24 +77,33 @@ function runMigrationPlan(
   );
 }
 
-function runPreview(root: string, command = "update") {
+async function createPrivateTempEnv(root: string) {
+  const cache = path.join(root, "cache");
+  const temporary = path.join(root, "tmp");
+  // A group-writable umask would make the CLI refuse both roots before inspecting the database.
+  await fs.mkdir(cache, { mode: 0o700 });
+  await fs.mkdir(temporary, { mode: 0o700 });
+  return { XDG_CACHE_HOME: cache, TMPDIR: temporary };
+}
+
+function runPreview(root: string, env: NodeJS.ProcessEnv) {
   return runUpdateProcess(
     root,
-    [command, "--dry-run", "--no-restart", "--timeout", "1", "--json"],
-    { XDG_CACHE_HOME: path.join(root, "cache"), TMPDIR: path.join(root, "tmp") },
+    ["--update", "--dry-run", "--no-restart", "--timeout", "1", "--json"],
+    env,
   );
 }
 
-async function snapshotTree(root: string): Promise<string[]> {
+async function snapshotTree(root: string, includeLogs = false): Promise<string[]> {
   const snapshot: string[] = [];
   const logDirectory = path.join("state", "logs");
   for (const { relativePath, dirent } of await listDirectoryTreeStrict(root)) {
-    // Startup refusals can write daily diagnostics without mutating update state.
     if (
-      (relativePath === logDirectory && dirent.isDirectory()) ||
-      (path.dirname(relativePath) === logDirectory &&
-        dirent.isFile() &&
-        /^openclaw-\d{4}-\d{2}-\d{2}\.log$/u.test(dirent.name))
+      !includeLogs &&
+      ((relativePath === logDirectory && dirent.isDirectory()) ||
+        (path.dirname(relativePath) === logDirectory &&
+          dirent.isFile() &&
+          /^openclaw-\d{4}-\d{2}-\d{2}\.log$/u.test(dirent.name)))
     ) {
       continue;
     }
@@ -110,8 +128,10 @@ function runUpdateProcess(
   args: string[],
   env: NodeJS.ProcessEnv = {},
   preload?: string,
+  nodeExecutable?: string,
 ) {
   return runCliProcessChild({
+    nodeExecutable,
     nodeArgs: [...(preload ? ["--import", preload] : []), path.resolve("openclaw.mjs"), ...args],
     env: {
       ...process.env,
@@ -134,13 +154,13 @@ function runUpdateProcess(
 }
 
 async function expectUnrecordedPreview(root: string, before: string[]): Promise<void> {
-  expect(await snapshotTree(root)).toEqual(before);
+  expect(await snapshotTree(root, true)).toEqual(before);
 
   const status = await runUpdateProcess(root, ["update", "status", "--timeout", "1", "--json"]);
   expect(status.code, status.stderr).toBe(0);
   const { activeRun, lastRun } = JSON.parse(status.stdout);
   expect([activeRun, lastRun]).toEqual([undefined, undefined]);
-  expect(await snapshotTree(root)).toEqual(before);
+  expect(await snapshotTree(root, true)).toEqual(before);
 }
 
 async function expectImmutableRefusal(
@@ -158,6 +178,45 @@ async function expectImmutableRefusal(
 }
 
 describe("update process state", () => {
+  it("completes startup plugin maintenance on a fresh default configuration", async () => {
+    const { root } = await createStateFixture("openclaw-startup-plugin-maintenance-");
+    const result = await runUpdateProcess(root, [
+      "update",
+      "plugins",
+      "--json",
+      "--channel",
+      "stable",
+      "--timeout",
+      "5",
+    ]);
+    const failure = formatCliProcessFailure({ reason: "startup plugin maintenance", ...result });
+    expect(result, failure).toMatchObject({ code: 0, signal: null });
+    expect(JSON.parse(result.stdout)).toMatchObject({ status: "ok", changed: false });
+  });
+
+  it("keeps registry timeout status byte-identical, including file logs", async () => {
+    const { root } = await createStateFixture("openclaw-status-timeout-");
+    let requests = 0;
+    await using registry = http.createServer(() => {
+      requests += 1;
+    });
+    registry.listen(0, "127.0.0.1");
+    await once(registry, "listening");
+    const { port } = registry.address() as AddressInfo;
+    const args = ["update", "status", "--timeout", "8", "--json"];
+    const before = await snapshotTree(root, true);
+    const status = await runUpdateProcess(root, args, {
+      npm_config_registry: `http://127.0.0.1:${port}/`,
+    });
+    registry.closeAllConnections();
+    expect(status.code, status.stderr).toBe(0);
+    expect(requests).toBe(1);
+    const { activeRun, lastRun, update } = JSON.parse(status.stdout);
+    expect([activeRun, lastRun]).toEqual([undefined, undefined]);
+    expect(update.registry.error).toContain("TimeoutError: request timed out");
+    expect(await snapshotTree(root, true)).toEqual(before);
+  });
+
   it("allows cleanup after an admitted updater dies without finishing its ledger", async () => {
     const root = tempDirs.make("openclaw-cleanup-orphan-");
     const configPath = path.join(root, "config", "openclaw.json");
@@ -171,19 +230,22 @@ describe("update process state", () => {
     };
     await writeFixture(configPath, { gateway: { mode: "local" } });
     const entry = path.join(root, "admit.mjs");
-    const admissionModule = pathToFileURL(
-      path.resolve("src/cli/update-cli/update-command-run.ts"),
-    ).href;
+    const admissionModule = resolveRuntimeWorkerUrl(updateExecutorNativeEntrypoints.commandRun);
     await fs.writeFile(
       entry,
-      `import { admitUpdateCommandRun } from ${JSON.stringify(admissionModule)};
+      `import { admitUpdateCommandRun } from ${JSON.stringify(admissionModule.href)};
 const run = await admitUpdateCommandRun({ env: process.env, opts: { dryRun: true }, root: ${JSON.stringify(path.resolve("."))} });
 process.stdout.write(JSON.stringify({ runId: run.runId }) + "\\n");
 process.stdin.resume();
 `,
     );
     const admitted = await runCliProcessChild({
-      nodeArgs: ["--import", path.resolve("scripts/tsx.mjs"), entry],
+      nodeArgs: [
+        ...(admissionModule.pathname.endsWith(".ts")
+          ? ["--import", path.resolve("scripts/tsx.mjs")]
+          : []),
+        entry,
+      ],
       env,
       interact: async (child) => {
         await once(child.stdout, "data");
@@ -213,11 +275,9 @@ process.stdin.resume();
       const root = tempDirs.make("openclaw-cleanup-process-");
       const config = path.join(root, "config", "openclaw.json");
       const runs = path.join(root, "state", "session-sqlite-migration-runs");
-      const cache = path.join(root, "cache");
-      const temporary = path.join(root, "tmp");
+      const tempEnv = await createPrivateTempEnv(root);
       const logs = tempDirs.make("openclaw-cleanup-logs-");
       const loggingPreload = path.join(logs, "logging.mjs");
-      // Diagnostics normally live outside the config/state/cache/scratch snapshot.
       await fs.writeFile(
         loggingPreload,
         `if (!process.versions.bun) await import(${JSON.stringify(pathToFileURL(path.resolve("scripts/tsx.mjs")).href)});
@@ -226,15 +286,13 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
 `,
       );
       await fs.mkdir(runs, { recursive: true });
-      await fs.mkdir(cache);
-      await fs.mkdir(temporary);
       await writeFixture(config, "{ invalid-config");
       await fs.writeFile(path.join(runs, "unknown.json"), "{ invalid-manifest");
       const before = await snapshotTree(root);
       const result = await runUpdateProcess(
         root,
         dryRun ? ["update", "--json", "--dry-run", "cleanup"] : ["update", "cleanup", "--json"],
-        { XDG_CACHE_HOME: cache, TMPDIR: temporary },
+        tempEnv,
         loggingPreload,
       );
       expect(result.code, result.stderr).toBe(dryRun ? 0 : 1);
@@ -243,11 +301,110 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
     },
   );
 
+  it("resolves bridge manifests only for installable bundled plugins during startup maintenance", async () => {
+    const { root, stateDir } = await createStateFixture(
+      "openclaw-plugin-maintenance-bridges-",
+      JSON.stringify({ plugins: { enabled: false } }),
+    );
+    const index = createIndex(path.join(root, "previous-install"));
+    await writePersistedInstalledPluginIndex(
+      {
+        ...index,
+        plugins: index.plugins.flatMap((record) => [
+          record,
+          { ...record, origin: "bundled", pluginId: "qqbot" },
+        ]),
+      },
+      { stateDir },
+    );
+
+    const result = await runUpdateProcess(
+      root,
+      ["update", "plugins", "--channel", "stable", "--timeout", "5", "--json"],
+      { OPENCLAW_PLUGIN_LIFECYCLE_TRACE: "1" },
+    );
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "ok",
+      changed: false,
+      npm: { outcomes: [] },
+    });
+    expect(result.stderr, result.stderr).toMatch(
+      /phase="manifest registry"[^\n]* includeDisabled=true pluginIdCount=1 indexPluginCount=2/u,
+    );
+  });
+
+  it("keeps installer implementations out of fresh startup plugin maintenance", async () => {
+    const { root } = await createStateFixture("openclaw-plugin-maintenance-imports-");
+    const maintenance = "src/update/plugins.ts";
+    const owners = [
+      maintenance,
+      "src/plugins/install-npm.ts",
+      "src/plugins/clawhub.ts",
+      "src/plugins/git-install.ts",
+      "src/plugins/marketplace.ts",
+    ];
+    const dist = await fs.realpath(path.resolve("dist"));
+    const chunks: Record<string, string[]> = {};
+    for (const entry of await fs.readdir(dist, { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.m?js$/u.test(entry.name)) {
+        continue;
+      }
+      const filename = path.join(dist, entry.name);
+      const source = await fs.readFile(filename, "utf8");
+      const regions = new Set(Array.from(bundledModuleRegions(source), ([, owner]) => owner));
+      const present = owners.filter((owner) => regions.has(owner));
+      if (present.length) {
+        chunks[pathToFileURL(filename).href] = present;
+      }
+    }
+    expect(new Set(Object.values(chunks).flat())).toEqual(new Set(owners));
+    const observations = path.join(root, "loads.jsonl");
+    const preload = path.join(root, "observe.mjs");
+    await fs.writeFile(
+      preload,
+      [
+        'import { registerHooks } from "node:module";',
+        'import { appendFileSync } from "node:fs";',
+        "const chunks = " + JSON.stringify(chunks) + ";",
+        "registerHooks({ load(url, context, nextLoad) {",
+        "  const result = nextLoad(url, context);",
+        "  if (chunks[url]) appendFileSync(" +
+          JSON.stringify(observations) +
+          ', JSON.stringify(chunks[url]) + "\\n");',
+        "  return result;",
+        "} });",
+      ].join("\n"),
+    );
+    const result = await runUpdateProcess(
+      root,
+      ["update", "plugins", "--channel", "stable", "--timeout", "5", "--json"],
+      { NODE_OPTIONS: "--import=" + pathToFileURL(preload).href },
+      undefined,
+      resolveTestNodeExecPath(),
+    );
+    expect(
+      result,
+      formatCliProcessFailure({ reason: "plugin maintenance imports", ...result }),
+    ).toMatchObject({ code: 0, signal: null });
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "ok",
+      changed: false,
+      npm: { outcomes: [] },
+    });
+    const loaded = (await fs.readFile(observations, "utf8"))
+      .trim()
+      .split("\n")
+      .flatMap((line) => JSON.parse(line) as string[]);
+    expect(new Set(loaded)).toEqual(new Set([maintenance]));
+  });
+
   it.each([
     { initialized: false, json: false },
     { initialized: false, json: true },
     { initialized: true, json: false },
     { initialized: true, json: true },
+    { initialized: true, json: false, channel: "stable" },
     { initialized: true, json: true, channel: "stable" },
   ])(
     "keeps malformed previews artifact-free (DB=$initialized, JSON=$json, channel=$channel)",
@@ -256,8 +413,7 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
         "openclaw-update-malformed-",
         "{ definitely-not-json\n",
       );
-      await fs.mkdir(path.join(root, "cache"));
-      await fs.mkdir(path.join(root, "tmp"));
+      const tempEnv = await createPrivateTempEnv(root);
       if (initialized) {
         openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: stateDir } });
         await closeOpenClawStateDatabaseAsync();
@@ -273,7 +429,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
 });
 `,
       );
-      const before = await snapshotTree(root);
+      const before = await snapshotTree(root, true);
       const result = await runUpdateProcess(
         root,
         [
@@ -285,7 +441,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
           ...(json ? ["--json"] : []),
           ...(channel ? ["--channel", channel] : []),
         ],
-        { XDG_CACHE_HOME: path.join(root, "cache"), TMPDIR: path.join(root, "tmp") },
+        tempEnv,
         preload,
       );
       expect(result.code, result.stderr).toBe(0);
@@ -309,23 +465,70 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       if (initialized) {
         await expectUnrecordedPreview(root, before);
       } else {
-        expect(await snapshotTree(root)).toEqual(before);
+        expect(await snapshotTree(root, true)).toEqual(before);
       }
     },
   );
+
+  it("previews the refusal the real update would hit for a malformed agent store", async () => {
+    const { root, stateDir } = await createStateFixture("openclaw-update-malformed-agent-");
+    const tempEnv = await createPrivateTempEnv(root);
+    const beta = path.join(stateDir, "agents", "beta", "agent", "openclaw-agent.sqlite");
+    await fs.mkdir(path.dirname(beta), { recursive: true });
+    {
+      using db = new DatabaseSync(beta);
+      db.exec("CREATE TABLE rows (v)");
+    }
+    const file = await fs.open(beta, "r+");
+    await file.write(Buffer.alloc(400, 0xff), 0, 400, 100);
+    await file.close();
+    const before = await snapshotTree(root, true);
+    const result = await runPreview(root, tempEnv);
+    expect(result.code, result.stderr).toBe(0);
+    const notes: string[] = JSON.parse(result.stdout).notes;
+    expect(notes).toContainEqual(
+      expect.stringContaining(`Would refuse update: Cannot inspect database ${beta}.`),
+    );
+    expect(notes.join("\n")).toContain("--session-sqlite-agent beta");
+    const ownState = (entries: string[]) => entries.filter((entry) => !/^. \.npm\b/u.test(entry));
+    expect(ownState(await snapshotTree(root, true))).toEqual(ownState(before));
+  });
+
+  it.each([
+    ["update", ["update", "--yes", "--no-restart", "--timeout", "1", "--json"]],
+    ["dry-run", ["update", "--dry-run", "--no-restart", "--timeout", "1", "--json"]],
+  ])("names a malformed shared state database on %s", async (_name, args) => {
+    const { root, stateDir } = await createStateFixture("openclaw-update-malformed-state-");
+    const tempEnv = await createPrivateTempEnv(root);
+    const state = path.join(stateDir, "state", "openclaw.sqlite");
+    await fs.mkdir(path.dirname(state), { recursive: true });
+    {
+      using db = new DatabaseSync(state);
+      db.exec("CREATE TABLE rows (v)");
+    }
+    const file = await fs.open(state, "r+");
+    await file.write(Buffer.alloc(400, 0xff), 0, 400, 100);
+    await file.close();
+    const before = await snapshotTree(path.dirname(state), true);
+    const result = await runUpdateProcess(root, args, tempEnv);
+    const output = `${result.stdout}\n${result.stderr}`;
+    expect(output, output).toContain(state);
+    expect(output).toMatch(/openclaw doctor/u);
+    expect(output).toContain("malformed");
+    expect(await snapshotTree(path.dirname(state), true)).toEqual(before);
+  });
 
   it("keeps migration-pending config and state immutable during preview", async () => {
     const { root, stateDir } = await createStateFixture(
       "openclaw-update-migration-pending-",
       '{ "heartbeat": { "model": "anthropic/claude-3-5-haiku-20241022", "every": "30m" } }\n',
     );
-    await fs.mkdir(path.join(root, "cache"));
-    await fs.mkdir(path.join(root, "tmp"));
+    const tempEnv = await createPrivateTempEnv(root);
     const legacyStore = path.join(stateDir, "tasks", "runs.sqlite");
     await writeFixture(`${legacyStore}.migrated`, "legacy migration marker\n");
     await writeFixture(`${legacyStore}-wal`, "legacy WAL marker\n");
-    const treeBefore = await snapshotTree(root);
-    const result = await runPreview(root, "--update");
+    const treeBefore = await snapshotTree(root, true);
+    const result = await runPreview(root, tempEnv);
     expect(result.code, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
       runId: expect.any(String),
@@ -359,7 +562,10 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       expect(plan).toMatchObject({
         mutationAllowed: false,
         outcome: "refused",
-        refusal: { code: "candidate-artifact-digest-required" },
+        refusal: {
+          code: "candidate-artifact-digest-required",
+          message: expect.stringContaining("`openclaw update` verifies the staged candidate"),
+        },
         candidate: {
           root: path.resolve("."),
           version: expect.any(String),
@@ -419,7 +625,6 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       "{}\n",
       " copied state ",
     );
-    // Runtime diagnostics use a separate state root from the copied snapshot path.
     await fs.mkdir(path.join(root, "state"));
     const before = await snapshotTree(root);
 
@@ -539,7 +744,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
         type: "session",
         id: sessionId,
       });
-      const before = await snapshotTree(root);
+      const before = await snapshotTree(root, true);
 
       const result = await runUpdateProcess(root, [
         "update",
@@ -550,7 +755,9 @@ channel("sqlite.db.query").subscribe(({ database }) => {
         "--json",
       ]);
 
-      await expectImmutableRefusal(root, before, result, /--timeout must be a positive integer/iu);
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("--timeout must be a positive integer");
+      expect(await snapshotTree(root, true)).toEqual(before);
     },
   );
 

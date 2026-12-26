@@ -1,4 +1,3 @@
-// Prompt Snapshots tests cover prompt snapshots script behavior.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,7 +6,6 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   materializeCodexDynamicToolSnapshot,
   materializeCodexPromptSnapshot,
-  materializeCodexPromptSnapshotDelta,
 } from "../../scripts/generate-prompt-snapshots.js";
 import { deleteStalePromptSnapshotFiles } from "../../scripts/prompt-snapshot-files.js";
 import { getPluginModuleLoaderStats } from "../../src/plugins/plugin-module-loader-cache.js";
@@ -39,6 +37,9 @@ function renderedPromptSection(content: string, heading: string, nextHeading: st
   return content.slice(start, end);
 }
 
+const CODEX_APP_SERVER_PROMPT_BUDGET_BYTES = 12_544;
+const CODEX_APP_SERVER_TOOLS_BUDGET_BYTES = 65_792;
+
 let generated: Awaited<ReturnType<typeof createHappyPathPromptSnapshotFiles>>;
 let pluginLoaderCallsBefore: number;
 let pluginLoaderCallsAfter: number;
@@ -61,7 +62,6 @@ describe("happy path prompt snapshots", () => {
     }
     setStateDirEnv(poisonedStateRoot);
 
-    // Optional media credentials must not widen or cold-load the pinned tool catalog.
     vi.stubEnv("OPENAI_API_KEY", "test-prompt-snapshot-openai");
     vi.stubEnv("ZAI_API_KEY", "test-prompt-snapshot-zai");
     pluginLoaderCallsBefore = getPluginModuleLoaderStats().calls;
@@ -139,42 +139,48 @@ describe("happy path prompt snapshots", () => {
     }
   });
 
+  it("keeps the Codex app-server prompt and tool specs within budget", () => {
+    const content = (fileName: string) => {
+      const file = generated.find((candidate) => path.basename(candidate.path) === fileName);
+      if (!file) {
+        throw new Error(`missing generated ${fileName}`);
+      }
+      return file.content;
+    };
+    const snapshot = content(CODEX_PROMPT_SNAPSHOT_FILES["telegram-direct"]);
+    const layersStart = snapshot.indexOf("## Reconstructed Model-Bound Prompt Layers");
+    if (layersStart === -1) {
+      throw new Error("Missing model-bound prompt layers");
+    }
+    const layers = snapshot.slice(layersStart);
+    let promptBytes = 0;
+    for (const { groups } of layers.matchAll(
+      /^(?<fence>`{3,})(?<info>\w*)\n(?<body>[\s\S]*?)\n\k<fence>$/gmu,
+    )) {
+      if (groups?.info !== "json") {
+        promptBytes += Buffer.byteLength(groups?.body ?? "", "utf8");
+      }
+    }
+    expect.soft(promptBytes).toBeLessThanOrEqual(CODEX_APP_SERVER_PROMPT_BUDGET_BYTES);
+    const tools = JSON.stringify(JSON.parse(content("codex-dynamic-tools.telegram-direct.json")));
+    expect
+      .soft(Buffer.byteLength(tools, "utf8"))
+      .toBeLessThanOrEqual(CODEX_APP_SERVER_TOOLS_BUDGET_BYTES);
+  });
+
   it("rejects invalid Codex dynamic-tool materialization scenarios", async () => {
     await expect(materializeCodexDynamicToolSnapshot("../outside")).rejects.toThrow(
       "Invalid Codex dynamic-tool snapshot scenario",
     );
   });
 
-  it("rejects unknown and noncanonical Codex prompt deltas", async () => {
+  it("rejects unknown Codex prompt scenarios", async () => {
     await expect(materializeCodexPromptSnapshot("../outside")).rejects.toThrow(
       "Unknown Codex prompt snapshot scenario",
     );
-    const scenario = "discord-group";
-    const fileName = CODEX_PROMPT_SNAPSHOT_FILES[scenario];
-    const base = readCommittedSnapshot(
-      CODEX_PROMPT_SNAPSHOT_FILES[CODEX_PROMPT_SNAPSHOT_BASE_SCENARIO],
-    );
-    const delta = readCommittedSnapshot(`${fileName}.diff`);
-    const corruptions = [
-      `${delta}\ntrailing text\n`,
-      delta.replace("\n", "\r\n"),
-      `${delta}\n${delta}`,
-      delta.replace(fileName, "wrong.md"),
-      delta.replace(/sha256=[a-f0-9]{64}/u, `sha256=${"0".repeat(64)}`),
-    ];
-    for (const corrupt of corruptions) {
-      expect(() => materializeCodexPromptSnapshotDelta({ scenario, base, delta: corrupt })).toThrow(
-        /Codex prompt snapshot/u,
-      );
-    }
   });
 
   it("generates snapshots without jiti plugin-loader fallbacks", async () => {
-    // Perf contract for the check-prompt-snapshots CI lane: scenario channel
-    // plugins are preloaded through the ambient module graph. A jiti
-    // plugin-loader call here means a scenario channel (or another plugin
-    // surface) fell back to source re-transpilation, which re-evaluates the
-    // core graph and stalls the lane by minutes.
     expect(generated.length).toBeGreaterThan(0);
     const stats = getPluginModuleLoaderStats();
     expect(
@@ -236,7 +242,6 @@ describe("happy path prompt snapshots", () => {
     let previous = telegram.indexOf("### Developer: Codex Collaboration Mode Instructions");
     const userInput = telegram.indexOf("### User: Turn Input Text");
     const contextTexts: string[] = [];
-    // Canonical ASCII keys in Codex's BTreeMap order, independent of the renderer's sorter.
     const keyOrder = [
       "openclaw_active_computer",
       "openclaw_current_sender",
@@ -267,7 +272,7 @@ describe("happy path prompt snapshots", () => {
     expect(stats.additionalContext.chars).toBe(contextTexts.join("\n\n").length);
   });
 
-  it("keeps managed persona outside native collaboration and user-input history", async () => {
+  it("keeps workspace persona on the thread, outside collaboration and user-input history", async () => {
     for (const scenario of ["telegram-direct", "discord-group"]) {
       const snapshot = await materializeCodexPromptSnapshot(scenario);
       const turnSection = renderedPromptSection(
@@ -284,15 +289,18 @@ describe("happy path prompt snapshots", () => {
         "### Request Instructions: OpenClaw Parent-Local Context",
         "### Developer: Codex Permission Instructions",
       );
-      expect(parentLocal).toContain("## OpenClaw Agent Soul");
-      for (const name of ["SOUL.md", "IDENTITY.md", "USER.md"]) {
-        expect(parentLocal).toContain("<" + name + " contents will be here>");
-      }
+      expect(parentLocal).not.toContain("## OpenClaw Agent Soul");
       const shared = renderedPromptSection(
         snapshot,
         "### Developer: OpenClaw Runtime Instructions",
         "### Developer: Codex Collaboration Mode Instructions",
       );
+      expect(shared).toContain("## OpenClaw Agent Soul");
+      for (const name of ["SOUL.md", "IDENTITY.md", "USER.md"]) {
+        expect(shared).toContain("<" + name + " contents will be here>");
+      }
+      expect(shared).toContain("<collaboration_mode>");
+      expect(shared).toContain("silence is not an answer or approval");
       expect(shared).toContain("```text\n<thread_policy>\n");
       expect(shared).toContain("\n</thread_policy>\n```");
       const collaboration = renderedPromptSection(
@@ -305,7 +313,7 @@ describe("happy path prompt snapshots", () => {
         "### User: Turn Input Text",
         "### Tools: Dynamic Tool Catalog",
       );
-      for (const nativeHistory of [shared, collaboration, input]) {
+      for (const nativeHistory of [collaboration, input]) {
         expect(nativeHistory).not.toContain("<SOUL.md contents will be here>");
         expect(nativeHistory).not.toContain("<IDENTITY.md contents will be here>");
         expect(nativeHistory).not.toContain("<USER.md contents will be here>");

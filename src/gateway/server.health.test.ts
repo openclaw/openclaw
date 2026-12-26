@@ -1,4 +1,3 @@
-/** Gateway health endpoint integration tests. */
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -7,6 +6,7 @@ import { writeConfigFile } from "../config/config.js";
 import * as gatewayCrash from "../infra/gateway-crash.js";
 import { drainSystemEvents } from "../infra/system-events.js";
 import type { SystemPresence } from "../infra/system-presence.js";
+import { readHttp } from "./control-ui-fixture.test-support.js";
 import { startGatewayServerHarness, type GatewayServerHarness } from "./server.e2e-ws-harness.js";
 import { installGatewayTestHooks, onceMessage, rpcReq } from "./test-helpers.js";
 
@@ -32,6 +32,38 @@ installGatewayTestHooks({
   cleanup: async () => {
     await harness?.close();
   },
+});
+
+test("binds the direct local startup observation to the WebSocket hello boot ID", async ({
+  signal,
+}) => {
+  await harness.server.startupSettled;
+  const { ws, hello } = await harness.openClient();
+  try {
+    const url = `http://127.0.0.1:${harness.port}/startupz`;
+    const headers = { "x-openclaw-startup-boot-id": "1" };
+    const response = await readHttp(url, { headers, signal });
+    expect(response.status).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    const body = response.json() as { gatewayBootId?: string };
+    expect(body).toMatchObject({
+      ok: true,
+      status: "started",
+      gatewayBootId: expect.stringMatching(/\S/),
+    });
+    expect(hello).toHaveProperty("server.bootId", body.gatewayBootId);
+    const plain = await readHttp(url, { signal });
+    expect(plain.status).toBe(200);
+    expect(plain.json()).not.toHaveProperty("gatewayBootId");
+    const foreignHost = await readHttp(url, {
+      headers: { ...headers, host: "gateway.example.test" },
+      signal,
+    });
+    expect(foreignHost.status).toBe(200);
+    expect(foreignHost.json()).not.toHaveProperty("gatewayBootId");
+  } finally {
+    ws.close();
+  }
 });
 
 test("health and status keep a predecessor crash visible after recovery", async () => {
@@ -65,8 +97,11 @@ test(
       event?: string;
       payload?: { presence: SystemPresence[] };
     };
-    const beacon = async (overrides: { ip?: string; lastInputSeconds?: number }) => {
-      const { ip, lastInputSeconds } = { ip: "10.0.0.9", lastInputSeconds: 7, ...overrides };
+    const beacon = async (
+      overrides: { ip?: string; lastInputSeconds?: number },
+      expectedIdle = overrides.lastInputSeconds ?? 7,
+    ) => {
+      const ip = overrides.ip ?? "10.0.0.9";
       const eventP = onceMessage<PresenceEvent>(
         ws,
         (frame) =>
@@ -76,7 +111,7 @@ test(
             (row) =>
               row.instanceId === instanceId &&
               row.ip === ip &&
-              row.lastInputSeconds === lastInputSeconds,
+              row.lastInputSeconds === expectedIdle,
           ) ??
             false),
       );
@@ -95,12 +130,21 @@ test(
         "Node: Relay-Host (10.0.0.9) · app 2.1.0 · mode ui",
       ]);
 
-      // Consuming the first event clears queue dedupe; it cannot hide a noisy refresh.
       await beacon({ lastInputSeconds: 11 });
       expect(drainSystemEvents(sessionKey)).toEqual([]);
 
-      await beacon({ ip: "10.0.0.10", lastInputSeconds: 11 });
+      await beacon({ ip: "10.0.0.10", lastInputSeconds: 12.5 }, 12);
       expect(drainSystemEvents(sessionKey)).toEqual(["Node: Relay-Host (10.0.0.10)"]);
+
+      const fresh = await harness.openClient();
+      fresh.ws.close();
+      expect(fresh.hello).toMatchObject({
+        snapshot: {
+          presence: expect.arrayContaining([
+            expect.objectContaining({ instanceId, lastInputSeconds: 12 }),
+          ]),
+        },
+      });
     } finally {
       drainSystemEvents(sessionKey);
       ws.close();

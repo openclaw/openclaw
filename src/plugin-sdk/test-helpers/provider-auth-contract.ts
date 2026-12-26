@@ -1,10 +1,12 @@
-// Provider auth contract helpers define reusable tests for provider auth implementations.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../../agents/auth-profiles/runtime-snapshots.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
+import {
+  registerProviderPlugins as registerProviders,
+  requireRegisteredProvider as requireProvider,
+} from "../../test-utils/plugin-registration.js";
 import { createNonExitingRuntime } from "../runtime.js";
 import type { WizardMultiSelectParams, WizardPrompter, WizardSelectParams } from "../setup.js";
-import { registerProviders, requireProvider } from "./contracts-testkit.js";
 
 type LoginOpenAICodexOAuth = (params: unknown) => Promise<{
   access: string;
@@ -244,7 +246,6 @@ export function describeGithubCopilotProviderAuthContract(
           pending.then(() => false),
         ]);
         expect(openedBeforeCompletion).toBe(true);
-        // Browser handoff follows the profile, device-code, and prompt work.
         await vi.advanceTimersByTimeAsync(1_000);
         return await pending;
       } finally {
@@ -389,15 +390,16 @@ export function describeGithubCopilotProviderAuthContract(
     });
 
     it.each([
-      ["access_denied", "cancel"],
-      ["expired_token", "expired"],
-    ] as const)("returns no profiles and notes %s", async (error, note) => {
-      const { result, ctx } = await runDeviceFlow({ error });
-      expect(result).toEqual({ profiles: [] });
-      const noteCalls = (ctx.prompter.note as ReturnType<typeof vi.fn>).mock.calls;
-      expect(
-        noteCalls.some(([msg]) => typeof msg === "string" && msg.toLowerCase().includes(note)),
-      ).toBe(true);
-    });
+      ["access_denied", "device_code_denied"],
+      ["expired_token", "device_code_expired"],
+    ] as const)(
+      "rejects %s with a typed failure instead of empty profiles",
+      async (error, reason) => {
+        await expect(runDeviceFlow({ error })).rejects.toMatchObject({
+          name: "ProviderAuthFailure",
+          reason,
+        });
+      },
+    );
   });
 }

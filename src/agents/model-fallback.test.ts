@@ -20,41 +20,42 @@ import {
 import {
   createFailedOAuthRefreshFence,
   createOAuthRefreshFence,
-  isOAuthRefreshFence,
-  isPendingOAuthRefreshFence,
 } from "./auth-profiles/oauth-refresh-marker.js";
 import { resolveAuthProfileEligibility } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import {
-  getSoonestCooldownExpiry,
-  isProfileInCooldown,
-  resolveProfilesUnavailableReason,
-} from "./auth-profiles/usage-state.js";
+import { computeNextProfileUsageStats } from "./auth-profiles/usage-failure-state.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
 import { createCliTimeoutError } from "./cli-runner/no-output-timeout-policy.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "./embedded-agent-runner/result-fallback-classifier.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { FailoverError } from "./failover-error.js";
+import { markFallbackCandidateSkipped } from "./fallback-skip-cache.js";
 import { resetFallbackSkipCacheForTest } from "./fallback-skip-cache.test-support.js";
 import {
   AgentHarnessPreflightError,
   AgentHarnessSessionSupersededError,
+  AgentHarnessToolPolicyError,
   MissingAgentHarnessError,
   recordAgentHarnessPreflightOwner,
 } from "./harness/errors.js";
+import { prepareAgentHarnessNativeToolPolicies } from "./harness/execution-environment.js";
 import { clearAgentHarnesses, registerAgentHarness } from "./harness/registry.js";
+import { assertPluginHarnessConversationToolPolicySupport } from "./harness/support.js";
 import type { AgentHarness } from "./harness/types.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import { isFallbackSummaryError } from "./model-fallback-attempt.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { runWithImageModelFallback } from "./model-fallback-image.js";
+import { previewModelFallbackAttempt } from "./model-fallback-plan.js";
 import { runWithModelFallback as runWithModelFallbackBase } from "./model-fallback-runner.js";
 import { resolveEffectiveModelFallbacks } from "./model-selection-config.js";
 import {
   createAgentRunRestartAbortError,
   resolveAgentRunErrorLifecycleFields,
 } from "./run-termination.js";
+import { prepareAuthFixture } from "./runtime-plan/prepare-auth.test-support.js";
+import * as sessionSuspension from "./session-suspension.js";
 import {
   makeModelFallbackCfg,
   createModelFallbackConfig,
@@ -72,7 +73,8 @@ vi.mock("../infra/file-lock.js", () => ({
   withFileLock: async <T>(_filePath: string, _options: unknown, run: () => Promise<T>) => run(),
 }));
 
-vi.mock("../plugins/provider-runtime.js", () => ({
+vi.mock("../plugins/provider-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/provider-runtime.js")>()),
   buildProviderMissingAuthMessageWithPlugin: () => undefined,
 }));
 
@@ -88,15 +90,10 @@ const authSourceCheckMock = vi.hoisted(() => ({
 vi.mock("./auth-profiles/source-check.js", () => authSourceCheckMock);
 
 const authRuntimeMock = vi.hoisted(() => {
-  // Keep stores in memory while using the canonical cooldown and reason policy.
   const stores = new Map<string, AuthProfileStore>();
   const keyFor = (agentDir?: string) => agentDir ?? "__main__";
   const getStore = (agentDir?: string): AuthProfileStore =>
     stores.get(keyFor(agentDir)) ?? { version: 1, profiles: {} };
-  const getProfileIds = (store: AuthProfileStore, provider: string) =>
-    Object.entries(store.profiles)
-      .filter(([, profile]) => profile.provider === provider)
-      .map(([id]) => id);
 
   return {
     clear: () => stores.clear(),
@@ -108,64 +105,43 @@ const authRuntimeMock = vi.hoisted(() => {
         getStore(agentDir),
       ),
       loadAuthProfileStoreForRuntimeAsync: vi.fn(async (agentDir?: string) => getStore(agentDir)),
-      resolveAuthProfileOrder: vi.fn(
-        (params: {
-          store: AuthProfileStore;
-          provider: string;
-          includePendingOAuthRefresh?: boolean;
-        }) =>
-          (
-            params.store.order?.[params.provider] ?? getProfileIds(params.store, params.provider)
-          ).filter((profileId) => {
-            const credential = params.store.profiles[profileId];
-            if (credential?.type !== "oauth" || !isOAuthRefreshFence(credential)) {
-              return true;
-            }
-            return (
-              params.includePendingOAuthRefresh === true && isPendingOAuthRefreshFence(credential)
-            );
-          }),
-      ),
       resolveAuthProfileEligibility: (
         params: Parameters<typeof resolveAuthProfileEligibility>[0],
       ) => resolveAuthProfileEligibility(params),
       maybeReprobeWhamBlockedProfiles: vi.fn(),
-      isProfileInCooldown: (...args: Parameters<typeof isProfileInCooldown>) =>
-        isProfileInCooldown(...args),
-      resolveProfilesUnavailableReason: (
-        ...args: Parameters<typeof resolveProfilesUnavailableReason>
-      ) => resolveProfilesUnavailableReason(...args),
-      getSoonestCooldownExpiry: (...args: Parameters<typeof getSoonestCooldownExpiry>) =>
-        getSoonestCooldownExpiry(...args),
     },
   };
 });
 
-vi.mock("./auth-profiles.runtime.js", () => authRuntimeMock.runtime);
+// mock-isolation: Keep credential reads in the fixture's in-memory store and use the real cooldown policy.
+vi.mock("./auth-profiles.runtime.js", async () => {
+  const usage = await import("./auth-profiles/usage-state.js");
+  return {
+    ...authRuntimeMock.runtime,
+    resolveAuthProfileOrderWithMetadata: (await import("./auth-profiles/order.js"))
+      .resolveAuthProfileOrderWithMetadata,
+    hasRuntimeAvailableProviderAuth: (await import("./model-auth-runtime.js"))
+      .hasRuntimeAvailableProviderAuth,
+    getSoonestCooldownExpiry: usage.getSoonestCooldownExpiry,
+    isProfileInCooldown: usage.isProfileInCooldown,
+    resolveProfilesUnavailableReason: usage.resolveProfilesUnavailableReason,
+  };
+});
 
 const makeCfg = makeModelFallbackCfg;
 let authTempCounter = 0;
 
-function registerFallbackHarness(id: string): void {
-  registerAgentHarness(
-    {
-      id,
-      label: id,
-      supports: () => ({ supported: true }),
-      runAttempt: vi.fn<AgentHarness["runAttempt"]>(async () => {
-        throw new Error("fallback test should not invoke the registered harness directly");
-      }),
-    },
-    { ownerPluginId: `${id}-test` },
-  );
-}
-
-function createHarnessScopedPreflightError(harnessId: string): AgentHarnessPreflightError {
-  const error = new AgentHarnessPreflightError("Codex approvals denied execution", {
-    scope: "harness",
-  });
-  recordAgentHarnessPreflightOwner(error, harnessId);
-  return error;
+function registerFallbackHarness(id: string): AgentHarness {
+  const harness: AgentHarness = {
+    id,
+    label: id,
+    supports: () => ({ supported: true }),
+    runAttempt: vi.fn(async () => {
+      throw new Error("fallback test should not invoke the registered harness directly");
+    }),
+  };
+  registerAgentHarness(harness, { ownerPluginId: `${id}-test` });
+  return harness;
 }
 
 type FallbackParams<T> = Parameters<typeof runWithModelFallbackBase<T>>[0];
@@ -189,7 +165,6 @@ afterEach(() => {
   authRuntimeMock.clear();
   authRuntimeMock.runtime.ensureAuthProfileStoreAsync.mockClear();
   authRuntimeMock.runtime.loadAuthProfileStoreForRuntimeAsync.mockClear();
-  authRuntimeMock.runtime.resolveAuthProfileOrder.mockClear();
   authRuntimeMock.runtime.maybeReprobeWhamBlockedProfiles.mockReset();
   authSourceCheckMock.hasAnyAuthProfileStoreSourceAsync.mockReset().mockReturnValue(false);
   resetDiagnosticEventsForTest();
@@ -329,8 +304,6 @@ function createFallbackOnlyRun() {
   });
 }
 
-// Issue-backed Anthropic/OpenAI-compatible insufficient_quota payload under HTTP 400:
-// https://github.com/openclaw/openclaw/issues/23440
 const INSUFFICIENT_QUOTA_PAYLOAD =
   '{"type":"error","error":{"type":"insufficient_quota","message":"Your account has insufficient quota balance to run this request."}}';
 
@@ -515,8 +488,6 @@ describe("runWithModelFallback", () => {
     },
   );
 
-  // Transport harnesses preserve provider ceiling figures only in rawError after replacing
-  // the visible message with context-overflow copy (#130096).
   const GROQ_REQUEST_CEILING_413 =
     "413 Request too large for model `openai/gpt-oss-120b` in organization `org_x` " +
     "service tier `on_demand` on tokens per minute (TPM): Limit 8000, Requested 8098, " +
@@ -687,14 +658,19 @@ describe("runWithModelFallback", () => {
     },
   );
 
-  it.each([false, true])(
-    "skips failed-harness candidates (another harness available=%s)",
-    async (alternative) => {
-      registerFallbackHarness("codex");
-      const preflightError = createHarnessScopedPreflightError("codex");
-      const run = alternative
-        ? recoverAfter(preflightError, "openclaw-ok")
-        : vi.fn().mockRejectedValue(preflightError);
+  it.each([
+    [false, true],
+    [true, true],
+    [true, false],
+  ] as const)(
+    "skips failed-harness candidates (alternative=%s, replay allowed=%s)",
+    async (alternative, replayAllowed) => {
+      const harness = registerFallbackHarness("native-fixture");
+      const refusal = new AgentHarnessPreflightError("Native runtime unavailable", {
+        scope: "harness",
+      });
+      recordAgentHarnessPreflightOwner(refusal, harness.id);
+      const run = recoverAfter(refusal, "openclaw-ok");
       const onFallbackStep = vi.fn();
       const pending = runWithModelFallback({
         model: "gpt-5.5",
@@ -703,12 +679,13 @@ describe("runWithModelFallback", () => {
           alternative ? "anthropic/claude-sonnet-4-6" : "openai/gpt-5.3",
         ],
         resolveAgentHarnessRuntimeOverride: (provider) =>
-          alternative && provider !== "openai" ? "openclaw" : "codex",
+          alternative && provider !== "openai" ? "openclaw" : harness.id,
         onFallbackStep,
+        canFallbackAfterError: () => replayAllowed,
         run,
       });
-      if (!alternative) {
-        await expect(pending).rejects.toBe(preflightError);
+      if (!alternative || !replayAllowed) {
+        await expect(pending).rejects.toBe(refusal);
         expect(run).toHaveBeenCalledOnce();
         expect(onFallbackStep).not.toHaveBeenCalled();
         return;
@@ -726,6 +703,56 @@ describe("runWithModelFallback", () => {
           fallbackStepFinalOutcome: "next_fallback",
         }),
       );
+    },
+  );
+
+  it.each(["available", "cached auth failure", "billing cooldown"] as const)(
+    "handles a model-specific tool refusal when the backup has status %s",
+    async (backup) => {
+      const cfg = createModelFallbackConfig("openai/primary", ["openai/backup"]);
+      cfg.tools = { profile: "full", byProvider: { "openai/primary": { deny: ["exec"] } } };
+      const harness = registerFallbackHarness("native-fixture");
+      const sessionId = "policy-fallback";
+      if (backup === "cached auth failure") {
+        markFallbackCandidateSkipped({
+          sessionId,
+          provider: "openai",
+          model: "backup",
+          reason: "auth",
+          ttlMs: 60_000,
+        });
+      } else if (backup === "billing cooldown") {
+        setAuthRuntimeStore(
+          undefined,
+          apiKeyStore(["openai"], {
+            "openai:default": { disabledReason: "billing", disabledUntil: Date.now() + 60_000 },
+          }),
+        );
+      }
+      using suspend = vi.spyOn(sessionSuspension, "suspendSession").mockResolvedValue(undefined);
+      const run = vi.fn(async (provider: string, model: string) => {
+        const policies = await prepareAgentHarnessNativeToolPolicies(
+          { config: cfg, provider, modelId: model },
+          harness,
+        );
+        assertPluginHarnessConversationToolPolicySupport(harness, policies.toolPolicyRestricted);
+        return model;
+      });
+      const pending = runWithModelFallback({
+        cfg,
+        sessionId,
+        model: "primary",
+        run,
+        resolveAgentHarnessRuntimeOverride: (_provider, model) =>
+          backup !== "available" && model === "backup" ? "openclaw" : harness.id,
+      });
+      if (backup !== "available") {
+        await expect(pending).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
+        expect(run).toHaveBeenCalledOnce();
+        expect(suspend).not.toHaveBeenCalled();
+      } else {
+        expect((await pending).result).toBe("backup");
+      }
     },
   );
 
@@ -897,6 +924,36 @@ describe("runWithModelFallback", () => {
     ]);
   });
 
+  it.each([{ backups: [] }, { backups: ["cheap/backup"] }])(
+    "limits an explicit worker launch to its configured backups ($backups)",
+    async ({ backups }) => {
+      const cfg = createModelFallbackConfig("expensive/primary", backups);
+      const selectedModel = { provider: "cheap", model: "mini" };
+      const calls: string[] = [];
+      await expect(
+        runWithModelFallback({
+          cfg,
+          ...selectedModel,
+          fallbacksOverride: resolveEffectiveModelFallbacks({
+            cfg,
+            agentId: "main",
+            sessionKey: "agent:main:subagent:worker",
+            selectedModel,
+            hasSessionModelOverride: true,
+            modelOverrideSource: "user",
+            hasAutoFallbackProvenance: true,
+            subagentSpawnLineage: true,
+          }),
+          run: async (provider, model) => {
+            calls.push(`${provider}/${model}`);
+            throw new FailoverError("rate limited", { reason: "rate_limit", provider, model });
+          },
+        }),
+      ).rejects.toThrow();
+      expect(calls).toEqual(["cheap/mini", ...backups]);
+    },
+  );
+
   it("tries inherited fallbacks before primary for override credential validation errors", async () => {
     const cfg = makeCfg();
     const run = vi.fn(async (provider: string, model: string) => {
@@ -966,6 +1023,95 @@ describe("runWithModelFallback", () => {
     }
   });
 
+  it.each([
+    ["replacement", undefined, "anthropic"],
+    ["replacement", "anthropic:default", "fallback"],
+    ["anthropic:default", undefined, "fallback"],
+  ] as const)("routes configured key %s with pin %s to %s", async (apiKey, pin, expected) => {
+    const result = await runWithStoredAuth({
+      provider: "anthropic",
+      cfg: {
+        ...makeProviderFallbackCfg("anthropic"),
+        models: { providers: { anthropic: { auth: "api-key", apiKey, baseUrl: "", models: [] } } },
+      },
+      store: apiKeyStore(["anthropic"], {
+        "anthropic:default": {
+          disabledUntil: Date.now() + 600_000,
+          disabledReason: "auth_permanent",
+        },
+      }),
+      userLockedAuthProfileId: pin,
+      run: async (provider) => provider,
+    });
+    expect(result.result).toBe(expected);
+  });
+
+  it("tries the named fallback when the ordered account is disabled", async () => {
+    const store = apiKeyStore(["anthropic"], {
+      "anthropic:default": {
+        disabledUntil: Date.now() + 600_000,
+        disabledReason: "auth_permanent",
+      },
+    });
+    store.order = { anthropic: ["anthropic:default"] };
+    store.profiles["anthropic:backup"] = createApiKeyCredential("anthropic", "backup-key");
+    const result = await runWithStoredAuth({
+      cfg: {
+        ...createModelFallbackConfig("primary/m1", ["anthropic/claude@anthropic:backup"]),
+        models: {
+          providers: { anthropic: { auth: "api-key", apiKey: "literal", baseUrl: "", models: [] } },
+        },
+      },
+      store,
+      provider: "primary",
+      run: recoverAfter(new FailoverError("primary refused", { reason: "auth" }), "backup"),
+    });
+    expect(result.provider).toBe("anthropic");
+    expect(result.result).toBe("backup");
+  });
+
+  it.each([
+    { minutes: 5, first: "fallback" },
+    { minutes: 1, first: "primary" },
+  ])(
+    "previews the first attempt without reserving a probe ($minutes min left)",
+    async ({ minutes, first }) => {
+      const until = Date.now() + minutes * 60_000;
+      const store = apiKeyStore(["primary", "fallback"], {
+        "primary:default": {
+          cooldownUntil: until,
+          cooldownReason: "rate_limit",
+        },
+      });
+      const selection = {
+        ...configuredFallback("primary/m1", ["fallback/ok-model"]),
+        agentDir: installAuthStore(store),
+        agentId: "main",
+        manifestPlugins: emptyManifestPlugins,
+      };
+      const onEligibilityChangeAt = vi.fn();
+      const preview = () =>
+        previewModelFallbackAttempt({ ...selection, authStore: store, onEligibilityChangeAt })
+          ?.provider;
+      const before = [preview(), preview()];
+      expect(onEligibilityChangeAt).toHaveBeenLastCalledWith(
+        minutes === 5 ? until - 120_000 : until,
+      );
+      const started = Date.now();
+      const run = vi.fn(async (provider: string) => provider);
+      const result = await runWithModelFallback({ ...selection, run });
+      expect(run).toHaveBeenCalledOnce();
+      expect(result.provider).toBe(first);
+      expect(before).toEqual([first, first]);
+      expect(preview()).toBe("fallback");
+      if (minutes === 1) {
+        const retry = onEligibilityChangeAt.mock.calls.at(-1)?.[0];
+        expect(retry).toBeGreaterThanOrEqual(started + 30_000);
+        expect(retry).toBeLessThanOrEqual(Date.now() + 30_000);
+      }
+    },
+  );
+
   it.each(["cooldown", "auth-disabled"] as const)(
     "skips unavailable profiles and preserves auth metadata: %s",
     async (state) => {
@@ -993,6 +1139,38 @@ describe("runWithModelFallback", () => {
       ]);
       expect(result.attempts[0]?.reason).toBe(oauth ? "auth_permanent" : "unknown");
       expect(result.attempts[0]?.authMode).toBe(oauth ? "oauth" : undefined);
+    },
+  );
+
+  it.each(["expired", "pinned", "environment"])(
+    "carries expired-only evidence without overriding another credential: %s",
+    async (credential) => {
+      if (credential === "environment") {
+        vi.stubEnv("GEMINI_API_KEY", "test-key");
+        vi.stubEnv("GOOGLE_API_KEY", "test-key");
+      }
+      const provider = "google";
+      const store = apiKeyStore(["fallback"]);
+      store.profiles["google:expired"] = { ...oauthCredential(provider), refreshExpiresAt: 1 };
+      store.profiles["google:ready"] = createApiKeyCredential(provider, "test-key");
+      store.order = { google: ["google:expired"] };
+      const result = await runWithStoredAuth({
+        store,
+        provider,
+        userLockedAuthProfileId: credential === "pinned" ? "google:ready" : undefined,
+        run: recoverAfter(
+          new FailoverError("401 auth canary", { reason: "auth", code: "raw_auth" }),
+        ),
+      });
+      expect(result.attempts[0]).toMatchObject({
+        provider,
+        reason: "auth",
+        code: "raw_auth",
+      });
+      expect(result.attempts[0]?.authProfileReason).toBe(
+        credential === "expired" ? "expired" : undefined,
+      );
+      expect(result.result).toBe("ok");
     },
   );
 
@@ -1101,6 +1279,35 @@ describe("runWithModelFallback", () => {
     ]);
   });
 
+  it("keeps distinct proxy model IDs in the requested route and configured fallbacks", () => {
+    const model = "openai/gpt-5.5";
+    const fallback = "openai/openai/gpt-5.5";
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { model: { fallbacks: ["openai/" + fallback] } } },
+      models: {
+        providers: {
+          openai: {
+            api: "openai-responses",
+            baseUrl: "https://proxy.example/v1",
+            models: [model, fallback].map((id) => ({
+              id,
+              name: id,
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 4_096,
+            })),
+          },
+        },
+      },
+    };
+    expect(resolveFallbackCandidateRefs({ cfg, provider: "openai", model })).toEqual([
+      { provider: "openai", model },
+      { provider: "openai", model: fallback },
+    ]);
+  });
+
   it("does not reuse provider-order-sensitive configured fallback candidates", () => {
     const resolve = (cfg: OpenClawConfig) =>
       resolveFallbackCandidateRefs({ cfg, provider: "", model: "", fallbacksOverride: [] });
@@ -1144,6 +1351,50 @@ describe("runWithModelFallback", () => {
 
     expect(run).toHaveBeenCalledTimes(1);
     expect(classifyResult).toHaveBeenCalledTimes(1);
+  });
+
+  it("reserves the fallback probe for the limited model after a sibling becomes unavailable", async () => {
+    const now = Date.now();
+    const missing = "claude-opus-4-6";
+    const limited = "claude-sonnet-4-5";
+    const first = computeNextProfileUsageStats({
+      existing: {},
+      now,
+      modelId: missing,
+      reason: "rate_limit",
+      retryAfterMs: 60_000,
+    });
+    const both = computeNextProfileUsageStats({
+      existing: first,
+      now,
+      modelId: limited,
+      reason: "rate_limit",
+      retryAfterMs: 10_000,
+    });
+    const updated = computeNextProfileUsageStats({
+      existing: both,
+      now,
+      modelId: missing,
+      reason: "model_not_found",
+    });
+    expect(updated.cooldownUntil).toBe(now + 60_000);
+    expect(updated.rateLimitReset).toEqual(first.rateLimitReset);
+    const dir = installAuthStore(apiKeyStore(["anthropic"], { "anthropic:default": updated }));
+    const run = recoverAfter(new Error("Request timed out"), "recovered");
+    const result = await runWithModelFallback({
+      ...configuredFallback("openai/gpt-4.1-mini", [
+        `anthropic/${missing}`,
+        `anthropic/${limited}`,
+      ]),
+      run,
+      agentDir: dir,
+    });
+    expect(result.result).toBe("recovered");
+    expect(run.mock.calls[1]).toMatchObject([
+      "anthropic",
+      "claude-sonnet-4-5",
+      { allowTransientCooldownProbe: true },
+    ]);
   });
 
   it("limits cooldown probes to one per provider before moving to cross-provider fallback", async () => {
@@ -1227,9 +1478,28 @@ it("runWithImageModelFallback preserves cancellation without starting a fallback
   expect(run).toHaveBeenCalledOnce();
 });
 
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
-
 describe("model fallback live selection", () => {
+  it("redirects past an unrelated candidate to the exact literal sibling", async () => {
+    const calls: string[] = [];
+    const result = await runWithModelFallback({
+      cfg: { plugins: { enabled: false } },
+      provider: "lab",
+      model: "lab/vision",
+      requestedRouteResolution: "resolved",
+      manifestPlugins: [],
+      fallbacksOverride: ["lab/other", "lab/vision"],
+      skipAuthProfileRuntime: true,
+      run: async (provider, model) => {
+        calls.push(model);
+        if (model === "lab/vision") {
+          throw new LiveSessionModelSwitchError({ provider, model: "vision" });
+        }
+        return model;
+      },
+    });
+    expect(calls).toEqual(["lab/vision", "vision"]);
+    expect(result).toMatchObject({ provider: "lab", model: "vision", attempts: [] });
+  });
   const switchTarget = { provider: "anthropic", model: "claude-sonnet-4-6" };
   it.each([true, false])(
     "handles a live switch on the last candidate (target selected=%s)",
@@ -1324,6 +1594,39 @@ describe("model fallback live selection", () => {
     ).rejects.toBe(switchError);
     expect(run).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    {
+      label: "pinning a different auth profile",
+      userLockedAuthProfileId: "anthropic:personal",
+      selection: {
+        ...switchTarget,
+        authProfileId: "anthropic:work",
+        authProfileIdSource: "user" as const,
+      },
+    },
+    {
+      label: "clearing a user-locked auth profile",
+      userLockedAuthProfileId: "anthropic:work",
+      selection: switchTarget,
+    },
+  ])(
+    "returns auth-pin-changing live switches to the retry owner ($label)",
+    async ({ userLockedAuthProfileId, selection }) => {
+      const switchError = new LiveSessionModelSwitchError(selection);
+      const run = vi.fn().mockRejectedValue(switchError);
+
+      await expect(
+        runWithModelFallback({
+          skipAuthProfileRuntime: true,
+          ...configuredFallback("anthropic/claude-sonnet-4-6", ["openai/gpt-5.4"]),
+          userLockedAuthProfileId,
+          run,
+        }),
+      ).rejects.toBe(switchError);
+      expect(run).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe("runWithModelFallback quota recovery", () => {
@@ -1409,7 +1712,6 @@ describe("runWithModelFallback quota recovery", () => {
         providers: { openai: { apiKey: "configured-platform-key", baseUrl: "", models: [] } },
       },
     };
-    const { prepareAuthFixture } = await import("./runtime-plan/prepare-auth.test-support.js");
     const run = vi.fn(async (provider: string, model: string) => {
       if (provider !== "openai") {
         return "fallback reply";
@@ -1464,3 +1766,50 @@ describe("runWithModelFallback quota recovery", () => {
     expect(run).not.toHaveBeenCalled();
   });
 });
+
+it.each(["failed refresh", "expired grant"] as const)(
+  "reaches the configured backup after a pinned OAuth %s fails auth preparation",
+  async (failure) => {
+    const provider = "oauth-primary";
+    const profileId = "oauth-primary:selected";
+    const credential = oauthCredential(provider);
+    const store: AuthProfileStore = {
+      version: 1,
+      profiles: {
+        [profileId]:
+          failure === "failed refresh"
+            ? createFailedOAuthRefreshFence(createOAuthRefreshFence({ profileId, credential }))
+            : { ...credential, refreshExpiresAt: 1 },
+      },
+    };
+    const before = structuredClone(store);
+    const visits: string[] = [];
+    const result = await runWithModelFallback({
+      ...configuredFallback(`${provider}/selected`, ["backup/recovery"]),
+      skipAuthProfileRuntime: true,
+      run: async (candidate, model) => {
+        visits.push(candidate);
+        if (candidate === provider) {
+          prepareAuthFixture({
+            provider,
+            modelId: model,
+            config: { plugins: { enabled: false } },
+            env: {},
+            authProfileStore: store,
+            sessionAuthProfileId: profileId,
+            sessionAuthProfileSource: "user",
+            harnessId: "openclaw",
+          });
+        }
+        return "backup answer";
+      },
+    });
+    expect(result.result).toBe("backup answer");
+    expect(visits).toEqual([provider, "backup"]);
+    expect(result.attempts[0]).toMatchObject({
+      reason: "auth",
+      code: "selected_auth_profile_unavailable",
+    });
+    expect(store).toEqual(before);
+  },
+);

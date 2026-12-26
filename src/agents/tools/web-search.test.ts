@@ -56,7 +56,10 @@ const normalizedProviderFixtures = [
     expected: {
       ...resultsMetadata,
       kind: "results",
-      results: [braveRow, { ...firecrawlRow, snippet: "description" }],
+      results: [
+        { ...braveRow, snippet: "snippet\n\nBrave second snippet" },
+        { ...firecrawlRow, snippet: "description" },
+      ],
     },
   },
   {
@@ -77,7 +80,6 @@ const normalizedProviderFixtures = [
 const WRAP_MARKER_RE =
   /\n?<<<(?:END_)?EXTERNAL_UNTRUSTED_CONTENT id="[0-9a-f]+">>>\n?(?:Source: Web Search\n---\n)?/gu;
 
-// Compare text without random envelope ids; wrapping is asserted separately.
 function stripWrapMarkers(value: string): string;
 function stripWrapMarkers(value: unknown): unknown;
 function stripWrapMarkers(value: unknown): unknown {
@@ -97,7 +99,7 @@ function stripWrapMarkers(value: unknown): unknown {
 
 const normalize = (result: Record<string, unknown>, provider = "external-demo") =>
   normalizeWebSearchOutput({ provider, query: "q", result });
-const resultRow = (extra: Record<string, unknown> = {}) => ({
+const resultRow = (extra: Record<string, unknown>) => ({
   title: "result title",
   url: "https://example.com/result",
   ...extra,
@@ -167,14 +169,12 @@ describe("web_search normalized output contract", () => {
     expect(guidance).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
     expect(detail?.trimStart()).toMatch(/^<<<EXTERNAL_UNTRUSTED_CONTENT/u);
     expect(detail).toContain("Set DEMO_KEY in the Gateway environment.");
-    // Other provider errors carry no core guidance.
     expect(normalize({ error: "rate_limited" })).toMatchObject({
       message: expect.not.stringContaining("not set up"),
     });
   });
 
   it("keeps structured provider error serialization surrogate-safe at the cap", () => {
-    // The emoji straddles the 2000-unit cut and must not leave a high surrogate.
     const normalized = normalize({ error: { message: `${"x".repeat(1_987)}🤖` } });
     const expectedPrefix = `{"message":"${"x".repeat(1_987)}`;
     expect(stripWrapMarkers(normalized)).toMatchObject({ kind: "error", message: expectedPrefix });
@@ -190,7 +190,6 @@ describe("web_search normalized output contract", () => {
   });
 
   it("never lets exotic provider fields produce an out-of-contract result", () => {
-    // Regression: snapshot before a changing getter can produce an undefined result URL.
     let reads = 0;
     const result = {
       results: [
@@ -318,7 +317,7 @@ describe("web_search normalized output security", () => {
     const normalized = normalize({
       results: rows(10, {
         title: "t".repeat(15_000),
-        snippet: "s".repeat(15_000),
+        snippets: ["s".repeat(15_000), "later chunk"],
         siteName: "n".repeat(15_000),
       }),
     });
@@ -335,7 +334,6 @@ describe("web_search normalized output security", () => {
     );
     expect(normalized.truncated).toBe(true);
     expect(untrustedContentChars).toBeLessThanOrEqual(20_000);
-    // Retained fields carry additional envelopes; the content cap above is unchanged.
     expect(JSON.stringify(normalized).length).toBeLessThan(23_000);
   });
 

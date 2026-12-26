@@ -8,7 +8,7 @@ import {
   captureGatewayDeviceRevocation,
   invalidateGatewayDeviceRevocation,
 } from "../../gateway/device-revocation.js";
-import { captureGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   createContext,
@@ -22,6 +22,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../prepared-model-runtime.test-support.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
@@ -45,7 +46,7 @@ afterEach(() => {
 });
 
 it.each(["allowed", "revoked", "replaced"] as const)(
-  "admits a delayed ACP result only under current parent custody: %s",
+  "finishes delayed ACP results under admitted policy and fences replaced requesters: %s",
   async (boundary) => {
     await withOpenClawTestState(
       { scenario: "minimal", prepareProfileCatalog: true },
@@ -150,7 +151,7 @@ it.each(["allowed", "revoked", "replaced"] as const)(
           undefined,
           { isCurrent: () => true, subscribe: () => () => {} },
         );
-        const source = await captureGatewayOperatorRunAuthority({
+        const source = await prepareGatewayOperatorRunAuthority({
           client,
           context,
           hasCurrentClientAuthority: device.isCurrent,
@@ -162,8 +163,7 @@ it.each(["allowed", "revoked", "replaced"] as const)(
         if (!source || !origin) {
           throw new Error("Expected parent operator authority");
         }
-        const childStarted = createDeferredCore();
-        const releaseChild = createDeferredCore();
+        const childGate = createEnteredGate();
         const finished = createDeferredCore();
         const admissions: string[] = [];
         let completion: FollowupCompletionOwner | undefined;
@@ -178,8 +178,7 @@ it.each(["allowed", "revoked", "replaced"] as const)(
               throw new Error("ACP follow-up has no production completion custody");
             }
             completion.signal.addEventListener("abort", () => finished.resolve(), { once: true });
-            childStarted.resolve();
-            await releaseChild.promise;
+            await childGate.hold();
           } else {
             expect(options.sessionKey).toBe(parentKey);
             admissions.push(options.message ?? "");
@@ -208,7 +207,11 @@ it.each(["allowed", "revoked", "replaced"] as const)(
                     operatorAuthority: source.authority,
                     operationalRunInstance:
                       createOperationalRunInstanceRef("acp-custody-invocation"),
-                    receiptAuthority: () => invocationOpen,
+                    receiptAuthority: () => {
+                      if (!invocationOpen) {
+                        throw new Error("agent tool caller authority is no longer active");
+                      }
+                    },
                   },
                   () =>
                     createSessionsSendTool({
@@ -227,7 +230,7 @@ it.each(["allowed", "revoked", "replaced"] as const)(
             status: "accepted",
             delivery: { status: "pending" },
           });
-          await childStarted.promise;
+          await childGate.entered;
           invocationOpen = false;
           source.release();
           device.release();
@@ -239,16 +242,16 @@ it.each(["allowed", "revoked", "replaced"] as const)(
               { ...parent, lifecycleRevision: "parent-v2" },
             );
           }
-          releaseChild.resolve();
+          childGate.release();
           await finished.promise;
           await work.drain();
-          if (boundary === "allowed") {
+          if (boundary !== "replaced") {
             expect(admissions).toEqual([expect.stringContaining(resultText)]);
           } else {
             expect(admissions).toEqual([]);
           }
         } finally {
-          releaseChild.resolve();
+          childGate.release();
           completion?.close();
           await work.drain();
           source.release();

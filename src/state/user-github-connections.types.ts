@@ -53,6 +53,7 @@ export const userGitHubConnectionSchema = z
   .strictObject({
     version: z.literal(1),
     generation: z.string().uuid(),
+    allowConversationalPublishing: z.boolean().optional(),
     selection: z.discriminatedUnion("kind", [
       z.strictObject({ kind: z.literal("disconnected") }),
       connected,
@@ -113,7 +114,6 @@ const connectionCommitSchema = z.strictObject({
 });
 export type UserGitHubConnectionCommit = z.infer<typeof connectionCommitSchema>;
 
-/** Source snapshots carry only the connection facts needed for publication authority. */
 export function projectUserGitHubConnectionAuthority(
   connection: UserGitHubConnection | undefined,
 ): UserGitHubConnectionAuthority | null {
@@ -145,6 +145,7 @@ export function isUserGitHubConnectionCommit(value: unknown): value is UserGitHu
 }
 
 export type UserGitHubConnectionMutation =
+  | { kind: "publishingPreference"; enabled: boolean }
   | { kind: "start"; requestId: string; createdAtMs: number; expiresAtMs: number }
   | { kind: "device"; generation: string; requestId: string; device: UserGitHubDevice }
   | {

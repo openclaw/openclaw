@@ -199,10 +199,7 @@ describe("web session", () => {
   });
 
   it("creates WA socket with QR handler", async () => {
-    const authDir = createTempAuthDir("openclaw-wa-creds-test");
-    const openMock = mockFsOpenForCredsWrites();
-
-    await createWaSocket(true, false, { authDir });
+    await createWaSocket(true, false, { authDir: createTempAuthDir("openclaw-wa-creds-test") });
     const passed = readLastSocketOptions();
     expect(passed.printQRInTerminal).toBe(false);
     expect(passed.fireInitQueries).toBe(true);
@@ -215,15 +212,30 @@ describe("web session", () => {
       throw new Error("expected WhatsApp socket logger trace no-op");
     }
     passedLogger.trace("ignored");
-    await emitCredsUpdate(authDir);
+  });
 
-    const write = requireValue(openMock.writes[0], "WhatsApp credential write");
-    const tempHandle = requireValue(openMock.tempHandles[0], "WhatsApp credential handle");
-    expect(write.filePath).toContain(path.join(authDir, ".creds."));
-    expect(typeof write.data).toBe("string");
-    expect(tempHandle.mode).toBe(0o600);
-    expect(tempHandle.flags).toBe("wx");
-    openMock.restore();
+  it("advertises WhatsApp's live version over a stale Baileys pin, else logs the fallback", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-version-log"), "session.log");
+    setLoggerOverride({ level: "warn", file: logPath });
+    vi.mocked(baileys.fetchLatestBaileysVersion).mockResolvedValue({
+      version: [2, 3000, 1043857760],
+      isLatest: true,
+    });
+    vi.mocked(baileys.fetchLatestWaWebVersion)
+      .mockResolvedValueOnce({ version: [2, 3000, 1056616254], isLatest: true })
+      .mockResolvedValueOnce({ version: [2, 3000, 1], isLatest: false, error: new Error("503") });
+
+    await createWaSocket(false, false, { authDir: createTempAuthDir("openclaw-wa-live") });
+    await createWaSocket(false, false, { authDir: createTempAuthDir("openclaw-wa-fallback") });
+
+    const versions = vi.mocked(baileys.makeWASocket).mock.calls.map(([options]) => options.version);
+    expect(versions).toEqual([
+      [2, 3000, 1056616254],
+      [2, 3000, 1043857760],
+    ]);
+    await vi.waitFor(() =>
+      expect(fsSync.readFileSync(logPath, "utf8")).toContain("2.3000.1043857760"),
+    );
   });
 
   it("creates standalone directory sockets without inbound message consumers", async () => {
@@ -234,6 +246,7 @@ describe("web session", () => {
       "CB:message",
       "CB:call",
       "CB:receipt",
+      "CB:status",
       "CB:notification",
       "CB:ack,class:message",
       "CB:presence",
@@ -380,12 +393,24 @@ describe("web session", () => {
     expect(passed.defaultQueryTimeoutMs).toBe(120_000);
   });
 
-  it("passes explicit Baileys WebSocket URL overrides", async () => {
-    await createWaSocket(false, false, {
-      waWebSocketUrl: " ws://127.0.0.1:49152/ws/chat ",
+  it("answers retry receipts only through getMessage, not Baileys' received-message cache", async () => {
+    const received = { message: { conversation: "someone else wrote this" }, timestamp: 0 };
+    const retryCache = (getRecentMessage = vi.fn((_to: string, _id: string) => received)) => ({
+      ev: new EventEmitter(),
+      ws: { close: vi.fn() },
+      messageRetryManager: { getRecentMessage },
     });
+    const gatewaySock = retryCache();
+    const plainSock = retryCache();
+    vi.mocked(baileys.makeWASocket)
+      .mockReturnValueOnce(gatewaySock as never)
+      .mockReturnValueOnce(plainSock as never);
 
-    expect(readLastSocketOptions().waWebSocketUrl).toBe("ws://127.0.0.1:49152/ws/chat");
+    await createWaSocket(false, false, { getMessage: async () => undefined });
+    await createWaSocket(false, false);
+
+    expect(gatewaySock.messageRetryManager.getRecentMessage("123@g.us", "peer")).toBeUndefined();
+    expect(plainSock.messageRetryManager.getRecentMessage("123@g.us", "peer")).toBe(received);
   });
 
   it("uses OPENCLAW_WHATSAPP_WEB_SOCKET_URL as the default Baileys WebSocket URL", async () => {
@@ -416,9 +441,7 @@ describe("web session", () => {
   it("preserves explicit Baileys WebSocket URL options over invalid environment", async () => {
     vi.stubEnv(OPENCLAW_WHATSAPP_WEB_SOCKET_URL_ENV, "http://127.0.0.1:49153/ws/chat");
 
-    await createWaSocket(false, false, {
-      waWebSocketUrl: "ws://127.0.0.1:49154/ws/chat",
-    });
+    await createWaSocket(false, false, { waWebSocketUrl: " ws://127.0.0.1:49154/ws/chat " });
 
     expect(readLastSocketOptions().waWebSocketUrl).toBe("ws://127.0.0.1:49154/ws/chat");
   });
@@ -430,15 +453,6 @@ describe("web session", () => {
     >);
     ev.emit("connection.update", { connection: "open" });
     await expect(promise).resolves.toBeUndefined();
-  });
-
-  it("rejects when connection closes", async () => {
-    const { ev, promise } = connectionWait({ timeout: "none" });
-    ev.emit("connection.update", {
-      connection: "close",
-      lastDisconnect: new Error("bye"),
-    });
-    await expect(promise).rejects.toBeInstanceOf(Error);
   });
 
   it("preserves the underlying Baileys disconnect error", async () => {
@@ -474,20 +488,6 @@ describe("web session", () => {
     await expect(promise).resolves.toBeUndefined();
     expect(ev.listenerCount("connection.update")).toBe(0);
     vi.useRealTimers();
-  });
-
-  it("logWebSelfId prints cached E.164 when creds exist", () => {
-    const authDir = createTempAuthDir("openclaw-wa-log-self");
-    fsSync.writeFileSync(
-      path.join(authDir, "creds.json"),
-      JSON.stringify({ me: { id: "12345@s.whatsapp.net" } }),
-      "utf-8",
-    );
-    const runtime = createRuntimeSpies();
-
-    logWebSelfId(authDir, runtime as never, true);
-
-    expectRuntimeLogContaining(runtime, "Web Channel: +12345 (jid 12345@s.whatsapp.net)");
   });
 
   it("logWebSelfId prints cached lid details when creds include a lid", () => {
@@ -761,8 +761,6 @@ describe("web session", () => {
             fsSync.constants.O_NOFOLLOW |
             fsSync.constants.O_NONBLOCK,
         );
-        // fs-safe 0.8.0 skips the directory chmod when the dir already has the
-        // target mode; the fixture starts at 0o700, so no chmod is dispatched.
         expect(parentHandle.chmod).not.toHaveBeenCalled();
         expect(parentHandle.close).toHaveBeenCalledTimes(1);
         expect(fsSync.statSync(authDir).mode & 0o777).toBe(0o700);

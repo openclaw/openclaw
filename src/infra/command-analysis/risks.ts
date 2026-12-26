@@ -1,6 +1,4 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
-// Command risk detection follows nested carriers, shell wrappers, and inline
-// interpreter eval paths used by approval policy and command explanations.
 import { splitShellArgs } from "../../utils/shell-argv.js";
 import {
   isEnvAssignmentToken,
@@ -30,7 +28,6 @@ type CommandCarrierHit = {
 
 type CarriedShellBuiltinHit = { kind: "eval" } | { kind: "source"; command: string };
 
-// Recurse through env, carriers, and shell wrappers while guarding argv cycles.
 function commandArgvKey(argv: readonly string[]): string {
   return argv.join("\0");
 }
@@ -224,8 +221,6 @@ function detectInlineEvalArgvInternal(
   if (!Array.isArray(argv)) {
     return null;
   }
-  // Try direct interpreters first, then shell positional trampoline patterns,
-  // then transparent carriers such as sudo/env/exec.
   return (
     detectInterpreterInlineEvalArgv(argv) ??
     detectShellPositionalCarrierInlineEvalArgvInternal(argv, seenArgv) ??
@@ -239,17 +234,68 @@ export function detectInlineEvalArgv(
   return detectInlineEvalArgvInternal(argv, new Set());
 }
 
+export function segmentsForInspection(
+  segments: readonly ExecCommandSegment[],
+): readonly ExecCommandSegment[] {
+  if (!segments.some((segment) => segment.inspection)) {
+    return segments;
+  }
+  return segments.flatMap((segment) =>
+    segment.inspection ? [segment, ...segment.inspection] : segment,
+  );
+}
+
 export function detectInlineEvalInSegments(
   segments: readonly ExecCommandSegment[],
 ): InterpreterInlineEvalHit | null {
-  for (const segment of segments) {
+  for (const segment of segmentsForInspection(segments)) {
     const effective = segment.resolution?.effectiveArgv ?? segment.argv;
-    const hit = detectInlineEvalArgv(effective) ?? detectInlineEvalArgv(segment.argv);
+    const hit =
+      detectInlineEvalArgv(effective) ??
+      detectInlineEvalArgv(segment.argv) ??
+      segment.nestedInlineEval;
     if (hit) {
       return hit;
     }
   }
   return null;
+}
+
+export type ExecProgramVisibility = { opaque: boolean };
+
+const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/u;
+const PYTHON_NON_PROGRAM_FLAGS = new Set(["-V", "--version", "-h", "--help"]);
+const NODE_NON_PROGRAM_FLAGS = new Set(["-v", "--version", "-h", "--help", "-c", "--check"]);
+
+function runsProgramOutsideArgv(argv: string[]): boolean {
+  const executable = normalizeExecutableToken(argv[0] ?? "");
+  const args = argv.slice(1);
+  if (PYTHON_EXECUTABLE.test(executable)) {
+    if (args.some((arg) => PYTHON_NON_PROGRAM_FLAGS.has(arg) || arg.startsWith("-m"))) {
+      return false;
+    }
+  } else if (executable !== "node" || args.some((arg) => NODE_NON_PROGRAM_FLAGS.has(arg))) {
+    return false;
+  }
+  return detectInterpreterInlineEvalArgv(argv) === null;
+}
+
+export function detectOpaqueInterpreterProgram(
+  command: string,
+  segments: readonly ExecCommandSegment[],
+): ExecProgramVisibility {
+  const opaque = segmentsForInspection(segments).some((segment) => {
+    const candidates = buildCommandPayloadArgvCandidates(segment.argv);
+    if (!candidates.some(runsProgramOutsideArgv)) {
+      return false;
+    }
+    return (
+      segments.length > 1 ||
+      segment.raw.trim() !== command.trim() ||
+      candidates.some((argv) => isShellWrapperExecutable(normalizeExecutableToken(argv[0] ?? "")))
+    );
+  });
+  return { opaque };
 }
 
 export function detectCommandCarrierArgv(argv: string[]): CommandCarrierHit[] {

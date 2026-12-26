@@ -143,7 +143,6 @@ describe("OpenAI Realtime media lifecycle", () => {
       }
       const sentBeforeRelease = sent();
       const noticesBeforeRelease = onTalkEvent.mock.calls.length;
-      // A detached preview may retain its decoded frame while the current camera changes.
       videoReadyState = HTMLMediaElement.HAVE_CURRENT_DATA;
       pendingVideo?.dispatchEvent(new Event("loadeddata"));
       await vi.waitFor(() => expect(drawImage).toHaveBeenCalledTimes(2));

@@ -39,7 +39,7 @@ const capability = (request: GatewayRequestHandler) =>
 
 const childQuery = childSessionListQuery(parentKey);
 const load = (sessions: ReturnType<typeof capability>) =>
-  fetchChildSessionRows({ sessions, parentKey, isCurrent: () => true });
+  fetchChildSessionRows({ sessions, query: childQuery, isCurrent: () => true });
 
 it.each([50, 101])("loads a %i-child roster and reconciles renamed rows", async (count) => {
   const children = childRows(count);
@@ -95,7 +95,6 @@ it.each([
       return listResult(children, children.length, null);
     }
     const offset = query.offset ?? 0;
-    // Optional cursor flags are absent: advance using raw page membership.
     const page = children.slice(offset, offset + (query.limit ?? 100));
     return listResult(page, children.length);
   });

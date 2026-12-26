@@ -1,9 +1,3 @@
-/**
- * Retention diagnostics only: pass this file with team-shape-stress.ts
- * --mode retention --gateway-preload <this-file>. Never use it for timing gates.
- * Counts span the private team-shape-stress start/stop IPC events; the telemetry
- * sampler has its own timestamps. No receipt or entry reference is retained.
- */
 import { writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";

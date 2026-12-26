@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../types.js";
 import type { SessionTreeEntry } from "../types.js";
+import {
+  collectCompactionCutEntryFact,
+  findCutPointFromFacts,
+  getMessageFromEntryForCompaction,
+} from "./compaction-cut-point.js";
 import { estimateTokens, findCutPoint } from "./compaction.js";
 import { createMessageEntry as messageEntry } from "./compaction.test-support.js";
 import { assistant, text, toolCall, toolResult, user } from "./shard-fixtures.test-support.js";
@@ -47,6 +52,57 @@ function buildTranscriptWithToolResult(
     result,
   ].map(messageEntry);
 }
+
+it("keeps occurrence cuts and pending budgets after releasing the source payloads", () => {
+  const entries = [
+    userText("old request", 1),
+    callingAssistant("bash", "repeat"),
+    { ...toolResultText("large removed payload ".repeat(10_000), 2), toolCallId: "repeat" },
+    userText("pending request", 3),
+    callingAssistant("read", "repeat"),
+    {
+      ...toolResultText("synthetic", 4),
+      toolCallId: "repeat",
+      isError: true,
+      details: { openclawSyntheticMissingToolResult: true },
+    },
+    callingAssistant("read", "other"),
+    { ...toolResultText("late real result", 5), toolCallId: "repeat" },
+    { ...toolResultText("other result", 6), toolCallId: "other" },
+    assistantText("complete", 7),
+  ].map(messageEntry);
+  const facts = structuredClone(entries.map((entry) => collectCompactionCutEntryFact(entry)));
+  const estimates = entries.map((entry) => {
+    const message = getMessageFromEntryForCompaction(entry);
+    return message ? estimateTokens(message) : 0;
+  });
+  const estimateAt = (index: number) => {
+    const value = estimates[index];
+    assert(value !== undefined);
+    return value;
+  };
+  const constraints = { requestBoundary: { entryId: "entry-3", preserve: true } };
+  const budgets = [1, 100, 20_000];
+  const expected = budgets.map((budget) =>
+    findCutPoint(entries, 0, entries.length, budget, constraints),
+  );
+  expect(expected[0]?.firstKeptEntryIndex).toBe(3);
+  const retention = {
+    ...constraints,
+    budget: { maxTokens: 100, reserveTokens: 10, estimateTokens },
+  };
+  const retained = findCutPoint(entries, 0, entries.length, 100, retention);
+  entries.length = 0;
+  expect(JSON.stringify(facts)).not.toContain("removed payload");
+  budgets.forEach((budget, index) => {
+    expect(findCutPointFromFacts(facts, 0, facts.length, budget, constraints, estimateAt)).toEqual(
+      expected[index],
+    );
+  });
+  expect(findCutPointFromFacts(facts, 0, facts.length, 100, retention, estimateAt)).toEqual(
+    retained,
+  );
+});
 
 describe("findCutPoint", () => {
   function foregroundBudget(entries: SessionTreeEntry[]) {
@@ -158,6 +214,48 @@ describe("findCutPoint", () => {
     ).toEqual({ firstKeptEntryIndex: 2, turnStartIndex: -1, isSplitTurn: false });
   });
 
+  it.each([
+    { maxBytes: 600, maxEvents: 6, firstKeptEntryIndex: 1 },
+    { maxBytes: 599, maxEvents: 6, firstKeptEntryIndex: 2 },
+    { maxBytes: 600, maxEvents: 5, firstKeptEntryIndex: 2 },
+    { maxBytes: 100, maxEvents: 6, firstKeptEntryIndex: 6 },
+  ])(
+    "retains adjacent state within $maxBytes bytes and $maxEvents events",
+    ({ maxBytes, maxEvents, firstKeptEntryIndex }) => {
+      const states = [
+        { type: "model_change", provider: "test-provider", modelId: "retained-model" },
+        { type: "thinking_level_change", thinkingLevel: "high" },
+        { type: "custom", customType: "plugin-state", data: { enabled: true } },
+        { type: "session_info", name: "Retained session" },
+        { type: "label", targetId: "entry-6", label: "Retained label" },
+      ] as const;
+      const entries: SessionTreeEntry[] = [
+        messageEntry(userText("Earlier work", 1), 0),
+        ...states.map((state, index) =>
+          Object.assign(
+            {
+              id: `entry-${index + 1}`,
+              parentId: `entry-${index}`,
+              timestamp: new Date(2).toISOString(),
+            },
+            state,
+          ),
+        ),
+        messageEntry(userText("Continue here", 3), 6),
+      ];
+      expect(
+        findCutPoint(entries, 0, entries.length, 1, {
+          storedHistory: {
+            maxBytes,
+            maxEvents,
+            entryBytes: new Map(entries.map((entry) => [entry.id, 100])),
+            emptyTailEntryId: "checkpoint",
+          },
+        }),
+      ).toMatchObject({ firstKeptEntryIndex, isSplitTurn: false });
+    },
+  );
+
   it("trims the prefix instead of keeping the whole transcript", () => {
     const entries = buildTranscriptWithToolResult();
 
@@ -187,8 +285,6 @@ describe("findCutPoint", () => {
 });
 
 describe("findCutPoint with metadata before the selected message", () => {
-  // Gateway runs write these entries: a model snapshot inside a turn, and the bootstrap
-  // marker after each completed run, right before the next user message.
   const metadata = (index: number, customType: string): SessionTreeEntry => ({
     type: "custom",
     customType,

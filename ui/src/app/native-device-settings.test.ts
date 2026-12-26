@@ -250,7 +250,6 @@ describe("native device settings wire contract", () => {
   });
 
   it("keeps the shipped closed permission decoder valid while merging additional entries", () => {
-    // v2026.10.2's permission envelope ignores unknown fields but rejects unknown enum values.
     const shippedEnvelope = z.object({
       contract: z.literal(1),
       permissions: z.object({
@@ -290,6 +289,17 @@ describe("native device settings wire contract", () => {
       ...legacy.permissions.entries,
       ...additionalEntries,
     ]);
+    publish({
+      ...wire,
+      permissions: {
+        ...wire.permissions,
+        additionalEntries: [{ id: "eventPosting", status: "notDetermined", limitedToApps: true }],
+      },
+    });
+    expect(capability?.snapshot?.permissions.entries.at(-1)).toEqual({
+      id: "eventPosting",
+      status: "limited",
+    });
     const listener = vi.fn();
     capability?.subscribe(listener);
     publish({
@@ -326,7 +336,6 @@ describe("native device settings wire contract", () => {
   it("accepts shipped Mac snapshots without exposing their retired Terminal permission", () => {
     const snapshot = createNativeDeviceSettingsSnapshot();
     snapshot.device.appVersion = "2026.9.5";
-    // The v2026.9.5 native permission list always included automation, even when unavailable.
     const shippedSnapshot = {
       ...snapshot,
       permissions: {

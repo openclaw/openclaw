@@ -26,6 +26,7 @@ it.each(["dispose", "destination close", "destination error", "source close"])(
     expect(destination.listenerCount("drain")).toBe(0);
     expect(destination.listenerCount("error")).toBe(0);
     expect(destination.listenerCount("close")).toBe(0);
+    expect(destination.listenerCount("unpipe")).toBe(0);
     expect(reportError.mock.calls).toEqual(ending === "destination error" ? [[failure]] : []);
     if (ending === "dispose" || ending === "source close") {
       expect(destination.destroyed).toBe(false);

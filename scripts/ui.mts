@@ -1,17 +1,14 @@
 #!/usr/bin/env node
-// Routes UI package commands through the repo's Node/pnpm wrappers.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { isPidDefinitelyDead } from "../src/shared/pid-alive.ts";
 import { normalizeControlUiBuildInfo } from "../ui/src/build-info-normalizers.ts";
 import { readCurrentGitCommit, resolveBuildIdentityEnvironment } from "./lib/build-identity.mts";
-import {
-  distArtifactEntryArgs,
-  withDistArtifactOwnership,
-} from "./lib/dist-artifact-ownership.mts";
+import { runDistArtifactChild, withDistArtifactOwnership } from "./lib/dist-artifact-ownership.mts";
+import { hasUnjoinedWork, signalExitCode } from "./lib/managed-child-process.mts";
 import {
   assertRealOutputRoot,
   CONTROL_UI_BUILD_PREFIX,
@@ -27,7 +24,6 @@ const repoRoot = path.resolve(here, "..");
 const uiDir = path.join(repoRoot, "ui");
 const requireFromUi = createRequire(path.join(uiDir, "package.json"));
 
-// Vite drains its active transforms and dependency optimizer before returning.
 const FORWARDED_SIGNAL_KILL_GRACE_MS = 5_000;
 const PUBLISH_RENAME_DELAYS_MS = [100, 200, 400, 800, 1600];
 const PUBLISH_RENAME_WAIT = new Int32Array(new SharedArrayBuffer(4));
@@ -61,7 +57,6 @@ function readExistingBuildInfo(): unknown {
   }
 }
 
-/** Reuse a matching runtime identity for a standalone rebuild of the bundled UI. */
 export function resolveUiBuildEnvironment(
   sources: UiBuildEnvironmentSources = {},
 ): NodeJS.ProcessEnv {
@@ -109,7 +104,6 @@ const hasErrorCode = (error: unknown, code: string): boolean =>
   error instanceof Error && "code" in error && error.code === code;
 
 function usage(): void {
-  // keep this tiny; it's invoked from npm scripts too
   process.stderr.write("Usage: node scripts/ui.js <install|dev|build|test> [...args]\n");
 }
 
@@ -190,8 +184,6 @@ function runSpawnCall(spawnCall: UiSpawnCall, label: string): void {
       process.kill(process.pid, interrupted);
       return;
     }
-    // A returned child and quiescent captured tree acknowledge this stop.
-    // Raw signal death and forced cleanup cannot make that same promise.
     process.exit(forwardedSignal === "SIGTERM" ? 143 : 129);
   };
   const waitForForwardedSignalChildren = () => {
@@ -200,9 +192,6 @@ function runSpawnCall(spawnCall: UiSpawnCall, label: string): void {
     }
     finishForwardedSignal();
   };
-  // Keep UI dev children in the foreground process group for native TTY
-  // resize/job-control behavior. Forward wrapper shutdown signals to the
-  // captured child tree instead of using a detached process group.
   const signalHandlers = new Map(
     forwardedSignals.map((signal) => [
       signal,
@@ -343,13 +332,11 @@ function removeUiBuildDirectory(directory: string): void {
   try {
     fs.rmSync(directory, { recursive: true, force: true });
   } catch (error) {
-    // Preserve the build outcome; a later build can reclaim locked leftovers.
     console.warn(`Could not remove temporary Control UI output ${directory}:`, error);
   }
 }
 
 function renameWithRetry(from: string, to: string): void {
-  // Windows scanners/indexers can transiently deny freshly written or served trees.
   for (let attempt = 0; ; attempt += 1) {
     try {
       fs.renameSync(from, to);
@@ -382,32 +369,32 @@ function normalizeUiBuildPermissions(directory: string): void {
 async function buildAndPublishUi(
   toolCall: UiSpawnCall,
   env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
 ): Promise<UiSpawnResult> {
-  const validation = runSpawnCallSync(
-    resolveSpawnCall(
-      process.execPath,
-      [
-        "--import",
-        pathToFileURL(path.join(here, "tsx.mjs")).href,
-        path.join(here, "generate-control-ui-validators.mts"),
-        "--check",
-      ],
-      env,
-      { cwd: repoRoot },
-    ),
-    "Control UI protocol validators",
+  const run = async (call: UiSpawnCall, native = true): Promise<UiSpawnResult> => ({
+    status: await runDistArtifactChild(repoRoot, call.args[0]!, call.args.slice(1), {
+      cwd: call.options.cwd?.toString(),
+      env: call.options.env,
+      signal,
+      native,
+    }),
+    signal: null,
+  });
+  const preparation = await run(
+    resolveSpawnCall(process.execPath, [path.join(here, "prepare-protocol-validators.mjs")], env, {
+      cwd: repoRoot,
+    }),
+    false,
   );
-  if (validation.signal || validation.status !== 0) {
-    return validation;
+  if (preparation.signal || preparation.status !== 0) {
+    return preparation;
   }
-  // Prepare before cache input capture: presenter source edits must change the
-  // canonical bytes and inventory even when the UI bundle can otherwise be reused.
-  await prepareControlUiSettings(repoRoot);
+  await prepareControlUiSettings(repoRoot, here, signal);
+  signal.throwIfAborted();
   const dist = path.join(repoRoot, "dist");
   const output = path.join(dist, "control-ui");
   fs.mkdirSync(dist, { recursive: true });
   if (!fs.existsSync(output)) {
-    // An interrupted swap can leave the previous complete build in a retired sibling.
     const retired = fs
       .readdirSync(dist)
       .filter((name) => {
@@ -428,13 +415,12 @@ async function buildAndPublishUi(
   }
   const staging = fs.mkdtempSync(path.join(dist, `${CONTROL_UI_BUILD_PREFIX}${process.pid}-`));
   const retired = `${staging}.retired`;
+  let joined = true;
   try {
-    const validator = (script: string, ...args: string[]): [UiSpawnCall, string] => [
+    const validator = (script: string, ...args: string[]): UiSpawnCall =>
       resolveSpawnCall(process.execPath, [path.join(here, script), ...args], env, {
         cwd: repoRoot,
-      }),
-      script,
-    ];
+      });
     const cache =
       env.OPENCLAW_BUILD_CACHE !== "0" && toolCall.args.length === 2 && toolCall.args[1] === "build"
         ? await import("./lib/build-artifact-cache.mts")
@@ -478,39 +464,33 @@ async function buildAndPublishUi(
       await refreshControlUiBuildOutput(staging, resolveControlUiBuildInfo({ env }));
       console.log("Control UI build: reused content cache; refreshed release identity");
     }
-    const calls: [UiSpawnCall, string][] = [
-      ...(!reuseOutput
-        ? ([
-            [
-              {
-                ...toolCall,
-                options: {
-                  ...toolCall.options,
-                  env: {
-                    ...toolCall.options.env,
-                    OPENCLAW_CONTROL_UI_PREPARED_SETTINGS_ROOT: repoRoot,
-                  },
-                },
-                args: distArtifactEntryArgs(
-                  toolCall.args[0]!,
-                  [...toolCall.args.slice(1), "--outDir", staging],
-                  { native: true },
-                ),
-              },
-              "Control UI build",
-            ],
-          ] satisfies [UiSpawnCall, string][])
-        : []),
-      validator("check-control-ui-precompressed-assets.mts", staging),
-      validator("check-control-ui-performance.mts", "--report-only", "--dist", staging),
-    ];
-    for (const [call, label] of calls) {
-      const result = runSpawnCallSync(call, label);
-      if (result.signal || result.status !== 0) {
+    if (!reuseOutput) {
+      const result = await run({
+        ...toolCall,
+        options: {
+          ...toolCall.options,
+          env: {
+            ...toolCall.options.env,
+            OPENCLAW_CONTROL_UI_PREPARED_SETTINGS_ROOT: repoRoot,
+          },
+        },
+        args: [...toolCall.args, "--outDir", staging],
+      });
+      if (result.status !== 0) {
         return result;
       }
     }
-    // A cache hit refreshes identity only in staging; its validated seed is immutable.
+    const validators = [validator("check-control-ui-precompressed-assets.mts", staging)];
+    if (env.OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS === "1") {
+      validators.push(validator("check-control-ui-performance.mts", "--dist", staging));
+    }
+    for (const call of validators) {
+      const result = await run(call);
+      if (result.status !== 0) {
+        return result;
+      }
+    }
+    signal.throwIfAborted();
     if (cache && cacheState && inputSignature && !reuseOutput) {
       const consumedInputs: string[] = JSON.parse(
         fs.readFileSync(path.join(staging, ".build-inputs.json"), "utf8"),
@@ -542,8 +522,13 @@ async function buildAndPublishUi(
     }
     removeUiBuildDirectory(retired);
     return { status: 0, signal: null };
+  } catch (error) {
+    joined = !hasUnjoinedWork(error);
+    throw error;
   } finally {
-    removeUiBuildDirectory(staging);
+    if (joined) {
+      removeUiBuildDirectory(staging);
+    }
   }
 }
 
@@ -618,14 +603,54 @@ export async function runUiCli(argv: string[] = process.argv.slice(2)): Promise<
     env,
   );
   if (action === "build") {
-    exitForSpawnResult(
-      rest.some((arg) => arg === "--help" || arg === "-h")
-        ? runSpawnCallSync(toolCall, "Control UI build")
-        : await withDistArtifactOwnership(repoRoot, () => buildAndPublishUi(toolCall, env)),
-    );
+    if (rest.some((arg) => arg === "--help" || arg === "-h")) {
+      exitForSpawnResult(runSpawnCallSync(toolCall, "Control UI build"));
+      return;
+    }
+    const cancellation = new AbortController();
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+    let interrupted: NodeJS.Signals | undefined;
+    const handlers = signals.map((signal) => {
+      const handler = () => {
+        interrupted ??= signal;
+        cancellation.abort();
+      };
+      process.on(signal, handler);
+      return [signal, handler] as const;
+    });
+    try {
+      const result = await withDistArtifactOwnership(
+        repoRoot,
+        () => buildAndPublishUi(toolCall, env, cancellation.signal),
+        cancellation.signal,
+      );
+      process.exitCode = result.status ?? 1;
+    } catch (error) {
+      if (!interrupted || hasUnjoinedWork(error)) {
+        throw error;
+      }
+      process.exitCode = signalExitCode(interrupted);
+    } finally {
+      for (const [signal, handler] of handlers) {
+        process.off(signal, handler);
+      }
+    }
     return;
   }
 
+  exitForSpawnResult(
+    runSpawnCallSync(
+      resolveSpawnCall(
+        process.execPath,
+        [path.join(here, "prepare-protocol-validators.mjs")],
+        env,
+        {
+          cwd: repoRoot,
+        },
+      ),
+      "protocol validators",
+    ),
+  );
   runSpawnCall(toolCall, tool);
 }
 

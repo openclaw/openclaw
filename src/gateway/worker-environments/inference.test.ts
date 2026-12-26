@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import type { WorkerInferenceTerminalOutcome } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { collectErrorGraphCandidates } from "../../infra/errors.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
   SqliteWorkerError,
 } from "../../infra/sqlite-worker-contract.js";
 import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
+import { expectCallCount, expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import type { WorkerInferenceExecutor } from "./connection-identity.js";
 import { createWorkerInferenceManager } from "./inference.js";
 import {
@@ -78,7 +80,6 @@ describe("worker inference manager", () => {
         providerEntered.resolve(params);
         return stage === "execute" ? release.promise : Promise.resolve(DONE);
       });
-      // Synthetic controls; the SQLite refusal/reply-loss proof lives in inference-store.test.ts.
       if (stage === "complete") {
         complete.mockImplementation(async (_input, assertCurrent) => {
           operationEntered.resolve();
@@ -168,7 +169,6 @@ describe("worker inference manager", () => {
         invalid = false;
         release.resolve(DONE);
         if (drain) {
-          // Accepted drains must start even when an earlier assertion fails.
           drain.start();
           await Promise.allSettled([cancellation, drain.drained, instance.stop()]);
           drain.release();
@@ -182,28 +182,24 @@ describe("worker inference manager", () => {
   it.each(["claimed", "replay"] as const)(
     "coalesces pending %s turns without publishing before each sink launches",
     async (kind) => {
-      const begun = createDeferred();
-      const allowBegin = createDeferred();
-      const providerStarted = createDeferred();
-      const finishProvider = createDeferred();
+      const beginGate = createEnteredGate();
+      const providerGate = createEnteredGate();
       const { begin, execute, instance } = setup(async ({ emit }) => {
         emit({ type: "text_delta", contentIndex: 0, delta: "first" });
-        providerStarted.resolve();
-        await finishProvider.promise;
+        await providerGate.hold();
         emit({ type: "text_delta", contentIndex: 0, delta: "second" });
         return DONE;
       });
       begin.mockImplementation(async () => {
-        begun.resolve();
-        await allowBegin.promise;
+        await beginGate.hold();
         return kind === "replay" ? { kind, outcome: DONE } : { kind };
       });
       const first = createSink("first");
       const second = createSink("second");
       const pendingFirst = accept(instance, { sink: first.sink }, false);
-      await begun.promise;
+      await beginGate.entered;
       const pendingSecond = accept(instance, { sink: second.sink }, false);
-      allowBegin.resolve();
+      beginGate.release();
       const [acceptedFirst, acceptedSecond] = await Promise.all([pendingFirst, pendingSecond]);
       expect(begin).toHaveBeenCalledOnce();
       expect(execute).not.toHaveBeenCalled();
@@ -217,8 +213,8 @@ describe("worker inference manager", () => {
       expect(execute).not.toHaveBeenCalled();
       acceptedSecond.launch();
       if (kind === "claimed") {
-        await providerStarted.promise;
-        finishProvider.resolve();
+        await providerGate.entered;
+        providerGate.release();
         expect(execute).toHaveBeenCalledOnce();
         expect(second.frames[0]).toMatchObject({ payload: { event: { delta: "first" } } });
       } else {
@@ -301,9 +297,7 @@ describe("worker inference manager", () => {
             },
           }),
         ).rejects.toBe(failure);
-        expect(begin).not.toHaveBeenCalled();
-        expect(complete).not.toHaveBeenCalled();
-        expect(execute).not.toHaveBeenCalled();
+        expectNoCalls(begin, complete, execute);
         expect(sink.frames).toEqual([]);
         expect(instance.hasSession(REQUEST.sessionId)).toBe(false);
         await expect(
@@ -335,12 +329,10 @@ describe("worker inference manager", () => {
     "retains %s begin-guard revalidation without completing inference",
     async (failureKind) => {
       const failure = revalidationFailure(failureKind, "begin");
-      const entered = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const { begin, complete, execute, instance } = setup();
       begin.mockImplementation(async (_input, assertCurrent) => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         assertCurrent?.();
         return { kind: "claimed" };
       });
@@ -353,9 +345,9 @@ describe("worker inference manager", () => {
           return null;
         },
       });
-      await entered.promise;
+      await gate.entered;
       invalid = true;
-      release.resolve();
+      gate.release();
       expect(await started).toEqual({ ok: false, reason: "provider-error" });
       const drain = instance.reserveSessionDrain(REQUEST.sessionId);
       drain.start();
@@ -363,8 +355,7 @@ describe("worker inference manager", () => {
       drain.release();
       await expect(instance.stop()).rejects.toBe(failure);
       expect(begin).toHaveBeenCalledOnce();
-      expect(complete).not.toHaveBeenCalled();
-      expect(execute).not.toHaveBeenCalled();
+      expectNoCalls(complete, execute);
     },
   );
 
@@ -417,6 +408,72 @@ describe("worker inference manager", () => {
     expect(terminalFrames(replay.frames)[0]?.payload.outcome).toEqual(outcome);
     expect(execute).toHaveBeenCalledOnce();
     await instance.stop();
+  });
+
+  it("keeps execution-owned mutations out of the retry and terminal identity", async () => {
+    const entered = createDeferred();
+    const result = createDeferred<WorkerInferenceTerminalOutcome>();
+    const { instance, begin, execute } = setup(({ request }) => {
+      request.turnId = "executor-local-turn";
+      request.context.messages.length = 0;
+      entered.resolve();
+      return result.promise;
+    });
+    const wire = JSON.stringify({
+      ...REQUEST,
+      context: { messages: [{ role: "user", content: "original", timestamp: 1 }] },
+    });
+    const retry = createSink("retry");
+    try {
+      await accept(instance, { request: JSON.parse(wire) });
+      await entered.promise;
+      expect(
+        (await accept(instance, { request: JSON.parse(wire), sink: retry.sink })).result,
+      ).toEqual({ status: "accepted" });
+      result.resolve(DONE);
+      expect((await retry.terminal).payload).toMatchObject({
+        turnId: REQUEST.turnId,
+        outcome: DONE,
+      });
+      expect(begin).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledOnce();
+    } finally {
+      result.resolve(DONE);
+      await instance.stop();
+    }
+  });
+
+  it("uses the exact JSON UTF-8 limit, including escaped characters", async () => {
+    const request = {
+      ...REQUEST,
+      context: {
+        systemPrompt: '🐚é\0\n\t\\"\ud800',
+        messages: [{ role: "user" as const, content: "synthetic", timestamp: 1 }],
+      },
+      options: { temperature: 1e-7 },
+    };
+    const size = Buffer.byteLength(JSON.stringify(request));
+    for (const requestMaxBytes of [size, size - 1]) {
+      const store = createMemoryStore();
+      const begin = vi.spyOn(store, "begin");
+      const instance = createWorkerInferenceManager({
+        execute: async () => DONE,
+        store,
+        requestMaxBytes,
+      });
+      try {
+        const response = await start(instance, { request });
+        if (requestMaxBytes === size) {
+          expect(response).toMatchObject({ ok: true, result: { status: "accepted" } });
+          expect(begin).toHaveBeenCalledOnce();
+        } else {
+          expect(response).toEqual({ ok: false, reason: "invalid-context" });
+          expect(begin).not.toHaveBeenCalled();
+        }
+      } finally {
+        await instance.stop();
+      }
+    }
   });
 
   it("rejects oversized and concurrent turns", async () => {
@@ -553,14 +610,12 @@ describe("worker inference manager", () => {
         successorDrain.start();
         await expect(successorDrain.drained).resolves.toBeUndefined();
         successorDrain.release();
-        expect(begin).toHaveBeenCalledTimes(2);
-        expect(complete).toHaveBeenCalledTimes(2);
+        expectCallCount(2, begin, complete);
         expect(await start(instance, { sink: retry.sink })).toEqual({
           ok: false,
           reason: "provider-error",
         });
-        expect(begin).toHaveBeenCalledTimes(2);
-        expect(complete).toHaveBeenCalledTimes(2);
+        expectCallCount(2, begin, complete);
         await expect(instance.stop()).rejects.toBe(failure);
       } else {
         if (!retried.ok) {

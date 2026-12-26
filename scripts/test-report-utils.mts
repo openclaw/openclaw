@@ -1,5 +1,4 @@
-// Shared helpers for running Vitest JSON reports and reading duration data.
-import { spawnSync } from "node:child_process";
+import childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,9 +10,6 @@ const normalizeRepoPath = (value: string) => value.split(path.sep).join("/");
 const identity = (value: string) => value;
 const repoRoot = path.resolve(process.cwd());
 
-/**
- * Normalizes absolute or relative file names to repo-relative POSIX paths.
- */
 export function normalizeTrackedRepoPath(value: unknown) {
   const normalizedValue = typeof value === "string" ? value : "";
   const repoRelative = path.isAbsolute(normalizedValue)
@@ -25,16 +21,11 @@ export function normalizeTrackedRepoPath(value: unknown) {
   return normalizeRepoPath(repoRelative);
 }
 
-/**
- * Reads and parses a JSON file.
- */
 export function readJsonFile(filePath: fs.PathOrFileDescriptor) {
   const parsed: unknown = JSON.parse(fs.readFileSync(filePath, "utf8"));
   return parsed;
 }
 
-// Consumers use this admitted parse; rereading would validate one document and
-// consume another if the report changes between reads.
 export function readVitestJsonReport(
   reportPath: fs.PathLike,
 ): Result<Record<string, unknown>, string> {
@@ -64,9 +55,6 @@ function defaultVitestJsonReportPath(prefix: string) {
   return path.join(os.tmpdir(), `${prefix}-${process.pid}-${Date.now()}-${randomUUID()}.json`);
 }
 
-/**
- * Runs Vitest with the JSON reporter unless an existing report was supplied.
- */
 export function runVitestJsonReport({
   config,
   reportPath = "",
@@ -79,7 +67,7 @@ export function runVitestJsonReport({
   const resolvedReportPath = reportPath || defaultVitestJsonReportPath(prefix);
 
   if (!(reportPath && fs.existsSync(resolvedReportPath))) {
-    const run = spawnSync(
+    const run = childProcess.spawnSync(
       process.execPath,
       [
         path.join(import.meta.dirname, "run-vitest.mjs"),
@@ -110,9 +98,6 @@ export function runVitestJsonReport({
   return report.value;
 }
 
-/**
- * Extracts per-file durations from a Vitest JSON report.
- */
 export function collectVitestFileDurations(report: unknown, normalizeFile = identity) {
   return readTestResults(report)
     .map((result) => {
@@ -129,9 +114,6 @@ export function collectVitestFileDurations(report: unknown, normalizeFile = iden
     .filter((entry) => entry.file.length > 0 && entry.durationMs > 0);
 }
 
-/**
- * Extracts per-assertion durations from a Vitest JSON report.
- */
 export function collectVitestAssertionDurations(report: unknown, normalizeFile = identity) {
   return readTestResults(report).flatMap((result) => {
     const file = typeof result.name === "string" ? normalizeFile(result.name) : "";

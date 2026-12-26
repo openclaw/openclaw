@@ -86,7 +86,6 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
   const toolMetaById = state.toolMetaById;
   const toolSummaryById = state.toolSummaryById;
   const messagingToolSentTexts = state.messagingToolSentTexts;
-  const messagingToolSentTextsNormalized = state.messagingToolSentTextsNormalized;
   const messagingToolSentTargets = state.messagingToolSentTargets;
   const messagingToolSentMediaUrls = state.messagingToolSentMediaUrls;
   const messagingToolSourceReplyPayloads = state.messagingToolSourceReplyPayloads;
@@ -108,15 +107,13 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     releaseDeferredReplies,
   } = replyDelivery;
 
-  // Suppress duplicate block replies only after confirmed messaging-tool delivery.
   const trimMessagingToolSent = () => {
     if (messagingToolSentTexts.length > MAX_MESSAGING_HISTORY_ENTRIES) {
       const overflow = messagingToolSentTexts.length - MAX_MESSAGING_HISTORY_ENTRIES;
       messagingToolSentTexts.splice(0, overflow);
-      messagingToolSentTextsNormalized.splice(0, overflow);
     }
     for (const history of [
-      state.currentSourceMessagingToolSentTextsNormalized,
+      state.currentSourceMessagingToolSentTexts,
       messagingToolSentTargets,
       messagingToolSentMediaUrls,
       messagingToolSourceReplyPayloads,
@@ -129,9 +126,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
 
   const ensureCompactionPromise = () => {
     if (!compactionRetry) {
-      // One wait covers both active compaction and queued retries.
       compactionRetry = createDeferredCore();
-      // Prevent unhandled rejection if rejected after all consumers have resolved
       compactionRetry.promise.catch((err: unknown) => {
         log.debug(`compaction promise rejected (no waiter): ${String(err)}`);
       });
@@ -171,9 +166,6 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
 
   const blockChunking = params.blockReplyChunking;
   const blockChunker = new EmbeddedBlockChunker(blockChunking);
-  // KNOWN: Provider streams are not strictly once-only or perfectly ordered.
-  // `text_end` can repeat full content; late `text_end` can arrive after `message_end`.
-  // Tests: `src/agents/embedded-agent-subscribe.test.ts` (e.g. late text_end cases).
   const shouldEmitToolResult = () =>
     typeof params.shouldEmitToolResult === "function"
       ? params.shouldEmitToolResult()
@@ -288,14 +280,11 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     state.itemActiveIds.clear();
     state.itemStartedCount = 0;
     state.itemCompletedCount = 0;
-    // Compaction retries restart presentation state, not attempt-wide mutation truth.
-    // Retain unresolved side effects so the retry cannot falsely finish as success.
     if (state.lastToolError?.mutatingAction !== true) {
       state.lastToolError = undefined;
     }
     messagingToolSentTexts.length = 0;
-    messagingToolSentTextsNormalized.length = 0;
-    state.currentSourceMessagingToolSentTextsNormalized.length = 0;
+    state.currentSourceMessagingToolSentTexts.length = 0;
     messagingToolSentTargets.length = 0;
     messagingToolSentMediaUrls.length = 0;
     state.pendingToolMediaUrls = [];
@@ -320,9 +309,6 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     streamRendering.resetAssistantMessageState(0);
   };
 
-  // Settlement calls this only for the final, failure-free run-budget terminal.
-  // Retain and re-filter the full buffer so queued suffixes keep hidden-tag
-  // context; replace live chunks instead of appending cumulative text twice.
   const flushPartialAssistantText = () => {
     const text = state.deltaBuffer;
     if (!text) {
@@ -332,7 +318,6 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       state.hasFlushedPartialText = false;
       return;
     }
-    // Re-filter the full raw buffer; live scanner state may hide an interrupted prefix.
     const visibleText = stripDowngradedToolCallText(
       streamRendering.stripBlockTags(text, createAssistantStreamBlockState(), { final: true }),
     ).trimEnd();
@@ -395,22 +380,16 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     if (state.unsubscribed) {
       return;
     }
-    // Mark as unsubscribed FIRST to prevent waitForCompactionRetry from creating
-    // new un-resolvable promises during teardown.
     state.unsubscribed = true;
     removeSourceReplyTerminalHook();
     clearAssistantStream();
     cleanupRunToolStartData(params.runId);
     state.liveEditDiffStateById.clear();
-    // Reject pending compaction wait to unblock awaiting code.
-    // Don't resolve, as that would incorrectly signal "compaction complete" when it's still in-flight.
     if (compactionRetry) {
       const { reject } = compactionRetry;
       compactionRetry = undefined;
       reject(createAbortError("Unsubscribed during compaction"));
     }
-    // Cancel any in-flight compaction to prevent resource leaks when unsubscribing.
-    // Only abort if compaction is actually running to avoid unnecessary work.
     if (params.session.isCompacting) {
       try {
         params.session.abortCompaction();
@@ -428,6 +407,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     getCurrentAttemptAssistant,
     getKeptAnswer: () => state.keptAnswer,
     hasSuccessfulModelResponse,
+    getLastAssistantMessageStartIndex: () => state.assistantMessageStartIndex,
     getLastAssistantTextMessageIndex: () =>
       state.lastAssistantTextMessageIndex >= 0 ? state.lastAssistantTextMessageIndex : undefined,
     toolMetas,
@@ -447,16 +427,12 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     getMessagingToolSourceReplyPayloads: () => messagingToolSourceReplyPayloads.slice(),
     getSourceReplyDelivered: () => state.sourceReplyDelivered,
     getSourceReplyDeliveryState: () => state.sourceReplyDeliveryState,
-    endsWithSourceProgress: () => state.lastToolTurnOnlySourceProgress === true,
     getPendingToolMediaReply: () => readPendingToolMediaReply(state),
     getToolAutoDeliveryMediaUrls: () => [...state.toolAutoDeliveryMediaUrls],
     hasToolMediaBlockReply: () => state.hasToolMediaBlockReply,
     getVisibleBlockReplyCount: () => state.visibleBlockReplyCount,
     getSuccessfulCronAdds: () => state.successfulCronAdds,
     getReplayState: () => ({ ...state.replayState }),
-    // Returns true if any messaging tool successfully sent a message.
-    // Used to suppress agent's confirmation text (e.g., "Respondi no Telegram!")
-    // which is generated AFTER the tool sends the actual answer.
     didSendViaMessagingTool,
     didSendDeterministicApprovalPrompt: () => state.deterministicApprovalPromptSent,
     getLastToolError: () => (state.lastToolError ? { ...state.lastToolError } : undefined),
@@ -473,7 +449,6 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       activeCount: state.itemActiveIds.size,
     }),
     waitForCompactionRetry: () => {
-      // Reject after unsubscribe so callers treat it as cancellation, not success
       if (state.unsubscribed) {
         return Promise.reject(createAbortError("Unsubscribed during compaction wait"));
       }

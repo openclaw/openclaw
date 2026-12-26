@@ -9,7 +9,6 @@ import {
 
 const fixtures = new Map<string, SqliteSchemaCatalog>();
 
-/** Synthetic and frozen previous-release DDL is not part of the generated runtime inventory. */
 export function sqliteSchemaFixture(source: SqliteSchemaSource): SqliteSchemaCatalog {
   if (typeof source !== "string") {
     return source;

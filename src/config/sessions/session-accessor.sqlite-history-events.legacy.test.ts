@@ -102,7 +102,6 @@ it("resolves large anchor sets without parsing unrelated non-object legacy rows"
     1,
   );
   const { db } = openDatabase();
-  // The retained projection predates these SQLite-valid, JS-invalid raw bytes.
   for (let seq = 0; seq < ignored.length; seq++) {
     const eventJson = `${events[seq]!.event_json}\0`;
     expect(db.prepare("SELECT json_valid(?) AS valid").get(eventJson)).toEqual({ valid: 1 });
@@ -124,6 +123,93 @@ it("resolves large anchor sets without parsing unrelated non-object legacy rows"
   );
   expect(storedRows("transcript_events", "*", false)).toEqual(rawBefore);
   expectNoIdentities();
+});
+
+it.each(["indexed", "unclassified"])("rejects malformed %s session headers", async (kind) => {
+  const rows = await seedRows([
+    JSON.stringify({
+      type: "session",
+      version: 3,
+      id: scope.sessionId,
+      inheritedThrough: ["inherited"],
+    }),
+    JSON.stringify(messageEvent("inherited", null, "Copied question.")),
+    JSON.stringify(messageEvent("local", "inherited", "Local question.")),
+  ]);
+  const eventJson =
+    kind === "indexed" ? `${rows[0]!.event_json}\0` : rows[0]!.event_json.slice(0, -1);
+  const { db } = openDatabase();
+  if (kind === "unclassified") {
+    db.prepare(
+      "UPDATE transcript_events SET navigation_type = NULL, navigation_last_type = NULL, navigation_valid = 0 WHERE session_id = ? AND seq = 0",
+    ).run(scope.sessionId);
+  }
+  db.prepare("UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0").run(
+    eventJson,
+    scope.sessionId,
+  );
+
+  expect(() => readSessionTranscriptHistoryEvents(scope)).toThrow(SyntaxError);
+});
+
+it.each(["indexed", "unindexed", "NUL-prefix"])(
+  "resolves a NUL inherited entry ID through %s navigation",
+  async (kind) => {
+    const copiedId = "copied\0id";
+    const events = [
+      { type: "session", id: scope.sessionId, inheritedThrough: [copiedId] },
+      messageEvent(copiedId, null, "Copied answer.", "assistant"),
+      messageEvent("local", copiedId, "Local answer.", "assistant"),
+    ];
+    await seedRows([null, ...events].map((event) => JSON.stringify(event)));
+    if (kind === "NUL-prefix") {
+      openDatabase()
+        .db.prepare("UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0")
+        .run("null\0", scope.sessionId);
+    }
+    if (kind === "indexed") {
+      await replaceTranscriptEvents(scope, events);
+      expect(
+        openDatabase()
+          .db.prepare(
+            "SELECT seq FROM transcript_event_identities WHERE session_id = ? AND event_id = ?",
+          )
+          .get(scope.sessionId, scope.sessionId),
+      ).toEqual({ seq: 0 });
+    }
+    const history = readSessionTranscriptHistoryEvents(scope);
+    expect(
+      history.find((row) => historyEventId(row) === copiedId)?.displayPosition?.inherited,
+    ).toBe(true);
+    expect(
+      history.find((row) => historyEventId(row) === "local")?.displayPosition?.inherited,
+    ).toBeUndefined();
+  },
+);
+
+it("finds the header when imported active rows start at a negative sequence", async () => {
+  await seedUnindexedTranscriptForTest({
+    ...scope,
+    entry: { sessionId: scope.sessionId, updatedAt: 1 },
+    events: [
+      messageEvent("preface", null, "Earlier question."),
+      { type: "session", id: scope.sessionId, inheritedThrough: ["copied"] },
+      messageEvent("copied", "preface", "Copied answer.", "assistant"),
+      messageEvent("local", "copied", "Local answer.", "assistant"),
+    ].map((event, index) => ({
+      session_id: scope.sessionId,
+      seq: index - 1,
+      event_json: JSON.stringify(event),
+      created_at: index,
+    })),
+  });
+  const history = readSessionTranscriptHistoryEvents(scope);
+  expect(history.find((row) => historyEventId(row) === "copied")?.displayPosition?.inherited).toBe(
+    true,
+  );
+  expect(
+    history.find((row) => historyEventId(row) === "local")?.displayPosition?.inherited,
+  ).toBeUndefined();
 });
 
 it.each(["boundary", "paired-result"])(

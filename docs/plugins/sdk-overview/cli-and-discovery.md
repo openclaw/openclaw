@@ -13,11 +13,10 @@ CLI backends. Part of the [Plugin SDK overview](/plugins/sdk-overview).
 
 ## Gateway discovery registration
 
-`api.registerGatewayDiscoveryService(...)` lets a plugin advertise the active
-Gateway on a local discovery transport such as mDNS/Bonjour. OpenClaw calls the
-service during Gateway startup when local discovery is enabled, passes the
-current Gateway ports and non-secret TXT hint data, and calls the returned
-`stop` handler during Gateway shutdown.
+`api.registerGatewayDiscoveryService(...)` lets a plugin advertise the Gateway on
+a local discovery transport such as mDNS/Bonjour. When local discovery is enabled,
+OpenClaw calls the service at Gateway startup and calls the returned `stop`
+handler at shutdown.
 
 ```typescript
 api.registerGatewayDiscoveryService({
@@ -34,36 +33,27 @@ api.registerGatewayDiscoveryService({
 });
 ```
 
-Gateway discovery plugins must not treat advertised TXT values as secrets or
-authentication. Discovery is a routing hint; Gateway auth and TLS pinning still
-own trust.
+Advertised TXT values are neither secret nor authentication. Discovery only helps
+a client find the Gateway; Gateway auth and TLS pinning still apply.
 
 ## CLI registration metadata
 
-The executable CLI owns uncached plugin registries acquired for help and command
-metadata, along with provider callbacks borrowed through
-`openclaw/plugin-sdk/provider-catalog-runtime` during registration, actions, or
-cleanup. It releases those resources after the invocation's actual work
-settles, even when a cleanup warning has already reported a timeout. Forced
-process exit can still interrupt asynchronous disposal. Caller-owned programs
-and Gateway startup do not become executable CLI owners merely by calling a CLI
-helper; see [retained SDK contracts](/plugins/sdk-migration/compatibility-policy#retained-helper-contracts).
+`api.registerCli(registrar, opts?)` accepts these options:
 
-`api.registerCli(registrar, opts?)` accepts two kinds of command metadata:
+| Option        | Use                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------ |
+| `descriptors` | Command descriptors for help, routing, and lazy loading. Cover every root command you add. |
+| `commands`    | Explicit command names. Alone, it loads the plugin eagerly.                                |
+| `parentPath`  | Parent command path for nested commands, such as `["nodes"]`.                              |
 
-- `commands`: explicit command names owned by the registrar
-- `descriptors`: parse-time command descriptors used for CLI help,
-  routing, and lazy plugin CLI registration
-- `parentPath`: optional parent command path for nested command groups, such as
-  `["nodes"]`
+Also declare your root commands in the manifest's `cliCommands`. OpenClaw treats
+that list as complete, so an unknown command does not load your plugin. Without
+`cliCommands`, OpenClaw must load your plugin to find its commands.
 
-For paired-node features, prefer
-`api.registerNodeCliFeature(registrar, opts?)`. It is a small wrapper around
-`api.registerCli(..., { parentPath: ["nodes"] })` and makes commands such as
-`openclaw nodes canvas` explicit plugin-owned node features.
-
-Reuse the core node CLI owners when a plugin-owned node command needs the same
-Gateway flags, invoke envelope, terminal presentation, and authorization hints:
+For paired-node features, use `api.registerNodeCliFeature(registrar, opts?)`. It
+wraps `api.registerCli(..., { parentPath: ["nodes"] })` for commands such as
+`openclaw nodes canvas`. These helpers give your node command the standard Gateway
+flags, invoke envelope, output, and authorization hints:
 
 ```typescript
 import {
@@ -74,14 +64,7 @@ import {
 } from "openclaw/plugin-sdk/node-cli-runtime";
 ```
 
-If you want a plugin command to stay lazy-loaded in the normal root CLI path,
-provide `descriptors` that cover every top-level command root exposed by that
-registrar.
-
-Declare those roots in the plugin manifest's `cliCommands` as well. Command
-discovery treats that manifest list as complete, so an unclaimed root does not
-load unrelated plugins that declared their CLI roots. Plugins that omit
-`cliCommands` retain runtime discovery for the legacy `commands`-only path.
+A root command that loads lazily:
 
 ```typescript
 api.registerCli(
@@ -101,18 +84,12 @@ api.registerCli(
 );
 ```
 
-A root descriptor can also declare `machineOutput({ argv, stdoutIsTTY })` when
-the command reserves stdout for JSON, JSONL, or another machine-readable format
-without relying exclusively on a literal `--json` flag. OpenClaw evaluates this
-resolver before plugin activation so startup diagnostics can be routed to
-stderr. The resolver must be synchronous, pure, and dependency-light: inspect
-only the supplied raw argv and stdout TTY state. Reuse the same resolver in
-lightweight CLI metadata and full registration so discovery and execution do
-not disagree. Use `getRootOptionAwareCommandPath` from
-`openclaw/plugin-sdk/cli-argv` when the resolver needs command-path tokens; it
-accepts supported root options before or after the command root. `machineOutput`
-is root metadata; nested descriptors cannot use it because their owning root
-must already be active before they are visible.
+A root descriptor can declare `machineOutput({ argv, stdoutIsTTY })` when the
+command writes JSON, JSONL, or another machine-readable format without relying only
+on `--json`. OpenClaw then sends startup diagnostics to stderr. The resolver must
+be synchronous and pure. Use the same one in CLI metadata and full registration.
+To read command tokens, use `getRootOptionAwareCommandPath` from
+`openclaw/plugin-sdk/cli-argv`. Nested descriptors cannot use `machineOutput`.
 
 Nested commands receive the resolved parent command as `program`:
 
@@ -135,17 +112,8 @@ api.registerCli(
 );
 ```
 
-Use `commands` by itself only when you do not need lazy root CLI registration.
-That eager compatibility path remains supported, but it does not install
-descriptor-backed placeholders for parse-time lazy loading.
-
-The registrar receives native Commander objects. Callbacks registered inside
-the registrar retain the plugin instance for later actions, hooks, parsing,
-help, and events. A preconfigured command tree added with `program.addCommand`
-also transfers its callbacks to the adding instance. Commands already attached
-to the host before registration remain caller-owned; command identity and
-function-valued argument or option data do not change. Reload or disablement
-rejects new callback invocations while admitted asynchronous actions finish.
+The registrar receives native Commander objects. After a reload or when the plugin
+is disabled, new calls to your callbacks are rejected and running actions finish.
 
 OpenClaw reports errors that escape plugin command actions and command hooks:
 the message goes to stderr, or into the standard JSON failure envelope on stdout
@@ -162,39 +130,31 @@ AI CLI backend such as `claude-cli` or `my-cli`.
 
 - The backend `id` becomes the provider prefix in model refs like `my-cli/gpt-5`.
 - Set `modelProvider` to the canonical model provider id to bind that provider's
-  models to this CLI runtime. There is no inferred default. A missing or blank
-  value emits a warning during runtime or setup-only registration naming the
-  plugin, backend, and missing field; direct CLI references remain available,
-  but no provider-to-runtime binding is created.
-- The backend `config` is the authoritative command adapter: argv, environment,
-  parser, session, image, and reliability behavior live in plugin code.
-- Users select the backend through model refs or model-scoped `agentRuntime.id`;
-  `openclaw.json` does not rewrite the adapter.
-- Use `normalizeConfig` when registered static fields need a runtime-aware
-  normalization pass.
-- Use `resolveExecutionArgs` for request-scoped argv rewrites that belong to
-  the CLI dialect, such as mapping OpenClaw thinking levels to a native effort
-  flag. The hook receives `ctx.executionMode`; use `"side-question"` to add
-  backend-native isolation flags for ephemeral `/btw` calls. If those flags
-  reliably disable native tools for an otherwise always-on CLI, declare
-  `sideQuestionToolMode: "disabled"` too.
-- Use `prepareExecution` for backend-owned launch environment or temporary
-  auth/config bridges. Its `ctx.contextTokenBudget` is the effective token
-  limit selected for the run, so native-compaction backends can align their
-  own threshold without provider-specific core branches. Its optional
-  `ctx.thinkingLevel` is the effective `off`, `minimal`, `low`, `medium`,
-  `high`, `xhigh`, `adaptive`, or `max` selection for backends that apply the
-  level through launch environment or staged configuration. It also receives
-  the core-prepared `ctx.env` when backend staging must extend bundled MCP settings.
-- Backends that can disable all native tools for a specific run may declare
-  `nativeToolMode: "selectable"`. Restricted calls pass an exact
-  `ctx.toolAvailability.native` list plus standard
-  `ctx.toolAvailability.openClaw` names. Declare
-  `toolAvailabilityEnforcement: "execution-args"` and enforce the contract in
-  final fresh/resume argv, or declare `"prepare-execution"`, enforce it in
-  staged policy, and return `toolAvailabilityEnforced: true`. OpenClaw disables
-  native tools for runtime caps such as cron `toolsAllow` and blocks execution when
-  the declared enforcement path is incomplete.
+  models to this CLI. Without it, registration warns, no binding is created, and
+  only direct CLI references work.
+- The backend `config` defines the command adapter: argv, environment, parser,
+  session, image, and reliability behavior. `openclaw.json` does not rewrite it.
+- Users select the backend through model refs or model-scoped `agentRuntime.id`.
+
+| Hook                   | Use                                                                                                                                                                                                                                                                                                         |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `normalizeConfig`      | Adjust registered static fields for the runtime.                                                                                                                                                                                                                                                            |
+| `resolveExecutionArgs` | Rewrite argv per request, such as mapping thinking levels to a native effort flag. For `ctx.executionMode === "side-question"` (`/btw`), add isolation flags. If those flags reliably disable native tools, declare `sideQuestionToolMode: "disabled"`.                                                     |
+| `prepareExecution`     | Set up the launch environment or temporary auth and config. `ctx.contextTokenBudget` is the token limit for the run. `ctx.thinkingLevel` is `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `adaptive`, or `max`. `ctx.env` carries the prepared environment when you must extend bundled MCP settings. |
+| `validateExecution`    | Check the resolved executable before a local run. It receives the command, arguments, working directory, environment, and abort signal. Throw an actionable error when the installed runtime is not suitable.                                                                                               |
+| `encodeInput`          | For CLIs with structured input. It receives the prepared text and image bytes, and returns stdin, input-format arguments, and an optional output format. Return `undefined` to keep the configured transport. Plugin-owned execution gets the images through `CliBackendExecuteContext.images`.             |
+
+If the CLI can disable all native tools for a run, declare
+`nativeToolMode: "selectable"`. Restricted runs then pass exact
+`ctx.toolAvailability.native` and `ctx.toolAvailability.openClaw` lists. Set
+`toolAvailabilityEnforcement` to say how you enforce them:
+
+- `"execution-args"`: in the final argv, for fresh and resumed runs.
+- `"prepare-execution"`: in `prepareExecution`, which must return
+  `toolAvailabilityEnforced: true`.
+
+For limits such as cron `toolsAllow`, OpenClaw disables native tools. It blocks the
+run when enforcement is incomplete.
 
 For an end-to-end authoring guide, see
 [CLI backend plugins](/plugins/cli-backend-plugins).

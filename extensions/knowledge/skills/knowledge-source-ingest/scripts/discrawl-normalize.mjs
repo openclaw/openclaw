@@ -4,8 +4,8 @@ import { once } from "node:events";
 import { createWriteStream } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { finished } from "node:stream/promises";
+import { parseIngestOptions } from "./ingest-options.mjs";
 
-/** Run the command; the help branch returns so stdout drains before Node exits. */
 async function run(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
     process.stdout.write(
@@ -14,26 +14,11 @@ async function run(argv) {
     );
     return;
   }
-  const options = new Map();
-  for (let index = 0; index < argv.length; index += 2) {
-    if (!argv[index]?.startsWith("--") || argv[index + 1] === undefined) {
-      throw new Error("Arguments must be --name value pairs");
-    }
-    options.set(argv[index].slice(2), argv[index + 1]);
-  }
-  const need = (name) => {
-    const value = options.get(name);
-    if (!value) {
-      throw new Error("--" + name + " is required");
-    }
-    return value;
-  };
+  const { options, need } = parseIngestOptions(argv);
   const timestamp = (value, name) => {
     if (!/(?:Z|[+-]\d\d:\d\d)$/.test(value) || !Number.isFinite(Date.parse(value))) {
       throw new Error("--" + name + " must be RFC3339 with an explicit offset");
     }
-    // Discrawl stores UTC timestamps with nine fractional digits. Comparing a
-    // caller's offset string directly in SQLite shifts the requested interval.
     const fraction = value.match(/\.(\d+)(?:Z|[+-]\d\d:\d\d)$/)?.[1] ?? "";
     if (fraction.length > 9) {
       throw new Error("--" + name + " supports at most nanosecond precision");
@@ -44,7 +29,6 @@ async function run(argv) {
   const requestedChannel = need("channel");
   const since = timestamp(need("since"), "since");
   const before = timestamp(need("before"), "before");
-  // Both bounds are fixed-width UTC timestamps; Date.parse would discard nanoseconds.
   if (since >= before) {
     throw new Error("--since must precede --before");
   }
@@ -62,7 +46,7 @@ async function run(argv) {
   }
   const database = new DatabaseSync(databasePath, { readOnly: true });
   const output = options.get("output") ?? "-";
-  const destination = output === "-" ? process.stdout : createWriteStream(output);
+  let destination;
   try {
     let channel;
     if (/^\d+$/.test(requestedChannel)) {
@@ -100,7 +84,6 @@ async function run(argv) {
     if (threads !== undefined && threads !== "include") {
       throw new Error('--threads accepts only "include"');
     }
-    // Threads and forum posts are their own channels whose thread_parent_id is the parent channel.
     const scope = threads
       ? "SELECT id FROM channels WHERE id=?1 OR thread_parent_id=?1"
       : "SELECT ?1";
@@ -109,6 +92,7 @@ async function run(argv) {
       scope +
       ") AND m.created_at>=?2 AND m.created_at<?3 ORDER BY m.created_at,m.id";
     const statement = database.prepare(sql);
+    destination = output === "-" ? process.stdout : createWriteStream(output);
     let count = 0;
     let watermark = null;
     for (const row of statement.iterate(channel.id, since, before)) {
@@ -169,7 +153,15 @@ async function run(argv) {
     );
   } finally {
     database.close();
+    if (destination && destination !== process.stdout) {
+      destination.destroy();
+    }
   }
 }
 
-await run(process.argv.slice(2));
+try {
+  await run(process.argv.slice(2));
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}

@@ -1,6 +1,7 @@
 import { EditorView } from "@codemirror/view";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { canReloadControlUiDocument } from "../../../app/document-reload-guard.ts";
 import { readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
@@ -10,10 +11,6 @@ import "../../../styles.css";
 import "../../../styles/chat.ts";
 import "../../../styles/chat/side-panel.css";
 import "./chat-detail-panel.tsx";
-
-// CodeMirror needs Chromium; importing vitest/browser throws in the jsdom project.
-const browserMode = "__vitest_browser__" in globalThis;
-let userEvent: (typeof import("vitest/browser"))["userEvent"];
 
 function file(content: string, overrides: Partial<FileSidebarContent> = {}): FileSidebarContent {
   return { kind: "file", path: "notes.txt", name: "notes.txt", content, ...overrides };
@@ -29,12 +26,6 @@ function editableFile(
     ...overrides,
   });
 }
-
-beforeAll(async () => {
-  if (browserMode) {
-    ({ userEvent } = await import("vitest/browser"));
-  }
-});
 
 type DetailPanel = HTMLElement & {
   content: FileSidebarContent;
@@ -119,7 +110,6 @@ async function expectAccessibleEditor(editor: HTMLElement, readonly: boolean) {
 }
 
 async function desktopViewport() {
-  const { page } = await import("vitest/browser");
   const { innerWidth, innerHeight } = window;
   onTestFinished(() => page.viewport(innerWidth, innerHeight));
   await page.viewport(1200, 800);
@@ -139,7 +129,7 @@ afterEach(() => {
   }
 });
 
-describe.runIf(browserMode)("chat file editor", () => {
+describe("chat file editor", () => {
   it.each(["desktop", "mobile"] as const)(
     "preserves generic-text SVG reading and editing in %s",
     async (presentation) => {
@@ -380,17 +370,17 @@ describe.runIf(browserMode)("chat file editor", () => {
   });
 
   it.each([
-    { name: "mixed CRLF first", content: "first\r\nneedle\rlast\r\nneedle", matchLines: [1, 3] },
+    { name: "mixed CRLF first", content: "first\r\nnéedle\rlast\r\nnéedle", matchLines: [1, 3] },
     {
       name: "editable mixed LF first",
-      content: "first\nneedle\rlast\r\nneedle",
+      content: "first\nnéedle\rlast\r\nnéedle",
       matchLines: [1, 3],
       editable: true,
     },
   ])("searches the displayed lines in $name files", async ({ content, matchLines, editable }) => {
     const panel = await mountFile(editable ? editableFile(content) : file(content));
     await click(panel, "Search in file");
-    await userEvent.fill(panel.querySelector<HTMLInputElement>('input[type="search"]')!, "needle");
+    await userEvent.fill(panel.querySelector<HTMLInputElement>('input[type="search"]')!, "e\u0301");
     const lineIndexes = (selector: string) => {
       const lines = Array.from(panel.querySelectorAll(".cm-line"));
       return Array.from(panel.querySelectorAll(selector), (line) => lines.indexOf(line));
@@ -435,7 +425,6 @@ describe.runIf(browserMode)("chat file editor", () => {
       expect(counter()).toBe("1/3");
       const focusTarget = control === "input" ? input : button(panel, control);
       if (control === "input") {
-        // WebKit can send the IME-confirming Enter after compositionend with its flags cleared.
         input.dispatchEvent(new CompositionEvent("compositionend"));
         input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
         input.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
@@ -452,13 +441,11 @@ describe.runIf(browserMode)("chat file editor", () => {
         await userEvent.keyboard(" ");
         expect(counter()).toBe("1/3");
       }
-      // Close replaces Search under the pointer while the new input receives focus.
       const tooltipTrigger = control === "input" ? button(panel, "Close") : focusTarget;
       await userEvent.hover(editorOf(panel));
       await userEvent.hover(tooltipTrigger);
       const tooltip = tooltipTrigger.closest("openclaw-tooltip")!;
       await expect.poll(() => tooltip.hasAttribute("open")).toBe(true);
-      // Escape dismisses the active tooltip before the surrounding find controls.
       await userEvent.keyboard("{Escape}");
       await expect.poll(() => tooltip.hasAttribute("open")).toBe(false);
       await expect.element(input).toBeVisible();
@@ -648,7 +635,7 @@ describe.runIf(browserMode)("chat file editor", () => {
     await click(panel, "Save");
     await expect
       .poll(() => panel.querySelector('[role="alert"]')?.textContent)
-      .toContain("File changed on disk since it was loaded.");
+      .toContain("The saved file changed. Your unsaved edits are still here.");
     await click(panel, "Reload");
     await expect.poll(() => editorOf(panel).getAttribute("contenteditable")).toBe("false");
     reloading.resolve({ content: "latest", hash: "hash-2", editable: true });

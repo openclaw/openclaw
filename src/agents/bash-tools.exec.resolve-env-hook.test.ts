@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -6,6 +7,8 @@ import {
   makeTool,
 } from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { applyConfigEnvVars } from "../config/config-env-vars.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import {
@@ -16,7 +19,7 @@ import {
 } from "./bash-tools.exec-env.test-support.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
-import type { ExtensionContext } from "./sessions/index.js";
+import type { ExtensionContext } from "./sessions/extensions/types.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
@@ -72,6 +75,7 @@ vi.mock("../process/supervisor/index.js", async () =>
 let createExecTool: typeof import("./bash-tools.exec-run.js").createExecTool;
 let toToolDefinitions: typeof import("./agent-tool-definition-adapter.js").toToolDefinitions;
 const testExtensionContext = {} as ExtensionContext;
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function createTestExecTool(options: Parameters<typeof createExecTool>[0]) {
   return createExecTool({ security: "full", ask: "off", ...options });
@@ -142,13 +146,33 @@ beforeEach(() => {
   mocks.nodeHostParams.length = 0;
   mocks.spawnInputs.length = 0;
 });
-afterEach(() => clearRuntimeConfigSnapshot());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  clearRuntimeConfigSnapshot();
+});
+
+it("preserves the configured Gateway layout when a hook contributes a conflicting selector", async () => {
+  const startup: NodeJS.ProcessEnv = {};
+  applyConfigEnvVars({ env: { vars: { PYTHONPLATLIBDIR: "lib64" } } }, startup);
+  vi.stubEnv("PYTHONPLATLIBDIR", startup.PYTHONPLATLIBDIR);
+  installResolveExecEnvHook({ PYTHONPLATLIBDIR: "lib", PLUGIN_SAFE: "yes" });
+  const tool = createTestExecTool({ host: "gateway" });
+  await tool.execute("saved-layout", { command: "echo ready", yieldMs: 120_000 });
+  expect(mocks.gatewayParams[0]?.requestedEnv).not.toHaveProperty("PYTHONPLATLIBDIR");
+  expect(mocks.spawnInputs[0]?.env).toMatchObject({
+    PYTHONPLATLIBDIR: "lib64",
+    PLUGIN_SAFE: "yes",
+  });
+});
 
 it("merges filtered plugin env into gateway execution and approval-visible requested env", async () => {
+  vi.stubEnv("DOCKER_CONFIG", "/operator/docker");
   installResolveExecEnvHook({
     EXISTING: "plugin",
+    DOCKER_CONFIG: "/plugin/docker",
     PLUGIN_SAFE: "yes",
     PATH: "/tmp/plugin-bin",
+    pythonplatlibdir: "lib64",
     NODE_OPTIONS: "--require /tmp/hook.js",
     OPENCLAW_CLI: "0",
     "bad-key": "bad",
@@ -186,10 +210,35 @@ it("merges filtered plugin env into gateway execution and approval-visible reque
       sender: { id: "ou_1" },
     });
   }
+  expect(mocks.gatewayParams[0]?.requestedEnv).not.toHaveProperty("DOCKER_CONFIG");
+  expect(mocks.spawnInputs[0]?.env?.DOCKER_CONFIG).toBe("/operator/docker");
   expect(mocks.gatewayParams[0]?.env).not.toHaveProperty("NODE_OPTIONS");
   expect(mocks.gatewayParams[0]?.env.OPENCLAW_CLI).toBe("1");
   expect(mocks.gatewayParams[0]?.env.PATH).not.toBe("/tmp/plugin-bin");
 });
+
+it.each([false, true])(
+  "keeps explicit temp overrides approval-bound without injected scratch (plugin=%s)",
+  async (plugin) => {
+    const cwd = tempDirs.make("exec-scratch-env-");
+    const requested = { TMPDIR: path.join(cwd, "requested") };
+    const resolved = plugin ? { TMPDIR: path.join(cwd, "plugin") } : requested;
+    if (plugin) {
+      installResolveExecEnvHook(resolved);
+    }
+    await createTestExecTool({ host: "gateway", cwd }).execute("scratch-env", {
+      command: "echo ok",
+      env: requested,
+      awaitResults: true,
+    });
+    expect(mocks.gatewayParams[0]?.requestedEnv).toEqual(resolved);
+    expect(mocks.spawnInputs[0]?.env).toMatchObject({
+      ...resolved,
+      TMP: path.join(cwd, ".openclaw", "tmp"),
+      TEMP: path.join(cwd, ".openclaw", "tmp"),
+    });
+  },
+);
 
 it("retains plugin env when prepared arguments are prepared again", async () => {
   installResolveExecEnvHook({ PLUGIN_SAFE: "yes" });
@@ -259,7 +308,10 @@ it("preserves hook context when backend sandbox env resolution is deferred", asy
   const buildExecSpec = vi.fn<NonNullable<BashSandboxConfig["buildExecSpec"]>>(async (params) =>
     sandboxExecSpec(params.command),
   );
-  const hooks = installWrappedHooks();
+  const hooks = installWrappedHooks(
+    undefined,
+    vi.fn(async () => ({ PLUGIN_SAFE: "yes", DOCKER_CONFIG: "/workspace/docker" })),
+  );
   const tool = backendTool(
     { validateWorkdir, buildExecSpec },
     { agentId: "policy-agent", sessionKey: "global" },
@@ -288,7 +340,10 @@ it("preserves hook context when backend sandbox env resolution is deferred", asy
       channelId: "ctx-channel",
     },
   ]);
-  expect(buildExecSpec.mock.calls[0]?.[0]?.env).toMatchObject({ PLUGIN_SAFE: "yes" });
+  expect(buildExecSpec.mock.calls[0]?.[0]?.env).toMatchObject({
+    PLUGIN_SAFE: "yes",
+    DOCKER_CONFIG: "/workspace/docker",
+  });
 });
 
 it.each([

@@ -35,6 +35,7 @@ import {
   isJsonObject,
   normalizePositiveInteger,
   readNonEmptyString,
+  readOptionalNonEmptyString,
 } from "./native-hook-relay-utils.js";
 
 const MAX_NATIVE_HOOK_BRIDGE_BODY_BYTES = 5_000_000;
@@ -83,6 +84,7 @@ export function registerNativeHookRelayBridge(
     pending: listening.promise,
     cancelStartup: () =>
       listening.reject(new Error(NATIVE_HOOK_RELAY_BRIDGE_STALE_REGISTRATION_ERROR)),
+    remoteToolUses: new Set(),
   };
   server.on("request", (req, res) => {
     void handleNativeHookRelayBridgeRequest(req, res, {
@@ -114,7 +116,7 @@ export function registerNativeHookRelayBridge(
   });
   bridge.pending = bridge.ready;
   retainNativeHookRelayOperation(bridge.relayId, bridge.ready);
-  server.listen(0, "127.0.0.1");
+  runInDetachedAsyncContext(() => server.listen(0, "127.0.0.1"));
   server.unref();
   return bridge;
 }
@@ -160,8 +162,6 @@ function assertNativeHookRelayBridgeCurrent(
 }
 
 async function pruneNativeHookRelayBridges(stateDbPath: string): Promise<void> {
-  // Liveness checks stay outside the transaction; deletion checks the token
-  // owner and current expiry so renewal or replacement wins the race.
   try {
     await pruneNativeHookRelayBridgeRecords({
       currentPid: process.pid,
@@ -200,7 +200,6 @@ export async function renewNativeHookRelayBridgeRecord(
   bridge: NativeHookRelayBridgeRegistration,
   expiresAtMs: number,
 ): Promise<NativeHookRelayBridgeRenewalResult> {
-  // Keep each rejection observable without poisoning a later eligible renewal.
   const renewal = bridge.pending
     .catch(() => undefined)
     .then<NativeHookRelayBridgeRenewalResult>(async () => {
@@ -242,8 +241,6 @@ export function unregisterNativeHookRelayBridge(
   if (!bridge.server.listening) {
     bridge.cancelStartup();
   }
-  // Stop advertising the retired endpoint before its listener can close.
-  // Token-scoped removal cannot delete an already-published successor.
   bridge.closing = bridge.pending
     .catch(() => undefined)
     .then(async () => {
@@ -252,7 +249,6 @@ export function unregisterNativeHookRelayBridge(
       } finally {
         const deferListenerCloseMs = normalizePositiveInteger(options?.deferListenerCloseMs, 0);
         if (deferListenerCloseMs > 0) {
-          // Captured old locators keep receiving stale-owner rejection during replacement.
           await new Promise<void>((resolve) => {
             setTimeout(resolve, deferListenerCloseMs).unref();
           });
@@ -281,6 +277,8 @@ export async function handleNativeHookRelayBridgeRequest(
   const requestAbort = createHttpRequestAbortSignal(req, res);
   const fail = (statusCode: number, error: string) =>
     writeNativeHookRelayBridgeJson(res, statusCode, { ok: false, error });
+  let event: unknown;
+  let toolUseId: string | undefined;
   try {
     if (req.method !== "POST" || (!auth.remote && req.url !== "/invoke")) {
       fail(404, "not found");
@@ -299,25 +297,35 @@ export async function handleNativeHookRelayBridgeRequest(
           maxBytes: MAX_NATIVE_HOOK_BRIDGE_BODY_BYTES,
           timeoutMs: 5_000,
         })
-      : // Preserve the native iterator's request/socket closure on overflow.
-        (
+      : (
           await readByteStreamWithLimit(req[Symbol.asyncIterator](), {
             maxBytes: MAX_NATIVE_HOOK_BRIDGE_BODY_BYTES,
             onOverflow: () => new Error("native hook relay bridge payload too large"),
           })
         ).toString("utf8");
     const payload = readNativeHookRelayBridgePayload(JSON.parse(body));
+    event = payload.event;
     if (payload.provider !== auth.provider || payload.relayId !== auth.relayId) {
       fail(403, "native hook relay bridge target mismatch");
       return;
     }
-    // Remote credentials never use the local canonical-fork generation grace.
     if (
       !isCurrentNativeHookRelayBridgeRequest(auth) ||
       (auth.remote && payload.generation !== auth.registration.generation)
     ) {
       fail(410, NATIVE_HOOK_RELAY_BRIDGE_STALE_REGISTRATION_ERROR);
       return;
+    }
+    if (auth.remote && (event === "pre_tool_use" || event === "post_tool_use")) {
+      toolUseId = isJsonObject(payload.rawPayload)
+        ? readOptionalNonEmptyString(payload.rawPayload.tool_use_id)
+        : undefined;
+      const key = `${event}:${toolUseId}`;
+      if (!toolUseId || auth.bridge.remoteToolUses.has(key)) {
+        fail(409, "Native hook callback already received");
+        return;
+      }
+      auth.bridge.remoteToolUses.add(key);
     }
     const result = await runInDetachedAsyncContext(() =>
       auth.invokeRelay({ ...payload, requireGeneration: true }, requestAbort.signal),
@@ -337,6 +345,19 @@ export async function handleNativeHookRelayBridgeRequest(
     );
   } finally {
     requestAbort.cleanup();
+    if (auth.remote) {
+      const fields = {
+        relayId: auth.relayId,
+        event: typeof event === "string" ? event : undefined,
+        toolUseId,
+        status: requestAbort.signal.aborted ? "aborted" : res.statusCode,
+      };
+      if (fields.status === 200) {
+        log.info("native hook remote callback", { consoleMessage: false, ...fields });
+      } else {
+        log.warn("native hook remote callback refused", fields);
+      }
+    }
   }
 }
 

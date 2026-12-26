@@ -1,4 +1,3 @@
-// iOS release plan CLI resolves pure App Store state supplied by the Fastlane adapter.
 import { readFileSync } from "node:fs";
 import { resolveIosReleasePlan, type IosReleasePlanInput } from "./lib/ios-release-plan.ts";
 

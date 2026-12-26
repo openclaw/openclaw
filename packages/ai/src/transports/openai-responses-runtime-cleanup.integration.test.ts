@@ -1,9 +1,13 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { AssistantMessageEventStreamContract, Context, Model } from "@openclaw/llm-core";
+import OpenAI from "openai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const webSocketRoute = vi.hoisted(() => ({ url: "" }));
+const webSocketRoute = vi.hoisted(() => ({
+  url: "",
+  onClientClose: undefined as (() => void) | undefined,
+}));
 
 vi.mock("openai/resources/responses/ws.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openai/resources/responses/ws.js")>();
@@ -13,20 +17,26 @@ vi.mock("openai/resources/responses/ws.js", async (importOriginal) => {
         throw new Error("Loopback WebSocket route is not configured");
       }
       // oxlint-disable-next-line no-underscore-dangle -- Preserve the SDK client; only reroute its socket URL to loopback.
-      return super._createSocket(new URL(webSocketRoute.url, url), authHeaders);
+      const socket = super._createSocket(new URL(webSocketRoute.url, url), authHeaders);
+      socket.once("close", () => webSocketRoute.onClientClose?.());
+      return socket;
     }
   }
   return { ...actual, ResponsesWS: RoutedResponsesWS };
 });
 
 import { WebSocketServer } from "ws";
+import { collectForRetentionCheck } from "../../../../src/test-utils/retention.js";
 import { listenLoopback } from "../../../../test/helpers/gateway-integration-fixtures.js";
 import { createApiRegistry, type ApiStreamFunction } from "../api-registry.js";
+import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
-import { cleanupSessionResources } from "../session-resources.js";
+import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import { createNodeLlmRuntime } from "../stream.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
+import type { ResponsesContinuationRequest } from "./openai-responses-continuation.js";
 import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
+import { createOpenAIResponsesWebSocketStream } from "./openai-responses-websocket.js";
 import { completedResponse } from "./openai-stream-cases.test-support.js";
 
 type Runtime = ReturnType<typeof createNodeLlmRuntime>;
@@ -102,6 +112,7 @@ async function turn(params: {
   const response = await params.runtime.complete(params.model, params.context, {
     apiKey: "test-key",
     sessionId: params.sessionId,
+    [PROVIDER_STATE_SCOPE]: claimConversationProviderState(params.sessionId),
     transport: params.transport,
     reasoningEffort: "low",
   });
@@ -142,7 +153,7 @@ class LoopbackHttpResponsesServer {
 }
 
 class LoopbackWebSocketResponsesServer {
-  readonly requests: Array<{ connectionId: number; body: Record<string, unknown> }> = [];
+  readonly requests: Array<{ connectionId: number; previousResponseId?: string }> = [];
   private readonly server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   private connections = 0;
 
@@ -155,9 +166,8 @@ class LoopbackWebSocketResponsesServer {
           : data instanceof ArrayBuffer
             ? Buffer.from(data)
             : data;
-        const payload = bytes.toString("utf8");
-        const body = JSON.parse(payload) as Record<string, unknown>;
-        this.requests.push({ connectionId, body });
+        const request = JSON.parse(bytes.toString("utf8")) as ResponsesContinuationRequest;
+        this.requests.push({ connectionId, previousResponseId: request.previous_response_id });
         socket.send(completedFrame(`ws_${this.requests.length}`));
       });
     });
@@ -176,6 +186,23 @@ class LoopbackWebSocketResponsesServer {
       this.server.close((error) => (error ? reject(error) : resolve()));
     });
     webSocketRoute.url = "";
+  }
+
+  async closePeer(): Promise<void> {
+    const socket = [...this.server.clients][0];
+    if (!socket) {
+      throw new Error("Expected the loopback server to have an open WebSocket");
+    }
+    const clientClosed = Promise.withResolvers<void>();
+    const serverClosed = Promise.withResolvers<void>();
+    socket.once("close", serverClosed.resolve);
+    webSocketRoute.onClientClose = clientClosed.resolve;
+    try {
+      socket.close(1000);
+      await Promise.all([clientClosed.promise, serverClosed.promise]);
+    } finally {
+      webSocketRoute.onClientClose = undefined;
+    }
   }
 }
 
@@ -297,6 +324,59 @@ describe("native Responses cleanup through public runtimes", () => {
       expect(effects.survivingOther).toBe(effects.secondOther);
       expect(effects.replacedOther).not.toBe(effects.firstOther);
     } finally {
+      await server.close();
+    }
+  });
+
+  it("releases settled request history when the provider closes each idle WebSocket", async () => {
+    const server = new LoopbackWebSocketResponsesServer();
+    await server.listen();
+    const client = new OpenAI({ apiKey: "test-key", baseURL: "https://api.openai.com/v1" });
+    const firstRequest = { role: "user", content: "first question" } as const;
+    const runSession = async (index: number) => {
+      const providerState = claimConversationProviderState(`closed-socket-${index}`);
+      const send = async (input: ResponsesContinuationRequest["input"]) => {
+        const response = createOpenAIResponsesWebSocketStream({
+          client,
+          mode: "websocket-cached",
+          providerState,
+          request: { model: "scripted-model", input },
+        });
+        for await (const event of response.stream) {
+          void event;
+        }
+        response.finish();
+      };
+      await send([firstRequest]);
+      const firstId = `ws_${index * 2 + 1}`;
+      const input = [
+        firstRequest,
+        {
+          type: "message",
+          role: "assistant",
+          id: `msg_${firstId}`,
+          status: "completed",
+          content: [{ type: "output_text", text: firstId, annotations: [] }],
+        },
+        { role: "user", content: "follow-up" },
+      ] satisfies NonNullable<ResponsesContinuationRequest["input"]>;
+      await send(input);
+      expect(server.requests.slice(-2)).toEqual([
+        { connectionId: index + 1, previousResponseId: undefined },
+        { connectionId: index + 1, previousResponseId: firstId },
+      ]);
+      await server.closePeer();
+      return new WeakRef(input);
+    };
+    try {
+      const inputs: WeakRef<object>[] = [];
+      for (let index = 0; index < 8; index++) {
+        inputs.push(await runSession(index));
+      }
+      await collectForRetentionCheck("settled-idle-websocket-history");
+      expect(inputs.filter((input) => input.deref() !== undefined)).toHaveLength(0);
+    } finally {
+      cleanupSessionResources();
       await server.close();
     }
   });

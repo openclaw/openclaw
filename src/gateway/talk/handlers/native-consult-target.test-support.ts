@@ -9,7 +9,6 @@ import { registerChatAbortController } from "../../chat-abort.js";
 import { claimRpcSourceForTest } from "../../test-helpers.rpc-source.js";
 import { prepareTalkSessionTarget } from "../session-target.js";
 
-/** Retains admitted source custody for exact late-control and adoption race fixtures. */
 export async function registerOwnedNativeConsultRun(
   config: OpenClawConfig,
   ownerConnId: string,

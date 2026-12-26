@@ -1,5 +1,6 @@
 import { isAgentEventLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
+import type { InputProvenance } from "../sessions/input-provenance.js";
 import { captureSessionControllerSourceSettlement } from "../sessions/session-controller.mailbox.js";
 import {
   getRpcSourceIdentity,
@@ -13,17 +14,11 @@ import { waitForChatAbortTerminalPersistence } from "./chat-abort-lifecycle-inte
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { abortChatRunById } from "./chat-abort.js";
 import { retainGatewayDeviceRevocation } from "./device-revocation.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
-import {
-  captureAbortedPartial,
-  deferAbortedPartialPersistence,
-  prepareChatAbortSessionSnapshot,
-  retainChatAbortSessionSnapshot,
-  type ChatAbortSessionSnapshot,
-} from "./server-methods/chat-aborted-partial.js";
-import { resolveAuthenticatedPersonalGatewayProfileId } from "./server-methods/gateway-personal-caller.js";
+import { assertRoleOnlySignInRemains } from "./operator-admission.js";
+import type { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { captureGatewayOperatorContinuation } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
-import { prepareSessionSystemTurnAuthority } from "./session-system-turn-authority.js";
+import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 import { formatForLog } from "./ws-log.js";
 
 type OperatorRunCancellationContext = Pick<
@@ -31,94 +26,66 @@ type OperatorRunCancellationContext = Pick<
   keyof Parameters<typeof createChatAbortOps>[0] | "logGateway" | "trackExecution"
 >;
 
-/** Retain authority before its execution or queue owner can arm cancellation. */
 export async function retainGatewayOperatorRun(
-  params: Omit<
-    Parameters<typeof captureGatewayOperatorRunAuthority>[0],
-    "independentContinuation"
-  > & {
+  params: Parameters<typeof prepareGatewayOperatorRunAuthority>[0] & {
     context: OperatorRunCancellationContext;
     runId: string;
     entry?: RpcSourceRef;
-    abortSession?: Extract<ChatAbortSessionSnapshot, { ok: true }>["value"];
-    /** Present only for a trusted host-originated input with no explicit human requester. */
     systemTurn?: Parameters<typeof prepareSessionSystemTurnAuthority>[0];
+    inputProvenance?: InputProvenance;
   },
 ) {
+  if (!params.systemTurn && !params.inputProvenance?.sourceTool?.startsWith("subagent_")) {
+    await assertRoleOnlySignInRemains(
+      params.client?.internal?.operatorRunAuthority,
+      params.context,
+    );
+  }
   const captured = params.systemTurn
     ? await prepareSessionSystemTurnAuthority(params.systemTurn)
-    : await captureGatewayOperatorRunAuthority({
-        ...params,
-        // An accepted turn owns its authority until it ends. A requester's recovery
-        // turn or scheduled occurrence ending must not revoke it; the retained
-        // continuation still checks device, profile, role and access grant.
-        independentContinuation: true,
-      });
+    : await captureGatewayOperatorContinuation(params);
   const releaseSource =
     captured?.release ?? retainGatewayDeviceRevocation(params.hasCurrentClientAuthority);
-  const signal = captured?.authority.signal;
-  let partialSession: ReturnType<typeof retainChatAbortSessionSnapshot> | undefined;
+  const authority = captured?.authority;
+  const signal = authority?.signal;
   try {
-    if (
-      !params.systemTurn &&
-      captured &&
-      params.entry &&
-      isRpcSourceRegistered(params.entry) &&
-      resolveAuthenticatedPersonalGatewayProfileId(params.client) === captured.authority.profileId
-    ) {
-      // Retain human initiation across live queue handoffs. System-turn authority
-      // can come from the current session owner and must not mint this fact.
-      params.entry.adapter.initiatingPersonalOperator = captured.authority;
+    if (authority && params.entry && isRpcSourceRegistered(params.entry)) {
+      if (!params.systemTurn) {
+        params.entry.adapter.admittedOperatorAuthority = authority;
+      }
+      params.entry.adapter.initiatingPersonalOperator = authority;
     }
-    partialSession =
-      signal && params.entry
-        ? retainChatAbortSessionSnapshot(
-            params.abortSession
-              ? { ok: true, value: params.abortSession }
-              : await prepareChatAbortSessionSnapshot({
-                  cfg: params.context.getRuntimeConfig(),
-                  key: getRpcSourceIdentity(params.entry).sessionKey,
-                  agentId: getRpcSourceIdentity(params.entry).agentId,
-                }),
-          )
-        : undefined;
     const cancellation =
-      signal && params.entry && partialSession
+      signal && params.entry
         ? createGatewayOperatorRunCancellation({
             signal,
             runId: params.runId,
             entry: params.entry,
             context: params.context,
-            session: partialSession.read,
           })
         : undefined;
     return {
-      authority: captured?.authority,
+      authority,
       armCancellation: () => cancellation?.arm(),
       retireCancellation: () => {
         cancellation?.release();
-        partialSession?.release();
       },
       release: () => {
         cancellation?.release();
-        partialSession?.release();
         releaseSource?.();
       },
     };
   } catch (error) {
-    partialSession?.release();
     releaseSource?.();
     throw error;
   }
 }
 
-/** Queue retirement detaches cancellation while the original authority can still settle work. */
 function createGatewayOperatorRunCancellation(params: {
   signal: AbortSignal;
   runId: string;
   entry: RpcSourceRef;
   context: OperatorRunCancellationContext;
-  session: () => ChatAbortSessionSnapshot;
 }) {
   const { signal, runId, entry, context } = params;
   const sessionKey = getRpcSourceIdentity(entry).sessionKey;
@@ -129,9 +96,6 @@ function createGatewayOperatorRunCancellation(params: {
   const ownsLifetime = () =>
     !released &&
     (!lifecycleGeneration || isAgentEventLifecycleGenerationCurrent(lifecycleGeneration));
-  // chat-send admission hides progress-card refreshes while execution is live.
-  // Pending lifecycle errors can still retry; persistence and the execution
-  // owner's abortability, not sidebar projection, distinguish terminal work.
   const ownsActiveRun = () =>
     ownsLifetime() &&
     isRpcSourceRegistered(entry) &&
@@ -151,8 +115,6 @@ function createGatewayOperatorRunCancellation(params: {
     });
   };
   const cancel = async () => {
-    // Queue custody supersedes the source admission even before its active entry
-    // is removed. A collected source cannot fall back to aborting another owner.
     if (isRpcSourceRegistered(entry) && isRpcSourceQueued(entry)) {
       if (cancelQueuedTurn()) {
         await captureSessionControllerSourceSettlement(entry.input);
@@ -162,27 +124,8 @@ function createGatewayOperatorRunCancellation(params: {
     if (!ownsActiveRun()) {
       return;
     }
-    // A provider can settle and release its run during source abortion. Capture
-    // and stop this exact owner before yielding; children retain their own source.
-    const text = context.chatRunState.resolveBuffer(runId, { final: true }).text;
-    const identity = getRpcSourceIdentity(entry);
-    // Internal runs use a separate transcript target; coordination and progress
-    // refresh output stay hidden. This snapshot would create a visible reply.
-    const snapshot =
-      entry.adapter.controlUiVisible !== false && text.trim()
-        ? captureAbortedPartial({
-            runId,
-            sessionKey,
-            sessionId: identity.sessionId,
-            text,
-            abortOrigin: "rpc",
-            resolveTerminalProducer: entry.adapter.resolveTerminalProducer,
-            session: params.session(),
-          })
-        : undefined;
     const { aborted } = abortChatRunById(createChatAbortOps(context), {
       runId,
-      sessionKey,
       stopReason: "rpc",
       diagnosticReason: "authority-revoked",
       expectedEntry: entry,
@@ -191,23 +134,13 @@ function createGatewayOperatorRunCancellation(params: {
           throw new Error("Operator cancellation source is no longer current");
         }
       },
-      onAbortPrepared: () => deferAbortedPartialPersistence(snapshot, context),
     });
     if (!aborted) {
       return;
     }
-    // Listener release cannot revoke already accepted terminal persistence.
-    // The asynchronous writer stays outside admission's eager module graph.
     const settled = await Promise.allSettled([
       waitForChatAbortTerminalPersistence(entry),
       captureSessionControllerSourceSettlement(entry.input),
-      ...(snapshot
-        ? [
-            import("./server-methods/chat-transcript-persistence.runtime.js").then((transcript) =>
-              transcript.persistAbortedPartials({ context, snapshots: [snapshot] }),
-            ),
-          ]
-        : []),
     ]);
     throwIfSettledRejected(settled, "Operator access cancellation did not fully settle");
   };

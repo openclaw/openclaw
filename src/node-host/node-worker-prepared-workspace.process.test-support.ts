@@ -14,9 +14,9 @@ workerThreads.Worker = class extends Worker {
 };
 syncBuiltinESMExports();
 
-// Preload in the registration process and its computation workers. Advancing the
-// clock exercises settled checkpoint files without a real ctime-margin sleep.
-const now = Date.now() + 60_000;
+const inheritedNow: unknown = workerThreads.getEnvironmentData(import.meta.url);
+const now = typeof inheritedNow === "number" ? inheritedNow : Date.now() + 60_000;
+workerThreads.setEnvironmentData(import.meta.url, now);
 Date.now = () => now;
 const open = fs.promises.open.bind(fs.promises);
 fs.promises.open = async (...args: Parameters<typeof open>) => {
@@ -32,3 +32,18 @@ fs.promises.open = async (...args: Parameters<typeof open>) => {
   }
   return handle;
 };
+const lstat = fs.lstatSync;
+fs.lstatSync = new Proxy(lstat, {
+  apply(target, receiver, args) {
+    const stats = process.env.OPENCLAW_PREPARED_TEST_STATS;
+    if (
+      stats &&
+      args[0] === path.join(process.env.OPENCLAW_PREPARED_TEST_WORKSPACE!, "source.txt") &&
+      fs.existsSync(stats)
+    ) {
+      fs.appendFileSync(stats, "stat\n");
+    }
+    return Reflect.apply(target, receiver, args);
+  },
+});
+syncBuiltinESMExports();

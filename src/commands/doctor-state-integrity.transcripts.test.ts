@@ -16,6 +16,7 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -59,12 +60,17 @@ vi.mock("../channels/plugins/package-state-probes.js", async (importOriginal) =>
 });
 const routeStateOwnerState = vi.hoisted(() => ({ owners: [] as Array<Record<string, unknown>> }));
 vi.mock("../plugins/doctor-contract-registry.js", async () => {
-  const actual = await vi.importActual<typeof import("../plugins/doctor-contract-registry.js")>(
+  const actual = await vi.importActual<typeof DoctorContractRegistry>(
     "../plugins/doctor-contract-registry.js",
   );
   return {
     ...actual,
-    listPluginDoctorSessionRouteStateOwners: vi.fn(() => routeStateOwnerState.owners),
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "sessionRouteStateOwners"
+        ? routeStateOwnerState.owners
+        : actual.readPluginDoctorContracts(params),
   };
 });
 
@@ -236,6 +242,27 @@ describe("doctor transcript and heartbeat session repairs", () => {
     expect(fs.existsSync(storePath)).toBe(false);
   });
 
+  it("distinguishes an unreadable transcript from an empty one", async () => {
+    const transcriptPath = legacyMain("");
+    await run();
+    expect(stateIntegrityText()).toContain("transcript has only 0 line");
+    noteMock.mockClear();
+    const open = fs.openSync;
+    const spy = vi.spyOn(fs, "openSync").mockImplementation((file, flags, mode) => {
+      if (file === transcriptPath) {
+        throw new Error("unavailable");
+      }
+      return open(file, flags, mode);
+    });
+    try {
+      await run();
+      expect(stateIntegrityText()).toContain("Could not read the main session transcript");
+      expect(stateIntegrityText()).not.toContain("transcript has only");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("repairs a multi-chunk transcript and clears only matching TUI pointers without reading the whole file", async () => {
     const repeats = Math.ceil((80 * 1024) / heartbeatLine.length);
     const transcriptPath = legacyMain(heartbeatLine.repeat(repeats));
@@ -273,7 +300,6 @@ describe("doctor transcript and heartbeat session repairs", () => {
   });
 
   it("declines repair when a JSONL record exceeds the streaming scanner cap", async () => {
-    // Independent bound from the streaming-scan regression (#110721).
     const maxChars = 256 * 1024;
     const transcriptPath = legacyMain(`${"x".repeat(maxChars + 1)}\n${heartbeatLine}`);
     const readFile = vi.spyOn(fs, "readFileSync");

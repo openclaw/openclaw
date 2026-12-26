@@ -1,4 +1,3 @@
-// Tests session and trajectory export command packaging, filesystem writes, and approval routing.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -265,7 +264,6 @@ describe("buildExportSessionReply", () => {
     );
 
     const html = await exportHtml();
-    expect(html).toContain("$&$1");
     expect(html).toContain("const marker = '$&$1';");
     expect(html).toContain("const markedMarker = '$&$1';");
     expect(html).toContain("const highlightMarker = '$&$1';");
@@ -282,7 +280,7 @@ describe("buildExportSessionReply", () => {
 
     expect(reply.text).toContain("📊 Entries: 2");
     expect(reply.text).toContain(
-      "⚠️ Skipped 1 malformed transcript row that was not a session entry. rows 2",
+      "⚠️ Skipped 1 malformed chat history row that was not a session entry. rows 2",
     );
   });
 

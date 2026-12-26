@@ -67,7 +67,7 @@ export function registerSkillsLibraryCli(skills: Command): void {
     );
   const execute = <T>(
     command: Command,
-    action: (opts: GatewayRpcOpts, signal?: AbortSignal) => Promise<T>,
+    action: (opts: GatewayRpcOpts) => Promise<T>,
     format: (result: T) => string,
     readOnly = false,
   ) =>
@@ -84,11 +84,10 @@ export function registerSkillsLibraryCli(skills: Command): void {
         expectFinal: value("expectFinal"),
         json: value("json"),
       };
-      // Reads stop with the command; nothing they settle to is printed after Ctrl+C.
       const signal = readOnly ? getAsyncWorkSignal() : undefined;
       let result: T;
       try {
-        result = await action(opts, signal);
+        result = await action(opts);
       } catch (error) {
         if (signal?.aborted) {
           return;
@@ -114,16 +113,11 @@ export function registerSkillsLibraryCli(skills: Command): void {
     .action((opts: LibraryOptions, command: Command) =>
       execute(
         command,
-        (rpc, signal) =>
-          callGatewayFromCliWithTransport<SkillsLibraryListResult>(
-            "skills.library.list",
-            rpc,
-            {
-              scope: opts.scope,
-              ...(opts.session ? { sessionKey: opts.session } : {}),
-            },
-            { signal },
-          ),
+        (rpc) =>
+          callGatewayFromCliWithTransport<SkillsLibraryListResult>("skills.library.list", rpc, {
+            scope: opts.scope,
+            ...(opts.session ? { sessionKey: opts.session } : {}),
+          }),
         (result) =>
           [
             `Default target: ${result.defaultTarget}`,
@@ -166,7 +160,10 @@ export function registerSkillsLibraryCli(skills: Command): void {
     .action((skillId: string, opts: LibraryOptions, command: Command) =>
       execute(
         command,
-        (rpc, signal) => {
+        (rpc) => {
+          if (opts.revision !== undefined && !opts.revision.trim()) {
+            throw new Error("--revision must not be blank");
+          }
           if (opts.session && !opts.revision) {
             throw new Error("--session requires --revision to read an exact selected pin.");
           }
@@ -178,7 +175,6 @@ export function registerSkillsLibraryCli(skills: Command): void {
               ...(opts.revision ? { revision: opts.revision } : {}),
               ...(opts.session ? { sessionKey: opts.session } : {}),
             },
-            { signal },
           );
         },
         (result) =>
@@ -230,12 +226,12 @@ export function registerSkillsLibraryCli(skills: Command): void {
       execute(
         command,
         async (rpc) => {
+          const bundle = await readLibraryInput(input);
           const current = await callGatewayFromCliWithTransport<SkillsLibraryReadResult>(
             "skills.library.read",
             rpc,
             { skillId },
           );
-          const bundle = await readLibraryInput(input);
           const files = bundle.files ?? current.files;
           for (const deleted of opts.deleteFile ?? []) {
             if (!files.some((file) => file.path === deleted)) {
@@ -384,8 +380,14 @@ export function registerSkillsLibraryCli(skills: Command): void {
     command.action((opts: LibraryOptions & { session: string; skillId?: string }, cmd: Command) =>
       execute(
         cmd,
-        (rpc) =>
-          callGatewayFromCliWithTransport<SkillsLibraryActivateResult>(
+        (rpc) => {
+          if (opts.skillId !== undefined && !opts.skillId.trim()) {
+            throw new Error("--skill-id must not be blank");
+          }
+          if (opts.revision !== undefined && !opts.revision.trim()) {
+            throw new Error("--revision must not be blank");
+          }
+          return callGatewayFromCliWithTransport<SkillsLibraryActivateResult>(
             "skills.library.activate",
             rpc,
             {
@@ -394,7 +396,8 @@ export function registerSkillsLibraryCli(skills: Command): void {
               ...(opts.skillId ? { skillId: opts.skillId } : {}),
               ...(opts.revision ? { revision: opts.revision } : {}),
             },
-          ),
+          );
+        },
         (result) =>
           `Queued for next turn: ${sanitizeTerminalText(result.sessionKey)}\n${result.selections.map((selection) => `${sanitizeTerminalText(selection.skillId)}  ${sanitizeTerminalText(selection.name)}  ${sanitizeTerminalText(selection.revision)}`).join("\n")}\n`,
       ),
@@ -407,6 +410,9 @@ async function readLibraryInput(input: string): Promise<{
   content: string;
   files?: SkillLibraryFile[];
 }> {
+  if (input === "") {
+    throw new Error("Skill source path must not be empty.");
+  }
   const root = path.resolve(input);
   const info = await fs.lstat(root);
   let total = 0;
@@ -427,7 +433,6 @@ async function readLibraryInput(input: string): Promise<{
       content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
       return;
     }
-    // Base64 round-trips every supporting file, including binary assets and CRLF text.
     files.push({
       path: relative,
       content: bytes.toString("base64"),

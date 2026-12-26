@@ -1,8 +1,8 @@
+import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { WebSocket } from "ws";
+import { WebSocket, type RawData } from "ws";
 import { runQaGatewayFixture } from "./qa-gateway-cleanup.js";
 
-/** Termination owns errors until the actual close event, including during HTTP upgrade. */
 export async function closeGatewayTestWebSocket(ws: WebSocket): Promise<void> {
   if (ws.readyState === WebSocket.CLOSED) {
     return;
@@ -12,8 +12,6 @@ export async function closeGatewayTestWebSocket(ws: WebSocket): Promise<void> {
       ws.off("error", onError);
       ws.off("close", onClose);
     };
-    // ws aborts CONNECTING with error before close. events.once(close) would
-    // reject on that error and release ownership before the close event.
     const onError = () => {};
     const onClose = () => {
       cleanup();
@@ -30,7 +28,6 @@ export async function closeGatewayTestWebSocket(ws: WebSocket): Promise<void> {
   });
 }
 
-/** Callers install nonce observation before handing acquisition ownership here. */
 export async function acquireGatewayTestWebSocket(
   ws: WebSocket,
   timeoutMs: number,
@@ -38,7 +35,6 @@ export async function acquireGatewayTestWebSocket(
 ): Promise<WebSocket> {
   let cleanup = () => {};
   let failure: Error | undefined;
-  // Event callbacks own this value; each phase boundary must read the current failure.
   const throwIfAcquisitionFailed = () => {
     if (failure) {
       throw failure;
@@ -69,10 +65,8 @@ export async function acquireGatewayTestWebSocket(
       ws.on("error", onError);
       ws.once("close", onClose);
     });
-    // A received batch can open and fail before authentication may start.
     throwIfAcquisitionFailed();
     if (authenticate) {
-      // Keep preparation owned through settlement; racing an error would abandon its writes.
       await authenticate(ws);
     }
     throwIfAcquisitionFailed();
@@ -88,4 +82,52 @@ export async function acquireGatewayTestWebSocket(
   } finally {
     cleanup();
   }
+}
+
+export type GatewayTestMessage = {
+  type?: string;
+  id?: string;
+  ok?: boolean;
+  event?: string;
+  payload?: Record<string, unknown> | null;
+  seq?: number;
+  stateVersion?: Record<string, unknown>;
+  [key: string]: unknown;
+};
+
+export function onceMessage<T extends GatewayTestMessage = GatewayTestMessage>(
+  ws: WebSocket,
+  filter: (obj: T) => boolean,
+  timeout: number | AbortSignal = 10_000,
+): Promise<T> {
+  const timeoutError = new Error("timeout");
+  return new Promise<T>((resolve, reject) => {
+    const signal = typeof timeout === "number" ? undefined : timeout;
+    signal?.throwIfAborted();
+    function onTimeout() {
+      cleanup();
+      reject(signal?.reason instanceof Error ? signal.reason : timeoutError);
+    }
+    function cleanup() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onTimeout);
+      ws.off("message", handler);
+      ws.off("close", closeHandler);
+    }
+    function closeHandler(code: number, reason: Buffer) {
+      cleanup();
+      reject(new Error(`closed ${code}: ${reason.toString()}`));
+    }
+    function handler(data: RawData) {
+      const obj = JSON.parse(rawDataToString(data)) as T;
+      if (filter(obj)) {
+        cleanup();
+        resolve(obj);
+      }
+    }
+    const timer = typeof timeout === "number" ? setTimeout(onTimeout, timeout).unref() : undefined;
+    signal?.addEventListener("abort", onTimeout, { once: true });
+    ws.on("message", handler);
+    ws.once("close", closeHandler);
+  });
 }

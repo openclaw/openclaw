@@ -5,7 +5,9 @@ import {
   remainingMonotonicMs,
 } from "../../../../src/shared/monotonic-time.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { hasOperatorApprovalsAccess } from "../../app/operator-access.ts";
+import { classifyControlUiErrorOutcome } from "../../app/interaction-timing.ts";
+import { canSubscribeSessionApprovals } from "../../app/session-approval-access.ts";
+import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { resolveGatewayReadRetryDelayMs } from "../../lib/gateway-availability.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
@@ -21,18 +23,21 @@ import { captureChatHistoryRun, chatHistoryRequestParams } from "./chat-history-
 import {
   CHAT_HISTORY_RETRY_WINDOW_MS,
   formatChatHistoryLoadError,
+  isChatSubscriptionTargetChanged,
   isRetryableChatReadError,
 } from "./chat-history-retry.ts";
 import {
   chatHistoryRequests,
+  shouldRequestCompactOpening,
   getChatHistoryLoadState,
   setChatHistoryLoad,
   setChatHistoryRetrying,
   type InitialChatHistoryReceipt,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
 import { readChatInputRunIds } from "./chat-pending-inputs.ts";
-import type { ChatState } from "./chat-state-contract.ts";
+import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
   projectSessionApprovalReplay,
   reconcileSessionApprovalEvent,
@@ -40,11 +45,8 @@ import {
 } from "./session-approval-projection.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
 
-type ChatSessionMessageSubscriptionState = ChatState & {
-  sessions: Pick<
-    SessionCapability,
-    "subscribeMessages" | "unsubscribeMessages" | "captureReconcile"
-  >;
+type ChatSessionMessageSubscriptionState = ChatHistoryHost & {
+  sessions: Pick<SessionCapability, "subscribeMessages" | "unsubscribeMessages">;
   sessionsError?: string | null;
 };
 
@@ -58,27 +60,32 @@ function resolveSelectedSessionMessageSubscriptionAgentId(
   return resolveUiGlobalAliasAgentId(state, key);
 }
 
+type SelectedSubscriptionScope = {
+  client: GatewayBrowserClient | null;
+  connectionEpoch: number;
+  requestedKey: string;
+  requestedAgentId: string | null;
+  includeLiveToolOutput: boolean;
+  openingDispatch?: Promise<boolean>;
+};
+
+function warnSubscriptionRelease(error: unknown) {
+  console.warn("[chat] Failed to release message subscription:", formatUiError(error));
+}
+
 function isCurrentSelectedSessionMessageSubscriptionSync(
   state: ChatSessionMessageSubscriptionState,
-  params: {
-    generation: number;
-    client: GatewayBrowserClient;
-    connectionEpoch: number;
-    requestedKey: string;
-    requestedAgentId?: string | null;
-    includeLiveToolOutput: boolean;
-    openingDispatch?: Promise<boolean>;
-  },
+  params: SelectedSubscriptionScope,
+  generation: number,
 ): boolean {
   return (
-    chatHistoryRequests(state).subscriptionGeneration === params.generation &&
+    chatHistoryRequests(state).subscriptionGeneration === generation &&
     state.client === params.client &&
     (params.openingDispatch === undefined
       ? state.connectionEpoch === params.connectionEpoch && state.connected
-      : params.client.connectSent === params.openingDispatch) &&
+      : params.client?.connectSent === params.openingDispatch) &&
     state.sessionKey.trim() === params.requestedKey &&
-    (state.settings?.chatInlineCommands === true &&
-      state.inlineCommandPresentation !== undefined) === params.includeLiveToolOutput &&
+    requestsLiveToolOutput(state) === params.includeLiveToolOutput &&
     resolveSelectedSessionMessageSubscriptionAgentId(state, params.requestedKey) ===
       (params.requestedAgentId ?? null)
   );
@@ -92,6 +99,7 @@ export function disposeSelectedSessionMessageSubscription(state: ChatState): voi
   delete requests.subscriptionRetry;
   setChatHistoryRetrying(state, "subscription", false);
   requests.subscriptionReady = Promise.resolve(false);
+  delete requests.resumeOutboxOnSubscription;
   delete requests.openingSubscription;
   delete requests.initialHistory;
   const subscription = state.chatSessionMessageSubscription;
@@ -101,10 +109,7 @@ export function disposeSelectedSessionMessageSubscription(state: ChatState): voi
   state.chatSessionApprovalReplay = undefined;
   const sessions = state.sessions;
   if (subscription && sessions?.unsubscribeMessages) {
-    // The shared capability retains failed releases until connection cleanup.
-    void sessions.unsubscribeMessages(subscription).catch((error: unknown) => {
-      console.warn("[chat] Failed to release message subscription:", formatUiError(error));
-    });
+    void sessions.unsubscribeMessages(subscription).catch(warnSubscriptionRelease);
   }
 }
 
@@ -118,11 +123,16 @@ export function syncSelectedSessionMessageSubscription(
     return requests.subscriptionReady!;
   }
   const client = state.client;
-  const connectionEpoch = state.connectionEpoch;
   const requestedKey = state.sessionKey.trim();
-  const requestedAgentId = resolveSelectedSessionMessageSubscriptionAgentId(state, requestedKey);
-  const includeLiveToolOutput =
-    state.settings?.chatInlineCommands === true && state.inlineCommandPresentation !== undefined;
+  const includeLiveToolOutput = requestsLiveToolOutput(state);
+  const scope = {
+    client,
+    connectionEpoch: state.connectionEpoch,
+    requestedKey,
+    requestedAgentId: resolveSelectedSessionMessageSubscriptionAgentId(state, requestedKey),
+    includeLiveToolOutput,
+    openingDispatch: opts?.beforeHello ? client?.connectSent : undefined,
+  };
   const recoverLiveToolOutput =
     includeLiveToolOutput &&
     state.chatSessionMessageSubscription != null &&
@@ -130,11 +140,10 @@ export function syncSelectedSessionMessageSubscription(
   requests.subscriptionRetry?.abort();
   const retry = new AbortController();
   requests.subscriptionRetry = retry;
-  const openingDispatch = opts?.beforeHello ? client?.connectSent : undefined;
   const pending = synchronizeSelectedSessionMessageSubscription(
     state,
     retry.signal,
-    includeLiveToolOutput,
+    scope,
     opts,
   ).finally(() => {
     if (requests.subscriptionRetry === retry) {
@@ -147,23 +156,16 @@ export function syncSelectedSessionMessageSubscription(
     (admitted) =>
       admitted &&
       client !== null &&
-      isCurrentSelectedSessionMessageSubscriptionSync(state, {
-        generation,
-        client,
-        connectionEpoch,
-        requestedKey,
-        requestedAgentId,
-        includeLiveToolOutput,
-        openingDispatch,
-      }) &&
+      isCurrentSelectedSessionMessageSubscriptionSync(state, scope, generation) &&
       state.connected &&
       state.chatSessionMessageSubscriptionRequestedKey === requestedKey &&
       state.chatSessionMessageSubscription != null,
   );
   requests.subscriptionReady = ready;
+  const resume = requests.resumeOutboxOnSubscription;
+  delete requests.resumeOutboxOnSubscription;
+  resume?.();
   if (recoverLiveToolOutput) {
-    // Admission must resolve first: history hydration itself waits on this
-    // receipt, and a shared lease's initialHistory is consumed only once.
     void ready.then((admitted) => {
       if (admitted && requests.subscriptionReady === ready) {
         return loadChatHistory(state, { deferBranches: true, supersedeInFlight: true });
@@ -177,29 +179,27 @@ export function syncSelectedSessionMessageSubscription(
 async function synchronizeSelectedSessionMessageSubscription(
   state: ChatSessionMessageSubscriptionState,
   signal: AbortSignal,
-  includeLiveToolOutput: boolean,
+  scope: SelectedSubscriptionScope,
   opts?: { force?: boolean; initialHistory?: boolean; beforeHello?: boolean },
 ): Promise<boolean> {
-  if (!state.client || (!state.connected && !opts?.beforeHello)) {
+  const {
+    client,
+    requestedKey: nextKey,
+    requestedAgentId: nextSubscriptionAgentId,
+    includeLiveToolOutput,
+    openingDispatch,
+  } = scope;
+  if (!client || (!state.connected && !opts?.beforeHello) || !nextKey) {
     return false;
   }
-  const client = state.client;
   const sessions = state.sessions;
   const retryDeadline = monotonicDeadlineAfter(CHAT_HISTORY_RETRY_WINDOW_MS);
-  const connectionEpoch = state.connectionEpoch;
-  // Hello advances the pane epoch; the transport receipt spans that admission only.
-  const openingDispatch = opts?.beforeHello ? client.connectSent : undefined;
-  const nextKey = state.sessionKey.trim();
-  if (!nextKey) {
-    return false;
-  }
   const previousRequestedKey = normalizeNullableString(
     state.chatSessionMessageSubscriptionRequestedKey,
   );
   const previousSubscription = state.chatSessionMessageSubscription ?? null;
   const previousCanonicalKey = normalizeNullableString(previousSubscription?.key);
   const previousSelectedKey = previousRequestedKey ?? previousCanonicalKey;
-  const nextSubscriptionAgentId = resolveSelectedSessionMessageSubscriptionAgentId(state, nextKey);
   const outputInterestChanged =
     previousSubscription !== null &&
     (previousSubscription.includeLiveToolOutput === true) !== includeLiveToolOutput;
@@ -225,33 +225,26 @@ async function synchronizeSelectedSessionMessageSubscription(
   const isCurrent = () =>
     !signal.aborted &&
     state.sessions === sessions &&
-    isCurrentSelectedSessionMessageSubscriptionSync(state, {
-      generation,
-      client,
-      connectionEpoch,
-      requestedKey: nextKey,
-      requestedAgentId: nextSubscriptionAgentId,
-      includeLiveToolOutput,
-      openingDispatch,
-    });
+    isCurrentSelectedSessionMessageSubscriptionSync(state, scope, generation);
   const clearRecoveredError = () => {
-    const message = paneRequests.subscriptionError;
-    if (!message) {
+    const recovered = paneRequests.subscriptionError;
+    if (!recovered) {
       return;
     }
     paneRequests.subscriptionError = undefined;
     if (
       paneRequests.historyLoad.phase === "failed" &&
-      paneRequests.historyLoad.message === message
+      paneRequests.historyLoad.message === recovered.message
     ) {
       setChatHistoryLoad(state, { phase: "idle" });
     }
   };
   const publishError = (error: unknown) => {
-    const message = formatChatHistoryLoadError(error);
-    paneRequests.subscriptionError = message;
-    // The history surface owns observer failures; copying them into global,
-    // roster and composer errors produces three alerts for one failed read.
+    const message = isChatSubscriptionTargetChanged(error)
+      ? t("chat.historySessionChanged")
+      : formatChatHistoryLoadError(error);
+    const failure = { message, outcome: classifyControlUiErrorOutcome(error) };
+    paneRequests.subscriptionError = failure;
     const load = paneRequests.historyLoad;
     setChatHistoryLoad(state, {
       phase: "failed",
@@ -261,7 +254,7 @@ async function synchronizeSelectedSessionMessageSubscription(
         : undefined,
       startup:
         load.phase !== "idle" && "startup" in load ? load.startup : !paneRequests.acceptedHistory,
-      message,
+      ...failure,
       retryable: isRetryableChatReadError(error, "sessions.messages.subscribe"),
     });
   };
@@ -296,10 +289,10 @@ async function synchronizeSelectedSessionMessageSubscription(
               cursor,
               readChatInputRunIds(state),
               readChatHistoryState(state, cursor),
+              shouldRequestCompactOpening(state),
             )
           : undefined;
         admit();
-        // Subscription can start just before the initial history owner claims its version.
         const historyVersion =
           paneRequests.historyVersion +
           (getChatHistoryLoadState(state).phase === "in-flight" ? 0 : 1);
@@ -314,8 +307,10 @@ async function synchronizeSelectedSessionMessageSubscription(
             agentId: nextSubscriptionAgentId ?? undefined,
             includeLiveToolOutput: includeLiveToolOutput || undefined,
             includeApprovals:
-              state.connected && hasOperatorApprovalsAccess(state.hello?.auth ?? null),
+              state.connected &&
+              canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser),
             initialHistory: params ? initialHistory : undefined,
+            signal,
           },
           opts?.beforeHello ? { beforeHello: true } : undefined,
         );
@@ -354,7 +349,7 @@ async function synchronizeSelectedSessionMessageSubscription(
     }
     return null;
   };
-  if (!shouldUnsubscribePrevious && !shouldSubscribe) {
+  if (!shouldSubscribe) {
     if (
       isCurrent() &&
       previousSubscription &&
@@ -374,36 +369,28 @@ async function synchronizeSelectedSessionMessageSubscription(
   let upgradingApprovals = false;
   const releasePrevious = () => {
     if (previousSubscription) {
-      void sessions.unsubscribeMessages(previousSubscription).catch((error: unknown) => {
-        console.warn("[chat] Failed to release message subscription:", formatUiError(error));
-      });
+      void sessions.unsubscribeMessages(previousSubscription).catch(warnSubscriptionRelease);
     }
   };
+  const releaseBeforeAdmission = shouldUnsubscribePrevious && !retainPreviousUntilAdmitted;
   try {
-    // A same-session refresh must not discard a usable observer when admission fails.
-    if (shouldUnsubscribePrevious && !retainPreviousUntilAdmitted) {
+    if (releaseBeforeAdmission) {
       releasePrevious();
     }
-    const subscribePromise = shouldSubscribe && isCurrent() ? subscribe() : Promise.resolve(null);
-    const subscribed = await subscribePromise.catch((error: unknown) => {
-      if (isCurrent() && shouldUnsubscribePrevious && !retainPreviousUntilAdmitted) {
+    let subscribed: Awaited<ReturnType<typeof subscribe>> = null;
+    try {
+      subscribed = await subscribe();
+    } finally {
+      if (!subscribed && releaseBeforeAdmission && isCurrent()) {
         state.chatSessionMessageSubscriptionRequestedKey = null;
         state.chatSessionMessageSubscription = null;
       }
-      throw error;
-    });
+    }
     if (!subscribed) {
-      if (isCurrent() && shouldUnsubscribePrevious && !retainPreviousUntilAdmitted) {
-        state.chatSessionMessageSubscriptionRequestedKey = null;
-        state.chatSessionMessageSubscription = null;
-      }
       return false;
     }
     if (!isCurrent() || !state.connected) {
-      // Generation advances before awaiting, so only the newest lease can reach assignment below.
-      await sessions.unsubscribeMessages(subscribed).catch((error: unknown) => {
-        console.warn("[chat] Failed to release message subscription:", formatUiError(error));
-      });
+      await sessions.unsubscribeMessages(subscribed).catch(warnSubscriptionRelease);
       return false;
     }
     const adoptSubscription = (subscription: typeof subscribed) => {
@@ -417,7 +404,6 @@ async function synchronizeSelectedSessionMessageSubscription(
           subscription.key,
           subscription.agentId ?? undefined,
         );
-        // Events received during acquisition supersede its pending snapshot.
         for (const event of approvalReplayOwner.events.values()) {
           queue = reconcileSessionApprovalEvent(queue, event, state.sessionKey, agentId) ?? queue;
         }
@@ -428,8 +414,7 @@ async function synchronizeSelectedSessionMessageSubscription(
       }
     };
     adoptSubscription(subscribed);
-    if (retainPreviousUntilAdmitted || (outputInterestChanged && !shouldUnsubscribePrevious)) {
-      // Same-session replacement acquires first, including shared live-output demand.
+    if (!releaseBeforeAdmission && (retainPreviousUntilAdmitted || outputInterestChanged)) {
       releasePrevious();
     }
     if (initialHistoryReceipt) {
@@ -438,9 +423,8 @@ async function synchronizeSelectedSessionMessageSubscription(
     if (
       opts?.beforeHello &&
       !subscribed.includeApprovals &&
-      hasOperatorApprovalsAccess(state.hello?.auth ?? null)
+      canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser)
     ) {
-      // Transcript readiness does not wait for the stronger approval capability.
       upgradingApprovals = true;
       void sessions
         .subscribeMessages(nextKey, {

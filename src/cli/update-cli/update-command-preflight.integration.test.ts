@@ -72,14 +72,13 @@ it(
         protocol: 1,
         mode: "preflight",
         status: "ready",
-        phase: "readiness",
-        coverage: "isolated-core-startup",
+        phase: "runtime",
+        coverage: "candidate-runtime",
       });
       expect(await fs.readFile(configPath, "utf8")).toBe(original);
       expect(await fs.readdir(stateDir)).toEqual(["openclaw.json"]);
       expect(await (await fetch(`http://127.0.0.1:${address.port}`)).text()).toBe("serving");
 
-      // An unreadable configuration must not become an empty, apparently ready profile.
       for (const invalid of ["{ broken", "[]"]) {
         await fs.writeFile(configPath, invalid);
         const blocked = await invoke();

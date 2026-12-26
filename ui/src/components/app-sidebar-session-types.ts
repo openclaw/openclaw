@@ -1,18 +1,19 @@
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
+import { asNullableObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionParticipant } from "../../../packages/gateway-protocol/src/schema/session-participant.js";
 import type {
   SessionPlacementDiskSpace,
   SessionPlacementMachine,
 } from "../../../packages/gateway-protocol/src/schema/session-placement.js";
 import type { SessionCatalogPullRequestSummary } from "../../../packages/gateway-protocol/src/schema/sessions-catalog.js";
-import type { SessionsPatchMutation } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
+import type { SessionsPatchParams } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
 import type { SessionVisibility } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import type {
   SessionObserverDigest,
   SessionCreatedActor,
   SessionOwner,
 } from "../../../packages/gateway-protocol/src/schema/sessions.js";
-import type { GatewayBrowserClient } from "../api/gateway.ts";
+import type { GatewayBrowserClient, GatewayEventFrame } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus } from "../api/types.ts";
 import type { SidebarZoneEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -20,6 +21,10 @@ import type { BoardFace } from "../lib/board/settings.ts";
 import type { SessionRowAttention } from "../lib/session-attention.ts";
 import type { SessionChannelPresentation } from "../lib/session-channel.ts";
 import type { SessionWorkContext } from "../lib/session-display.ts";
+import type {
+  SessionMethodAccess,
+  SessionMethodAccessRequest,
+} from "../lib/session-method-access.ts";
 import {
   normalizeCatalogProjectGrouping,
   type CatalogProjectGrouping,
@@ -31,6 +36,11 @@ import {
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { isSessionSnoozed } from "../lib/sessions/session-snooze.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
+import {
+  NO_SIDEBAR_ROUTE_SELECTION,
+  sidebarRouteBelow,
+  type SidebarRouteSelection,
+} from "./app-sidebar-route-selection.ts";
 import type { CloudWorkerStopAction } from "./cloud-worker-stop.ts";
 
 type SidebarAttentionRequest = {
@@ -56,7 +66,6 @@ const SIDEBAR_SESSION_ATTENTION_PRIORITY: Record<SidebarSessionAttention["kind"]
   none: 0,
 };
 
-/** Preserve request identity while combining a session or collapsed group's attention. */
 export function summarizeSidebarSessionAttention(
   values: readonly SidebarSessionAttention[],
 ): SidebarSessionAttention {
@@ -85,6 +94,26 @@ export function summarizeSidebarSessionAttention(
   );
 }
 
+export function sidebarNarrationPayload(event: GatewayEventFrame): Record<string, unknown> | null {
+  switch (event.event) {
+    case "chat":
+    case "session.narration":
+    case "session.observer":
+      return asNullableObjectRecord(event.payload);
+    case "agent":
+    case "session.tool": {
+      const payload = asNullableObjectRecord(event.payload);
+      return payload?.stream === "tool" ||
+        payload?.stream === "item" ||
+        payload?.stream === "lifecycle"
+        ? payload
+        : null;
+    }
+    default:
+      return null;
+  }
+}
+
 export type SidebarToolActivity = {
   name: string;
   itemId?: string;
@@ -94,8 +123,6 @@ export type SidebarToolActivity = {
 
 export type SidebarRecentSession = Readonly<{
   key: string;
-  /** Visible occurrence for range selection; never a Gateway/session identity. */
-  selectionKey?: string;
   agentId?: string;
   sessionId?: string;
   displayName?: string;
@@ -108,22 +135,16 @@ export type SidebarRecentSession = Readonly<{
   participantCount?: number;
   archivedBy?: SessionCreatedActor;
   label: string;
-  /** Stored user label, separate from generated titles and display decoration. */
   userLabel?: string;
-  /** Editable session name prepared before the display name gains decoration. */
   renameValue: string;
-  /** Compact repo/branch/node line for work sessions. */
   subtitle?: string;
-  /** Admitted display slot used only while restoring a sidebar snapshot. */
   snapshotSubtitle?: { subtitle?: string; narration?: string; toolName?: string };
   workContext?: SessionWorkContext;
-  active: boolean;
-  visuallyActive: boolean;
   hasActiveRun: boolean;
   backgroundProcessCount?: number;
-  /** Defaults to logical activity for rows without a live activity projection. */
+  yieldWaitReasons?: GatewaySessionRow["yieldWaitReasons"];
+  subagentRunState?: GatewaySessionRow["subagentRunState"];
   isRunVisuallyActive?: boolean;
-  /** Raw Gateway liveness used for operations even when display status is terminal. */
   gatewayHasActiveRun?: boolean;
   hasActiveSubagentRun?: boolean;
   activeRunIds?: readonly string[];
@@ -131,7 +152,13 @@ export type SidebarRecentSession = Readonly<{
   kind?: string;
   pinned: boolean;
   pinnable: boolean;
+  hasSidebarParent?: boolean;
+  offPageRoot?: boolean;
+  /** Parents with links outside the Involving me roster; observed even while collapsed. */
+  involvementParentKeys?: readonly string[];
   sidebarRoot?: boolean;
+  sidebarParentKey?: string;
+  sidebarParentHidden?: boolean;
   snoozedUntil?: number;
   archived?: boolean;
   visibility?: SessionVisibility;
@@ -148,8 +175,6 @@ export type SidebarRecentSession = Readonly<{
   channelSession?: boolean;
   channelPresentation?: SessionChannelPresentation;
   workSession?: boolean;
-  /** ACP-backed harness session; lands in the Coding zone with work sessions. */
-  acpSession?: boolean;
   worktreeId?: string;
   workspaceKind?: "worktree" | "checkout";
   execNode?: string;
@@ -170,14 +195,11 @@ export type SidebarRecentSession = Readonly<{
   lastMessagePreview?: string;
   lastReadAt?: number;
   attention: SidebarSessionAttention;
-  /** Own state remains distinct from the collapsed-tree projection. */
   ownAttention?: SidebarSessionAttention;
   ownWorkspaceConflictCount?: number;
   unreadChildCount?: number;
   queuedChildCount?: number;
-  /** Unread hidden runs folded into this row; acknowledged together with it. */
   unreadHiddenRuns?: readonly SidebarRecentSession[];
-  /** Hidden run state remains visible when persistent children are expanded. */
   subagentSummary?: Pick<
     SidebarRecentSession,
     | "attention"
@@ -192,6 +214,7 @@ export type SidebarRecentSession = Readonly<{
     SessionObserverDigest,
     "agentId" | "runId" | "headline" | "health" | "updatedAt" | "revision"
   >;
+  parentSessionKey?: string;
   spawnedBy?: string;
   forkSource?: { sessionKey: string; sessionId: string; entryId?: string };
   status?: SessionRunStatus;
@@ -200,15 +223,13 @@ export type SidebarRecentSession = Readonly<{
   startedAt?: number;
   updatedAt?: number | null;
   endedAt?: number;
-  runtimeMs?: number;
-  runtimeSampledAt?: number;
   childSessionKeys: readonly string[];
-  /** Detail queries retain their original parents when hidden runs are skipped. */
+  hasSidebarMoves?: boolean;
   childLoadParentKeys?: readonly string[];
   children: readonly SidebarRecentSession[];
   isChild: boolean;
   loadingChildren: boolean;
-  containsActiveDescendant: boolean;
+  hasRunningDescendant?: boolean;
   runningChildCount: number;
 }>;
 
@@ -240,6 +261,18 @@ export type SidebarSessionHovercardRow = Pick<
 > &
   Partial<Pick<SidebarRecentSession, "attention">>;
 
+export function childShowsParentWorking(
+  child: Pick<
+    SidebarRecentSession,
+    "isRunVisuallyActive" | "hasActiveRun" | "backgroundProcessCount" | "subagentRunState"
+  >,
+): boolean {
+  return (
+    (child.isRunVisuallyActive ?? child.hasActiveRun) ||
+    (child.subagentRunState === "paused" && (child.backgroundProcessCount ?? 0) > 0)
+  );
+}
+
 export const enum RowVisibilityReason {
   Any = 0,
   ActiveRun = 1,
@@ -249,15 +282,16 @@ export const enum RowVisibilityReason {
 export function rowDemandsVisibility(
   row: SidebarRecentSession,
   reason: RowVisibilityReason = RowVisibilityReason.Any,
+  route: SidebarRouteSelection = NO_SIDEBAR_ROUTE_SELECTION,
 ) {
   return reason === RowVisibilityReason.ActiveRun
-    ? row.hasActiveRun || (row.backgroundProcessCount ?? 0) > 0 || row.runningChildCount > 0
+    ? row.hasActiveRun || row.runningChildCount > 0
     : reason === RowVisibilityReason.Attention
       ? row.attention.kind !== "none"
-      : row.visuallyActive ||
-        row.containsActiveDescendant ||
+      : route.highlightedKey === row.key ||
+        sidebarRouteBelow(row, route) ||
+        (row.yieldWaitReasons?.length ?? 0) > 0 ||
         row.hasActiveRun ||
-        (row.backgroundProcessCount ?? 0) > 0 ||
         row.runningChildCount > 0 ||
         (row.workspaceConflictCount ?? 0) > 0 ||
         row.unread ||
@@ -269,13 +303,15 @@ const SIDEBAR_VISIBLE_CHILD_SESSION_LIMIT = 4;
 export function visibleSessionChildren(params: {
   session: SidebarRecentSession;
   fullyShown: boolean;
+  /** Read only for children past the limit, so short child lists do not depend on it. */
+  route: () => SidebarRouteSelection;
 }): readonly SidebarRecentSession[] {
-  // Active, running, and attention-bearing branches must bypass the quiet-child cap.
   return params.fullyShown
     ? params.session.children
     : params.session.children.filter(
         (child, index) =>
-          index < SIDEBAR_VISIBLE_CHILD_SESSION_LIMIT || rowDemandsVisibility(child),
+          index < SIDEBAR_VISIBLE_CHILD_SESSION_LIMIT ||
+          rowDemandsVisibility(child, RowVisibilityReason.Any, params.route()),
       );
 }
 
@@ -314,10 +350,6 @@ export type SidebarSessionMutationScope = {
   sessions: SessionCapability;
   client: GatewayBrowserClient;
   selectedAgentId: string;
-  // Owner-scoped abort signal for this epoch's destructive confirmations. A
-  // retired epoch aborts it so any open dialog dismisses itself instead of
-  // surviving a reconnect; scopes built outside SessionDataController may
-  // leave this unset and keep their own stale-guard behavior.
   signal?: AbortSignal;
 };
 
@@ -328,10 +360,15 @@ export type SidebarCatalogSessionMutationScope = SidebarSessionMutationScope & {
 };
 
 export type SidebarSessionPatch = Pick<
-  SessionsPatchMutation,
+  SessionsPatchParams,
+  | "expectedSidebarRoot"
+  | "expectedSidebarParentKey"
+  | "expectedCategory"
+  | "expectedArchived"
   | "archived"
   | "pinned"
   | "sidebarRoot"
+  | "sidebarParentKey"
   | "snoozedUntil"
   | "unread"
   | "label"
@@ -362,6 +399,7 @@ export function sidebarSessionStateId(key: string): string {
 }
 
 const SIDEBAR_SESSION_GROUPING_STORAGE_KEY = "openclaw:sidebar:sessions:grouping";
+const SIDEBAR_SESSION_PROJECT_GROUPS_STORAGE_KEY = "openclaw:sidebar:sessions:project-groups";
 const SIDEBAR_SESSION_CATALOG_GROUPING_STORAGE_KEY = "openclaw:sidebar:sessions:catalog-grouping";
 const SIDEBAR_SESSION_SHOW_PREVIEW_STORAGE_KEY = "openclaw:sidebar:sessions:show-preview";
 const SIDEBAR_SESSION_SHOW_CRON_STORAGE_KEY = "openclaw:sidebar:sessions:show-cron";
@@ -380,6 +418,10 @@ export function loadStoredSidebarSessionsGrouping(): SidebarSessionsGrouping {
   return normalizeSidebarSessionsGrouping(
     getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_GROUPING_STORAGE_KEY),
   );
+}
+
+export function loadStoredSidebarProjectGroups(): boolean {
+  return getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_PROJECT_GROUPS_STORAGE_KEY) === "true";
 }
 
 export function loadStoredSidebarCatalogGrouping(): CatalogProjectGrouping {
@@ -409,7 +451,6 @@ function sidebarSessionOwnerFilterStorageKey(gatewayUrl: string, selfUserId: str
   return `${SIDEBAR_SESSION_OWNER_FILTER_STORAGE_PREFIX}${gatewayOriginScope(gatewayUrl)}:${encodeURIComponent(selfUserId)}`;
 }
 
-/** Without a saved choice, guests start on Involving me and everyone else on All owners. */
 export function loadStoredSidebarSessionOwnerFilter(
   gatewayUrl: string,
   selfUserId: string,
@@ -431,15 +472,12 @@ export function loadStoredSidebarSessionOwnerFilter(
       involvingMe: stored === "involving-me",
     };
   } catch {
-    // A disabled store still uses the default.
     return fallback;
   }
 }
 
 export function loadStoredSidebarSessionSortMode(): SidebarSessionSortMode {
   const stored = getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_SORT_MODE_STORAGE_KEY);
-  // "people" stays readable here even when the gateway later hides the
-  // capability; effectiveSessionSortMode() downgrades it at render time.
   return stored === "created" || stored === "updated" || stored === "people"
     ? stored
     : DEFAULT_SIDEBAR_SESSION_SORT_MODE;
@@ -466,7 +504,6 @@ function loadStoredSidebarStringSet(
 }
 
 export function loadStoredCollapsedSessionSections(): ReadonlySet<string> {
-  // First run: Coding stays muted; Online keeps its expanded default.
   return loadStoredSidebarStringSet(SIDEBAR_SESSION_COLLAPSED_SECTIONS_STORAGE_KEY, ["work"]);
 }
 
@@ -477,13 +514,15 @@ export function loadStoredHiddenSessionCatalogIds(): ReadonlySet<string> {
 function storeSidebarSessionPreference(key: string, value: string): void {
   try {
     getSafeLocalStorage()?.setItem(key, value);
-  } catch {
-    // Keep the in-memory preference when storage is unavailable.
-  }
+  } catch {}
 }
 
 export function storeSidebarSessionsGrouping(grouping: SidebarSessionsGrouping) {
   storeSidebarSessionPreference(SIDEBAR_SESSION_GROUPING_STORAGE_KEY, grouping);
+}
+
+export function storeSidebarProjectGroups(enabled: boolean) {
+  storeSidebarSessionPreference(SIDEBAR_SESSION_PROJECT_GROUPS_STORAGE_KEY, String(enabled));
 }
 
 export function storeSidebarCatalogGrouping(value: CatalogProjectGrouping) {
@@ -520,13 +559,9 @@ export function storeSidebarSessionOwnerFilter(
         ? `owner:${filter.ownerId}`
         : "all";
     storage?.setItem(key, value);
-  } catch {
-    // Keep the in-memory filter when persistence is unavailable.
-  }
+  } catch {}
 }
 
-/** People collapses to Created only where the gateway has authoritatively
- *  denied the capability; an undefined capability (reconnect) keeps the mode. */
 export function resolveSidebarSessionSortMode(
   mode: SidebarSessionSortMode,
   keepPeople: boolean,
@@ -534,8 +569,6 @@ export function resolveSidebarSessionSortMode(
   return mode === "people" && !keepPeople ? "created" : mode;
 }
 
-/** Persists the resolved mode, never the rejected request, so a reload cannot
- *  restore a People sort the gateway already refused. Returns what was stored. */
 export function storeSidebarSessionSortMode(
   mode: SidebarSessionSortMode,
   peopleCapability: boolean | undefined,
@@ -562,8 +595,6 @@ function storeHiddenSessionCatalogIds(ids: ReadonlySet<string>) {
   }
 }
 
-/** Single owner for hide/show of one section: sidebar menu, undo, and Settings all
- * land here, so no caller re-derives the set from its own possibly stale copy. */
 export function setStoredSessionCatalogHidden(catalogId: string, hidden: boolean) {
   const next = new Set(loadStoredHiddenSessionCatalogIds());
   if (hidden) {
@@ -586,15 +617,45 @@ export function sessionCatalogHostKey(catalogId: string, hostId: string): string
   return `${catalogId}\u0000${hostId}`;
 }
 
-/** Hidden pins remain discoverable in their lifecycle views without a duplicate in Pinned. */
+export type SidebarSavedPinTime = (
+  row: Pick<GatewaySessionRow, "key" | "snoozedUntil">,
+) => number | undefined;
+
+function isVisibleSavedPin(row: SidebarRecentSession, now: number): boolean {
+  const pinnable = row.snapshot ? row.snapshot.pinnable !== false : row.pinnable;
+  return pinnable && row.archived !== true && !isSessionSnoozed(row, now);
+}
+
+export function canWriteSidebarGroups(host: {
+  readSessionMutationAccess(request: SessionMethodAccessRequest): SessionMethodAccess;
+}): boolean {
+  return host.readSessionMutationAccess({
+    method: "sessions.groups.put",
+    requiredScope: "operator.write",
+  }).allowed;
+}
+
 export function isListedInPinnedSection(
-  row: Pick<SidebarRecentSession, "key" | "archived" | "snoozedUntil">,
+  row: SidebarRecentSession,
   pinnedKeys: ReadonlySet<string>,
+  now: number,
 ): boolean {
-  return pinnedKeys.has(row.key) && row.archived !== true && !isSessionSnoozed(row, Date.now());
+  return pinnedKeys.has(row.key) && isVisibleSavedPin(row, now);
 }
 
 export type SidebarPinZone = {
   entries: readonly SidebarZoneEntry[];
   sessionRows: ReadonlyMap<string, SidebarRecentSession>;
 };
+
+export function sidebarPinnedSessionRows(
+  zone: SidebarPinZone,
+  archiveVisibility?: ApplicationContext["sessions"]["archiveVisibility"],
+  now = Date.now(),
+): SidebarRecentSession[] {
+  return zone.entries.flatMap((entry) => {
+    const row =
+      entry.type === "session" && !entry.rail ? zone.sessionRows.get(entry.key) : undefined;
+    return row && isVisibleSavedPin(row, now) && !archiveVisibility?.(row.key) ? [row] : [];
+  });
+}

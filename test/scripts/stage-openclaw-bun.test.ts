@@ -35,7 +35,6 @@ function toolRunner(root: string, command: CommandFixture) {
 }
 
 function revisionExecutables(root: string, command: CommandFixture) {
-  // Share only completed bytes: no case borrows another case's temporary paths.
   compiled ??= command.lifetime.run(async () => {
     const run = toolRunner(root, command);
     const source = path.join(root, "revision.c");
@@ -114,7 +113,6 @@ it.runIf(["darwin", "linux"].includes(process.platform)).concurrent.for([
         const executable = `${directory}/bun`;
         const asset = `${directory}.zip`;
         const binary = binaries[scenario === "architecture" ? otherArch : arch];
-        // Staging assigns executable modes and verifies the real extracted bytes.
         const archiveBytes = makeStoredZip({ [executable]: binary });
         await write(`downloads/${asset}`, archiveBytes);
         await write(
@@ -238,6 +236,22 @@ cp "$fixture_downloads/$name" "$output"
         return;
       }
       expect(result.status, result.stderr).toBe(0);
+      const expectTimings = (stderr: string, downloads: boolean) => {
+        const timings = stderr.split("\n").filter((line) => line.startsWith("bun-stage "));
+        for (const line of timings) {
+          expect(line).toMatch(/^bun-stage phase=[a-z]+ seconds=\d+\.\d{3}$/);
+        }
+        const phases = timings.map((line) =>
+          line.slice("bun-stage phase=".length, line.indexOf(" seconds=")),
+        );
+        expect(phases.includes("download")).toBe(downloads);
+        expect(phases.filter((phase) => phase !== "download")).toEqual([
+          "metadata",
+          ...arches.flatMap(() => ["archive", "extract", "executable", "revision"]),
+          "install",
+        ]);
+      };
+      expectTimings(result.stderr, true);
       expect((await stat(bun)).mode & 0o777).toBe(0o755);
       if (process.platform === "darwin") {
         const stagedArches = await run("/usr/bin/lipo", ["-archs", bun]);
@@ -270,6 +284,7 @@ cp "$fixture_downloads/$name" "$output"
           },
         );
         expect(repeated.status, repeated.stderr).toBe(0);
+        expectTimings(repeated.stderr, false);
         expect(await readFile(curlLog, "utf8")).toBe(downloadsMade);
       }
     }),

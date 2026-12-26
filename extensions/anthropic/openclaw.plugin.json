@@ -16,11 +16,17 @@
   ],
   "name": "Anthropic",
   "description": "Anthropic models, Claude CLI, and native Claude session catalog.",
+  "homepage": "https://claude.com/platform/api",
+  "termsOfServiceUrl": "https://www.anthropic.com/legal/commercial-terms",
   "activation": {
     "onStartup": true
   },
   "enabledByDefault": true,
   "providers": ["anthropic"],
+  "providerNames": {
+    "anthropic": "Anthropic",
+    "claude-cli": "Claude CLI"
+  },
   "providerUsageAuthEnvVars": {
     "anthropic": ["ANTHROPIC_ADMIN_KEY", "ANTHROPIC_ADMIN_API_KEY"]
   },
@@ -63,6 +69,29 @@
             "maxTokens": 128000,
             "thinkingLevelMap": { "minimal": "low", "xhigh": "xhigh", "max": "max" },
             "compat": { "codeMode": "capable" }
+          },
+          {
+            "id": "claude-opus-5-6",
+            "name": "Claude Opus 5.6",
+            "reasoning": true,
+            "input": ["text", "image", "document"],
+            "mediaInput": {
+              "image": { "maxSidePx": 2576, "preferredSidePx": 2576, "tokenMode": "provider" }
+            },
+            "cost": { "input": 4, "output": 20, "cacheRead": 0.2, "cacheWrite": 5 },
+            "contextWindow": 1000000,
+            "contextWindows": [
+              { "id": "200k", "label": "200K", "contextWindow": 200000 },
+              { "id": "1m", "label": "1M", "contextWindow": 1000000 }
+            ],
+            "contextWindowDefault": "1m",
+            "maxTokens": 128000,
+            "thinkingLevelMap": {
+              "minimal": "low",
+              "xhigh": "xhigh",
+              "max": "max"
+            },
+            "compat": { "codeMode": "preferred" }
           },
           {
             "id": "claude-opus-5-5",
@@ -150,6 +179,29 @@
             "contextWindowDefault": "1m",
             "maxTokens": 128000,
             "thinkingLevelMap": {
+              "xhigh": "xhigh",
+              "max": "max"
+            },
+            "compat": { "codeMode": "preferred" }
+          },
+          {
+            "id": "claude-sonnet-5-6",
+            "name": "Claude Sonnet 5.6",
+            "reasoning": true,
+            "input": ["text", "image", "document"],
+            "mediaInput": {
+              "image": { "maxSidePx": 2576, "preferredSidePx": 2576, "tokenMode": "provider" }
+            },
+            "cost": { "input": 2, "output": 10, "cacheRead": 0.1, "cacheWrite": 2.5 },
+            "contextWindow": 1000000,
+            "contextWindows": [
+              { "id": "200k", "label": "200K", "contextWindow": 200000 },
+              { "id": "1m", "label": "1M", "contextWindow": 1000000 }
+            ],
+            "contextWindowDefault": "1m",
+            "maxTokens": 128000,
+            "thinkingLevelMap": {
+              "minimal": "low",
               "xhigh": "xhigh",
               "max": "max"
             },
@@ -266,18 +318,22 @@
           "haiku": "claude-haiku-5-5",
           "haiku-5.5": "claude-haiku-5-5",
           "haiku-5-5": "claude-haiku-5-5",
+          "opus-5.6": "claude-opus-5-6",
+          "opus-5-6": "claude-opus-5-6",
           "opus-5.5": "claude-opus-5-5",
           "opus-5-5": "claude-opus-5-5",
           "opus-5": "claude-opus-5",
-          "opus": "claude-opus-5-5",
+          "opus": "claude-opus-5-6",
           "opus-4.8": "claude-opus-4-8",
           "opus-4.7": "claude-opus-4-7",
           "opus-4.6": "claude-opus-4-6",
           "mythos-5": "claude-mythos-5",
+          "sonnet-5.6": "claude-sonnet-5-6",
+          "sonnet-5-6": "claude-sonnet-5-6",
           "sonnet-5.5": "claude-sonnet-5-5",
           "sonnet-5-5": "claude-sonnet-5-5",
           "sonnet-5": "claude-sonnet-5",
-          "sonnet": "claude-sonnet-5-5",
+          "sonnet": "claude-sonnet-5-6",
           "sonnet-4.6": "claude-sonnet-4-6"
         }
       }
@@ -384,7 +440,7 @@
     "anthropic": {
       "capabilities": ["image"],
       "defaultModels": {
-        "image": "claude-opus-5-5"
+        "image": "claude-opus-5-6"
       },
       "autoPriority": {
         "image": 20
@@ -455,7 +511,7 @@
     },
     "managedNativeTools": {
       "label": "Claude Code Native Tools on Managed Turns",
-      "help": "Keeps selected Claude Code tools on OpenClaw-managed claude-cli turns, which otherwise expose only OpenClaw tools. Without a default list, agents keep only WebSearch; set default to [] to turn native web search off. Changing the kept tools keeps the Claude Code session; its next turn rebuilds the cached prompt prefix once. Descendant agents inherit the managed turn's tool list and isolation: no user settings, Claude plugins, auto-memory, slash commands, or Chrome. Applies to ordinary and subagent-completion turns alike so the cached prompt prefix stays stable; restricted senders, delegated runs, explicit tool caps, and tools.fs.workspaceOnly keep no native tools."
+      "help": "Keeps selected Claude Code tools on OpenClaw-managed claude-cli turns, which otherwise expose only OpenClaw tools. Without a default list, agents keep only WebSearch; set default to [] to turn native web search off. Changing the kept tools keeps the Claude Code session; its next turn rebuilds the cached prompt prefix once. Descendant agents inherit the managed turn's tool list and isolation: no user settings, Claude plugins, auto-memory, slash commands, or Chrome. Applies to ordinary and subagent-completion turns alike so the cached prompt prefix stays stable; restricted senders, delegated runs, and explicit tool caps keep no native tools. Restricting files to the workspace can keep WebSearch when allowed by search permissions and provider settings; native file, command, Agent, and Workflow tools remain disabled."
     },
     "managedNativeTools.default": {
       "label": "Default Native Tools",
@@ -467,7 +523,7 @@
     },
     "historyRecovery.attestNativeLogin": {
       "label": "Attest Native Claude Login",
-      "help": "Off by default. When on, OpenClaw reads the access token of the native Claude login on this Gateway and sends it only to https://api.anthropic.com/api/oauth/profile to learn which account owns it, so saved history is replayed only to that same account. When off, history recovery never reads or sends that token, and fresh native-login sessions get no saved history."
+      "help": "Off by default. When on, OpenClaw reads the access token of the native Claude login on this Gateway and sends it only to https://api.anthropic.com/api/oauth/profile to learn which account owns it, so a session's saved history is never replayed to a different account. When off, history recovery never reads or sends that token, and the native login is unidentified: it receives saved history unless another identified account already ran the session."
     }
   }
 }

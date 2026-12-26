@@ -3,6 +3,7 @@ import { createRoot, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createGatewayHarness, flushMicrotasks } from "../../app/overlays-access.test-support.ts";
+import * as clipboard from "../../lib/clipboard.ts";
 import { openClawIdAccount, signOutOfOpenClawId } from "../../lib/openclaw-id/account.ts";
 import { OPENCLAW_ID_CALLBACK_KEY_PREFIX } from "../../lib/openclaw-id/callback-contract.ts";
 import {
@@ -10,6 +11,7 @@ import {
   finishOpenClawIdDeviceSignIn,
 } from "../../lib/openclaw-id/device-sign-in.ts";
 import type { OpenClawIdPublication, OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
+import "../../lib/toast-host.tsx";
 import { disposeSidebarContextLifecycles } from "../../test-helpers/app-sidebar-context-lifecycle.ts";
 import { createContext, createSessions } from "../../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -34,6 +36,10 @@ function status(overrides: Partial<OpenClawIdStatusResult> = {}): OpenClawIdStat
     status: { state: "on" },
     link: { linked: false },
     channel: "local_operator",
+    remoteAccessSetup:
+      (overrides.channel === undefined ? "local_operator" : overrides.channel) === "local_operator"
+        ? "local"
+        : null,
     accountSignIn: "popup",
     owner: true,
     connection: { kind: "local" },
@@ -48,13 +54,16 @@ function status(overrides: Partial<OpenClawIdStatusResult> = {}): OpenClawIdStat
   };
 }
 
-// Read the exact rendered content in the same owned scope as the sidebar memo.
-function menu(current: OpenClawIdStatusResult | null, publication?: OpenClawIdPublication) {
+function menu(
+  current: OpenClawIdStatusResult | null,
+  publication?: OpenClawIdPublication,
+  canManageDevices = false,
+) {
   return createRoot((dispose) => {
     const flatten = (items: readonly MenuEntry[]): MenuEntry[] =>
       items.flatMap((item) => (item.kind === "group" ? flatten(item.items) : [item]));
     const entries = flatten([
-      ...openClawIdMenuEntries(current, publication),
+      ...openClawIdMenuEntries(current, publication, undefined, canManageDevices),
       ...openClawIdSignOutEntries(current),
     ]);
     const rows = entries.filter((entry): entry is MenuItem => !("kind" in entry));
@@ -102,7 +111,6 @@ async function signIn(current: OpenClawIdStatusResult) {
 describe("approved OpenClaw ID account menu", () => {
   beforeEach(() => {
     vi.mocked(showConfirmDialog).mockReset().mockResolvedValue(true);
-    // jsdom has no Web Animations; the production-browser suite owns motion proof.
     const matchMedia = window.matchMedia;
     vi.spyOn(window, "matchMedia").mockImplementation((query) => {
       const media = matchMedia(query);
@@ -123,6 +131,112 @@ describe("approved OpenClaw ID account menu", () => {
   });
 
   it.each([
+    ["local_operator", true, true, true],
+    ["local_operator", true, false, false],
+    ["local_operator", false, true, true],
+    ["local_operator", false, false, false],
+    ["tunnel", true, true, false],
+    [null, true, true, false],
+  ] as const)(
+    "shows reset only for a local v2 claw (channel %s, linked %s, v2 %s)",
+    (channel, isLinked, v2, visible) => {
+      const current = status({ channel, link: { ...linked, linked: isLinked } });
+      expect(menu(current, undefined, v2).labels.includes("Reset remote access")).toBe(visible);
+    },
+  );
+
+  it("opens only the account confirmation for v2 unlink, and only locally", () => {
+    const accountUnlinkUrl = "https://claws.example.test/?unlink=example";
+    const local = status({ link: { ...linked, version: 2, accountUnlinkUrl } });
+    const remote = { ...local, channel: "tunnel" as const };
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const request = vi.fn();
+    const client = createTestGatewayClient(request);
+    expect(menu(local, undefined, true).labels).toContain("Unlink from OpenClaw ID");
+    expect(menu(remote, undefined, true).labels).not.toContain("Unlink from OpenClaw ID");
+    selectOpenClawIdMenuValue("openclaw-id:unlink", { status: remote, client, basePath: "" });
+    expect(open).not.toHaveBeenCalled();
+    selectOpenClawIdMenuValue("openclaw-id:unlink", { status: local, client, basePath: "" });
+    expect(open).toHaveBeenCalledWith(accountUnlinkUrl, "_blank", "noopener,noreferrer");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [2, 2],
+    [undefined, 1],
+  ] as const)(
+    "rereads link status on People changes only for a v2 link (version %s)",
+    async (version, reads) => {
+      const current = status({ link: { ...linked, ...(version ? { version } : {}) } });
+      const request = vi.fn(async (method: string) => {
+        if (method === "openclawId.status") {
+          return current;
+        }
+        return { link: current.link };
+      });
+      const h = createGatewayHarness(createTestGatewayClient(request));
+      const context = createContext(h.gateway, createSessions("main", []));
+      mountSolid(
+        () => (
+          <OpenClawIdIdentityMenu
+            position={{ x: 0, bottom: 400, width: 280 }}
+            nativeGatewaySnapshot={null}
+            basePath=""
+            gatewayVersion={null}
+            updateAvailable={false}
+            canRetryConnection={false}
+            themeMode="system"
+            triggerWidth={280}
+            onClose={() => {}}
+            onNavigate={() => {}}
+          />
+        ),
+        { wrapper: createSolidApplicationContextProvider(context).wrapper },
+      );
+      const statusReads = () =>
+        request.mock.calls.filter(([method]) => method === "openclawId.status").length;
+      await waitForSolid(() => expect(statusReads()).toBe(1));
+      await request.mock.results[0]?.value;
+      await flushMicrotasks();
+      flush();
+      h.emitEvent("openclawId.people.changed", {});
+      flush();
+      await waitForSolid(() => expect(statusReads()).toBe(reads));
+    },
+  );
+
+  it("offers reset to a signed-in local v2 operator instead of legacy key operations", async () => {
+    const current = status({
+      link: {
+        ...linked,
+        version: 2,
+        accountUnlinkUrl: "https://claws.example.test/?unlink=example",
+      },
+    });
+    await signIn(current);
+    const { labels } = menu(current, undefined, true);
+    expect(labels).toContain("Unlink from OpenClaw ID");
+    expect(labels).not.toContain("Signed-in devices");
+    expect(labels).toContain("Reset remote access");
+    expect(labels).not.toContain("Move to new keys");
+  });
+
+  it("offers approval without a legacy link or local sign-in, including beside reset", async () => {
+    const local = status();
+    const tunnel = status({ channel: "tunnel", owner: false, connection: { kind: "none" } });
+    const approve = "Approve another device";
+    expect(menu(local, undefined, true).labels).toContain(approve);
+    expect(menu(tunnel, undefined, true).labels).toEqual([approve]);
+    expect(menu(tunnel).labels).not.toContain(approve);
+    await signIn(local);
+    expect(menu(local, undefined, true).labels).toEqual([
+      approve,
+      "Reset remote access",
+      "Sign out of OpenClaw ID",
+    ]);
+  });
+
+  it.each([
     { retirement: "client", code: "needs_link_code", label: "Publish", remedy: "Publish new keys" },
     {
       retirement: "revision",
@@ -133,7 +247,7 @@ describe("approved OpenClaw ID account menu", () => {
   ])(
     "keeps $code on a rejected refresh and discards it on $retirement retirement",
     async ({ retirement, code, label, remedy }) => {
-      const current = status({ link: linked });
+      const current = status({ link: { ...linked, rootPub: "fixture-root" } });
       await signIn(current);
       const pending = Promise.withResolvers<OpenClawIdPublication>();
       let publication: OpenClawIdPublication | Promise<OpenClawIdPublication> = {
@@ -168,7 +282,6 @@ describe("approved OpenClaw ID account menu", () => {
           <OpenClawIdIdentityMenu
             position={{ x: 0, bottom: 400, width: 280 }}
             nativeGatewaySnapshot={null}
-            canPairDevice={false}
             basePath=""
             gatewayVersion={null}
             updateAvailable={false}
@@ -177,7 +290,6 @@ describe("approved OpenClaw ID account menu", () => {
             triggerWidth={280}
             onClose={onClose}
             onNavigate={() => {}}
-            onPairMobile={() => {}}
           />
         ),
         { wrapper: createSolidApplicationContextProvider(context).wrapper },
@@ -245,13 +357,20 @@ describe("approved OpenClaw ID account menu", () => {
       expect(warning()).toBeNull();
       await waitForSolid(() => expect(replacement).toHaveBeenCalledWith("openclawId.people", {}));
       const replacementCalls = replacement.mock.calls.length;
-      const nonOwner = vi.fn(async () => ({ ...current, owner: false }));
+      const nonOwner = vi.fn(async (method: string) =>
+        method === "openclawId.reset"
+          ? { state: "idle" }
+          : { ...current, link: { linked: false }, owner: false },
+      );
       h.update({ client: createTestGatewayClient(nonOwner) });
       await waitForSolid(() => expect(stopEvents).toHaveBeenCalledTimes(2));
       h.emitEvent("openclawId.people.changed", {});
       flush();
       expect(warning()).toBeNull();
-      expect(nonOwner).toHaveBeenCalledExactlyOnceWith("openclawId.status", {});
+      await waitForSolid(() =>
+        expect(nonOwner).toHaveBeenCalledWith("openclawId.reset", { action: "status" }),
+      );
+      expect(nonOwner).toHaveBeenCalledWith("openclawId.status", {});
       const calls = request.mock.calls.length;
       view.unmount();
       expect(stopEvents).toHaveBeenCalledTimes(2);
@@ -259,7 +378,7 @@ describe("approved OpenClaw ID account menu", () => {
       flush();
       expect(request).toHaveBeenCalledTimes(calls);
       expect(replacement).toHaveBeenCalledTimes(replacementCalls);
-      expect(nonOwner).toHaveBeenCalledOnce();
+      expect(nonOwner).toHaveBeenCalledTimes(2);
     },
   );
 
@@ -271,7 +390,6 @@ describe("approved OpenClaw ID account menu", () => {
       owner: false,
       connection: { kind: "none" },
     });
-    // The person's own profile heads the menu until this browser holds an OpenClaw ID.
     expect(openClawIdMenuIdentity(personal)).toBeNull();
     let polls = 0;
     const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
@@ -309,9 +427,8 @@ describe("approved OpenClaw ID account menu", () => {
     });
     const signedIn = menu(personal);
     expect(signedIn.labels).toContain("Sign out of OpenClaw ID");
-    // Signing in grants nothing: remote access setup and owner tools stay on this computer.
     expect(signedIn.labels).not.toContain("Move to new keys");
-    expect(signedIn.labels).not.toContain("Your devices");
+    expect(signedIn.labels).not.toContain("Signed-in devices");
     vi.useRealTimers();
   });
 
@@ -364,17 +481,48 @@ describe("approved OpenClaw ID account menu", () => {
     expect(menu(status({ status: { state: "off" } })).text.trim()).toBe("");
   });
 
-  it("local signed-out shows only the sign-in button and keeps the local identity", () => {
+  it("local signed-out shows sign-in, keeps the local identity, and still offers Unlink", () => {
     const current = status({ link: linked });
     expect(openClawIdMenuIdentity(current)).toEqual({
       name: "Local access",
       detail: "This computer",
     });
-    expect(menu(current).labels).toEqual(["Sign in with OpenClaw ID"]);
+    expect(menu(current).labels).toEqual(["Sign in with OpenClaw ID", "Unlink from OpenClaw ID"]);
     const entries = menu(current);
-    expect(entries.text.trim()).toBe("");
+    expect(entries.text.trim()).toBe("Unlink from OpenClaw ID");
     expect(entries.rows[0]?.render).toBeTypeOf("function");
-    expect(menu(current).text).not.toMatch(/People|\bAccess\b|Make reachable|Regenerate|Unlink/);
+    expect(menu(status()).labels).toEqual(["Sign in with OpenClaw ID"]);
+    expect(menu(status({ channel: null, link: linked })).labels).not.toContain(
+      "Unlink from OpenClaw ID",
+    );
+  });
+
+  it("puts a standby copy's explanation first, signed in or not", async () => {
+    const current = status({
+      status: { state: "standby", reason: "held_elsewhere", hostname: "studio-e61zr.crabd.xyz" },
+    });
+    const text = menu(current).text;
+    expect(text).toContain("Another copy of this claw is running");
+    expect(text).toContain("studio-e61zr.crabd.xyz");
+    expect(text).toContain("stop the Gateway on the old computer");
+    expect(text).toContain("up to 5 minutes");
+    const ids = createRoot((dispose) => {
+      const flat = (items: readonly MenuEntry[]): string[] =>
+        items.flatMap((item) =>
+          "kind" in item && item.kind === "group" ? flat(item.items) : [item.id],
+        );
+      const result = flat(openClawIdMenuEntries(current));
+      dispose();
+      return result;
+    });
+    expect(ids.indexOf("openclaw-id-standby")).toBe(0);
+    expect(ids).toContain("openclaw-id:sign-in");
+    expect(menu(status({ status: { state: "standby", reason: "checking" } })).text).not.toContain(
+      "Another copy",
+    );
+    expect(
+      menu(status({ channel: "tunnel", status: { state: "standby", reason: "stale" } })).text,
+    ).not.toContain("out of date");
   });
 
   it.each([
@@ -437,7 +585,7 @@ describe("approved OpenClaw ID account menu", () => {
       name: "Owner",
       detail: "owner@example.test · Owner",
     });
-    expect(menu(current).labels).toEqual(["Your devices"]);
+    expect(menu(current).labels).toEqual(["Signed-in devices"]);
     expect(menu(current).text).toContain("End-to-end encryptedOwner phone · this device");
     expect(menu(current).text).not.toMatch(
       /reachable|crabd|People|\bAccess\b|Sign in|Regenerate|never-display/,
@@ -450,7 +598,7 @@ describe("approved OpenClaw ID account menu", () => {
     ["operator", "Operator"],
     ["guest", "guest"],
   ] as const)(
-    "remote %s shows own email, role and known inviter with no owner items",
+    "remote %s shows own identity and member device actions without owner controls",
     (role, label) => {
       const current = status({
         channel: "tunnel",
@@ -469,11 +617,9 @@ describe("approved OpenClaw ID account menu", () => {
         name: "member@example.test",
         detail: `${label} on studio`,
       });
-      expect(menu(current).labels).toEqual([]);
+      expect(menu(current).labels).toEqual(["Approve a new device", "Signed-in devices"]);
       expect(menu(current).text).toContain("Invited by Owner");
-      expect(menu(current).text).not.toMatch(
-        /People|\bAccess\b|Your devices|Regenerate|Remote access|Sign in/,
-      );
+      expect(menu(current).text).not.toMatch(/People|\bAccess\b|Regenerate|Remote access|Sign in/);
     },
   );
 
@@ -491,6 +637,19 @@ describe("approved OpenClaw ID account menu", () => {
     });
     expect(openClawIdMenuIdentity(current)?.name).toBe("OpenClaw ID account");
     expect(menu(current).text).not.toContain("Invited by");
+  });
+
+  it("shows this browser's own account before a v2 claw is linked", async () => {
+    const current = status({
+      protocol: { active: null, offered: "v2" },
+      connection: { kind: "local", accountEmail: null, accountName: null },
+    });
+    expect(openClawIdMenuIdentity(current)?.name).toBe("Local access");
+    await signIn(current);
+    expect(openClawIdMenuIdentity(current)).toEqual({
+      name: account.name,
+      detail: `${account.email} · Local access`,
+    });
   });
 
   it("does not claim Owner when tunnel identity is unavailable", () => {
@@ -528,13 +687,64 @@ describe("approved OpenClaw ID account menu", () => {
       expect(menu(current).labels).toEqual([
         "Copy claw link",
         "Move to new keys",
-        "Your devices",
+        "Unlink from OpenClaw ID",
+        "Signed-in devices",
         "Sign out of OpenClaw ID",
       ]);
       expect(menu(current).text).toContain(`Remote access on${relayOnline ? "Online" : "Offline"}`);
-      expect(menu(current).text).not.toMatch(/People|\bAccess\b|Regenerate|Turn off remote|Unlink/);
+      expect(menu(current).text).not.toMatch(/People|\bAccess\b|Regenerate|Turn off remote/);
     },
   );
+
+  it("points to the account menu when copying the Claw link fails", async () => {
+    vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(false);
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    try {
+      selectOpenClawIdMenuValue("openclaw-id:copy-link", {
+        status: status({ link: linked }),
+        client: null,
+        basePath: "",
+      });
+      await waitForSolid(() =>
+        expect(toast.querySelector('[role="alert"] .app-toast__body')?.textContent).toBe(
+          "OpenClaw couldn’t copy the Claw link. Try copying it again from the account menu.",
+        ),
+      );
+    } finally {
+      toast.remove();
+    }
+  });
+
+  it("offers another sign-in when OpenClaw ID sign-in does not finish", async () => {
+    vi.stubGlobal("webkit", {
+      messageHandlers: {
+        openclawIdSignIn: {
+          postMessage: vi.fn(async () => ({ state: "fixture", code: null, error: null })),
+        },
+      },
+    });
+    const request = vi.fn(async () => ({
+      authorizationUrl: "https://issuer.example.test/authorize",
+      state: "fixture",
+    }));
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    try {
+      selectOpenClawIdMenuValue("openclaw-id:sign-in", {
+        status: status(),
+        client: createTestGatewayClient(request),
+        basePath: "",
+      });
+      await waitForSolid(() =>
+        expect(toast.querySelector('[role="alert"] .app-toast__body')?.textContent).toBe(
+          "Sign-in with OpenClaw ID didn’t finish. You can start sign-in again.",
+        ),
+      );
+      expect(toast.querySelector('[role="alert"] details')).toBeNull();
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      toast.remove();
+    }
+  });
 
   it("only offers Make reachable after sign-in, without trusting browser profile storage", async () => {
     const current = status();
@@ -584,6 +794,15 @@ describe("approved OpenClaw ID account menu", () => {
     expect(keys.text).toContain("Remote access is off: a key file is missing");
     expect(keys.text).not.toContain("Remote access on");
     expect(keys.labels).toContain("Move to new keys");
+    expect(keys.labels).not.toContain("Unlink from OpenClaw ID");
+    const endpointRefused = menu(
+      status({
+        link: linked,
+        status: { state: "keys_refused", key: "endpoint", reason: "key_mismatch" },
+      }),
+    );
+    expect(endpointRefused.text).toContain("Remote access is off: a key file has the wrong key");
+    expect(endpointRefused.labels).toContain("Unlink from OpenClaw ID");
     const superseded = menu(status({ link: linked }), {
       state: "failed",
       code: "binding_superseded",
@@ -598,7 +817,6 @@ describe("approved OpenClaw ID account menu", () => {
     });
     expect(pending.text).toContain("New keys aren't published yet");
     expect(pending.labels).toContain("Publish new keys");
-    // Over the tunnel nothing here can be fixed: no warnings, no local actions.
     const remote = menu(status({ channel: "tunnel", link: linked, connection: { kind: "none" } }), {
       state: "failed",
       code: "binding_superseded",
@@ -606,6 +824,7 @@ describe("approved OpenClaw ID account menu", () => {
     });
     expect(remote.text).not.toContain("Newer keys");
     expect(remote.labels).not.toContain("Move to new keys");
+    expect(remote.labels).not.toContain("Unlink from OpenClaw ID");
   });
 
   it("publishes new keys with a link code fetched from the signed-in account", async () => {
@@ -631,6 +850,88 @@ describe("approved OpenClaw ID account menu", () => {
       action: "account_link_code",
       idToken: "test-token",
     });
+  });
+
+  it("explains who can set up v2, and shows nothing extra to an admin who can", async () => {
+    const v2 = (overrides: Partial<OpenClawIdStatusResult>) =>
+      status({
+        channel: null,
+        remoteAccessSetup: null,
+        accountSignIn: null,
+        owner: false,
+        connection: { kind: "none" },
+        protocol: { active: null, offered: "v2" },
+        ...overrides,
+      });
+    expect(menu(v2({})).text).toContain(
+      "sign in as an admin through Tailscale or another personal sign-in, or open OpenClaw on the computer that runs this claw.",
+    );
+    await signIn(status());
+    expect(menu(v2({ accountSignIn: "device" })).text).toContain(
+      "Only an admin can turn on remote access for this claw.",
+    );
+    const admin = menu(v2({ accountSignIn: "device", remoteAccessSetup: "personal_admin" }));
+    expect(admin.text).not.toContain("Set up remote access");
+    signOutOfOpenClawId();
+    const member = menu(v2({ accountSignIn: "device" }));
+    expect(member.labels).toContain("Sign in with OpenClaw ID");
+    expect(member.text).toContain("Only an admin can turn on remote access for this claw.");
+    const unconfigured = menu(v2({ channel: "local_operator", status: { state: "unconfigured" } }));
+    expect(unconfigured.text).toContain("Remote access is not set up for this claw");
+    const missing = { state: "unconfigured" as const, missing: ["discoveryUrl", "relayUrl"] };
+    expect(menu(v2({ channel: "local_operator", status: missing })).text).toContain(
+      "An admin needs to add these OpenClaw ID settings first: discovery URL, relay URL.",
+    );
+  });
+
+  it("offers Turn on remote access to an admin on a personal sign-in, not to other people", async () => {
+    await signIn(status());
+    const personal = (remoteAccessSetup: OpenClawIdStatusResult["remoteAccessSetup"]) =>
+      status({
+        channel: null,
+        remoteAccessSetup,
+        accountSignIn: "device",
+        owner: false,
+        connection: { kind: "none" },
+      });
+    const admin = menu(personal("personal_admin"));
+    expect(admin.labels).toEqual(["Turn on remote access", "Sign out of OpenClaw ID"]);
+    expect(admin.rows[0]?.disabled).toBeFalsy();
+    const graham = menu(personal(null)).rows[0];
+    expect(graham?.label).toBe("Turn on remote access");
+    expect(graham?.disabled).toBe(true);
+    expect(graham?.attributes?.title).toBe(
+      "Only an admin can turn on remote access for this claw.",
+    );
+    const linkedAdmin = menu(
+      status({
+        channel: null,
+        remoteAccessSetup: "personal_admin",
+        accountSignIn: "device",
+        owner: false,
+        connection: { kind: "none" },
+        link: linked,
+        publication: { state: "failed", code: "needs_link_code", message: "x" },
+      }),
+    );
+    expect(linkedAdmin.text).toContain("New keys aren't published yet");
+    expect(linkedAdmin.labels).toContain("Publish new keys");
+    expect(linkedAdmin.labels).not.toContain("Move to new keys");
+    expect(linkedAdmin.labels).not.toContain("Copy claw link");
+    const request = vi.fn(async (_method: string, params: Record<string, unknown>) =>
+      params.action === "account_link_code" ? { code: "ACCOUNT-CODE" } : { publication: null },
+    );
+    selectOpenClawIdMenuValue("openclaw-id:publish-keys", {
+      status: personal("personal_admin"),
+      client: { request } as unknown as GatewayBrowserClient,
+      basePath: "",
+    });
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenLastCalledWith("openclawId.authority", {
+        action: "publish",
+        enrollmentCode: "ACCOUNT-CODE",
+      }),
+    );
   });
 
   it("offers remote sign-out only with the loader's real service worker", () => {

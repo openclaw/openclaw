@@ -26,12 +26,14 @@ import {
 let container: HTMLDivElement;
 const query = (selector: string) => container.querySelector(selector);
 const publish = () => container.querySelector<HTMLButtonElement>(".chat-pr__create");
-const waitForPublication = () =>
-  waitForSolid(() => {
+const waitForPublication = async () => {
+  await vi.dynamicImportSettled();
+  return waitForSolid(() => {
     const button = publish();
     expect(button).not.toBeNull();
     return button!;
   });
+};
 let environmentView:
   | {
       update: (work: ChatPullRequestsProps) => void;
@@ -84,17 +86,21 @@ const personalAccount = (login = "alice-tools") => ({
   pending: null,
 });
 
-function paint(
-  overrides: Partial<GitHubPublicationView>,
-  surface: "pull-requests" | "environment" = "pull-requests",
-) {
-  const work: ChatPullRequestsProps = {
+function publicationWork(view: ChatPullRequestsProps["publication"]): ChatPullRequestsProps {
+  return {
     pullRequests: [],
     status: "ready",
     onDismiss: () => {},
     branch: sessionBranch(),
-    publication: publication(overrides),
+    publication: view,
   };
+}
+
+function paint(
+  overrides: Partial<GitHubPublicationView>,
+  surface: "pull-requests" | "environment" = "pull-requests",
+) {
+  const work = publicationWork(publication(overrides));
   if (surface === "environment") {
     paintEnvironment(work);
   } else {
@@ -131,15 +137,15 @@ it.each([
   ),
   availability(
     "rate_limited",
-    "Couldn’t verify the GitHub account because of a rate limit. Wait and try publishing again; you don’t need to reconnect.",
+    "GitHub’s rate limit is blocking account verification. Wait, then select Refresh publication instead of reconnecting.",
   ),
   availability(
     "unverified",
-    "Couldn’t verify the GitHub account. Try publishing again or check gh auth status on the computer running OpenClaw.",
+    "Couldn’t verify the shared GitHub account. Select Refresh publication to check again, or ask an admin to check the account.",
   ),
   availability(
     "unsupported_workspace",
-    "Publishing a PR needs a repository workspace owned by this session. Agent gh commands still work; reconnecting GitHub won’t help.",
+    "This session needs its own workspace with a supported GitHub repository to publish a pull request here. Reconnecting GitHub won’t help.",
   ),
   availability(undefined, unknownAvailability),
   availability(undefined, unknownAvailability, {
@@ -170,12 +176,8 @@ it.each([
     ...(scenario.reason ? { sharedUnavailableReason: scenario.reason } : {}),
   });
   paintEnvironment({
-    pullRequests: [],
-    status: "ready",
-    onDismiss: () => {},
+    ...publicationWork(await settled(controller)),
     onDismissBranch: () => {},
-    branch: sessionBranch(),
-    publication: await settled(controller),
   });
   const action = await waitForPublication();
   const row = container.querySelector<HTMLElement>(".chat-environment__branch")!;
@@ -328,14 +330,7 @@ it("selects an eligible profile directly from Details and publishes its exact id
     status: "requested",
     publisher: { source: "personal", accountId: 2, login: "alice-tools" },
   });
-  const draw = () =>
-    paintEnvironment({
-      pullRequests: [],
-      status: "ready",
-      onDismiss: () => {},
-      branch: sessionBranch(),
-      publication: controller.view(),
-    });
+  const draw = () => paintEnvironment(publicationWork(controller.view()));
   changed.mockImplementation(draw);
   draw();
   const create = await waitForPublication();
@@ -378,12 +373,8 @@ it.each(["personal", "confirmation"] as const)(
   async (state) => {
     const personal = personalAccount();
     const nativeAction = vi.fn();
-    paintEnvironment({
-      pullRequests: [],
-      status: "ready",
-      onDismiss: () => {},
-      branch: sessionBranch(),
-      publication: publication({
+    paint(
+      {
         options: { shared: null, personal, pendingPersonal: null, latestShared: null },
         selection: null,
         result:
@@ -397,8 +388,9 @@ it.each(["personal", "confirmation"] as const)(
             : null,
         onPublish: nativeAction,
         onConfirm: nativeAction,
-      }),
-    });
+      },
+      "environment",
+    );
     const entry = await waitForPublication();
     expect(entry.textContent).toBe(state === "personal" ? "Create PR" : "Review");
     entry.click();
@@ -409,9 +401,7 @@ it.each(["personal", "confirmation"] as const)(
     const action = container.querySelector<HTMLButtonElement>(
       ".chat-pr-branch-menu .chat-pr__create",
     )!;
-    expect(action.textContent).toBe(
-      state === "personal" ? "Publish as @alice-tools" : "Confirm original publication",
-    );
+    expect(action.textContent).toBe("Publish as @alice-tools");
     action.click();
     expect(nativeAction).toHaveBeenCalledOnce();
   },
@@ -420,13 +410,7 @@ it.each(["personal", "confirmation"] as const)(
 it.each([false, true])("labels publication reads as Loading (recovery=%s)", async (recovery) => {
   const onPublish = vi.fn();
   const draw = (activity: GitHubPublicationView["activity"]) =>
-    paintEnvironment({
-      pullRequests: [],
-      status: "ready",
-      onDismiss: () => {},
-      branch: sessionBranch(),
-      publication: publication({ activity, locked: recovery, onPublish }),
-    });
+    paint({ activity, locked: recovery, onPublish }, "environment");
   draw("read");
   await waitForPublication();
   expect(publish()?.textContent?.trim()).toBe("Loading…");

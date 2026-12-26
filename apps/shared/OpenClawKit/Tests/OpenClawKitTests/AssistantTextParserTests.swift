@@ -85,7 +85,40 @@ import Testing
         #expect(first.map(\.id) == second.map(\.id))
     }
 
-    /// The Foundation-search scanner this parser used before the byte scan, kept as the reference to compare with.
+    @Test(arguments: ["\u{226E}THÍNK", "<\u{0338}THI\u{0301}NK", "<Thínk"])
+    func `folded thinking tags preserve visible segment IDs as text grows`(_ opening: String) {
+        #expect(!AssistantTextParser.hasVisibleContent(in: "\(opening)>hidden</think>"))
+        let raw = "first \(opening)>hidden</think> reply"
+        let all = AssistantTextParser.segments(from: raw)
+        #expect(all.map(\.kind) == [.response, .thinking, .response])
+        #expect(all.map(\.text) == ["first", "hidden", "reply"])
+        #expect(all.map(\.id) == [0, 1, 2])
+
+        let visible = AssistantTextParser.visibleSegments(from: raw)
+        #expect(visible.map(\.text) == ["first", "reply"])
+        #expect(visible.map(\.id) == [0, 2])
+
+        let extended = AssistantTextParser.visibleSegments(from: raw + " continues<final>last</final>")
+        #expect(extended.map(\.text) == ["first", "reply continues", "last"])
+        #expect(extended.map(\.id) == [0, 2, 3])
+    }
+
+    @Test func `a search can resume at a delimiter inside a prepended grapheme`() throws {
+        let text = "\u{0600}<think>hidden</think>"
+        let inside = text.unicodeScalars.index(after: text.startIndex)
+        let closing = try #require(text.range(of: "</think>"))
+
+        let whole = try #require(AssistantTextParser.nextTag(in: text, from: text.startIndex))
+        #expect(whole.kind == .response)
+        #expect(whole.range.lowerBound == closing.lowerBound)
+        #expect(String(text[whole.range]) == "</think")
+
+        let resumed = try #require(AssistantTextParser.nextTag(in: text, from: inside))
+        #expect(resumed.kind == .thinking)
+        #expect(resumed.range.lowerBound == inside)
+        #expect(String(text[resumed.range]) == "<think")
+    }
+
     private enum ReferenceScanner {
         static func nextTag(
             in text: String,
@@ -126,7 +159,6 @@ import Testing
         #expect(mismatches.isEmpty, "\(mismatches.prefix(12))")
     }
 
-    /// Tag fragments plus the accented, combining, joined and look-alike forms the folding search accepts or rejects.
     private static let tagLikePieces = [
         "<", "</", "<think", "</think", "<final", "</final", "THINK", "Final", "think", "final", ">", "/>",
         " ", "\n", "/", "x", "thinking", "finally", "<thinker>", "é", "🙂", "<", "<",
@@ -135,7 +167,6 @@ import Testing
         "\u{FE0F}", "\u{600}", "\u{E2}", "\u{2014}", "\u{226E}", "\u{226F}", "\u{3000}", "\u{A0}",
     ]
 
-    /// Inputs on which the byte scan and the reference disagree, as "text @offset: reference vs actual".
     private static func scanMismatches(pieces: [String], samples: Int = 1500) -> [String] {
         var seed: UInt64 = 0x2545_F491_4F6C_DD1D
         func next(_ bound: Int) -> Int {
@@ -158,7 +189,6 @@ import Testing
                     mismatches.append("\(text.debugDescription) @\(offset): \(found)")
                 }
                 guard start < text.endIndex else { break }
-                // Every scalar boundary: a search can resume inside a character, right after a tag's `>`.
                 start = text.unicodeScalars.index(after: start)
             }
         }

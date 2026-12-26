@@ -12,7 +12,7 @@ import {
   resolveEffectiveEnableState,
 } from "../plugins/config-state.js";
 import { PLUGIN_ARTIFACT_ADAPTER_IDENTITY } from "../plugins/install-artifact-inspection.js";
-import { preparePluginFromPath } from "../plugins/install-package.js";
+import { installPluginFromPath, preparePluginFromPath } from "../plugins/install-package.js";
 import {
   resolveDefaultPluginExtensionsDir,
   resolvePluginInstallDir,
@@ -39,6 +39,10 @@ import {
   type TemplatePackageReceipt,
 } from "./package-stateless-receipt.js";
 import {
+  displayableTemplatePluginId,
+  templatePluginAllowlistMessage,
+} from "./plugin-allowlist-blocker.js";
+import {
   inspectTemplatePluginCapabilities,
   sourceHostPluginConflict,
 } from "./plugin-capability-probe.js";
@@ -56,7 +60,6 @@ const policySource = {
 } as const;
 const installStamps = new WeakMap<TemplatePackageReceipt, string>();
 
-// Native source and dependency scans can repeat the same warning before commit.
 function policyWarningDigest(warnings: InstallPolicyWarningDetails[]): string | undefined {
   return warnings.length
     ? digestTemplateValue(
@@ -78,13 +81,14 @@ export class BundledTemplatePluginInstallError extends Error {
   }
 }
 
-/** Inspect with the same native archive owner that will install the reviewed bytes. */
 export async function preflightBundledTemplatePlugin(params: {
   dependency: TemplateBundledDependency;
   rootDir: string;
   snapshot: TemplateDirectorySnapshot;
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
+  /** False for previews that cannot install: skips npm and the dependency-tree scan. */
+  prepareDependencies?: boolean;
 }): Promise<TemplatePackagePreflightResult> {
   const { dependency, config, env } = params;
   try {
@@ -105,6 +109,10 @@ export async function preflightBundledTemplatePlugin(params: {
       extensionsDir: isolated.dir,
       config,
       installPolicyRequest: { kind: "plugin-archive", source: policySource },
+      onInstallPolicyWarning: async (warning) => {
+        warnings.push(warning);
+        return { status: "approved" };
+      },
       onPluginArtifactInspect: async (artifact) => {
         inspected = inspectTemplatePluginCapabilities(
           artifact.stagedArtifactDir,
@@ -115,13 +123,10 @@ export async function preflightBundledTemplatePlugin(params: {
         );
       },
     };
-    const probe = await preparePluginFromPath({
-      ...request,
-      onInstallPolicyWarning: async (warning) => {
-        warnings.push(warning);
-        return { status: "approved" };
-      },
-    });
+    const probe =
+      params.prepareDependencies === false
+        ? await installPluginFromPath({ ...request, dryRun: true })
+        : await preparePluginFromPath(request);
     if (!probe.ok) {
       return { ok: false, code: probe.code ?? "bundled_plugin_invalid", message: probe.error };
     }
@@ -145,6 +150,18 @@ export async function preflightBundledTemplatePlugin(params: {
         rootConfig: config,
       });
       if (!enabled.enabled) {
+        const allowlistPluginId =
+          enabled.reason === "not in allowlist"
+            ? displayableTemplatePluginId(probe.pluginId)
+            : undefined;
+        if (allowlistPluginId) {
+          return {
+            ok: false,
+            code: "plugin_disabled",
+            allowlistPluginId,
+            message: templatePluginAllowlistMessage(dependency.path, allowlistPluginId),
+          };
+        }
         return {
           ok: false,
           code: "plugin_disabled",

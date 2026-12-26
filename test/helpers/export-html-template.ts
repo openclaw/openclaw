@@ -1,4 +1,3 @@
-// Shared exported HTML fixtures use the real template and generated browser vendors.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

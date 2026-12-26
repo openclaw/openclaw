@@ -3,7 +3,6 @@ import { isCodeModeControlTool } from "./code-mode-control-tools.js";
 import { isToolUsageWrapper } from "./tool-usage.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
-/** Bind exact source identities once, while the native tool surface is assembled. */
 export function bindToolUsageIds(
   tools: readonly AnyAgentTool[],
   clientToolNames: readonly string[],
@@ -16,10 +15,6 @@ export function bindToolUsageIds(
       continue;
     }
     const { source, sourceName } = classifyAgentToolSource(tool);
-    if (source !== "openclaw") {
-      ambiguous.add(tool.name);
-      continue;
-    }
     const toolId = `${source}:${sourceName}:${tool.name}`;
     const previous = byName.get(tool.name);
     if (previous && previous !== toolId) {
@@ -27,7 +22,6 @@ export function bindToolUsageIds(
     }
     byName.set(tool.name, toolId);
   }
-  // A direct client definition wins name shadows but hands execution to the client.
   for (const name of [...ambiguous, ...clientToolNames]) {
     byName.delete(name);
   }

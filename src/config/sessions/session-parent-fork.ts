@@ -2,12 +2,12 @@ import path from "node:path";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { retainSqliteWorkerErrorCode } from "../../infra/sqlite-worker-contract.js";
-import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
+import { readDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { getChildLogger } from "../../logging/logger.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import type { AgentDatabaseRegistryChange } from "../../state/openclaw-agent-db-contract.js";
 import { toAgentExecutionConstraints } from "../../state/openclaw-agent-execution-scope.js";
-import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { forkCliSessionBindings } from "./cli-session-binding.js";
 import { createSessionIdentityResultPublisher } from "./session-accessor.sqlite-identity.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
@@ -17,7 +17,11 @@ import {
   toDatabaseOptions,
   type ResolvedSqliteScope,
 } from "./session-accessor.sqlite-scope.js";
-import type { ForkSessionFromParentTranscriptParams } from "./session-accessor.types.js";
+import type {
+  ForkSessionFromParentTranscriptParams,
+  SessionParentForkDecision,
+} from "./session-accessor.types.js";
+import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { restoreSessionColdTranscript } from "./session-cold-storage.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { executeSessionForkOperation } from "./session-fork-domain.js";
@@ -26,20 +30,31 @@ import type {
   ParentForkCommit,
   ParentForkEntryParams,
   ParentForkEntryPatch,
+  ParentForkTailOptions,
+  SessionForkOperations,
 } from "./session-parent-fork.types.js";
-import { captureSessionStoreCandidateIdentities } from "./session-store-read-candidates.js";
-import { captureSessionStoreReadCandidates } from "./session-store-target-inventory.js";
-import { withSessionStoreTarget } from "./session-store-target-runtime.js";
+import {
+  prepareSessionStoreReaderCandidates,
+  withSessionStoreTarget,
+} from "./session-store-target-runtime.js";
+import { prepareReconcileParams } from "./session-transcript-reconcile-readiness.js";
+import {
+  isSessionTranscriptIndexReconcileRunning,
+  waitForPreparedSessionTranscriptProjection,
+} from "./session-transcript-reconcile.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
+import type { SessionEntry } from "./types.js";
+
+const PROJECTION_WAIT_TIMEOUT_MS = 10_000;
 
 type ForkStoreScope = { agentId?: string; sessionKey: string; storePath: string };
 type ForkOwner = Pick<
-  ReturnType<typeof captureForkWorker>,
+  Awaited<ReturnType<typeof captureForkWorker>>,
   "scope" | "database" | "assertCurrent" | "prepareEntry" | "readSource" | "restore" | "commit"
 >;
 type ForkDiscoveryOwner = Parameters<Parameters<typeof withSessionStoreTarget>[1]>[1];
 
-function withForkWorkers<T>(
+async function withForkWorkers<T>(
   scopes: { source: ForkStoreScope; target?: ForkStoreScope },
   guard: (() => void) | undefined,
   run: (source: ForkOwner, target?: ForkOwner) => Promise<T>,
@@ -55,13 +70,29 @@ function withForkWorkers<T>(
   const sourceRequest = captureRequest(scopes.source);
   const targetRequest = scopes.target ? captureRequest(scopes.target) : undefined;
   const requests = targetRequest ? [sourceRequest, targetRequest] : [sourceRequest];
-  // The outer discovery retains both stores before either target lookup can yield.
-  const candidates = requests.flatMap((request) =>
-    captureSessionStoreReadCandidates(request.storePath),
+  const candidates = (
+    await Promise.all(
+      requests.map((request) =>
+        prepareSessionStoreReaderCandidates(request.storePath, {
+          inspection: false,
+          allowDirect: false,
+        }),
+      ),
+    )
+  ).flatMap((prepared) => prepared.candidates);
+  const identities = new Map(
+    await Promise.all(
+      candidates
+        .filter((candidate) => !candidate.scope)
+        .map(async (candidate) => {
+          const identity = await readDatabasePathIdentity(candidate.path);
+          return [identity.canonicalPath, identity] as const;
+        }),
+    ),
   );
-  const identities = captureSessionStoreCandidateIdentities(candidates);
+  guard?.();
   const discoveries: ForkDiscoveryOwner[] = [];
-  const owners: Array<ReturnType<typeof captureForkWorker>> = [];
+  const owners: Array<Awaited<ReturnType<typeof captureForkWorker>>> = [];
   const assertCurrent = () => {
     guard?.();
     for (const discovery of discoveries) {
@@ -84,13 +115,13 @@ function withForkWorkers<T>(
   };
   const withOwner = (
     request: ReturnType<typeof captureRequest>,
-    operation: (owner: ReturnType<typeof captureForkWorker>) => Promise<T>,
+    operation: (owner: Awaited<ReturnType<typeof captureForkWorker>>) => Promise<T>,
   ): Promise<T> => {
     return withSessionStoreTarget(
       { ...request, candidates },
       async (target, discovery) => {
         discoveries.push(discovery);
-        const observed = readDatabasePathIdentitySync(target.database.path);
+        const observed = await readDatabasePathIdentity(target.database.path);
         const captured = identities.get(target.database.path);
         if (
           captured
@@ -108,7 +139,7 @@ function withForkWorkers<T>(
         if (existing) {
           return operation(existing);
         }
-        const owner = captureForkWorker(
+        const owner = await captureForkWorker(
           {
             agentId: target.logicalAgentId,
             databaseAgentId: target.database.agentId,
@@ -128,8 +159,8 @@ function withForkWorkers<T>(
   };
   let completed: { value: T } | undefined;
   const complete = async (
-    source: ReturnType<typeof captureForkWorker>,
-    target?: ReturnType<typeof captureForkWorker>,
+    source: Awaited<ReturnType<typeof captureForkWorker>>,
+    target?: Awaited<ReturnType<typeof captureForkWorker>>,
   ) => {
     const value = await run(source, target);
     completed = { value };
@@ -148,20 +179,18 @@ function withForkWorkers<T>(
         "Session fork completed before owner cleanup failed",
         { errors: [formatErrorMessage(error)] },
       );
-    } catch {
-      // Diagnostics cannot make an acknowledged mutation appear replayable.
-    }
+    } catch {}
     return completed.value;
   });
 }
 
-function captureForkWorker(
+async function captureForkWorker(
   scope: ResolvedSqliteScope & { path: string },
   discovery: ForkDiscoveryOwner,
-  identity: ReturnType<typeof readDatabasePathIdentitySync>,
+  identity: Awaited<ReturnType<typeof readDatabasePathIdentity>>,
 ) {
   const database = { ...toDatabaseOptions(scope), path: scope.path };
-  const execution = captureOpenClawAgentDatabaseExecution(
+  const execution = await captureOpenClawAgentDatabaseExecutionAsync(
     database,
     toAgentExecutionConstraints(identity),
   );
@@ -176,6 +205,7 @@ function captureForkWorker(
       assertCurrent,
       async (reader, source, context) => {
         source.onRegistryChange = discovery.onRegistryChange;
+        source.readCustody = [discovery.readCustody];
         await discovery.refreshBeforeDispatch(() => reader.assertCurrent());
         const result = await consume(reader, source, context);
         await discovery.revalidateTarget();
@@ -200,7 +230,7 @@ function captureForkWorker(
           }),
         );
       }),
-    readSource: (input: { sessionId: string; forkFrom?: "last-completed" }) =>
+    readSource: (input: SessionForkOperations["session.parentFork.source"]["input"]) =>
       read(async (reader, source) => {
         await reader.prepare(source);
         return reader.runExisting(source, (worker) =>
@@ -224,6 +254,7 @@ function captureForkWorker(
         candidateKind: "session-parent-fork",
         prepareWorker(_execution, source) {
           source.onRegistryChange = discovery.onRegistryChange;
+          source.readCustody = [discovery.readCustody];
           return {
             prepare: discovery.revalidateTarget,
             beforeWrite: assertCurrent,
@@ -243,11 +274,32 @@ function captureForkWorker(
   };
 }
 
+/** Undefined when the end of the parent is not enough and the whole chat has to be read. */
+export async function decideParentForkFromTail(
+  params: Omit<ForkStoreScope, "sessionKey"> &
+    ParentForkTailOptions & { parentEntry: SessionEntry; parentSessionKey?: string },
+): Promise<SessionParentForkDecision | undefined> {
+  const { parentEntry, parentSessionKey: sessionKey = "", ...rest } = structuredClone(params);
+  const { sessionId } = parentEntry;
+  const source = { ...rest, sessionKey, sessionId };
+  if (
+    !sessionId ||
+    captureSessionActorStorageOwner(source, { assertCurrent() {}, authorize() {} })
+  ) {
+    return undefined;
+  }
+  const { forkFrom, maxTokens } = rest;
+  const result = await withForkWorkers({ source }, undefined, (owner) =>
+    owner.readSource({ sessionId, forkFrom, maxTokens, decideFor: parentEntry }),
+  );
+  return result && "status" in result ? result : undefined;
+}
+
 export async function forkParentEntryInWorker(
-  params: ParentForkEntryParams & { commitGuard?: () => void },
+  params: ParentForkEntryParams & { commitGuard?: () => void; signal?: AbortSignal },
   patch?: ParentForkEntryPatch,
 ) {
-  const { commitGuard: _guard, ...serializable } = params;
+  const { commitGuard: _guard, signal, ...serializable } = params;
   const planned = structuredClone(serializable);
   const plannedPatch = patch ? structuredClone(patch) : undefined;
   return withForkWorkers(
@@ -271,7 +323,25 @@ export async function forkParentEntryInWorker(
       const skipExisting = plannedPatch?.skipExisting && prepared.base.sessionId?.trim();
       let cliForkProviders: string[] | undefined;
       if (!skipExisting) {
-        await owner.restore(prepared.parentEntry.sessionId);
+        const { sessionId } = prepared.parentEntry;
+        await owner.restore(sessionId);
+        const index =
+          planned.contextOnly && isSessionTranscriptIndexReconcileRunning(owner.database)
+            ? await owner.readSource({
+                sessionId,
+                decideFor: prepared.parentEntry,
+                contextOnly: true,
+              })
+            : undefined;
+        if (index && "waitForIndex" in index && index.waitForIndex) {
+          const timeout = AbortSignal.timeout(PROJECTION_WAIT_TIMEOUT_MS);
+          await waitForPreparedSessionTranscriptProjection(
+            sessionId,
+            prepareReconcileParams(owner.database),
+            signal ? AbortSignal.any([signal, timeout]) : timeout,
+          ).catch(() => {});
+          signal?.throwIfAborted();
+        }
         const { cliBackendSupportsSessionFork } = await import("../../agents/cli-backends.js");
         owner.assertCurrent();
         cliForkProviders = Object.keys(
@@ -330,7 +400,8 @@ export async function forkParentTranscriptInWorker(params: ForkSessionFromParent
         kind: "transcript",
         agentId: destination.scope.agentId,
         params: planned,
-        source: crossDatabase ? (snapshot ?? null) : undefined,
+        source:
+          snapshot && "branchEntries" in snapshot ? snapshot : crossDatabase ? null : undefined,
         parentSessionFile: formatLegacySqliteSessionMarkerForScope({
           ...source.scope,
           sessionId: planned.parentEntry.sessionId,
@@ -350,7 +421,7 @@ export async function forkParentTranscriptInWorker(params: ForkSessionFromParent
 }
 
 async function settleForkOwner<T>(
-  owner: ReturnType<typeof captureForkWorker>,
+  owner: Awaited<ReturnType<typeof captureForkWorker>>,
   run: () => Promise<T>,
 ): Promise<T> {
   const outcome = await run().then(

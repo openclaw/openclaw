@@ -48,7 +48,6 @@ it("reads the full installed README and package presentation without relying on 
   });
 });
 
-// UI capabilities describe contributions, not whether browser code is included.
 it.each([
   { controlUi: undefined, uiCapabilities: undefined, expected: false },
   { controlUi: undefined, uiCapabilities: ["page" as const], expected: false },

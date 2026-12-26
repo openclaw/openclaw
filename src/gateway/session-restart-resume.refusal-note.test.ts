@@ -1,0 +1,354 @@
+import { expect, it, vi } from "vitest";
+import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  authorizeCanonicalUserChannelIdentity,
+  changeCanonicalUserChannelIdentity,
+  publishCanonicalUserChannelPolicy,
+} from "../state/user-channel-identity-operations.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import type { GatewayLifecycleRuntime } from "./server-instance-runtime.types.js";
+import { registerGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
+import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import { resumeMarkedSessions } from "./session-restart-resume.js";
+
+type Marker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
+type Source = NonNullable<Marker["operatorSource"]>;
+
+const NOTE = "The Gateway restarted and I couldn't continue your last request.";
+const MAIN = "agent:main:main";
+const chat = { channel: "discord", to: "user:999", accountId: "default" };
+const person = { channelId: "discord", accountId: "default", senderId: "999" };
+const owner: Source = { kind: "channel-owner", sender: person };
+const none: Source = { kind: "unavailable", reason: "no-source" };
+
+async function saveLinkedRequester(link: "linked" | "unlinked"): Promise<Source> {
+  const { id: profileId } = ensureProfileForEmail("person@example.test");
+  await publishCanonicalUserChannelPolicy(undefined);
+  await changeCanonicalUserChannelIdentity("link", profileId, person);
+  const reference = await authorizeCanonicalUserChannelIdentity(
+    {
+      action: "authorize",
+      identity: person,
+      profileId,
+      policy: { roles: null, identityScopes: null },
+      grant: null,
+    },
+    { assertCurrent() {} },
+  );
+  if (!reference) {
+    throw new Error("Expected a saved channel authorization");
+  }
+  if (link === "unlinked") {
+    await changeCanonicalUserChannelIdentity("unlink", profileId, person);
+  }
+  return { kind: "channel", snapshot: { reference, profileId, scopes: ["operator.write"] } };
+}
+
+async function withRefusedResume(
+  params: {
+    sessionKey: string;
+    source: Source | "linked" | "unlinked";
+    route?: { channel?: string; to?: string; accountId?: string | undefined; threadId?: string };
+    defaultAccount?: string;
+    external?: boolean;
+    entry?: Partial<InternalSessionEntry>;
+    marker?: Marker;
+    shell?: boolean;
+    signal: AbortSignal;
+  },
+  run: (fixture: {
+    restart: () => Promise<void>;
+    interrupt: (patch?: Partial<InternalSessionEntry>) => Promise<void>;
+    notices: { text: string }[];
+    transcript: () => Promise<string>;
+  }) => Promise<void>,
+) {
+  const { sessionKey, external = true, shell, signal } = params;
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const target = { agentId: "main", sessionKey };
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      commands: { ownerAllowFrom: ["discord:111"] },
+      channels: { discord: { defaultAccount: params.defaultAccount } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const source =
+      typeof params.source === "string" ? await saveLinkedRequester(params.source) : params.source;
+    const route = { ...chat, ...params.route };
+    await replaceSessionEntry(target, {
+      sessionId: "refusal-note",
+      updatedAt: 1,
+      ...(external ? { delivery: normalizeSessionDeliveryState({ context: route }) } : {}),
+      ...params.entry,
+    });
+    const interrupt = async (patch: Partial<InternalSessionEntry> = {}) => {
+      await applySessionEntryOperation(target, {
+        kind: "fields",
+        patch: { ...patch, resumeAfterRestart: { ...params.marker, operatorSource: source } },
+      });
+    };
+    await interrupt();
+    if (shell) {
+      await applySessionEntryOperation(target, {
+        kind: "shell-call",
+        runId: "interrupted",
+        call: { callId: "call", key: "call" },
+        notice: { ...route, operatorSource: source },
+      });
+    }
+    const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
+      id: "refused-input",
+      accepted: Promise.resolve({ ok: false, error: "Synthetic refusal" }),
+      settled: Promise.resolve({ status: "failed", executionStarted: false, delivered: false }),
+      cancel: () => false,
+    });
+    const sentKeys = new Set<string>();
+    const notices: { text: string }[] = [];
+    const sendNotice = vi.fn<GatewayLifecycleRuntime["sendNotice"]>(async (notice) => {
+      if (!sentKeys.has(notice.idempotencyKey)) {
+        sentKeys.add(notice.idempotencyKey);
+        notices.push(notice);
+      }
+      return { suppressed: false };
+    });
+    const unexpected = vi.fn(async () => {
+      throw new Error("Unexpected model dispatch");
+    });
+    const lifecycleRuntime = {
+      dispatchSessionMethod: unexpected,
+      dispatchAgent: unexpected,
+      waitForAgent: unexpected,
+      sendNotice,
+    };
+    const release = registerGatewayLifecycleRuntime(lifecycleRuntime);
+    const restart = async () => {
+      const warn = vi.fn();
+      const context = Object.assign(
+        createContext([], () => cfg),
+        { lifecycleRuntime },
+      );
+      await resumeMarkedSessions({ context, signal, log: { warn } });
+      const skipped = warn.mock.calls
+        .map(([line]) => String(line))
+        .filter((line) => line.startsWith("Skipped restart resume for"));
+      expect(skipped).toEqual([expect.stringContaining('"admissionStage":')]);
+    };
+    const transcript = async () =>
+      JSON.stringify(await loadSessionTranscriptEvents({ ...target, sessionId: "refusal-note" }));
+    try {
+      await run({ restart, interrupt, notices, transcript });
+    } finally {
+      release();
+      enqueue.mockRestore();
+    }
+  });
+}
+
+it.for([
+  { name: "the requester's direct chat", sessionKey: MAIN, source: owner, notices: [NOTE] },
+  {
+    name: "a shared session whose route points to another person",
+    sessionKey: MAIN,
+    source: owner,
+    route: { to: "user:111" },
+    notices: [],
+  },
+  {
+    name: "a shared session whose route points to a linked requester's group",
+    sessionKey: MAIN,
+    source: "linked" as const,
+    route: { to: "channel:123" },
+    notices: [],
+  },
+  {
+    name: "a requester in a group's own session",
+    sessionKey: "agent:main:discord:channel:123",
+    source: owner,
+    route: { to: "channel:123" },
+    notices: [NOTE],
+  },
+  {
+    name: "a linked requester's chat",
+    sessionKey: MAIN,
+    source: "linked" as const,
+    notices: [NOTE],
+  },
+  {
+    name: "a requester whose link was removed",
+    sessionKey: MAIN,
+    source: "unlinked" as const,
+    notices: [],
+  },
+  {
+    name: "the requester's thread",
+    sessionKey: MAIN,
+    source: owner,
+    route: { threadId: "77" },
+    notices: [NOTE],
+  },
+  {
+    name: "a route moved to another account",
+    sessionKey: MAIN,
+    source: owner,
+    route: { accountId: "work" },
+    notices: [],
+  },
+  {
+    name: "a requester whose route names no account",
+    sessionKey: MAIN,
+    source: owner,
+    route: { accountId: undefined },
+    defaultAccount: "work",
+    notices: [],
+  },
+  {
+    name: "a direct chat without a saved requester whose route names no account",
+    sessionKey: "agent:main:discord:default:direct:999",
+    source: none,
+    route: { accountId: undefined },
+    defaultAccount: "work",
+    notices: [],
+  },
+  {
+    name: "a route moved to another channel",
+    sessionKey: MAIN,
+    source: owner,
+    route: { channel: "telegram", to: "telegram:999" },
+    notices: [],
+  },
+  {
+    name: "a direct chat without a saved requester",
+    sessionKey: "agent:main:discord:direct:999",
+    source: none,
+    route: { to: "user:999" },
+    notices: [NOTE],
+  },
+  {
+    name: "a requester in a group's session whose route points to another group",
+    sessionKey: "agent:main:discord:channel:123",
+    source: owner,
+    route: { to: "channel:456" },
+    notices: [],
+  },
+  {
+    name: "a linked name's direct chat whose route points to the requester",
+    sessionKey: "agent:main:discord:direct:alex",
+    source: owner,
+    notices: [NOTE],
+  },
+  {
+    name: "a linked name's direct chat whose route points to another linked account",
+    sessionKey: "agent:main:discord:direct:alex",
+    source: owner,
+    route: { to: "user:111" },
+    notices: [],
+  },
+  {
+    name: "a group's own session without a saved requester",
+    sessionKey: "agent:main:discord:channel:123",
+    source: none,
+    route: { to: "channel:123" },
+    notices: [NOTE],
+  },
+  {
+    name: "a chat whose id is stored in upper case",
+    sessionKey: "agent:main:slack:channel:c123",
+    source: none,
+    route: { channel: "slack", to: "channel:C123" },
+    notices: [NOTE],
+  },
+  {
+    name: "a group's own session whose route points to another group",
+    sessionKey: "agent:main:discord:channel:123",
+    source: none,
+    route: { to: "channel:456" },
+    notices: [],
+  },
+  {
+    name: "a direct chat whose route points to another person",
+    sessionKey: "agent:main:discord:direct:999",
+    source: none,
+    route: { to: "user:555" },
+    notices: [],
+  },
+  {
+    name: "a direct chat stored under a linked name",
+    sessionKey: "agent:main:discord:direct:alex",
+    source: none,
+    route: { to: "user:999" },
+    notices: [],
+  },
+  {
+    name: "a direct chat moved to another account without a saved requester",
+    sessionKey: "agent:main:discord:default:direct:999",
+    source: none,
+    route: { to: "user:999", accountId: "work" },
+    notices: [],
+  },
+  {
+    name: "a shared main session without a saved requester",
+    sessionKey: MAIN,
+    source: none,
+    entry: { chatType: "direct" as const },
+    notices: [],
+  },
+  {
+    name: "a person's session shared by several channels",
+    sessionKey: "agent:main:direct:999",
+    source: none,
+    notices: [],
+  },
+  { name: "no outside chat", sessionKey: MAIN, source: owner, external: false, notices: [] },
+  {
+    name: "a chat with sending turned off",
+    sessionKey: MAIN,
+    source: owner,
+    entry: { sendPolicy: "deny" as const },
+    notices: [],
+  },
+  {
+    name: "a chat already told about a shell command",
+    sessionKey: MAIN,
+    source: { kind: "channel-owner" as const, sender: { ...person, senderId: "111" } },
+    shell: true,
+    notices: ["shell command"],
+  },
+])("sends the right restart notices for $name", ({ notices: expected, ...params }, { signal }) =>
+  withRefusedResume(
+    {
+      ...params,
+      entry: { activeWriterRunId: "interrupted", ...params.entry },
+      marker: { sourceRunId: "interrupted" },
+      signal,
+    },
+    async ({ restart, notices, transcript }) => {
+      await restart();
+      expect(await transcript()).toContain("Before retrying, check whether earlier actions");
+      expect(notices).toEqual(
+        expected.map((text) => expect.objectContaining({ text: expect.stringContaining(text) })),
+      );
+    },
+  ),
+);
+
+it("sends one note per refused turn when shutdown saved no run id", ({ signal }) =>
+  withRefusedResume(
+    { sessionKey: MAIN, source: owner, entry: { lastRunId: "first-turn" }, signal },
+    async ({ restart, interrupt, notices }) => {
+      await restart();
+      await interrupt();
+      await restart();
+      expect(notices).toHaveLength(1);
+      await interrupt({ lastRunId: "second-turn" });
+      await restart();
+      expect(notices).toHaveLength(2);
+    },
+  ));

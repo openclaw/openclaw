@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 import { createRoot } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { MockWebSocket, wsInstances } from "../../api/gateway-socket.test-support.ts";
+import { HealthRespondingWebSocket, wsInstances } from "../../api/gateway-socket.test-support.ts";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import * as deviceIdentity from "../../lib/nodes/index.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createModelSetupDetectRequest, createModelSetupVerifyRequest } from "./rpc.ts";
 
@@ -14,7 +15,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   wsInstances.length = 0;
   vi.stubGlobal("localStorage", createStorageMock());
-  vi.stubGlobal("WebSocket", MockWebSocket);
+  vi.stubGlobal("WebSocket", HealthRespondingWebSocket);
   vi.spyOn(deviceIdentity, "loadOrCreateDeviceIdentity").mockResolvedValue({
     deviceId: "test-device",
     privateKey: "test-private-key", // pragma: allowlist secret
@@ -23,11 +24,7 @@ beforeEach(() => {
   vi.spyOn(deviceIdentity, "signDevicePayload").mockResolvedValue("test-signature");
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ realTimers: true, unstubGlobals: true });
 
 it.each([
   { outcome: "reply", modelTarget: "utility" },
@@ -78,7 +75,6 @@ it.each([
           socket.emitMessage({ type: "event", event: "tick", seq: ++tick, payload: {} });
         }
       };
-      // A healthy model may still be executing inside the Gateway's 90-second probe.
       await advanceHealthy(45_000);
       expect(client.connected).toBe(true);
       expect(settled).not.toHaveBeenCalled();
@@ -115,7 +111,11 @@ it.each(["disconnected", "owner-rejected"])(
     const client = { request: () => response.promise } as unknown as GatewayBrowserClient;
     const runDetection = createRoot((dispose) => {
       stop = dispose;
-      return createModelSetupDetectRequest({ getHello: () => null, onComplete });
+      return createModelSetupDetectRequest({
+        getHello: () => null,
+        onOptions: () => {},
+        onComplete,
+      });
     });
     const running = runDetection([client, "main", {}]);
     if (reason === "disconnected") {

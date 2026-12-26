@@ -112,7 +112,6 @@ it.each(["admission", "writer", "existing table admission"] as const)(
     vector.drop(index);
     vector.create(index, 4);
     vector.write(index, [{ id: "after", embedding: [0, 1, 0, 0] }]);
-    // Admission reports incompatible dimensions; only the memory owner may rebuild derived data.
     expect(() => admit()).toThrow("rebuild the derived memory index");
     const rebuilt = admit(4);
     const exists = rebuilt.vector!.prepareExists(rebuilt.vectors.chunks!);

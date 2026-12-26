@@ -43,9 +43,9 @@ export function WhatsAppCard(props: {
     const value = status();
     return [
       booleanFact("configured", configured()),
-      booleanFact("linked", value?.linked === true),
-      booleanFact("running", value?.running === true),
-      booleanFact("connected", value?.connected === true),
+      booleanFact("linked", value?.linked),
+      booleanFact("running", value?.running),
+      booleanFact("connected", value?.connected),
       {
         key: "lastConnect",
         label: t("common.lastConnect"),
@@ -85,19 +85,23 @@ export function WhatsAppCard(props: {
       }
     })();
     void setCompletion(pending);
-    // The current receipt renders failures; superseded or disposed work still needs a consumer.
     void pending.catch(() => undefined);
   }
   async function logout() {
     const account = props.context.login!.captureLogout();
+    if (!account) {
+      return;
+    }
+    const name = props.snapshot.accounts.find((row) => row.accountId === account.accountId)?.name;
     if (
-      account &&
-      (await props.context.confirm!({
-        title: t("channels.whatsapp.logoutConfirmTitle", { accountId: account.accountId }),
+      await props.context.confirm!({
+        title: name
+          ? t("channels.whatsapp.logoutNamedTitle", { name })
+          : t("channels.whatsapp.logoutConfirmTitle", { accountId: account.accountId }),
         message: t("channels.whatsapp.logoutConfirmMessage", { accountId: account.accountId }),
         confirmLabel: t("common.logout"),
         danger: true,
-      }))
+      })
     ) {
       await account.logout();
     }
@@ -122,13 +126,14 @@ export function WhatsAppCard(props: {
         {(error) => <ErrorCallout error={error()} />}
       </Show>
       <div class="settings-group">
-        <div class="settings-row">
+        <div class="settings-row" id="plugin.whatsapp.linkedPhone">
           <div class="settings-row__text">
-            <span class="settings-row__title">
+            <span class="settings-row__title" id="plugin.whatsapp.linkedPhone-title">
               {phone() ? t("channels.whatsapp.phoneNumber") : t("common.linked")}
             </span>
             <span class="settings-row__desc">
-              {phone() ?? t(linked() ? "common.yes" : "common.no")}
+              {phone() ??
+                (status()?.linked == null ? null : t(linked() ? "common.yes" : "common.no"))}
             </span>
           </div>
           <div class="settings-row__control">
@@ -159,7 +164,7 @@ export function WhatsAppCard(props: {
         </div>
         <Show when={login()?.message}>
           {(message) => (
-            <div class="settings-row" role="status">
+            <div class="settings-row" role="status" data-settings-info>
               <div class="settings-row__text">
                 <span class="settings-row__desc">{message()}</span>
               </div>
@@ -168,20 +173,14 @@ export function WhatsAppCard(props: {
         </Show>
         <Show when={login()?.qrDataUrl}>
           {(qr) => (
-            <div class="settings-row settings-row--stacked">
+            <div class="settings-row settings-row--stacked" data-settings-info>
               <div class="qr-wrap">
                 <img src={qr()} alt={t("channels.setup.whatsappQrAlt")} />
               </div>
-              <div class="settings-row__control">
-                <button
-                  type="button"
-                  class="btn primary"
-                  disabled={login()?.busy}
-                  onClick={() => run(() => props.context.login!.wait())}
-                >
-                  {t("common.waitForScan")}
-                </button>
-              </div>
+              {}
+              <span class="settings-row__desc" role="status">
+                {t("channels.whatsapp.waitingForScan")}
+              </span>
             </div>
           )}
         </Show>
@@ -192,8 +191,11 @@ export function WhatsAppCard(props: {
           config = node;
         }}
       />
-      <details class="settings-group settings-disclosure">
-        <summary class="settings-row settings-row--nav settings-disclosure__summary">
+      <details class="settings-group settings-disclosure" hidden={facts().length === 0}>
+        <summary
+          class="settings-row settings-row--nav settings-disclosure__summary"
+          data-settings-info
+        >
           <div class="settings-row__text">
             <span class="settings-row__title">{t("common.details")}</span>
           </div>
