@@ -27,6 +27,7 @@ import {
 import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
 import {
   sidebarPinnedSessionRows,
+  isSidebarSectionCollapsed,
   sidebarSessionPagination,
   isListedInPinnedSection,
   type SidebarPinZone,
@@ -692,9 +693,10 @@ export class SidebarSessionProjection {
         (!section.id.startsWith("agent:") &&
           section.id !== soloOwnerSectionId &&
           (section.id !== "ungrouped" || ungroupedHasPeerHeader));
-      const collapsed =
-        (renderHeader || section.id.startsWith("agent:")) &&
-        input.collapsedSections.has(section.id);
+      const collapsed = isSidebarSectionCollapsed(
+        { id: section.id, renderHeader },
+        input.collapsedSections,
+      );
       const initialCount = Math.min(totalRowCount, initialLimit);
       let hiddenIncognitoCount = 0;
       if (!collapsed) {

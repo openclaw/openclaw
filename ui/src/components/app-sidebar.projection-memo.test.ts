@@ -1331,6 +1331,56 @@ describe("sidebar projection memo", () => {
     },
   );
 
+  it("continues a disclosure the cached rows filled when the live window is smaller", async () => {
+    const rows = Array.from({ length: 40 }, (_, index) =>
+      session(`row-${index}`, { updatedAt: 40 - index }),
+    );
+    const mounted = await mount(rows.slice(0, 20));
+    const { sidebar, sessions } = mounted;
+    const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 20 };
+    sessions.publishList({ result: first });
+    sessions.refresh.mockImplementation(async (options) => {
+      if (options?.offset) {
+        sessions.publishList({
+          result: { ...first, sessions: rows, count: 40, nextOffset: null, hasMore: false },
+        });
+      }
+    });
+    const owner = await restoreCachedRows(
+      mounted,
+      rows,
+      { totalRowCount: 40, visibleRowCount: 0, visibleLimit: 15, collapsedVisibleRowCount: 15 },
+      "category",
+    );
+    const shown = () => sidebar.querySelectorAll(".sidebar-recent-session").length;
+    expect(shown()).toBe(15);
+    owner.setVisibleSessionLimit("ungrouped", 30);
+    await settleLitElement(sidebar);
+    expect(shown()).toBe(30);
+
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await vi.waitFor(() => expect(sessions.refresh).toHaveBeenCalled());
+    await vi.waitFor(() => expect(shown()).toBe(30));
+  });
+
+  it("collapses cached rows of a headerless Other despite a saved collapse", async () => {
+    const rows = Array.from({ length: 45 }, (_, index) => session(`row-${index}`));
+    const mounted = await mount(rows);
+    const { sidebar } = mounted;
+    const owner = await restoreCachedRows(
+      mounted,
+      rows,
+      { totalRowCount: 45, visibleRowCount: 45, visibleLimit: 45, collapsedVisibleRowCount: 15 },
+      "category",
+    );
+    owner.sessionOrganizer.collapsedSessionSections = new Set(["ungrouped"]);
+    owner.resetVisibleSessionLimit("ungrouped");
+    await settleLitElement(sidebar);
+    expect(owner.sidebarSnapshot).not.toBeNull();
+    expect(sidebar.querySelectorAll(".sidebar-recent-session")).toHaveLength(15);
+  });
+
   it.each([
     { savedGrouping: "none", grouping: "none", limit: undefined, expected: 45 },
     { savedGrouping: "none", grouping: "category", limit: undefined, expected: 15 },

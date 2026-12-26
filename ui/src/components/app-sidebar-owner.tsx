@@ -140,10 +140,11 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const savedGrouping = snapshot.grouping;
     const requestedSections = new Set(
       snapshot.mode === "chip" && savedGrouping
-        ? this.zonedVisibleSections([])
-            .sections.filter(({ id, visibleRowCount }) => {
-              const key = sidebarSessionPagination(savedGrouping, id).key;
-              return (this.sessionData.visibleSessionLimits.get(key) ?? 0) > visibleRowCount;
+        ? snapshot.sections
+            .filter(({ id }) => {
+              // Cached rows may fill an expansion that the first live window cannot.
+              const { key, initialLimit } = sidebarSessionPagination(savedGrouping, id);
+              return (this.sessionData.visibleSessionLimits.get(key) ?? 0) > initialLimit;
             })
             .map(({ id }) => id)
         : [],

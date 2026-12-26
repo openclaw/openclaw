@@ -380,6 +380,16 @@ export type SidebarSessionPatch = Pick<
 
 export const SIDEBAR_SESSION_PAGE_SIZE = 15;
 
+/** A section without a header ignores a saved collapse, because nothing on it could undo that. */
+export function isSidebarSectionCollapsed(
+  section: { id: string; renderHeader: boolean },
+  collapsedSections: ReadonlySet<string>,
+): boolean {
+  return (
+    (section.renderHeader || section.id.startsWith("agent:")) && collapsedSections.has(section.id)
+  );
+}
+
 export function sidebarSessionPagination(grouping: SidebarSessionsGrouping, sectionId: string) {
   return {
     initialLimit: grouping === "none" && sectionId === "ungrouped" ? 30 : SIDEBAR_SESSION_PAGE_SIZE,

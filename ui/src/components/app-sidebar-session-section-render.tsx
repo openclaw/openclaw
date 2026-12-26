@@ -15,6 +15,7 @@ import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-rend
 import { renderSidebarSessionSectionHeader as SessionSectionHeader } from "./app-sidebar-session-section-header.tsx";
 import {
   canWriteSidebarGroups,
+  isSidebarSectionCollapsed,
   rowDemandsVisibility,
   RowVisibilityReason,
   type SidebarRecentSession,
@@ -51,10 +52,8 @@ function SessionSection(params: {
   const displayRows = createMemo((previous: readonly SidebarRecentSession[] | undefined) =>
     orderWhileRenaming(directRows(), previous, renameScope.editing),
   );
-  const collapsed = createMemo(
-    () =>
-      (section().renderHeader || section().id.startsWith("agent:")) &&
-      host().collapsedSessionSections.has(section().id),
+  const collapsed = createMemo(() =>
+    isSidebarSectionCollapsed(section(), host().collapsedSessionSections),
   );
   const sessionWindow = createSidebarSessionWindow(displayRows, host, () => !collapsed());
   const toggle = () => host().toggleSection(section().id);

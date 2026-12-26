@@ -46,6 +46,7 @@ import { sidebarPluginTabs } from "./app-sidebar-nav-menus.tsx";
 import type { SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import { isSidebarSessionChild } from "./app-sidebar-session-parent.ts";
 import {
+  isSidebarSectionCollapsed,
   SIDEBAR_SESSION_NO_ATTENTION,
   type SidebarRecentSession,
   type SidebarSessionSortMode,
@@ -367,7 +368,7 @@ export function pageSnapshotNavigation(
     // Older snapshots can hold a Coding section, which has no paging controls.
     if (
       section.id === "work" ||
-      collapsedSections.has(section.id) ||
+      isSidebarSectionCollapsed(section, collapsedSections) ||
       (section.visibleRowCount > 0 && limit === undefined)
     ) {
       return section;
