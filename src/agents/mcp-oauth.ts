@@ -18,6 +18,7 @@ import {
 import {
   configuredMcpOAuthClient,
   createMcpOAuthClientProvider,
+  isMcpOAuthDiscoveryStateForClient,
   McpOAuthClientConfigError,
   type McpOAuthConfig,
   type McpOAuthLoginLifecycle,
@@ -467,6 +468,12 @@ export async function startMcpOAuthAuthorization(
         return { status: "authorized" };
       }
       const pendingChallenge = store.pendingAuthorizationChallenge;
+      const staleResourceMetadataUrl =
+        client &&
+        !isMcpOAuthDiscoveryStateForClient(store.discoveryState, client) &&
+        store.discoveryState?.resourceMetadataUrl
+          ? new URL(store.discoveryState.resourceMetadataUrl)
+          : undefined;
       const configuredRedirectUrl =
         normalizeOptionalString(opts.redirectUrl) ??
         normalizeOptionalString(config.oauth?.redirectUrl) ??
@@ -487,7 +494,7 @@ export async function startMcpOAuthAuthorization(
         allowCallbackRelay: opts.allowCallbackRelay,
         resourceMetadataUrl: pendingChallenge?.resourceMetadataUrl
           ? new URL(pendingChallenge.resourceMetadataUrl)
-          : undefined,
+          : staleResourceMetadataUrl,
         scope: normalizeOptionalString(pendingChallenge?.scope),
         suppressStoredTokens:
           pendingChallenge?.requiresAuthorization === true ||

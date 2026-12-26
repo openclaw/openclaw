@@ -107,24 +107,32 @@ function sendOAuthJson(response: ServerResponse, body: unknown, status = 200): v
 async function startAuthorizationServer(inject?: {
   authorizeQuery?: string;
   registerError?: string;
+  issuerPath?: string;
+  resourceMetadataPath?: string;
 }) {
   const registrations: unknown[] = [];
+  const tokenRequests: URLSearchParams[] = [];
+  const issuerPath = inject?.issuerPath ?? "";
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
-    const url = new URL(request.url ?? "/", issuer);
-    if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+    const url = new URL(request.url ?? "/", origin);
+    if (
+      inject?.resourceMetadataPath
+        ? url.pathname === inject.resourceMetadataPath
+        : url.pathname.startsWith("/.well-known/oauth-protected-resource")
+    ) {
       return sendOAuthJson(response, {
-        resource: `${issuer}/mcp`,
+        resource: `${origin}/mcp`,
         authorization_servers: [issuer],
       });
     }
-    if (url.pathname === "/.well-known/oauth-authorization-server") {
+    if (url.pathname === `/.well-known/oauth-authorization-server${issuerPath}`) {
       return sendOAuthJson(response, {
         issuer,
         authorization_endpoint: inject?.authorizeQuery
-          ? `${issuer}/authorize?note=${encodeURIComponent(inject.authorizeQuery)}`
-          : `${issuer}/authorize`,
-        token_endpoint: `${issuer}/token`,
-        registration_endpoint: `${issuer}/register`,
+          ? `${origin}/authorize?note=${encodeURIComponent(inject.authorizeQuery)}`
+          : `${origin}/authorize`,
+        token_endpoint: `${origin}/token`,
+        registration_endpoint: `${origin}/register`,
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code", "refresh_token"],
         token_endpoint_auth_methods_supported: ["none"],
@@ -145,6 +153,7 @@ async function startAuthorizationServer(inject?: {
     }
     if (url.pathname === "/token" && request.method === "POST") {
       const form = new URLSearchParams(await readOAuthBody(request));
+      tokenRequests.push(form);
       const challenge = createHash("sha256")
         .update(form.get("code_verifier") ?? "")
         .digest("base64url");
@@ -171,10 +180,13 @@ async function startAuthorizationServer(inject?: {
   });
   const address = server.address();
   assert(address && typeof address !== "string");
-  const issuer = `http://127.0.0.1:${address.port}`;
+  const origin = `http://127.0.0.1:${address.port}`;
+  const issuer = `${origin}${issuerPath}`;
   return {
+    origin,
     issuer,
     registrations,
+    tokenRequests,
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
@@ -940,6 +952,75 @@ describe("MCP OAuth provider", () => {
     });
     await completeMcpOAuthAuthorization(REMOTE_IDENTITY, config, { code: "code-123" });
     await expect(resolveRemoteToken({ config: oauth })).resolves.toBe("own-access");
+  });
+
+  itWithHome("signs in at the new issuer after an offline issuer change", async () => {
+    const { auth: realAuth } = await vi.importActual<typeof import("@modelcontextprotocol/client")>(
+      "@modelcontextprotocol/client",
+    );
+    authMock.mockImplementation(realAuth);
+    const resourceMetadataPath = "/metadata/resource";
+    const fixture = await startAuthorizationServer({ issuerPath: "/new", resourceMetadataPath });
+    try {
+      const identity = operatorMcpOAuthIdentity("fixture", `${fixture.origin}/mcp`);
+      const previous = registeredClient("registered-app", `${fixture.origin}/old`);
+      seedMcpOAuthStoreForTest(identity.storeKey, {
+        preRegisteredClient: true,
+        clientInformation: { client_id: previous.clientId, issuer: previous.issuer },
+        tokens: { ...makeTokens("old-access", "old-refresh"), issuer: previous.issuer },
+        tokenExpiresAt: Date.now() - 1_000,
+        tokensAuthorizationServerUrl: previous.issuer,
+        discoveryState: {
+          authorizationServerUrl: previous.issuer,
+          resourceMetadataUrl: `${fixture.origin}${resourceMetadataPath}`,
+          authorizationServerMetadata: {
+            issuer: previous.issuer,
+            authorization_endpoint: `${previous.issuer}/authorize`,
+            token_endpoint: `${previous.issuer}/token`,
+            response_types_supported: ["code"],
+          },
+        },
+      });
+      const configFor = (issuer: string) => ({
+        ...resolvedOAuthConfig(identity),
+        oauth: registeredClient("registered-app", issuer),
+      });
+      const current = configFor(fixture.issuer);
+      const wrong = configFor(`${fixture.origin}/wrong`);
+
+      await expect(resolveToken({ identity, config: current.oauth })).rejects.toThrow(
+        "requires OAuth authorization",
+      );
+
+      const started = await startMcpOAuthAuthorization(identity, current, {});
+      assert(started.status === "redirect", "expected MCP OAuth redirect");
+      expect(new URL(started.authorizationUrl).pathname).toBe("/authorize");
+      const code = authorizationCode(started.authorizationUrl);
+      await expect(completeMcpOAuthAuthorization(identity, wrong, { code })).rejects.toThrow(
+        "Missing MCP OAuth authorization session",
+      );
+      expect(fixture.tokenRequests).toEqual([]);
+
+      await completeMcpOAuthAuthorization(identity, current, { code });
+      expect(fixture.tokenRequests.map((form) => form.get("grant_type"))).toEqual([
+        "authorization_code",
+      ]);
+      expect(await readStoreFor(identity.storeKey)).toMatchObject({
+        clientInformation: { client_id: "registered-app", issuer: fixture.issuer },
+        tokens: { issuer: fixture.issuer },
+        discoveryState: { authorizationServerMetadata: { issuer: fixture.issuer } },
+      });
+      expect(fixture.registrations).toEqual([]);
+
+      await expect(startMcpOAuthAuthorization(identity, wrong, {})).rejects.toThrow(
+        "the discovered issuer does not match the configured OAuth issuer",
+      );
+      expect(fixture.tokenRequests.map((form) => form.get("grant_type"))).toEqual([
+        "authorization_code",
+      ]);
+    } finally {
+      await fixture.close();
+    }
   });
 
   itWithHome("keeps saved sign-ins for plugin servers that declare their own client", async () => {

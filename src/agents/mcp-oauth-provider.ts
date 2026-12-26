@@ -108,6 +108,15 @@ function canReuseStoredTokens(store: McpOAuthStore): boolean {
   );
 }
 
+export function isMcpOAuthDiscoveryStateForClient(
+  discoveryState: McpOAuthStore["discoveryState"],
+  client: McpOAuthClientBinding,
+): boolean {
+  const cachedIssuer =
+    discoveryState?.authorizationServerMetadata?.issuer ?? discoveryState?.authorizationServerUrl;
+  return cachedIssuer === client.issuer;
+}
+
 function resolveOAuthRedirectUrl(config: McpOAuthConfig, store: McpOAuthStore = {}): string {
   return (
     normalizeOptionalString(config.redirectUrl) ??
@@ -437,6 +446,12 @@ export async function createMcpOAuthClientProvider(params: {
     async discoveryState() {
       const store = await readStore();
       params.login?.assertCurrent();
+      if (
+        configuredClient &&
+        !isMcpOAuthDiscoveryStateForClient(store.discoveryState, configuredClient)
+      ) {
+        return undefined;
+      }
       return store.discoveryState;
     },
   };
