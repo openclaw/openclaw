@@ -1,5 +1,7 @@
 package ai.openclaw.wear
 
+import ai.openclaw.wear.shared.WearRealtimeTalkEntry
+import ai.openclaw.wear.shared.WearRealtimeTalkRole
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import android.graphics.Bitmap
@@ -88,7 +90,60 @@ class WearVoiceLayoutTest {
     val permissionRequired: Boolean = false,
     val settingsRequired: Boolean = false,
     val label: Int? = null,
+    val remoteError: String? = null,
+    val conversation: List<WearRealtimeTalkEntry> = emptyList(),
   )
+
+  private fun startFailures() =
+    listOf(
+      Scenario("phone-talk-active", status = WearRealtimeTalkStatus.ERROR, remoteError = "Stop Talk on your phone."),
+      Scenario(
+        "provider-setup",
+        status = WearRealtimeTalkStatus.ERROR,
+        remoteError = "Set up a Talk provider on the Gateway.",
+        conversation = List(6) { WearRealtimeTalkEntry("reply-$it", WearRealtimeTalkRole.ASSISTANT, "Earlier reply $it") },
+      ),
+      Scenario("phone-unavailable", status = WearRealtimeTalkStatus.ERROR, remoteError = RuntimeEnvironment.getApplication().getString(R.string.phone_unavailable)),
+      Scenario("start-error", status = WearRealtimeTalkStatus.ERROR, remoteError = "", label = R.string.real_time_audio_failed),
+    )
+
+  @Test
+  @Config(qualifiers = "en-rUS-w192dp-h192dp-round-mdpi")
+  fun threadShowsLiveStartRecoveryAboveTheMicrophone() {
+    val app = RuntimeEnvironment.getApplication()
+    val originalScale = Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+    Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+    try {
+      render()
+      centerVoiceTarget(hasText(app.getString(R.string.thread)))
+      val thread = threadTarget().fetchSemanticsNode().boundsInRoot
+      compose.onRoot().performTouchInput { doubleClick(thread.center) }
+      compose.mainClock.advanceTimeBy(600)
+      threadTarget().assertDoesNotExist()
+      val mic = compose.onNodeWithContentDescription(app.getString(R.string.talk))
+      for (failure in startFailures()) {
+        val idle = Scenario("idle", conversation = failure.conversation)
+        compose.runOnIdle { scenario.value = idle }
+        val before = liveClicks
+        mic.performClick()
+        compose.runOnIdle {
+          assertEquals(before + 1, liveClicks)
+          scenario.value = failure
+        }
+        val key = "en-192-1.0-thread-${failure.name}"
+        capture(key)
+        val label = failure.label?.let { app.getString(it) } ?: checkNotNull(failure.remoteError)
+        val errors = textErrors(key, label)
+        assertTrue(errors.joinToString("; "), errors.isEmpty())
+        val feedback = compose.onNodeWithText(label).fetchSemanticsNode().boundsInRoot
+        assertTrue("Thread feedback must not cover the microphone", feedback.bottom <= mic.fetchSemanticsNode().boundsInRoot.top)
+        compose.runOnIdle { scenario.value = idle }
+        compose.onNodeWithText(label).assertDoesNotExist()
+      }
+    } finally {
+      Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, originalScale)
+    }
+  }
 
   @Test
   @Config(qualifiers = "en-rUS-w192dp-h192dp-round-mdpi")
@@ -356,7 +411,7 @@ class WearVoiceLayoutTest {
           Scenario("audio-error-active", active = true, audioFailure = WearTalkAudioFailure.AUDIO, label = R.string.real_time_audio_failed),
           Scenario("microphone-retry", permissionRequired = true, label = R.string.microphone_permission_required),
           Scenario("microphone-settings", permissionRequired = true, settingsRequired = true, label = R.string.microphone_permission_required),
-        )
+        ) + startFailures()
       for (scale in listOf(1f, 1.3f)) {
         for (next in cases) {
           compose.runOnIdle {
@@ -368,7 +423,7 @@ class WearVoiceLayoutTest {
           assertEquals(resources.configuration.screenWidthDp, root.size.width)
           assertEquals(root.size.width, root.size.height)
           assertTrue(resources.configuration.isScreenRound)
-          val label = next.label?.let { resources.getString(it) }
+          val label = next.label?.let { resources.getString(it) } ?: next.remoteError
           val status = label?.let { if (next.active) "$it · 0:00" else it }
           val texts =
             if (next.permissionRequired) {
@@ -498,7 +553,14 @@ class WearVoiceLayoutTest {
                 WearConversationSnapshot(
                   gatewayState = WearGatewayState.CONNECTED,
                   activeSessionId = "agent:fixture:chat",
-                  realtimeTalk = WearRealtimeTalkSnapshot(status = value.status, active = value.active),
+                  realtimeTalk =
+                    WearRealtimeTalkSnapshot(
+                      status = value.status,
+                      active = value.active,
+                      attemptId = value.remoteError?.let { "attempt-1" },
+                      statusText = value.remoteError.orEmpty(),
+                      conversation = value.conversation,
+                    ),
                 ),
               failure = null,
               loading = false,

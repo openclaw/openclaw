@@ -1,6 +1,11 @@
 package ai.openclaw.wear
 
+import ai.openclaw.wear.shared.WearEventType
+import ai.openclaw.wear.shared.WearRealtimeTalkCodec
+import ai.openclaw.wear.shared.WearRealtimeTalkEntry
+import ai.openclaw.wear.shared.WearRealtimeTalkRole
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import android.Manifest
 import android.content.Intent
 import android.media.AudioRecord
@@ -113,6 +118,212 @@ class WearTalkStartLifecycleTest {
     }
 
   @Test
+  fun refusedStartKeepsThePhoneRecoveryVisibleWithoutStartingCapture() = assertRefusedStart("action_rejected", "Stop Talk on your phone.", "Stop Talk on your phone.")
+
+  @Test
+  fun unexplainedStartFailureShowsTheGenericAudioErrorWithoutStartingCapture() = assertRefusedStart("rejected", "Real-Time Talk is unavailable", "")
+
+  @Test
+  fun legacyPhoneRefusalShowsTheGenericAudioError() = assertLegacyRefusal(ErrorOrder.AfterReply)
+
+  @Test
+  fun legacyErrorBeforeStartReplyDoesNotExposeDiagnostics() = assertLegacyRefusal(ErrorOrder.BeforeReply)
+
+  @Test
+  fun legacyErrorDuringStopCleanupDoesNotExposeDiagnostics() = assertLegacyRefusal(ErrorOrder.DuringStop)
+
+  private fun assertLegacyRefusal(order: ErrorOrder) = assertRefusedStart("action_rejected", "Real-Time Talk is unavailable", "", order, "Gateway request failed: relay unavailable")
+
+  @Test
+  fun providerErrorBeforeStartReplyKeepsTranslatedRecovery() = assertProviderRefusal(ErrorOrder.BeforeReply)
+
+  @Test
+  fun providerErrorAfterStartReplyKeepsTranslatedRecovery() = assertProviderRefusal(ErrorOrder.AfterReply)
+
+  private fun assertProviderRefusal(order: ErrorOrder) {
+    val recovery = "Richte einen Talk-Anbieter auf dem Gateway ein."
+    assertRefusedStart("action_rejected", recovery, recovery, order, recovery)
+  }
+
+  @Test
+  fun unavailablePhoneDoesNotShowTransportDiagnostics() = assertRefusedStart("unavailable", "Phone gateway request failed", "")
+
+  @Test
+  @Config(qualifiers = "de-rDE")
+  fun unreachablePhoneShowsLocalizedRecoveryAndOnlyRetryStartsCapture() =
+    withActivity { controller, vm ->
+      val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      val fixture = WearTalkTestFixture(controller.get(), client) { id -> WearRealtimeTalkSnapshot(attemptId = id, active = true) }
+      fixture.rpcReply.complete(Unit)
+      try {
+        fixture.channelOpenFailure = IllegalStateException("Audio channel transport failed")
+        vm.startRealtimeTalk()
+        idle()
+        assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+        assertEquals(controller.get().getString(R.string.phone_unavailable), vm.state.value.realtimeTalk.statusText)
+        assertFalse(vm.state.value.talkBusy)
+        assertEquals(0, CountingTalkStartAudioRecord.starts)
+
+        fixture.channelOpenFailure = null
+        vm.startRealtimeTalk()
+        idle()
+        assertTrue(vm.state.value.realtimeTalk.active)
+        assertTrue(client.isCapturing.value)
+        assertEquals(1, CountingTalkStartAudioRecord.starts)
+      } finally {
+        client.shutdown()
+      }
+    }
+
+  private enum class ErrorOrder { BeforeReply, DuringStop, AfterReply }
+
+  private fun assertRefusedStart(
+    code: String,
+    message: String,
+    expected: String,
+    order: ErrorOrder? = null,
+    eventText: String = "",
+  ) = withPendingStart { vm, fixture, attemptId, reply ->
+    fun deliverError(at: ErrorOrder) {
+      if (order != at) return
+      vm.receiveTalkError(attemptId, eventText)
+      if (at != ErrorOrder.AfterReply) {
+        assertFalse("a pending start must not display event text", vm.state.value.realtimeTalk.statusText == eventText)
+      }
+    }
+    deliverError(ErrorOrder.BeforeReply)
+    reply.resumeWith(Result.failure(WearProxyException(code, message)))
+    idle()
+    assertTrue("the phone received Stop for the failed attempt", fixture.rpcEntered.isCompleted)
+    deliverError(ErrorOrder.DuringStop)
+    fixture.rpcReply.complete(Unit)
+    idle()
+    deliverError(ErrorOrder.AfterReply)
+    assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+    assertEquals(expected, vm.state.value.realtimeTalk.statusText)
+    assertFalse(vm.state.value.talkBusy)
+    assertEquals(0, CountingTalkStartAudioRecord.starts)
+    assertEquals(1, fixture.channelCloses.get())
+  }
+
+  @Test
+  fun terminalErrorBeforeLateSuccessCannotStartCapture() =
+    assertStartDoesNotCapture { vm, id ->
+      vm.receiveTalkError(id, "Relay closed")
+      WearRealtimeTalkSnapshot(attemptId = id, active = true)
+    }
+
+  @Test
+  fun relayCloseBeforeLateSuccessShowsFailureWithoutCapture() =
+    assertStartDoesNotCapture { vm, id ->
+      vm.receiveTalkSnapshot(WearRealtimeTalkSnapshot(attemptId = id))
+      WearRealtimeTalkSnapshot(attemptId = id, active = true)
+    }
+
+  @Test
+  fun failedRetryKeepsPreviousThreadThroughConnecting() {
+    val previous = listOf(WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply"))
+    withPendingStart(WearRealtimeTalkSnapshot(status = WearRealtimeTalkStatus.ERROR, conversation = previous)) { vm, fixture, id, reply ->
+      vm.receiveTalkSnapshot(WearRealtimeTalkSnapshot(attemptId = id, active = true, status = WearRealtimeTalkStatus.CONNECTING))
+      val connecting = vm.state.value.realtimeTalk
+      fixture.rpcReply.complete(Unit)
+      reply.resumeWith(Result.failure(WearProxyException("rejected", "Real-Time Talk is unavailable")))
+      idle()
+      assertEquals(WearRealtimeTalkStatus.CONNECTING, connecting.status)
+      assertEquals(previous, connecting.conversation)
+      assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+      assertEquals(previous, vm.state.value.realtimeTalk.conversation)
+      assertEquals(0, CountingTalkStartAudioRecord.starts)
+    }
+  }
+
+  @Test
+  fun inactiveStartReplyCannotStartCapture() = assertStartDoesNotCapture { _, id -> WearRealtimeTalkSnapshot(attemptId = id) }
+
+  @Test
+  fun failedStartReplyCannotStartCapture() =
+    assertStartDoesNotCapture { _, id ->
+      WearRealtimeTalkSnapshot(attemptId = id, status = WearRealtimeTalkStatus.ERROR, statusText = "Relay closed")
+    }
+
+  @Test
+  fun activeErrorReplyCannotStartCapture() = assertStartDoesNotCapture { _, id -> WearRealtimeTalkSnapshot(attemptId = id, active = true, status = WearRealtimeTalkStatus.ERROR) }
+
+  @Test
+  fun anotherAttemptsReplyCannotStartCapture() = assertStartDoesNotCapture { _, _ -> WearRealtimeTalkSnapshot(attemptId = "other", active = true) }
+
+  private fun assertStartDoesNotCapture(snapshot: (WearViewModel, String) -> WearRealtimeTalkSnapshot) =
+    withPendingStart { vm, fixture, attemptId, reply ->
+      val response = snapshot(vm, attemptId)
+      fixture.rpcReply.complete(Unit)
+      reply.resume(response)
+      idle()
+      assertEquals(0, CountingTalkStartAudioRecord.starts)
+      assertTrue(fixture.rpcEntered.isCompleted)
+      assertEquals(1, fixture.channelCloses.get())
+      assertFalse(vm.state.value.talkBusy)
+      assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+      assertEquals("", vm.state.value.realtimeTalk.statusText)
+    }
+
+  @Test
+  fun errorAfterStartStopsCaptureWithoutShowingDiagnostics() =
+    withPendingStart { vm, fixture, attemptId, reply ->
+      fixture.rpcReply.complete(Unit)
+      reply.resume(WearRealtimeTalkSnapshot(attemptId = attemptId, active = true))
+      idle()
+      assertTrue(fixture.client.isCapturing.value)
+      vm.receiveTalkError(attemptId, "Relay closed")
+      assertFalse(fixture.client.isCapturing.value)
+      assertEquals(1, fixture.channelCloses.get())
+      assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+      assertEquals("", vm.state.value.realtimeTalk.statusText)
+    }
+
+  private fun withPendingStart(
+    initial: WearRealtimeTalkSnapshot = WearRealtimeTalkSnapshot(),
+    test: (WearViewModel, WearTalkTestFixture, String, Continuation<WearRealtimeTalkSnapshot>) -> Unit,
+  ) = withActivity(initial) { controller, vm ->
+    val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+    lateinit var reply: Continuation<WearRealtimeTalkSnapshot>
+    lateinit var attemptId: String
+    val fixture =
+      WearTalkTestFixture(controller.get(), client) { id ->
+        attemptId = id
+        suspendCoroutine { reply = it }
+      }
+    try {
+      (vm.talkTestField("eventSourceTracker") as WearEventSourceTracker).adopt("phone-a")
+      (vm.talkTestField("eventSequenceTracker") as WearEventSequenceTracker).adoptSnapshot(null, 0L)
+      vm.startRealtimeTalk()
+      idle()
+      assertTrue(vm.state.value.talkBusy)
+      test(vm, fixture, attemptId, reply)
+    } finally {
+      fixture.rpcReply.complete(Unit)
+      client.shutdown()
+    }
+  }
+
+  private fun WearViewModel.receiveTalkError(
+    attemptId: String,
+    message: String,
+  ) = receiveTalkSnapshot(WearRealtimeTalkSnapshot(attemptId = attemptId, status = WearRealtimeTalkStatus.ERROR, statusText = message))
+
+  private fun WearViewModel.receiveTalkSnapshot(snapshot: WearRealtimeTalkSnapshot) {
+    callTalkTestMethod(
+      "handleEvent",
+      WearInboundEvent(
+        sourceNodeId = "phone-a",
+        sequence = 1L,
+        event = WearEventType.Talk,
+        payload = WearRealtimeTalkCodec.encode(snapshot),
+      ),
+    )
+    idle()
+  }
+
+  @Test
   fun completedStartRemainsActiveOnPauseAndStopsOnStop() =
     withActivity { controller, vm ->
       val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
@@ -148,7 +359,10 @@ class WearTalkStartLifecycleTest {
       }
     }
 
-  private fun withActivity(test: (ActivityController<MainActivity>, WearViewModel) -> Unit) {
+  private fun withActivity(
+    initial: WearRealtimeTalkSnapshot = WearRealtimeTalkSnapshot(),
+    test: (ActivityController<MainActivity>, WearViewModel) -> Unit,
+  ) {
     val app = RuntimeEnvironment.getApplication() as WearApplication
     val scale = Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
     Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
@@ -162,7 +376,14 @@ class WearTalkStartLifecycleTest {
       (vm.talkTestField("loadJob") as? Job)?.cancel()
       @Suppress("UNCHECKED_CAST")
       val state = vm.talkTestField("mutableState") as kotlinx.coroutines.flow.MutableStateFlow<WearUiState>
-      state.value = WearUiState(loading = false, connected = true, phoneNodeId = "phone-a", selectedSession = WearSession("agent:main:proof", "Proof", null, false, "phone-a"))
+      state.value =
+        WearUiState(
+          loading = false,
+          connected = true,
+          phoneNodeId = "phone-a",
+          selectedSession = WearSession("agent:main:proof", "Proof", null, false, "phone-a"),
+          realtimeTalk = initial,
+        )
       val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
       (client.talkTestField("scope") as CoroutineScope).cancel()
       // Audio workers do not race lifecycle assertions; real startCapture still owns AudioRecord.

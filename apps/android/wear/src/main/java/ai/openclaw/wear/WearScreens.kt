@@ -787,10 +787,15 @@ private fun ThreadVoiceMode(
   val liveVoiceDescription = stringResource(R.string.talk)
   val liveClickLabel = stringResource(if (realtimeActive) R.string.stop_speaking else R.string.speak_to_agent)
   val visibleConversation = voice.realtimeTalk.conversation.takeLast(VISIBLE_REALTIME_ENTRY_COUNT)
+  val startFailure = if (voice.hasStartFailure) voice.liveErrorLabel() else null
   val contentRevision = wearThreadContentRevision(visibleConversation, thinking)
   val latestAnchorIndex = wearThreadLatestAnchorIndex(visibleConversation.size, thinking)
   val followState =
     rememberThreadFollowState(listState, contentRevision, latestAnchorIndex, realtimeActive = realtimeActive)
+
+  LaunchedEffect(startFailure) {
+    if (startFailure != null) listState.scrollToItem(visibleConversation.size)
+  }
 
   Box(modifier = Modifier.fillMaxSize()) {
     TransformingLazyColumn(
@@ -803,7 +808,7 @@ private fun ThreadVoiceMode(
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-      if (visibleConversation.isEmpty() && !thinking) {
+      if (visibleConversation.isEmpty() && !thinking && startFailure == null) {
         item {
           Text(
             text = stringResource(R.string.no_live_conversation),
@@ -826,7 +831,9 @@ private fun ThreadVoiceMode(
             )
           }
         }
-        if (thinking) {
+        if (startFailure != null) {
+          item { InlineError(startFailure) }
+        } else if (thinking) {
           item(key = "realtime-thinking") {
             WearThreadThinking()
           }

@@ -7,6 +7,7 @@ import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProtocolCodec
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import ai.openclaw.wear.shared.WearRpcMethod
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -814,6 +815,50 @@ class WearProxyControllerTest {
           .toBoolean(),
       )
     }
+
+  @Test
+  fun talkStartReturnsTheAttemptFailureInsteadOfAnAudioSession() =
+    runTest {
+      val reason = "Set up a Talk provider on the Gateway."
+      val response = rejectedTalkStart(reason)
+      assertEquals("action_rejected", response.error?.code)
+      assertEquals(reason, response.error?.message)
+    }
+
+  @Test
+  fun talkStartKeepsAnUnexplainedFailureGeneric() =
+    runTest {
+      for (reason in listOf(null, "")) {
+        val response = rejectedTalkStart(reason)
+        assertEquals("rejected", response.error?.code)
+        assertEquals("Real-Time Talk is unavailable", response.error?.message)
+      }
+    }
+
+  private suspend fun rejectedTalkStart(reason: String?): WearMessage.Response {
+    val controller =
+      WearProxyController(
+        requestGateway = { _, _, _ -> error("Talk startup owns the Gateway request") },
+        isGatewayConnected = { true },
+        gatewayStatusText = { "Connected" },
+        startRealtimeTalk = { _, _, attemptId, _, _ ->
+          reason?.let { WearRealtimeTalkSnapshot(attemptId = attemptId, status = WearRealtimeTalkStatus.ERROR, statusText = it) }
+        },
+      )
+    val response =
+      controller.handle(
+        request(
+          WearRpcMethod.TalkStart,
+          buildJsonObject {
+            put("sessionKey", "agent:main:thread-7")
+            put("attemptId", "attempt-7")
+          },
+        ),
+        sourceNodeId = "watch-a",
+      )
+    assertFalse(response.ok)
+    return response
+  }
 
   @Test
   fun talkStartRejectsAMissingSessionBeforeStarting() =

@@ -241,7 +241,9 @@ Chat shows pending Gateway questions as native cards for operator connections wi
 
 ## Wear OS companion
 
-The Wear OS companion uses the paired phone's Gateway connection; the watch never stores Gateway credentials. It can select agents and sessions, read transcripts, send text or dictated replies, stop a run, start realtime Talk, and connect or disconnect the phone's Gateway. It also offers reply notifications and optional spoken replies. Update both apps for the full feature set.
+Wear OS uses your paired phone's Gateway connection without storing credentials. Update both apps to select agents and sessions, read transcripts, type or dictate replies, stop runs, manage the connection, and get reply notifications or spoken replies.
+
+For **Live**, configure a [realtime Talk provider](/nodes/talk) on the Gateway and stop Talk on your phone.
 
 - Messages stay with the chat where you started them. If that Gateway is unavailable, the text stays as a draft.
 - **Reply not sent** or an unconfirmed message offers **Send again**. The first copy may still arrive, so check the chat first. If the chat confirms a failure, edit the draft and tap **Send**.

@@ -1,6 +1,8 @@
 package ai.openclaw.app.wear
 
 import ai.openclaw.app.asStringOrNull
+import ai.openclaw.app.gateway.GatewayRequestRejected
+import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.node.parseJsonParamsObject
 import ai.openclaw.app.voice.RealtimeAgentConsult
 import ai.openclaw.app.voice.RealtimeAgentConsultPhase
@@ -132,6 +134,7 @@ internal class WearRealtimeTalkController(
     owner: WearRealtimeAttemptOwner,
     sessionKey: String,
     language: String?,
+    watchLanguage: String? = null,
     onSessionActivated: () -> Unit = {},
   ): Boolean =
     lifecycleMutex.withLock {
@@ -185,7 +188,18 @@ internal class WearRealtimeTalkController(
           }
         } catch (err: Throwable) {
           synchronized(lifecycleStateLock) {
-            if (!startIsStale()) fail(err.message ?: "Unable to start Real-Time Talk", expectedOwner = owner)
+            if (!startIsStale()) {
+              val rejection = (err as? GatewayRequestRejected)?.gatewayError
+              val reason = rejection?.message?.removePrefix("Error: ").orEmpty()
+              val requiresProvider =
+                rejection?.code == "UNAVAILABLE" &&
+                  (reason == "No realtime voice provider registered" || MISSING_PROVIDER.matches(reason))
+              fail(
+                err.message ?: "Unable to start Real-Time Talk",
+                expectedOwner = owner,
+                statusText = if (requiresProvider) nativeString("Set up a Talk provider on the Gateway.", language = watchLanguage) else "",
+              )
+            }
           }
           return@withLock false
         }
@@ -205,7 +219,7 @@ internal class WearRealtimeTalkController(
             if (activeOwner == owner) resetLocked()
             false
           } else if (createdSessionId.isNullOrBlank()) {
-            fail("Real-Time Talk returned no session", expectedOwner = owner)
+            fail("Real-Time Talk returned no session", expectedOwner = owner, statusText = "")
             false
           } else {
             realtimeAgentCoordinator.beginSession(
@@ -855,6 +869,7 @@ internal class WearRealtimeTalkController(
     message: String,
     expectedOwner: WearRealtimeAttemptOwner,
     expectedSessionId: String? = null,
+    statusText: String = message,
   ) {
     val (closingOwner, closingSession) =
       synchronized(lifecycleStateLock) {
@@ -872,7 +887,7 @@ internal class WearRealtimeTalkController(
             listening = false,
             speaking = false,
             status = WearRealtimeTalkStatus.ERROR,
-            statusText = message.take(MAX_STATUS_LENGTH),
+            statusText = statusText.take(MAX_STATUS_LENGTH),
             conversation = _snapshot.value.conversation.map { it.copy(fullTextAvailable = false) },
           ),
         )
@@ -924,10 +939,12 @@ internal class WearRealtimeTalkController(
   private fun setSnapshot(snapshot: WearRealtimeTalkSnapshot) {
     if (_snapshot.value == snapshot) return
     _snapshot.value = snapshot
-    onSnapshot(snapshot)
+    val relayError = snapshot.status == WearRealtimeTalkStatus.ERROR && sessionId != null
+    onSnapshot(if (relayError) snapshot.copy(statusText = "") else snapshot)
   }
 
   private companion object {
+    val MISSING_PROVIDER = Regex("""Realtime voice provider "[^"]+" is not (configured|registered)""")
     const val TAG = "WearRealtimeTalk"
     const val MAX_CONVERSATION_ENTRIES = 20
     const val MAX_CANCELED_ATTEMPTS = 32

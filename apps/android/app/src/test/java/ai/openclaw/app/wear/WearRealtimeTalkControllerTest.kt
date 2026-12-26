@@ -258,6 +258,35 @@ class WearRealtimeTalkControllerTest {
   }
 
   @Test
+  fun missingTalkProviderPublishesAnActionableStartFailure() =
+    runTest {
+      val setup = "Set up a Talk provider on the Gateway."
+      val cases =
+        listOf(
+          "No realtime voice provider registered" to setup,
+          "Error: No realtime voice provider registered" to setup,
+          "Error: Realtime voice provider \"example\" is not configured" to setup,
+          "Error: Realtime voice provider \"example\" is not registered" to setup,
+          "Error: Realtime voice provider \"example\" failed: audio is not configured" to "",
+          "Error: Talk session capacity reached" to "",
+        )
+      for ((message, expected) in cases) {
+        var published: WearRealtimeTalkSnapshot? = null
+        val controller =
+          testTalkController(
+            requestGateway = { _, _, _ -> throw GatewayRequestRejected(ErrorShape(code = "UNAVAILABLE", message = message)) },
+            onSnapshot = { published = it },
+          )
+
+        assertFalse(message, controller.start("watch-a", "session-a", "attempt-a", null))
+        assertEquals("attempt-a", controller.snapshot.value.attemptId)
+        assertEquals(WearRealtimeTalkStatus.ERROR, controller.snapshot.value.status)
+        assertEquals(message, expected, controller.snapshot.value.statusText)
+        assertEquals(message, controller.snapshot.value, published)
+      }
+    }
+
+  @Test
   fun `stop before a delayed start prevents relay resurrection`() =
     runTest {
       var gatewayCalls = 0
@@ -2165,6 +2194,7 @@ class WearRealtimeTalkControllerTest {
   @Test
   fun `reports an error and closes the relay when watch audio delivery fails`() =
     runTest {
+      var published: WearRealtimeTalkSnapshot? = null
       val gatewayMethods = mutableListOf<String>()
       val forcedChannelCloses = mutableListOf<String>()
       val controller =
@@ -2178,6 +2208,7 @@ class WearRealtimeTalkControllerTest {
             }
           },
           sendWatchFrame = { _, _, _ -> error("wear link down") },
+          onSnapshot = { published = it },
           onForceCloseWatchChannel = { owner -> forcedChannelCloses += owner.nodeId },
         )
       assertTrue(
@@ -2198,6 +2229,8 @@ class WearRealtimeTalkControllerTest {
 
       assertEquals(WearRealtimeTalkStatus.ERROR, controller.snapshot.value.status)
       assertEquals("Unable to send audio to Watch", controller.snapshot.value.statusText)
+      assertEquals(WearRealtimeTalkStatus.ERROR, published?.status)
+      assertEquals("", published?.statusText)
       assertTrue("talk.session.close" in gatewayMethods)
       assertEquals(listOf("watch-a"), forcedChannelCloses)
     }
