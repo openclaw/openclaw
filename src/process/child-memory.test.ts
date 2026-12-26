@@ -290,6 +290,24 @@ it("rechecks understated RSS even when every command changes during sustained pr
   expect(small.onLimit).not.toHaveBeenCalled();
 });
 
+it("does not lose a confirmed charge while a peer's proportional read is pending", async () => {
+  const slow = createDeferred<string>();
+  procfs.readFile.mockImplementation(async (file) => {
+    if (file.endsWith("/status")) {
+      return "VmRSS: 60 kB\n";
+    }
+    return file === "/proc/200/smaps_rollup" ? slow.promise : "rollup\nPss: 65 kB\n";
+  });
+  const fast = watch(100);
+  const larger = watch(200);
+  await vi.advanceTimersByTimeAsync(7200);
+  expect(fast.onLimit).not.toHaveBeenCalled();
+  slow.resolve("rollup\nPss: 66 kB\n");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(larger.onLimit).toHaveBeenCalledOnce();
+  expect(fast.onLimit).not.toHaveBeenCalled();
+});
+
 it("keeps a slow tree's proportional check due while a durable unit samples", async () => {
   const blocked = createDeferred<string[]>();
   procfs.readdir.mockReturnValueOnce(blocked.promise);

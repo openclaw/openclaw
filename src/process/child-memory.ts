@@ -141,6 +141,23 @@ function shareReads<T>(read: (pid: number) => Promise<T>): (pid: number) => Prom
   };
 }
 
+function lowersConfirmedCharge(pid: number, estimate: HostExecMemoryUsage): boolean {
+  const watches = owner.pidWatches.get(pid);
+  if (!watches) {
+    return false;
+  }
+  for (const watch of watches) {
+    const charge = watch.snapshot.pids.get(pid);
+    if (
+      charge?.exact &&
+      (charge.memoryBytes > estimate.memoryBytes || charge.swapBytes > estimate.swapBytes)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function createCensus(): { regular: Census; exact: Census } {
   const readStatus = shareReads(async (pid: number): Promise<SampledMemory | undefined> => {
     const status = await readSmallKernelFile(`/proc/${pid}/status`);
@@ -183,7 +200,11 @@ function createCensus(): { regular: Census; exact: Census } {
     if (budget && !exceededDimension(owner.total, budget)) {
       try {
         const status = await readStatus(pid);
-        if (status && !exceededDimension(status, budget)) {
+        if (
+          status &&
+          !exceededDimension(status, budget) &&
+          (!nearBudget(owner.total, budget) || !lowersConfirmedCharge(pid, status))
+        ) {
           return status;
         }
         return await exactMemory(pid);
