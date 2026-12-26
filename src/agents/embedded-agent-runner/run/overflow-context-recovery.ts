@@ -177,12 +177,9 @@ export async function compactForEngineRequest(
   input: EmbeddedRunCompactionRecoveryInput,
 ): Promise<boolean> {
   const { provider, model } = input.modelSelection;
-  const summaryHandOff = input.attempt.boundarySummaryFailure !== undefined;
   if (!input.genericCompactionRecoveryAllowed || input.contextTokenBudget === undefined) {
-    if (!summaryHandOff) {
-      declineEngineCompaction(input.runParams.runId);
-      log.warn(`[context-engine] requested compaction is not available for ${provider}/${model}`);
-    }
+    declineEngineCompaction(input.runParams.runId);
+    log.warn(`[context-engine] requested compaction is not available for ${provider}/${model}`);
     return false;
   }
   input.assertRecoveryActive();
@@ -200,7 +197,7 @@ export async function compactForEngineRequest(
     input.runParams.onAutoCompactionSucceeded?.(input.state.autoCompactionCount);
     return true;
   }
-  if (summaryHandOff) {
+  if (input.attempt.boundarySummaryFailure) {
     log.warn(`Summary fallback for ${provider}/${model} wrote no checkpoint`);
     return false;
   }

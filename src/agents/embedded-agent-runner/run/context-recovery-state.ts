@@ -3,7 +3,10 @@ import type { EmbeddedAgentMeta } from "../types.js";
 import type {
   EmbeddedContextAccountingEvent,
   ReadOverflowSystemPrompt,
+  SummaryHandOff,
 } from "./internal-params.js";
+
+const noSummaryHandOff = (): SummaryHandOff | undefined => undefined;
 
 // Capture only these scalars, never the model's headers or the request history.
 // A fallback or a live switch must build its own prompt.
@@ -43,6 +46,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     itemConflictRecoveryAttempted: false,
     degenerateOutputRetryAttempted: false,
     repetitiveOutputContinueAttempted: false,
+    summaryHandOff: noSummaryHandOff(),
     observeToolSettlement(settled: boolean | undefined) {
       if (settled !== undefined) {
         settledToolEffects = settledToolEffects !== false && settled;

@@ -38,11 +38,7 @@ import {
 } from "../../../test-utils/plugin-registration.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
 import { applyAgentCompactionSettingsFromConfig } from "../../agent-settings.js";
-import {
-  clearBoundaryMaintenance,
-  declineEngineCompaction,
-  settleSummaryHandOff,
-} from "../../context-pressure.js";
+import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
 import {
   extractObservedOverflowContextWindow,
   extractObservedOverflowTokenCount,
@@ -50,6 +46,7 @@ import {
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { classifyFailoverReason } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
+import { FailoverError } from "../../failover/error.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../../openai-completions-payload-policy.js";
 import {
   promptCacheKeepWarmCandidateKey,
@@ -415,6 +412,7 @@ async function fixture(
     onFallbackRequested?: Parameters<
       typeof createRequestBoundaryCompaction
     >[0]["onFallbackRequested"];
+    summaryHandOff?: Parameters<typeof createRequestBoundaryCompaction>[0]["summaryHandOff"];
   } = {},
 ) {
   const systemPrompt = options.systemPrompt ?? "stable system";
@@ -500,6 +498,7 @@ async function fixture(
           withTranscriptWrite,
           onCompacted,
           onFallbackRequested: options.onFallbackRequested,
+          summaryHandOff: options.summaryHandOff,
           ...(options.beforeBoundaryCompaction
             ? { beforeBoundaryCompaction: options.beforeBoundaryCompaction }
             : {}),
@@ -1457,15 +1456,9 @@ describe("warm text compaction at the request boundary", () => {
     expect(resumed.session.sessionId).toBe(sessionId);
   });
 
-  it.each([
-    { need: "optional", contextWindow: 32_000 },
-    { need: "required", contextWindow: 8_000 },
-  ])("hands a failed $need summary on once per run", async ({ need, contextWindow }) => {
+  it("hands a failed summary on without writing a checkpoint", async () => {
     const onFallbackRequested = vi.fn();
-    const f = await oversizedHistory({
-      model: { ...model, contextWindow },
-      onFallbackRequested,
-    });
+    const f = await oversizedHistory({ onFallbackRequested });
     const before = structuredClone(f.sessionManager.getBranch());
     replies = ["billing-error", "billing-error"];
 
@@ -1477,19 +1470,33 @@ describe("warm text compaction at the request boundary", () => {
       expect.objectContaining({ reason: "billing", provider: model.provider, model: model.id }),
     );
     expect(f.sessionManager.getBranch()).toEqual(before);
-
-    settleSummaryHandOff("warm-run", "failed");
-    replies = ["billing-error", "billing-error"];
-    const afterFallbacksFailed = f.prepareRequest();
-    if (need === "optional") {
-      await expect(afterFallbacksFailed).resolves.toBeUndefined();
-      expect(requests).toHaveLength(2);
-    } else {
-      await expect(afterFallbacksFailed).rejects.toThrow("Insufficient Balance");
-      expect(requests).toHaveLength(4);
-    }
-    expect(onFallbackRequested).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { need: "optional", contextWindow: 32_000 },
+    { need: "required", contextWindow: 8_000 },
+  ])(
+    "asks no model again for a $need summary once the fallbacks failed",
+    async ({ need, contextWindow }) => {
+      const failed = new FailoverError("Insufficient Balance", { reason: "billing" });
+      const onFallbackRequested = vi.fn();
+      const f = await oversizedHistory({
+        model: { ...model, contextWindow },
+        onFallbackRequested,
+        summaryHandOff: { failed },
+      });
+
+      const result = f.prepareRequest();
+
+      if (need === "optional") {
+        await expect(result).resolves.toBeUndefined();
+      } else {
+        await expect(result).rejects.toBe(failed);
+      }
+      expect(requests).toEqual([]);
+      expect(onFallbackRequested).not.toHaveBeenCalled();
+    },
+  );
 
   it("hands off an optional summary after an unrelated engine decline", async () => {
     const onFallbackRequested = vi.fn();

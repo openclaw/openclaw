@@ -587,6 +587,9 @@ export async function runEmbeddedAttemptPromptPhase(
                         requestBoundaryCompacted = true;
                         promptState.boundarySummaryFailure = failure;
                       },
+                      ...(attempt.summaryFallback.handOff
+                        ? { summaryHandOff: attempt.summaryFallback.handOff }
+                        : {}),
                     }
                   : {}),
               }),

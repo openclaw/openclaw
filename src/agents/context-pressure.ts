@@ -53,30 +53,7 @@ export function isEngineCompactionDeclined(runId: string | undefined): boolean {
   return runId !== undefined && declinedRuns.has(runId);
 }
 
-const SUMMARY_HAND_OFF_KEY = Symbol.for("openclaw.summaryHandOff");
-const summaryHandOffs = resolveGlobalSingleton(
-  SUMMARY_HAND_OFF_KEY,
-  () => new Map<string, "pending" | "failed">(),
-);
-
-export function noteSummaryHandOff(runId: string): void {
-  summaryHandOffs.set(runId, "pending");
-}
-
-export function settleSummaryHandOff(runId: string, outcome: "compacted" | "failed"): void {
-  if (outcome === "failed") {
-    summaryHandOffs.set(runId, "failed");
-  } else {
-    summaryHandOffs.delete(runId);
-  }
-}
-
-export function readSummaryHandOff(runId: string | undefined): "pending" | "failed" | undefined {
-  return runId === undefined ? undefined : summaryHandOffs.get(runId);
-}
-
 export function clearBoundaryMaintenance(runId: string): void {
   deferredRuns.delete(runId);
   declinedRuns.delete(runId);
-  summaryHandOffs.delete(runId);
 }

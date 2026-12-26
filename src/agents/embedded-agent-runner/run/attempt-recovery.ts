@@ -8,7 +8,6 @@ import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../.
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasRunningCommandFromRun } from "../../bash-process-registry.js";
-import { settleSummaryHandOff } from "../../context-pressure.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   describeFailoverError,
@@ -71,7 +70,7 @@ import {
   compactForEngineRequest,
   recoverEmbeddedRunOverflow,
 } from "./overflow-context-recovery.js";
-import { handleEmbeddedPromptFailure } from "./prompt-failure.js";
+import { handleEmbeddedPromptFailure, rotateAuthProfileOrDecide } from "./prompt-failure.js";
 import { resolveProviderRefusal } from "./provider-refusal.js";
 import type { prepareAndDispatchEmbeddedRunAttempt } from "./run-attempt-dispatch.js";
 import type { prepareEmbeddedRunRuntime } from "./runtime.js";
@@ -145,6 +144,10 @@ export async function recoverEmbeddedRunAttempt(input: {
   } = input;
   const params = runInput.runParams;
   const { runtime } = input;
+  const recoveryState = input.contextRecoveryState;
+  if (recoveryState.summaryHandOff && "retrying" in recoveryState.summaryHandOff) {
+    recoveryState.summaryHandOff = undefined;
+  }
   const {
     attempt,
     sessionIdUsed,
@@ -502,6 +505,15 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
   };
   const handleSummaryFailure = async (failure: FailoverError) => {
+    if (
+      await preparedRuntime.maybeRefreshRuntimeAuthForAuthError(
+        failure.message,
+        input.runtimeAuthRetry,
+      )
+    ) {
+      recoveryState.summaryHandOff = { retrying: true };
+      return true;
+    }
     const failedProfileId = runtime.lastProfileId;
     const profileFailureReason = failoverRetryController.resolveAuthProfileFailureReason(
       failure.reason,
@@ -525,71 +537,62 @@ export async function recoverEmbeddedRunAttempt(input: {
       aborted: false,
       retryCount: failoverRetryController.transientRetryCount,
     });
-    const decide = (profileRotated: boolean) =>
-      resolveRunFailoverDecision({
-        stage: "prompt",
-        externalAbort: false,
-        fallbackConfigured: runInput.fallbackConfigured,
-        failoverCode: failure.code,
-        failoverFailure: true,
-        failoverReason: failure.reason,
-        harnessOwnsTransport: runtime.pluginHarnessOwnsTransport,
-        profileRotated,
-      });
-    let decision = decide(false);
-    let rotated = false;
-    if (decision.action === "rotate_profile") {
-      rotated = await failoverRetryController
-        .advanceAuthProfile(failure.reason, {
-          failoverProvider: preparedRuntime.provider,
-          failoverModel: preparedRuntime.modelId,
-          logFallbackDecision: logFailoverDecision,
-        })
-        .catch((error: unknown) => {
-          if (error instanceof FailoverError) {
-            return false;
+    const outcome = await rotateAuthProfileOrDecide({
+      failover: failoverRetryController,
+      preparedRuntime,
+      failoverReason: failure.reason,
+      resolveDecision: (profileRotated) =>
+        resolveRunFailoverDecision({
+          stage: "prompt",
+          externalAbort: false,
+          fallbackConfigured: runInput.fallbackConfigured,
+          failoverCode: failure.code,
+          failoverFailure: true,
+          failoverReason: failure.reason,
+          harnessOwnsTransport: runtime.pluginHarnessOwnsTransport,
+          profileRotated,
+        }),
+      logFailoverDecision,
+      profileFailure: profileFailureReason
+        ? {
+            profileId: failedProfileId,
+            reason: profileFailureReason,
+            modelId: preparedRuntime.modelId,
+            ...readErrorRetrySignal(failure.message, failure, failure.rawError ?? failure.message),
           }
-          throw error;
-        });
-      if (!rotated) {
-        decision = decide(true);
+        : undefined,
+      onMarkFailure: (error) => {
+        log.warn(`summary profile failure mark failed: ${String(error)}`);
+      },
+    }).catch((error: unknown) => {
+      if (error instanceof FailoverError) {
+        return { decision: { action: "fallback_model" as const }, rotated: false };
       }
-    }
-    if (profileFailureReason) {
-      await failoverRetryController
-        .maybeMarkAuthProfileFailure({
-          profileId: failedProfileId,
-          reason: profileFailureReason,
-          modelId: preparedRuntime.modelId,
-          ...readErrorRetrySignal(failure.message, failure, failure.rawError ?? failure.message),
-        })
-        .catch((error: unknown) => {
-          log.warn(`summary profile failure mark failed: ${String(error)}`);
-        });
-    }
-    logFailoverDecision(rotated ? "rotate_profile" : decision.action, {
-      profileRotationCount: rotated ? 1 : 0,
+      throw error;
     });
-    if (rotated) {
-      return;
+    await outcome.markFailedProfile;
+    if (outcome.rotated) {
+      logFailoverDecision("rotate_profile", { profileRotationCount: 1 });
+      recoveryState.summaryHandOff = { retrying: true };
+      return false;
     }
-    if (decision.action !== "fallback_model") {
-      settleSummaryHandOff(params.runId, "failed");
-      return;
-    }
-    const compacted = await compactForEngineRequest(commonRecoveryInput);
-    settleSummaryHandOff(params.runId, compacted ? "compacted" : "failed");
+    const compacted =
+      outcome.decision.action === "fallback_model" &&
+      (await compactForEngineRequest(commonRecoveryInput));
+    recoveryState.summaryHandOff = compacted ? undefined : { failed: failure };
+    return false;
   };
   if (boundaryCompacted && !aborted && !signalOwnedInterruption) {
-    if (attempt.boundarySummaryFailure) {
-      await handleSummaryFailure(attempt.boundarySummaryFailure);
-    } else if (attempt.engineCompactionRequested) {
+    const authRetryPending = attempt.boundarySummaryFailure
+      ? await handleSummaryFailure(attempt.boundarySummaryFailure)
+      : false;
+    if (!attempt.boundarySummaryFailure && attempt.engineCompactionRequested) {
       await compactForEngineRequest(commonRecoveryInput);
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({ transcript: attempt.messagesSnapshot });
     recordRecoveryDecision("accepted", "boundary_maintenance");
-    return retry();
+    return retry({ authRetryPending });
   }
   const stoppedOutputCode =
     recoveryAssistant?.errorCode === DEGENERATE_OUTPUT_ERROR_CODE &&

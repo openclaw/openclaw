@@ -590,7 +590,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     modelSelectionLocked: params.modelSelectionLocked,
     modelFallbacksOverride: params.modelFallbacksOverride,
     ...(input.runInput.fallbackConfigured && input.preparedRuntime.genericCompactionRecoveryAllowed
-      ? { summaryFallback: true as const }
+      ? { summaryFallback: input.summaryHandOff ? { handOff: input.summaryHandOff } : {} }
       : {}),
     ...(captureRuntimeArtifact ? { captureRuntimeArtifact: true } : {}),
     ...(expectedArtifact?.artifact && { expectedRuntimeArtifact: expectedArtifact.artifact }),
