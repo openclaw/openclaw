@@ -17,6 +17,7 @@ import {
   ModelSelectionLockedError,
   isModelSelectionLocked,
 } from "../../sessions/model-overrides.js";
+import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.lifecycle.js";
 import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { resolveMessageChannel } from "../../utils/message-channel.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
@@ -266,6 +267,7 @@ async function runCommandAttempts(
     abortSignal: params.opts.abortSignal,
   });
   const logicalTurnOpts = { ...params.opts, abortSignal: deferredLifecycle.signal };
+  const turnWatchdog = getCurrentSessionControllerOwner()?.watchdog;
   let boundaryMemoryFlushAttempted = false;
   const beforeRecoveryCompaction: AgentAttemptParams["beforeRecoveryCompaction"] = async (
     recovery,
@@ -316,6 +318,7 @@ async function runCommandAttempts(
       sessionKey,
       runtimePolicySessionKey: params.opts.runtimePolicySessionKey,
       storePath,
+      watchdog: turnWatchdog,
       abortSignal: logicalTurnOpts.abortSignal,
       attemptSignal: recovery.signal,
       opts: { runId },
