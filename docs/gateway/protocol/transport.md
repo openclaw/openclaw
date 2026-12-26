@@ -130,6 +130,11 @@ The Gateway sends WebSocket pings. Answer with a normal pong within 25 seconds; 
 browsers get 90 seconds. Sending other messages does not count as a pong. A proxy can answer
 with an empty pong.
 
+You cannot send a pong inside a data frame, so a large message sent as one frame delays it.
+While your data keeps arriving, the Gateway waits up to about 3.5 minutes for the pong. If your
+data stops, it closes the connection within about a minute. Control UI browsers always get 90
+seconds.
+
 [Agent heartbeats](/gateway/heartbeat) are a different feature. Turning them off does not
 turn off keepalives.
 

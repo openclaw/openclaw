@@ -1,3 +1,4 @@
+import { Socket } from "node:net";
 import { expect, expectTypeOf, it, vi } from "vitest";
 import { startWebSocketKeepalive, type WebSocketKeepaliveSocket } from "./websocket-runtime.js";
 
@@ -5,7 +6,7 @@ expectTypeOf<Parameters<WebSocketKeepaliveSocket["ping"]>[0]>().toEqualTypeOf<un
 expectTypeOf<Parameters<WebSocketKeepaliveSocket["on"]>[0]>().toEqualTypeOf<"pong">();
 expectTypeOf<Parameters<WebSocketKeepaliveSocket["off"]>[0]>().toEqualTypeOf<"pong" | "close">();
 
-it.each([undefined, { controlUiOperator: false }] as const)(
+it.each([undefined, { controlUiOperator: false, uploadGrace: true }] as const)(
   "keeps legacy adapters on empty pings and pong/close listeners (options: %j)",
   (options) => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
@@ -33,8 +34,11 @@ it.each([undefined, { controlUiOperator: false }] as const)(
       terminate: vi.fn(),
     } satisfies WebSocketKeepaliveSocket;
     const missed = vi.fn();
+    const receivingSocket = Object.defineProperty(new Socket(), "bytesRead", {
+      get: () => performance.now(),
+    });
     const stop = options
-      ? startWebSocketKeepalive(socket, missed, undefined, options)
+      ? startWebSocketKeepalive(socket, missed, receivingSocket, options)
       : startWebSocketKeepalive(socket, missed);
     try {
       vi.advanceTimersByTime(25_000);

@@ -810,6 +810,48 @@ it.each([
 );
 
 it.each([
+  { peer: "finishes the upload and answers", uploadMs: 120_000, closedAfterMs: undefined },
+  { peer: "sends nothing", uploadMs: 0, closedAfterMs: 50_000 },
+  { peer: "stops during the upload", uploadMs: 60_000, closedAfterMs: 100_000 },
+  { peer: "keeps sending without an answer", uploadMs: 3_600_000, closedAfterMs: 250_000 },
+  { peer: "is a worker", uploadMs: 3_600_000, closedAfterMs: 50_000, worker: true },
+])("waits for a pong behind an upload: $peer", async ({ uploadMs, closedAfterMs, worker }) => {
+  vi.useFakeTimers();
+  socket = makeSocket({ ping: true });
+  if (worker) {
+    Object.assign(socket, { [GATEWAY_WS_CONNECTION_KIND_PROPERTY]: "worker" });
+    markPublicWorkerIngress(socket as never, {
+      clientIp: "203.0.113.10",
+      rateLimiter: { check: vi.fn() } as never,
+    });
+  }
+  socket.ping?.mockImplementation((_data, _mask, callback) => callback?.());
+  const transport = Object.assign(attachWs({ socket }).upgradeReq.socket, { bytesRead: 0 });
+  await vi.dynamicImportSettled();
+  const attached = (worker ? attachWorker : attachMessage).mock.calls[0]![0] as Handler;
+  registerClient(attached, socket, { connect: nativeOperatorConnect });
+  const upload = setInterval(() => (transport.bytesRead += 10_240), 1_000);
+  setTimeout(() => clearInterval(upload), uploadMs);
+  try {
+    if (closedAfterMs === undefined) {
+      vi.advanceTimersByTime(uploadMs);
+      expect(socket.terminate).not.toHaveBeenCalled();
+      socket.emit("pong");
+      vi.advanceTimersByTime(25_000);
+      expect(socket.ping).toHaveBeenCalledTimes(2);
+      return;
+    }
+    vi.advanceTimersByTime(closedAfterMs - 1);
+    expect(socket.terminate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(socket.terminate).toHaveBeenCalledTimes(1);
+  } finally {
+    clearInterval(upload);
+    socket.emit("close", 1006, Buffer.alloc(0));
+  }
+});
+
+it.each([
   { write: "normal", durationMs: 1_000, cause: undefined, code: 1000 },
   { write: "pending", durationMs: 75_000, cause: "heartbeat-timeout", code: 1006 },
   { write: "completed", durationMs: 50_000, cause: "heartbeat-timeout", code: 1006 },
