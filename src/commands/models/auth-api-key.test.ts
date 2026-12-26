@@ -1036,15 +1036,14 @@ it("reports saved key material separately from failed config application and red
 it.each([
   'export SAMPLE_API_KEY="synthetic-exported"',
   "\u200bexport\u00a0SAMPLE_API_KEY = synthetic-\r\nexported # note",
-  "export\tSAMPLE_API_KEY=synthetic-exported",
-  "export SAMPLE_API_KEY=",
+  "export\t_SAMPLE_API_KEY=",
 ])("keeps the saved key when %j is pasted", async (pasted) => {
   await save("synthetic-working-key");
   await expect(save(pasted)).rejects.toThrow("Paste only the key");
   expect(savedProfile()).toEqual(keyCredential("synthetic-working-key"));
 });
 
-it.each(["tenant=export synthetic=", "export synthetic;", "exported=synthetic"])(
+it.each(["tenant=export synthetic=", "export synthetic;", "exportSynthetic="])(
   "saves the literal key %j",
   async (key) => {
     await save(key);

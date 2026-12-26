@@ -2,10 +2,9 @@ import { addAbortSignal } from "node:stream";
 import type { ModelsAuthSetApiKeyParams } from "../../../packages/gateway-protocol/src/schema/models-auth.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { ExitError } from "../../runtime.js";
-import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { WizardCancelledError } from "../../wizard/prompts.js";
-import { readPipedStdin } from "./auth-manual-input.js";
+import { normalizePastedSecret, readPipedStdin } from "./auth-manual-input.js";
 
 export async function readGatewayApiKeyParams(
   opts: { provider?: string; agent?: string; profileId?: string },
@@ -26,7 +25,7 @@ export async function readGatewayApiKeyParams(
     throw error;
   }
   signal.throwIfAborted();
-  const apiKey = normalizeSecretInput(input);
+  const apiKey = normalizePastedSecret(input);
   if (!apiKey) {
     throw new Error(
       "No API key was supplied. Rerun this command and paste a non-empty API key, or pipe one to stdin.",

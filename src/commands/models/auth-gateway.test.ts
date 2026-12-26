@@ -60,6 +60,14 @@ it("normalizes valid BOM/CRLF input with UTF-8 split across chunks", async () =>
   );
 });
 
+it("keeps the white space behind export and joins a wrapped key", async () => {
+  await withStdin(Readable.from(["export\tSAMPLE_API_KEY=synthetic-\nkey\n"]), async () => {
+    await expect(
+      readGatewayApiKeyParams({ provider: "sample" }, new AbortController().signal),
+    ).resolves.toMatchObject({ apiKey: "export SAMPLE_API_KEY=synthetic-key" });
+  });
+});
+
 it("still aborts an unfinished piped credential read", async () => {
   const controller = new AbortController();
   await withStdin(new Readable({ read() {} }), async () => {

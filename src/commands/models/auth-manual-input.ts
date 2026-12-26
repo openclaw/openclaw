@@ -5,8 +5,11 @@ import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core
 import { formatCliCommand } from "../../cli/command-format.js";
 import { parseDurationMs } from "../../cli/parse-duration.js";
 import { decodeUtf8Input } from "../../infra/utf8-input.js";
+import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 
 const MODELS_AUTH_STDIN_MAX_BYTES = 1024 * 1024;
+
+export const EXPORT_LINE = /^export .*=/;
 
 export async function readPipedStdin(
   stream: AsyncIterable<unknown> = process.stdin,
@@ -16,6 +19,12 @@ export async function readPipedStdin(
     onOverflow: ({ maxBytes }) => new Error(`Piped auth input exceeds ${maxBytes} bytes.`),
   });
   return decodeUtf8Input(bytes, "Piped auth input");
+}
+
+export function normalizePastedSecret(input: string): string {
+  const secret = normalizeSecretInput(input);
+  const spaced = normalizeSecretInput(input.replaceAll(/\s/g, " "));
+  return EXPORT_LINE.test(spaced) ? secret.replace(/^export\s?/, "export ") : secret;
 }
 
 export function resolveManualTokenExpiryMs(expiresIn: string | undefined): number | undefined {

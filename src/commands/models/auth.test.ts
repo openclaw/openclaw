@@ -1075,6 +1075,12 @@ it.each<{
     error: "Piped auth input exceeds 1048576 bytes.",
   },
   {
+    name: "tab-separated export line",
+    input: "export\tOPENAI_API_KEY=sk-synthetic-key\n",
+    command: modelsAuthPasteApiKeyCommand,
+    error: "Paste only the key",
+  },
+  {
     name: "provider picker without a TTY",
     input: "",
     command: modelsAuthAddCommand,
