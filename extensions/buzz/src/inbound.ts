@@ -30,20 +30,6 @@ import type { ResolvedBuzzAccount } from "./types.js";
 const log = createSubsystemLogger("buzz/inbound");
 const HISTORY_ENTRY_BYTES = 512;
 const HISTORY_CONTEXT_BYTES = 1_024;
-const MAX_RECOVERY_ATTEMPTS_TRACKED = 1_024;
-const buzzArchiveRecoveryAttempts = new Map<string, number>();
-
-function recordBuzzArchiveRecoveryAttempt(key: string, nextAttempt: number): void {
-  buzzArchiveRecoveryAttempts.delete(key);
-  buzzArchiveRecoveryAttempts.set(key, nextAttempt);
-  while (buzzArchiveRecoveryAttempts.size > MAX_RECOVERY_ATTEMPTS_TRACKED) {
-    const oldest = buzzArchiveRecoveryAttempts.keys().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    buzzArchiveRecoveryAttempts.delete(oldest);
-  }
-}
 
 export async function handleBuzzInbound(params: {
   account: ResolvedBuzzAccount;
@@ -54,6 +40,7 @@ export async function handleBuzzInbound(params: {
   assertCurrent: () => void;
   historyMap: Map<string, HistoryEntry[]>;
   buildContext: typeof buildChannelInboundEventContext;
+  onDeferredSettlement?: (settlement: Promise<void>) => void;
 }) {
   const runtime = getBuzzRuntime();
   const { account, cfg, bus, message, signal, historyMap } = params;
@@ -98,10 +85,6 @@ export async function handleBuzzInbound(params: {
     requireMentionInBotThreads: groupConfig?.requireMentionInBotThreads,
     requireMention,
   });
-  const recoveryKey = `${account.accountId}:${message.id}`;
-  const recoveryAttempt = buzzArchiveRecoveryAttempts.get(recoveryKey) ?? 0;
-  const dispatchMessageId =
-    recoveryAttempt > 0 ? `${message.id}:buzz-retry:${recoveryAttempt}` : message.id;
   const access = await runtime.channel.inbound.ingress.resolveStable({
     channelId: "buzz",
     accountId: account.accountId,
@@ -116,7 +99,7 @@ export async function handleBuzzInbound(params: {
       agentId: route.agentId,
       sessionKey: route.sessionKey,
       nativeChannelId: channelId,
-      messageId: dispatchMessageId,
+      messageId: message.id,
       inboundEventKind: "user_request",
     },
     mentionFacts: { canDetectMention: true, wasMentioned },
@@ -218,7 +201,7 @@ export async function handleBuzzInbound(params: {
     channelIngress: access,
     channel: "buzz",
     accountId: route.accountId ?? account.accountId,
-    messageId: dispatchMessageId,
+    messageId: message.id,
     messageIdFull: message.id,
     timestamp: message.createdAt * 1000,
     from: target,
@@ -265,9 +248,9 @@ export async function handleBuzzInbound(params: {
   };
 
   let turnAdopted = false;
-  let deferredOutcome: "settled" | "abandoned" | "dropped" | undefined;
-  let resolveDeferredOutcome: ((outcome: "settled" | "abandoned" | "dropped") => void) | undefined;
-  const deferredSettlement = new Promise<"settled" | "abandoned" | "dropped">((resolve) => {
+  let deferredOutcome: "settled" | "abandoned" | undefined;
+  let resolveDeferredOutcome: ((outcome: "settled" | "abandoned") => void) | undefined;
+  const deferredSettlement = new Promise<"settled" | "abandoned">((resolve) => {
     resolveDeferredOutcome = (outcome) => {
       if (deferredOutcome === undefined) {
         deferredOutcome = outcome;
@@ -319,9 +302,6 @@ export async function handleBuzzInbound(params: {
         },
         onAbandoned: () => {
           resolveDeferredOutcome?.("abandoned");
-        },
-        onDropped: () => {
-          resolveDeferredOutcome?.("dropped");
         },
         onSettled: () => {
           resolveDeferredOutcome?.("settled");
@@ -384,49 +364,53 @@ export async function handleBuzzInbound(params: {
               (dispatchResult.counts.block ?? 0) > 0 ||
               (dispatchResult.counts.tool ?? 0) > 0)),
         );
-    if (dispatchResult?.deferredToActiveRun === "followup") {
-      const outcome = await (signal.aborted
-        ? Promise.resolve(deferredOutcome ?? "abandoned")
-        : new Promise<"settled" | "abandoned" | "dropped">((resolve) => {
-            const onAbort = () => resolve(deferredOutcome ?? "abandoned");
-            signal.addEventListener("abort", onAbort, { once: true });
-            void deferredSettlement.then((settled) => {
-              signal.removeEventListener("abort", onAbort);
-              resolve(settled);
-            });
-          }));
-      if (outcome !== "settled" && signal.aborted) {
-        if (turnAdopted && !hasControlCommand) {
-          recordBuzzArchiveRecoveryAttempt(recoveryKey, recoveryAttempt + 1);
-        }
-        signal.throwIfAborted();
+    const consumeHistory = () => {
+      const remaining = historyMap
+        .get(historyKey)
+        ?.filter((entry) => !consumedIds.has(entry.messageId));
+      if (remaining?.length) {
+        historyMap.set(historyKey, remaining);
+      } else {
+        historyMap.delete(historyKey);
       }
+    };
+    if (dispatchResult?.deferredToActiveRun === "followup") {
+      const awaitFollowup = async () => {
+        const outcome = await (signal.aborted
+          ? Promise.resolve(deferredOutcome ?? "abandoned")
+          : new Promise<"settled" | "abandoned">((resolve) => {
+              const onAbort = () => resolve(deferredOutcome ?? "abandoned");
+              signal.addEventListener("abort", onAbort, { once: true });
+              void deferredSettlement.then((settled) => {
+                signal.removeEventListener("abort", onAbort);
+                resolve(settled);
+              });
+            }));
+        if (outcome !== "settled" && signal.aborted && !turnAdopted) {
+          signal.throwIfAborted();
+        }
+        consumeHistory();
+      };
+      if (params.onDeferredSettlement) {
+        params.onDeferredSettlement(awaitFollowup());
+        return;
+      }
+      await awaitFollowup();
+      return;
     }
     const hasEffect = Boolean(
-      (hasControlCommand && turnAdopted) ||
+      turnAdopted ||
       deliveredVisible ||
       dispatchResult?.commandReply ||
       dispatchResult?.observedReplyDelivery ||
       dispatchResult?.noVisibleReplyFallbackDelivered ||
       dispatchResult?.deliberateSilentTerminalReply ||
       dispatchResult?.deferredToActiveRun === "steer" ||
-      (dispatchResult?.deferredToActiveRun === "followup" && deferredOutcome === "settled") ||
       (dispatchResult?.sessionMetadataChanges?.length ?? 0) > 0,
     );
     if (signal.aborted && !hasEffect) {
-      if (turnAdopted || dispatchResult?.queuedFinal) {
-        recordBuzzArchiveRecoveryAttempt(recoveryKey, recoveryAttempt + 1);
-      }
       signal.throwIfAborted();
     }
-    buzzArchiveRecoveryAttempts.delete(recoveryKey);
-    const remaining = historyMap
-      .get(historyKey)
-      ?.filter((entry) => !consumedIds.has(entry.messageId));
-    if (remaining?.length) {
-      historyMap.set(historyKey, remaining);
-    } else {
-      historyMap.delete(historyKey);
-    }
+    consumeHistory();
   }
 }

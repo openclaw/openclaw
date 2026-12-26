@@ -111,7 +111,7 @@ export async function startBuzzGatewayAccount(ctx: ChannelGatewayContextV2<Resol
         channelIds,
         since: (channelId) => sinceByRoom.get(channelId) ?? nowSeconds,
         signal: ctx.abortSignal,
-        onMessage: async (message, sessionBus, signal, assertCurrent) => {
+        onMessage: async (message, sessionBus, signal, assertCurrent, onDeferredSettlement) => {
           if (!isConfiguredBuzzChannel(configuredChannelIds, message.channelId)) {
             return;
           }
@@ -124,6 +124,7 @@ export async function startBuzzGatewayAccount(ctx: ChannelGatewayContextV2<Resol
             assertCurrent,
             historyMap,
             buildContext,
+            onDeferredSettlement,
           });
         },
         onMessageError: (error) => {

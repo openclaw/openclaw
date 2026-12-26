@@ -215,6 +215,7 @@ export async function startBuzzBus(options: {
     bus: BuzzBus,
     signal: AbortSignal,
     assertCurrent: () => void,
+    onDeferredSettlement?: (settlement: Promise<void>) => void,
   ) => Promise<void>;
   onMessageError?: (error: Error) => void;
   onFatalError?: (error: Error) => void;
@@ -553,6 +554,10 @@ export async function startBuzzBus(options: {
                 return;
               }
               const admission = (reservation ?? dispatchQueue).enqueue(async () => {
+                let handoffToFollowup: (() => void) | undefined;
+                const dispatchSlotReleased = new Promise<void>((resolve) => {
+                  handoffToFollowup = resolve;
+                });
                 const deliver = async () => {
                   const assertCurrent = () => {
                     roomSignal.throwIfAborted();
@@ -561,19 +566,37 @@ export async function startBuzzBus(options: {
                     }
                   };
                   assertCurrent();
-                  await options.onMessage(message, bus, roomSignal, assertCurrent);
+                  let deferredSettlement: Promise<void> | undefined;
+                  await options.onMessage(message, bus, roomSignal, assertCurrent, (settlement) => {
+                    deferredSettlement = settlement;
+                    handoffToFollowup?.();
+                  });
+                  if (deferredSettlement) {
+                    await deferredSettlement;
+                  }
                 };
                 const processGuardedMessage = () => replayGuard.processGuarded(event, deliver);
-                const result = await processGuardedMessage();
-                if (reservation && result.kind === "inflight") {
-                  try {
-                    await result.pending;
-                  } catch (error) {
-                    if (error instanceof BuzzRoomArchivedError && !roomSignal.aborted) {
-                      await processGuardedMessage();
+                const runReplay = async () => {
+                  const result = await processGuardedMessage();
+                  if (reservation && result.kind === "inflight") {
+                    try {
+                      await result.pending;
+                    } catch (error) {
+                      if (error instanceof BuzzRoomArchivedError && !roomSignal.aborted) {
+                        await processGuardedMessage();
+                      }
                     }
                   }
-                }
+                };
+                const pendingReplay = runReplay().catch((error: unknown) => {
+                  if (error instanceof BuzzRoomArchivedError) {
+                    return;
+                  }
+                  options.onMessageError?.(
+                    error instanceof Error ? error : new Error(String(error)),
+                  );
+                });
+                await Promise.race([pendingReplay, dispatchSlotReleased]);
               });
               if (admission !== "overflow") {
                 return;
