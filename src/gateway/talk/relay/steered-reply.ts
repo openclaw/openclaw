@@ -203,17 +203,18 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   /** Speaks a finished reply at once, as the agent may say nothing more until background work ends. */
   private observeCompleted(text: string, streamedThrough: number | undefined): void {
-    // The CLI may report a reply only after it has streamed the next one, which stays open.
-    const end = streamedThrough ?? this.seenText?.length ?? 0;
-    if (
-      streamedThrough !== undefined &&
-      (this.seenText === undefined || end <= this.segmentStart)
-    ) {
-      // Text that began right where the reported reply ended is a reply of its own.
-      this.startedBeforeSteer &&= end !== this.segmentStart;
+    if (streamedThrough === undefined) {
+      // This reply was never streamed, so any open text belongs to another one.
+      this.speak(text);
       return;
     }
-    this.segmentStart = end;
+    if (this.seenText === undefined || streamedThrough <= this.segmentStart) {
+      // Text that began right where the reported reply ended is a reply of its own.
+      this.startedBeforeSteer &&= streamedThrough !== this.segmentStart;
+      return;
+    }
+    // The CLI may report a reply only after it has streamed the next one, which stays open.
+    this.segmentStart = streamedThrough;
     if (!this.startedBeforeSteer) {
       this.speak(text);
     }
@@ -303,7 +304,7 @@ export class SteeredReplyFollower implements SteeredReplies {
       return [this.answer(newest, texts.join("\n\n"), open.slice(0, -1))];
     }
     const text = laterTexts.join("\n\n");
-    return text ? [this.speakAsMessage(text)] : [];
+    return text && this.canSpeakMessages ? [this.speakAsMessage(text)] : [];
   }
 
   /** A refused answer isn't repeated; the caller hears at the end of the run that it is in the chat. */
@@ -336,9 +337,14 @@ export class SteeredReplyFollower implements SteeredReplies {
     );
   }
 
+  private get canSpeakMessages(): boolean {
+    return this.session.bridge.bridge.sendUserMessage !== undefined;
+  }
+
   /** Some providers speak no tool result while another call is open, but do speak a message. */
   private isResultHeldBack(callId: string, closing: string[]): boolean {
     return (
+      this.canSpeakMessages &&
       !this.isForced(callId) &&
       suppressedToolResultOptions(this.session) !== undefined &&
       [...this.session.activeAgentToolCalls.keys()].some(

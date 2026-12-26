@@ -301,7 +301,10 @@ describe("steered realtime relay consults", () => {
 
   it.each([
     [{ text: "Checking the disk", delta: " disk" }],
-    [{ text: "Checking the disk", delta: " disk" }, { completedText: "Checking the disk" }],
+    [
+      { text: "Checking the disk", delta: " disk" },
+      { completedText: "Checking the disk", streamedThrough: 17 },
+    ],
     [{ completedText: "Checking the disk", streamedThrough: 17 }],
   ])("leaves out a reply that had begun before the steer (%j)", (...events) => {
     steer("second");
@@ -405,6 +408,38 @@ describe("steered realtime relay consults", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps an open CLI reply whole when one that was never streamed completes (joined: %s)",
+    async (joined) => {
+      voiceBound(false);
+      speaksEveryResult();
+      const push = streamCli();
+      steer("second");
+      push(claudeMessageStart("next"), claudeTextDelta("Blue"));
+      if (joined) {
+        steer("third");
+      }
+      push(interimResult("Disk one is fine"), claudeTextDelta(" Pelican"));
+      expect(results()).toEqual([["second", { result: "Disk one is fine" }]]);
+      emit("tool", { phase: "start", name: "Bash" });
+      await playResponse();
+      expect(laterTexts()).toEqual(["Blue Pelican"]);
+      reply("All done");
+      await playResponse();
+      expect(results().slice(1)).toEqual(joined ? [["third", { result: "All done" }]] : []);
+    },
+  );
+
+  it("leaves out an open CLI reply from before the steer when another one completes", () => {
+    const push = streamCli();
+    push(claudeMessageStart("next"), claudeTextDelta("Blue"));
+    steer("second");
+    push(interimResult("Disk one is fine"), claudeTextDelta(" Pelican"));
+    emit("tool", { phase: "start", name: "Bash" });
+    expect(results()).toEqual([["second", { result: "Disk one is fine" }]]);
+    expect(laterTexts()).toEqual([]);
+  });
+
   it.each([
     { alone: false, commentary: false },
     { alone: false, commentary: true },
@@ -443,7 +478,7 @@ describe("steered realtime relay consults", () => {
   it("speaks completed CLI replies and preambles once", async () => {
     steer("second");
     emit("assistant", { text: "The answer", delta: "The answer" });
-    emit("assistant", { completedText: "The answer" });
+    emit("assistant", { completedText: "The answer", streamedThrough: 10 });
     emit("item", { kind: "preamble", phase: "end", progressText: "Checking the rest" });
     await playResponse();
     expect(results()).toEqual([["second", { result: "The answer" }]]);
@@ -478,18 +513,21 @@ describe("steered realtime relay consults", () => {
         ? bridge.sendUserMessage.mock.calls.map(([text]) => text.split("\n").at(-1))
         : results().map(([, result]) => (result as { result: string }).result);
 
+    /** Gemini reports a refusal before it throws it. */
+    function refuse(): never {
+      const error = new Error("provider rejected");
+      request.onError?.(error);
+      throw error;
+    }
+
     function refuseAnswer() {
       startConsult("second");
       const { forcedConsults } = relay.harness;
       if (forced) {
         forcedConsults.markStarted(forcedConsults.prepare("Which Wi-Fi?", { id: "second" })!);
-        bridge.sendUserMessage.mockImplementationOnce(() => {
-          throw new Error("provider rejected");
-        });
+        bridge.sendUserMessage.mockImplementationOnce(refuse);
       } else {
-        bridge.submitToolResult.mockImplementationOnce(() => {
-          throw new Error("provider rejected");
-        });
+        bridge.submitToolResult.mockImplementationOnce(refuse);
       }
       follow("second");
       reply("The answer");
@@ -538,6 +576,17 @@ describe("steered realtime relay consults", () => {
       await playResponse();
       expect(results().at(-1)).toEqual(["first", { result: "All done" }]);
     });
+  });
+
+  it("still reports another provider error next to a refused answer", async () => {
+    steer("second");
+    bridge.submitToolResult.mockImplementationOnce(() => {
+      request.onError?.(new Error("connection trouble"));
+      throw new Error("provider rejected");
+    });
+    reply("The answer");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(relayErrors()).toEqual([LOST_REPLY, "Realtime provider error."]);
   });
 
   it.each([
@@ -682,6 +731,22 @@ describe("steered realtime relay consults", () => {
       reply("The answer");
       expect(results()).toEqual([["second", { result: "The answer" }]]);
       expect(laterTexts()).toEqual([]);
+    });
+
+    it("submits results if the provider cannot speak a message", async () => {
+      voiceBound(false);
+      Object.assign(bridge, { sendUserMessage: undefined });
+      startConsult("first");
+      steer("second");
+      reply("The answer");
+      expect(results()).toEqual([["second", { result: "The answer" }]]);
+      reply("Halfway done");
+      steer("third");
+      await playResponse();
+      await end();
+      expect(results().slice(1)).toEqual([
+        ["third", { result: "OpenClaw finished with no text." }],
+      ]);
     });
 
     it.each([
@@ -1071,7 +1136,9 @@ describe("steered realtime relay consults", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await submission;
     bridge.submitToolResult.mockImplementation(() => {
-      throw new Error("provider rejected");
+      const error = new Error("provider rejected");
+      request.onError?.(error);
+      throw error;
     });
     await vi.advanceTimersByTimeAsync(3_000);
     expect(relayErrors()).toEqual([LOST_REPLY]);

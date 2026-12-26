@@ -144,16 +144,22 @@ export class RelaySpeechQueue {
   private async submit(entry: QueuedEntry): Promise<void> {
     const submitting = { epoch: entry.epoch };
     this.submitting = submitting;
+    this.handledSubmissions += 1;
     try {
       const results = await Promise.allSettled(
         entry.run().map((result) => Promise.resolve(result)),
       );
-      const refused = results.find((result) => result.status === "rejected");
+      const refusals = results.filter((result) => result.status === "rejected");
+      for (const { reason } of refusals) {
+        this.heldErrors.delete(reason);
+      }
+      const refused = refusals[0];
       // A refusal that arrives after its turn was retired concerns nothing the caller still expects.
       if (refused && entry.epoch === this.host.epoch()) {
         this.host.onFailure(refused.reason);
       }
     } finally {
+      this.handledSubmissions -= 1;
       if (this.submitting === submitting) {
         this.submitting = undefined;
         this.pump();

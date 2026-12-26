@@ -107,6 +107,7 @@ export function createCliEventHandlers(params: {
   };
   let commentaryCounter = 0;
   let assistantVisibleText = "";
+  let replyStart = 0;
   let startsReply = false;
   const toolSummaryById = new Map<string, { failed: boolean; terminalObserved?: boolean }>();
   const toolArgsByCallId = new Map<
@@ -573,6 +574,7 @@ export function createCliEventHandlers(params: {
       ? sourceText.slice(assistantVisibleText.length)
       : sourceText;
     assistantVisibleText = sourceText;
+    replyStart = Math.min(replyStart, sourceText.length);
     const opensReply = startsReply && !replace;
     if (opensReply) {
       startsReply = false;
@@ -615,7 +617,8 @@ export function createCliEventHandlers(params: {
       streamedText === undefined
         ? undefined
         : (stripMixedSilentReplyTokens(streamedText) ?? streamedText);
-    startsReply = !assistantVisibleText.slice((streamed ?? assistantVisibleText).length).trim();
+    replyStart = streamed?.length ?? replyStart;
+    startsReply = !assistantVisibleText.slice(replyStart).trim();
     const prepared = prepareAgentRunTerminalReply({ rawText: text });
     const visibleText = applyPluginTextReplacements(
       prepared.text,
