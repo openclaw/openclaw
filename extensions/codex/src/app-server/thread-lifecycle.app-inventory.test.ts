@@ -36,7 +36,7 @@ import {
 } from "./thread-lifecycle.test-fixtures.js";
 
 describe("Codex app inventory across physical process restart", () => {
-  const appId = "calendar-app";
+  const appId = "connector_0123456789abcdef0123456789abcdef";
   const pluginName = "calendar";
   const pluginConfig = codexPluginConfig({
     plugins: {
@@ -80,6 +80,7 @@ describe("Codex app inventory across physical process restart", () => {
     scheduled: boolean,
     configuredPlugins: CodexPluginConfig = pluginConfig,
     nativeApps: JsonObject = {},
+    manifestId = appId,
   ) {
     const workspaceDir = path.join(tempDir, "workspace");
     const agentDir = path.join(tempDir, "agent");
@@ -230,7 +231,7 @@ describe("Codex app inventory across physical process restart", () => {
             return pluginInstalled([pluginSummary(pluginName, { installed: true, enabled: true })]);
           }
           if (method === "plugin/read") {
-            return pluginDetail(pluginName, [appSummary(appId)]);
+            return pluginDetail(pluginName, [appSummary(manifestId)]);
           }
           if (method === "app/installed" || method === "app/read") {
             if (threadId) {
@@ -446,8 +447,9 @@ describe("Codex app inventory across physical process restart", () => {
     lifecycle: string,
     configuredPlugins?: CodexPluginConfig,
     nativeApps?: JsonObject,
+    manifestId?: string,
   ) {
-    const f = await fixture(scheduled, configuredPlugins, nativeApps);
+    const f = await fixture(scheduled, configuredPlugins, nativeApps, manifestId);
     const firstProcess = await f.createProcess();
     const first = await firstProcess.run();
     expect(first.pluginAppPolicyContext?.apps[appId]).toBeDefined();
@@ -708,13 +710,18 @@ describe("Codex app inventory across physical process restart", () => {
 
   it.each([
     { lifecycle: "warm", account: "restored" },
+    {
+      lifecycle: "warm",
+      account: "restored via SDK manifest",
+      manifestId: "asdk_app_0123456789abcdef0123456789abcdef",
+    },
     { lifecycle: "cold", account: "restored" },
     { lifecycle: "warm", account: "revoked" },
     { lifecycle: "cold", account: "revoked" },
   ])(
     "forces a fresh account snapshot on $lifecycle replacement: $account",
-    async ({ lifecycle, account }) => {
-      const f = await continuation(false, lifecycle);
+    async ({ lifecycle, account, manifestId }) => {
+      const f = await continuation(false, lifecycle, pluginConfig, undefined, manifestId);
       if (account === "revoked") {
         f.revokeAccount();
       } else {
@@ -735,7 +742,7 @@ describe("Codex app inventory across physical process restart", () => {
       expect(installed.some((call) => call.params.threadId === f.first.threadId)).toBe(true);
       expect(reads.every((call) => !call.params.threadId || call.loaded)).toBe(true);
       const config = f.process.loadedThreads.get(second.threadId);
-      if (account === "restored") {
+      if (account !== "revoked") {
         expect(f.readBinding()?.pluginAppPolicyContext?.apps[appId]).toBeDefined();
         expect(config).toMatchObject({ apps: { [appId]: { enabled: true } } });
         expect(installed.some((call) => call.params.threadId === second.threadId)).toBe(true);
@@ -810,20 +817,26 @@ describe("Codex app inventory across physical process restart", () => {
   });
 
   it.each([
-    { source: "plugin", missing: "neither" },
-    { source: "plugin", missing: "thread" },
-    { source: "plugin", missing: "both" },
-    { source: "account", missing: "neither" },
-    { source: "account", missing: "both" },
+    { source: "plugin", missing: "neither", disconnected: false },
+    { source: "plugin", missing: "thread", disconnected: false },
+    { source: "plugin", missing: "both", disconnected: false },
+    { source: "account", missing: "neither", disconnected: false },
+    { source: "account", missing: "both", disconnected: false },
+    { source: "account", missing: "both", disconnected: true },
+    { source: "plugin", missing: "both", disconnected: true },
   ])(
-    "keeps the cold thread after a native $source app denial (missing inventory: $missing)",
-    async ({ source, missing }) => {
+    "keeps the cold thread after $source app loss (missing: $missing, disconnected: $disconnected)",
+    async ({ source, missing, disconnected }) => {
       const f = await continuation(
         false,
         "cold",
         source === "account" ? codexPluginConfig({ allow_all_plugins: true }) : pluginConfig,
       );
-      f.nativeApp.enabled = false;
+      if (disconnected) {
+        f.revokeAccount();
+      } else {
+        f.nativeApp.enabled = false;
+      }
       if (missing !== "neither") {
         f.process.faults.missingInventoryThreadId = f.first.threadId;
       }
@@ -831,20 +844,25 @@ describe("Codex app inventory across physical process restart", () => {
       const boundary = f.calls.length;
       const second = await f.process.run();
       expect(second.threadId).toBe(f.first.threadId);
+      expect(f.readBinding()?.threadId).toBe(f.first.threadId);
       expect(f.process.subscribedThreads.has(f.first.threadId)).toBe(true);
       expect(f.process.loadedThreads.get(second.threadId)?.["features.apps"]).toBe(false);
       expect(second.pluginAppPolicyContext?.apps).toEqual({});
       expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
       const calls = f.calls.slice(boundary);
-      expect(calls.some((call) => call.method === "thread/resume")).toBe(true);
+      const loaded = calls.findIndex(({ method }) => method === "thread/resume");
+      expect(loaded).toBeGreaterThanOrEqual(0);
       expect(
         calls.some((call) => ["thread/unsubscribe", "thread/start"].includes(call.method)),
       ).toBe(false);
-      expect(
-        calls
+      const refreshes = (slice: typeof calls) =>
+        slice
           .filter(({ method, params }) => method === "app/installed" && !params.threadId)
-          .map(({ params }) => params.forceRefresh),
-      ).toEqual(source === "account" ? [true] : missing === "both" ? [false, true] : [false]);
+          .map(({ params }) => params.forceRefresh);
+      expect(refreshes(calls.slice(0, loaded))).toEqual(
+        source === "account" ? [true] : missing === "both" ? [false, true] : [false],
+      );
+      expect(refreshes(calls.slice(loaded))).toEqual(disconnected ? [true] : []);
     },
   );
 

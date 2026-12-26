@@ -20,7 +20,6 @@ import {
 import { CodexAppServerRpcError, isCodexAppServerOverloadError } from "./client.js";
 import { seedCodexHistory } from "./context-engine-history.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
-import { resolveCodexExplicitAppEnablement } from "./plugin-thread-app-admission.js";
 import {
   attestCodexThreadToolSurface,
   discardUnattestedCodexPluginThread,
@@ -31,7 +30,7 @@ import {
   assertCodexThreadStartResponse,
   resolveCodexThreadRolloutPath,
 } from "./protocol-validators.js";
-import { isJsonObject, type CodexThreadResumeParams } from "./protocol.js";
+import type { CodexThreadResumeParams } from "./protocol.js";
 import { instructionPathKey } from "./remote-workspace-path.js";
 import {
   CodexAppServerScopedRequestRejectedError,
@@ -89,6 +88,7 @@ export type CodexResumeThreadContext = CodexThreadRequestContext & {
   prebuiltPluginThreadConfig?: CodexPluginThreadConfig;
   buildLoadedPluginThreadConfig?: (
     binding: CodexAppServerThreadBinding,
+    appliedFingerprint?: string,
   ) => Promise<CodexPluginThreadConfig | undefined>;
   prebuiltFinalConfigPatch?: CodexThreadFinalConfigPatchResult;
   prepareResume: () => Promise<CodexThreadResumePreparation>;
@@ -101,30 +101,6 @@ export type CodexStartThreadContext = CodexThreadRequestContext & {
   rotatedContextEngineBinding: boolean;
   replacementPredecessor?: CodexAppServerThreadBinding;
 };
-
-function lostAdmittedApps(
-  previous: CodexAppServerThreadBinding | undefined,
-  current: CodexPluginThreadConfig,
-  nativeConfig: CodexStartOrResumeThreadParams["nativeConfig"],
-): boolean {
-  const admitted = previous?.pluginAppPolicyContext?.apps;
-  if (!admitted || current.diagnostics.some((item) => item.code === "plugin_config_timeout")) {
-    return false;
-  }
-  const layers =
-    nativeConfig?.layers?.flatMap((layer) =>
-      isJsonObject(layer) && layer.disabledReason == null && isJsonObject(layer.config)
-        ? [layer.config]
-        : [],
-    ) ?? [];
-  return Object.entries(admitted).some(
-    ([id, app]) =>
-      !Object.hasOwn(current.policyContext.apps, id) &&
-      (app.source === "account" ||
-        current.policyContext.pluginAppIds[app.configKey]?.includes(id)) &&
-      resolveCodexExplicitAppEnablement(layers, id) !== false,
-  );
-}
 
 export async function resumeExistingCodexThread(
   params: CodexStartOrResumeThreadParams,
@@ -281,17 +257,15 @@ export async function resumeExistingCodexThread(
         "Codex resumed a different model provider than the one selected for this turn",
       );
     }
-    const loadedPluginThreadConfig = await context.buildLoadedPluginThreadConfig?.(resumeBinding);
     const ordinaryResume =
       resumeBinding.connectionScope !== "supervision" && !resumeBinding.pendingResumeConfiguration;
-    if (
-      loadedPluginThreadConfig &&
-      (loadedPluginThreadConfig.fingerprint !==
-        (pluginThreadConfig?.fingerprint ?? resumeBinding.pluginAppsFingerprint) ||
-        (ordinaryResume &&
-          !resumeBinding.preserveNativeModel &&
-          lostAdmittedApps(resumeBinding, loadedPluginThreadConfig, params.nativeConfig)))
-    ) {
+    const appliedFingerprint =
+      pluginThreadConfig?.fingerprint ?? resumeBinding.pluginAppsFingerprint;
+    const loadedPluginThreadConfig = await context.buildLoadedPluginThreadConfig?.(
+      resumeBinding,
+      ordinaryResume && !resumeBinding.preserveNativeModel ? appliedFingerprint : undefined,
+    );
+    if (loadedPluginThreadConfig && loadedPluginThreadConfig.fingerprint !== appliedFingerprint) {
       ordinaryAppConfigChanged = ordinaryResume;
       throw new Error("Codex thread app policy changed; a fresh thread configuration is required");
     }
@@ -551,16 +525,12 @@ export async function startFreshCodexThread(
     rotatedContextEngineBinding,
     replacementPredecessor,
   } = context;
-  const lostApps =
-    prebuiltPluginThreadConfig &&
-    lostAdmittedApps(replacementPredecessor, prebuiltPluginThreadConfig, params.nativeConfig);
-  const provider = params.pluginThreadConfig;
-  let pluginThreadConfig = provider?.enabled ? prebuiltPluginThreadConfig : undefined;
-  if (provider?.enabled && (!pluginThreadConfig || lostApps)) {
-    pluginThreadConfig = await lifecycleTiming.measure("plugin-config-build", () =>
-      provider.build(lostApps ? { freshInventory: true } : undefined),
-    );
-  }
+  const pluginThreadConfig = params.pluginThreadConfig?.enabled
+    ? (prebuiltPluginThreadConfig ??
+      (await lifecycleTiming.measure("plugin-config-build", () =>
+        params.pluginThreadConfig?.build(),
+      )))
+    : undefined;
   const finalConfigPatch = await prepareCodexThreadFinalConfigPatch(
     params,
     context.nativeModelInputTools,

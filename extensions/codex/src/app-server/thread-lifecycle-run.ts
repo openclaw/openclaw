@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
+import { codexAppIdentityKey } from "./app-identity.js";
 import { closeCodexStartupClientBestEffort } from "./attempt-client-cleanup.js";
 import {
   isCodexAppServerLiveThreadBackgroundOnly,
@@ -11,10 +12,12 @@ import { injectCodexHistoryDelta } from "./context-engine-history.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import { hasCodexNativeToolCatalog, loadCodexNativeToolCatalog } from "./native-tool-catalog.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
+import { resolveCodexExplicitAppEnablement } from "./plugin-thread-app-admission.js";
 import {
   isCodexPluginThreadBindingStale,
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
+import { isJsonObject } from "./protocol.js";
 import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import {
   assertCodexBindingMayBeReplaced,
@@ -67,6 +70,32 @@ import { matchCodexRemoteResumeRuntimeFingerprint } from "./thread-remote-runtim
 import { isTransientCodexRestrictedTurn } from "./thread-restricted-resume.js";
 import { materializePendingSupervisionBranch } from "./thread-supervision.js";
 import { resolveCodexWebSearchPlan } from "./web-search.js";
+
+function lostAdmittedApps(
+  previous: CodexAppServerThreadBinding | undefined,
+  current: CodexPluginThreadConfig,
+  nativeConfig: CodexStartOrResumeThreadParams["nativeConfig"],
+): boolean {
+  const admitted = previous?.pluginAppPolicyContext?.apps;
+  if (!admitted || current.diagnostics.some((item) => item.code === "plugin_config_timeout")) {
+    return false;
+  }
+  const layers =
+    nativeConfig?.layers?.flatMap((layer) =>
+      isJsonObject(layer) && layer.disabledReason == null && isJsonObject(layer.config)
+        ? [layer.config]
+        : [],
+    ) ?? [];
+  return Object.entries(admitted).some(
+    ([id, app]) =>
+      !Object.hasOwn(current.policyContext.apps, id) &&
+      (app.source === "account" ||
+        current.policyContext.pluginAppIds[app.configKey]?.some(
+          (ownedId) => codexAppIdentityKey(ownedId) === codexAppIdentityKey(id),
+        )) &&
+      resolveCodexExplicitAppEnablement(layers, id) !== false,
+  );
+}
 
 export async function startOrResumeThread(
   input: CodexStartOrResumeThreadParams,
@@ -398,8 +427,26 @@ export async function startOrResumeThread(
 
     let rotatedContextEngineBinding = false;
     let prebuiltPluginThreadConfig: CodexPluginThreadConfig | undefined;
+    let refreshedPluginThreadConfig: CodexPluginThreadConfig | undefined;
+    const recoverLostApps = async (previous: CodexAppServerThreadBinding | undefined) => {
+      const provider = params.pluginThreadConfig;
+      if (
+        provider?.enabled &&
+        prebuiltPluginThreadConfig &&
+        lostAdmittedApps(previous, prebuiltPluginThreadConfig, params.nativeConfig)
+      ) {
+        refreshedPluginThreadConfig ??= await lifecycleTiming.measure(
+          "plugin-config-recovery",
+          () => provider.build({ freshInventory: true }),
+        );
+        throwIfAborted();
+        return refreshedPluginThreadConfig;
+      }
+      return prebuiltPluginThreadConfig;
+    };
     const buildLoadedPluginThreadConfig = async (
       current: CodexAppServerThreadBinding,
+      appliedFingerprint?: string,
     ): Promise<CodexPluginThreadConfig | undefined> => {
       if (
         !params.pluginThreadConfig?.requiresCurrentPolicyCheck &&
@@ -426,7 +473,9 @@ export async function startOrResumeThread(
         return undefined;
       }
       throwIfAborted();
-      return prebuiltPluginThreadConfig;
+      return appliedFingerprint && prebuiltPluginThreadConfig?.fingerprint === appliedFingerprint
+        ? recoverLostApps(current)
+        : prebuiltPluginThreadConfig;
     };
     const webSearchBindingChanged =
       binding?.threadId &&
@@ -709,7 +758,7 @@ export async function startOrResumeThread(
     }
     const started = await startFreshCodexThread(params, {
       ...requestContext,
-      prebuiltPluginThreadConfig,
+      prebuiltPluginThreadConfig: await recoverLostApps(replacementPredecessor),
       preserveExistingBinding,
       rotatedContextEngineBinding,
       replacementPredecessor,
