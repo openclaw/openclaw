@@ -3,16 +3,11 @@
 // https://learn.microsoft.com/graph/onedrive-addressing-driveitems#path-encoding
 const DEFAULT_SHAREPOINT_FOLDER = "OpenClawShared";
 
-// `#` and `%` are rejected because a tenant can disallow them in folder names
-// (Set-SPOTenant -SpecialCharactersStateInFileFolderNames), and the upload would then fail.
-// Emitted as a JSON Schema `pattern`, so it carries no flags and must compile in Unicode mode.
-// The leading lookahead rejects unpaired surrogates with or without the Unicode flag, so
-// encodeURIComponent never sees ill-formed text. The name is at most 255 characters after
-// trimming, counted as code points with or without the Unicode flag: a surrogate pair is one
-// character, and a high surrogate matches only as part of its pair, so a long name cannot
-// backtrack. Config validation and the uploader accept the same names. SharePoint counts
-// the library path, this folder and the file name against one 400-character path limit, so a
-// longer folder name leaves too little room for any upload.
+// A tenant can disallow `#` and `%` in folder names
+// (Set-SPOTenant -SpecialCharactersStateInFileFolderNames).
+// SharePoint limits the decoded path, including the library and the file name, to 400 characters.
+// Emitted as a JSON Schema `pattern`: no flags, and it must accept the same names with and without
+// the Unicode flag.
 export const MSTEAMS_SHAREPOINT_FOLDER_PATTERN =
   /^(?![\s\S]*(?:[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]))\s*(?:(?=\S)(?=(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[^\uD800-\uDBFF]){1,255}\s*$)(?![~\u309B\u1027])(?!(?:\.[lL][oO][cC][kK]|[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][0-9]|[lL][pP][tT][0-9]|[dD][eE][sS][kK][tT][oO][pP]\.[iI][nN][iI]|[fF][oO][rR][mM][sS])\s*$)(?![\s\S]*_[vV][tT][iI]_)(?![\s\S]*\.\s*$)[^"#%*:<>?|/\\]*)?$/;
 
@@ -26,7 +21,9 @@ export const MSTEAMS_SHAREPOINT_FOLDER_HELP =
   'One folder name at the SharePoint document library root for uploaded files, for example "Bot Uploads". ' +
   'It cannot contain / \\ " # % * : < > ? |, end with a period, start with ~ or be longer than 255 characters. ' +
   "Leave it unset or blank to use OpenClawShared. " +
-  "Files inherit this folder's SharePoint permissions, so choose a folder whose access fits the chat or channel.";
+  "The file card opens the file directly, so readers need access through this folder or another SharePoint grant. " +
+  "The separate sharing link gives access only to people who open it: the chat members in a group chat, or anyone signed in to the organization in a channel. " +
+  "Choose a folder whose permissions fit the chat or channel.";
 
 export function resolveMSTeamsSharePointFolder(folder?: string): string {
   const trimmed = folder?.trim() || DEFAULT_SHAREPOINT_FOLDER;

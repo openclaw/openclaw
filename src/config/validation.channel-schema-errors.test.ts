@@ -100,7 +100,7 @@ describe("channel schema error ownership", () => {
         expect.objectContaining({
           path: rejectedPath,
           message: expect.stringContaining(
-            'for example "Bot Uploads". It cannot contain / \\ " # % * : < > ? |, end with a period, start with ~ or be longer than 255 characters. Leave it unset or blank to use OpenClawShared. Files inherit this folder\'s SharePoint permissions, so choose a folder whose access fits the chat or channel.',
+            'for example "Bot Uploads". It cannot contain / \\ " # % * : < > ? |, end with a period, start with ~ or be longer than 255 characters. Leave it unset or blank to use OpenClawShared. The file card opens the file directly, so readers need access through this folder or another SharePoint grant. The separate sharing link gives access only to people who open it: the chat members in a group chat, or anyone signed in to the organization in a channel. Choose a folder whose permissions fit the chat or channel.',
           ),
         }),
       ]);

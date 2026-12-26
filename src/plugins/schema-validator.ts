@@ -178,8 +178,7 @@ export type JsonSchemaValidationError = {
   allowedValuesHiddenCount?: number;
 };
 
-// Host code reads `pattern` to add field help to config errors. Public callers get
-// JsonSchemaValidationError without it, so the plugin-visible result shape stays stable.
+// `pattern` is host-only; validateJsonSchemaValue strips it from the plugin-visible result.
 export type HostJsonSchemaValidationError = JsonSchemaValidationError & { pattern?: string };
 
 type JsonSchemaValueValidationParams = {

@@ -248,9 +248,9 @@ export async function uploadAndShareSharePoint(
     }
   }
 
-  // The file inherits the folder's permissions. The link only adds view access: the chat
-  // members for a group chat ("users" scope), or the whole organization for a channel.
-  // Grants already on the folder still apply.
+  // The file card opens webDavUrl, so readers need access through the folder or another grant.
+  // Only people who open this link get access through it: "users" scope limits it to the
+  // recipients, "organization" scope to anyone signed in to the organization.
   const body: Record<string, unknown> = {
     type: "view",
     scope: recipientObjectIds ? "users" : "organization",
