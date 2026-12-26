@@ -4058,6 +4058,9 @@ describe("prepareCliRunContext", () => {
       await SessionManager.open(sessionTarget, dir).appendMessageAsync(
         makeUserMessage("earlier limited context", 1),
       );
+      await SessionManager.open(sessionTarget, dir).appendMessageAsync(
+        makeUserMessage("long note ".repeat(2_000), 2),
+      );
       setCliBackendForPrepareTest({
         id: "google-gemini-cli",
         pluginId: "google",

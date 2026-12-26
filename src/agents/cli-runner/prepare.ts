@@ -688,9 +688,10 @@ async function prepareCliRunContextWithinReadFence(
   const promptBuildRestrictsTools =
     promptBuildToolsAllow !== undefined &&
     !promptBuildToolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*");
-  const autoReseedHistoryChars = isClaudeCli
-    ? resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens)
-    : undefined;
+  const autoReseedHistoryChars =
+    isClaudeCli || backendResolved.config.reseedFromRawTranscriptWhenUncompacted
+      ? resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens)
+      : undefined;
 
   const sessionLabel = params.sessionKey ?? params.sessionId;
   const canonicalWorkspace = resolveUserPath(
