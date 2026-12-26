@@ -1,4 +1,4 @@
-import { ROOT_CONTEXT, SpanStatusCode } from "@opentelemetry/api";
+import { SpanStatusCode } from "@opentelemetry/api";
 import { normalizeDiagnosticValue } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type {
   DiagnosticEventMetadata,
@@ -60,35 +60,6 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
   }
 
   return {
-    "session.observer.run"(evt, metadata) {
-      if (!runtime.tracesEnabled || !metadata.trusted) {
-        return;
-      }
-      const trace = runtime.trustedTraceContext(evt, metadata);
-      if (!trace?.spanId) {
-        return;
-      }
-      if (evt.phase === "started") {
-        runtime.trackInternalOrTrustedSpan(
-          evt,
-          metadata,
-          runtime.spanWithDuration(
-            "openclaw.session_observer.run",
-            { "openclaw.purpose": evt.purpose },
-            undefined,
-            { parentContext: ROOT_CONTEXT, startTimeMs: evt.ts },
-          ),
-        );
-        return;
-      }
-      const span = runtime.activeTrustedSpans.get(trace.spanId);
-      if (span) {
-        if (evt.phase === "error") {
-          span.setStatus({ code: SpanStatusCode.ERROR });
-        }
-        runtime.completeTrackedLifecycleSpan(trace, span, evt.ts);
-      }
-    },
     "model.usage"(evt, metadata, { hostPluginId }) {
       const attrs = {
         "openclaw.channel": evt.channel ?? "unknown",

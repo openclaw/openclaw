@@ -658,11 +658,6 @@ export type PublicDiagnosticEventPayload =
   | (DiagnosticBaseEvent & DiagnosticRuntimeMeasurementFields)
   | (DiagnosticBaseEvent & DiagnosticWorkerRequestFields)
   | DiagnosticUsageEvent
-  | (DiagnosticBaseEvent & {
-      type: "session.observer.run";
-      purpose: "session-observer" | "session-activity-summary";
-      phase: "started" | "completed" | "error";
-    })
   | DiagnosticWebhookReceivedEvent
   | DiagnosticWebhookProcessedEvent
   | DiagnosticWebhookErrorEvent

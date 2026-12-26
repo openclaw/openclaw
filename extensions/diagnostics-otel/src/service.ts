@@ -1,4 +1,11 @@
-import { createNoopMeter, diag, metrics, trace } from "@opentelemetry/api";
+import {
+  createNoopMeter,
+  diag,
+  metrics,
+  ROOT_CONTEXT,
+  SpanStatusCode,
+  trace,
+} from "@opentelemetry/api";
 import * as otelCore from "@opentelemetry/core";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
@@ -637,6 +644,28 @@ export function createDiagnosticsOtelService(
       if (tracesActive) {
         active.unregisterTracePropagationBridge =
           ctx.internalDiagnostics?.registerTracePropagationBridge?.({
+            startSessionObserver(context, purpose) {
+              const { spanId } = context;
+              if (!spanId) {
+                return undefined;
+              }
+              const span = diagnosticsTrace.spanWithDuration(
+                "openclaw.session_observer.run",
+                { "openclaw.purpose": purpose },
+                undefined,
+                { parentContext: ROOT_CONTEXT },
+              );
+              diagnosticsTrace.activeTrustedSpans.set(spanId, span);
+              return (failed) => {
+                if (diagnosticsTrace.activeTrustedSpans.get(spanId) !== span) {
+                  return;
+                }
+                if (failed) {
+                  span.setStatus({ code: SpanStatusCode.ERROR });
+                }
+                diagnosticsTrace.completeTrackedLifecycleSpan(context, span, Date.now());
+              };
+            },
             postgresTraceComment: otel.postgresTraceComment === true,
             shouldPrepareEvent(event) {
               return (

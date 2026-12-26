@@ -21,6 +21,10 @@ import {
   setLoggerOverride,
 } from "openclaw/plugin-sdk/runtime-env";
 import { expect, onTestFinished, test, vi } from "vitest";
+import {
+  runOtelObserverCompletion,
+  sendOtelCronAnnouncement,
+} from "../../../test/e2e/qa-lab/runtime/otel-background.test-support.js";
 import { runModelCallAndCaptureTraceparent } from "../../../test/e2e/qa-lab/runtime/otel-model-call.test-support.js";
 import { startLocalOtlpReceiver } from "../../../test/e2e/qa-lab/runtime/otel-test-support.js";
 import { createControlUiTelemetryRelay } from "./service-control-ui-relay.js";
@@ -520,16 +524,7 @@ test("exports independent observer roots and a cron announcement under its ended
     traces: true,
   });
   for (const purpose of ["session-observer", "session-activity-summary"] as const) {
-    const root = createDiagnosticTraceContext();
-    const observer = { type: "session.observer.run", purpose, trace: root } as const;
-    emit({ ...observer, phase: "started" });
-    emit({
-      type: "model.usage",
-      purpose,
-      usage: { output: 1 },
-      trace: createChildDiagnosticTraceContext(root),
-    });
-    emit({ ...observer, phase: "completed" });
+    await runOtelObserverCompletion(purpose);
   }
   const cronJob = { id: "test-job", name: "Daily report" };
   const message = { channel: "cron", trace: createDiagnosticTraceContext() };
@@ -544,20 +539,13 @@ test("exports independent observer roots and a cron announcement under its ended
     { cronJob },
   );
   emit({ type: "harness.run.completed", ...harness, ...completed });
+  await waitForDiagnosticEventsDrained();
+  expect(await sendOtelCronAnnouncement(harness.trace)).toMatchObject([{ messageId: "msg-test" }]);
+  await waitForDiagnosticEventsDrained();
   emitTrustedDiagnosticEventWithPrivateData(
     { type: "message.processed", ...message, ...completed },
     { cronJob },
   );
-  await waitForDiagnosticEventsDrained();
-  emit({
-    type: "message.delivery.completed",
-    channel: "telegram",
-    deliveryKind: "text",
-    resultCount: 1,
-    durationMs: 2,
-    trace: harness.trace,
-  });
-  await waitForDiagnosticEventsDrained();
   await service.stop?.(ctx);
 
   const spans = receiver.capturedSpans;
@@ -571,13 +559,18 @@ test("exports independent observer roots and a cron announcement under its ended
     ]);
   expect(new Set(roots.map((span) => span.traceId)).size).toBe(3);
   for (const root of roots.filter((span) => span.name === "openclaw.session_observer.run")) {
-    expect(spans.filter((span) => span.parentSpanId === root.spanId)).toMatchObject([
-      {
+    const calls = spans.filter((span) => span.parentSpanId === root.spanId);
+    expect(calls).toHaveLength(2);
+    expect(new Set(calls.map((span) => span.attributes["openclaw.model"]))).toEqual(
+      new Set(["primary", "backup"]),
+    );
+    for (const call of calls) {
+      expect(call).toMatchObject({
         name: "openclaw.model.usage",
         traceId: root.traceId,
         attributes: { "openclaw.purpose": root.attributes["openclaw.purpose"] },
-      },
-    ]);
+      });
+    }
   }
   const find = (name: string) => spans.find((span) => span.name === name);
   const processed = find("openclaw.message.processed");

@@ -8,40 +8,14 @@ import {
 } from "../infra/diagnostic-events.js";
 import {
   createChildDiagnosticTraceContext,
-  createDiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
-  runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
+import { isSessionObserverPurpose } from "../infra/diagnostic-trace-propagation.js";
 import { resolveModelCostConfig } from "../model-catalog/usage-pricing.js";
 import { estimateAggregateUsageCostAsync } from "../utils/usage-format.js";
 import type { IsolatedCompletionResult } from "./isolated-completion-output.js";
 import type { IsolatedCompletionPurpose } from "./isolated-completion-purpose.js";
 import { hasObservedModelUsage, normalizeUsage, toDiagnosticUsage } from "./usage.js";
-
-function isSessionObserver(purpose: IsolatedCompletionPurpose | undefined) {
-  return purpose === "session-observer" || purpose === "session-activity-summary";
-}
-
-export function runWithObserverDiagnostics<T>(
-  { purpose, config }: { purpose?: IsolatedCompletionPurpose; config?: OpenClawConfig },
-  run: () => Promise<T>,
-): Promise<T> {
-  if (!isSessionObserver(purpose) || !isDiagnosticsEnabled(config)) {
-    return run();
-  }
-  return runWithDiagnosticTraceContext(createDiagnosticTraceContext(), async () => {
-    const event = { type: "session.observer.run", purpose } as const;
-    emitTrustedDiagnosticEvent({ ...event, phase: "started" });
-    let phase: "completed" | "error" = "error";
-    try {
-      const result = await run();
-      phase = "completed";
-      return result;
-    } finally {
-      emitTrustedDiagnosticEvent({ ...event, phase });
-    }
-  });
-}
 
 type CompletionUsage = Pick<
   IsolatedCompletionResult,
@@ -76,7 +50,7 @@ async function emitIsolatedCompletionUsage(
   const available = hasObservedModelUsage(usage) && usage.usageReport?.state !== "unavailable";
   const provider = result?.provider ?? params.provider;
   const model = result?.model ?? params.model;
-  const observer = isSessionObserver(params.purpose) && getActiveDiagnosticTraceContext();
+  const observer = isSessionObserverPurpose(params.purpose) && getActiveDiagnosticTraceContext();
   emitTrustedDiagnosticEvent({
     type: "model.usage",
     ...(observer ? { trace: createChildDiagnosticTraceContext(observer) } : {}),

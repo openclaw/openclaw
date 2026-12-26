@@ -74,41 +74,43 @@ async function collectCliUsage(purpose: IsolatedCompletionPurpose, costUsd?: num
   return events;
 }
 
-it("roots each observer and recap completion independently of the triggering turn", async ({
-  onTestFinished,
-}) => {
-  const lifecycle: DiagnosticEventPayload[] = [];
-  onTestFinished(
-    onTrustedInternalDiagnosticEvent((event) => {
-      if (event.type === "session.observer.run") {
-        lifecycle.push(event);
-      }
-    }),
-  );
-  const ambient = createDiagnosticTraceContext();
-  await runWithDiagnosticTraceContext(ambient, async () => {
-    await collectCliUsage("session-observer", 0);
-    await collectCliUsage("session-activity-summary", 0);
-    expect(getActiveDiagnosticTraceContext()).toEqual(ambient);
+it("keeps rejected primary and fallback usage in one fresh trace per background completion", async () => {
+  const { runUtilityCompletion } = await import("./utility-completion.js");
+  mocks.isCliRuntimeAliasForProvider.mockReturnValue(true);
+  mocks.runCliAgent.mockResolvedValue({
+    payloads: [{ text: "done" }],
+    meta: { agentMeta: { usage: cliUsage } },
   });
-  expect(lifecycle).toHaveLength(4);
-  const roots = [lifecycle[0]?.trace, lifecycle[2]?.trace];
-  expect(new Set([ambient.traceId, ...roots.map((root) => root?.traceId)])).toHaveLength(3);
-  for (const [index, purpose] of (
-    ["session-observer", "session-activity-summary"] as const
-  ).entries()) {
-    const root = roots[index];
-    expect(root?.spanId).toBeTruthy();
-    expect(root?.parentSpanId).toBeUndefined();
-    expect(lifecycle.slice(index * 2, index * 2 + 2)).toMatchObject([
-      { phase: "started", purpose, trace: root },
-      { phase: "completed", purpose, trace: root },
-    ]);
-    expect(events[index]).toMatchObject({
-      purpose,
-      trace: { traceId: root?.traceId, parentSpanId: root?.spanId },
-    });
-  }
+  const ambient = createDiagnosticTraceContext();
+  const traceIds = new Set([ambient.traceId]);
+  await runWithDiagnosticTraceContext(ambient, async () => {
+    for (const purpose of ["session-observer", "session-activity-summary"] as const) {
+      events.length = 0;
+      await runUtilityCompletion({
+        ...fixtures.isolatedRequest({ purpose }),
+        config: {
+          agents: {
+            defaults: {
+              utilityModel: { primary: "openai/gpt-test", fallbacks: ["openai/gpt-backup"] },
+            },
+          },
+        },
+        useUtilityModel: true,
+        classifyResult: ({ model }) =>
+          model === "gpt-test" ? { message: "invalid JSON", code: "invalid_response" } : undefined,
+      });
+      expect(events.map((e) => e.purpose)).toEqual([purpose, purpose]);
+      const root = events[0]?.trace;
+      assert(root?.parentSpanId);
+      expect(traceIds.has(root.traceId)).toBe(false);
+      traceIds.add(root.traceId);
+      expect(events[1]?.trace).toMatchObject({
+        traceId: root.traceId,
+        parentSpanId: root.parentSpanId,
+      });
+      expect(getActiveDiagnosticTraceContext()).toEqual(ambient);
+    }
+  });
 });
 
 it.each([0.0042, 0])("reports completed CLI usage with billed cost %s", async (costUsd) => {
