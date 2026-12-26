@@ -39,6 +39,11 @@ export type SandboxFsBridge = {
     cwd?: string;
     signal?: AbortSignal;
   }): string | Promise<string>;
+  resolveDirectoryReadPolicyPath?(params: {
+    filePath: string;
+    cwd?: string;
+    signal?: AbortSignal;
+  }): string | Promise<string>;
   resolvePinnedMutationTarget?(params: {
     filePath: string;
     cwd?: string;

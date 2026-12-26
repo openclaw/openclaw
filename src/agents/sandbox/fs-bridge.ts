@@ -117,6 +117,12 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     );
   }
 
+  async resolveDirectoryReadPolicyPath(
+    params: Parameters<NonNullable<SandboxFsBridge["resolveDirectoryReadPolicyPath"]>>[0],
+  ): Promise<string> {
+    return await this.resolveReadPolicyPath(params);
+  }
+
   async resolvePinnedMutationTarget(
     params: Parameters<NonNullable<SandboxFsBridge["resolvePinnedMutationTarget"]>>[0],
   ): Promise<{ policyPath: string; pinnedPath: string }> {

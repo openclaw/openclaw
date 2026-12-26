@@ -284,6 +284,7 @@ class OpenShellSandboxBackendImpl {
   private createMirrorFsBridge(sandbox: OpenShellFsBridgeContext): SandboxFsBridge {
     const bridge = new OpenShellFsBridge(sandbox, {
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
+      runRemoteShellScript: (command) => this.runRemoteShellScript(command),
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),
@@ -295,6 +296,11 @@ class OpenShellSandboxBackendImpl {
         return bridge.pathMappings;
       },
       resolvePath: (params) => bridge.resolvePath(params),
+      resolveDirectoryReadPolicyPath: (params) =>
+        this.runWorkspaceOperation(
+          () => bridge.resolveDirectoryReadPolicyPath(params),
+          params.signal,
+        ),
       readFile: (params) =>
         this.runWorkspaceOperation(() => bridge.readFile(params), params.signal),
       readDirectory: (params) =>

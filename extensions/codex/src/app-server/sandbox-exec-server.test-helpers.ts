@@ -24,6 +24,7 @@ export function createSandboxContext(overrides: {
   mkdirp?: FsBridge["mkdirp"];
   readFile?: FsBridge["readFile"];
   remove?: FsBridge["remove"];
+  resolveDirectoryReadPolicyPath?: FsBridge["resolveDirectoryReadPolicyPath"];
   resolvePinnedMutationTarget?: FsBridge["resolvePinnedMutationTarget"];
   resolveReadPolicyPath?: FsBridge["resolveReadPolicyPath"];
   stat?: FsBridge["stat"];
@@ -71,6 +72,7 @@ export function createSandboxContext(overrides: {
       mkdirp: overrides.mkdirp ?? (async () => undefined),
       remove: overrides.remove ?? (async () => undefined),
       rename: async () => undefined,
+      resolveDirectoryReadPolicyPath: overrides.resolveDirectoryReadPolicyPath,
       resolvePinnedMutationTarget: overrides.resolvePinnedMutationTarget,
       resolveReadPolicyPath: overrides.resolveReadPolicyPath,
       stat:
