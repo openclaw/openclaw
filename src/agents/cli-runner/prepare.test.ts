@@ -4062,9 +4062,21 @@ describe("prepareCliRunContext", () => {
       sessionId: undefined,
       padding: '"'.repeat(50_000),
     },
+    {
+      name: "a long message full of apostrophes",
+      singleUse: true,
+      sessionId: undefined,
+      padding: "'".repeat(27_000),
+    },
+    {
+      name: "a history full of apostrophes",
+      singleUse: true,
+      sessionId: undefined,
+      note: "'".repeat(40),
+    },
     { name: "the turn after a single-use session", singleUse: false, sessionId: undefined },
     { name: "recovery of a session it resumes", singleUse: false, sessionId: "live-gemini-sid" },
-  ])("prepares history for $name", async ({ singleUse, sessionId, padding = "" }) => {
+  ])("prepares history for $name", async ({ singleUse, sessionId, padding = "", note }) => {
     await withAuthenticatedHistory("google-gemini-cli", async (prepare) => {
       const { dir, sessionTarget } = fixture.session;
       await SessionManager.open(sessionTarget, dir).appendMessageAsync(
@@ -4074,7 +4086,7 @@ describe("prepareCliRunContext", () => {
         makeUserMessage("earlier limited context in @notes.txt and @\u202fsecret.txt", 2),
       );
       await SessionManager.open(sessionTarget, dir).appendMessageAsync(
-        makeUserMessage("long note ".repeat(1_000), 3),
+        makeUserMessage((note ?? "long note ").repeat(1_000), 3),
       );
       setCliBackendForPrepareTest({
         id: "google-gemini-cli",
@@ -4116,13 +4128,13 @@ describe("prepareCliRunContext", () => {
         expect.any(Object),
       );
       expect(context.openClawHistoryPrompt).toContain(
-        padding
-          ? "long note long note"
+        padding || note
+          ? (note ?? "long note ").repeat(2)
           : "earlier limited context in \\@notes.txt and \\@\u202fsecret.txt",
       );
       expect(context.openClawHistoryPrompt).toContain("limited follow-up on @current.txt");
-      const quoted = JSON.stringify(context.openClawHistoryPrompt);
-      expect(Buffer.byteLength(quoted)).toBeLessThan(padding ? 116_000 : 39_000);
+      const quoted = JSON.stringify(context.openClawHistoryPrompt).replaceAll("'", "''''");
+      expect(Buffer.byteLength(quoted)).toBeLessThan(padding || note ? 116_000 : 30_000);
     });
   });
 
