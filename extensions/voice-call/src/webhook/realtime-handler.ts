@@ -46,6 +46,7 @@ import {
   realtimeConversationUnavailableReason,
 } from "../realtime-call-control.js";
 import type { CallRecord, EndReason, NormalizedEvent, ToolHandlerContext } from "../types.js";
+import { escapeXml } from "../voice-mapping.js";
 import type { WebhookResponsePayload } from "../webhook.types.js";
 import { createRealtimeCallPlayback } from "./realtime-call-playback.js";
 import {
@@ -62,7 +63,7 @@ import {
   limitPartialUserTranscript,
 } from "./realtime-transcript-text.js";
 import type { StreamDisconnectGrace } from "./stream-disconnect-grace.js";
-import { StreamFrameAdapter } from "./stream-frame-adapter.js";
+import { StreamFrameAdapter, type StreamFrameProvider } from "./stream-frame-adapter.js";
 
 type ToolHandlerFn = (
   args: unknown,
@@ -110,7 +111,7 @@ function withFallbackConsultQuestion(args: unknown, fallback: string | undefined
 }
 
 type StreamSessionRequest = {
-  providerName: "twilio" | "telnyx";
+  providerName: StreamFrameProvider;
   callId: string;
   from?: string;
   to?: string;
@@ -290,6 +291,38 @@ export class RealtimeCallHandler {
     }
   }
 
+  /** Answer a Plivo call with a bidirectional, token-bound media stream. */
+  buildPlivoStreamPayload(
+    req: http.IncomingMessage,
+    params: URLSearchParams,
+    callUuid: string,
+  ): WebhookResponsePayload {
+    const previousOrigin = this.publicOrigin;
+    if (!previousOrigin) {
+      this.publicOrigin = req.headers.host ?? DEFAULT_HOST;
+    }
+    try {
+      const { streamUrl } = this.issueStreamSession({
+        providerName: "plivo",
+        callId: callUuid,
+        from: params.get("From") ?? undefined,
+        to: params.get("To") ?? undefined,
+        direction: params.get("Direction") === "outbound" ? "outbound" : "inbound",
+      });
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Stream bidirectional="true" keepCallAlive="true" contentType="audio/x-mulaw;rate=8000">${escapeXml(streamUrl)}</Stream>
+</Response>`;
+      return {
+        statusCode: 200,
+        headers: { "Content-Type": "text/xml" },
+        body: xml,
+      };
+    } finally {
+      this.publicOrigin = previousOrigin;
+    }
+  }
+
   handleWebSocketUpgrade(request: http.IncomingMessage, socket: Duplex, head: Buffer): void {
     socket.once("error", () => socket.destroy());
     if (this.closing) {
@@ -343,7 +376,9 @@ export class RealtimeCallHandler {
             if (initialized) {
               return;
             }
-            if (providerName === "twilio" && frame.providerCallId !== callerMeta.callId) {
+            // Twilio and Plivo bind the stream token to the call that fetched the
+            // answer XML; Telnyx binds it to the dialed call control id instead.
+            if (providerName !== "telnyx" && frame.providerCallId !== callerMeta.callId) {
               ws.close(1008, "Call identity does not match stream session");
               return;
             }

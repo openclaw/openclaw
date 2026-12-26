@@ -31,11 +31,17 @@ interface PlivoProviderOptions {
   webhookSecurity?: WebhookSecurityConfig;
 }
 
-type PendingSpeak = { text: string; locale?: string; listenAfterPlayback?: boolean };
+type PendingSpeak = {
+  text: string;
+  locale?: string;
+  listenAfterPlayback?: boolean;
+  hangupAfterPlaybackSec?: number;
+};
 type PendingListen = { language?: string };
 
 export class PlivoProvider implements VoiceCallProvider {
   readonly name = "plivo" as const;
+  readonly hangsUpAfterPlayback = true;
 
   private readonly authToken: string;
   private readonly options: PlivoProviderOptions;
@@ -147,8 +153,9 @@ export class PlivoProvider implements VoiceCallProvider {
         actionUrl && callId
           ? PlivoProvider.xmlGetInputSpeech({ text: pendingSpeak?.text, language, actionUrl })
           : pendingSpeak
-            ? PlivoProvider.xmlKeepAlive(
+            ? PlivoProvider.xmlSpeak(
                 `  <Speak language="${escapeXml(language || "en-US")}">${escapeXml(pendingSpeak.text)}</Speak>\n`,
+                pendingSpeak.hangupAfterPlaybackSec,
               )
             : PlivoProvider.xmlKeepAlive();
     } else {
@@ -344,6 +351,7 @@ export class PlivoProvider implements VoiceCallProvider {
       text: input.text,
       locale: input.locale,
       listenAfterPlayback: input.listenAfterPlayback,
+      hangupAfterPlaybackSec: input.hangupAfterPlaybackSec,
     });
 
     await this.transferCallLeg({ ...context, flow: "xml-speak" });
@@ -387,6 +395,14 @@ export class PlivoProvider implements VoiceCallProvider {
       return trimmed;
     }
     return trimmed.replace(/[^\d+]/g, "");
+  }
+
+  private static xmlSpeak(content: string, hangupAfterSec?: number): string {
+    if (hangupAfterSec === undefined) {
+      return PlivoProvider.xmlKeepAlive(content);
+    }
+    const wait = hangupAfterSec > 0 ? `  <Wait length="${hangupAfterSec}" />\n` : "";
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n${content}${wait}  <Hangup />\n</Response>`;
   }
 
   private static xmlKeepAlive(content = ""): string {

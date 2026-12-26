@@ -14,7 +14,7 @@ Part of the [Voice call plugin](/plugins/voice-call) guide.
 
 `realtime` connects the call to a full-duplex voice model. It is separate from
 `streaming`, which only sends audio to a transcription provider. It works with
-Twilio and Telnyx.
+Twilio, Telnyx, and Plivo.
 
 <Warning>
 `realtime.enabled` cannot be combined with `streaming.enabled`. Pick one
@@ -44,6 +44,9 @@ Keys under `plugins.entries.voice-call.config.realtime`:
 | `fastContext.fallbackToConsult` | `false`                                                 | Runs the full consult when the search finds nothing.                                    |
 
 If no realtime voice provider is available, Voice Call logs a warning and skips realtime voice.
+
+On Plivo, realtime answers need the V3 webhook signature, because the older V2 signature does not cover
+the caller or call ID. Plivo calls in `notify` mode play their message without the voice model.
 
 The voice model gets two built-in tools: `openclaw_agent_consult` asks your agent for deeper reasoning,
 current information, or tool work, and `openclaw_end_call` hangs up. GPT-Live uses native delegation
@@ -331,7 +334,7 @@ options.
 ## Streaming transcription
 
 Streaming transcription requires Twilio Media Streams (`provider: "twilio"`).
-For Telnyx live audio, use `realtime.enabled`.
+For Telnyx or Plivo live audio, use `realtime.enabled`.
 
 - Bundled providers: Deepgram (`deepgram`), ElevenLabs (`elevenlabs`), Google (`google`), Mistral (`mistral`), OpenAI (`openai`), and xAI (`xai`).
 - Omit `streaming.provider` to use the first configured provider.

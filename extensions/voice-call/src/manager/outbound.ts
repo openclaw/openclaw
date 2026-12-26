@@ -271,6 +271,7 @@ export async function initiateCall(
 
 export type SpeakOptions = {
   listenAfterPlayback?: boolean;
+  hangupAfterPlaybackSec?: number;
   turnToken?: string;
   isCurrent?: () => boolean;
 };
@@ -331,6 +332,9 @@ export async function speak(
       voice: resolvePreferredTtsVoice(callConfig),
       tts: callConfig.tts,
       ...(options?.listenAfterPlayback ? { listenAfterPlayback: true } : {}),
+      ...(options?.hangupAfterPlaybackSec !== undefined
+        ? { hangupAfterPlaybackSec: options.hangupAfterPlaybackSec }
+        : {}),
       ...(options?.turnToken ? { turnToken: options.turnToken } : {}),
     });
 
@@ -430,7 +434,12 @@ export async function speakInitialMessage(
 
   try {
     console.log(`[voice-call] Speaking initial message for call ${call.callId} (mode: ${mode})`);
+    const hangupAfterPlaybackSec =
+      mode === "notify" && ctx.provider?.hangsUpAfterPlayback
+        ? ctx.config.outbound.notifyHangupDelaySec
+        : undefined;
     const result = await speak(ctx, call.callId, initialMessage, {
+      hangupAfterPlaybackSec,
       listenAfterPlayback: mode === "conversation" && ctx.provider?.name === "twilio",
     });
     if (!result.success) {
@@ -452,7 +461,7 @@ export async function speakInitialMessage(
     if (ctx.isStopping()) {
       throw new Error("Voice Call manager is stopping");
     }
-    if (mode === "notify") {
+    if (mode === "notify" && hangupAfterPlaybackSec === undefined) {
       const delaySec = ctx.config.outbound.notifyHangupDelaySec;
       const delayMs = resolveVoiceCallSecondsTimerDelayMs(delaySec, 0);
       console.log(`[voice-call] Notify mode: auto-hangup in ${delaySec}s for call ${call.callId}`);

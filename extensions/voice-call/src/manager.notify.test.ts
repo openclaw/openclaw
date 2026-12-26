@@ -144,6 +144,16 @@ describe("CallManager notify and mapping", () => {
     );
   });
 
+  it("leaves notify hangup to a carrier that ends the call after playback", async () => {
+    useNotifyClock();
+    const provider = Object.assign(new FakeProvider("plivo"), { hangsUpAfterPlayback: true });
+    const { manager, callId } = await answered({}, provider, "Notify", "notify");
+    expect(provider.playTtsCalls[0]).toMatchObject({ text: "Notify", hangupAfterPlaybackSec: 3 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(provider.hangupCalls).toEqual([]);
+    expect(manager.getCall(callId)).toBeDefined();
+  });
+
   it("lets realtime conversations own the initial greeting instead of posting legacy TwiML", async () => {
     const { manager, provider, callId } = await answered({
       realtime: { enabled: true, provider: "openai" },
