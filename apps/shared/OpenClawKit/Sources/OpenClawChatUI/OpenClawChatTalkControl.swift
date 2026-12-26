@@ -38,6 +38,11 @@ public enum OpenClawChatTalkIssue: Equatable, Sendable {
 }
 
 public struct OpenClawChatTalkControl {
+    public enum AudioMode: Equatable, Sendable {
+        case live
+        case speechFallback
+    }
+
     public var isEnabled: Bool
     public var isListening: Bool
     public var isSpeaking: Bool
@@ -45,6 +50,8 @@ public struct OpenClawChatTalkControl {
     public var statusText: String
     /// Nil where the host only reports listening and speaking (macOS); the composer derives the rest.
     public var phase: OpenClawChatTalkPhase?
+    public var audioMode: AudioMode?
+    public var retryLive: (@MainActor () -> Void)?
     public var providerLabel: String
     public var level: Double
     public var isMicrophoneMuted: Bool

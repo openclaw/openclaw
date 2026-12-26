@@ -34,7 +34,8 @@ struct TalkChatPhaseTests {
         defer { manager.stop() }
         let expected: OpenClawChatTalkPhase = switch state {
         case .connecting: .connecting
-        case .listening, .hearing, .muted: .listening
+        case .listening, .hearing, .muted, .live, .fallback: .listening
+        case .liveFailed: .issue(.startFailed)
         case .thinking: .thinking
         case .speaking: .speaking
         case .microphoneOff: .issue(.microphoneAccess)
@@ -43,6 +44,8 @@ struct TalkChatPhaseTests {
         }
         #expect(manager.isEnabled)
         #expect(manager.chatPhase == expected)
+        #expect(manager.isRealtimeActive == (state == .live))
+        #expect(manager.isUsingSpeechFallback == (state == .fallback))
         #expect(manager.isMicrophoneMuted == (state == .muted))
     }
 }
