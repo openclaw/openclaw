@@ -806,28 +806,136 @@ describe("browser Talk provider item ordering", () => {
     },
   );
 
-  it.each(["Let me check.", undefined])(
-    "keeps the named acknowledgement continuation across an append (final %j)",
+  async function startSpeechOverlap(spoken: string, deferred: string) {
+    const call = await start(undefined, "gpt-live-test");
+    const ack = { id: "ack", role: "assistant" };
+    const forecast = { id: "forecast", role: "assistant" };
+    emit(call.peer, { type: "turn.created", turn: ack });
+    emit(call.peer, { type: "output_transcript.added", item: { text: spoken } });
+    emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
+    emit(call.peer, { type: "output_transcript.added", item: { text: deferred } });
+    const writes = () => call.writes().map(({ params }) => [params.text, params.delegationItemId]);
+    return { call, ack, forecast, writes };
+  }
+
+  it.each(["Let me check.", undefined, "  "])(
+    "retains early words through the acknowledgement final (%j) until a forecast snapshot",
     async (transcript) => {
-      const call = await start(undefined, "gpt-live-test");
-      const ack = { id: "ack", role: "assistant" };
-      emit(call.peer, { type: "turn.created", turn: ack });
-      emit(call.peer, { type: "output_transcript.added", item: { text: "Let me" } });
-      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
-      emit(call.peer, { type: "output_transcript.added", item: { text: " check." } });
+      const { call, ack, forecast, writes } = await startSpeechOverlap("Let me check.", "Sunny");
       emit(call.peer, { type: "turn.done", turn: { ...ack, transcript } });
-      const turn = { role: "assistant", id: "forecast" };
-      emit(call.peer, { type: "turn.created", turn });
-      emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
-      emit(call.peer, { type: "turn.done", turn });
+      emit(call.peer, { type: "output_transcript.added", item: { text: " " } });
+      emit(call.peer, { type: "turn.created", turn: { ...forecast, transcript: "Sunny" } });
+      expect(call.texts()).toEqual(["Let me check.", "Sunny"]);
+      emit(call.peer, { type: "turn.done", turn: forecast });
       await call.session.stop();
-      expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+      expect(writes()).toEqual([
         ["Let me check.", undefined],
         ["Sunny", "weather"],
       ]);
-      expect(call.texts()).toEqual(call.saved());
     },
   );
+
+  it.each(["ack first", "forecast first", "after forecast", "no snapshot"])(
+    "keeps an acknowledgement continuation off a blank forecast final (%s)",
+    async (phase) => {
+      const { call, ack, forecast, writes } = await startSpeechOverlap("  Let me", " check.");
+      const finish = () =>
+        emit(call.peer, {
+          type: "turn.done",
+          turn: { ...ack, transcript: phase === "no snapshot" ? undefined : "Let me check." },
+        });
+      if (phase === "ack first" || phase === "no snapshot") {
+        finish();
+      }
+      emit(call.peer, { type: "turn.created", turn: forecast });
+      emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+      if (phase === "forecast first") {
+        finish();
+      }
+      emit(call.peer, { type: "turn.done", turn: forecast });
+      if (phase === "after forecast") {
+        finish();
+      }
+      await call.session.stop();
+      expect(writes()).toEqual([
+        ...(phase === "ack first"
+          ? [["Let me check.", undefined]]
+          : [
+              ["Let me", undefined],
+              ["check.", undefined],
+            ]),
+        ["Sunny", "weather"],
+      ]);
+    },
+  );
+
+  it.each(["close", "blank", "completed"])(
+    "resolves only words identified by the forecast after an empty acknowledgement (%s)",
+    async (phase) => {
+      const { call, ack, forecast, writes } = await startSpeechOverlap("Let me check.", "Sunny");
+      emit(call.peer, { type: "turn.done", turn: ack });
+      if (phase !== "close") {
+        emit(call.peer, { type: "turn.created", turn: forecast });
+        emit(call.peer, {
+          type: "turn.done",
+          turn: { ...forecast, transcript: phase === "completed" ? "Sunny tomorrow." : undefined },
+        });
+      }
+      await call.session.stop();
+      expect(writes()).toEqual([
+        ["Let me check.", undefined],
+        phase === "completed" ? ["Sunny tomorrow.", "weather"] : ["Sunny", undefined],
+      ]);
+    },
+  );
+
+  it.each(["ack", "forecast", "extended forecast"])(
+    "uses both snapshots when deferred deltas span two turns (%s snapshot first)",
+    async (first) => {
+      const { call, ack, forecast, writes } = await startSpeechOverlap("Let me", " check.");
+      emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+      const finish = () =>
+        emit(call.peer, { type: "turn.done", turn: { ...ack, transcript: "Let me check." } });
+      if (first === "ack") {
+        finish();
+      }
+      const extended = first === "extended forecast";
+      emit(call.peer, {
+        type: "turn.created",
+        turn: extended ? forecast : { ...forecast, transcript: "Sunny" },
+      });
+      if (first === "forecast") {
+        finish();
+      }
+      const transcript = extended ? "Sunny tomorrow." : undefined;
+      emit(call.peer, { type: "turn.done", turn: { ...forecast, transcript } });
+      if (extended) {
+        finish();
+      }
+      await call.session.stop();
+      expect(writes()).toEqual([
+        ...(first === "ack"
+          ? [["Let me check.", undefined]]
+          : [
+              ["Let me", undefined],
+              ["check.", undefined],
+            ]),
+        [transcript ?? "Sunny", "weather"],
+      ]);
+    },
+  );
+
+  it("keeps bounded unresolved words until stop after the acknowledgement saves", async () => {
+    const { call, ack } = await startSpeechOverlap("Checking.", "a".repeat(8100) + " latest.");
+    emit(call.peer, { type: "turn.done", turn: ack });
+    await call.session.stop();
+    expect(call.writes().map(({ params }) => params.delegationItemId)).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(String(call.saved()[1]).length).toBeLessThanOrEqual(8000);
+    expect(String(call.saved()[1]).endsWith(" latest.")).toBe(true);
+  });
 
   it("matches a long readback that starts streaming before its turn ID", async () => {
     const call = await start(undefined, "gpt-live-test");
@@ -848,17 +956,57 @@ describe("browser Talk provider item ordering", () => {
     expect(String(call.saved()[1]).endsWith(" tomorrow.")).toBe(true);
   });
 
+  it("does not carve a forecast out of a suffix inside one unkeyed delta", async () => {
+    const { call, forecast, writes } = await startSpeechOverlap("Checking.", "Monday");
+    emit(call.peer, { type: "turn.created", turn: { ...forecast, transcript: "day" } });
+    emit(call.peer, { type: "turn.done", turn: { ...forecast, transcript: "day forecast" } });
+    await call.session.stop();
+    expect(writes()).toEqual([
+      ["Checking.", undefined],
+      ["Monday", undefined],
+      ["day forecast", "weather"],
+    ]);
+  });
+
+  it.each(["before", "during", "after"])(
+    "saves a wholly deferred acknowledgement once when confirmed %s the forecast",
+    async (phase) => {
+      const { call, ack, forecast, writes } = await startSpeechOverlap("", "Checking.");
+      const finish = () =>
+        emit(call.peer, { type: "turn.done", turn: { ...ack, transcript: "Checking." } });
+      if (phase === "before") {
+        finish();
+      }
+      emit(call.peer, { type: "turn.created", turn: forecast });
+      emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+      if (phase === "during") {
+        finish();
+      }
+      emit(call.peer, { type: "turn.done", turn: forecast });
+      if (phase === "after") {
+        finish();
+      }
+      await call.session.stop();
+      expect(writes()).toEqual([
+        ["Checking.", undefined],
+        ["Sunny", "weather"],
+      ]);
+    },
+  );
+
   it("does not replay the forecast on an acknowledgement with no words", async () => {
     const call = await start(undefined, "gpt-live-test");
     emit(call.peer, { type: "turn.created", turn: { role: "assistant", id: "ack" } });
     emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
-    emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+    for (const text of ["Sunny", " ", "tomorrow."]) {
+      emit(call.peer, { type: "output_transcript.added", item: { text } });
+    }
     const turn = { role: "assistant", id: "forecast" };
-    emit(call.peer, { type: "turn.created", turn });
+    emit(call.peer, { type: "turn.created", turn: { ...turn, transcript: "Sunny tomorrow." } });
     emit(call.peer, { type: "turn.done", turn });
     await call.session.stop();
     expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
-      ["Sunny", "weather"],
+      ["Sunny tomorrow.", "weather"],
     ]);
   });
 
