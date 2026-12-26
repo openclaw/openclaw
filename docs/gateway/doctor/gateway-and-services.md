@@ -16,6 +16,7 @@ read_when:
     Run `openclaw doctor` interactively to review legacy and extra gateway services (launchd/systemd/schtasks). Doctor names the services it can stop and remove; press Enter or choose **No** to keep them. `--fix` skips this cleanup. Use `openclaw gateway install` when the intended service is missing.
 
     - Cleanup covers only your own services and recognized legacy OpenClaw launchers. Review Windows services, unrecognized Linux units, and system-wide services manually.
+    - On macOS, Doctor recommends `openclaw doctor --fix` for a stray launchd job only when it can manage that job. Otherwise it gives the reason and the next step. Repair disables a plist-backed job at login and keeps the plist.
     - If Doctor reports incomplete inspection or skipped cleanup, restore access to the reported path and rerun it.
     - Custom systemd settings and `X-` metadata are reported and left unchanged.
     - An older system Gateway under another account blocks schema migration when it uses, or might use, the same database. Restore inspection access or run Doctor as the service account.
