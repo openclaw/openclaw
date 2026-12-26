@@ -948,4 +948,55 @@ describe("exec shell snapshots", () => {
     );
     expect((await compWrap("true")).wrapped).toBe("true");
   });
+
+  it("keeps shortcuts when setopt noclobber is enabled alongside OpenClaw completion", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, run } = setup(zsh);
+    writeRc(
+      home,
+      [
+        "alias short='echo alias-ok'",
+        "u() { echo fn-ok; }",
+        "setopt noclobber",
+        "_openclaw_root_completion() {",
+        "  _arguments -C \\",
+        '    "--password[Gateway password]:password:"',
+        "}",
+        "",
+      ],
+      ".zshrc",
+    );
+
+    expect(await run("short; u")).toBe("alias-ok\nfn-ok\n");
+  });
+
+  it("rejects the fallback snapshot when a non-final typeset -f fails", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, wrap } = setup(zsh);
+    writeRc(
+      home,
+      [
+        "alias short='echo alias-ok'",
+        "typeset -l _openclaw_fn",
+        "Upper() { echo Upper; }",
+        "u() { echo fn-ok; }",
+        "_openclaw_root_completion() {",
+        "  _arguments -C \\",
+        '    "--password[Gateway password]:password:"',
+        "}",
+        "",
+      ],
+      ".zshrc",
+    );
+
+    expect((await wrap("true")).wrapped).toBe("true");
+  });
 });

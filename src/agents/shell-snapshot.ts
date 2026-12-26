@@ -56,12 +56,12 @@ function buildZshFallbackCaptureCommand(fallbackOutputPath: string): string {
   const inner = [
     "options[extendedglob]=on options[ksharrays]=off options[shwordsplit]=off options[globsubst]=off options[shglob]=off",
     "alias -L 2>/dev/null",
-    'for _openclaw_fn in ${(ko)functions}; do [[ $_openclaw_fn == _openclaw_* && ${functions[$_openclaw_fn]} == [[:space:]]#("local -a commands"[[:space:]]#"local -a options"[[:space:]]#)#"_arguments "("-s "|)"-C "* ]] || typeset -f -- "$_openclaw_fn"; done',
+    'for _openclaw_fn in ${(ko)functions}; do [[ $_openclaw_fn == _openclaw_* && ${functions[$_openclaw_fn]} == [[:space:]]#("local -a commands"[[:space:]]#"local -a options"[[:space:]]#)#"_arguments "("-s "|)"-C "* ]] || typeset -f -- "$_openclaw_fn" || exit 1; done',
     `printf '\\n%s\\n' ${shQuote(ZSH_FALLBACK_DONE_MARKER)}`,
   ].join(" && ");
   return [
     "if ( options[ksharrays]=off; (( $+functions[_openclaw_root_completion] )) ) 2>/dev/null; then",
-    `  ( ${inner} ) > ${shQuote(fallbackOutputPath)} 2>/dev/null || true`,
+    `  ( ${inner} ) >| ${shQuote(fallbackOutputPath)} 2>/dev/null || true`,
     "fi",
   ].join("\n");
 }
@@ -277,7 +277,7 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
             "  0)",
             buildZshFallbackCaptureCommand(fallbackOutputPath),
             "  ;;",
-            "  *) exit 1 ;;",
+            "  *) exit $? ;;",
             "esac",
           ]
         : []),
