@@ -15,7 +15,7 @@ import type {
   RealtimeVoiceCloseOptions,
 } from "../../../../../src/talk/provider-types.js";
 import type { TalkEvent } from "../../../../../src/talk/talk-events.js";
-import type { GatewayBrowserClient, GatewayEventFrame } from "../../../api/gateway.ts";
+import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type { RealtimeTalkInputOwner } from "./capture.ts";
@@ -42,6 +42,8 @@ export type RealtimeTalkTranscriptItem =
     }
   | { type: "settled"; itemId: string };
 
+export type RealtimeTalkTranscriptOrder = { itemId: string; order: number; transcriptId?: string };
+
 export type RealtimeTalkCallbacks = {
   onStatus?: (status: RealtimeTalkStatus, detail?: string) => void;
   onConsultRun?: (run: { runId: string; sessionKey: string }) => void;
@@ -49,7 +51,7 @@ export type RealtimeTalkCallbacks = {
   onVideoCapability?: (capable: boolean) => void;
   onInputLevel?: (level: number) => void;
   onTranscript?: (entry: RealtimeTalkTranscript) => void;
-  onTranscriptOrder?: (items: ReadonlyArray<{ itemId: string; order: number }>) => void;
+  onTranscriptOrder?: (items: ReadonlyArray<RealtimeTalkTranscriptOrder>) => void;
   onTranscriptItem?: (item: RealtimeTalkTranscriptItem) => void;
   onTalkEvent?: (
     event: { type: "session.ready" } | { type: "session.closed"; outcome?: "completed" },
@@ -162,6 +164,18 @@ function getTerminalAgentWaitError(result: AgentWaitResult | undefined): Error |
     : undefined;
 }
 
+export function subscribeTalkGatewayEvent(
+  client: GatewayBrowserClient,
+  name: "chat" | "talk.event",
+  listener: (payload: unknown) => void,
+): () => void {
+  return client.addEventListener((frame) => {
+    if (frame.event === name) {
+      listener(frame.payload);
+    }
+  });
+}
+
 export function waitForChatResult(params: {
   client: GatewayBrowserClient;
   runId: string;
@@ -233,11 +247,8 @@ export function waitForChatResult(params: {
           settle(error instanceof Error ? error : new Error(String(error)));
         });
     };
-    unsubscribe = params.client.addEventListener((evt: GatewayEventFrame) => {
-      if (evt.event !== "chat") {
-        return;
-      }
-      const payload = evt.payload as ChatPayload | undefined;
+    unsubscribe = subscribeTalkGatewayEvent(params.client, "chat", (value) => {
+      const payload = value as ChatPayload | undefined;
       if (!payload || payload.runId !== params.runId) {
         return;
       }

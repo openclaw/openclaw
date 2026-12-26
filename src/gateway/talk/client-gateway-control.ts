@@ -30,6 +30,7 @@ import {
   handleRealtimeVoiceHarnessBridgeEvent,
 } from "../../talk/realtime-session-harness.js";
 import type { TalkEvent } from "../../talk/talk-events.js";
+import { voiceTranscriptEventId } from "../../talk/voice-transcript.js";
 import type {
   TalkClientGatewayControlOptions,
   ReusableTalkAgentConsult,
@@ -57,6 +58,7 @@ export function createTalkClientGatewayControlOwner(
   const lifetime = new AbortController();
   const { signal } = lifetime;
   let transcriptSequence = 0;
+  const pendingEntries: Partial<Record<"user" | "assistant", string>> = {};
   let acceptingProviderTranscripts = true;
   let appendTranscript = params.appendTranscript;
   const transcriptReadiness = createClientVoiceTranscriptReadiness({
@@ -369,8 +371,15 @@ export function createTalkClientGatewayControlOwner(
     if (!acceptingProviderTranscripts || (signal.aborted && !final)) {
       return;
     }
-    if (final ? !text.trim() : !text) {
+    // A space between words belongs to the current caption, but cannot start one.
+    if (!text || ((!pendingEntries[role] || final) && !text.trim())) {
       return;
+    }
+    // The provider drains one aggregate per speaker. Its final can be
+    // persisted after the browser has already closed the media channel.
+    const entryId = (pendingEntries[role] ??= `${entryPrefix}-${++transcriptSequence}`);
+    if (final) {
+      delete pendingEntries[role];
     }
     if (!signal.aborted) {
       const turnId = harness.ensureTurn();
@@ -384,15 +393,17 @@ export function createTalkClientGatewayControlOwner(
               ? "transcript.done"
               : "transcript.delta",
         turnId,
-        payload: role === "assistant" ? { text } : { role, text },
+        payload: {
+          ...(role === "user" ? { role } : {}),
+          text,
+          transcriptId: voiceTranscriptEventId(params.voiceSessionId, entryId),
+        },
         final,
       });
     }
     if (!final || !acceptingProviderTranscripts) {
       return;
     }
-    transcriptSequence += 1;
-    const entryId = `${entryPrefix}-${transcriptSequence}`;
     void appendTranscript({
       entryId,
       role,

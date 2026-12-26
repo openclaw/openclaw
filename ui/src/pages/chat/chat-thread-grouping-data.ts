@@ -15,7 +15,7 @@ import {
   type SenderIdentity,
 } from "../../lib/chat/sender-label.ts";
 import { prepareMessagesForGrouping } from "./chat-thread-duplicates.ts";
-import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
+import { isTalkTranscriptMessage, persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import {
   assistantGroupIsIndependentBoundary,
@@ -454,11 +454,21 @@ function groupChatItemSegment(
     const runId =
       role === "assistant" || role === "tool" ? transcriptRunId(item.message) : undefined;
     const steerTarget = role === "user" ? persistedSteerTargetRunId(item.message) : null;
-    const userTurnIdentity = role === "user" ? (steerTarget ?? userTurnRunId(item.message)) : null;
+    // Keep a saved voice question in a row of its own. A live answer may
+    // still occupy the space between that question and the next typed turn.
+    const userId = role === "user" ? readChatThreadMessageIdentity(item.message)?.id : undefined;
+    const userTurnIdentity =
+      role === "user"
+        ? (steerTarget ??
+          userTurnRunId(item.message) ??
+          (userId?.startsWith("voice:") ? userId : null))
+        : null;
     const replyTargetKey =
       role === "assistant" ? JSON.stringify(normalized.replyTarget ?? null) : null;
     const shouldSplitBySender = role === "user" || role === "assistant";
+    // An unsaved spoken aside may still be anchored between two saved inputs.
     const startsProjectedTurn =
+      (role === "user" && isTalkTranscriptMessage(item.message)) ||
       item.startsTurn === true ||
       rowsAfterHiddenTurn?.has(item.key) === true ||
       messageStartsProjectedTurnBoundary(item.message);

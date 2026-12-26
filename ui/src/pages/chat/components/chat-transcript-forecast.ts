@@ -106,7 +106,13 @@ export function hold(
   });
   const edge = active.slice(0, Math.max(laidOut, 0)).findLastIndex((index) => !known(index));
   const range = virtualizer.range;
-  const boundary = readerMoving ? range?.startIndex : range?.endIndex;
+  // With every row visible at the top, normal flow can place new rows immediately.
+  // Holding them above a retained row would paint estimated heights for one frame.
+  const allVisible =
+    virtualizer.scrollOffset === 0 &&
+    virtualizer.getTotalSize() + virtualizer.options.scrollMargin <=
+      (virtualizer.scrollRect?.height ?? 0);
+  const boundary = readerMoving || allVisible ? range?.startIndex : range?.endIndex;
   const holdCount = edge >= 0 && boundary !== undefined && active[edge]! < boundary ? edge + 1 : 0;
   const held = new Set(active.splice(0, holdCount).map(key));
   for (const row of held) {

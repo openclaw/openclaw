@@ -504,6 +504,7 @@ export class RealtimeTalkSession {
   ): RealtimeTalkCallbacks {
     const transcripts = new ClientVoiceTranscriptQueue(
       this.transcriptQueue,
+      owningVoiceSessionId,
       async (entryId, role, text) => {
         await retryVoiceTranscriptPersistence(
           transcriptSignal,
@@ -618,10 +619,10 @@ export class RealtimeTalkSession {
     if (detached.items) {
       this.drainingTranscripts.delete(detached.items);
     }
-    const missingItems = detached.items?.close() ?? [];
+    const { missingCount = 0, orders } = detached.items?.close() ?? {};
     detached.transcriptQueue.seal();
-    if (missingItems.length > 0) {
-      const message = `Voice call closed with ${missingItems.length} unfinished transcript item(s); finalized speech was preserved.`;
+    if (missingCount > 0) {
+      const message = `Voice call closed with ${missingCount} unfinished transcript item(s); finalized speech was preserved.`;
       console.warn(message);
     }
     const owner = detached.owner;
@@ -658,6 +659,9 @@ export class RealtimeTalkSession {
     });
     const completion = closing.then(() => detached.transcriptQueue.flush({ requireSuccess: true }));
     void completion.catch(() => undefined);
+    if (orders?.length && this.transportGeneration === detached.generation) {
+      this.callbacks.onTranscriptOrder?.(orders);
+    }
     return completion;
   }
 

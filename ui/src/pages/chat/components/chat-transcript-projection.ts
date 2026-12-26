@@ -33,7 +33,7 @@ import { userMessageDelivery } from "./chat-message-group-frame.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { assistantMediaPolicyKey } from "./chat-message-media.ts";
 import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
-import { projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
+import { placeTalkCaptions, projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 import {
   getTranscriptState,
@@ -101,7 +101,17 @@ export function projectChatTranscript(
       : undefined,
   });
   const asyncQuestionGeneration = state.asyncQuestionGeneration;
-  const realtimeConversation = projectRealtimeTalkConversation(props);
+  const realtimeConversation = projectRealtimeTalkConversation(
+    props,
+    () => ({
+      assistant: assistantIdentity,
+      mediaReadAllowed: props.mediaReadAllowed,
+      show: avatarPlacement === "gutter",
+    }),
+    (readRealtimeTalkConversation) =>
+      placeTalkCaptions(merge(props, { readRealtimeTalkConversation }), state),
+  );
+  const talkHistory = realtimeConversation.history;
   const { asyncQuestions, selectedSession: activeSession } = props;
   const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;
   const { showOwnSenderName, replyPeople } = resolveTranscriptParticipants(props);
@@ -130,7 +140,9 @@ export function projectChatTranscript(
     soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,
     compactionStatus: props.compactionStatus,
     locale,
-    messages: props.messages,
+    messages: talkHistory.messages,
+    messagesInDisplayOrder: talkHistory.displayedTails !== undefined,
+    breakAfterMessageIds: realtimeConversation.pendingAnchors(),
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
@@ -165,7 +177,7 @@ export function projectChatTranscript(
     runActive: Boolean(props.runActive),
     subagentWait: subagents.placedWait,
     questionPrompts: props.questionPrompts,
-    loading: props.loading,
+    loading: props.loading && !realtimeConversation.hasEntries(),
     replyPeople,
     replyLocalPerson: localParticipantIdentityKey(props.userId),
     searchOpen: search.open,
@@ -200,6 +212,25 @@ export function projectChatTranscript(
   } = projectTranscriptActivity(chatItems, props, pendingSteerForMessage);
   const expandedToolCards = getExpandedToolCards(props.sessionKey);
   const expandedUserMessages = getExpandedUserMessages(props.sessionKey);
+  const statusRunId =
+    props.runActive || props.runWorking
+      ? (props.runId ?? chatItemsInput.soleActiveRunId)
+      : undefined;
+  if (
+    state.talkStatusPlacement?.sessionKey !== props.sessionKey ||
+    state.talkStatusPlacement.runId !== statusRunId
+  ) {
+    state.talkStatusPlacement = undefined;
+  }
+  const firstConsultStatus =
+    statusRunId &&
+    statusRunId === props.realtimeTalkConsultRunId &&
+    !state.talkStatusPlacement &&
+    workingIndicator &&
+    realtimeConversation.presented();
+  const separateStatus = state.talkStatusPlacement
+    ? !state.talkStatusPlacement.attachedTo
+    : firstConsultStatus && realtimeConversation.hasEntries();
   const transcriptChainOptions = {
     sessionKey: props.sessionKey,
     messages: props.messages,
@@ -209,10 +240,21 @@ export function projectChatTranscript(
     searchActive: searchFiltering,
     showToolCalls: props.showToolCalls,
     bubbleMode: props.chatBubbleMode === true,
+    consultRunId: firstConsultStatus ? statusRunId : state.talkStatusPlacement?.runId,
+    standaloneStatusRunId: separateStatus ? statusRunId : undefined,
+    attachedStatusKey: state.talkStatusPlacement?.attachedTo,
     session: props.transcriptMetadata ?? activeSession,
   };
   const transcriptChain = projectTranscriptChain(chatItems, transcriptChainOptions);
   const { collapsedItems, transcriptItems, continuations } = transcriptChain;
+  // Keep the first visible placement even if captions start or save mid-consult.
+  if (firstConsultStatus) {
+    state.talkStatusPlacement = {
+      sessionKey: props.sessionKey,
+      runId: statusRunId,
+      attachedTo: [...continuations].find(([, parts]) => parts.includes(workingIndicator))?.[0],
+    };
+  }
   if (state.observedWorkRun?.sessionKey !== props.sessionKey) {
     state.observedWorkRun = undefined;
   }
@@ -263,6 +305,12 @@ export function projectChatTranscript(
   const isWorkExpanded = (key: string) =>
     getExplicitToolExpansion(expandedToolCards, key) ??
     Boolean(readerExpandedWork?.has(key) || expandedToolCards.get(key));
+  const transcriptIndex = projectTranscriptIndex(
+    transcriptChain,
+    expandedToolCards,
+    props,
+    readerExpandedWork,
+  );
   const {
     messageRowKeysById,
     transcriptMessageKeys,
@@ -271,7 +319,7 @@ export function projectChatTranscript(
     positionIndex,
     rows,
     liveItem,
-  } = projectTranscriptIndex(transcriptChain, expandedToolCards, props, readerExpandedWork);
+  } = transcriptIndex;
   const questionPrompts = indexQuestionPrompts(props.questionPrompts);
   const toolExpanded = (id: string, card?: ToolCard) =>
     props.inlineCommands?.readInlineToolExpansion(expandedToolCards, id, card) ??
@@ -292,7 +340,11 @@ export function projectChatTranscript(
     (!props.historyPagination?.hasMore || search.open);
   const { isDirectThread, avatarPlacement } = resolveTranscriptAvatarPlacement(props, chatItems);
   transcript.layout.configureRows(props, avatarPlacement, searchFiltering || recovery.revision > 0);
-  const isLoading = props.loading && transcriptItems.length === 0 && !hasTypingActors;
+  const isLoading =
+    props.loading &&
+    transcriptItems.length === 0 &&
+    !hasTypingActors &&
+    !realtimeConversation.hasEntries();
   const showLoadingSkeleton = isLoading && props.selectedSession?.hasMessages === true;
   transcript.layout.ready &&= isEmpty;
   const presented =
@@ -539,7 +591,34 @@ export function projectChatTranscript(
     props.queuedMessageAction?.onDiscard,
     props.replyMessageAccess?.navigationId ?? "",
   ]);
-  transcript.entryAnimations.project(chatItems);
+  transcript.entryAnimations.project(chatItems, realtimeConversation.replacedCaptionIds());
+  // Find hides turns that may cross a saved history cut. Resolve the full
+  // transcript only when a preview or reply navigation needs it.
+  let fullTranscript = searchFiltering
+    ? undefined
+    : { chain: transcriptChain, index: transcriptIndex };
+  const getFullTranscript = () => {
+    if (!fullTranscript) {
+      const chain = projectTranscriptChain(
+        buildCachedChatItems({ ...chatItemsInput, searchOpen: false, searchQuery: undefined }),
+        { ...transcriptChainOptions, searchActive: false, session: activeSession },
+      );
+      fullTranscript = {
+        chain,
+        index: projectTranscriptIndex(chain, expandedToolCards, props, readerExpandedWork),
+      };
+    }
+    return fullTranscript;
+  };
+  state.talkHistory = !talkHistory.displayedTails?.size
+    ? undefined
+    : {
+        saved: props.messages,
+        displayed: talkHistory.messages,
+        get groups() {
+          return getFullTranscript().chain.transcriptItems.flatMap(chatItemGroups);
+        },
+      };
   transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
     messages: props.messages,
     search: search.open ? { query: search.query.trim(), empty: noSearchHistoryRows } : null,
@@ -552,7 +631,7 @@ export function projectChatTranscript(
       content: new GuardedTranscriptItem([content], content),
       after,
     });
-  for (const { afterMessageId, content } of realtimeConversation.blocks()) {
+  for (const { afterMessageId, content } of realtimeConversation.blocks(messageRowKeysById, rows)) {
     appendContent(
       afterMessageId === undefined ? "realtime-talk" : `realtime-talk:${afterMessageId ?? ""}`,
       content,
@@ -697,22 +776,8 @@ export function projectChatTranscript(
   state.transcriptRenderContext.threadMediaMessages = snapshot.threadMediaMessages;
   state.transcriptRenderContext.onSetReply = props.onSetReply;
   state.transcriptRenderContext.onOpenReply = (replyToId) => {
-    const targetChain = searchFiltering
-      ? projectTranscriptChain(
-          buildCachedChatItems({ ...chatItemsInput, searchOpen: false, searchQuery: undefined }),
-          {
-            ...transcriptChainOptions,
-            searchActive: false,
-            session: activeSession,
-          },
-        )
-      : transcriptChain;
-    const targetSources =
-      targetChain === transcriptChain
-        ? loadedReplySources
-        : projectTranscriptIndex(targetChain, expandedToolCards, props, readerExpandedWork)
-            .loadedReplySources;
-    const loaded = targetSources.has(replyToId);
+    const { chain: targetChain, index } = getFullTranscript();
+    const loaded = index.loadedReplySources.has(replyToId);
     if (loaded) {
       expandReplyTargetWork(targetChain.transcriptItems, expandedToolCards, replyToId);
     }

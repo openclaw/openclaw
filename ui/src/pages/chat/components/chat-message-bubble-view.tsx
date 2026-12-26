@@ -33,7 +33,6 @@ import "../../../components/solid/person-reference.tsx";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { AsyncQuestionSummary } from "./chat-async-question-summary.tsx";
-import { ChatBubbleActivity } from "./chat-bubble-activity-view.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { OmittedMedia, PairingQrNotices } from "./chat-message-attachment-status-solid.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
@@ -175,19 +174,6 @@ export function GroupedMessage(props: {
                           />
                         </ForwardedDescriptionDisclosure>
                       </Match>
-                      <Match when={state().voiceTranscript}>
-                        <ChatBubbleActivity
-                          label={t("chat.messages.voiceTranscript")}
-                          open={props.options.searchResult}
-                        >
-                          <BubbleContents
-                            state={state}
-                            messageKey={props.messageKey}
-                            options={props.options}
-                            onOpenSidebar={props.onOpenSidebar}
-                          />
-                        </ChatBubbleActivity>
-                      </Match>
                       <Match when={state().onlyToolCards}>
                         <InlineToolCards
                           cards={state().toolCards}
@@ -202,7 +188,11 @@ export function GroupedMessage(props: {
                         />
                       </Match>
                       <Match when={true}>
-                        {}
+                        <Show when={state().voiceTranscript}>
+                          <div class="chat-spoken-response__label">
+                            {t("chat.messages.spokenResponse")}
+                          </div>
+                        </Show>
                         <BubbleContents
                           state={state}
                           messageKey={props.messageKey}

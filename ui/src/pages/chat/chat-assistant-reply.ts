@@ -7,6 +7,7 @@ import {
 import type { MessageGroup } from "../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { isVisibleChatHistoryMessage } from "../../lib/chat/message-visibility.ts";
+import { isTalkTranscriptMessage } from "./chat-thread-item-identity.ts";
 import {
   isKeyedAssistantStreamFallbackMessage,
   transcriptRunId,
@@ -20,6 +21,15 @@ export function isProviderVoiceTranscript(message: unknown): boolean {
   return (
     record?.role === "assistant" &&
     asRecord(record["__openclaw"])?.voiceTranscript === "provider-owned"
+  );
+}
+
+// Recognize saved Talk speech by its source, even if it repeats the written answer.
+export function isTalkSpeech(message: unknown): boolean {
+  const record = asRecord(message);
+  return (
+    record?.role === "assistant" &&
+    (isTalkTranscriptMessage(message) || isProviderVoiceTranscript(message))
   );
 }
 
@@ -118,6 +128,9 @@ export function assistantMessageKind(
 ) {
   if (isProviderVoiceTranscript(message)) {
     return "voice-transcript";
+  }
+  if (isTalkSpeech(message)) {
+    return "talk-speech";
   }
   return (
     resolveAssistantReplyPhase(message) ??

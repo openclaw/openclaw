@@ -5,6 +5,11 @@ import type { ChatItem } from "../../lib/chat/chat-types.ts";
 import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 
+export function isTalkTranscriptMessage(message: unknown): boolean {
+  const provenance = asRecord(asRecord(message)?.provenance);
+  return provenance?.kind === "realtime_voice" && provenance.sourceChannel === "talk";
+}
+
 export function isPendingSendMessage(message: unknown): boolean {
   return asRecord(asRecord(message)?.["__openclaw"])?.kind === "pending-send";
 }
@@ -14,6 +19,23 @@ export function persistedMessageEntryId(message: unknown): string | null {
   return isPendingSendMessage(message) || id?.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)
     ? null
     : (id ?? null);
+}
+
+// A Talk caption can start after a local send and finish after its receipt.
+// Keep the temporary key separate from IDs used for saved-message actions.
+export function talkInputKey(message: unknown) {
+  const input = readChatThreadMessageIdentity(message);
+  const id =
+    input?.sendId ??
+    (input?.role === "user" &&
+    (isPendingSendMessage(message) || input.id?.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX))
+      ? input.id
+      : null);
+  return id ? CHAT_PENDING_INPUT_MESSAGE_PREFIX + id : null;
+}
+
+export function talkPlacementId(message: unknown) {
+  return persistedMessageEntryId(message) ?? talkInputKey(message);
 }
 
 export function transcriptMessageSourceKey(message: unknown): string | null {
