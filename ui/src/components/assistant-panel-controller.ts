@@ -51,6 +51,7 @@ export type AssistantPanelProps = {
   pageSessionKey: string;
   onNavigate?: ApplicationContext["navigate"];
   onSheetOpen?: () => () => void;
+  onDismissNavDrawer?: () => void;
   getPrimaryChatPane?: (sessionKey: string) => ChatPaneElement | undefined;
   pageAgentId: string;
   pageRouteId: RouteId;
@@ -570,6 +571,11 @@ export function createAssistantPanel(
     const entering = sheet && open && !dockLayout.open;
     if (entering) {
       returnFocus = props.onSheetOpen?.();
+    } else if (open && !dockLayout.open && destination === "home") {
+      // The mobile nav drawer would cover the in-place Home dock, so ask the
+      // shell to dismiss it now that the dock owns the screen. Navigation and
+      // iPad sheet dismissal keep their own focus and motion handling.
+      props.onDismissNavDrawer?.();
     }
     dockLayout.setOpen(open);
     claimInput(open ? "dock" : "page");

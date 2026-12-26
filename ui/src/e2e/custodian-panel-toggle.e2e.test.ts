@@ -465,6 +465,26 @@ suite.define(() => {
     });
   });
 
+  it("collapses the mobile nav drawer when the rail opens the home dock from a non-chat route", async () => {
+    await suite.withPage(
+      { ...contextOptions, viewport: { width: 390, height: 844 } },
+      async ({ page }) => {
+        await installMockGateway(page, { sessionKey: WORK_SESSION_KEY, ...custodianScenario });
+        await page.goto(suite.server.baseUrl + "sessions");
+        const shell = page.locator(".shell");
+        const drawerOpen = () =>
+          shell.evaluate((element) => element.classList.contains("shell--nav-drawer-open"));
+        await navigationDrawerToggle(page).click();
+        await expect.poll(drawerOpen).toBe(true);
+        await page.locator(".sidebar-footer-bar__home").click();
+        await expect.poll(drawerOpen).toBe(false);
+        const panel = page.locator("openclaw-assistant-panel");
+        await panel.locator(".assistant-panel").waitFor();
+        expect(await panel.evaluate((element) => element.inert)).toBe(false);
+      },
+    );
+  });
+
   it("keeps system setup out of Home while allowing access through Settings and the palette", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { panel } = await openHome(page, custodianScenario);

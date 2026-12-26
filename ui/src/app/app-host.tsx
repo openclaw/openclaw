@@ -44,7 +44,7 @@ import type { SolidReadinessShell } from "./control-ui-readiness-solid.ts";
 import type { ControlUiReadiness, ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
 import { createGatewayControlUiReloadOptions } from "./gateway-control-ui-reload.ts";
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
-import { usesBrowserDrawer } from "./mobile-nav-layout.ts";
+import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
 import { postNativeNavState, type NativeNavState } from "./native-nav-state.ts";
 import { isNativeEmbedHost } from "./native-web-chrome.ts";
 import { NAVIGATION_AUTO_COLLAPSE_IDLE } from "./navigation-auto-collapse.ts";
@@ -408,6 +408,12 @@ export class ShellOwner
       this.closeNavDrawer();
     }
     return () => this.shellChrome.restoreFocusTo(trigger);
+  };
+
+  readonly dismissMobileNavDrawer = (): void => {
+    if (this.navDrawerOpen && isMobileNavLayout()) {
+      this.closeNavDrawer({ restoreFocus: true, finishMotion: true });
+    }
   };
 
   readonly handleNativeNewSession = this.shellChrome.handleNativeNewSession;
