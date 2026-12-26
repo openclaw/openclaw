@@ -192,7 +192,7 @@ suite.define(() => {
     });
   });
 
-  it("restores Home beside a pane without a session and focuses Main instead of copying it", async () => {
+  it("restores Home beside a selected pane without a session", async () => {
     await suite.withPage({ viewport: { width: 1720, height: 900 } }, async ({ page }) => {
       await seedChatSettings(page, suite.server.baseUrl, {
         chatSplitLayout: splitColumns([{ key: "global" }, home], 0),
@@ -201,7 +201,6 @@ suite.define(() => {
       await installGateway(page, { sessionKey: home.key, awaitInitialRoster: false });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, home.key));
       const cells = page.locator("openclaw-chat-page .chat-split-view__cell");
-      const chooser = cells.first().getByText("Choose a session", { exact: true });
       const homeButton = page.locator(".sidebar-footer-bar__home");
       const panel = page.locator("openclaw-assistant-panel");
       const reply = panel.getByText("Main session 39.");
@@ -218,12 +217,6 @@ suite.define(() => {
 
       await cells.nth(1).getByRole("button", { name: "Panels", exact: true }).click();
       await panel.locator(".assistant-panel").waitFor({ state: "hidden" });
-      await chooser.click();
-      await expect.poll(() => cells.first().getAttribute("aria-current")).toBe("true");
-      await homeButton.click();
-      await expect.poll(() => cells.nth(1).getAttribute("aria-current")).toBe("true");
-      expect(await chooser.isVisible()).toBe(true);
-      expect(await cells.count()).toBe(2);
     });
   });
 

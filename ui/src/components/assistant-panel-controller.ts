@@ -615,7 +615,7 @@ export function createAssistantPanel(
     if (!context || !target) {
       return;
     }
-    const pane = showingTargetSession("home") && primaryPane() ? undefined : homePane();
+    const pane = showingTargetSession("home") ? undefined : homePane();
     if (pane) {
       focusHomePane(pane);
       onNavigate?.(Promise.resolve());
