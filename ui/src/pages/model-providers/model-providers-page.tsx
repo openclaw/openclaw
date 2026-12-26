@@ -74,15 +74,16 @@ export function ModelProvidersContent(props: {
   );
   const [firstRunDiscovery, setFirstRunDiscovery] = createSignal(false);
   const discoveryAgent = createMemo(() => discoveryData().agentId);
-  const [advancedOpen, setAdvancedOpen] = createSignal(() => {
-    discoveryAgent();
-    return false;
-  });
   const setupAvailable = createMemo<boolean>((previous) =>
     current().props.connected
       ? Boolean(discoveryAgent() && discoveryData().supported && discoveryData().canAdmin)
       : previous === true,
   );
+  const [advancedOpen, setAdvancedOpen] = createSignal(() => {
+    discoveryAgent();
+    setupAvailable();
+    return false;
+  });
   const [advancedReady, setAdvancedReady] = createSignal(false);
   const InlineCatalog = (catalog: ComponentProps<typeof ProviderCatalog>) => (
     <ProviderCatalog
@@ -90,101 +91,103 @@ export function ModelProvidersContent(props: {
       discoverDisabled={catalog.discoverDisabled || !setupAvailable() || !advancedReady()}
       onDiscover={() => setAdvancedOpen(true)}
       renderLocal={(search) => (
-        <Show
-          when={setupAvailable()}
-          fallback={
-            discoveryAgent() && current().props.connected ? (
-              <p role="note">
-                {t(
-                  discoveryData().canAdmin
-                    ? "modelSetup.access.gatewayTooOld"
-                    : "modelSetup.access.adminRequired",
-                )}
-              </p>
-            ) : undefined
-          }
-        >
-          <Errored
-            fallback={() => <p role="alert">{t("modelProviders.catalog.localLoadError")}</p>}
-          >
-            <Loading
-              fallback={
-                <div aria-busy="true">
-                  <h3>{t("modelProviders.catalog.local")}</h3>
-                  <SettingsLoadingSkeleton rows={2} />
-                </div>
-              }
+        <>
+          <Show when={!setupAvailable() && discoveryAgent() && current().props.connected}>
+            <p role="note">
+              {t(
+                discoveryData().canAdmin
+                  ? "modelSetup.access.gatewayTooOld"
+                  : "modelSetup.access.adminRequired",
+              )}
+            </p>
+          </Show>
+          <Show when={advancedReady() || setupAvailable()}>
+            <Errored
+              fallback={() => <p role="alert">{t("modelProviders.catalog.localLoadError")}</p>}
             >
-              <ModelSetup
-                routeData={settingsSetupRoute}
-                onSetupState={({ detected }) => {
-                  if (detected) {
-                    search.onSettled();
-                  }
-                }}
-                agentLabel={discoveryData().agentLabel}
-                credentialChoices={discoveryData().credentialChoices}
-                discoveryOpen={advancedOpen()}
-                onClose={() => {
-                  setAdvancedOpen(false);
-                  current().props.onRefresh();
-                }}
-                inlineCatalog={(setup) => {
-                  onSettled(() => {
-                    setAdvancedReady(true);
-                  });
-                  const result = createMemo(() =>
-                    setup.page.phase === "ready" ? setup.page.result : undefined,
-                  );
-                  const providers = createMemo(() => {
-                    const detection = result();
-                    if (!detection) {
-                      return [];
+              <Loading
+                fallback={
+                  <div aria-busy="true">
+                    <h3>{t("modelProviders.catalog.local")}</h3>
+                    <SettingsLoadingSkeleton rows={2} />
+                  </div>
+                }
+              >
+                <ModelSetup
+                  routeData={settingsSetupRoute}
+                  onSetupState={({ detected }) => {
+                    if (detected) {
+                      search.onSettled();
                     }
-                    return (detection.prepareOptions ?? [])
-                      .map((option) => {
-                        const prepared = Boolean(findPreparedModelCandidate(detection, option.id));
-                        return {
-                          id: option.id,
-                          brandId: option.brandId ?? option.id,
-                          prepared,
-                          label: option.label,
-                          description: formatUiExternalText(option.hint ?? ""),
-                          detected: Boolean(
-                            prepared ||
-                            detection.unavailableCandidates?.some(
-                              (candidate) => candidate.id === option.id,
-                            ),
-                          ),
-                          actionLabel: option.actionLabel ?? t("modelProviders.catalog.connect"),
-                          onConnect: () => setup.onStartPrepare(option),
-                        };
-                      })
-                      .toSorted((a, b) => a.label.localeCompare(b.label));
-                  });
-                  return (
-                    <LocalCatalog
-                      query={search.query}
-                      connected={catalog.connected}
-                      onManage={catalog.onManage}
-                      providers={providers()}
-                      scanning={setup.detecting === true || setup.page.phase === "loading"}
-                      disabled={
-                        catalog.disabled ||
-                        !setup.canPrepare ||
-                        setup.actionsDisabled ||
-                        setup.activationUnresolved === true
+                  }}
+                  agentLabel={discoveryData().agentLabel}
+                  credentialChoices={discoveryData().credentialChoices}
+                  discoveryOpen={advancedOpen()}
+                  onClose={() => {
+                    setAdvancedOpen(false);
+                    current().props.onRefresh();
+                  }}
+                  inlineCatalog={(setup) => {
+                    onSettled(() => {
+                      setAdvancedReady(true);
+                    });
+                    const result = createMemo(() =>
+                      setup.page.phase === "ready" ? setup.page.result : undefined,
+                    );
+                    const providers = createMemo(() => {
+                      const detection = result();
+                      if (!detection) {
+                        return [];
                       }
-                      scanDisabled={setup.actionsDisabled}
-                      failed={setup.page.phase === "detect-error"}
-                      scan={setup.onDetect}
-                    />
-                  );
-                }}
-              />
-            </Loading>
-          </Errored>
-        </Show>
+                      return (detection.prepareOptions ?? [])
+                        .map((option) => {
+                          const prepared = Boolean(
+                            findPreparedModelCandidate(detection, option.id),
+                          );
+                          return {
+                            id: option.id,
+                            brandId: option.brandId ?? option.id,
+                            prepared,
+                            label: option.label,
+                            description: formatUiExternalText(option.hint ?? ""),
+                            detected: Boolean(
+                              prepared ||
+                              detection.unavailableCandidates?.some(
+                                (candidate) => candidate.id === option.id,
+                              ),
+                            ),
+                            actionLabel: option.actionLabel ?? t("modelProviders.catalog.connect"),
+                            onConnect: () => setup.onStartPrepare(option),
+                          };
+                        })
+                        .toSorted((a, b) => a.label.localeCompare(b.label));
+                    });
+                    return (
+                      <Show when={setupAvailable()}>
+                        <LocalCatalog
+                          query={search.query}
+                          connected={catalog.connected}
+                          onManage={catalog.onManage}
+                          providers={providers()}
+                          scanning={setup.detecting === true || setup.page.phase === "loading"}
+                          disabled={
+                            catalog.disabled ||
+                            !setup.canPrepare ||
+                            setup.actionsDisabled ||
+                            setup.activationUnresolved === true
+                          }
+                          scanDisabled={setup.actionsDisabled}
+                          failed={setup.page.phase === "detect-error"}
+                          scan={setup.onDetect}
+                        />
+                      </Show>
+                    );
+                  }}
+                />
+              </Loading>
+            </Errored>
+          </Show>
+        </>
       )}
     />
   );
