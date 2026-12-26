@@ -406,6 +406,7 @@ struct ChatTranscriptTypographyTests {
             0xA78BFA,
             0xF472B6,
             0x8795A8,
+            0x5AF555,
             0xFFFFFF,
             0,
         ] {
@@ -417,7 +418,8 @@ struct ChatTranscriptTypographyTests {
             for scheme in [ColorScheme.light, .dark] {
                 let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
                 let link = OpenClawChatTheme.messageLink(in: scheme, accent: accent)
-                for surface in [
+                let peers = (0..<360).map { OpenClawChatParticipantColors.bubble(hue: $0, scheme: scheme) }
+                for surface in peers + [
                     OpenClawChatTheme.userBubbleSurface(in: scheme, accent: accent),
                     OpenClawChatTheme.resourceSurface(in: scheme, accent: accent),
                     Color(uiColor: UIColor(OpenClawChatTheme.assistantBubble).resolvedColor(with: traits)),

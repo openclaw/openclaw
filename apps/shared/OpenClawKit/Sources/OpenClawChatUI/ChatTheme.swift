@@ -231,6 +231,7 @@ public enum OpenClawChatTheme {
             self.userBubbleSurface(in: scheme, accent: accent),
             self.resourceSurface(in: scheme, accent: accent),
             Color(uiColor: scheme == .dark ? IOSPalette.darkRaisedSurface : IOSPalette.lightMutedSurface),
+            OpenClawChatParticipantColors.lowestContrastBubble(scheme: scheme),
         ]
         var link = base
         for share in stride(from: 0.2, through: 0.95, by: 0.05) {
