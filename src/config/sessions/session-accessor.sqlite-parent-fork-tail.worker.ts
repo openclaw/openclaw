@@ -94,7 +94,8 @@ export function decideSqliteParentForkFromTail(
       tail.length === 0 &&
       isConfirmedForkCompaction(parentEntry, event)
     ) {
-      return undefined;
+      const decision = planParentForkDecision(parentEntry, undefined, { maxTokens });
+      return decision.status === "skip" ? decision : undefined;
     }
     tail.unshift(event);
     expectedId = event.parentId;

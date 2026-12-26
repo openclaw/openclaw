@@ -52,6 +52,19 @@ async function seed(sessionId: string, rows: Row[], storePath: string, entry?: S
 }
 type Database = Awaited<ReturnType<typeof seed>>;
 
+function makeOlderRowUnreadable(storePath: string, sessionId: string, seq: number) {
+  const result = runOpenClawAgentWriteTransaction(
+    ({ db }) =>
+      db
+        .prepare(
+          "UPDATE transcript_events SET event_json = '{', event_zstd = NULL WHERE session_id = ? AND seq = ?",
+        )
+        .run(sessionId, seq),
+    { agentId: "main", path: storePath },
+  );
+  expect(result.changes).toBe(1);
+}
+
 const decide = (
   database: Database,
   parentEntry: SessionEntry,
@@ -177,10 +190,6 @@ it("rechecks the selected Side Chat history after native compaction but keeps au
     if (sessionId !== "confirmed") {
       continue;
     }
-    expect.soft(await prepare(70_266)).toMatchObject({
-      status: "too-large",
-      decision: { parentTokens: 70_267 },
-    });
     expect.soft(await prepare(100_000, "last-completed")).toMatchObject({
       status: "too-large",
       decision: { parentTokens: 205_916 },
@@ -203,6 +212,11 @@ it("rechecks the selected Side Chat history after native compaction but keeps au
       reason: "decision-skip",
       decision: refused,
       sessionEntry: { sessionId: "isolated" },
+    });
+    makeOlderRowUnreadable(storePath, sessionId, 2);
+    expect(await prepare(70_266)).toMatchObject({
+      status: "too-large",
+      decision: { parentTokens: 70_267 },
     });
   }
 });
@@ -408,16 +422,7 @@ it("refuses through both product entry points without reading the older rows", a
   history.say("assistant", 20, { stopReason: "stop", usage: { input: 104_990, output: 10 } });
   const sessionId = "entry-points";
   await seed(sessionId, history.rows, storePath);
-  // A full read fails on this row, so an answer proves that nothing read it.
-  runOpenClawAgentWriteTransaction(
-    ({ db }) =>
-      db
-        .prepare(
-          "UPDATE transcript_events SET event_json = '{', event_zstd = NULL WHERE session_id = ? AND seq = 5",
-        )
-        .run(sessionId),
-    { agentId: "main", path: storePath },
-  );
+  makeOlderRowUnreadable(storePath, sessionId, 5);
   const parent = {
     agentId: "main",
     parentEntry: { sessionId, updatedAt: 1 },
