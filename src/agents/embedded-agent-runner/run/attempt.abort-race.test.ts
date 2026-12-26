@@ -401,17 +401,11 @@ it.each(approvalCases)(
           const status = expectDefined(payloads[0], "restart status");
           expect(getReplyPayloadMetadata(status)?.hostNotice).toBe(true);
           expect(status.text).toContain("Gateway restarting…");
-          if (emitsEnd) {
-            expect(status.text).toBe("Gateway restarting…");
-          } else {
-            expect(status).toEqual(warning);
-          }
+          expect(status).toEqual(warning);
         } else {
-          const expected = recovered ? [expect.objectContaining({ text: answer })] : [];
-          if (mode !== "abort before end" && (!recovered || !emitsEnd)) {
-            expected.push(warning);
-          }
-          expect(payloads).toEqual(expected);
+          expect(payloads).toEqual(
+            recovered ? [expect.objectContaining({ text: answer }), warning] : [warning],
+          );
         }
       }
       if (emitsEnd) {

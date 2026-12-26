@@ -380,16 +380,12 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
   const getLastToolError = (): ToolErrorSummary | undefined => {
     const error = state.lastToolError;
     if (
-      state.approvalDeliveryUnconfirmed ||
-      (state.unsubscribed && state.unreportedApprovalDelivery)
+      state.unconfirmedApproval === "current" ||
+      (state.unsubscribed && state.unconfirmedApproval)
     ) {
-      const summary: ToolErrorSummary = error
+      return error
         ? { ...error, approvalDeliveryUnconfirmed: true }
         : { ...UNCONFIRMED_APPROVAL_DELIVERY };
-      if (state.unsubscribed && state.unreportedApprovalDelivery) {
-        summary.approvalDeliveryUnreported = true;
-      }
-      return summary;
     }
     return error ? { ...error } : undefined;
   };

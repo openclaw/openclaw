@@ -35,9 +35,6 @@ function buildFailureWarning(params: {
   const includeDetails = params.verboseLevel === "full";
   const toolName = params.lastToolError.dispatchedToolName ?? params.lastToolError.toolName;
   const { errorCode, meta } = params.lastToolError;
-  if (errorCode === UNCONFIRMED_APPROVAL_DELIVERY.errorCode) {
-    return `⚠️ ${UNCONFIRMED_APPROVAL_DELIVERY.error}`;
-  }
   if (isSkillReadRecoveryMessage(params.lastToolError.error)) {
     return `⚠️ ${params.lastToolError.error}`;
   }
@@ -120,26 +117,27 @@ export function createToolFailureWarningPayload(params: {
   verboseLevel?: VerboseLevel;
   useMarkdown: boolean;
 }): ReplyPayload | undefined {
-  const unreported = params.lastToolError.approvalDeliveryUnreported
+  const approval = params.lastToolError.approvalDeliveryUnconfirmed
     ? UNCONFIRMED_APPROVAL_DELIVERY.error
     : undefined;
   if (params.runStopReason === "restart") {
     const status = "Gateway restarting…";
     return setReplyPayloadMetadata(
-      { text: unreported ? [status, unreported].join("\n") : status },
+      { text: approval ? [status, approval].join("\n") : status },
       { hostNotice: true },
     );
   }
-  const warning = buildFailureWarning({
-    lastToolError: params.lastToolError,
-    hasUserFacingReply: params.hasUserFacingReply || hasMeaningfulAutomationResult(params.runId),
-    verboseLevel: params.verboseLevel,
-    useMarkdown: params.useMarkdown,
-  });
-  const text =
-    warning && params.lastToolError.approvalDeliveryUnconfirmed
-      ? [warning, UNCONFIRMED_APPROVAL_DELIVERY.error].join("\n")
-      : (warning ?? (unreported ? "⚠️ " + unreported : undefined));
+  const warning =
+    approval && params.lastToolError.errorCode === UNCONFIRMED_APPROVAL_DELIVERY.errorCode
+      ? undefined
+      : buildFailureWarning({
+          lastToolError: params.lastToolError,
+          hasUserFacingReply:
+            params.hasUserFacingReply || hasMeaningfulAutomationResult(params.runId),
+          verboseLevel: params.verboseLevel,
+          useMarkdown: params.useMarkdown,
+        });
+  const text = approval ? (warning ? [warning, approval].join("\n") : "⚠️ " + approval) : warning;
   return text
     ? setReplyPayloadMetadata(
         { text, isError: true },

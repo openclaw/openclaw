@@ -206,8 +206,8 @@ export class EmbeddedAgentSubscribeState {
   waitingForTerminal = false;
   approvalDeliveryClosed = false;
   pendingApprovalAtCutoff = false;
-  approvalDeliveryUnconfirmed = false;
-  unreportedApprovalDelivery = false;
+  declare unconfirmedApproval?: "current" | "earlier";
+  approvalLifecycleWarningPending = false;
 
   messagingToolSentTexts: string[] = [];
   currentSourceMessagingToolSentTexts: Array<{ text: string; normalized: string }> = [];
@@ -240,8 +240,10 @@ export class EmbeddedAgentSubscribeState {
     const delivery = this.approvalDelivery;
     this.pendingApprovalAtCutoff ||=
       this.deterministicApprovalPromptPending || (delivery?.prompts ?? 0) > 0;
-    this.approvalDeliveryUnconfirmed ||= delivery !== undefined;
-    this.unreportedApprovalDelivery ||= delivery !== undefined;
+    if (delivery) {
+      this.unconfirmedApproval = "current";
+      this.approvalLifecycleWarningPending = true;
+    }
     this.approvalDelivery = undefined;
     this.deterministicApprovalPromptPending = false;
     delivery?.settled.resolve();

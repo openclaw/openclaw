@@ -289,13 +289,13 @@ function emitLifecycleAgentEvent(
 
 export function handleAgentStart(ctx: EmbeddedAgentSubscribeContext) {
   if (
-    ctx.state.approvalDeliveryUnconfirmed &&
+    ctx.state.unconfirmedApproval === "current" &&
     !ctx.state.approvalDeliveryClosed &&
     !ctx.params.runAbortSignal?.aborted &&
     !ctx.params.isTerminalAborted?.()
   ) {
     ctx.state.pendingApprovalAtCutoff = false;
-    ctx.state.approvalDeliveryUnconfirmed = false;
+    ctx.state.unconfirmedApproval = "earlier";
   }
   ctx.state.deferBlockReplyDelivery =
     typeof ctx.params.onBeforeTerminalDelivery === "function" &&
@@ -458,7 +458,7 @@ export function handleAgentEnd(
       terminalAborted === true && ctx.state.lastToolError
         ? summarizeToolValidationError(ctx.state.lastToolError)
         : undefined;
-    const approval = ctx.state.unreportedApprovalDelivery
+    const approval = ctx.state.approvalLifecycleWarningPending
       ? UNCONFIRMED_APPROVAL_DELIVERY.error
       : undefined;
     const toolErrorSummary =
@@ -482,7 +482,7 @@ export function handleAgentEnd(
       ...(livenessState ? { livenessState } : {}),
       ...(replayInvalid ? { replayInvalid } : {}),
     };
-    ctx.state.unreportedApprovalDelivery = false;
+    ctx.state.approvalLifecycleWarningPending = false;
     emitLifecycleAgentEvent(ctx, data, { ...data, endedAt: Date.now() });
   };
 

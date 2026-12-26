@@ -874,6 +874,8 @@ describe("tool result ordering", () => {
           toolErrorSummary: expect.stringContaining("delivery is unconfirmed"),
         }),
       ]);
+      h.subscription.unsubscribe();
+      expect(h.subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
     } finally {
       notice.resolve();
       vi.useRealTimers();

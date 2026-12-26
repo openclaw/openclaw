@@ -25,7 +25,6 @@ export type ToolErrorSummary = {
   middlewareError?: boolean;
   mutatingAction?: boolean;
   approvalDeliveryUnconfirmed?: true;
-  approvalDeliveryUnreported?: true;
   terminalDiagnostic?:
     | ProcessTerminalDiagnostic
     | { kind: "timeout"; timeoutMs: number; partialResults?: number };
@@ -33,6 +32,7 @@ export type ToolErrorSummary = {
 
 export const UNCONFIRMED_APPROVAL_DELIVERY = {
   toolName: "exec",
+  approvalDeliveryUnconfirmed: true,
   executionStarted: false,
   mutatingAction: false,
   errorCode: "approval_delivery_unconfirmed",
