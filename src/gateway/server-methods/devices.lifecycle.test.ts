@@ -316,6 +316,11 @@ it("treats normalized device ids as self-owned for paired device removal", async
   await invokeDevice(opts);
 
   expect(pairing.removePairedDevice).toHaveBeenCalledWith(" device-1 ");
+  expect(opts.context.broadcast).toHaveBeenCalledWith(
+    "device.pair.changed",
+    {},
+    { dropIfSlow: true },
+  );
   expectDeviceSuccess(opts, { deviceId: "device-1", removedAtMs: 123 });
 });
 

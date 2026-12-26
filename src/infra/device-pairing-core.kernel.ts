@@ -232,7 +232,10 @@ function removeDeviceAndRevokeBootstrap(
   nowMs: number,
 ): void {
   removePairedDeviceRecord(state, deviceId);
-  persistState(state, undefined, "both", { clearApnsNodeIds: [deviceId] });
+  persistState(state, undefined, "both", {
+    clearApnsNodeIds: [deviceId],
+    clearPreferenceDeviceIds: [deviceId],
+  });
   if (publicKey) {
     revokeDeviceBootstrapTokensForDeviceInDatabase(database, {
       deviceId,
@@ -309,12 +312,14 @@ export function pruneSupersededSilentPairedDevicesInWorker(params: {
   if (removed.length === 0) {
     return [];
   }
+  const removedIds = removed.map((entry) => entry.deviceId);
   requestDevicePairingMutationAdmission({
     kind: "pairing-prune",
-    deviceIds: removed.map((entry) => entry.deviceId),
+    deviceIds: removedIds,
   });
   persistState(state, undefined, "both", {
-    clearApnsNodeIds: removed.map((entry) => entry.deviceId),
+    clearApnsNodeIds: removedIds,
+    clearPreferenceDeviceIds: removedIds,
   });
   return removed;
 }
@@ -395,7 +400,12 @@ export function removePairedDeviceRoleInWorker(
     delete next.pendingNodeSurface;
   }
   state.pairedByDeviceId[normalizedDeviceId] = next;
-  persistState(state, undefined, "both");
+  persistState(
+    state,
+    undefined,
+    "both",
+    role === "node" ? { clearPreferenceDeviceIds: [normalizedDeviceId] } : undefined,
+  );
   return { deviceId: normalizedDeviceId, role, removedDevice: false };
 }
 

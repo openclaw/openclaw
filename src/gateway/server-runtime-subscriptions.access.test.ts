@@ -1,5 +1,7 @@
+import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { USER_PREFS_ENTRY_LIMIT } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -23,6 +25,12 @@ import {
   getAgentRunContext,
   registerAgentRunContext,
 } from "../infra/agent-run-registry.js";
+import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import {
+  removePairedDevice,
+  removePairedDeviceRole,
+  requestDevicePairing,
+} from "../infra/device-pairing.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
 import * as logger from "../logger.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
@@ -38,6 +46,9 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { setCanonicalUserPreferences } from "../state/user-preferences.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { forgetActiveSessionForShutdown } from "./active-sessions-shutdown-tracker.js";
 import { readGatewayAccessRevision } from "./gateway-access-revision.js";
@@ -693,3 +704,97 @@ it.each(incognitoDispatchCases)(
     });
   },
 );
+
+it("batches users.prefs.changed only for operators who retain access after device removal", async () => {
+  await withAccessFixture(async ({ params, start }) => {
+    const alice = ensureProfileForEmail("alice@example.test").id;
+    const bob = ensureProfileForEmail("bob@example.test").id;
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+
+    const broadcastToConnIds = vi.fn();
+    const clients = [
+      {
+        connId: "conn-alice",
+        connect: { device: { id: "retained-mac" } },
+        authenticatedUserProfile: { profileId: alice },
+      },
+      {
+        connId: "conn-removed",
+        connect: { device: { id: "deleted-mac" } },
+        authenticatedUserProfile: { profileId: alice },
+      },
+      { connId: "conn-bob", connect: {}, authenticatedUserProfile: { profileId: bob } },
+    ];
+    params.resolveGatewayContext = () =>
+      ({
+        broadcastToConnIds,
+        getClientConnIds: (predicate: (client: (typeof clients)[number]) => boolean) =>
+          new Set(clients.filter(predicate).map((client) => client.connId)),
+      }) as unknown as GatewayRequestContext;
+
+    for (const deviceId of ["deleted-mac", "retained-mac", "after-stop-mac"]) {
+      const { request } = await requestDevicePairing({
+        deviceId,
+        publicKey: `pk-${deviceId}`,
+        role: "operator",
+        roles: ["operator", "node"],
+        scopes: ["operator.read"],
+      });
+      await approveDevicePairing(request.requestId, {
+        callerScopes: ["operator.pairing", "operator.read"],
+      });
+    }
+
+    const agentKeys = Array.from({ length: USER_PREFS_ENTRY_LIMIT }, (_entry, i) =>
+      i === 0 ? "new-session.v1:main" : `new-session.v1:agent-${i}`,
+    );
+    const destination = { where: { kind: "device", id: "deleted-mac" } };
+    await setCanonicalUserPreferences(
+      alice,
+      Object.fromEntries(agentKeys.map((key) => [key, destination])),
+    );
+    await setCanonicalUserPreferences(alice, {
+      "new-session.palette.v1": {
+        agentId: "main",
+        selection: destination,
+      },
+      "new-session.v1:retained": { where: { kind: "device", id: "retained-mac" } },
+      "new-session.v1:later": { where: { kind: "device", id: "after-stop-mac" } },
+    });
+
+    const subscription = start();
+    await expect(removePairedDeviceRole({ deviceId: "retained-mac" })).resolves.toMatchObject({
+      removedDevice: false,
+    });
+    expect(broadcastToConnIds.mock.calls).toEqual([
+      [
+        "users.prefs.changed",
+        { profileId: alice, keys: ["new-session.v1:retained"] },
+        new Set(["conn-alice", "conn-removed"]),
+      ],
+    ]);
+    broadcastToConnIds.mockClear();
+
+    using realpath = vi.spyOn(fs.realpathSync, "native");
+    await removePairedDevice("deleted-mac");
+    expect(realpath).not.toHaveBeenCalled();
+    const keys = ["new-session.palette.v1", ...agentKeys].toSorted();
+    expect(broadcastToConnIds.mock.calls).toEqual([
+      [
+        "users.prefs.changed",
+        { profileId: alice, keys: keys.slice(0, USER_PREFS_ENTRY_LIMIT) },
+        new Set(["conn-alice"]),
+      ],
+      [
+        "users.prefs.changed",
+        { profileId: alice, keys: keys.slice(USER_PREFS_ENTRY_LIMIT) },
+        new Set(["conn-alice"]),
+      ],
+    ]);
+
+    subscription.lifecycleUnsub();
+    broadcastToConnIds.mockClear();
+    await removePairedDevice("after-stop-mac");
+    expect(broadcastToConnIds).not.toHaveBeenCalled();
+  });
+});

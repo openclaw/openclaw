@@ -350,6 +350,11 @@ cloud profile, hover to pick its operating system and machine class.
 - OpenClaw needs a session host that supports sandbox exec. Windows hosts do not.
 - Codex needs an authorized exec-server command.
 
+If you remove a paired device, Compose and the New session page reset its saved
+destination to **Local**. A device that goes offline stays selected with **Send**
+disabled. Once you type a prompt, saving a different default in another tab
+leaves that draft on its current machine.
+
 **Hosted workspaces** lists provider-managed environments, including **OpenAI
 (Agents API)** when configured. They do not mount local folders; use chat
 attachments for files. Agents API requires an OpenAI API key, not a ChatGPT

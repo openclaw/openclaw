@@ -34,4 +34,5 @@ export type DraftGatewayCallbacks = DraftPreferenceOptions & {
   onPendingPlacementReset: () => void;
   onRecoveryReady: (gatewayUrl: string, recoveryScope: string) => void;
   onAdoptAgentDefaults: () => void;
+  onExternalPreferencesChanged?: () => void;
 };

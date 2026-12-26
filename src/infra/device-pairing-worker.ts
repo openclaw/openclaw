@@ -7,6 +7,7 @@ import { notifyListeners, registerListener } from "../shared/listeners.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
+import { beginUserPreferenceMutation } from "../state/user-preferences-publication.js";
 import type { WorkerOperations } from "../state/worker-operation-registry.js";
 import { clearDeviceAuthToken } from "./device-auth-store.js";
 import type { DeviceBootstrapOperations } from "./device-bootstrap.worker-kernel.js";
@@ -47,6 +48,21 @@ const setupChanges = resolveGlobalSingleton(
 
 export const onDevicePairSetupChange = (listener: (databasePath: string) => void) =>
   registerListener(setupChanges, listener);
+
+type DevicePairingPreferenceChangeEvent = {
+  databaseKey: string;
+  changes: NonNullable<DevicePairingCommitReceipt["preferenceChanges"]>;
+  removedDeviceIds: ReadonlySet<string>;
+};
+
+const preferenceChanges = resolveGlobalSingleton(
+  Symbol.for("openclaw.devicePairPreferenceChanges"),
+  () => new Set<(event: DevicePairingPreferenceChangeEvent) => void>(),
+);
+
+export const onDevicePairingPreferenceChanges = (
+  listener: (event: DevicePairingPreferenceChangeEvent) => void,
+) => registerListener(preferenceChanges, listener);
 
 function admissionFacts(value: unknown): DevicePairingAdmissionFacts[] {
   if (
@@ -122,6 +138,7 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
     let published = false;
     let cacheCleanup: Promise<boolean> | undefined;
     let publishEnvironment: ReturnType<typeof reserveWorkerEnvironmentNativePublication>;
+    let preferenceEvent: DevicePairingPreferenceChangeEvent | undefined;
     const install = () => {
       if (!mutation) {
         return;
@@ -129,6 +146,17 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
       const committed = admission?.committed;
       if (committed && !published) {
         const receipt = commitReceipt(committed.facts);
+        if (receipt.preferenceChanges?.length) {
+          preferenceEvent = {
+            databaseKey: context.admission.identity.key,
+            changes: receipt.preferenceChanges,
+            removedDeviceIds: new Set(
+              receipt.changed
+                .filter(({ device }) => device === null)
+                .map(({ deviceId }) => deviceId),
+            ),
+          };
+        }
         if (receipt.retiredNodeToken) {
           cacheCleanup = clearDeviceAuthToken({
             ...receipt.retiredNodeToken,
@@ -166,7 +194,15 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
       }
     };
     const removeService = publication?.servicePending(install);
+    let finishPreferenceMutation: (() => void) | undefined;
     try {
+      finishPreferenceMutation =
+        captured.type === "devicePairing.remove" ||
+        captured.type === "devicePairing.removeRole" ||
+        captured.type === "devicePairing.pruneSilent" ||
+        captured.type === "devicePairing.removeOpenClawIdNodes"
+          ? beginUserPreferenceMutation(context.admission, { profileId: "", keys: [] })
+          : undefined;
       const result = await runOpenClawStateWorkerOperation(
         context,
         async (scope) => {
@@ -210,8 +246,12 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
       try {
         install();
       } finally {
+        finishPreferenceMutation?.();
         mutation?.finish(!admission || admission.settlement?.kind === "completed", nativeStopped);
         removeService?.();
+        if (preferenceEvent) {
+          notifyListeners(preferenceChanges, preferenceEvent);
+        }
         if (
           captured.type === "bootstrap.consume" ||
           captured.type === "bootstrap.confirm" ||
