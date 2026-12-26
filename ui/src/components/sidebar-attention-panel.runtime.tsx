@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
+import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context-types.ts";
 import type { ExecApprovalDecision } from "../app/exec-approval.ts";
@@ -46,11 +46,6 @@ import {
 import "../styles/hub-tabs.css";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import { canOpenGatewayHealthChat } from "./sidebar-gateway-health.ts";
-import {
-  createInboxNewVariant,
-  INBOX_NEW_VARIANTS,
-  writeInboxNewVariant,
-} from "./sidebar-inbox-prototype.ts";
 import { createSidebarMentionExit, inboxEntryIdentity } from "./sidebar-inbox-rows.ts";
 import { inboxEntrySeenId } from "./sidebar-inbox-seen.ts";
 import {
@@ -61,9 +56,9 @@ import {
 } from "./sidebar-issue-item.tsx";
 import { ISSUE_TABS, type IssueTab } from "./sidebar-issues-tabs.ts";
 import { renderSidebarOutboxItem as SidebarOutboxItem } from "./sidebar-outbox-item.tsx";
-import "./menu-surface.ts";
 import { HubTabs } from "./solid/hub-tabs.tsx";
 import { Icon } from "./solid/icon.tsx";
+import "./menu-surface.ts";
 import { Menu, type MenuItem } from "./solid/menu.tsx";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
@@ -204,7 +199,6 @@ export async function openSidebarAttentionItem(
 export type SidebarAttentionPanelParams = {
   entries: readonly SidebarInboxEntry[];
   newIds?: ReadonlySet<string>;
-  onMarkSeen?: () => void;
   onClose: () => void;
   onDismiss: (dismissal: SidebarAttentionDismissal) => void;
   onNavigate: ApplicationContext["navigate"];
@@ -359,19 +353,6 @@ export function SidebarAttentionPanel(
   mentionSource: MentionsCapability = context.sidebarAttention.activate(SidebarAttentionStoreOwner),
 ) {
   const [selectedTab, setSelectedTab] = createSignal<IssueTab>("all");
-  const variant = createInboxNewVariant();
-  const [openedNew, setOpenedNew] = createSignal<ReadonlySet<string>>(
-    untrack(() => props.newIds ?? new Set<string>()),
-  );
-  const shownNew = createMemo(() => new Set([...openedNew(), ...(props.newIds ?? [])]));
-  const isNew = (entry: SidebarInboxEntry) => shownNew().has(inboxEntrySeenId(entry));
-  const [earlierOpen, setEarlierOpen] = createSignal(false);
-  const [onlyNew, setOnlyNew] = createSignal(false);
-  const markSeen = () => {
-    setOpenedNew(new Set<string>());
-    setOnlyNew(false);
-    props.onMarkSeen?.();
-  };
   const [overflowAbove, setOverflowAbove] = createSignal(false);
   const [overflowBelow, setOverflowBelow] = createSignal(false);
   let list: HTMLDivElement | null = null;
@@ -518,12 +499,6 @@ export function SidebarAttentionPanel(
     }
   };
   const headerMenuItems = createMemo((): MenuItem[] => [
-    ...INBOX_NEW_VARIANTS.map((option): MenuItem => ({
-      id: `prototype:${option}`,
-      label: t(`attention.prototype.${option}`),
-      type: "radio",
-      checked: variant() === option,
-    })),
     {
       id: "notifications",
       label: t("attention.mentions.notifications"),
@@ -590,19 +565,6 @@ export function SidebarAttentionPanel(
       return retainExits(rows, previous, mentions.read().error !== null);
     },
   );
-  const newInTab = createMemo(() => renderedEntries().filter((row) => isNew(row.entry)).length);
-  const folded = createMemo(
-    () =>
-      variant() === "fold" &&
-      !earlierOpen() &&
-      newInTab() > 0 &&
-      newInTab() < renderedEntries().length,
-  );
-  const displayedEntries = createMemo(() =>
-    folded() || (variant() === "row" && onlyNew())
-      ? renderedEntries().filter((row) => isNew(row.entry))
-      : renderedEntries(),
-  );
   return (
     <SidebarAttentionFocusContext value={focus}>
       <button
@@ -651,12 +613,6 @@ export function SidebarAttentionPanel(
                 }}
                 onNavigate={() => props.onNavigate("notifications")}
                 onSelect={(item) => {
-                  const option = INBOX_NEW_VARIANTS.find(
-                    (value) => item.id === `prototype:${value}`,
-                  );
-                  if (option) {
-                    writeInboxNewVariant(option);
-                  }
                   if (item.id === "dismiss-shown") {
                     dismissShown();
                   }
@@ -688,30 +644,6 @@ export function SidebarAttentionPanel(
             }))}
             onSelect={selectTab}
           />
-          <Show when={variant() === "row" && newInTab() > 0}>
-            <div class="sidebar-issues-panel__new-row">
-              <button
-                ref={focus.ref()}
-                type="button"
-                class="sidebar-issues-panel__new-toggle"
-                aria-pressed={onlyNew() ? "true" : "false"}
-                onClick={() => setOnlyNew((value) => !value)}
-              >
-                <span>{t("attention.newCount", { count: String(newInTab()) })}</span>
-                <Icon name="chevronUp" />
-              </button>
-              <button
-                ref={focus.ref()}
-                type="button"
-                class="sidebar-issues-panel__new-dismiss"
-                aria-label={t("attention.markSeen")}
-                title={t("attention.markSeen")}
-                onClick={markSeen}
-              >
-                <Icon name="x" />
-              </button>
-            </div>
-          </Show>
           <div class="sidebar-issues-panel__list-wrap">
             <div
               ref={[
@@ -772,11 +704,11 @@ export function SidebarAttentionPanel(
                   </Show>
                 </div>
               </Show>
-              <For each={displayedEntries()} keyed={(row) => row.identity}>
+              <For each={renderedEntries()} keyed={(row) => row.identity}>
                 {(row) => (
                   <div
                     class="sidebar-issues-panel__row"
-                    data-inbox-new={variant() === "dots" && isNew(row().entry) ? "" : undefined}
+                    data-inbox-new={props.newIds?.has(inboxEntrySeenId(row().entry)) ? "" : undefined}
                   >
                     <SidebarInboxItem
                       entry={row().entry}
@@ -795,22 +727,6 @@ export function SidebarAttentionPanel(
                   </div>
                 )}
               </For>
-              <Show when={folded()}>
-                <button
-                  ref={focus.ref()}
-                  type="button"
-                  class="sidebar-issues-panel__earlier"
-                  aria-expanded="false"
-                  onClick={() => setEarlierOpen(true)}
-                >
-                  <span>
-                    {t("attention.earlierCount", {
-                      count: String(renderedEntries().length - newInTab()),
-                    })}
-                  </span>
-                  <Icon name="chevronUp" />
-                </button>
-              </Show>
             </div>
             <div
               class="sidebar-issues-panel__overflow-cue sidebar-issues-panel__overflow-cue--top"

@@ -29,14 +29,6 @@ const enSidebarAttention = {
     issueCount: "{count} notification",
     issueCountPlural: "{count} notifications",
     newCount: "{count} new",
-    earlierCount: "{count} earlier",
-    markSeen: "Mark as seen",
-    prototype: {
-      today: "Today",
-      dots: "Dots",
-      fold: "Fold",
-      row: "New row",
-    },
     tabs: {
       label: "Notification categories",
       all: "All",

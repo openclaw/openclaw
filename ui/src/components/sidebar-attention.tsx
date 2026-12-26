@@ -18,8 +18,7 @@ import "../styles/sidebar-attention-floating.css";
 import { sidebarInboxTabCounts, type SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 import type { SidebarAttentionPanelPosition } from "./sidebar-attention-panel.runtime.tsx";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
-import { createInboxNewVariant } from "./sidebar-inbox-prototype.ts";
-import { inboxEntrySeenId, newInboxEntryIds } from "./sidebar-inbox-seen.ts";
+import { newInboxEntries, newInboxEntryIds } from "./sidebar-inbox-seen.ts";
 import { Icon } from "./solid/icon.tsx";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
@@ -65,21 +64,24 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
   let panelGeneration = 0;
   let disposed = false;
   const seen = projectSidebarAttentionSeen(context.sidebarAttention);
-  const variant = createInboxNewVariant();
-  const newIds = createMemo(() => newInboxEntryIds(attention.read(), seen.read()));
-  const outstanding = createMemo(
-    () => props.cachedCount ?? sidebarInboxTabCounts(attention.read()).all,
+  const newIds = createMemo(() => newInboxEntryIds(attention.read(), seen.read() ?? null));
+  const outstanding = createMemo(() => sidebarInboxTabCounts(attention.read()).all);
+  const count = createMemo(() => {
+    if (props.cachedCount !== undefined) {
+      return props.cachedCount;
+    }
+    if (seen.read() === undefined) {
+      return 0;
+    }
+    return newInboxEntries(attention.read(), seen.read() ?? null).filter(
+      (entry) => entry.requiresAction,
+    ).length;
+  });
+  const waiting = createMemo(
+    () => props.cachedCount === undefined && seen.read() !== undefined && count() === 0 && outstanding() > 0,
   );
-  const count = createMemo(() =>
-    variant() === "today"
-      ? outstanding()
-      : attention
-          .read()
-          .filter((entry) => entry.requiresAction && newIds().has(inboxEntrySeenId(entry))).length,
-  );
-  const waiting = createMemo(() => count() === 0 && outstanding() > 0);
   const label = createMemo(() =>
-    count() > 0 && variant() !== "today"
+    count() > 0
       ? t("attention.newCount", { count: String(count()) })
       : t(outstanding() === 1 ? "attention.issueCount" : "attention.issueCountPlural", {
           count: String(outstanding()),
@@ -236,7 +238,6 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
           <Panel
             entries={attention.read()}
             newIds={newIds()}
-            onMarkSeen={() => context.sidebarAttention.markSeen(attention.read())}
             onClose={() => closePanel(true)}
             onDismiss={(dismissal) => context.sidebarAttention.dismiss(dismissal)}
             onNavigate={(route, options) => {

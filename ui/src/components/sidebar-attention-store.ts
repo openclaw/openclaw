@@ -253,7 +253,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     );
   }
 
-  get seen(): InboxSeenRecord | null {
+  get seen(): InboxSeenRecord | null | undefined {
     return this.#seen.record;
   }
 

@@ -23,7 +23,7 @@ export type SidebarAttentionStoreSources = {
 
 export type SidebarAttentionStoreOwner = {
   readonly entries: readonly SidebarInboxEntry[];
-  readonly seen: InboxSeenRecord | null;
+  readonly seen: InboxSeenRecord | null | undefined;
   markSeen(entries: readonly SidebarInboxEntry[]): void;
   readonly reefReviews: ChannelCapability["state"]["reefReviews"];
   readonly hasFailedAutomation: boolean;

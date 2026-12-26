@@ -584,6 +584,82 @@ describe("sidebar attention refresh ownership", () => {
     expect(issues(element, "panel")).toBeNull();
   });
 
+  it("counts only requests that arrived since this profile last opened Notifications", async () => {
+    let mentions = [mentionItem("first")];
+    let stored: Record<string, unknown> = {};
+    const request = vi.fn(
+      async (method: string, params?: { entries?: Record<string, unknown> }) => {
+        switch (method) {
+          case "cron.list":
+            return cronResponse();
+          case "models.authStatus":
+            return { ts: 1, providers: [] };
+          case "mentions.list":
+            return { gatewayInstanceId: "boot-a", revision: mentions.length, items: mentions };
+          case "users.prefs.get":
+            return { status: "ok", entries: stored };
+          case "users.prefs.set":
+            stored = { ...stored, ...params?.entries };
+            return { status: "ok", entries: stored };
+        }
+        throw new Error(`Unexpected request: ${method}`);
+      },
+    );
+    const device = async () => {
+      const harness = createGatewayHarness(mockClient(request));
+      harness.update({
+        hello: {
+          type: "hello-ok",
+          protocol: 1,
+          server: { bootId: "boot-a", connId: "connection-a" },
+          auth: { role: "operator", scopes: ["operator.read", "operator.write"] },
+          features: { methods: ["mentions.list", "users.prefs.get", "users.prefs.set"] },
+        },
+        selfUser: { id: "bob", identity: { type: "profile", id: "bob" }, name: "Bob" },
+      });
+      const mounted = await mountAttention({
+        gateway: harness.gateway,
+        agentSelection: selection("main", "main"),
+      });
+      return {
+        ...mounted,
+        harness,
+        count: () => issues(mounted.element, "button__count")?.textContent?.trim() ?? null,
+        waiting: () => issues(mounted.element, "button__waiting") !== null,
+        markedMentions: () =>
+          [...mounted.element.querySelectorAll("[data-inbox-new] [data-mention-id]")].map((row) =>
+            row.getAttribute("data-mention-id"),
+          ),
+        visit: async (check: () => void) => {
+          await openPanel(mounted.element, mounted.trigger);
+          check();
+          mounted.trigger.click();
+          await waitForFast(() => expect(issues(mounted.element, "panel")).toBeNull());
+        },
+      };
+    };
+    const desktop = await device();
+    const phone = await device();
+
+    await waitForFast(() => expect(desktop.count()).toBe("1"));
+    await desktop.visit(() => expect(desktop.markedMentions()).toEqual(["first"]));
+    expect(desktop.count()).toBeNull();
+    expect(desktop.waiting()).toBe(true);
+
+    mentions = [mentionItem("second"), mentionItem("first")];
+    for (const { harness } of [desktop, phone]) {
+      harness.emitEvent("mentions.changed", { gatewayInstanceId: "boot-a", revision: 2 });
+      harness.emitEvent("users.prefs.changed", { profileId: "bob", keys: ["ui.inbox.seen"] });
+    }
+    await waitForFast(() => expect([desktop.count(), phone.count()]).toEqual(["1", "1"]));
+
+    await phone.visit(() => expect(phone.markedMentions()).toEqual(["second"]));
+    expect(phone.count()).toBeNull();
+    desktop.harness.emitEvent("users.prefs.changed", { profileId: "bob", keys: ["ui.inbox.seen"] });
+    await waitForFast(() => expect(desktop.count()).toBeNull());
+    expect(desktop.waiting()).toBe(true);
+  });
+
   it("retains an open panel during a move but resets it after a genuine disconnect", async () => {
     const { element, provider, trigger } = await mountAttention();
     await openPanel(element, trigger);
