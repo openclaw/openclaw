@@ -30,6 +30,20 @@ const argumentEvent = (type: string, slot: number, fields: Record<string, unknow
 });
 const cipher = "synthetic-ciphertext";
 
+it("marks tool arguments projected from the done snapshot as buffered", async () => {
+  const result = await runFixture([
+    added(0),
+    argumentEvent("done", 0, { arguments: "{}" }),
+    done(0, { arguments: "{}" }),
+    completed("resp"),
+  ]);
+  expect(result.error).toBeNull();
+  expect(result.events.find((event) => event.type === "toolcall_delta")).toMatchObject({
+    delta: "{}",
+    buffered: true,
+  });
+});
+
 it.each([
   { added: true, itemOnly: false },
   { added: false, itemOnly: true },

@@ -488,6 +488,7 @@ export async function processResponsesStream<TApi extends Api>(
             type: "toolcall_delta",
             contentIndex: toolCall.contentIndex,
             delta,
+            ...(event.type === "response.function_call_arguments.done" ? { buffered: true } : {}),
             partial: output,
           });
         }

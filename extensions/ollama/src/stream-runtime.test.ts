@@ -827,6 +827,13 @@ describe("createOllamaStreamFn streaming events", () => {
     expect(JSON.stringify(remaining)).not.toContain(hiddenReasoning);
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined });
   });
+  it("marks Kimi text held until final sanitization as buffered", async () => {
+    const events = await collectKimiEvents([{ content: "Hello" }]);
+    expect(events.find((event) => event.type === "text_delta")).toMatchObject({
+      delta: "Hello",
+      buffered: true,
+    });
+  });
   const bypassPrefix = "This Kimi cloud output has streamed past the sanitizer window. ".repeat(10);
   const visibleAnswer =
     "This visible answer is intentionally long enough to look like a reasoning prefix if it is sanitized a second time. ️ keep this marker visible.";
@@ -876,7 +883,11 @@ describe("createOllamaStreamFn streaming events", () => {
     );
     expect(JSON.stringify(events)).not.toContain(hiddenReasoning);
     if (visible) {
-      expect(events[2]).toMatchObject({ type: "text_delta", delta: "Visible answer" });
+      expect(events[2]).toMatchObject({
+        type: "text_delta",
+        delta: "Visible answer",
+        buffered: true,
+      });
       expect(events[4]).toMatchObject({ type: "toolcall_start", contentIndex: 1 });
       expect(events[6]).toMatchObject({ type: "toolcall_end", contentIndex: 1 });
     }

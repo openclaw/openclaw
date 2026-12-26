@@ -25,6 +25,11 @@ export function readAssistantThinkingAppend(
 }
 
 const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
+const assistantEventTimes = new WeakMap<object, { first: number; last: number }>();
+
+export function getAssistantEventTimes(event: object) {
+  return assistantEventTimes.get(event);
+}
 
 export function getEventStreamCompletion(stream: object): Promise<unknown> | undefined {
   return eventStreamCompletions.get(stream);
@@ -160,6 +165,10 @@ export class AssistantMessageEventStream
   private activeThinkingBlocks?: Set<ThinkingContent>;
 
   override push(event: AssistantMessageEvent): void {
+    if (!this.done && !assistantEventTimes.has(event)) {
+      const now = Date.now();
+      assistantEventTimes.set(event, { first: now, last: now });
+    }
     if (!this.done && event.type === "text_delta" && !event.partial) {
       const previous = this.queue[this.queue.length - 1];
       if (
@@ -167,7 +176,14 @@ export class AssistantMessageEventStream
         !previous.partial &&
         previous.contentIndex === event.contentIndex
       ) {
-        this.queue[this.queue.length - 1] = { ...event, delta: previous.delta + event.delta };
+        const first = previous.delta ? previous : event;
+        const combined = { ...first, delta: previous.delta + event.delta };
+        const start = assistantEventTimes.get(first);
+        const end = assistantEventTimes.get(event);
+        if (start && end) {
+          assistantEventTimes.set(combined, { first: start.first, last: end.last });
+        }
+        this.queue[this.queue.length - 1] = combined;
         return;
       }
     }

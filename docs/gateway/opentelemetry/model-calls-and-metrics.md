@@ -33,7 +33,9 @@ For streaming requests, `openclaw.model_call.time_to_first_token_ms` measures fr
 the start of the client call to its first nonempty text, reasoning or tool-argument
 delta. An empty delta or stream-start notification does not count. This is the
 arrival of the first output fragment, not an individual tokenizer token or a raw
-network chunk.
+network chunk. The built-in stream timestamps output before it queues events for
+the reader. Custom iterators without those timestamps use delivery time, which
+can include time spent waiting for the reader. Reasoning separators do not count.
 
 `openclaw.model_call.generation_duration_ms` measures from that fragment to the
 last observed provider activity, excluding later result settlement. Both values

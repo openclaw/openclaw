@@ -711,6 +711,7 @@ function createRawOllamaStreamFn(
           const flushVisibleText = (
             nextVisibleContent: string | undefined,
             knownDelta?: string,
+            buffered = false,
           ) => {
             if (nextVisibleContent === undefined) {
               return;
@@ -742,6 +743,7 @@ function createRawOllamaStreamFn(
               type: "text_delta",
               contentIndex: textContentIndex(),
               delta,
+              ...(buffered ? { buffered: true } : {}),
             });
           };
 
@@ -787,7 +789,7 @@ function createRawOllamaStreamFn(
               );
             }
             if (chunk.message?.tool_calls?.length) {
-              flushVisibleText(resolveVisibleContent(true));
+              flushVisibleText(resolveVisibleContent(true), undefined, true);
               closeThinkingBlock();
               closeTextBlock();
               for (const rawToolCall of chunk.message.tool_calls) {
@@ -819,7 +821,7 @@ function createRawOllamaStreamFn(
             );
           }
 
-          flushVisibleText(pendingFinalVisibleContent);
+          flushVisibleText(pendingFinalVisibleContent, undefined, true);
 
           finalResponse.message.content = accumulatedVisibleContent;
           if (accumulatedThinking) {

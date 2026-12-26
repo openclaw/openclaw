@@ -464,6 +464,71 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it.each([true, false])(
+    "times queued output before consumer backpressure (first buffered=%s)",
+    async (buffered) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const partial = makeAssistantMessageFixture({ stopReason: "stop" });
+      const producer = createAssistantMessageEventStream();
+      const events = await collect(async () => {
+        const stream = await wrap(() => producer)(responsesModel(), { messages: [] });
+        const reader = stream[Symbol.asyncIterator]();
+        now += 10;
+        producer.push({ type: "start", partial });
+        await reader.next();
+        now += 20;
+        producer.push({
+          type: "text_delta",
+          contentIndex: 0,
+          delta: "first",
+          ...(buffered ? { buffered: true } : {}),
+        });
+        now += 30;
+        producer.push({
+          type: "text_delta",
+          contentIndex: 0,
+          delta: "last",
+          ...(!buffered ? { buffered: true } : {}),
+        });
+        now += 10;
+        producer.push({ type: "done", reason: "stop", message: partial });
+        now += 1000;
+        expect((await reader.next()).value).toMatchObject({ delta: "firstlast" });
+        now += 1000;
+        await reader.next();
+        await stream.result();
+      });
+      expect(events[1]).toMatchObject({ durationMs: 2070, timeToFirstByteMs: 10 });
+      if (buffered) {
+        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 30);
+        expect(events[1]).not.toHaveProperty("generationDurationMs");
+      } else {
+        expect(events[1]).toMatchObject({ timeToFirstTokenMs: 30, generationDurationMs: 40 });
+      }
+    },
+  );
+
+  it("does not time reasoning separators as output", async () => {
+    const events = await collect(async () => {
+      const stream = await wrap(() => {
+        const source = createAssistantMessageEventStream();
+        const partial = makeAssistantMessageFixture({
+          stopReason: "stop",
+          content: [{ type: "thinking", thinking: "\n\n" }],
+        });
+        source.push({ type: "thinking_delta", contentIndex: 0, delta: "\n\n", partial });
+        source.end(partial);
+        return source;
+      })(responsesModel(), { messages: [] });
+      await drain(stream);
+      await stream.result();
+    });
+    expect(events[1]?.type).toBe("model.call.completed");
+    expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+    expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+  });
+
   it.each(["text_delta", "toolcall_delta"] as const)(
     "reports only a bound for a synthetic first %s",
     async (type) => {

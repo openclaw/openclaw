@@ -1,4 +1,5 @@
 import type { ProviderAcceptance } from "@openclaw/ai/transports";
+import { getAssistantEventTimes } from "@openclaw/llm-core/event-stream";
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isOwnedTranscriptPayload } from "../../../config/sessions/transcript-json.js";
@@ -268,10 +269,11 @@ function observeModelResponse(
   value: unknown,
   kind: "chunk" | "result",
   captureByteStats: boolean,
-): void {
+): number {
   const now = Date.now();
+  const timing = kind === "chunk" && isRecord(value) ? getAssistantEventTimes(value) : undefined;
   if (kind === "chunk" && !state.terminalEventEmitted) {
-    state.lastStreamActivityAtMs = now;
+    state.lastStreamActivityAtMs = timing?.last ?? now;
   }
   if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
     state.lastProviderActivityAtMs = now;
@@ -291,6 +293,7 @@ function observeModelResponse(
       state.responseStreamBytes += bytes;
     }
   }
+  return Math.max(0, (timing?.first ?? now) - startedAt);
 }
 
 function isNormalizedToolCall(value: unknown): boolean {
@@ -336,7 +339,7 @@ function modelCallResultOutput(result: unknown): "semantic" | "reasoning" | unde
         isRecord(item) &&
         item.type === "thinking" &&
         typeof item.thinking === "string" &&
-        item.thinking.length > 0,
+        item.thinking.trim().length > 0,
     )
       ? "reasoning"
       : undefined;
@@ -375,16 +378,25 @@ export function createModelObserver(params: {
       }
     },
     observeResponseChunk(startedAt: number, chunk: unknown, output: boolean) {
-      observeModelResponse(state, startedAt, chunk, "chunk", params.captureByteStats);
+      const elapsed = observeModelResponse(
+        state,
+        startedAt,
+        chunk,
+        "chunk",
+        params.captureByteStats,
+      );
       if (
         !output ||
+        (isRecord(chunk) &&
+          chunk.type === "thinking_delta" &&
+          typeof chunk.delta === "string" &&
+          !chunk.delta.trim()) ||
         state.terminalEventEmitted ||
         state.timeToFirstTokenMs !== undefined ||
         state.timeToFirstTokenUpperBoundMs !== undefined
       ) {
         return;
       }
-      const elapsed = Math.max(0, (state.lastProviderActivityAtMs ?? startedAt) - startedAt);
       if (state.bufferedResponse || (isRecord(chunk) && chunk.buffered === true)) {
         state.timeToFirstTokenUpperBoundMs = elapsed;
       } else {
