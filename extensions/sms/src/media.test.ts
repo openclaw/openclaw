@@ -197,6 +197,18 @@ describe("SMS outbound hosted media", () => {
     });
   });
 
+  it("passes a cancellation signal to the loader only when given one", async () => {
+    const mediaUrl = "https://example.com/photo.png";
+    const { signal } = new AbortController();
+    await prepareHostedSmsMediaUrl({ account: createAccount(), mediaUrl, signal });
+    await prepareHostedSmsMediaUrl({ account: createAccount(), mediaUrl });
+
+    expect(loadWebMediaMock.mock.calls.map(([, options]) => options)).toEqual([
+      expect.objectContaining({ requestInit: { signal } }),
+      expect.not.objectContaining({ requestInit: expect.anything() }),
+    ]);
+  });
+
   it("uses reject-new capacity policy for hosted MMS backing stores", async () => {
     await prepareHostedSmsMediaUrl({
       account: createAccount(),

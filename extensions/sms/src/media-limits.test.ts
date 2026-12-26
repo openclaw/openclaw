@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { runChannelInboundEvent } from "openclaw/plugin-sdk/channel-inbound";
+import { expectDefined } from "@openclaw/normalization-core";
+import {
+  runChannelInboundEvent,
+  type ChannelInboundTurnPlan,
+} from "openclaw/plugin-sdk/channel-inbound";
 import {
   addTestHook,
   createTestRegistry,
@@ -26,6 +30,7 @@ import { resolveSmsAccount } from "./accounts.js";
 import { smsPlugin } from "./channel.js";
 import { dispatchSmsInboundEvent, type SmsChannelRuntime } from "./inbound.js";
 import { materializeSmsInboundMedia, tryHandleHostedSmsMediaRequest } from "./media.js";
+import { sendSmsReply } from "./reply-media.js";
 import { setSmsRuntime } from "./runtime.js";
 import { prepareSmsMediaAttempt } from "./send.js";
 import type { sendSmsViaTwilio as sendSmsViaTwilioType } from "./twilio.js";
@@ -162,6 +167,8 @@ describe("SMS replies with attachments", () => {
   const from = "+15555550101";
   const sessionKey = "agent:main:sms:direct:+15555550101";
   const note = "⚠️ An attachment may not have arrived.";
+  const tooBigNote = "⚠️ A file was too big to text. Ask for a smaller one.";
+  const formatNote = "⚠️ A file type can't be texted. Ask for another format.";
   const text = "Here it is";
   const cfg = {
     channels: { sms: { ...baseAccount, dmPolicy: "allowlist" as const, allowFrom: [from] } },
@@ -221,32 +228,37 @@ describe("SMS replies with attachments", () => {
     initializeGlobalHookRunner(registry);
   }
 
+  type ReplyResolver = NonNullable<ChannelInboundTurnPlan["replyResolver"]>;
+
   /** Runs core's real routed turn; only the model's answer is scripted. */
   async function receiveText(kind: "block" | "final", ...replies: ReplyPayload[]) {
     const { channel } = createPluginRuntimeMock();
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      const answers = Array.from(replies, (reply) => ({ ...reply, replyToId: messageSid }));
+      if (kind === "final") {
+        return answers;
+      }
+      const onBlockReply = expectDefined(options?.onBlockReply, "block reply callback");
+      for (const answer of answers) {
+        await onBlockReply(answer);
+      }
+      return undefined;
+    };
     const run: SmsChannelRuntime["inbound"]["run"] = (params) =>
       runChannelInboundEvent({
         ...params,
         adapter: {
           ...params.adapter,
-          resolveTurn: async (...args: Parameters<typeof params.adapter.resolveTurn>) => ({
-            ...(await params.adapter.resolveTurn(...args)),
-            replyResolver: async (_ctx: unknown, options: never) => {
-              const answers = Array.from(replies, (reply) => ({ ...reply, replyToId: messageSid }));
-              if (kind === "final") {
-                return answers;
-              }
-              const { onBlockReply } = options as {
-                onBlockReply: (payload: ReplyPayload) => Promise<void>;
-              };
-              for (const answer of answers) {
-                await onBlockReply(answer);
-              }
-              return undefined;
-            },
-          }),
+          resolveTurn: async (...args) => {
+            const turn = await params.adapter.resolveTurn(...args);
+            if (!("route" in turn) || "runDispatch" in turn || !turn.delivery.deliver) {
+              throw new Error("expected a routed turn with a direct deliverer");
+            }
+            const { delivery } = turn;
+            return { ...turn, delivery, replyResolver };
+          },
         },
-      } as never) as never;
+      });
     await dispatchSmsInboundEvent({
       cfg,
       account: resolveSmsAccount(cfg),
@@ -282,6 +294,14 @@ describe("SMS replies with attachments", () => {
     });
   }
 
+  const reply = (mediaUrl: string, overrides: SmsChannelConfig = {}) =>
+    sendSmsReply(
+      { account: accountFor(overrides), to: from },
+      { mediaUrls: [mediaUrl] },
+      { cfg, agentId: "main", sessionKey },
+      warn,
+    );
+
   const sent = () =>
     sendSmsViaTwilio.mock.calls.map(([call]) => [call.text, call.mediaUrls?.length ?? 0]);
 
@@ -315,7 +335,7 @@ describe("SMS replies with attachments", () => {
       expect(sent()).toEqual([
         [text, 0],
         [undefined, 1],
-        [note, 0],
+        [tooBigNote, 0],
       ]);
     });
 
@@ -350,49 +370,31 @@ describe("SMS replies with attachments", () => {
     ]);
   });
 
+  it("tells the person what to ask for when files can never be texted", async () => {
+    const huge = path.join(state.stateDir, "media", "outbound", "huge.pdf");
+    const notes = path.join(state.stateDir, "media", "outbound", "notes.txt");
+    await fs.writeFile(huge, Buffer.concat([PDF, Buffer.alloc(6_000_000)]));
+    await fs.writeFile(notes, "plain text");
+    await receiveText("block", { text, mediaUrls: [huge, files.tooBig, notes] });
+
+    expect(sent()).toEqual([
+      [text, 0],
+      [`${tooBigNote}\n${formatNote}`, 0],
+    ]);
+  });
+
+  it("counts a partly accepted note as a visible reply", async () => {
+    sendSmsViaTwilio.mockResolvedValueOnce({ sid: "SM1", to: from });
+    sendSmsViaTwilio.mockRejectedValueOnce(new Error("second part refused"));
+
+    expect(await reply(files.tooBig, { textChunkLimit: 24 })).toEqual({
+      visibleReplySent: true,
+    });
+  });
+
   it("does not count an attachment-only reply as sent when nothing went out", async () => {
     sendSmsViaTwilio.mockRejectedValue(new Error("offline"));
-    const account = resolveSmsAccount(cfg);
-    let delivery:
-      | { deliver: (payload: ReplyPayload, info: unknown) => Promise<unknown> }
-      | undefined;
-    const { channel } = createPluginRuntimeMock();
-    const msg = {
-      from,
-      to: baseAccount.fromNumber,
-      body: "send it",
-      messageSid,
-      accountSid: ACCOUNT_SID,
-      media: [],
-    };
-    await dispatchSmsInboundEvent({
-      cfg,
-      account,
-      channelRuntime: {
-        ...channel,
-        inbound: {
-          ...channel.inbound,
-          buildContext: () => ({ SessionKey: sessionKey }),
-          run: async ({
-            adapter,
-          }: {
-            adapter: {
-              ingest: (m: unknown) => unknown;
-              resolveTurn: (i: unknown) => Promise<{ delivery: typeof delivery }>;
-            };
-          }) => {
-            ({ delivery } = await adapter.resolveTurn(adapter.ingest(msg)));
-          },
-        },
-        routing: { resolveAgentRoute: () => ({ agentId: "main", sessionKey }) },
-      } as unknown as SmsChannelRuntime,
-      receivedAt: 1,
-      msg,
-      log: { warn },
-    });
-    const outcome = await delivery!
-      .deliver({ mediaUrl: files.fits }, { kind: "block" })
-      .catch(() => "failed");
-    expect(outcome).not.toEqual({ visibleReplySent: true });
+
+    await expect(reply(files.fits)).rejects.toThrow("offline");
   });
 });
