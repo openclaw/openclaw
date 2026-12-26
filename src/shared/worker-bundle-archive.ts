@@ -5,6 +5,7 @@ import path from "node:path";
 import { finished } from "node:stream/promises";
 import * as tar from "tar/raw";
 import { sha256File } from "../infra/directory-durability.js";
+import { hasErrnoCode } from "../infra/errors.js";
 import { root as fsSafeRoot } from "../infra/fs-safe.js";
 import {
   compareWorkerBundlePaths,
@@ -188,6 +189,53 @@ export async function readWorkerBundleDirectoryManifest(params: {
   };
   await visit(root.rootReal, "");
   return entries.toSorted((left, right) => compareWorkerBundlePaths(left.path, right.path));
+}
+
+export type WorkerBundlePackageFile = {
+  path: string;
+  source: string;
+  size: number;
+  sha256: string;
+};
+
+/** Reads the listed package files from the installed package, verified against the list. */
+export async function readWorkerBundlePackageFiles(params: {
+  packageRoot: string;
+  listPath: string;
+}): Promise<(WorkerBundleHashEntry & { buffer: Buffer })[]> {
+  let listed: unknown;
+  try {
+    listed = JSON.parse(await fs.readFile(params.listPath, "utf8"));
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return [];
+    }
+    throw error;
+  }
+  if (!Array.isArray(listed)) {
+    throw new Error("Packaged worker bundle file list is invalid. Reinstall OpenClaw.");
+  }
+  const packageRoot = await fsSafeRoot(params.packageRoot, { maxBytes: Infinity });
+  return await Promise.all(
+    listed.map(async ({ path: entryPath, source, size, sha256 }: WorkerBundlePackageFile) => {
+      const { buffer } = await packageRoot
+        .read(source, { symlinks: "reject", hardlinks: "allow" })
+        .catch((error: unknown) => {
+          throw new Error(`OpenClaw package file ${source} is missing. Reinstall OpenClaw.`, {
+            cause: error,
+          });
+        });
+      if (
+        buffer.byteLength !== size ||
+        createHash("sha256").update(buffer).digest("hex") !== sha256
+      ) {
+        throw new Error(
+          `OpenClaw package file ${source} does not match the worker bundle. Reinstall OpenClaw.`,
+        );
+      }
+      return { path: entryPath, mode: WORKER_BUNDLE_ARTIFACT_MODE, size, sha256, buffer };
+    }),
+  );
 }
 
 export async function extractWorkerBundleArchive(params: {

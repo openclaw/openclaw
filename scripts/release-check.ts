@@ -1333,7 +1333,9 @@ export async function checkPackedTargetBootstrap(
   let materializedWorkerRoot: string | undefined;
   if (hasWorkerProducer && !existsSync(resolve(packedRoot, "dist/worker"))) {
     const archiveDirectory = resolve(packedRoot, "dist/worker-artifacts");
-    const archives = readdirSync(archiveDirectory, { withFileTypes: true });
+    const archives = readdirSync(archiveDirectory, { withFileTypes: true }).filter(
+      (entry) => !entry.name.endsWith(".package-files.json"),
+    );
     if (archives.length !== 1 || !archives[0]!.isFile()) {
       throw new Error("release-check: packaged worker bundle must contain one regular archive.");
     }
@@ -1363,7 +1365,19 @@ export async function checkPackedTargetBootstrap(
       throw new Error("release-check: target worker archive contract is incomplete.");
     }
     const manifest = await readManifest(archivePath, limits);
-    const bundleHash = hashManifest(manifest);
+    // Targets that store package-shipped worker files outside the archive list them beside it.
+    const packageFiles: { path: string; mode: number; size: number; sha256: string }[] =
+      typeof targetArchive.readWorkerBundlePackageFiles === "function"
+        ? await targetArchive.readWorkerBundlePackageFiles({
+            packageRoot: packedRoot,
+            listPath: resolve(archiveDirectory, `${archiveMatch[1]}.package-files.json`),
+          })
+        : [];
+    const bundleHash = hashManifest(
+      [...manifest, ...packageFiles].toSorted((left, right) =>
+        left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
+      ),
+    );
     if (bundleHash !== archiveMatch[1]) {
       throw new Error(
         "release-check: packaged worker bundle archive name does not match its manifest.",
@@ -1373,7 +1387,7 @@ export async function checkPackedTargetBootstrap(
     await extractArchive({
       tarballPath: archivePath,
       destination: materializedWorkerRoot,
-      expectedBundleHash: bundleHash,
+      expectedBundleHash: hashManifest(manifest),
       limits,
     });
   }
