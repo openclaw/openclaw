@@ -72,8 +72,12 @@ export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
       channelConfig,
       `channels.${channelName}`,
     )) {
-      const text = readTextDmAllowFrom({ account, parent, mode: capabilities.dmAllowFromMode });
-      if (text !== undefined && text !== "*") {
+      const textEntry = readTextDmAllowFrom({
+        account,
+        parent,
+        mode: capabilities.dmAllowFromMode,
+      });
+      if (textEntry !== undefined && textEntry !== "*") {
         continue;
       }
       if (hasRestrictedOpenDm(channelName, { account, parent })) {
