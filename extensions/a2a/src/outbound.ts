@@ -81,6 +81,10 @@ export async function sendA2aChannelText(params: {
   const signal = AbortSignal.timeout(A2A_OUTBOUND_TIMEOUT_MS);
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    const requestHeaders = {
+      ...headers,
+      ...(attempt === 0 ? { "A2A-Version": "1.0" } : {}),
+    };
     const { response, release } = await fetchWithSsrFGuard({
       url: peer.url,
       timeoutMs: A2A_OUTBOUND_TIMEOUT_MS,
@@ -91,7 +95,7 @@ export async function sendA2aChannelText(params: {
       beforeRequest: params.assertDirectAdapterHandoff,
       init: {
         method: "POST",
-        headers,
+        headers: requestHeaders,
         body: JSON.stringify(request),
       },
     });
@@ -104,7 +108,7 @@ export async function sendA2aChannelText(params: {
 
       const parsed = A2aOutboundResponseSchema.safeParse(
         await readProviderJsonResponse(response, `peer ${peerName} A2A response`, {
-          requestHeaders: headers,
+          requestHeaders,
         }),
       );
       if (!parsed.success) {
@@ -112,7 +116,10 @@ export async function sendA2aChannelText(params: {
       }
 
       if (parsed.data.error) {
-        if (attempt === 0 && parsed.data.error.code === -32601) {
+        if (
+          attempt === 0 &&
+          (parsed.data.error.code === -32601 || parsed.data.error.code === -32009)
+        ) {
           request.method = "message/send";
           continue;
         }
