@@ -494,6 +494,21 @@ it("reads only the new part of Claude's file when it grows, and all of it when i
         });
       });
 
+      await fs.appendFile(filePath, `${native("slow-open", undefined, 1006)}\n`);
+      const readWhileNewerFinishes = vi.fn(readers.readSessionMessagesPageWithStatsAsync);
+      readWhileNewerFinishes.mockImplementationOnce(async (...args) => {
+        await fs.appendFile(filePath, `${native("newer-open", undefined, 1007)}\n`);
+        expect(await read()).toMatchObject({ ids: ["later-answer", "slow-open", "newer-open"] });
+        return readers.readSessionMessagesPageWithStatsAsync(...args);
+      });
+      expect(
+        await read({ ...readers, readSessionMessagesPageWithStatsAsync: readWhileNewerFinishes }),
+      ).toMatchObject({ ids: ["steer", "later-answer", "slow-open"] });
+      expect(await read()).toMatchObject({
+        ids: ["later-answer", "slow-open", "newer-open"],
+        imported: 0,
+      });
+
       await fs.writeFile(filePath, turns("rewritten", 50));
       expect(await read()).toEqual({
         ids: ["local-second", "local-third", "steer"],

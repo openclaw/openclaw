@@ -394,11 +394,13 @@ export async function prepareCliSessionHistoryReader(
       const currentSource = await resolveClaudeCliHistorySource(native);
       await assertCurrent();
       index.finish(coverage.covered);
+      const published = indexes.get(identity)?.resume?.source;
       if (
         activeSource &&
         revision?.database &&
         currentSource &&
-        isSameOrLonger(currentSource, source)
+        isSameOrLonger(currentSource, source) &&
+        (!published || isSameOrLonger(source, published))
       ) {
         cached = {
           database: revision?.database,
