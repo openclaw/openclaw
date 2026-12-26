@@ -206,6 +206,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -310,6 +311,8 @@ internal fun resolveChatComposerPrimaryAction(
   }
 
 private enum class ChatComposerPickerPage { Models, Permissions }
+
+private const val PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS = 700L
 
 internal object ChatUserMessageDisclosurePolicy {
   const val collapsedLineLimit = 12
@@ -1221,6 +1224,7 @@ internal fun ChatScreen(
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
     ChatComposer(
+      owner = composerOwner,
       onInputPositioned = { composerAnchor = it },
       agentName = viewModel.chatComposerAgentName(composerOwner),
       ownerReady = composerOwnerReady,
@@ -3483,6 +3487,7 @@ private fun minimumChatInputHeight(): Dp {
 
 @Composable
 private fun ChatComposer(
+  owner: ChatComposerOwner,
   onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
   ownerReady: Boolean,
@@ -3539,6 +3544,8 @@ private fun ChatComposer(
   onSend: () -> Unit,
 ) {
   val value = readValue()
+  val lastPrimaryActionTap = remember(owner) { mutableLongStateOf(-PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS) }
+  val replacementActionReady = { SystemClock.uptimeMillis() - lastPrimaryActionTap.longValue >= PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS }
   val slashCommands =
     remember(value, commands) {
       matchingSlashCommands(input = value, commands = commands)
@@ -3775,10 +3782,32 @@ private fun ChatComposer(
                 }
               }
               when (primaryAction) {
-                ChatComposerPrimaryAction.Send -> SendButton(enabled = inputEnabled && sendEnabled, onClick = onSend)
-                ChatComposerPrimaryAction.Stop -> StopButton(onClick = onAbort)
-                ChatComposerPrimaryAction.Talk -> LiveTalkButton(active = false, starting = talkStarting, enabled = inputEnabled && !dictationState.isActive && !talkStarting, onClick = { if (ownerReady) onToggleTalk() })
-                ChatComposerPrimaryAction.None -> Unit
+                ChatComposerPrimaryAction.Send -> {
+                  SendButton(enabled = inputEnabled && sendEnabled, onClick = {
+                    lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
+                    onSend()
+                  })
+                }
+
+                ChatComposerPrimaryAction.Stop -> {
+                  StopButton(onClick = {
+                    if (replacementActionReady()) {
+                      lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
+                      onAbort()
+                    }
+                  })
+                }
+
+                ChatComposerPrimaryAction.Talk -> {
+                  LiveTalkButton(
+                    active = false,
+                    starting = talkStarting,
+                    enabled = inputEnabled && !dictationState.isActive && !talkStarting,
+                    onClick = { if (ownerReady && replacementActionReady()) onToggleTalk() },
+                  )
+                }
+
+                ChatComposerPrimaryAction.None -> {}
               }
             }
           }

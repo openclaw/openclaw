@@ -14,6 +14,7 @@ import { activeRuns } from "../agents/code-mode-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import type { CronJob } from "../cron/types.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../shared/provider-refusal-notice.test-support.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { resetGatewayTestState } from "./gateway.test-support.js";
@@ -31,6 +32,7 @@ const REFUSING_BACKUP = "refusing-backup";
 const ANSWER = "The note was saved once.";
 const EARLIER_ANSWER = "Saving the note now completes your request.";
 const ANSWERING_PRIMARY = "answering-primary";
+const UNREACHABLE_PRIMARY = "unreachable-primary";
 
 type Scenario = {
   backup: "answers" | "silent" | "refuses" | "none";
@@ -41,6 +43,7 @@ type Scenario = {
   answersWithTool?: boolean;
   toolStaysInBackground?: boolean;
   pausedProgramThenDrop?: boolean;
+  primaryUnreachable?: boolean;
 };
 
 function anthropicStream(events: Array<{ type: string } & Record<string, unknown>>): string {
@@ -99,7 +102,11 @@ function scenarioAgent({
   backup,
   answersWithTool,
   pausedProgramThenDrop,
+  primaryUnreachable,
 }: Scenario): string {
+  if (primaryUnreachable) {
+    return backup === "refuses" ? "unreachable-refused" : "unreachable";
+  }
   if (pausedProgramThenDrop) {
     return "paused";
   }
@@ -120,6 +127,7 @@ async function startSuite() {
   });
   const effects = path.join(state.workspaceDir, "effects.txt");
   const chatEvents: unknown[] = [];
+  const lifecycleErrors: unknown[] = [];
   const requests: Array<{ model: string; body: string; pausedPrograms: number }> = [];
   let scenario: Scenario = { route: "chat", backup: "answers" };
   const { listener, claim, releaseListener } = await reserveTestPortListener({
@@ -163,7 +171,7 @@ async function startSuite() {
             const save = (text: string) =>
               `await exec(${JSON.stringify({ command: `echo ${text} >> ${effects}` })});`;
             response.end(
-              requests.length === 1
+              requests.length === 1 && !scenario.primaryUnreachable
                 ? anthropicToolTurn(
                     scenario.pausedProgramThenDrop
                       ? {
@@ -185,6 +193,11 @@ async function startSuite() {
             return;
           }
           requests.push({ model, body, pausedPrograms: activeRuns.size });
+          if (model === UNREACHABLE_PRIMARY) {
+            response.writeHead(401, { "content-type": "application/json" });
+            response.end(JSON.stringify({ error: { message: "Synthetic sign-in failure" } }));
+            return;
+          }
           if (model === ANSWERING_PRIMARY) {
             const id = `response-${requests.length}`;
             const output =
@@ -266,6 +279,7 @@ async function startSuite() {
   const backupRef = `${BACKUP}/${BACKUP}`;
   const refusingPrimaryRef = `${REFUSING_PRIMARY}/${REFUSING_PRIMARY}`;
   const refusingBackupRef = `${REFUSING_BACKUP}/${REFUSING_BACKUP}`;
+  const unreachablePrimaryRef = `${UNREACHABLE_PRIMARY}/${UNREACHABLE_PRIMARY}`;
   const answeringPrimaryRef = `openai/${ANSWERING_PRIMARY}`;
   const refusedAgent = (fallbacks: string[]) => ({
     workspace: state.workspaceDir,
@@ -311,6 +325,14 @@ async function startSuite() {
         refused: refusedAgent([backupRef]),
         "refused-twice": refusedAgent([refusingBackupRef]),
         "refused-solo": refusedAgent([]),
+        unreachable: {
+          workspace: state.workspaceDir,
+          model: { primary: unreachablePrimaryRef, fallbacks: [backupRef] },
+        },
+        "unreachable-refused": {
+          workspace: state.workspaceDir,
+          model: { primary: unreachablePrimaryRef, fallbacks: [refusingBackupRef] },
+        },
         paused: { ...refusedAgent([backupRef]), tools: { codeMode: true } },
         answered: {
           workspace: state.workspaceDir,
@@ -327,6 +349,7 @@ async function startSuite() {
           [backupRef]: params,
           [answeringPrimaryRef]: params,
           [refusingPrimaryRef]: {},
+          [unreachablePrimaryRef]: params,
           [refusingBackupRef]: {},
         },
       },
@@ -337,6 +360,7 @@ async function startSuite() {
       providers: {
         [PRIMARY]: provider(PRIMARY),
         [BACKUP]: provider(BACKUP),
+        [UNREACHABLE_PRIMARY]: provider(UNREACHABLE_PRIMARY),
         openai: {
           baseUrl: `http://127.0.0.1:${claim.port}/backend-api/codex`,
           api: "openai-chatgpt-responses",
@@ -388,6 +412,10 @@ async function startSuite() {
       onEvent: (event) => {
         if (event.event === "chat") {
           chatEvents.push(event.payload);
+        }
+        const run = event.payload as { stream?: string; data?: { phase?: string; error?: string } };
+        if (event.event === "agent" && run.stream === "lifecycle" && run.data?.phase === "error") {
+          lifecycleErrors.push(run.data.error);
         }
       },
     });
@@ -456,17 +484,24 @@ async function startSuite() {
       scenario = next;
       requests.length = 0;
       chatEvents.length = 0;
+      lifecycleErrors.length = 0;
       await rm(effects, { force: true });
       const { status, shown, history } = await (next.route === "chat" ? runChat() : runScheduled());
       const outcome = {
         status,
+        lifecycleErrors: [...lifecycleErrors],
+        replies: chatEvents.filter((event) =>
+          ["final", "error"].includes((event as { state?: string }).state ?? ""),
+        ),
         shown,
         history,
         finals: chatEvents.filter((event) => (event as { state?: string }).state === "final"),
         models: requests.map((request) => request.model),
         pausedPrograms: requests.map((request) => request.pausedPrograms),
         lastBody: requests.at(-1)?.body ?? "",
-        effects: (await readFile(effects, "utf8")).trim().split("\n"),
+        effects: next.primaryUnreachable
+          ? []
+          : (await readFile(effects, "utf8")).trim().split("\n"),
       };
       return outcome;
     },
@@ -549,7 +584,7 @@ it.each([
     expect(outcome.lastBody).toContain("function_call_output");
     expect(outcome.status).toBe("ok");
     expect(outcome.shown).toContain(ANSWER);
-    expect(outcome.shown).not.toContain("The provider refused this request");
+    expect(outcome.shown).not.toContain(PROVIDER_REFUSAL_NOTICE);
   },
 );
 
@@ -574,7 +609,7 @@ it.each([
     ]);
     expect(JSON.stringify(outcome.finals)).not.toContain("the saved no");
     expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
-    expect(outcome.shown).not.toContain("The provider refused this request");
+    expect(outcome.shown).not.toContain(PROVIDER_REFUSAL_NOTICE);
   },
 );
 
@@ -608,7 +643,7 @@ it(
     expect(outcome.pausedPrograms).toEqual([0, 1, 0, 0]);
     expect(outcome.effects).toEqual(["ran"]);
     expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
-    expect(outcome.shown).not.toContain("The provider refused this request");
+    expect(outcome.shown).not.toContain(PROVIDER_REFUSAL_NOTICE);
   },
 );
 
@@ -655,7 +690,40 @@ it.each<[string, Omit<Scenario, "route">, string[]]>([
     const outcome = await runSilentTurn({ ...scenario, route: "chat" });
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual(models);
-    expect(outcome.shown).toContain("The provider refused this request");
+    expect(outcome.shown).toContain(PROVIDER_REFUSAL_NOTICE);
     expect(outcome.shown).not.toContain(ANSWER);
+  },
+);
+
+it.each(["refuses", "answers"] as const)(
+  "shows one plain outcome when the main model is unavailable and the backup %s",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (backup) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      refusal: "bio",
+      backup,
+      primaryUnreachable: true,
+    });
+    expect(new Set(outcome.models)).toEqual(
+      new Set([UNREACHABLE_PRIMARY, backup === "refuses" ? REFUSING_BACKUP : BACKUP]),
+    );
+    if (backup === "answers") {
+      expect(outcome.shown).toContain(ANSWER);
+      expect(outcome.shown).not.toContain(PROVIDER_REFUSAL_NOTICE);
+      return;
+    }
+    expect(outcome.lifecycleErrors).toEqual([PROVIDER_REFUSAL_NOTICE]);
+    expect(
+      outcome.replies.map((event) => (event as { errorMessage?: string }).errorMessage),
+    ).toEqual([expect.stringContaining(PROVIDER_REFUSAL_NOTICE)]);
+    const shownInHistory = (
+      outcome.history as Array<{ display?: boolean; content?: unknown }>
+    ).filter(
+      ({ display, content }) =>
+        display !== false && JSON.stringify(content ?? "").includes(PROVIDER_REFUSAL_NOTICE),
+    );
+    expect(shownInHistory).toHaveLength(1);
+    expect(outcome.shown).not.toMatch(/category|revise the request/i);
   },
 );
