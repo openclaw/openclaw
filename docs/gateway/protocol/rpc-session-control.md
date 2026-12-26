@@ -471,8 +471,8 @@ A retry can remove the composer action while the input is still pending.
 Track the run ID through pending history and receipts. A missing action
 does not confirm consumption.
 
-`steerOutcome` holds the last refusal. If you do not know whether a message was delivered, do not send
-it again: the agent could read it twice.
+`steerOutcome` holds the last refusal. If the reply to `chat.steerNow` is unconfirmed,
+read `chat.history` with the original run ID in `inputRunIds` to check custody before retrying.
 
 ### Dismiss cancelled input
 

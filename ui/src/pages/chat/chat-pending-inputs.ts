@@ -15,6 +15,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import type { ChatErrorState } from "./chat-error-state.ts";
 import type {
   ChatPendingInputAction,
   ChatPendingInputView,
@@ -115,35 +116,28 @@ export function getChatPendingInputs(state: ChatState): ChatPendingInputView | u
 }
 
 export function setQueuedSteerFeedback(
-  state: ChatState,
+  state: Pick<ChatErrorState, "lastError" | "chatError" | "setRecoverableChatError">,
   view: ChatPendingInputView,
   runId: string,
   feedback: string,
 ): void {
+  view.receiptRunIds = [runId, ...view.receiptRunIds.filter((id) => id !== runId)];
   if (state.lastError != null || state.chatError != null) {
     return;
   }
-  const message = formatUiError(feedback);
-  view.steerFeedback = { runId, message };
-  state.lastError = message;
-  state.chatError = message;
+  view.steerFeedback = { runId, clear: state.setRecoverableChatError(formatUiError(feedback)) };
 }
 
-function clearQueuedSteerFeedback(state: ChatState, view: ChatPendingInputView | undefined): void {
+export function clearQueuedSteerFeedback(view: ChatPendingInputView | undefined): void {
   const feedback = view?.steerFeedback;
-  if (!view || !feedback) {
-    return;
-  }
-  view.steerFeedback = undefined;
-  for (const key of ["chatError", "lastError"] as const) {
-    if (state[key] === feedback.message) {
-      state[key] = null;
-    }
+  if (view && feedback) {
+    view.steerFeedback = undefined;
+    feedback.clear();
   }
 }
 
 export function clearChatPendingInputs(state: ChatState): void {
-  clearQueuedSteerFeedback(state, state.chatPendingInputs);
+  clearQueuedSteerFeedback(state.chatPendingInputs);
   state.chatPendingInputs = undefined;
 }
 
@@ -215,13 +209,17 @@ export function reconcilePendingInputPage(
     // A steer request removes the composer action before the pending input settles.
     const receipt = receipts?.find((item) => item.runId === feedback.runId);
     const pending = page?.items.find((item) => item.runId === feedback.runId);
-    const complete = page && page.nextBefore === undefined && page.items.length === page.total;
+    const complete =
+      queriedRunIds?.includes(feedback.runId) &&
+      page &&
+      page.nextBefore === undefined &&
+      page.items.length === page.total;
     if (
       receipt?.state === "consumed" ||
       receipt?.cancelled ||
       (pending ? pending.state !== "queued" : complete && !receipt)
     ) {
-      clearQueuedSteerFeedback(state, view);
+      clearQueuedSteerFeedback(view);
     }
   }
   const stopped = new Set<string>();
@@ -306,7 +304,7 @@ export function createPendingInputView(
       return this.request?.kind === "navigation";
     },
   };
-  clearQueuedSteerFeedback(state, state.chatPendingInputs);
+  clearQueuedSteerFeedback(state.chatPendingInputs);
   state.chatPendingInputs = view;
   return view;
 }

@@ -1012,7 +1012,8 @@ describe("server-owned pending input pagination", () => {
             }
             return reads === 2 ? reread.promise : afterSteer.promise;
           },
-          "chat.steerNow": { status: "interrupted", tools: [] },
+          "chat.steerNow":
+            kind === "chip" ? { status: "accepted" } : { status: "interrupted", tools: [] },
         },
       });
       applyChatPendingInputs(host, { items: [first], queuedCount: 1, total: 1 });
@@ -1086,7 +1087,7 @@ describe("server-owned pending input pagination", () => {
             cursors.push(pendingBefore);
             return cursors.length === 1 ? held.promise : { sessionId, pendingInputs: fresh };
           },
-          "chat.steerNow": { status: "interrupted", tools: [] },
+          "chat.steerNow": { status: "accepted" },
         },
       });
       applyChatPendingInputs(host, {
@@ -1809,7 +1810,7 @@ describe("server-owned pending input pagination", () => {
       const visible = () => view.queuedInputs.filter((item) => item.queued).map((item) => item.id);
       expect(visible()).toEqual(transcript ? [] : ["A"]);
       const acknowledge = async () => {
-        ack.resolve({ status: "interrupted", tools: [] });
+        ack.resolve({ status: "accepted" });
         await vi.dynamicImportSettled();
         expect(history.mock.calls.at(-1)?.[0]).toMatchObject({
           limit: 20,

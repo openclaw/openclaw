@@ -88,9 +88,8 @@ same room gets short previews of up to 20 of them as background context.
 - Options combine: `/queue collect debounce:0.5s cap:25 drop:summarize`
 - `/queue default` or `/queue reset` clears the override.
 
-In the Control UI, **Steer** can interrupt a supported wait. A foreground
-command may keep running in the background. See [Steering](./queue-steering)
-for tool behavior and who can steer.
+See [Control UI follow-ups](/web/control-ui/chat#follow-ups-while-the-agent-is-working)
+for when **Steer** waits for a command and **Send now** can end the wait.
 
 ### Precedence
 

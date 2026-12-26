@@ -46,7 +46,7 @@ export type ChatPendingInputView = {
   before?: number;
   readonly loading: boolean;
   error?: string;
-  steerFeedback?: { runId: string; message: string };
+  steerFeedback?: { runId: string; clear: () => void };
   request?: PendingInputRequest;
   cancelling?: Set<string>;
   dismissing?: Map<string, object>;
