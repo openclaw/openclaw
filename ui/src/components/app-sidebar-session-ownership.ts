@@ -127,13 +127,13 @@ export function applySidebarSessionOwnerFilter(input: {
   const soleUser =
     input.singleSharingIdentity === true &&
     input.ownerFacet?.every((owner) => owner.type === "human" && owner.id === selfId) === true &&
-    !findSidebarSessionInTree(input.projected, (row) =>
-      Boolean(
-        row.participants?.some(
-          ({ identity }) => identity.type === "profile" && identity.id !== selfId,
-        ),
-      ),
-    );
+    !findSidebarSessionInTree(input.projected, (row) => {
+      const known = row.expandedParticipants ?? row.participants ?? [];
+      return (
+        (row.participantCount ?? known.length) > known.length ||
+        known.some(({ identity }) => identity.type === "profile" && identity.id !== selfId)
+      );
+    });
   const ownershipVisibility = {
     filters: !soleUser && hasMultipleSidebarSessionIdentities(ownerOptions, input.projected, false),
     avatars: hasMultipleSidebarSessionIdentities(ownerOptions, input.projected, true),

@@ -48,32 +48,53 @@ it.each(["visible", "bounded"])(
   },
 );
 
-it.each([
-  ["a plain title to a single user who also writes on Telegram", null, false],
+const telegramSender = (id: string) => ({
+  identity: {
+    type: "observation" as const,
+    pluginId: "telegram",
+    accountId: "default",
+    senderKind: "unknown" as const,
+    id,
+  },
+});
+const otherProfile = { identity: { type: "profile" as const, id: "other" } };
+const senders = ["1001", "1002", "1003", "1004"].map(telegramSender);
+
+it.each<
+  [
+    string,
+    Pick<GatewaySessionRow, "participants" | "expandedParticipants" | "participantCount">,
+    boolean,
+  ]
+>([
+  ["a plain title to a single user who also writes on Telegram", { participants: senders }, false],
   [
     "the owner menu when another signed-in person took part",
-    { identity: { type: "profile" as const, id: "other" } },
+    { participants: [...senders, otherProfile] },
     true,
   ],
-])("shows %s", async (_case, extraParticipant, menu) => {
+  [
+    "the owner menu when another signed-in person is past the short participant list",
+    { participants: senders, expandedParticipants: [...senders, otherProfile] },
+    true,
+  ],
+  [
+    "the owner menu when the participant list is incomplete",
+    { participants: senders, participantCount: 40 },
+    true,
+  ],
+])("shows %s", async (_case, participantFields, menu) => {
   const telegram: GatewaySessionRow = {
-    key: "agent:main:telegram:direct:1001",
+    key: "agent:main:telegram:group:1001",
     agentId: "main",
-    kind: "direct",
+    kind: "group",
     label: "Weekend plans",
-    participants: [
-      {
-        identity: {
-          type: "observation",
-          pluginId: "telegram",
-          accountId: "default",
-          senderKind: "unknown",
-          id: "1001",
-        },
-      },
-      ...(extraParticipant ? [extraParticipant] : []),
-    ],
-    participantCount: extraParticipant ? 2 : 1,
+    participantCount: (
+      participantFields.expandedParticipants ??
+      participantFields.participants ??
+      []
+    ).length,
+    ...participantFields,
   };
   await withOwnerSidebar([mine(), telegram], [viewer], "query", async ({ sidebar, settle }) => {
     await settle();
