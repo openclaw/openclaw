@@ -59,6 +59,18 @@ describe("Telegram direct config precedence", () => {
     expect(resolveTelegramDirectToolPolicy({ directConfig: exact })).toBeUndefined();
   });
 
+  it("inherits the echo default without inheriting wildcard tools or mutating the chat", () => {
+    const direct = { "*": { echoTranscript: false, tools: { deny: ["write"] } }, "42": {} };
+    expect(resolveTelegramScopedGroupConfig({ direct }, 42).groupConfig).toEqual({
+      echoTranscript: false,
+    });
+    expect(direct["42"]).toEqual({});
+    const enabled = { ...direct, "42": { echoTranscript: true } };
+    expect(resolveTelegramScopedGroupConfig({ direct: enabled }, 42).groupConfig).toEqual({
+      echoTranscript: true,
+    });
+  });
+
   it("inherits root direct config only when the account omits direct", () => {
     const rootDirect = { "*": { tools: { deny: ["write"] } } };
     const base = {

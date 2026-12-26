@@ -3,7 +3,7 @@ import type { MsgContext } from "../auto-reply/templating.js";
 import { transcribeFirstAudio } from "./audio-preflight.js";
 
 const runCapabilityMock = vi.hoisted(() => vi.fn());
-const sendTranscriptEchoMock = vi.hoisted(() => vi.fn());
+const deliverEchoMock = vi.hoisted(() => vi.fn());
 const voice = { path: "/tmp/voice.ogg", contentType: "audio/ogg" };
 const voiceContext = () => ({ Body: "<media:audio>", media: [{ ...voice }] });
 function transcriptOutput(text: string) {
@@ -16,15 +16,15 @@ vi.mock("./runner.js", async (importOriginal) => ({
   runCapability: (...args: unknown[]) => runCapabilityMock(...args),
 }));
 
-vi.mock("./echo-transcript.js", () => ({
-  DEFAULT_ECHO_TRANSCRIPT_FORMAT: '📝 "{transcript}"',
-  sendTranscriptEcho: (...args: unknown[]) => sendTranscriptEchoMock(...args),
+vi.mock("../channels/message/runtime.js", () => ({
+  sendDurableMessageBatchCore: (...args: unknown[]) => deliverEchoMock(...args),
 }));
 
 describe("transcribeFirstAudio", () => {
   beforeEach(() => {
     runCapabilityMock.mockReset();
-    sendTranscriptEchoMock.mockReset();
+    deliverEchoMock.mockReset();
+    deliverEchoMock.mockResolvedValue({ status: "sent", results: [] });
   });
 
   it.each<{ media: MsgContext["media"] }>([
@@ -46,7 +46,7 @@ describe("transcribeFirstAudio", () => {
     const ctx: MsgContext = { Body: "<media:audio>", media };
     await expect(transcribeFirstAudio({ ctx, cfg: {} })).resolves.toBe("voice note transcript");
     expect(runCapabilityMock).toHaveBeenCalledTimes(1);
-    expect(sendTranscriptEchoMock).not.toHaveBeenCalled();
+    expect(deliverEchoMock).not.toHaveBeenCalled();
     expect(ctx.media?.at(-1)?.transcribed).toBe(true);
     if (media && media.length > 1) {
       expect(ctx.media?.[0]?.transcribed).not.toBe(true);
@@ -61,7 +61,7 @@ describe("transcribeFirstAudio", () => {
 
     expect(transcript).toBeUndefined();
     expect(runCapabilityMock).not.toHaveBeenCalled();
-    expect(sendTranscriptEchoMock).not.toHaveBeenCalled();
+    expect(deliverEchoMock).not.toHaveBeenCalled();
   });
 
   it("echoes the preflight transcript when echoTranscript is enabled", async () => {
@@ -88,12 +88,43 @@ describe("transcribeFirstAudio", () => {
     const transcript = await transcribeFirstAudio({ ctx, cfg });
 
     expect(transcript).toBe("hello from dm audio");
-    expect(sendTranscriptEchoMock).toHaveBeenCalledOnce();
-    expect(sendTranscriptEchoMock).toHaveBeenCalledWith({
-      ctx,
-      cfg,
-      transcript: "hello from dm audio",
-      format: "Heard: {transcript}",
-    });
+    expect(deliverEchoMock).toHaveBeenCalledOnce();
+    expect(deliverEchoMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: "telegram",
+        to: "telegram:42",
+        payloads: [{ text: "Heard: hello from dm audio" }],
+      }),
+    );
   });
+
+  it.each([
+    { local: false, global: true, deliveries: 0 },
+    { local: true, global: true, deliveries: 1 },
+    { local: undefined, global: true, deliveries: 1 },
+    { local: true, global: false, deliveries: 0 },
+  ])(
+    "retains transcription while applying local $local and global $global echo policy",
+    async ({ local, global, deliveries }) => {
+      transcriptOutput("assistant please help");
+      const ctx: MsgContext = {
+        ...voiceContext(),
+        Provider: "telegram",
+        OriginatingTo: "telegram:42",
+        AccountId: "default",
+        AudioTranscriptEchoEnabled: local,
+      };
+      const cfg = { tools: { media: { audio: { echoTranscript: global } } } };
+      await expect(transcribeFirstAudio({ ctx, cfg })).resolves.toBe("assistant please help");
+      expect(ctx.media?.[0]?.transcribed).toBe(true);
+      expect(deliverEchoMock).toHaveBeenCalledTimes(deliveries);
+      if (deliveries) {
+        expect(deliverEchoMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            payloads: [{ text: '📝 "assistant please help"' }],
+          }),
+        );
+      }
+    },
+  );
 });
