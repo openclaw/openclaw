@@ -387,11 +387,9 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       attachCollections(Array.isArray(results) ? results.length : 1);
       return results;
     } catch (error) {
-      const single = targets?.count === 1 ? targets.entries[0] : undefined;
+      const single = targets?.count === 1 ? targets.firstOperation : undefined;
       record(
-        commandCompleted
-          ? undefined
-          : (single?.operation ?? /^\s*([a-z]+)\b/iu.exec(sql)?.[1]?.toUpperCase()),
+        commandCompleted ? undefined : (single ?? /^\s*([a-z]+)\b/iu.exec(sql)?.[1]?.toUpperCase()),
         "error",
       );
       if (!commandCompleted && single) {

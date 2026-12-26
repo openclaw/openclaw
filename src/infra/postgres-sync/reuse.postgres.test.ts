@@ -441,7 +441,9 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       ); SELECT * FROM session_nodes; SELECT * FROM session_pending_inputs`,
       );
       expect(() => exec(db, "SELECT * FROM session_nodes; SELECT * FROM")).toThrow(/syntax error/);
+      expect(() => exec(db, "SELECT 'FROM session_nodes")).toThrow(/unterminated/);
       for (const sql of [
+        "WITH input AS (SELECT 0 AS n) SELECT 1 / n FROM input",
         "INSERT INTO session_pending_inputs VALUES (1 / 0);",
         "INSERT INTO session_pending_inputs VALUES (1 / (length(';') - 1))",
         "WITH input AS (SELECT 0 AS n) INSERT INTO session_nodes SELECT 1 / n FROM input",
@@ -466,6 +468,8 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       ["CREATE", "ok", undefined],
       ["SELECT", "ok", undefined],
       ["SELECT", "ok", undefined],
+      ["SELECT", "error", undefined],
+      ["SELECT", "error", undefined],
       ["SELECT", "error", undefined],
       ["INSERT", "error", "session_pending_inputs"],
       ["INSERT", "error", "session_pending_inputs"],

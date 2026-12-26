@@ -8,6 +8,7 @@ export function traceStatementTargets(sql: string, limit: number) {
   let count = 0;
   let depth = 0;
   let command: string | undefined;
+  let firstOperation: string | undefined;
   let previous = "";
   let ctes: Set<string> | undefined;
   let relation: "next" | "qualified" | "found" | undefined;
@@ -15,6 +16,9 @@ export function traceStatementTargets(sql: string, limit: number) {
     /--[^\r\n]*|\/\*|[eE]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|\$(?:[A-Za-z_\u0080-\uFFFF][A-Za-z_0-9\u0080-\uFFFF]*)?\$|[A-Za-z_\u0080-\uFFFF][A-Za-z_0-9$\u0080-\uFFFF]*|\S/g;
   for (let match; (match = tokens.exec(sql));) {
     const raw = match[0];
+    if (raw === "'" || raw === '"') {
+      return undefined;
+    }
     if (raw.startsWith("--")) {
       continue;
     }
@@ -99,6 +103,9 @@ export function traceStatementTargets(sql: string, limit: number) {
             /^(?:SELECT|UPDATE|DELETE|INSERT|MERGE)$/.test(keyword))
         ) {
           command = keyword;
+          if (count === 0 && word) {
+            firstOperation = keyword;
+          }
         }
         if (
           command === "UPDATE" ||
@@ -113,5 +120,5 @@ export function traceStatementTargets(sql: string, limit: number) {
     }
     previous = keyword;
   }
-  return { count: count + (previous ? 1 : 0), entries };
+  return { count: count + (previous ? 1 : 0), entries, firstOperation };
 }
