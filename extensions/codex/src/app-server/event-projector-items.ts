@@ -156,6 +156,7 @@ export function shouldAdvancePersistableAssistantBarrier(item: CodexThreadItem):
   return (
     shouldClearTerminalPresentationForNativeItem(item) ||
     item.type === "dynamicToolCall" ||
+    item.type === "hookPrompt" ||
     item.type === "sleep"
   );
 }
