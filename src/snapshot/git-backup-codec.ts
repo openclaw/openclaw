@@ -618,7 +618,10 @@ export async function restoreGitBackupDirectory(params: {
     const stagedHandle = await fs.open(stagedPath, "wx", 0o600);
     await stagedHandle.close();
     database = openNodeSqliteDatabase(stagedPath);
-    database.exec("PRAGMA foreign_keys = OFF; PRAGMA journal_mode = DELETE;");
+    // Caller-supplied schema must not run with trusted functions enabled.
+    database.exec(
+      "PRAGMA foreign_keys = OFF; PRAGMA trusted_schema = OFF; PRAGMA journal_mode = DELETE;",
+    );
     execSchemaStatements(database, [...plainTables, ...indexes]);
     for (const [table, expected] of Object.entries(manifest.tables)) {
       requireSafeTableName(table);
