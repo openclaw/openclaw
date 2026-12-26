@@ -9,6 +9,7 @@ import {
   assertSessionEventSettingsCurrent,
   prepareSessionEventTargetForHost,
 } from "../../auto-reply/reply/session-event-target.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import {
   captureOperatorToolGatewayContinuationContext,
   captureOperatorToolGatewayRequestContinuationContext,
@@ -52,7 +53,12 @@ export function hasPendingSessionToolHandoff(operation: ReplyOperation | undefin
   return operation !== undefined && pending.has(operation);
 }
 
-export type HandoffScope = { assertCurrent: () => void; signal: AbortSignal };
+export type HandoffScope = {
+  assertCurrent: () => void;
+  signal: AbortSignal;
+  /** The permission mode retained for this turn; stored session state may be wider. */
+  retainedPermissionMode?: SessionEntry["permissionMode"];
+};
 type HandoffWork =
   | { run: (scope: HandoffScope) => Promise<Record<string, unknown>>; request?: never }
   | { request: { method: "plugins.reload"; params: Record<string, unknown> }; run?: never };
@@ -175,7 +181,12 @@ export async function handoffSessionTool(
       );
       const run = params.run;
       continuation = captured;
-      runDeferred = captured ? (scope) => captured.runWithRequester(() => run(scope)) : undefined;
+      runDeferred = captured
+        ? (scope) =>
+            captured.runWithRequester(() =>
+              run({ ...scope, retainedPermissionMode: target.settings?.permissionMode }),
+            )
+        : undefined;
       enqueueDeferred = captured
         ? (text, options) =>
             captured.runWithRequester(async () => {

@@ -26,6 +26,7 @@ import { bindGroupThreadTurn } from "../auto-reply/group-thread-context.js";
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
 import type { ChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
+import type { MediaFact } from "../media/media-facts.js";
 import { readRuntimeConfig } from "../config/runtime-snapshot.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -114,6 +115,7 @@ export type McpLoopbackRequestContext = {
   nodeExecAllowed?: boolean;
   execSession?: ExecSessionDefaults;
   sessionProjectMoveEligible?: boolean;
+  projectMoveMedia?: readonly MediaFact[];
   execOverrides?: ExecPolicyOverrides & { mode?: ExecMode };
   bashElevated?: ExecElevatedDefaults;
   trigger?: string;
@@ -677,6 +679,7 @@ export function resolveMcpLoopbackClientGrant(params: {
               }
             : {}),
           sessionProjectMoveEligible: false,
+          projectMoveMedia: undefined,
         }),
         row,
         isCurrent: workspaceIsCurrent,

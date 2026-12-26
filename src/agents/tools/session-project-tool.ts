@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
+import type { MediaFact } from "../../media/media-facts.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { resolveAgentWorkspaceDir } from "../agent-scope.js";
@@ -49,6 +50,7 @@ async function currentProjectRequester(cfg: OpenClawConfig) {
 export function createSessionProjectTool(
   options: {
     sandbox?: SandboxContext | null;
+    projectMoveMedia?: readonly MediaFact[];
     sessionId?: string;
     runId?: string;
     onYield?: SessionsYieldCallback;
@@ -116,6 +118,9 @@ export function createSessionProjectTool(
           throw new ToolInputError(reason);
         }
       }
+      const inputs = options.projectMoveMedia?.filter(
+        (fact) => fact.staged === true && Boolean(fact.path),
+      );
       const carrySandbox =
         input.checkout && initialSandbox?.enabled
           ? {
@@ -145,11 +150,16 @@ export function createSessionProjectTool(
         retainRequester: true,
         resumeInMovedWorkspace: true,
         fenceSuccessors: true,
-        run: async ({ assertCurrent, signal: handoffSignal }) => {
+        run: async ({ assertCurrent, signal: handoffSignal, retainedPermissionMode }) => {
           const requester = await currentProjectRequester(context.getRuntimeConfig());
           return await moveSessionIntoProject({
             context,
             session,
+            inputs,
+            channel: caller.turnSourceChannel,
+            accountId: caller.turnSourceAccountId,
+            operatorAuthority: currentOperator(),
+            retainedPermissionMode,
             carrySource: carrySandbox
               ? async ({ assertCurrent: assertCarryCurrent, skillsSnapshot }) => {
                   const { resolveSandboxContext } = await import("../sandbox/context.js");
@@ -196,7 +206,19 @@ export function createSessionProjectTool(
         formatResult: JSON.stringify,
         formatUndeliveredNotice: (result, workError) => {
           if (result?.status === "moved") {
-            return "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.";
+            const continuation =
+              "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.";
+            if (typeof result.attachmentError === "string") {
+              const failed = (result.failedAttachments ?? [])
+                .filter((name): name is string => typeof name === "string" && name.length > 0)
+                .join(", ");
+              return (
+                "The conversation moved to the project, but attachments from your message" +
+                (failed ? ` (${failed})` : "") +
+                ` couldn’t be transferred into the new workspace. Attach any missing files again if they are still needed. ${continuation}`
+              );
+            }
+            return continuation;
           }
           if (workError instanceof ProjectMoveDeclinedError) {
             if (workError.reason === "project-unavailable") {

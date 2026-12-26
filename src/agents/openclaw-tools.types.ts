@@ -2,6 +2,7 @@ import type { ChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { MediaFact } from "../media/media-facts.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
@@ -144,6 +145,8 @@ export type OpenClawToolsOptions = {
   sandboxReadOnlyResourceMounts?: readonly { hostPath: string; containerPath: string }[];
   sandboxWorkspaceMediaReadAllowed?: boolean;
   mediaHostReadAllowed?: boolean;
+  /** Current-request attachment facts, captured internally for the session_project move owner. */
+  projectMoveMedia?: readonly MediaFact[];
   fsPolicy?: ToolFsPolicy;
   sandboxed?: boolean;
   sandboxWorkspace?: "session" | Pick<SandboxContext, "enabled" | "required" | "workspaceAccess">;
