@@ -1187,8 +1187,11 @@ extension PostUpdateController {
         self.model.message = String(localized: "Preparing the bundled Gateway runtime…")
         self.show()
         do {
-            let activation = try await GatewayProcessManager.shared.prepareBundledRuntimeAfterUpdate(
-                source: self.activationSource(source, generation: generation))
+            let manager = GatewayProcessManager.shared
+            let activation = try await manager.prepareBundledRuntimeAfterUpdate(
+                source: self.activationSource(source, generation: generation),
+                recoverConfigurationFailure: manager.gatewayStartGeneration == generation &&
+                    receipt.fromVersion != receipt.toVersion && !receipt.setupRecovery)
             switch activation {
             case .ready:
                 // Bundled preparation joins Doctor and activation before settling this exact core checkpoint.

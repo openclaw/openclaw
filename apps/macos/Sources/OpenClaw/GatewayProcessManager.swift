@@ -145,7 +145,7 @@ final class GatewayProcessManager {
     }
 
     var desiredActive = false
-    @ObservationIgnored var terminalChildFailureGeneration: UInt64?
+    @ObservationIgnored var terminalChildFailure: (generation: UInt64, exitCode: Int32?)?
     var isTerminating = false
     private var environmentRefreshTask: Task<Void, Never>?
     private var lastEnvironmentRefresh: Date?
@@ -161,7 +161,7 @@ final class GatewayProcessManager {
     private var launchAgentReadinessRevision: UInt64 = 0
     private var launchAgentInstallGeneration: UInt64?
     private var launchAgentFreshInstallGeneration: UInt64?
-    private var profilePortConflict: String?
+    private(set) var profilePortConflict: String?
     private var lastObservedGatewayPID: Int32?
     /// Async readiness audits may outlive stop/restart. Only the current generation may publish
     /// their failure state or retain a PID for a later repair.
@@ -222,7 +222,7 @@ final class GatewayProcessManager {
 
     func setActive(_ active: Bool, source: ActivationSource = .request) {
         guard !self.isTerminating else { return }
-        if source == .request { self.terminalChildFailureGeneration = nil }
+        if source == .request { self.terminalChildFailure = nil }
         if active, source == .recovery {
             guard self.desiredActive, !AppStateStore.shared.isPaused else { return }
         }
@@ -631,7 +631,7 @@ final class GatewayProcessManager {
         self.nodeMigrationVersionUpdated = false
         self.gatewayStartGeneration &+= 1
         let stopGeneration = self.gatewayStartGeneration
-        if !preservingActivationIntent { self.terminalChildFailureGeneration = nil }
+        if !preservingActivationIntent { self.terminalChildFailure = nil }
         do { try self.initializeGatewayHosting() } catch {
             self.lastFailureReason = error.localizedDescription
             self.status = .failed(error.localizedDescription)

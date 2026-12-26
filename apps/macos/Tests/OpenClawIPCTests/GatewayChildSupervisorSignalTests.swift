@@ -45,7 +45,7 @@ struct GatewayChildSupervisorSignalTests {
         let isActive = supervisor.isActive
         let pid = supervisor.processIdentifier
         await supervisor.stop()
-        guard case let .failed(message) = event else {
+        guard case let .failed(message, nil) = event else {
             Issue.record("expected terminal failure after five SIGILL exits")
             return
         }
