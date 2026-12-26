@@ -117,6 +117,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       },
       pending: this.pendingPanelToggles,
       updateSidebarLayout: (layout) => this.commitSidebarLayout(layout),
+      mobileHost: (layout) => this.mobileHost(layout),
       onOpenPanel: (slot, source) => this.navigateMobileHost({ area: "panels", slot }, source),
     });
 

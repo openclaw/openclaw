@@ -528,7 +528,6 @@
   "ui/src/components/image-lightbox-context.ts",
   "ui/src/components/image-lightbox.tsx",
   "ui/src/components/lazy-hovercard-registration.ts",
-  "ui/src/components/link-reader-github.ts",
   "ui/src/components/link-reader-hovercard-modifiers.ts",
   "ui/src/components/link-reader-hovercard-registration.ts",
   "ui/src/components/link-reader-target.ts",

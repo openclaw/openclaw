@@ -42,7 +42,6 @@ import {
   setSidebarDock,
   activatePanel,
   sidebarActivePanel,
-  closeSlot,
   sidebarMainPanel,
   sidebarSidePanels,
   setSidebarExpanded,
@@ -390,16 +389,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       linkReaders: availableLinkReaders(this.context.gateway.snapshot),
       linkReaderPresented: slotPresentation("link-reader"),
       linkReaderTabsInHeader: sidebarMainPanel(sidebarLayout)?.slot !== "link-reader",
-      onCloseLinkReader: (reason) => {
-        if (reason === "external") {
-          mobileHost?.close();
-          this.commitSidebarLayout(closeSlot(state.sidebarLayout, "link-reader"), {
-            externalFallback: true,
-          });
-          return;
-        }
-        closePanelSlot("link-reader");
-      },
+      onCloseLinkReader: () => closePanelSlot("link-reader"),
       terminalTabsInHeader: sidebarMainPanel(sidebarLayout)?.slot !== "terminal",
       onCloseTerminal: () => closePanelSlot("terminal"),
       browserRefreshOnPresentation: !this.pendingPanelToggles.requests.has("browser"),

@@ -2,13 +2,11 @@ import { anchorFromNavigationEvent } from "../lib/navigation-click.ts";
 import {
   hovercardBootstrapIntentActive,
   LazyHovercardBootstrap,
-  remainingHovercardOpenDelay,
   type HovercardBootstrapTrigger,
 } from "./lazy-hovercard-registration.ts";
 import { linkPreviewModifiers } from "./link-reader-hovercard-modifiers.ts";
 import type { LinkReaderHovercardProvider } from "./link-reader-hovercard.ts";
 import {
-  LINK_READER_HOVERCARD_OPEN_DELAY_MS,
   LINK_READER_HOVERCARD_PROVIDER_TAG,
   resolveHoverPreviewTarget,
 } from "./link-reader-target.ts";
@@ -79,26 +77,7 @@ async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigge
   }
   const provider = linkReaderHovercardBootstrap.providerFor(anchor);
   await provider?.updateComplete;
-  const current = hoverTargetForAnchor(anchor);
-  if (
-    linkPreviewModifiers.suppressed ||
-    !provider ||
-    !current ||
-    !anchor.isConnected ||
-    current?.reader !== target.reader ||
-    current.href !== target.href ||
-    !hovercardBootstrapIntentActive(anchor, trigger)
-  ) {
-    return;
-  }
-  provider.activateFromBootstrap(
-    anchor,
-    target,
-    trigger,
-    trigger === "pointer"
-      ? remainingHovercardOpenDelay(startedAt, LINK_READER_HOVERCARD_OPEN_DELAY_MS)
-      : 0,
-  );
+  provider?.resumeHover(anchor, target, trigger, startedAt);
 }
 
 linkReaderHovercardBootstrap.install(activateHovercard);

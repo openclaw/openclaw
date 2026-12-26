@@ -13,7 +13,7 @@ export type LinkReaderPanelProps = {
   presented: boolean;
   tabsInHeader: boolean;
   sessionKey: string;
-  onClose: ((reason?: "external") => void) | undefined;
+  onClose: (() => void) | undefined;
 };
 
 export type LinkReaderPanelElements = {

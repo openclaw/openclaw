@@ -447,6 +447,9 @@ suite.define(() => {
       await named(page, "link", "pull request").click();
       const recovery = page.getByRole("link", { name: "Open on GitHub", exact: true });
       await recovery.waitFor();
+      expect(await recovery.locator("..").textContent()).toContain(
+        "GitHub couldn’t open automatically.",
+      );
       expect(await recovery.getAttribute("href")).toBe(pullUrl);
     });
   });

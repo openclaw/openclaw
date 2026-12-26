@@ -73,6 +73,7 @@ const enLinkReader = {
     reconnectGitHub: "Reconnect the agent’s GitHub identity in Settings to read links in OpenClaw.",
     checkGitHubToken:
       "OpenClaw can’t use its GitHub connection. Ask your Gateway administrator to restore it.",
+    githubOpenBlocked: "Preview unavailable. GitHub couldn’t open automatically.",
     previewNotAvailable: "Preview not available",
     previewUnavailable: "Couldn’t load preview",
     previewPullRequest: "PR {reference}",

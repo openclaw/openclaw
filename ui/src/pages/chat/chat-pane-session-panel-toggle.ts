@@ -1,9 +1,9 @@
 import { onCleanup } from "solid-js";
 import type { ControlUiLinkReaderDescriptor } from "../../../../src/shared/control-ui-link-reader.js";
-import { gitHubFallbacks } from "../../components/link-reader-github.ts";
 import { resolveLinkReaderTarget } from "../../components/link-reader-target.ts";
 import {
   BROWSER_PANEL_TOGGLE_EVENT,
+  gitHubFallbacks,
   LINK_READER_PANEL_TOGGLE_EVENT,
   DESKTOP_PANEL_TOGGLE_EVENT,
   PORTAL_PANEL_TOGGLE_EVENT,
@@ -24,9 +24,11 @@ import {
 } from "../../components/terminal/terminal-pending-actions.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import type { ChatMobileHost } from "./chat-mobile-host.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
 import {
+  activatePanel,
   closeSlot,
   openSlot,
   setSidebarDock,
@@ -53,6 +55,7 @@ interface SessionPanelToggleOptions {
   current: () => ActivePanelOwner | null;
   pending: { requests: Map<SessionPanelToggleSlot, PendingSessionPanelToggle> };
   updateSidebarLayout: (layout: ChatPageHost["sidebarLayout"]) => void;
+  mobileHost?: (layout: ChatPageHost["sidebarLayout"]) => ChatMobileHost | undefined;
   onOpenPanel?: (slot: SidebarSlotId, source?: HTMLElement) => void;
 }
 
@@ -193,7 +196,20 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
     if (reservation) {
       const { state } = owner;
       const before = state.sidebarLayout;
-      reservation.restore = () => state.updateSidebarLayout(before, { externalFallback: true });
+      const mobile = options.mobileHost?.(before);
+      const previousId = before.columns[0]?.activePanelId;
+      const hadReader = before.columns[0]?.panels.some((entry) => entry.slot === "link-reader");
+      reservation.restore = () => {
+        const current = state.sidebarLayout;
+        const remaining = hadReader ? current : closeSlot(current, "link-reader");
+        const selected = previousId ? activatePanel(remaining, previousId) : remaining;
+        state.updateSidebarLayout({ ...selected, open: before.open }, { externalFallback: true });
+        if (mobile?.open) {
+          mobile.navigate(mobile.destination);
+        } else {
+          mobile?.close();
+        }
+      };
     }
     const existing = options.pending.requests.get(slot);
     if (

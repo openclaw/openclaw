@@ -1,7 +1,8 @@
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import type { ControlUiLinkReaderDescriptor } from "../../../src/shared/control-ui-link-reader.js";
-import { gitHubFallbacks, type GitHubFallback } from "../components/link-reader-github.ts";
 import { resolveLinkReaderTarget, EMPTY_LINK_READERS } from "../components/link-reader-target.ts";
 import {
+  gitHubFallbacks,
   LINK_READER_PANEL_TOGGLE_EVENT,
   type LinkReaderPanelToggleDetail,
 } from "../components/panel-toggle-contract.ts";
@@ -39,8 +40,7 @@ export function availableLinkReaders(
   }
   const retained: ControlUiLinkReaderDescriptor[] = [];
   for (const reader of capabilities?.controlUiLinkReaders ?? EMPTY_LINK_READERS) {
-    const metadata = reader.linkReader;
-    const { detailMethod } = metadata;
+    const { detailMethod } = reader.linkReader;
     if (
       !capabilities?.methods?.includes(detailMethod) ||
       !canCallGatewayMethod(snapshot, detailMethod, "operator.read", {
@@ -52,23 +52,9 @@ export function availableLinkReaders(
     const prior = previous?.readers.find(
       (entry) => entry.pluginId === reader.pluginId && entry.id === reader.id,
     );
-    if (prior) {
-      const old = prior.linkReader;
-      if (
-        prior.label === reader.label &&
-        prior.icon === reader.icon &&
-        old.pathPattern === metadata.pathPattern &&
-        old.detailMethod === detailMethod &&
-        old.previewMethod === metadata.previewMethod &&
-        old.imageMethod === metadata.imageMethod &&
-        old.sessionScoped === metadata.sessionScoped &&
-        old.progressive === metadata.progressive &&
-        old.hosts.length === metadata.hosts.length &&
-        old.hosts.every((host, index) => host === metadata.hosts[index])
-      ) {
-        retained.push(prior);
-        continue;
-      }
+    if (prior && (prior === reader || stableStringify(prior) === stableStringify(reader))) {
+      retained.push(prior);
+      continue;
     }
     retained.push(reader);
   }
@@ -134,17 +120,18 @@ export function startLinkReaderRouting(
         ...(activation ? { activation } : {}),
       },
     });
+    let doc: Document | null = null;
     if (target.reader.linkReader.detailMethod === "github.detail") {
-      const fallback: GitHubFallback = {
-        doc: reserveExternalWindowForDeferredNavigation()?.document ?? null,
-      };
-      fallback.timeout = window.setTimeout(() => fallback.doc?.defaultView?.close(), 15000);
-      gitHubFallbacks.set(request.detail, fallback);
+      doc = reserveExternalWindowForDeferredNavigation()?.document ?? null;
+      gitHubFallbacks.set(request.detail, {
+        doc,
+        timeout: window.setTimeout(() => doc?.defaultView?.close(), 15000),
+      });
     }
     if (!window.dispatchEvent(request)) {
       event.preventDefault();
     } else {
-      gitHubFallbacks.get(request.detail)?.doc?.defaultView?.close();
+      doc?.defaultView?.close();
     }
   };
   return { dispose: listen(document, "click", handleClick) };

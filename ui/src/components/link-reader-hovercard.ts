@@ -1,6 +1,17 @@
+import {
+  hovercardBootstrapIntentActive,
+  remainingHovercardOpenDelay,
+  type HovercardBootstrapTrigger,
+} from "./lazy-hovercard-registration.ts";
 import { HovercardOwner } from "./link-reader-hovercard-owner.ts";
 import type { HovercardMethods, HovercardProperties } from "./link-reader-hovercard.types.ts";
-import { EMPTY_LINK_READERS, LINK_READER_HOVERCARD_PROVIDER_TAG } from "./link-reader-target.ts";
+import {
+  EMPTY_LINK_READERS,
+  LINK_READER_HOVERCARD_PROVIDER_TAG,
+  LINK_READER_HOVERCARD_OPEN_DELAY_MS,
+  resolveHoverPreviewTarget,
+  type HoverPreviewTarget,
+} from "./link-reader-target.ts";
 
 const defaults: HovercardProperties = {
   client: null,
@@ -66,6 +77,32 @@ export class LinkReaderHovercardProvider
 
   disconnectedCallback(): void {
     this.#owner.disconnect();
+  }
+
+  resumeHover(
+    anchor: HTMLAnchorElement,
+    target: HoverPreviewTarget,
+    trigger: HovercardBootstrapTrigger,
+    startedAt: number,
+  ): void {
+    const current = resolveHoverPreviewTarget(anchor, this);
+    if (
+      !anchor.isConnected ||
+      !current ||
+      current.reader !== target.reader ||
+      current.href !== target.href ||
+      !hovercardBootstrapIntentActive(anchor, trigger)
+    ) {
+      return;
+    }
+    this.activateFromBootstrap(
+      anchor,
+      target,
+      trigger,
+      trigger === "pointer"
+        ? remainingHovercardOpenDelay(startedAt, LINK_READER_HOVERCARD_OPEN_DELAY_MS)
+        : 0,
+    );
   }
 
   activateFromBootstrap(...args: Parameters<HovercardMethods["activateFromBootstrap"]>): void {

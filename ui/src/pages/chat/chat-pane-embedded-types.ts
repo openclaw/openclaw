@@ -71,7 +71,7 @@ export type SidebarPanelDefinitionParams = {
   linkReaders?: readonly ControlUiLinkReaderDescriptor[];
   linkReaderPresented?: PresentationValue;
   linkReaderTabsInHeader?: boolean;
-  onCloseLinkReader?: (reason?: "external") => void;
+  onCloseLinkReader?: () => void;
   terminalTabsInHeader: boolean;
   onCloseTerminal?: () => void;
   browserRefreshOnPresentation: boolean;
