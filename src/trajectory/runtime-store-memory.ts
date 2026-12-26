@@ -4,19 +4,20 @@ import {
 } from "../config/sessions/session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "../config/sessions/session-actor-storage-result.js";
 import { IncognitoSessionMissingError } from "../state/incognito-session-error.js";
+import type { TrajectoryRuntimeRetentionPolicy } from "./runtime-retention.contract.js";
 import type {
   SerializedTrajectoryEvent,
   SqliteTrajectoryRuntimeAppend,
 } from "./runtime-store.contract.js";
 import type { TrajectoryEvent } from "./types.js";
 
-/** The runtime owns opt-in; this sink only queues its already-approved bounded events. */
 export function createMemoryTrajectoryRuntimeSink(
   source: NonNullable<ReturnType<typeof captureSessionActorStorageOwner>>,
   params: {
     sessionId: string;
     sessionKey?: string;
     maxRuntimeFileBytes: number;
+    readRetentionPolicy?: () => TrajectoryRuntimeRetentionPolicy;
     assertCommitAllowed?: () => void;
   },
 ) {
@@ -56,7 +57,16 @@ export function createMemoryTrajectoryRuntimeSink(
       throw new IncognitoSessionMissingError();
     }
     try {
-      return await actor.storage!.mutate({ type: "session.trajectory.append", input }, authority);
+      return await actor.storage!.mutate(
+        {
+          type: "session.trajectory.append",
+          input: {
+            ...input,
+            maxGlobalRuntimeBytes: params.readRetentionPolicy?.().maxGlobalRuntimeBytes,
+          },
+        },
+        authority,
+      );
     } finally {
       if (!binding) {
         await actor.release();
@@ -123,8 +133,8 @@ export function createMemoryTrajectoryRuntimeSink(
       backgroundFailed = false;
       await flush();
     },
-    write(event: TrajectoryEvent, line: string) {
-      const bytes = Buffer.byteLength(line) + 1;
+    write(event: TrajectoryEvent, line: string, lineBytes = Buffer.byteLength(line)) {
+      const bytes = lineBytes + 1;
       pending.set({ runId: event.runId, ts: event.ts, line }, bytes);
       queuedBytes += bytes;
       trim();

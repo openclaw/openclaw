@@ -8,7 +8,6 @@ import {
 } from "./subagents/spawn/subagent-session-store.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
-/** Read the same session-owned fact for coding and standalone tool assembly. */
 export function resolveSessionToolListingClientCaps(params: {
   config?: OpenClawConfig;
   sessionKey?: string;
@@ -28,7 +27,6 @@ export function resolveSessionToolListingClientCaps(params: {
           store: params.preparedSessionCapabilityStore,
         })
     : undefined;
-  // A recorded empty catalog is text-only. An empty turn supplies no listing evidence.
   return entry?.clientCapabilities ?? (params.clientCaps?.length ? params.clientCaps : undefined);
 }
 
@@ -43,23 +41,21 @@ export async function prepareSessionToolListingClientCaps(
   );
 }
 
-/**
- * List tools from the session's recorded operator capabilities, so internal
- * wakes retain the same catalog. Current-turn capabilities gate execution;
- * attached-client tools also check their live recipient at the point of effect.
- * Names of tools withheld from the listing are added to `withheldToolNames` for diagnostics.
- */
-export function filterToolsByClientCaps(
+export function formatClientCapabilityRefusal(toolName: string, caps: readonly string[]): string {
+  return `${toolName} requires a connected requesting client with ${caps.join(", ")}; ask again from the open Control UI.`;
+}
+
+export function gateToolsByClientCaps(
   tools: AnyAgentTool[],
-  listingClientCaps: string[] | undefined,
   executionClientCaps: string[] | undefined,
+  narrowListingClientCaps?: string[],
   withheldToolNames?: Set<string>,
 ): AnyAgentTool[] {
-  const listed = new Set(listingClientCaps ?? []);
+  const listed = narrowListingClientCaps && new Set(narrowListingClientCaps);
   const current = new Set(executionClientCaps ?? []);
   return tools
     .filter((tool) => {
-      if (!tool.requiredClientCaps?.some((cap) => !listed.has(cap))) {
+      if (!listed || !tool.requiredClientCaps?.some((cap) => !listed.has(cap))) {
         return true;
       }
       withheldToolNames?.add(tool.name);
@@ -69,7 +65,7 @@ export function filterToolsByClientCaps(
       tool.requiredClientCaps?.some((cap) => !current.has(cap))
         ? gateAgentToolExecution(
             tool,
-            `${tool.name} requires a connected requesting client with ${tool.requiredClientCaps.join(", ")}; ask again from the open Control UI.`,
+            formatClientCapabilityRefusal(tool.name, tool.requiredClientCaps),
           )
         : tool,
     );

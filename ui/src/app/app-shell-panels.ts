@@ -27,6 +27,7 @@ import { isBrowserPanelSurfaceAvailable, isDesktopPanelAvailable } from "./panel
 export interface ShellPanelHost extends Pick<ShellComponentHost, "elements" | "terminalPanel"> {
   readonly context: ApplicationContext | undefined;
   routeState: ShellRouteState;
+  invalidate(): void;
 }
 
 export class ShellPanelOwner {
@@ -37,8 +38,26 @@ export class ShellPanelOwner {
     private readonly requestComponent: (component: ShellComponent, event?: LazyShellEvent) => void,
   ) {}
 
+  private pendingBrowserWidth = 0;
+
+  // Chat defers standalone restoration. Preview the current preference until
+  // the first eligible restore, then reserve only what that attempt requested.
+  get browserRestoreWidth() {
+    if (this.restoredPanels.has("browser")) {
+      return Math.min(this.pendingBrowserWidth, browserPanelLayout.maxWidth());
+    }
+    const saved = browserPanelLayout.load();
+    return saved.open && saved.dock === "right" ? saved.width : 0;
+  }
+
+  finishBrowserRestore(): void {
+    this.restoredPanels.add("browser");
+    this.pendingBrowserWidth = 0;
+  }
+
   reset(): void {
     this.restoredPanels.clear();
+    this.pendingBrowserWidth = 0;
   }
 
   restore(): void {
@@ -49,8 +68,6 @@ export class ShellPanelOwner {
       return;
     }
     const desktopAvailable = isDesktopPanelAvailable(gatewaySnapshot);
-    // Only restored open docks load automatically. Explicit actions use the
-    // shell's lazy request/replay owner; closed capabilities stay unloaded.
     const sessionRoute = isSessionRouteId(host.routeState.routeId);
     const terminalAvailable = isTerminalAvailable(
       gatewaySnapshot,
@@ -66,14 +83,18 @@ export class ShellPanelOwner {
         !sessionRoute && host.routeState.routeId !== "systems" && desktopAvailable,
       ],
     ] as const) {
-      if (!available) {
+      if (!available || this.restoredPanels.has(element)) {
         continue;
       }
-      const restored = !this.restoredPanels.has(element) && layout.load().open;
-      // Consume the attempt even if its import fails: dismissing the error must
-      // survive unrelated updates until the context or document lifecycle resets.
+      const saved = element === "browser" ? browserPanelLayout.load(Infinity) : layout.load();
       this.restoredPanels.add(element);
-      if (restored) {
+      if (element === "browser") {
+        this.pendingBrowserWidth = saved.open && saved.dock === "right" ? saved.width : 0;
+        if (!saved.open) {
+          host.invalidate();
+        }
+      }
+      if (saved.open) {
         this.requestComponent(element);
       }
     }
@@ -167,14 +188,12 @@ export class ShellPanelOwner {
     if (shellComponentElement(host, "link-reader")) {
       return;
     }
-    // Acceptance belongs to the shell until the lazy panel can consume the replay.
     event.preventDefault();
     this.requestComponent("link-reader", lazyShellEvent(LINK_READER_PANEL_TOGGLE_EVENT, event));
   };
 
   readonly handleDeferredDesktopToggle = (event: Event): void => {
     const host = this.host;
-    // Systems owns its embedded viewer; never materialize a second shell dock.
     if (host.routeState.routeId === "systems") {
       return;
     }

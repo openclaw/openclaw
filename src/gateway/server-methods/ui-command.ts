@@ -33,7 +33,6 @@ type PendingPresentation = {
   portalId?: string;
   finish: (presentation: UiPortalPresentation) => void;
 };
-// Only in-flight observations are retained; never reuse another browser’s result.
 const presentations = new Map<string, PendingPresentation>();
 
 function waitForPresentation(
@@ -113,7 +112,6 @@ export function dispatchUiCommandToRequester({
       ? runtimeIdentity.gatewayUiCommandTarget
       : (getGatewayToolCallerIdentity()?.gatewayUiCommandTarget ??
         captureGatewayUiCommandTarget(client));
-  // A session identifies what to open, never whose browser to move.
   let selectedRecipient: GatewayClient | undefined;
   const connIds =
     context.getClientConnIds?.((recipient) => {
@@ -124,7 +122,13 @@ export function dispatchUiCommandToRequester({
         !recipient.connectionSignal?.aborted &&
         (!target.profileId || recipient.authenticatedUserProfile?.profileId === target.profileId) &&
         isControlUiClient(recipient.connect.client) &&
-        hasGatewayClientCap(recipient.connect.caps, GATEWAY_CLIENT_CAPS.UI_COMMANDS) &&
+        (hasGatewayClientCap(recipient.connect.caps, GATEWAY_CLIENT_CAPS.UI_COMMANDS) ||
+          (normalizedParams.command.kind === "panel" &&
+            normalizedParams.command.panel === "desktop" &&
+            hasGatewayClientCap(
+              recipient.connect.caps,
+              GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS,
+            ))) &&
         (!requiredCommandCapability ||
           hasGatewayClientCap(recipient.connect.caps, requiredCommandCapability));
       if (selected) {
@@ -188,7 +192,6 @@ export const uiCommandHandlers: GatewayRequestHandlers = {
       let observation: Promise<UiPortalPresentation> | undefined;
       const result = dispatchUiCommandToRequester({
         ...options,
-        // Correlation is assigned here, never accepted from a caller.
         params: {
           command,
           ...(options.params.sessionKey ? { sessionKey: options.params.sessionKey } : {}),
@@ -210,7 +213,6 @@ export const uiCommandHandlers: GatewayRequestHandlers = {
         resolveGatewayPersonalToolParticipant(
           options.client?.internal?.agentRuntimeIdentity,
         )?.assertCurrent();
-        // Portal feedback is additive; unrelated UI commands retain their response contract.
         const reply: UiCommandResult = {
           ok: true,
           ...(presentation ? { delivery: "dispatched", presentation } : {}),

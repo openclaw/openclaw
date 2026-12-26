@@ -1,4 +1,3 @@
-// Shared plain-JavaScript rendering also runs in package preflight before dependency setup.
 export const OPENCLAW_RELEASE_TAG_PATTERN =
   /^v[0-9]{4}\.[1-9][0-9]*\.[1-9][0-9]*(?:-(?:(?:alpha|beta)\.[1-9][0-9]*|[1-9][0-9]*))?$/u;
 
@@ -16,13 +15,16 @@ export function validateReleaseNotesTag(tag) {
   }
 }
 
-function tagPinnedContributionRecordUrl(repository, tag, recordPath) {
+function pinnedContributionRecordUrl(repository, tag, recordPath, recordCommit) {
   validateReleaseNotesRepository(repository);
   validateReleaseNotesTag(tag);
+  if (recordCommit !== undefined && !/^[0-9a-f]{40}$/u.test(recordCommit)) {
+    throw new Error(`invalid contribution record commit: ${recordCommit}`);
+  }
   if (!/^CHANGELOG(?:\.md|\/records\/[A-Za-z0-9.-]+\.md)$/u.test(recordPath)) {
     throw new Error(`invalid contribution record path: ${recordPath}`);
   }
-  return `https://github.com/${repository}/blob/${tag}/${recordPath}#complete-contribution-record`;
+  return `https://github.com/${repository}/blob/${recordCommit ?? tag}/${recordPath}#complete-contribution-record`;
 }
 
 function headingIndexOutsideFences(markdown, heading) {
@@ -46,19 +48,28 @@ function headingIndexOutsideFences(markdown, heading) {
   return -1;
 }
 
-export function compactReleaseNotes(section, repository, tag, recordPath = "CHANGELOG.md") {
+/**
+ * @param {string} [recordPath]
+ * @param {string} [recordCommit]
+ */
+export function compactReleaseNotes(section, repository, tag, recordPath, recordCommit) {
   const recordIndex = headingIndexOutsideFences(section, CONTRIBUTION_RECORD_HEADING);
   if (recordIndex < 0) {
     return null;
   }
   const editorialNotes = section.slice(0, recordIndex).trimEnd();
-  const contributionRecordUrl = tagPinnedContributionRecordUrl(repository, tag, recordPath);
+  const contributionRecordUrl = pinnedContributionRecordUrl(
+    repository,
+    tag,
+    recordPath ?? "CHANGELOG.md",
+    recordCommit,
+  );
   const body = [
     editorialNotes,
     "",
     CONTRIBUTION_RECORD_HEADING,
     "",
-    `The full contribution record is available in the tag-pinned [CHANGELOG.md](${contributionRecordUrl}).`,
+    `The full contribution record is available in the ${recordCommit ? "commit" : "tag"}-pinned [CHANGELOG.md](${contributionRecordUrl}).`,
   ].join("\n");
   return { body, editorialNotes };
 }

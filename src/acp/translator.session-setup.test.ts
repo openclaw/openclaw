@@ -48,7 +48,7 @@ function harness(
       if (method === "sessions.list" && options.row) {
         return { sessions: [options.row] };
       }
-      if (method === "sessions.get" && options.transcript) {
+      if (method === "chat.history" && options.transcript) {
         return options.transcript();
       }
       return { ok: true };
@@ -140,10 +140,86 @@ it("replays transcript text and thinking with current session controls and usage
   });
 });
 
+it.each([false, true])(
+  "restores a split reply once unless the chat changes: %s",
+  async (changed) => {
+    const note = { role: "assistant", content: "Checking", __openclaw: { id: "reply" } };
+    const text = (value: string) => ({ type: "text", text: value });
+    const { agent, sessionUpdate } = createPromptScenario({
+      request: (method, params) => {
+        if (method === "chat.message.get") {
+          return { ok: true, message: { ...note, content: [text("Checking"), text("Done")] } };
+        }
+        if (method !== "chat.history") {
+          return {};
+        }
+        if (params?.cursor === "original") {
+          return changed
+            ? { kind: "reset" }
+            : { kind: "delta", messages: [], deltaCursor: "original" };
+        }
+        if (params?.offset === 2) {
+          return { messages: [{ role: "user", content: "Question" }] };
+        }
+        return {
+          deltaCursor: "original",
+          hasMore: true,
+          nextOffset: 2,
+          messages: [
+            { ...note, __openclaw: { id: "reply", truncated: true } },
+            { ...note, content: "Done" },
+          ],
+        };
+      },
+    });
+    const load = agent.loadSession(createLoadSessionRequest(sessionId));
+    if (changed) {
+      await expect(load).rejects.toThrow(/reload/i);
+      expect(sessionUpdate).not.toHaveBeenCalled();
+    } else {
+      await load;
+      expect(
+        sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+          (update.sessionUpdate === "user_message_chunk" ||
+            update.sessionUpdate === "agent_message_chunk") &&
+          update.content.type === "text"
+            ? [update.content.text]
+            : [],
+        ),
+      ).toEqual(["Question", "Checking", "Done"]);
+    }
+  },
+);
+
+it.each([false, true])("reloads a single clipped page unless it changes: %s", async (changed) => {
+  const user = { role: "user", __openclaw: { id: "paste", truncated: true } };
+  let expanded = false;
+  const { agent, sessionUpdate } = createPromptScenario({
+    request: (method) => {
+      if (method === "chat.message.get") {
+        expanded = true;
+        return { ok: true, message: { role: "user", content: "complete paste" } };
+      }
+      const reply = { role: "assistant", content: changed && expanded ? "Replaced" : "OK" };
+      return method === "chat.history" ? { messages: [user, reply] } : {};
+    },
+  });
+  const load = agent.loadSession(createLoadSessionRequest(sessionId));
+  if (changed) {
+    await expect(load).rejects.toThrow(/reload/i);
+    expect(sessionUpdate).not.toHaveBeenCalled();
+  } else {
+    await load;
+    expect(expectSessionUpdate(sessionUpdate, sessionId, "user_message_chunk")).toMatchObject({
+      content: { type: "text", text: "complete paste" },
+    });
+  }
+});
+
 it("reports a failed history read instead of loading an empty chat", async () => {
   const { agent, sessionUpdate } = harness({
     transcript: () => {
-      throw new Error("sessions.get unavailable");
+      throw new Error("history unavailable");
     },
   });
   await expect(agent.loadSession(createLoadSessionRequest(sessionId))).rejects.toMatchObject({

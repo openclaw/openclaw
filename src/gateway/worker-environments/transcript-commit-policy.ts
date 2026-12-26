@@ -36,7 +36,6 @@ class TranscriptCommitNavigation extends SessionEntryNavigation<TranscriptEntry>
 
   constructor(events: readonly unknown[]) {
     super();
-    // The caller admitted the header; replay current entries without a live session manager.
     for (const event of events) {
       const { entry, recognized } = classifySessionFileEntry(event, MIN_READABLE_SESSION_VERSION);
       if (recognized && entry.type !== "session") {
@@ -123,8 +122,6 @@ function resolveActiveCommitPrefix(params: {
   if (suffix.length === 0) {
     return { ok: false };
   }
-  // A message tool persists its delivered reply before returning to the worker.
-  // Its same-run mirror is bookkeeping, not a change to the worker's model context.
   const activeSuffix = suffix.filter(
     (entry) => !isSameRunDeliveryMirror(entry, params.runId, baseRunId),
   );
@@ -147,6 +144,7 @@ function resolveActiveCommitPrefix(params: {
       appended: false,
       message: entry.message,
       messageId: entry.id,
+      recordTimestamp: entry.timestamp,
     });
   }
   return { ok: true, recoveredMessages };
@@ -186,7 +184,6 @@ function resolvePersistedCommitAcrossDag(params: {
       return;
     }
     for (const entry of childrenByParent.get(parentId) ?? []) {
-      // Recover the original worker rows through the same bookkeeping allowed on the active branch.
       if (isSameRunDeliveryMirror(entry, params.runId, baseRunId)) {
         visit(entry.id, messageIndex, path);
         continue;
@@ -200,13 +197,16 @@ function resolvePersistedCommitAcrossDag(params: {
       }
       visit(entry.id, messageIndex + 1, [
         ...path,
-        { appended: false, message: entry.message, messageId: entry.id },
+        {
+          appended: false,
+          message: entry.message,
+          messageId: entry.id,
+          recordTimestamp: entry.timestamp,
+        },
       ]);
     }
   };
 
-  // The pending ledger binds the request hash while each deterministic key
-  // binds tuple + index.
   visit(params.baseLeafId, 0, []);
   if (completedPaths.length > 1) {
     return { kind: "ambiguous" };

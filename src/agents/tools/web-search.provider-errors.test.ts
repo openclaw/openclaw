@@ -18,7 +18,6 @@ vi.mock("../../plugins/bundled-discovery-state.js", () => ({
 vi.mock("../../plugins/web-search-providers.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/web-search-providers.runtime.js")>()),
   resolvePluginWebSearchProviders: () => [provider],
-  resolveRuntimeWebSearchProviders: () => [provider],
 }));
 vi.mock("../../plugins/plugin-registry-contributions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/plugin-registry-contributions.js")>()),

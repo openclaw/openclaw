@@ -156,7 +156,15 @@ export function baseParams(
     blockStreamingEnabled: false,
     resolvedBlockStreamingBreak: "message_end",
     modelState: {
+      allowedModelCatalog: [],
       resolveDefaultThinkingLevel: async () => "medium",
+      resolvePreparedThinkingDefault: async (
+        _selection: unknown,
+        preparedModelProfile: unknown,
+      ) => ({
+        level: "medium",
+        preparedModelProfile,
+      }),
       resolveThinkingCatalog: async () => [],
     } as never,
     provider: "anthropic",
@@ -217,6 +225,10 @@ export function nonReasoningModelState(): Parameters<typeof runPreparedReply>[0]
   return {
     ...createModelSelectionStateFixture({ agentCfg: {}, provider: "openai", model: "chat-latest" }),
     resolveDefaultThinkingLevel: async () => "high",
+    resolvePreparedThinkingDefault: async (_selection, preparedModelProfile) => ({
+      level: "high",
+      preparedModelProfile,
+    }),
     resolveThinkingCatalog: async () => [
       { provider: "openai", id: "chat-latest", name: "Chat Latest", reasoning: false },
     ],

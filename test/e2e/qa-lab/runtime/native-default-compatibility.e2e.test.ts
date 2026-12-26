@@ -18,8 +18,6 @@ import {
   SkillLibraryWireClient,
 } from "./skill-library-wire-fixture.js";
 
-// Release-tier proof: separate real Gateway processes/state/auth/ports, not two
-// in-process Gateway singletons. Provider HTTP is a credential-checking fixture.
 it(
   "keeps ordinary streams, identities and Skills isolated in the one/two user and Gateway matrix",
   { timeout: 240_000 },
@@ -107,7 +105,6 @@ it(
           const baseUrl = await listenNativeProvider(server);
           const instance = await createSkillLibraryWireInstance();
           instances.push(instance);
-          // Drop inherited credentials; retain only fixture state and OS launch inputs.
           const allowed = new Set([
             ...Object.keys(instance.state.envVars),
             ...(
@@ -241,7 +238,6 @@ it(
           await Promise.all(
             indices.map(async (index) => {
               const owner = connections[index]!;
-              // Same agent/session ids and relative Skill paths intentionally recur on both Gateways.
               const key = "agent:" + owner.user + ":compat-" + phase;
               await owner.client.request("sessions.create", {
                 key,

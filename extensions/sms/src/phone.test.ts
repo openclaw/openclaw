@@ -1,4 +1,3 @@
-// Sms tests cover phone plugin behavior.
 import { describe, expect, it } from "vitest";
 import {
   looksLikeSmsPhoneNumber,
@@ -20,5 +19,12 @@ describe("SMS phone normalization", () => {
     expect(looksLikeSmsPhoneNumber("sms: +1 (555) 123-4567")).toBe(true);
     expect(looksLikeSmsPhoneNumber("+01234567")).toBe(false);
     expect(looksLikeSmsPhoneNumber("+1555")).toBe(false);
+  });
+
+  it("keeps alphanumeric sender IDs distinct from phone numbers", () => {
+    expect(normalizeSmsPhoneNumber("555-123-4567")).toBe("+5551234567");
+    expect(normalizeSmsPhoneNumber(" A4520123456 ")).toBe("A4520123456");
+    expect(normalizeSmsPhoneNumber("sms:4712345678A")).toBe("4712345678A");
+    expect(looksLikeSmsPhoneNumber("A4520123456")).toBe(false);
   });
 });

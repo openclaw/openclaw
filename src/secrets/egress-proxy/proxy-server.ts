@@ -204,7 +204,6 @@ function substituteRequest(params: {
     if (!containsSecretSentinel(credentials)) {
       return value;
     }
-    // Buffer's decoder is permissive. Accept only canonical UTF-8 credentials.
     const canonical = bytes.toString("base64");
     if (
       (basic[2].includes("=") ? canonical : canonical.replace(/[=]+$/u, "")) !== basic[2] ||
@@ -233,7 +232,6 @@ function substituteRequest(params: {
   return { target, headers: output, substituted };
 }
 
-/** Starts one authenticated, loopback-only substitution proxy. */
 export async function startSecretEgressProxyServer(params: {
   caDir: string;
   allowedHosts?: readonly string[];
@@ -243,11 +241,6 @@ export async function startSecretEgressProxyServer(params: {
 }): Promise<SecretEgressProxyHandle> {
   const certificates = await createSecretEgressCertificates(params.caDir);
   const { caPem } = certificates;
-  // Adopt the released emSign ECC G3 root removal for PEM consumers too:
-  // https://github.com/rustls/webpki-roots/releases/tag/v%2F1.0.10
-  // Runtime verifier blocks do not survive exporting the effective CA set.
-  // OpenSSL-CA mode omits its store from "default"; retain our bundled trust
-  // baseline while adding configured extra/system CAs when Node exports them.
   const trustedCertificates = [
     caPem,
     ...[...new Set([...getCACertificates("bundled"), ...getCACertificates("default")])].filter(
@@ -258,8 +251,6 @@ export async function startSecretEgressProxyServer(params: {
   ];
   const trustBundlePath = path.join(params.caDir, "trust-bundle.pem");
   fs.writeFileSync(trustBundlePath, trustedCertificates.join("\n"), { mode: 0o644 });
-  // The CA set is immutable for this proxy lifetime. A new proxy owns new trust;
-  // leaf renewal does not change it. Share only parsed CAs across process grants.
   const upstreamTlsOptions = {
     secureContext: createSecureContext({ ca: trustedCertificates }),
     keepAlive: true,
@@ -287,19 +278,14 @@ export async function startSecretEgressProxyServer(params: {
       registered.resources.add(resource);
       resource.once("close", () => registered.resources.delete(resource));
       const wasFlowing = resource instanceof Readable && resource.readableFlowing === true;
-      // A shared revocation can precede its cleanup message. Fence every stream
-      // before its pipe listeners hand another chunk to HTTP, TLS, or a tunnel.
       resource.prependListener("data", () => {
         if (!registered.isActive()) {
           revokeRegistration(registered);
         }
       });
-      // Installing a guard must not drain queued WebSocket frames before pipe().
       if (resource instanceof Readable && !wasFlowing) {
         resource.pause();
       }
-      // Revocation aborts HTTP/TLS streams as well as raw sockets. Their expected
-      // reset errors must stay local instead of becoming uncaught Gateway errors.
       resource.on("error", () => resource.destroy());
     }
     if (!registered.isActive()) {
@@ -366,16 +352,16 @@ export async function startSecretEgressProxyServer(params: {
     base?: URL,
   ): { target: URL; host: string } | undefined => {
     try {
-      const target = new URL(request.url ?? "/", base);
-      // Absolute and network-path targets must not escape a CONNECT origin,
-      // including from a cleartext tunnel into HTTPS secret substitution.
+      const requestTarget = request.url ?? "/";
+      const target = new URL(
+        base && requestTarget.startsWith("/") ? `${base.origin}${requestTarget}` : requestTarget,
+        base,
+      );
       if (base && target.origin !== base.origin) {
         throw new Error("Request target differs from CONNECT origin");
       }
       return { target, host: normalizeHostname(target.hostname) };
     } catch {
-      // URL accepts hostnames our exact-host policy rejects. Both checks must
-      // stay inside refusal handling for direct requests and decrypted tunnels.
       auditUnsubstitutedRequest("unknown", "upstream-error");
       sendHttpRefusal(response, 400);
       request.resume();
@@ -464,8 +450,6 @@ export async function startSecretEgressProxyServer(params: {
     });
   };
 
-  // Requests inside a CONNECT tunnel carry origin-form URLs: the tunnel target is
-  // the destination, never the Host header.
   const tunnelRequestHandler = (
     scheme: "http" | "https",
     target: ConnectTarget,
@@ -499,14 +483,10 @@ export async function startSecretEgressProxyServer(params: {
           const tlsServer = createTlsServer(leaf).on("secureConnection", (socket) => {
             ownResource(registered, socket);
             httpServer.emit("connection", socket);
-            // The HTTP parser now owns the guarded stream; release the handoff pause.
             socket.resume();
           });
           tlsServer.on("tlsClientError", (_error, socket) => socket.destroy());
           return {
-            // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun HTTPS fix ships.
-            // TODO(bun): Remove the split TLS/HTTP endpoint once Bun ships
-            // https://github.com/oven-sh/bun/pull/42594.
             acceptConnection: (socket) => tlsServer.emit("connection", socket),
             close: () => {
               tlsServer.close();
@@ -554,9 +534,6 @@ export async function startSecretEgressProxyServer(params: {
   proxy.on("connection", (socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
-    // The proxy runs inside the Gateway process, so an unhandled socket 'error' would
-    // take the Gateway down. Clients legitimately reset refused tunnels (curl does this
-    // after a 407), so peer resets are expected and must stay local to the socket.
     socket.on("error", () => {
       socket.destroy();
     });
@@ -649,8 +626,6 @@ export async function startSecretEgressProxyServer(params: {
         }
         const tls =
           !isLiteralLoopbackHost(target.hostname) || (await startsWithTlsHandshake(clientSocket));
-        // Sniffing awaits client bytes; authority can end before either handoff.
-        // An empty read means EOF, not plaintext: HTTP cannot adopt an ended peer.
         if (tls === null || !authorization.isActive() || clientSocket.destroyed) {
           clientSocket.destroy();
           return;
@@ -712,8 +687,6 @@ export async function startSecretEgressProxyServer(params: {
         resolveSentinel: params.resolveSentinel ?? resolveSecretSentinel,
         resources: new Set(),
         tlsServers: new Map(),
-        // Node pools by origin. Grant ownership keeps connections and TLS sessions
-        // isolated and lets revocation destroy idle sockets as well as live work.
         upstreamTlsAgent:
           createNodeProxyAgent({
             mode: "env",
@@ -723,10 +696,6 @@ export async function startSecretEgressProxyServer(params: {
         upstreamHttpAgent: createNodeProxyAgent({ mode: "env", protocol: "http" }),
       };
       registrations.add(registered);
-      // Basic is deliberately used because curl and Go net/http derive it from
-      // proxy-URL credentials. Base64 is acceptable here: loopback is the only
-      // listener, the token is process-scoped, and a process that can read it from
-      // this env can already read the sentinels that authorize substitution.
       const token = registered.token.toString("base64url");
       const proxyUrl = `http://${PROXY_AUTH_USERNAME}:${token}@127.0.0.1:${address.port}`;
       return {
@@ -746,8 +715,6 @@ export async function startSecretEgressProxyServer(params: {
         socket.destroy();
       }
       sockets.clear();
-      // The runtime removes the CA directory after stop; let already-started
-      // leaf jobs finish without ever admitting their revoked connections.
       stopPromise = Promise.all([
         new Promise<void>((resolve) => {
           proxy.close(() => resolve());

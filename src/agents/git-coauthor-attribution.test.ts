@@ -178,7 +178,6 @@ it("uses configured proxy credit with GitHub fallback, ignoring arbitrary manual
       },
       { ...stateOptions(), trustedProxyGitCoauthor: true },
     );
-    // Imported addresses never inherit GitHub's default-on consent.
     expect(await readCredit(scope, { config })).toBeUndefined();
     setCredit(profile.id, true);
     expect((await readCredit(scope, { config }))?.logins).toEqual(["credit-precedence"]);
@@ -310,7 +309,6 @@ it("resolves credit from the configured templated session store", async () => {
 it("derives exact bounded trailers only from canonical profile-backed humans", async () => {
   await withSession("coauthors", async (scope, state) => {
     await upsertSessionEntryCore(scope, { sessionId: "coauthors", updatedAt: 1 });
-    // Undefined leaves consent at its default; malformed persisted consent must not publish credit.
     for (const [login, accountId, credit, firstPrompt, repeats] of [
       ["ada", 20, true, 200, 2],
       ["grace", 10, true, 100, 1],
@@ -409,7 +407,6 @@ it("combines historical profile contributions under one verified GitHub account"
       identity: { type: "profile", id: otherProfile.id },
       promptedAt: 80,
     });
-    // A contaminated historical time stays unknown even after profile aliases merge.
     openOpenClawAgentDatabase({ agentId: "main", env: state.env })
       .db.prepare(
         "UPDATE session_participants SET first_prompted_at = NULL, last_prompted_at = NULL WHERE actor_id = ?",

@@ -5,6 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -60,7 +61,6 @@ async function scenario(
   const root = fixtures.makeRoot("worker-stop-");
   const worktreePath = path.join(root, "workspace");
   await fs.mkdir(worktreePath);
-  // Recovery reads real result refs, so this managed-worktree fixture owns its Git root.
   const initialized = await runCommandWithTimeout(["git", "-C", worktreePath, "init", "--quiet"], {
     timeoutMs: 10_000,
   });
@@ -77,7 +77,7 @@ async function scenario(
   const cancelApprovals = vi.fn();
   context.cancelRunBoundApprovals = cancelApprovals;
   const cancellationLoad = createDeferred();
-  const cancellationEntered = createDeferred();
+  const cancellationEntered = createTestCheckpoint();
   const barriers = createGatewayWorkerPlacementReclaimBarriers({
     placements,
     loadSessionRuntime: async () =>
@@ -113,8 +113,6 @@ async function scenario(
     },
   });
   if (staged) {
-    // Exercise the real staged-result producer and real Git ref settlement in this
-    // disposable workspace. No source repository or hand-written Git object is used.
     const originalStartTunnel = harness.environments.startTunnel;
     harness.environments.startTunnel = vi.fn(
       async (...args: Parameters<typeof originalStartTunnel>) => {
@@ -196,8 +194,6 @@ async function scenario(
   if (pendingMove) {
     context.chatRunState.getOrCreate(name + "-running").buffer = "partial before queued Move Stop";
     if (activeController) {
-      // chat.send arms its stopped-reply fallback when the agent run starts; the save reads the
-      // session through the Gateway config, here the fixture's store.
       armTestProducer(
         { ...context, getRuntimeConfig: () => ({ session: { store: storePath } }) } as never,
         name + "-running",
@@ -206,13 +202,12 @@ async function scenario(
     }
   }
   let cancellationRecovery: Promise<void> | undefined;
-  const runningAborted = createDeferred();
+  const runningAborted = createTestCheckpoint();
   if (running?.ok) {
     running.value.activeRunAbort.controller.signal.addEventListener("abort", () => {
       releaseRunningClaim?.();
       releaseRunningClaim = undefined;
       if (cancellationNeedsRecovery) {
-        // Real worker failure completion joins placement recovery before releasing admission.
         cancellationRecovery = coordinated.reconcileActive().finally(() => {
           running.value.cleanupAdmittedRun();
         });
@@ -300,16 +295,14 @@ async function scenario(
     if (blockedInspection) {
       try {
         if (pendingMove) {
-          await awaitGateBeforeSettlement(
-            cancellationEntered.promise,
+          await cancellationEntered.waitBefore(
             reclaim,
             "Stop settled before entering cancellation with inspection held",
           );
           expect(activeController?.input.abortSignal.aborted).toBe(false);
           cancellationLoad.resolve();
         }
-        await awaitGateBeforeSettlement(
-          runningAborted.promise,
+        await runningAborted.waitBefore(
           reclaim,
           "Stop settled before aborting the running chat with inspection held",
         );
@@ -332,8 +325,7 @@ async function scenario(
       }
     }
     if (pendingDispatch) {
-      await awaitGateBeforeSettlement(
-        cancellationEntered.promise,
+      await cancellationEntered.waitBefore(
         reclaim,
         "Stop settled before fencing provisioning ingress",
       );
@@ -352,10 +344,8 @@ async function scenario(
     await moving;
   };
   if (beforeStop) {
-    const mutationEntered = createDeferred();
+    const mutationEntered = createTestCheckpoint();
     const reservationReady = createDeferred();
-    // Only Stop borrows this mutation. Ingress starts outside its async context
-    // so it cannot borrow the owner that is meant to hold it pending.
     const mutation = runSessionMutation({
       scope: storePath,
       identities: [REQUEST.sessionKey, REQUEST.sessionId],
@@ -366,8 +356,7 @@ async function scenario(
         await stop();
       },
     });
-    await awaitGateBeforeSettlement(
-      mutationEntered.promise,
+    await mutationEntered.waitBefore(
       mutation,
       "Lifecycle mutation settled before holding pre-Stop ingress",
     );
@@ -516,7 +505,7 @@ it.each(["missing", "local"] as const)(
     const cancelApprovals = vi.fn();
     context.cancelRunBoundApprovals = cancelApprovals;
     const cancellationLoad = createDeferred();
-    const cancellationEntered = createDeferred();
+    const cancellationEntered = createTestCheckpoint();
     const cancel = vi.fn(async (request: Parameters<typeof cancelGatewayWorkerSessionWork>[1]) => {
       cancellationEntered.resolve();
       await cancellationLoad.promise;
@@ -555,7 +544,7 @@ it.each(["missing", "local"] as const)(
       runId,
       controller,
     );
-    const aborted = createDeferred();
+    const aborted = createTestCheckpoint();
     controller.input.abortSignal.addEventListener("abort", () => {
       releaseControllerClaim();
       admitted.value.cleanupAdmittedRun();
@@ -570,10 +559,8 @@ it.each(["missing", "local"] as const)(
     expect((await placements.getAsync(REQUEST.sessionId))?.state).toBe(
       state === "local" ? "local" : undefined,
     );
-    const mutationEntered = createDeferred();
+    const mutationEntered = createTestCheckpoint();
     const dispatchReady = createDeferred();
-    // Hold ingress with its session owner; unrelated inspection no longer fences dispatch.
-    // Stop borrows this prepare context before it waits for the active RPC to settle.
     const stopping = runSessionMutation({
       scope: storePath,
       identities: [REQUEST.sessionKey, REQUEST.sessionId],
@@ -585,8 +572,7 @@ it.each(["missing", "local"] as const)(
       },
       run: async () => {},
     }).catch(() => undefined);
-    await awaitGateBeforeSettlement(
-      mutationEntered.promise,
+    await mutationEntered.waitBefore(
       stopping,
       "Lifecycle mutation settled before holding queued dispatch",
     );
@@ -602,15 +588,13 @@ it.each(["missing", "local"] as const)(
       });
     dispatchReady.resolve();
     try {
-      await awaitGateBeforeSettlement(
-        cancellationEntered.promise,
+      await cancellationEntered.waitBefore(
         stopping,
         "Stop settled before entering local chat cancellation with inspection held",
       );
       expect(controller.input.abortSignal.aborted).toBe(false);
       cancellationLoad.resolve();
-      await awaitGateBeforeSettlement(
-        aborted.promise,
+      await aborted.waitBefore(
         stopping,
         "Stop settled before aborting local chat with inspection held",
       );

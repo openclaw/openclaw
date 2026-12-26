@@ -27,10 +27,13 @@ const unavailableMentionsCapability = {
 
 const emptySidebarAttentionStore = {
   entries: [],
+  reefReviews: undefined,
   hasFailedAutomation: false,
   refreshOpenClawId: () => undefined,
   activate: () => unavailableMentionsCapability,
   dismiss: () => undefined,
+  isAutomationResultRead: () => true,
+  markAutomationResultRead: () => undefined,
   subscribe: () => () => undefined,
   dispose: () => undefined,
 } satisfies ApplicationContext["sidebarAttention"];

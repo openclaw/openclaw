@@ -29,11 +29,6 @@ export type PreparedConfiguredRuntimeModel = Readonly<{
   model: ProviderRuntimeModel;
 }>;
 
-/**
- * A concrete runtime contract attached to the logical provider/model ref that
- * selects it. Prepared catalog rows retain this fact after runtime-only rows
- * are intentionally omitted from the configured view.
- */
 export type PreparedRuntimeCapabilityModel = PreparedConfiguredRuntimeModel;
 
 export type PreparedModelRuntimeCatalogMode = "live" | "static";
@@ -41,11 +36,9 @@ export type PreparedModelRuntimeCatalogMode = "live" | "static";
 export type PreparedModelCatalogRefreshOptions = {
   refresh?: boolean;
   providerIds?: readonly string[];
-  /** Lifecycle publication renews changed providers; native harnesses wait for demand. */
+  includeNative?: boolean;
   changedOnly?: boolean;
-  /** Replacement may resume declared native scopes, never probe unknown harnesses. */
   requireNativeProviderOwnership?: boolean;
-  /** Await acquisition instead of returning published rows after the foreground deadline. */
   wait?: boolean;
 };
 
@@ -75,79 +68,58 @@ export type PreparedModelRuntimePluginGeneration = Readonly<{
   mediaCapabilityProviders?: ReturnType<typeof prepareMediaCapabilityProviders>;
   mediaCapabilityProviderSource?: PreparedMediaCapabilityProviderSource;
   preparedStaticProviderCatalog?: PreparedProviderStaticCatalog;
-  /** Captured static rows; cleared when catalog discovery expands the provider registry. */
   providerStaticModels?: readonly ProviderRuntimeModel[];
   inlineProviderModels: readonly InlineModelEntry[];
   configuredCatalogEntries: readonly ModelCatalogEntry[];
   pluginRegistry?: PluginRegistry;
   inboundPluginRegistry?: PluginRegistry;
-  /** Immutable artifact choice for every registry reuse in this generation. */
   preferBuiltPluginArtifacts?: boolean;
 }>;
 
 export type PreparedModelRuntimeSnapshot = Omit<PublishedModelCatalogOwnerCandidate, "authStore"> &
   Readonly<{
     inheritedAuthDir?: string;
-    /** Run-prepared repository root; null means discovery completed without a match. */
     repoRoot?: string | null;
-    /** Stable identity derived from repoRoot; null means the run is outside a repository. */
     projectKey?: string | null;
-    /** Session active project set, ordered most-recent first; empty before run binding. */
     activeProjectKeys: readonly string[];
     messageToolCatalog?: PreparedMessageToolCatalog;
     mediaCapabilityProviders?: ReturnType<typeof prepareMediaCapabilityProviders>;
-    /** Borrows an inspected source; raw prepared hosts retain their existing external ownership. */
     acquireMediaCapabilityProviders?: () => PreparedMediaCapabilityProviderAcquisition;
     allowGatewaySubagentBinding: boolean;
-    /** Reads accepted inventory without scheduling discovery or expiry renewal. */
     readFullModelCatalog?: () => ModelCatalogSnapshot | undefined;
-    /** Explicit provider-scoped native discovery still running on this catalog owner. */
     readPendingScopedNativeRefresh?: () => readonly string[] | undefined;
-    /** Admission facts travel with run projections; never reread live inventory for a started turn. */
     capturedModelCatalog?: Readonly<{
       admitted: ModelCatalogSnapshot;
       published: ModelCatalogSnapshot;
     }>;
-    /** Inventory demand may renew expired providers without waiting or replacing saved rows. */
     refreshExpiredModelCatalog?: () => void;
-    /** Rechecks native CLI login availability without refreshing provider inventory. */
     recheckNativeLogin?: (options?: { force?: boolean }) => void | Promise<void>;
-    /** Reads validated executable rows from this owner's accepted provider publication. */
     readPublishedModels?: () => ReadonlyMap<string, readonly Model[]> | undefined;
-    /** Builds this generation's full control-plane catalog without replacing turn facts. */
     loadFullModelCatalog?: (
       options?: PreparedModelCatalogRefreshOptions,
     ) => Promise<ModelCatalogSnapshot>;
-    /** Acquires native inventory on demand, or just the runtime selected for execution. */
     loadNativeModelCatalog?: (
       selection?: PreparedNativeModelSelection,
     ) => Promise<ModelCatalogSnapshot>;
-    /** Full static models for configured refs, resolved once at the lifecycle boundary. */
     configuredRuntimeModels: readonly PreparedConfiguredRuntimeModel[];
-    /** Configured fallback health routes, normalized once in the owning plugin generation. */
     fallbackRateLimitModels?: ReadonlyMap<string, Model | undefined>;
-    /** Exact logical IDs precede static equivalence within this policy generation. */
     findConfiguredRuntimeModel: (
       provider: string,
       modelId: string,
     ) => ProviderRuntimeModel | undefined;
-    /** Supported aliases for this immutable turn generation, separate from catalog metadata. */
     configuredModelAliases?: readonly Readonly<{
       alias: string;
       provider: string;
       model: string;
     }>[];
-    /** Inline provider projection prepared once for all resolutions owned by this snapshot. */
     inlineProviderModels: readonly InlineModelEntry[];
     createStores: (
       publishedModels?: ReadonlyMap<string, readonly Model[]>,
       selectedModel?: { provider: string; modelId: string },
     ) => PreparedModelRuntimeStores;
-    /** Bounded metadata shared by runs; replacing the model/auth generation drops the memo. */
     routeModelResolutionMemo?: Map<string, Promise<Model>>;
   }>;
 
-/** Closed Gateway turn facts published atomically for one configured agent. */
 export type PreparedReplyDispatchRuntime = Readonly<{
   agentId: string;
   agentDir: string;
@@ -172,15 +144,12 @@ export type PreparedModelRuntimeInput = {
   workspaceDir?: string;
   preserveWorkspaceDirOnRefresh?: boolean;
   readOnly?: boolean;
-  /** Load the exact runtime plugin generation for an isolated executable probe. */
   loadRuntimePlugins?: boolean;
-  /** Prompt-only inference selects providers/harnesses without agent capabilities. */
   runtimePluginPurpose?: RuntimePluginLoadPurpose;
   skipCredentials?: boolean;
   env?: NodeJS.ProcessEnv;
   allowGatewaySubagentBinding?: boolean;
   runtimePluginSelections?: readonly AgentHarnessPluginSelection[];
-  /** Admission binding independent of the shared model/discovery cache identity. */
   readPolicyConfig?: () => OpenClawConfig;
   config: OpenClawConfig;
 };
@@ -195,33 +164,35 @@ export type PreparedModelRuntimeLease = Readonly<{
 export type PreparedModelRuntimeLeaseOptions = {
   retainIdleRunOwner?: boolean;
   catalogMode?: PreparedModelRuntimeCatalogMode;
-  pluginGeneration?: PreparedModelRuntimePluginGeneration;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   abortSignal?: AbortSignal;
-  /**
-   * A plugin-runtime refresh continuation already ran tools on
-   * the previous generation, so it waits for every pending reload to settle
-   * instead of failing after the usual three publication gates.
-   */
   waitForReplacementPublication?: boolean;
-  /** Pure planning against admitted facts; requested selections remain explicit and additive. */
   deriveRuntimePluginSelections?: (context: {
     config: OpenClawConfig;
     metadataSnapshot: PluginMetadataSnapshot;
   }) => readonly AgentHarnessPluginSelection[];
-};
+} & (
+  | {
+      /** Admitted generation: the lease never leaves it. */
+      pluginGeneration?: PreparedModelRuntimePluginGeneration;
+      selectedPluginGeneration?: never;
+    }
+  | {
+      pluginGeneration?: never;
+      /** Captured before execution; a superseded selection re-admits on the current generation. */
+      selectedPluginGeneration?: PreparedModelRuntimePluginGeneration;
+    }
+);
 
 export type PreparedModelRuntimePublicationOptions = {
   force?: boolean;
   provenance?: PreparedModelRuntimeOwner["provenance"];
   catalogMode?: PreparedModelRuntimeCatalogMode;
-  /** Discovery deadline for this publication only; omitted publications retain the short default. */
   providerDiscoveryTimeoutMs?: number;
 };
 
 export type PreparedModelRuntimeRefreshOptions = {
   gatewayLifecycle?: boolean;
-  /** Startup may serve settled agents while the remaining publication continues. */
   startup?: boolean;
   defaultWorkspaceDir?: string;
   catalogMode?: PreparedModelRuntimeCatalogMode;
@@ -229,12 +200,11 @@ export type PreparedModelRuntimeRefreshOptions = {
   allowGatewaySubagentBinding?: boolean;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   isPublicationCurrent?: () => boolean;
-  /** Lifecycle callers may join a newer refresh after their own publication is superseded. */
   joinSupersedingPublication?: boolean;
-  /** Restricts replacement to configured owners whose normalized agent id is present. */
+  retryRetiredPluginGeneration?: boolean;
   agentIds?: ReadonlySet<string>;
-  /** Auth-only config publications rebuild credentials without replacing plugin capabilities. */
   preservePluginGenerations?: boolean;
+  retainNativeInventory?: boolean;
 };
 
 export type PreparedModelRuntimeBuildStats = Readonly<{
@@ -266,18 +236,14 @@ export type PreparedModelCatalogProviderFacts = {
   source: string;
   credentials: string;
   expiresAt?: number;
-  /** Consecutive failed discoveries; their backed-off retry deadline is `expiresAt`. */
   discoveryFailures?: number;
-  /** Rows carried from another plugin generation; visible until this generation reacquires them. */
   provisional?: true;
   legacyAcquired?: boolean;
 };
 
 export type PreparedModelCatalogInventory = {
   catalog: ModelCatalogSnapshot;
-  /** Acquired scopes stay live-owned even when replacement auth discards their rows. */
   acquiredProviderIds?: ReadonlySet<string>;
-  /** An unscoped provider acquisition completed; retained across provider-local refreshes. */
   fullProviderDiscovery?: true;
   runtimeModels: ReadonlyMap<string, readonly Model[]>;
   key: string;
@@ -295,7 +261,6 @@ export type PreparedModelCatalogAttempt = {
     pluginFingerprint: string;
     credentials: Readonly<AuthStorageData>;
   };
-  /** Undefined records a failure before an individual provider scope starts. */
   failedProviders: Record<PreparedModelCatalogAcquisitionKind, Set<string | undefined>>;
 };
 
@@ -307,16 +272,12 @@ export type PreparedModelRuntimeOwner = {
   provenance: "configured" | "standalone" | "explicit" | "run" | "ephemeral";
   generation: number;
   generationRetirement?: AbortController;
-  /** First-build auth events need replay only once this owner has begun reading credentials. */
   authCaptureStarted?: boolean;
   needsRefresh: boolean;
   catalogStale: boolean;
-  /** Completed discovery facts; runtime capability projection belongs to each generation. */
   catalogInventory?: PreparedModelCatalogInventory;
-  /** Source-bound attempt status, including failure before any inventory was published. */
   catalogAttempt?: PreparedModelCatalogAttempt;
   refreshError?: Error;
-  /** Demand may recheck a failed publication; scheduled demand gets one attempt. */
   catalogRecovery?: {
     error: Error;
     scheduledAttempted: boolean;
@@ -324,11 +285,9 @@ export type PreparedModelRuntimeOwner = {
     replacementGateId?: PreparedModelRuntimeReplacementGateId;
     pending?: Promise<void>;
   };
-  /** The configured publication owner recovers when an idle Gateway lender retires. */
   onPluginGenerationRetired?: () => void;
   snapshot?: PreparedModelRuntimeSnapshot;
   pluginGeneration?: PreparedModelRuntimePluginGeneration;
-  /** Explicit generation admitted for the current publication, when known. */
   pendingPluginGeneration?: PreparedModelRuntimePluginGeneration;
   pending?: Promise<PreparedModelRuntimeSnapshot>;
   buildCompletion?: Promise<void>;

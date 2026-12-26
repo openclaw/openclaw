@@ -179,8 +179,6 @@ function resolveRelevantSetupAutoEnablePluginIds(
   return [...pluginIds]
     .filter((pluginId) => {
       const plugin = registry.plugins.find((record) => record.id === pluginId);
-      // Bundled channels can still need channels.<id>.enabled. An already enabled
-      // external setup candidate can only repair the allowlist or displace another owner.
       return (
         policy.entries[pluginId]?.enabled !== true ||
         needsPluginAllowlistRepair(cfg, policy, pluginId) ||
@@ -200,7 +198,6 @@ export function hasSetupAutoEnableRelevantConfig(cfg: OpenClawConfig): boolean {
   );
 }
 
-/** Prepare only the setup owners whose probes can affect auto-enable selection. */
 export async function preparePluginAutoEnableSetup(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

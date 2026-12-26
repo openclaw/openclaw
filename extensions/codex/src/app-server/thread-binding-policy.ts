@@ -1,5 +1,16 @@
+import {
+  createExactToolMatcher,
+  type ToolGrantOptions,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerConnectionClass } from "./config-contracts.js";
 import { normalizeCodexDynamicToolName } from "./dynamic-tool-profile.js";
+import {
+  DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
+  listCodexThreadModels,
+  type CodexAppServerModel,
+} from "./models.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import type {
   CodexPluginThreadConfigProvider,
@@ -17,15 +28,59 @@ export function shouldRotateCodexAppServerBindingForRuntime(params: {
   return params.connectionClass === "remote" || Boolean(params.binding);
 }
 
-type CodexGpt56MultiAgentVersion = "v1" | "v2";
+type CodexMultiAgentVersion = NonNullable<CodexAppServerModel["multiAgentVersion"]>;
+type CodexMultiAgentVersions = ReadonlyMap<string, CodexMultiAgentVersion>;
 
-export function resolveCodexGpt56MultiAgentVersion(
-  modelRef: string | undefined,
-): CodexGpt56MultiAgentVersion | undefined {
-  let modelId = modelRef?.trim().toLowerCase();
-  if (!modelId) {
-    return undefined;
+const multiAgentVersionSnapshots = new WeakMap<
+  CodexAppServerClient,
+  Promise<CodexMultiAgentVersions>
+>();
+
+async function loadCodexMultiAgentVersions(
+  client: CodexAppServerClient,
+  signal: AbortSignal | undefined,
+): Promise<CodexMultiAgentVersions> {
+  const { models } = await listCodexThreadModels(
+    client,
+    <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
+      client.request<T>(method, requestParams, {
+        signal,
+        timeoutMs: DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
+      }),
+    signal,
+  );
+  const versions = new Map<string, CodexMultiAgentVersion>();
+  for (const model of models) {
+    if (model.multiAgentVersion) {
+      versions.set(model.id.toLowerCase(), model.multiAgentVersion);
+      versions.set(model.model.toLowerCase(), model.multiAgentVersion);
+    }
   }
+  return versions;
+}
+
+async function readCodexMultiAgentVersions(
+  client: CodexAppServerClient,
+  signal: AbortSignal | undefined,
+): Promise<CodexMultiAgentVersions> {
+  let lookup = multiAgentVersionSnapshots.get(client);
+  if (!lookup) {
+    lookup = loadCodexMultiAgentVersions(client, signal);
+    multiAgentVersionSnapshots.set(client, lookup);
+  }
+  try {
+    return await lookup;
+  } catch {
+    if (multiAgentVersionSnapshots.get(client) === lookup) {
+      multiAgentVersionSnapshots.delete(client);
+    }
+    signal?.throwIfAborted();
+    return new Map();
+  }
+}
+
+function resolveCodexMultiAgentVersion(versions: CodexMultiAgentVersions, modelRef: string) {
+  let modelId = modelRef.trim().toLowerCase();
   const slashIndex = modelId.indexOf("/");
   if (slashIndex > 0) {
     const provider = modelId.slice(0, slashIndex);
@@ -34,18 +89,27 @@ export function resolveCodexGpt56MultiAgentVersion(
     }
     modelId = modelId.slice(slashIndex + 1);
   }
-  if (modelId === "gpt-5.6-sol" || modelId === "gpt-5.6-terra") {
-    return "v2";
-  }
-  return modelId === "gpt-5.6-luna" ? "v1" : undefined;
+  return versions.get(modelId);
 }
 
-export function shouldRotateCodexGpt56MultiAgentBinding(params: {
-  bindingModel?: string;
+export async function shouldRotateCodexMultiAgentBinding(params: {
+  client: CodexAppServerClient;
+  signal: AbortSignal | undefined;
+  binding: CodexAppServerThreadBinding;
   requestedModel: string;
-}): boolean {
-  const bindingVersion = resolveCodexGpt56MultiAgentVersion(params.bindingModel);
-  const requestedVersion = resolveCodexGpt56MultiAgentVersion(params.requestedModel);
+  observeModels?: undefined;
+}): Promise<boolean> {
+  const bindingModel = params.binding.model;
+  if (
+    !bindingModel ||
+    bindingModel === params.requestedModel ||
+    params.binding.connectionScope === "supervision"
+  ) {
+    return false;
+  }
+  const versions = await readCodexMultiAgentVersions(params.client, params.signal);
+  const bindingVersion = resolveCodexMultiAgentVersion(versions, bindingModel);
+  const requestedVersion = resolveCodexMultiAgentVersion(versions, params.requestedModel);
   return Boolean(bindingVersion && requestedVersion && bindingVersion !== requestedVersion);
 }
 
@@ -70,10 +134,14 @@ export function isTransientWebSearchRestriction(
   if (params.persistentWebSearchAllowed !== undefined) {
     return params.persistentWebSearchAllowed;
   }
-  if (params.params.toolsAllow === undefined) {
+  const { exactToolGrant, toolsAllow: names }: ToolGrantOptions = params.params;
+  if (exactToolGrant) {
+    return !createExactToolMatcher(exactToolGrant)("web_search");
+  }
+  if (names === undefined) {
     return false;
   }
-  return !params.params.toolsAllow.some((name) => {
+  return !names.some((name) => {
     const normalized = normalizeCodexDynamicToolName(name);
     return normalized === "*" || normalized === "web_search";
   });

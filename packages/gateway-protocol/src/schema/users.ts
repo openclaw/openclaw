@@ -1,4 +1,3 @@
-// Gateway Protocol schemas for durable user profiles and email aliases.
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import {
@@ -68,11 +67,8 @@ export const UserProfileSchema = closedObject({
   createdAt: Type.Integer({ minimum: 0 }),
   updatedAt: Type.Integer({ minimum: 0 }),
   emails: Type.Array(NonEmptyString),
-  // Display primary only; null does not disable profile-wide consent or host-selected credit.
   githubIdentity: Type.Union([UserProfileGitHubIdentitySchema, Type.Null()]),
-  // users.self only: verified GitHub credit for the configured host, independent of supplied pairs/consent.
   gitCoauthorAvailable: Type.Optional(Type.Boolean()),
-  // users.self only: public-GitHub credit details; never an Enterprise commit address.
   gitCoauthorIdentity: Type.Optional(
     closedObject({
       name: Type.String({ minLength: 1, maxLength: 256 }),
@@ -82,11 +78,11 @@ export const UserProfileSchema = closedObject({
   hasAvatar: Type.Boolean(),
   role: Type.Optional(UserProfileRoleSchema),
   effectiveRole: Type.Optional(UserProfileRoleSchema),
-  /** Presentation from the effective policy; absent when no named policy is available. */
   isGuest: Type.Optional(Type.Boolean()),
   roleSource: Type.Optional(
     Type.Union([Type.Literal("assigned"), Type.Literal("githubLogin"), Type.Literal("default")]),
   ),
+  invitePending: Type.Optional(Type.Literal(true)),
 });
 
 export const UsersListParamsSchema = closedObject({
@@ -110,7 +106,6 @@ export const UsersListResultSchema = closedObject({
   ),
 });
 
-// The profile and relative path are derived from the authenticated connection.
 export const UsersPersonalFileGetParamsSchema = closedObject({ agentId: NonEmptyString });
 export const UsersPersonalFileSetParamsSchema = closedObject({
   agentId: NonEmptyString,
@@ -131,13 +126,23 @@ export type UsersPersonalFileGetResult = Static<typeof UsersPersonalFileGetResul
 export type UsersPersonalFileSetResult = Static<typeof UsersPersonalFileSetResultSchema>;
 
 export const UsersSelfParamsSchema = closedObject({});
-export const UsersSelfResultSchema = closedObject({ profile: UserProfileSchema });
+export const UsersSelfResultSchema = closedObject({
+  profile: closedObject({
+    ...UserProfileSchema.properties,
+    ssoEmail: Type.Optional(Type.String({ minLength: 1, maxLength: 254 })),
+  }),
+});
 
 export const UsersLinkEmailParamsSchema = closedObject({
   email: Type.String({ minLength: 1, maxLength: 320 }),
   targetProfileId: UserProfileIdSchema,
 });
 export const UsersLinkEmailResultSchema = closedObject({ profile: UserProfileSchema });
+
+export const UsersCreateParamsSchema = closedObject({
+  displayName: Type.String({ maxLength: 256, pattern: "\\S" }),
+});
+export const UsersCreateResultSchema = closedObject({ profileId: UserProfileIdSchema });
 
 export const UsersMergeParamsSchema = closedObject({
   sourceProfileId: UserProfileIdSchema,
@@ -331,7 +336,6 @@ export const UsersPrefsGetResultSchema = Type.Union([
 ]);
 export const UsersPrefsSetParamsSchema = closedObject({
   entries: UserPreferenceSetEntriesSchema,
-  // JSON null expects an absent key, matching the null-as-removal write contract.
   expectedEntries: Type.Optional(UserPreferenceSetEntriesSchema),
 });
 export const UsersPrefsSetResultSchema = Type.Union([
@@ -353,8 +357,11 @@ export type UsersListParams = Static<typeof UsersListParamsSchema>;
 export type UsersListResult = Static<typeof UsersListResultSchema>;
 export type UsersSelfParams = Static<typeof UsersSelfParamsSchema>;
 export type UsersSelfResult = Static<typeof UsersSelfResultSchema>;
+export type UsersSelfProfile = UsersSelfResult["profile"];
 export type UsersLinkEmailParams = Static<typeof UsersLinkEmailParamsSchema>;
 export type UsersLinkEmailResult = Static<typeof UsersLinkEmailResultSchema>;
+export type UsersCreateParams = Static<typeof UsersCreateParamsSchema>;
+export type UsersCreateResult = Static<typeof UsersCreateResultSchema>;
 export type UsersMergeParams = Static<typeof UsersMergeParamsSchema>;
 export type UsersMergeResult = Static<typeof UsersMergeResultSchema>;
 export type UsersLinkChannelIdentityParams = Static<typeof UsersLinkChannelIdentityParamsSchema>;
@@ -430,8 +437,12 @@ export const UsersGitHubAuthorizeCancelParamsSchema = closedObject({
 });
 export const UsersGitHubAuthorizeCancelResultSchema = closedObject({ cancelled: Type.Boolean() });
 export const UsersGitHubDisconnectParamsSchema = closedObject({});
+export const UsersGitHubPublishingPreferenceParamsSchema = closedObject({
+  allowConversationalPublishing: Type.Boolean(),
+});
 export const UsersGitHubDisconnectResultSchema = closedObject({ disconnected: Type.Literal(true) });
 export const PersonalGitHubStatusSchema = closedObject({
+  allowConversationalPublishing: Type.Optional(Type.Boolean()),
   stale: Type.Optional(Type.Boolean()),
   state: Type.Union([
     Type.Literal("connected"),
@@ -470,13 +481,11 @@ export type UsersGitHubStatusResult = Static<typeof UsersGitHubStatusResultSchem
 export type UsersGitHubAuthorizeStartResult = Static<typeof UsersGitHubAuthorizeStartResultSchema>;
 export type UsersGitHubAuthorizePollResult = Static<typeof UsersGitHubAuthorizePollResultSchema>;
 
-// Self-service proof never accepts a target profile or a claimed provider user ID.
 const ChannelIdentityTarget = {
   channelId: Type.String({ minLength: 1, maxLength: 64 }),
   accountId: Type.String({ minLength: 1, maxLength: 128 }),
 };
 export const UsersChannelIdentityParamsSchema = Type.Union([
-  // Without a channel, status covers every configured channel.
   closedObject({
     action: Type.Literal("status"),
     channelId: Type.Optional(ChannelIdentityTarget.channelId),
@@ -499,7 +508,6 @@ export const UsersChannelIdentityParamsSchema = Type.Union([
     requestId: NonEmptyString,
   }),
   closedObject({ action: Type.Literal("disconnect"), ...ChannelIdentityTarget }),
-  // A short-lived code the member sends to the bot in a direct message.
   closedObject({ action: Type.Literal("code"), ...ChannelIdentityTarget }),
 ]);
 export const UsersChannelIdentityResultSchema = closedObject({
@@ -518,7 +526,7 @@ export const UsersChannelIdentityResultSchema = closedObject({
         accountId: NonEmptyString,
         available: Type.Boolean(),
         senderIds: Type.Array(NonEmptyString),
-        /** Linked senders notifications cannot reach, with the reason shown to the person. */
+        roleDmAccess: Type.Optional(Type.Boolean()),
         unreachable: Type.Optional(
           Type.Array(closedObject({ senderId: NonEmptyString, reason: NonEmptyString })),
         ),

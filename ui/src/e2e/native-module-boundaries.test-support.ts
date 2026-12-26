@@ -63,7 +63,6 @@ export function defineNativeModuleBoundaryTests(
 
       held.release();
       await expect.poll(() => element.evaluate((node) => node.matches(":defined"))).toBe(true);
-      // Registered-drawer focus and Escape are owned by native-nav-sidebar-toggle.e2e.test.ts.
       expect(errors).toEqual([]);
     });
 
@@ -85,7 +84,7 @@ export function defineNativeModuleBoundaryTests(
         .elementHandle();
       expect(attention).not.toBeNull();
       const inbox = page.locator("openclaw-app-sidebar .sidebar-issues-button");
-      const dialog = page.getByRole("dialog", { name: "Inbox" });
+      const dialog = page.getByRole("dialog", { name: "Notifications" });
       await inbox.click();
       const moduleUrl = await held.request;
       expect(await dialog.count()).toBe(0);
@@ -94,7 +93,6 @@ export function defineNativeModuleBoundaryTests(
           const parent = element.parentNode!;
           const next = element.nextSibling;
           element.remove();
-          // Cross the bridge's move-preserving turn before reconnecting.
           await Promise.resolve();
           parent.insertBefore(element, next);
         });
@@ -103,23 +101,19 @@ export function defineNativeModuleBoundaryTests(
       } else if (action === "Escape") {
         await page.keyboard.press("Escape");
       } else {
-        await page
-          .locator("openclaw-app-sidebar")
-          .getByRole("button", { name: "Collapse sidebar", exact: true })
-          .click();
+        const toggleNativeSidebar = () =>
+          page.evaluate(() => {
+            window.dispatchEvent(new CustomEvent("openclaw:native-toggle-sidebar"));
+          });
+        await toggleNativeSidebar();
         await expect.poll(() => page.locator(".sidebar-shell").isVisible()).toBe(false);
-        // The native event does not generate an outside pointer that could
-        // accidentally dismiss an Inbox resurrected by the old import.
-        await page.evaluate(() => {
-          window.dispatchEvent(new CustomEvent("openclaw:native-toggle-sidebar"));
-        });
+        await toggleNativeSidebar();
         await expect.poll(() => page.locator(".sidebar-shell").isVisible()).toBe(true);
         if (action === "replacement open") {
           await inbox.click();
         }
       }
       held.release();
-      // Keep the import native: Vitest rewrites imports inside serialized callbacks.
       await page.evaluate(`import(${JSON.stringify(moduleUrl)}).then(() => undefined)`);
       await attention!.evaluate(
         (element) => (element as HTMLElement & { updateComplete: Promise<boolean> }).updateComplete,
@@ -145,11 +139,10 @@ export function defineNativeModuleBoundaryTests(
       const collapse = sidebar.getByRole("button", { name: "Collapse sidebar", exact: true });
       const tooltip = sidebar.locator("openclaw-sidebar-collapse-toggle openclaw-tooltip");
       const inbox = sidebar.locator(".sidebar-issues-button");
-      const dialog = page.getByRole("dialog", { name: "Inbox" });
+      const dialog = page.getByRole("dialog", { name: "Notifications" });
       await page.clock.install();
       await collapse.hover();
       await held.request;
-      // Release the cold renderer inside the rich tooltip's pointer-leave grace period.
       await pauseVirtualClock(page);
       await inbox.click();
       await expect
@@ -173,7 +166,6 @@ export function defineNativeModuleBoundaryTests(
       );
 
       await page.keyboard.press("ControlOrMeta+K");
-      // The loading dialog is replaced during handoff; measure the full palette.
       const palette = page.locator("openclaw-command-palette .cmd-palette");
       const paletteDialog = page.locator("openclaw-command-palette openclaw-modal-dialog.palette");
       await palette.locator(".cmd-palette__input:not([disabled])").waitFor({ state: "visible" });
@@ -194,7 +186,6 @@ export function defineNativeModuleBoundaryTests(
       const hoverCard = sidebar.locator("openclaw-sidebar-build-chip openclaw-tooltip");
       const surface = hoverCard.locator(".tooltip-surface[popover]");
       await surface.waitFor({ state: "attached" });
-      // Pause native motion before releasing the first-use renderer.
       await surface.evaluate((element) => {
         (element as HTMLElement).style.animationPlayState = "paused";
       });

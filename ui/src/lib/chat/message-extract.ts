@@ -4,9 +4,12 @@ import { stripInternalRuntimeContext } from "../../../../src/agents/internal-run
 import { stripUserEnvelopeForDisplay } from "../../../../src/auto-reply/reply/user-envelope-display.js";
 import { projectImportedMessageForDisplay } from "../../../../src/chat/session-catalog-display.js";
 import { projectChatWorkContextForDisplay } from "../../../../src/chat/work-context.js";
-import { readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
+import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
 import { stripEnvelope } from "../../../../src/shared/chat-envelope.js";
-import { extractAssistantPhaseText } from "../../../../src/shared/chat-message-content.js";
+import {
+  extractAssistantPhaseText,
+  isAssistantTextContentBlockType,
+} from "../../../../src/shared/chat-message-content.js";
 import { stripAssistantMessageText } from "./assistant-message-text.ts";
 
 export const isInlineImageSource = (source: string | undefined): source is string =>
@@ -15,13 +18,34 @@ export const isInlineImageSource = (source: string | undefined): source is strin
 const textCache = new WeakMap<object, string | null>();
 const thinkingCache = new WeakMap<object, string | null>();
 
+function isFallbackTextBlock(value: unknown) {
+  const block = asOptionalRecord(value);
+  return block?.openclawFallback === true && isAssistantTextContentBlockType(block.type);
+}
+
+export function projectChatMessageForDisplay(message: unknown) {
+  const projected = projectChatWorkContextForDisplay(projectImportedMessageForDisplay(message));
+  const entry = asOptionalRecord(projected);
+  const content = entry?.content;
+  if (
+    entry?.role !== "assistant" ||
+    !Array.isArray(content) ||
+    !content.some(isFallbackTextBlock)
+  ) {
+    return projected;
+  }
+  return {
+    ...entry,
+    content: content.filter((block) => !isFallbackTextBlock(block)),
+    text: undefined,
+  };
+}
+
 export function extractText(message: unknown): string | null {
-  // Chat events may carry no message at all (tool-only or heartbeat finals);
-  // a nullish message means "no text", never a crash.
   if (message == null) {
     return null;
   }
-  const projected = projectChatWorkContextForDisplay(projectImportedMessageForDisplay(message));
+  const projected = projectChatMessageForDisplay(message);
   const m = projected as Record<string, unknown>;
   const role = typeof m.role === "string" ? m.role : "";
   const raw =
@@ -122,6 +146,9 @@ export function readTranscriptMediaEntries(message: unknown) {
             path,
             mediaType: fact.contentType ?? fact.kind,
             fileName: fact.fileName,
+            ...(isRecordedAudioFact(fact)
+              ? { nativeAudio: true, audioCaption: fact.audioCaption }
+              : {}),
             ...(fact.origin ? { origin: fact.origin } : {}),
             ...(fact.sizeBytes !== undefined ? { sizeBytes: fact.sizeBytes } : {}),
             ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}),
@@ -133,7 +160,6 @@ export function readTranscriptMediaEntries(message: unknown) {
   });
 }
 
-/** True for user rows with no text and no media facts; such rows hide from history. */
 export function isEmptyUserTextOnlyMessage(message: unknown): boolean {
   if (!message || typeof message !== "object") {
     return false;

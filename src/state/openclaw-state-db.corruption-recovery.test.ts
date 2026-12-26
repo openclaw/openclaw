@@ -4,6 +4,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import { truncateSqliteWal } from "../infra/sqlite-wal-checkpoint.js";
 import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamation.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { withOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-readonly.js";
@@ -17,7 +18,6 @@ import {
 type StateDbTestDatabase = Pick<OpenClawStateKyselyDatabase, "diagnostic_events">;
 
 const PROBE_SCOPE = "corruption-recovery-test";
-// Incident page: the b-tree leaf replaced page 1's SQLite header (NOTADB).
 const CORRUPT_PAGE_HEADER = Uint8Array.from([0x0a, 0x04, 0xc7, 0x00, 0xcb, 0x01, 0xb9, 0x00]);
 const tempStateDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -63,7 +63,6 @@ function prepareCorruptedCachedDatabase(env: NodeJS.ProcessEnv) {
   insertProbeEvent(env, "before-corruption");
   expect(readProbeEventKeys(poisoned)).toEqual(["before-corruption"]);
 
-  // Bump the change counter and checkpoint: force rereading page 1 and a complete snapshot.
   const { DatabaseSync } = requireNodeSqlite();
   {
     using second = new DatabaseSync(databasePath);
@@ -71,7 +70,8 @@ function prepareCorruptedCachedDatabase(env: NodeJS.ProcessEnv) {
       `INSERT INTO diagnostic_events (scope, event_key, payload_json, created_at)
        VALUES ('${PROBE_SCOPE}', 'second-connection', '{}', 2)`,
     );
-    second.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    // Corrupt only the main page. The cached writer still owns the sidecars.
+    truncateSqliteWal(second, databasePath);
   }
   const healthySnapshot = fs.readFileSync(databasePath);
   const page = Buffer.alloc(4096);
@@ -83,9 +83,6 @@ function prepareCorruptedCachedDatabase(env: NodeJS.ProcessEnv) {
   } finally {
     fs.closeSync(handle);
   }
-  // Remove cached WAL page 1 so the corrupt main file is actually read.
-  fs.rmSync(`${databasePath}-wal`, { force: true });
-  fs.rmSync(`${databasePath}-shm`, { force: true });
   return { databasePath, healthySnapshot, poisoned };
 }
 
@@ -172,6 +169,7 @@ it.each(["write", "Kysely read", "raw read-only"])("recovers after a corrupt %s"
     }),
   );
   expect(cachedAt(databasePath)).toBeUndefined();
+  expect(poisoned.db.isOpen).toBe(false);
   fs.writeFileSync(databasePath, healthySnapshot);
   const reopened = openOpenClawStateDatabase({ env });
   expect(reopened).not.toBe(poisoned);

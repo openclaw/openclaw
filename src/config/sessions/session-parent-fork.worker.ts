@@ -20,8 +20,10 @@ import {
   resolveLifecyclePrimaryEntry,
   writeSessionEntry,
 } from "./session-accessor.sqlite-entry-store.js";
+import { decideSqliteParentForkFromTail } from "./session-accessor.sqlite-parent-fork-tail.worker.js";
 import {
   buildForkedChildTranscriptEvents,
+  hasCommittedParentFork,
   estimateParentForkPromptTokens,
   planParentForkDecision,
   resolveParentForkLimitDecision,
@@ -38,14 +40,21 @@ import {
   formatLegacySqliteSessionMarkerForScope,
   type ResolvedSqliteScope,
 } from "./session-accessor.sqlite-scope.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
+import { ensureTranscriptSessionRoot } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
-import { preserveSqliteSameKeySessionRolloverLineage } from "./session-entry-lineage.js";
+import {
+  buildSessionForkSource,
+  preserveSqliteSameKeySessionRolloverLineage,
+} from "./session-entry-lineage.js";
 import { transferSessionEntryWorkerCandidate } from "./session-entry-patch.worker.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "./session-entry-projection.js";
 import type {
   ParentForkCandidate,
   ParentForkCommit,
   ParentForkEntryParams,
   ParentForkEntryPreparation,
+  SessionForkOperations,
 } from "./session-parent-fork.types.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
@@ -67,10 +76,13 @@ export function prepareParentForkEntry(
 }
 
 export function readParentForkSource(
-  input: { sessionId: string; forkFrom?: "last-completed" },
+  input: SessionForkOperations["session.parentFork.source"]["input"],
   { open }: Pick<AgentWorkerOperationContext, "open">,
 ) {
   const database = open();
+  if (input.decideFor) {
+    return decideSqliteParentForkFromTail(database, input.decideFor, input) ?? null;
+  }
   return resolveParentForkSourceTranscript(
     loadTranscriptEventsFromDatabase(database, input.sessionId),
     input.forkFrom,
@@ -220,13 +232,18 @@ function forkSessionEntryInTransaction(
   const freshParent = prepared.parentEntry;
   const freshBase = prepared.base;
   assertModelSelectionUnlocked(freshParent, MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
-  const source = planSqliteParentForkSource(writeDatabase, freshParent.sessionId);
-  const decision = planParentForkDecision(
-    freshParent,
-    estimateParentForkPromptTokens(source, (event) =>
-      hydrateSqliteParentForkEvent(writeDatabase, freshParent.sessionId, event),
-    ),
-  );
+  const tailDecision = decideSqliteParentForkFromTail(writeDatabase, freshParent);
+  const source = tailDecision
+    ? undefined
+    : planSqliteParentForkSource(writeDatabase, freshParent.sessionId);
+  const decision =
+    tailDecision ??
+    planParentForkDecision(
+      freshParent,
+      estimateParentForkPromptTokens(source ?? null, (event) =>
+        hydrateSqliteParentForkEvent(writeDatabase, freshParent.sessionId, event),
+      ),
+    );
   if (decision.status === "skip") {
     return { skip: { decision, base: freshBase, parentEntry: freshParent } };
   }
@@ -244,14 +261,15 @@ function forkSessionEntryInTransaction(
   }
   const forkIdentityPatch: Partial<InternalSessionEntry> = {
     ...patch,
-    forkSource: {
+    forkSource: buildSessionForkSource({
       sessionKey: parentTarget.canonicalKey,
-      sessionId: freshParent.sessionId,
-    },
+      entry: freshParent,
+    }),
     forkedFromParent: true,
     lifecycleRunId: undefined,
     lastRunId: undefined,
     sessionId: fork.transcript.sessionId,
+    ...SESSION_RUN_USAGE_CLEAR_PATCH,
     totalTokens: undefined,
     totalTokensFresh: false,
     totalTokensVersion: undefined,
@@ -266,7 +284,6 @@ function forkSessionEntryInTransaction(
     mergeSessionEntry(freshBase, forkIdentityPatch),
     {
       previousEntry: freshBase,
-      // The child may have received an explicit sharing choice while preparation awaited.
       preserveVisibility,
     },
   );
@@ -299,19 +316,6 @@ function forkSqliteParentTranscriptInTransaction(
   if (!params.parentEntry.sessionId) {
     return { status: "missing-parent" };
   }
-  const source =
-    params.source === undefined
-      ? planSqliteParentForkSource(database, params.parentEntry.sessionId, params.forkFrom)
-      : params.source;
-  if (!source) {
-    return { status: "failed" };
-  }
-  const readEvent = (event: Parameters<typeof hydrateSqliteParentForkEvent>[2]) =>
-    hydrateSqliteParentForkEvent(database, params.parentEntry.sessionId, event);
-  const limitDecision = resolveParentForkLimitDecision(params, source, readEvent);
-  if (limitDecision) {
-    return { status: "too-large", decision: limitDecision };
-  }
   const sessionId = params.targetSessionId ?? randomUUID();
   const targetScope = {
     ...resolved,
@@ -325,6 +329,30 @@ function forkSqliteParentTranscriptInTransaction(
       sessionId: params.parentEntry.sessionId,
       sessionKey: normalizeStoreSessionKey(params.parentSessionKey),
     });
+  const transcript = { sessionFile: targetScope.sessionKey, sessionId };
+  if (
+    params.targetSessionId &&
+    hasCommittedParentFork(readTranscriptEventAtSeqInTransaction(database, sessionId, 0)?.event, {
+      id: sessionId,
+      parentSession: parentSessionFile,
+    })
+  ) {
+    ensureTranscriptSessionRoot(database, targetScope, Date.now());
+    return { status: "created", transcript };
+  }
+  const source =
+    params.source === undefined
+      ? planSqliteParentForkSource(database, params.parentEntry.sessionId, params.forkFrom)
+      : params.source;
+  if (!source) {
+    return { status: "failed" };
+  }
+  const readEvent = (event: Parameters<typeof hydrateSqliteParentForkEvent>[2]) =>
+    hydrateSqliteParentForkEvent(database, params.parentEntry.sessionId, event);
+  const limitDecision = resolveParentForkLimitDecision(params, source, readEvent);
+  if (limitDecision) {
+    return { status: "too-large", decision: limitDecision };
+  }
   appendTranscriptEventsInTransaction(
     database,
     targetScope,
@@ -338,11 +366,5 @@ function forkSqliteParentTranscriptInTransaction(
       }
     })(),
   );
-  return {
-    status: "created",
-    transcript: {
-      sessionFile: targetScope.sessionKey,
-      sessionId,
-    },
-  };
+  return { status: "created", transcript };
 }

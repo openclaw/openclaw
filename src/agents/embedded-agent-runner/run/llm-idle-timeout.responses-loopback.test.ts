@@ -5,13 +5,10 @@ import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
 import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports";
 import type { DiagnosticsChannel } from "undici";
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+import { withinTest } from "../../../../test/helpers/promise.js";
 import { createSessionControllerWatchdog } from "../../../sessions/session-controller.watchdog.js";
 import { reserveTestPortListener } from "../../../test-utils/port-claims.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import "../../../llm/ai-transport-host.js";
 import { resolveFailoverReasonFromError } from "../../failover-error.js";
 import type { StreamFn } from "../../runtime/index.js";
@@ -29,8 +26,6 @@ const delta = (text: string) => ({
   delta: text,
 });
 
-// Real HTTP, fetch, SDK parsing, reducer and watchdog; only the
-// provider's wire frames are scripted. No credentials or external endpoint.
 describe("Responses watchdog through the loopback transport", () => {
   it.for([
     ["bookkeeping", bookkeeping, 29, 60_000, false],
@@ -46,7 +41,7 @@ describe("Responses watchdog through the loopback transport", () => {
     async ([activity, payload, frameCount, idleMs, completes], { signal }) => {
       let requests = 0;
       let exercising = false;
-      const responseReady = createDeferred<ServerResponse>();
+      const responseReady = createTestCheckpoint<ServerResponse>();
       const send = (response: ServerResponse, frame: object) => {
         response.write(`data: ${JSON.stringify(frame)}\n\n`);
       };
@@ -126,8 +121,6 @@ describe("Responses watchdog through the loopback transport", () => {
       let settleStream: (() => Promise<void>) | undefined;
       const within = <T>(promise: Promise<T>) => withinTest(promise, signal);
       try {
-        // Qualify lazy provider startup separately: this proof measures an
-        // accepted response's progress deadline, not cold module preparation.
         const warmup = await within(
           Promise.resolve(
             base(
@@ -170,7 +163,7 @@ describe("Responses watchdog through the loopback transport", () => {
           return stream.result();
         };
         activeWatchdog.start();
-        const retryScheduled = createDeferred();
+        const retryScheduled = createTestCheckpoint();
         const retryController = createRetryController({
           runParams: { abortSignal: runAbort.signal },
           runtime: { modelId: model.id },
@@ -187,7 +180,6 @@ describe("Responses watchdog through the loopback transport", () => {
               reason: activity === "output limit" ? "output_limit" : "timeout",
               onRetry: async () => {
                 retryScheduled.resolve();
-                // Cross a watchdog tick before retry admission, as cleanup/status work can.
                 if (activity === "output limit") {
                   await new Promise((resolve) => {
                     setTimeout(resolve, 1_100);
@@ -207,30 +199,20 @@ describe("Responses watchdog through the loopback transport", () => {
           await recovered.catch(() => undefined);
         };
         const waitForReceipt = async (marker: string) => {
-          const gate = createDeferred();
+          const gate = createTestCheckpoint();
           pendingReceipt = { marker, resolve: gate.resolve };
           if (received.includes(marker)) {
             gate.resolve();
           }
-          await within(
-            awaitGateBeforeSettlement(
-              gate.promise,
-              consuming,
-              "stream settled before body receipt",
-            ),
-          );
-          // Body receipt precedes reducer processing; drain real I/O and its
-          // cooperative yield before advancing the controlled watchdog clock.
+          await within(gate.waitBefore(consuming, "stream settled before body receipt"));
           await setImmediate();
           await vi.advanceTimersByTimeAsync(0);
         };
         const response = await within(
-          awaitGateBeforeSettlement(responseReady.promise, consuming, "stream settled before HTTP"),
+          responseReady.waitBefore(consuming, "stream settled before HTTP"),
         );
         await waitForReceipt('"output_index":0');
         if (activity === "repeated snapshot") {
-          // The first completed snapshot is progress; only unchanged repeats
-          // must leave the established progress deadline untouched.
           send(response, { ...snapshot, sequence_number: 0 });
           await waitForReceipt('"sequence_number":0}');
         }
@@ -290,18 +272,12 @@ describe("Responses watchdog through the loopback transport", () => {
             expect(response.writableEnded).toBe(false);
           }
           await within(
-            awaitGateBeforeSettlement(
-              retryScheduled.promise,
-              recovered,
-              "stream settled before retry admission",
-            ),
+            retryScheduled.waitBefore(recovered, "stream settled before retry admission"),
           );
           await vi.advanceTimersByTimeAsync(3_000);
           expect(stop).not.toHaveBeenCalled();
           expect(retryController.transientRetryCount).toBe(1);
         }
-        // The controlled deadline and retry admission are proven. Restore real
-        // scheduling for ordinary HTTP completion and SDK cooperative yields.
         activeWatchdog.close();
         await vi.advanceTimersByTimeAsync(1);
         vi.useRealTimers();

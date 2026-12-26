@@ -14,7 +14,6 @@ it("reads complete lifecycle fences in one statement and observes foreign commit
   const database = new DatabaseSync(filename);
   const peer = new DatabaseSync(filename);
   try {
-    // Orphan children are intentional: deletion must still compare them without an owner window.
     database.exec(`
       PRAGMA journal_mode = WAL;
       CREATE TABLE session_windows (

@@ -410,7 +410,6 @@ it("probes a new server while holding state ownership for its launch", async () 
   const owned: boolean[] = [];
   setCreateSessionMcpRuntimeOverride((params) =>
     probeRuntime(params, "cli-probe-custody", async () => {
-      // Docker launches require this custody; a probe outside it fails before connecting.
       owned.push(captureGatewayStateOwner(resolveOpenClawStateSqlitePath()) !== undefined);
       return catalog({ docs: { serverName: "docs", launchSummary: "node", toolCount: 0 } });
     }),
@@ -430,6 +429,8 @@ it.each`
   ${["configure", "--approval", "approve", "--exclude", "write_*"]} | ${{ ...filteredServer, codex: { ...filteredServer.codex, defaultToolsApprovalMode: "approve" }, toolFilter: { include: ["old_*"], exclude: ["write_*"] } }}
   ${["tools", "--clear"]}                                           | ${{ command: process.execPath, codex: filteredServer.codex }}
   ${["configure", "--clear-tools"]}                                 | ${{ command: process.execPath, codex: filteredServer.codex }}
+  ${["configure", "--clear-tools", "--include", "read_*"]}          | ${{ ...filteredServer, toolFilter: { include: ["read_*"] } }}
+  ${["tools", "--clear", "--exclude", "write_*"]}                   | ${{ ...filteredServer, toolFilter: { exclude: ["write_*"] } }}
 `(
   "updates MCP controls with $args without replacing sibling metadata",
   async ({ args, expected }: { args: [string, ...string[]]; expected: object }) => {
@@ -486,21 +487,24 @@ it("rejects hexadecimal MCP timeout options before writing configuration", async
   });
 });
 
+async function createProbeAdder() {
+  const serverPath = path.join(workspaceDir, "probe-server.mjs");
+  await writeProbeMcpServer(serverPath);
+  return (name: string, mode: string, extra: Record<string, string> = {}) =>
+    addServer(name, {
+      "--command": process.execPath,
+      "--arg": serverPath,
+      "--env": `MCP_MODE=${mode}`,
+      ...extra,
+    });
+}
+
+// A timed-out child can retain offline state ownership until process exit. Give it its own home.
 it(
   "requires initialize to finish within the configured probe timeout before saving",
   { timeout: 10_000 },
   async () => {
-    const serverPath = path.join(workspaceDir, "probe-server.mjs");
-
-    await writeProbeMcpServer(serverPath);
-    const addProbe = (name: string, mode: string, extra: Record<string, string> = {}) =>
-      addServer(name, {
-        "--command": process.execPath,
-        "--arg": serverPath,
-        "--env": `MCP_MODE=${mode}`,
-        ...extra,
-      });
-
+    const addProbe = await createProbeAdder();
     const startedAt = performance.now();
     await expect(
       addProbe("hung", "hang-start", { "--connect-timeout": "0.2" }),
@@ -513,16 +517,19 @@ it(
       'MCP server "hung" timed out: did not complete initialize within 0.2s',
     );
     await expect(fs.readFile(configPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-
-    await addProbe("ok", "normal");
-    expect(lastLogLine()).toBe(`Saved MCP server "ok" to ${configPath}.`);
-
-    await expect(addProbe("crash", "crash")).rejects.toMatchObject({ code: 1 });
-
-    const saved: Record<string, unknown> = await readJson("list");
-    expect(Object.keys(saved)).toEqual(["ok"]);
   },
 );
+
+it("saves only the MCP server that initialized successfully", async () => {
+  const addProbe = await createProbeAdder();
+  await addProbe("ok", "normal");
+  expect(lastLogLine()).toBe(`Saved MCP server "ok" to ${configPath}.`);
+
+  await expect(addProbe("crash", "crash")).rejects.toMatchObject({ code: 1 });
+
+  const saved: Record<string, unknown> = await readJson("list");
+  expect(Object.keys(saved)).toEqual(["ok"]);
+});
 
 it("explains only disabled servers and overrides while preserving JSON output", async () => {
   await writeMcpServers({
@@ -794,7 +801,6 @@ it("reports omitted enabled servers while accepting omitted disabled servers", a
   expect(JSON.parse(lastLogLine())).toMatchObject({ servers: {}, diagnostics: [] });
   expect(lastErrorLine()).toBe(`MCP check did not connect to "incomplete" in ${configPath}.`);
   expect(process.exitCode).toBe(1);
-  // The next probe represents a new CLI invocation, not a continuation of its failed status.
   process.exitCode = invocationExitCode;
 
   await writeMcpServers({
@@ -863,6 +869,43 @@ it("fails when removing an unknown MCP server", async () => {
     "unset",
     "missing",
   );
+});
+
+it("prints one JSON object when unsetting a server with --json", async () => {
+  await setServer({ command: "node", args: ["server.mjs"] });
+  mockLog.mockClear();
+  await mcp("unset", "docs", "--json");
+  expect(JSON.parse(lastLogLine())).toEqual({
+    ok: true,
+    name: "docs",
+    path: configPath,
+    removed: true,
+  });
+  expect(await readJson("list")).not.toHaveProperty("docs");
+});
+
+it("reports the trimmed stored name when unsetting a padded name with --json", async () => {
+  await setServer({ command: "node", args: ["server.mjs"] }, "docs");
+  mockLog.mockClear();
+  await mcp("unset", "  docs  ", "--json");
+  expect(JSON.parse(lastLogLine())).toEqual({
+    ok: true,
+    name: "docs",
+    path: configPath,
+    removed: true,
+  });
+  expect(await readJson("list")).not.toHaveProperty("docs");
+});
+
+it("routes unset --json failures to the JSON envelope", async () => {
+  const failure = await readJsonFailure("unset", "missing");
+  expect(failure).toMatchObject({
+    ok: false,
+    error: {
+      type: "cli_error",
+      message: `No MCP server named "missing" in ${configPath}. Run openclaw mcp list to see configured servers.`,
+    },
+  });
 });
 
 it("starts the channel bridge with parsed serve options", async () => {

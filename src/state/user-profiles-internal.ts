@@ -18,7 +18,10 @@ import { userProfileDisplayName } from "../shared/user-profile-display-name.js";
 import { tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import { stageUserProfileEmailBindingChange } from "./user-profile-events.js";
 import type { UserProfileMutationContext } from "./user-profile-mutation.js";
-import { openClawIdProfileProvider } from "./user-profile-openclaw-id.types.js";
+import {
+  openClawIdInvitePlaceholderProvider,
+  openClawIdProfileProvider,
+} from "./user-profile-openclaw-id.types.js";
 import type {
   UserProfileAvatar,
   UserProfileAvatarInspection,
@@ -41,15 +44,11 @@ import type {
 export type UserProfileRow = UserProfilesDatabase["user_profiles"];
 export type UserProfileMetadataRow = Omit<UserProfileRow, "avatar">;
 
-/** Presentation only: sign-in aliases are not necessarily email addresses. */
 export function isUserProfileEmailAddress(alias: string): boolean {
   return /^[^\s@/:]+@[^\s@/:]+$/u.test(alias);
 }
 
-/** Older profiles inferred their name from an issuer-qualified proxy subject. */
 export function userProfileEditableDisplayName(name: string | null | undefined): string | null {
-  // A deliberately chosen name with this same opaque shape is also hidden; the
-  // saved name and authentication binding remain intact and can be edited.
   return name && !/^https?:\/\/\S+#\S+$/iu.test(name.trim()) ? name : null;
 }
 
@@ -123,10 +122,10 @@ export function projectUserProfileListItem(
       .toSorted((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right))),
     githubIdentity: row.githubIdentity ? { ...row.githubIdentity } : null,
     hasAvatar: row.has_avatar === 1,
+    ...(row.invitePlaceholder ? { invitePending: true as const } : {}),
   };
 }
 
-// Selection metadata is immutable and carries no database handle or profile state.
 export const userProfileAvatarPresence = expressionBuilder<UserProfilesDatabase, "user_profiles">()(
   "avatar",
   "is not",
@@ -158,7 +157,6 @@ export function selectUserProfileEmails(db: EngineConnection, profileId: string)
   ).rows.map(({ email }) => email);
 }
 
-/** Keep each exact binding and its profile's email projection in the same committed update. */
 export function applyUserProfileEmailBinding(
   bindings: UserProfileEmailBindingIndex,
   email: string,
@@ -189,7 +187,6 @@ export function applyUserProfileEmailBinding(
   return previous?.profileId;
 }
 
-/** A binding survives same-owner refreshes; an actual transfer starts a new lifetime. */
 export function setUserProfileEmailBinding(
   db: EngineConnection,
   email: string,
@@ -213,6 +210,8 @@ export function setUserProfileEmailBinding(
     stageUserProfileEmailBindingChange(db, email, { email, profileId, bindingId });
   }
 }
+
+export const CHANNEL_IDENTITY_PROVIDER = "channel.identity";
 
 export const userProfileDisplaySelection = [
   "id",
@@ -257,19 +256,52 @@ export function selectProfileDisplayEntries(db: EngineConnection, ids?: string[]
             )
             .as("has_openclaw_id_identity")
         : eb.val(0).as("has_openclaw_id_identity"),
+    )
+    .select((eb) =>
+      tableExists(db, "user_profile_identities")
+        ? eb
+            .exists(
+              eb
+                .selectFrom("user_profile_identities")
+                .select("profile_id")
+                .where("provider", "not in", [
+                  openClawIdProfileProvider,
+                  openClawIdInvitePlaceholderProvider,
+                  CHANNEL_IDENTITY_PROVIDER,
+                ])
+                .whereRef("profile_id", "=", "user_profiles.id"),
+            )
+            .as("has_other_identity")
+        : eb.val(0).as("has_other_identity"),
+    )
+    .select((eb) =>
+      tableExists(db, "user_profile_identities")
+        ? eb
+            .exists(
+              eb
+                .selectFrom("user_profile_identities")
+                .select("profile_id")
+                .where("provider", "=", openClawIdInvitePlaceholderProvider)
+                .whereRef("profile_id", "=", "user_profiles.id"),
+            )
+            .as("invite_placeholder")
+        : eb.val(0).as("invite_placeholder"),
     );
   const rows = executeSqliteQuerySync(db, ids ? query.where("id", "in", ids) : query).rows;
-  // Worker transfer removes SQLite rows' null prototype; compare plain descriptors on both sides.
   return rows.map(
     ({
       gateway_owner_created_at,
       has_openclaw_id_identity,
+      has_other_identity,
+      invite_placeholder,
       ...row
     }): [string, ProfileDisplayRow] => [
       row.id,
       {
         ...row,
         ...(has_openclaw_id_identity ? { hasOpenClawIdIdentity: true } : {}),
+        ...(has_other_identity ? { hasOtherIdentity: true } : {}),
+        ...(invite_placeholder ? { invitePlaceholder: true } : {}),
         ...(gateway_owner_created_at == null
           ? {}
           : { gatewayOwnerCreatedAt: gateway_owner_created_at }),
@@ -305,8 +337,6 @@ function readResolvedUserProfile<T extends Pick<UserProfileRow, "merged_into">>(
   if (!profile?.merged_into) {
     return profile;
   }
-  // Merge writers repoint aliases and existing tombstones, so durable profile
-  // references need exactly one hop to reach the canonical row.
   return read(profile.merged_into) ?? profile;
 }
 
@@ -321,7 +351,6 @@ export function selectResolvedUserProfileById(
   );
 }
 
-// Reuse compilation only; every authority check binds and reads current rows.
 const metadataReader = createSqliteQueryCache((db: EngineConnection) =>
   prepareSqliteQueryTakeFirstSync<string, UserProfileMetadataRow>(db, (parameter) =>
     userProfilesDb(db)
@@ -329,7 +358,6 @@ const metadataReader = createSqliteQueryCache((db: EngineConnection) =>
       .select((eb) => [
         "id",
         "display_name",
-        // PostgreSQL enforces bytea; SQLite must preserve conversion errors for damaged rows.
         isPostgresSqlConnection(db)
           ? eb.val(null).as("avatar")
           : eb
@@ -354,7 +382,6 @@ const metadataReader = createSqliteQueryCache((db: EngineConnection) =>
   ),
 );
 
-/** Keep native row validation while omitting avatar payloads from metadata reads. */
 export function selectResolvedUserProfileMetadataById(
   db: EngineConnection,
   profileId: string,
@@ -498,10 +525,10 @@ export function projectUserProfileDisplay(
         ? `${profile.avatar_sha256}-${avatarMime.slice("image/".length)}`
         : String(profile.updated_at),
     hasAvatar: profile.has_avatar === 1,
+    ...(profile.invitePlaceholder ? { invitePending: true as const } : {}),
   };
 }
 
-/** Prefix references navigate display rows; they never select an authentication identity. */
 export function matchUserProfileReference(
   reference: string,
   exact: string | undefined,
@@ -525,7 +552,6 @@ export function resolveCatalogProfile(rows: Map<string, ProfileDisplayRow>, id: 
   return rows.get(raw?.merged_into ?? id) ?? raw;
 }
 
-/** Project exact identity facts from the catalogue owner's current rows. */
 export function projectCatalogUserProfileIdentity(
   resident: Map<string, ProfileDisplayRow>,
   profileId: string,
@@ -548,7 +574,6 @@ export function projectCatalogUserProfileIdentity(
   );
 }
 
-/** Verified GitHub identity facts of one catalog row; a row without them exposes neither field. */
 export function projectUserProfileGitHubFacts(
   row: Pick<ProfileDisplayRow, "githubAccountIds" | "enterpriseGitHubAccounts"> | undefined,
 ) {
@@ -562,7 +587,6 @@ export function projectUserProfileGitHubFacts(
   };
 }
 
-/** Bind a canonical account and its original email lifetimes to the retained catalog owner. */
 export function bindPreparedUserProfileIdentity(
   profileId: string,
   catalog: {
@@ -647,6 +671,7 @@ export function bindPreparedUserProfileIdentity(
           emails: [...(bindings.emailsByProfile.get(profileId) ?? [])].toSorted(),
           ...projectUserProfileGitHubFacts(rows.get(profileId)),
           ...(rows.get(profileId)?.hasOpenClawIdIdentity ? { hasOpenClawIdIdentity: true } : {}),
+          ...(rows.get(profileId)?.hasOtherIdentity ? { hasOtherIdentity: true } : {}),
           assignedRole: profile.assignedRole,
           githubLogin: profile.githubLogin,
         },

@@ -114,7 +114,6 @@ function attachBoltMemberIngress(params: {
     groupPolicy: "open",
     useAccessGroups: false,
   });
-  // This Bolt retry fixture starts after policy resolution, with the explicit policy above.
   ctx.readRuntimeContext = async () => ctx;
   registerSlackMemberEvents({ ctx });
   return { ingress, receive };
@@ -189,7 +188,6 @@ describe("Slack durable ingress", () => {
         : expect(receiving).resolves.toBeUndefined();
       try {
         await ackStarted.promise;
-        // Slack must be able to retry until its event is safely stored.
         expect((await queue.listPending()).map((row) => row.id)).toContain("Ev-ack-order");
         expect(processEvent).not.toHaveBeenCalled();
 
@@ -248,8 +246,6 @@ describe("Slack durable ingress", () => {
             },
           }),
         );
-        // The original claim can outlive the pre-adoption watchdog without
-        // restarting the duplicate or letting a channel migration overtake it.
         await delay(160);
         expect(starts).toEqual(["Ev-independent"]);
         expect(processEvent).toHaveBeenCalledTimes(2);
@@ -294,7 +290,6 @@ describe("Slack durable ingress", () => {
           throw new Error("Durable ingress always supplies its cancellation signal.");
         }
         retrySignal = signal;
-        // A newly admitted owner must still be covered while routing stalls.
         await new Promise<void>((resolve) => {
           signal.addEventListener("abort", () => resolve(), { once: true });
         });

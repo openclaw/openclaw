@@ -12,7 +12,6 @@ export type DiscordRealtimePlayerRequest = {
   onError: (error: unknown) => void;
 };
 
-/** One physical player serves every speaker lane in the room. */
 export class DiscordRealtimePlayer {
   private current: DiscordRealtimePlayerRequest | undefined;
   private queue: DiscordRealtimePlayerRequest[] = [];
@@ -34,8 +33,6 @@ export class DiscordRealtimePlayer {
 
   constructor(private readonly player: AudioPlayer) {
     const stop = player.stop.bind(player);
-    // Commit natural retirement before SDK padding, or keep the resource open
-    // until already admitted main-to-worker PCM commands have arrived.
     player.stop = (force) => {
       const request = this.current;
       if (request && !force && !request.onRetiring()) {
@@ -61,7 +58,6 @@ export class DiscordRealtimePlayer {
       return false;
     }
     const state = this.player.state;
-    // Once padding starts, the SDK cannot read new PCM even before it emits Idle.
     return (
       state.status !== loadDiscordVoiceSdk().AudioPlayerStatus.Idle &&
       state.resource.silenceRemaining >= 0
@@ -74,8 +70,6 @@ export class DiscordRealtimePlayer {
       this.drain();
       return;
     }
-    // stop(true) emits Idle synchronously. Retire ownership before stopping so
-    // that event cannot complete a replacement or another lane's queued answer.
     this.current = undefined;
     this.transition(() => this.player.stop(true));
   }
@@ -91,7 +85,6 @@ export class DiscordRealtimePlayer {
     this.player.stop(true);
   }
 
-  /** Prevent retiring one lane from granting playback to a sibling that is also retiring. */
   transition(action: () => void): void {
     const wasChanging = this.changing;
     this.changing = true;

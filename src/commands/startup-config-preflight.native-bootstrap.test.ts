@@ -160,7 +160,6 @@ it("admits the recoverable config before migrating native credentials", async ()
         gateway: true,
         observe: false,
         validateStartupConfig: (snapshot) => {
-          // Recovery discards the clobbered source's environment before credential writes.
           expect(process.env.CREDENTIAL_RECOVERY_SOURCE_PROBE).toBeUndefined();
           const errors = getGatewayStartGuardErrors({
             configExists: snapshot.exists,
@@ -199,16 +198,12 @@ it("admits the recoverable config before migrating native credentials", async ()
   );
 });
 
-/** Hold state custody from another process, as a concurrent CLI or Doctor would. */
 async function holdForeignStateOwner(
   databasePath: string,
   holder: "schema-lease" | "offline-maintenance",
   signal: AbortSignal,
 ) {
   const ownerUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.gatewayStateOwner);
-  // A schema lease is the transient custody any state CLI takes (e.g. `gateway status`
-  // loading the device identity). The process root is the record Doctor's
-  // maintenance lock persists through acquireGatewayLock.
   const acquire =
     holder === "schema-lease"
       ? `acquireStateDatabaseSchemaLease(${JSON.stringify(databasePath)})`
@@ -258,7 +253,6 @@ it.each(["schema-lease", "offline-maintenance"] as const)(
       const ready = runStartupConfigPreflight({
         gateway: true,
         observe: false,
-        // The second preparation runs after read admission, right before native bootstrap.
         beforeStatePreparation: async () => {
           if (++preparations === 2) {
             foreignOwner = (await holdForeignStateOwner(databasePath, holder, stop.signal)).exited;
@@ -274,6 +268,41 @@ it.each(["schema-lease", "offline-maintenance"] as const)(
         }
         expect(foreignOwner).toBeDefined();
       } finally {
+        stop.abort();
+        await foreignOwner;
+        await closeOpenClawStateDatabaseAsync();
+      }
+    });
+  },
+);
+
+it.each(["fresh", "existing"] as const)(
+  "waits for a foreign schema lease before reading webhook completion on a %s profile",
+  async (profile) => {
+    await withOpenClawTestState({ label: "gateway-webhook-completion-lease" }, async (state) => {
+      await state.writeConfig({ gateway: { mode: "local" }, plugins: { enabled: false } });
+      const databasePath = state.statePath("state", "openclaw.sqlite");
+      if (profile === "existing") {
+        openOpenClawStateDatabase({ env: state.env });
+        await closeOpenClawStateDatabaseAsync();
+      }
+      const stop = new AbortController();
+      let foreignOwner: Promise<unknown> | undefined;
+      const pins = await import("./doctor/shared/legacy-webhook-pins.js");
+      const read = pins.readWebhookCompletion;
+      const spy = vi
+        .spyOn(pins, "readWebhookCompletion")
+        .mockImplementationOnce(async (...args) => {
+          const owner = await holdForeignStateOwner(databasePath, "schema-lease", stop.signal);
+          foreignOwner = owner.exited;
+          return read(...args);
+        });
+      try {
+        const ready = await runStartupConfigPreflight({ gateway: true, observe: false });
+        expect(ready.snapshot.valid).toBe(true);
+        expect(foreignOwner).toBeDefined();
+      } finally {
+        spy.mockRestore();
         stop.abort();
         await foreignOwner;
         await closeOpenClawStateDatabaseAsync();
@@ -316,7 +345,6 @@ it.each([
           if (request.command.type === "machineState.read" && request.command.input.key === key) {
             dispatches += 1;
             if (boundary === "after parent admission" && dispatches === 1) {
-              // Host admission passed; the real worker still has to admit its native read.
               foreignOwner = (await holdForeignStateOwner(databasePath, holder, stop.signal))
                 .exited;
             }
@@ -336,8 +364,6 @@ it.each([
           }).readConfigFileSnapshot(),
         };
       });
-      // The webhook pin read occurs later; exercise parent admission inside the parallel
-      // full-config callback instead, using the same real read worker.
       const ready =
         boundary === "before parent admission"
           ? readAdmittedConfigSnapshot({ env: state.env, readSnapshot })
@@ -347,7 +373,6 @@ it.each([
       } else if (boundary === "before parent admission") {
         await expect(ready).rejects.toBeInstanceOf(StateDatabaseOfflineMaintenanceError);
       } else {
-        // Ordinary worker errors preserve their name/message, not their prototype.
         await expect(ready).rejects.toMatchObject({
           name: "StateDatabaseAccessError",
           message: expect.stringContaining(databasePath),

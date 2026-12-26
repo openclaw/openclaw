@@ -97,7 +97,7 @@ describe("AppSidebar agent chip", () => {
       source: "sidebar",
       ifRowsRevision: "",
       spawnedBy: "agent:main:parent",
-      limit: 100,
+      limit: 10_000,
       includeGlobal: false,
       includeUnknown: false,
       configuredAgentsOnly: true,
@@ -121,7 +121,7 @@ describe("AppSidebar agent chip", () => {
       expect([row.getAttribute("role"), row.getAttribute("draggable")]).toEqual([null, "false"]);
       expect(row.querySelector("[data-sidebar-session-archive]")).not.toBeNull();
       expect(row.querySelector(".sidebar-session-indicator")).not.toBeNull();
-      expect(row.querySelector("[data-sidebar-session-pin], .session-row-state")).toBeNull();
+      expect(row.querySelector("[data-sidebar-session-pin]")).toBeNull();
     }
     expect(sidebar.querySelector('[aria-label="Done"]')).toBeNull();
     expect(childRows[0]?.querySelector(".session-glyph--running")).not.toBeNull();

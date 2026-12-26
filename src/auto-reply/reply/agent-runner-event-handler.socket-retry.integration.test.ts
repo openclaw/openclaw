@@ -87,7 +87,7 @@ it("shows a fixed retry headline when the model connection drops mid-request", a
               },
             },
           },
-          plugins: { slots: { memory: "none" } },
+          plugins: { enabled: false, slots: { memory: "none" } },
           skills: { load: { watch: false } },
           tools: { deny: ["*"] },
         };
@@ -117,7 +117,7 @@ it("shows a fixed retry headline when the model connection drops mid-request", a
           sourceRepliesAreToolOnly: false,
           provider: "mock",
           model: "fixture",
-          notifyUserAboutCompaction: false,
+          compactionNotices: { enabled: false },
           onCompactionCompleted: () => 0,
           messageToolDeliveryState: { toolCallIds: new Set(), completed: false },
         });

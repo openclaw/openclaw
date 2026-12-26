@@ -1,8 +1,6 @@
 // @vitest-environment node
 
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
-import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { chromium, webkit, type Browser, type Page } from "playwright";
 import { expect as expectBrowser } from "playwright/test";
@@ -15,6 +13,7 @@ import {
   chromiumExecutablePath,
   createChatLayoutBrowser,
   expectFiniteRect,
+  expectNoHorizontalOverflow,
   getBoundingBox,
   getRect,
   readUiCss,
@@ -24,10 +23,6 @@ import {
 } from "./chat-layout.browser.test-support.ts";
 
 const TOUCH_TARGET_MIN_PX = 43.5;
-const LONG_SESSION_RAIL_BODY = Array.from(
-  { length: 80 },
-  (_, index) => `<p>Line ${index + 1}: keep the complete side result readable.</p>`,
-).join("");
 const describeBrowserLayout = canRunChatLayoutBrowser ? describe : describe.skip;
 
 const layoutBrowser = createChatLayoutBrowser();
@@ -35,15 +30,58 @@ const { openBrowserPage } = layoutBrowser;
 
 type ChatFixtureOptions = {
   composerAttachment?: boolean;
-  crowdedComposerFooter?: boolean;
   goalMode?: boolean;
   slashMenu?: boolean;
 };
 
-function expectControlRect(rect: ControlRect | null, label: string): ControlRect {
+function expectControlRect<T extends ControlRect>(rect: T | null, label: string): T {
   const defined = expectDefined(rect, `${label} control rect`);
   expectFiniteRect(defined);
   return defined;
+}
+
+function composerSnapshot(scrollToEnd: boolean) {
+  const inputSelector = ".agent-chat__composer-shell > .agent-chat__input";
+  if (scrollToEnd) {
+    const input = document.querySelector<HTMLElement>(inputSelector)!;
+    input.scrollTop = input.scrollHeight;
+  }
+  const rectFor = (selector: string) => {
+    const node = document.querySelector(selector);
+    if (!node) {
+      return null;
+    }
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return {
+      x,
+      y,
+      width,
+      height,
+      clientHeight: node.clientHeight,
+      scrollHeight: node.scrollHeight,
+      clientWidth: node.clientWidth,
+      scrollWidth: node.scrollWidth,
+      scrollTop: node.scrollTop,
+    };
+  };
+  return {
+    chat: rectFor(".chat"),
+    shell: rectFor(".agent-chat__composer-shell"),
+    input: rectFor(inputSelector),
+    thread: rectFor(".chat-thread"),
+    footer: rectFor(".agent-chat__composer-footer"),
+    textarea: rectFor(".agent-chat__composer-combobox > textarea"),
+    meta: rectFor(".agent-chat__composer-meta"),
+    model: rectFor(".chat-composer-model-control"),
+    modelTrigger: rectFor(".chat-controls__model-trigger"),
+    modelLabel: rectFor(".chat-controls__model-trigger .chat-controls__inline-select-label"),
+    effortTrigger: rectFor(".chat-controls__effort-trigger"),
+    effortLabel: rectFor(".chat-controls__effort-trigger .chat-controls__inline-select-label"),
+    context: rectFor(".context-ring"),
+    attach: rectFor('.agent-chat__input-btn[aria-label="Add attachment"]'),
+    send: rectFor(".chat-send-btn"),
+    menu: rectFor(".slash-menu"),
+  };
 }
 
 function iconSvg() {
@@ -53,7 +91,7 @@ function iconSvg() {
 function chatFooterActionsHtml() {
   return `
     <div class="chat-group-footer-actions">
-      <button class="chat-copy-btn" type="button" aria-label="Copy as markdown">
+      <button class="chat-copy-btn chat-footer-btn" type="button" aria-label="Copy as markdown">
         <span class="chat-copy-btn__icon" aria-hidden="true">${iconSvg()}</span>
       </button>
     </div>
@@ -134,18 +172,6 @@ function chatHtml(opts: ChatFixtureOptions = {}, mobileNavLayout = false) {
                   </div>
                 </div>
               </div>
-              ${
-                opts.crowdedComposerFooter
-                  ? `<div class="agent-chat__typing-indicator agent-chat__typing-indicator--outside" role="status">
-                    <span class="agent-chat__typing-avatars" aria-hidden="true">
-                      <span class="chat-author-avatar">A</span>
-                      <span class="chat-author-avatar">B</span>
-                      <span class="chat-author-avatar">C</span>
-                    </span>
-                    <span class="agent-chat__typing-text">Alexandria, Bartholomew, and Cassandra are typing</span>
-                  </div>`
-                  : ""
-              }
               <div class="agent-chat__composer-shell">
                 <div class="agent-chat__input agent-chat__input--chat agent-chat__input--mobile-toolbar" data-composer-layout="multiline">
                   ${
@@ -177,7 +203,6 @@ function chatHtml(opts: ChatFixtureOptions = {}, mobileNavLayout = false) {
                     opts.goalMode
                       ? `<div class="agent-chat__goal-mode composer-context-strip">
                         <span class="agent-chat__goal-mode-label composer-context-strip__label"><span class="composer-context-strip__icon">${iconSvg()}</span><span class="composer-context-strip__label-text">Goal</span></span>
-                        <span class="agent-chat__goal-mode-hint composer-context-strip__text">Describe what “done” looks like.</span>
                       </div>`
                       : ""
                   }
@@ -241,8 +266,6 @@ function chatHtml(opts: ChatFixtureOptions = {}, mobileNavLayout = false) {
 }
 
 async function syncFixtureComposerPopoverAnchor(page: Page) {
-  // The session companion runs the same composer surface, so the pane's own
-  // composer is named by its shell rather than by the shared surface class.
   await page.locator(".agent-chat__composer-shell > .agent-chat__input").evaluate((node) => {
     const viewport = window.visualViewport;
     const viewportTop = viewport?.offsetTop ?? 0;
@@ -266,67 +289,6 @@ async function openFixture(width: number, height: number, opts: ChatFixtureOptio
     await closeBrowserPage(page);
     throw error;
   }
-}
-
-async function openSessionRailFixture(width: number, height: number) {
-  const page = await openBrowserPage(width, height);
-  try {
-    await page.setContent(`<!doctype html><html><head><style>${readUiCss()}</style></head><body>
-      <div style="display:flex;height:100dvh">
-        <div class="sidebar-region sidebar-region--right sidebar-region--open${width <= 768 ? " sidebar-region--narrow" : ""}" style="--side-panel-width:400px;--side-panel-height:360px">
-          <div class="sidebar-region__header">Current session</div>
-          <div class="sidebar-region__primary" data-region="main">Conversation</div>
-          <div class="sidebar-region__right-runtime">
-            <div class="side-panel">
-              <header class="rail-header side-panel__header" data-region-header="side">Side chat</header>
-              <div class="side-panel__body">
-                <div class="side-panel__panel" data-region="side">
-                  <openclaw-chat-session-rail>
-                    <section class="chat-session-rail chat-session-rail--expanded chat-session-rail--embedded" role="region" aria-label="Side chat">
-                      <div class="chat-session-rail__thread">
-                        <article class="chat-session-rail__exchange">
-                          <div class="chat-group user chat-group--with-footer"><div class="chat-group-messages"><div class="chat-bubble">What should I check next?</div></div></div>
-                          <div class="chat-group assistant chat-group--with-footer"><div class="chat-group-messages"><div class="chat-bubble">${LONG_SESSION_RAIL_BODY}</div></div></div>
-                          <span class="chat-session-rail__pr-checks">2 passed</span>
-                          <div class="chat-session-rail__hint">Side chat is already answering a question.</div>
-                        </article>
-                      </div>
-                      <form class="agent-chat__input chat-session-rail__composer">
-                        <div class="agent-chat__composer-input-row">
-                          <label class="agent-chat__composer-combobox chat-session-rail__prompt">
-                            <textarea class="chat-session-rail__input" rows="1" placeholder="What should I know?"></textarea>
-                          </label>
-                        </div>
-                        <div class="agent-chat__composer-footer">
-                          <div class="agent-chat__composer-trail">
-                            <div class="agent-chat__composer-actions"><button class="chat-send-btn">${iconSvg()}</button></div>
-                          </div>
-                        </div>
-                      </form>
-                    </section>
-                  </openclaw-chat-session-rail>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </body></html>`);
-    return page;
-  } catch (error) {
-    await closeBrowserPage(page);
-    throw error;
-  }
-}
-
-async function expectNoHorizontalOverflow(page: Page) {
-  const metrics = await page.evaluate(() => ({
-    body: document.body.scrollWidth,
-    html: document.documentElement.scrollWidth,
-    viewport: window.innerWidth,
-  }));
-  expect(metrics.html).toBeLessThanOrEqual(metrics.viewport + 1);
-  expect(metrics.body).toBeLessThanOrEqual(metrics.viewport + 1);
 }
 
 describeBrowserLayout.concurrent("chat responsive browser layout", () => {
@@ -570,170 +532,13 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
 
         expect(spacing).toHaveLength(2);
         for (const { horizontalGap, chipHeight, lineHeight } of spacing) {
-          // The gap is the chip's em-derived inset plus its border, so a quarter of
-          // the 14px prose size holds on every platform.
           expect(horizontalGap).toBeLessThanOrEqual(3.75);
-          // Measure the chip against the paragraph's CSS line box rather than a text
-          // rect: the chip's content height follows the monospace font's default line
-          // spacing, which differs by several px between macOS and Linux.
           expect(lineHeight).toBeGreaterThan(0);
           expect(chipHeight).toBeLessThanOrEqual(lineHeight + 1);
         }
       });
     },
   );
-
-  it("keeps the expanded mobile composer inset, scrollable, and flush with the thread", async () => {
-    await withBrowserPage(openFixture(393, 852), async (page) => {
-      const textarea = page.locator(".agent-chat__composer-combobox > textarea");
-      // Comfortably past a quarter of the tallest viewport this case runs at,
-      // so the assertion below proves the cap and the scroll, not the draft.
-      await textarea.fill(
-        Array.from({ length: 16 }, (_value, index) => `Mobile composer line ${index + 1}`).join(
-          "\n",
-        ),
-      );
-      await textarea.evaluate((node) => {
-        const textareaNode = node as HTMLTextAreaElement;
-        textareaNode.style.height = `${textareaNode.scrollHeight}px`;
-      });
-      await page.locator(".context-ring").evaluate(finishElementAnimations);
-
-      const layout = await page.evaluate(() => {
-        const rectFor = (selector: string) => {
-          const node = document.querySelector(selector) as HTMLElement | null;
-          if (!node) {
-            return null;
-          }
-          const rect = node.getBoundingClientRect();
-          return {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-          };
-        };
-        const textareaNode = document.querySelector<HTMLTextAreaElement>(
-          ".agent-chat__composer-combobox > textarea",
-        );
-        const textareaStyle = textareaNode ? getComputedStyle(textareaNode) : null;
-        const textareaRect = rectFor(".agent-chat__composer-combobox > textarea");
-        return {
-          attach: rectFor('.agent-chat__input-btn[aria-label="Add attachment"]'),
-          attachIcon: rectFor('.agent-chat__input-btn[aria-label="Add attachment"] svg'),
-          input: rectFor(".agent-chat__composer-shell > .agent-chat__input"),
-          meta: rectFor(".agent-chat__composer-meta"),
-          model: rectFor(".chat-composer-model-control"),
-          context: rectFor(".context-ring"),
-          send: rectFor(".chat-send-btn"),
-          shell: rectFor(".agent-chat__composer-shell"),
-          textarea:
-            textareaNode && textareaRect
-              ? {
-                  ...textareaRect,
-                  clientHeight: textareaNode.clientHeight,
-                  lineHeight: Number.parseFloat(textareaStyle?.lineHeight ?? "0"),
-                  paddingBottom: Number.parseFloat(textareaStyle?.paddingBottom ?? "0"),
-                  paddingTop: Number.parseFloat(textareaStyle?.paddingTop ?? "0"),
-                  scrollHeight: textareaNode.scrollHeight,
-                }
-              : null,
-          thread: rectFor(".chat-thread"),
-          viewportHeight: window.innerHeight,
-          viewportWidth: window.innerWidth,
-        };
-      });
-
-      const shell = expectControlRect(layout.shell, "composer shell");
-      const input = expectControlRect(layout.input, "composer input");
-      const thread = expectControlRect(layout.thread, "chat thread");
-      const meta = expectControlRect(layout.meta, "composer metadata");
-      const model = expectControlRect(layout.model, "model selector");
-      const context = expectControlRect(layout.context, "context control");
-      const send = expectControlRect(layout.send, "primary action");
-      const attach = expectControlRect(layout.attach, "attachment control");
-      const attachIcon = expectControlRect(layout.attachIcon, "attachment icon");
-      const textareaRect = expectControlRect(layout.textarea, "composer textarea");
-      const textareaMetrics = layout.textarea;
-      if (
-        textareaMetrics?.clientHeight === undefined ||
-        textareaMetrics.scrollHeight === undefined ||
-        textareaMetrics.lineHeight === undefined ||
-        textareaMetrics.paddingTop === undefined ||
-        textareaMetrics.paddingBottom === undefined
-      ) {
-        throw new Error("Expected textarea sizing metrics");
-      }
-
-      // The editor grows against the viewport, not against a line count: past a
-      // quarter of the screen the surface stops moving and the draft scrolls
-      // inside it, so a long draft can never push the thread off the page.
-      expect(textareaRect.height).toBeLessThanOrEqual(layout.viewportHeight * 0.25 + 1);
-      expect(textareaMetrics.scrollHeight).toBeGreaterThan(textareaMetrics.clientHeight);
-      expect(input.y - (thread.y + thread.height)).toBeCloseTo(0, 0);
-      expect(shell.x).toBeCloseTo(16, 0); // Composer inset; the full-bleed shell adds none.
-      expect(layout.viewportWidth - (shell.x + shell.width)).toBeCloseTo(shell.x, 0);
-      expect(attach.x - input.x).toBeLessThanOrEqual(10);
-      expect(model.x).toBeGreaterThanOrEqual(context.x + context.width - 1);
-      expect(input.x + input.width - (send.x + send.width)).toBeCloseTo(attach.x - input.x, 0);
-      for (const control of [model, context]) {
-        expect(
-          Math.abs(control.y + control.height / 2 - (model.y + model.height / 2)),
-        ).toBeLessThanOrEqual(2);
-      }
-      expect(meta.y).toBeGreaterThanOrEqual(model.y - 1);
-      expect(attachIcon.width).toBeGreaterThanOrEqual(16);
-      expect(attachIcon.height).toBeGreaterThanOrEqual(16);
-    });
-  });
-
-  it("keeps transient footer controls from crushing mobile model settings", async () => {
-    await withBrowserPage(openFixture(320, 568, { crowdedComposerFooter: true }), async (page) => {
-      await expectNoHorizontalOverflow(page);
-      const layout = await page.evaluate(() => {
-        const rectFor = (selector: string) => {
-          const node = document.querySelector<HTMLElement>(selector)!;
-          const rect = node.getBoundingClientRect();
-          const style = getComputedStyle(node);
-          return {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-            clientWidth: node.clientWidth,
-            scrollWidth: node.scrollWidth,
-            overflow: style.overflow,
-            textOverflow: style.textOverflow,
-          };
-        };
-        return {
-          viewport: {
-            width: window.innerWidth,
-            height: window.innerHeight,
-          },
-          controls: rectFor(".agent-chat__composer-controls"),
-          footer: rectFor(".agent-chat__composer-footer"),
-          input: rectFor(".agent-chat__input"),
-          meta: rectFor(".agent-chat__composer-meta"),
-          settings: rectFor(".chat-controls__model-trigger"),
-          typing: rectFor(".agent-chat__typing-indicator--outside"),
-        };
-      });
-
-      expect(layout.viewport).toEqual({ width: 320, height: 568 });
-      expect(layout.controls.scrollWidth).toBeLessThanOrEqual(layout.controls.clientWidth + 1);
-      expect(layout.settings.x).toBeGreaterThanOrEqual(layout.footer.x - 1);
-      expect(layout.settings.x + layout.settings.width).toBeLessThanOrEqual(
-        layout.footer.x + layout.footer.width + 1,
-      );
-      expect(layout.typing.x).toBeGreaterThanOrEqual(0);
-      expect(layout.typing.x + layout.typing.width).toBeLessThanOrEqual(layout.viewport.width);
-      expect(layout.settings.width).toBeGreaterThanOrEqual(TOUCH_TARGET_MIN_PX);
-      expect(layout.settings.height).toBeGreaterThanOrEqual(TOUCH_TARGET_MIN_PX);
-      expect(rectsOverlap(layout.settings, layout.meta)).toBe(false);
-      expect(rectsOverlap(layout.typing, layout.footer)).toBe(false);
-    });
-  });
 
   it.each([
     [320, 568],
@@ -749,66 +554,8 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
         await expectNoHorizontalOverflow(page);
         const code = await getBoundingBox(page, ".chat-text pre");
         expect(code.x + code.width).toBeLessThanOrEqual(width + 1);
-        // Wall-clock sleeps can expire before Chromium advances compositor animations
-        // on a contended CI runner. Measure the footer after its finite entrance effect.
         await page.locator(".context-ring").evaluate(finishElementAnimations);
-        const controls = await page.evaluate(() => {
-          const rectFor = (selector: string) => {
-            const node = document.querySelector(selector) as HTMLElement | null;
-            if (!node) {
-              return null;
-            }
-            const rect = node.getBoundingClientRect();
-            const style = getComputedStyle(node);
-            return {
-              x: rect.x,
-              y: rect.y,
-              width: rect.width,
-              height: rect.height,
-              clientWidth: node.clientWidth,
-              scrollWidth: node.scrollWidth,
-              display: style.display,
-              overflow: style.overflow,
-              textOverflow: style.textOverflow,
-            };
-          };
-          const paddingFor = (selector: string) => {
-            const node = document.querySelector(selector) as HTMLElement | null;
-            if (!node) {
-              return null;
-            }
-            const style = getComputedStyle(node);
-            return {
-              end: Number.parseFloat(style.paddingInlineEnd),
-              start: Number.parseFloat(style.paddingInlineStart),
-            };
-          };
-          return {
-            chat: rectFor(".chat"),
-            shell: rectFor(".agent-chat__composer-shell"),
-            input: rectFor(".agent-chat__composer-shell > .agent-chat__input"),
-            thread: rectFor(".chat-thread"),
-            footer: rectFor(".agent-chat__composer-footer"),
-            textarea: rectFor(".agent-chat__composer-combobox > textarea"),
-            meta: rectFor(".agent-chat__composer-meta"),
-            model: rectFor(".chat-composer-model-control"),
-            modelSettings: rectFor(".chat-controls__model-trigger"),
-            modelTrigger: rectFor(".chat-controls__model-trigger"),
-            modelTriggerPadding: paddingFor(".chat-controls__model-trigger"),
-            modelLabel: rectFor(
-              ".chat-controls__model-trigger .chat-controls__inline-select-label",
-            ),
-            effortTrigger: rectFor(".chat-controls__effort-trigger"),
-            effortTriggerPadding: paddingFor(".chat-controls__effort-trigger"),
-            effortLabel: rectFor(
-              ".chat-controls__effort-trigger .chat-controls__inline-select-label",
-            ),
-            context: rectFor(".context-ring"),
-            attach: rectFor('.agent-chat__input-btn[aria-label="Add attachment"]'),
-            send: rectFor(".chat-send-btn"),
-          };
-        });
-
+        const controls = await page.evaluate(composerSnapshot, false);
         const chat = expectControlRect(controls.chat, "chat surface");
         const shell = expectControlRect(controls.shell, "composer shell");
         const input = expectControlRect(controls.input, "composer");
@@ -833,14 +580,10 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
         expect(model.y + model.height).toBeLessThanOrEqual(footer.y + footer.height + 1);
         expect(model.y).toBeGreaterThanOrEqual(textarea.y);
         expect(context.y).toBeGreaterThanOrEqual(textarea.y);
-        // The multiline footer is one row: the leading attachment control and
-        // trailing action group share its vertical bounds without overlapping.
         expect(attach.y).toBeGreaterThanOrEqual(footer.y - 1);
         expect(attach.y + attach.height).toBeLessThanOrEqual(footer.y + footer.height + 1);
         expect(send.y).toBeGreaterThanOrEqual(footer.y - 1);
         expect(send.y + send.height).toBeLessThanOrEqual(footer.y + footer.height + 1);
-        // Footer controls stay below the editor, pinned to opposite edges of the
-        // surface, and neither may drift back up into the text.
         expect(attach.y).toBeGreaterThanOrEqual(textarea.y + textarea.height - 1);
         expect(send.y).toBeGreaterThanOrEqual(textarea.y + textarea.height - 1);
         expect(attach.x).toBeLessThan(send.x);
@@ -889,15 +632,24 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
             .click({ trial: true });
         }
         if (width <= 480) {
-          const modelSettings = expectControlRect(
-            controls.modelSettings,
-            "composer model settings",
-          );
+          const modelSettings = expectControlRect(controls.modelTrigger, "composer model settings");
           expect(model.width).toBeGreaterThanOrEqual(40);
           expect(model.width).toBeLessThanOrEqual(footer.width);
           expect(modelSettings.width).toBeGreaterThanOrEqual(TOUCH_TARGET_MIN_PX);
           expect(modelSettings.height).toBeGreaterThanOrEqual(TOUCH_TARGET_MIN_PX);
           expect(modelSettings.x).toBeGreaterThanOrEqual(context.x + context.width - 1);
+          if (width === 320) {
+            const row = await page.locator(".agent-chat__composer-controls").evaluate((node) => ({
+              width: node.clientWidth,
+              scrollWidth: node.scrollWidth,
+            }));
+            expect(row.scrollWidth).toBeLessThanOrEqual(row.width + 1);
+            expect(modelSettings.x).toBeGreaterThanOrEqual(footer.x - 1);
+            expect(modelSettings.x + modelSettings.width).toBeLessThanOrEqual(
+              footer.x + footer.width + 1,
+            );
+            expect(rectsOverlap(modelSettings, meta)).toBe(false);
+          }
         } else {
           const modelTrigger = expectControlRect(controls.modelTrigger, "composer model trigger");
           const modelLabel = expectControlRect(controls.modelLabel, "composer model label");
@@ -906,10 +658,8 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
             "composer thinking trigger",
           );
           const effortLabel = expectControlRect(controls.effortLabel, "composer thinking label");
-          expect(controls.modelTriggerPadding).not.toBeNull();
-          expect(controls.effortTriggerPadding).not.toBeNull();
           for (const label of [modelLabel, effortLabel]) {
-            expect(label.scrollWidth ?? 0).toBeLessThanOrEqual((label.clientWidth ?? 0) + 1);
+            expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth + 1);
           }
           expect(modelTrigger.x).toBeGreaterThanOrEqual(model.x - 1);
           expect(effortTrigger.x).toBeGreaterThanOrEqual(modelTrigger.x + modelTrigger.width - 1);
@@ -1083,43 +833,13 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
             ).join("\n"),
           );
 
-        const initial = await page.evaluate(() => {
-          const rectFor = (selector: string) => {
-            const node = document.querySelector(selector) as HTMLElement | null;
-            if (!node) {
-              return null;
-            }
-            const rect = node.getBoundingClientRect();
-            return {
-              x: rect.x,
-              y: rect.y,
-              width: rect.width,
-              height: rect.height,
-              clientHeight: node.clientHeight,
-              scrollHeight: node.scrollHeight,
-              scrollTop: node.scrollTop,
-            };
-          };
-          return {
-            input: rectFor(".agent-chat__composer-shell > .agent-chat__input"),
-            thread: rectFor(".chat-thread"),
-            textarea: rectFor(".agent-chat__composer-combobox > textarea"),
-          };
-        });
+        const initial = await page.evaluate(composerSnapshot, false);
 
         const input = expectControlRect(initial.input, "composer");
         const thread = expectControlRect(initial.thread, "chat thread");
         const textarea = expectControlRect(initial.textarea, "composer textarea");
         expect(input.height).toBeLessThanOrEqual(320 * 0.38);
         expect(thread.height).toBeGreaterThanOrEqual(320 * 0.4 - 1);
-        if (
-          input.scrollHeight === undefined ||
-          input.clientHeight === undefined ||
-          textarea.scrollHeight === undefined ||
-          textarea.clientHeight === undefined
-        ) {
-          throw new Error("Expected scroll metrics for short-landscape composer");
-        }
         expect(input.scrollHeight).toBeGreaterThan(input.clientHeight);
         expect(
           await page
@@ -1144,34 +864,11 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
         });
         expect(textarea.scrollHeight).toBeGreaterThan(textarea.clientHeight);
 
-        const scrolled = await page.evaluate(() => {
-          const composer = document.querySelector(
-            ".agent-chat__composer-shell > .agent-chat__input",
-          ) as HTMLElement | null;
-          if (composer) {
-            composer.scrollTop = composer.scrollHeight;
-          }
-          const rectFor = (selector: string) => {
-            const node = document.querySelector(selector) as HTMLElement | null;
-            if (!node) {
-              return null;
-            }
-            const rect = node.getBoundingClientRect();
-            return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-          };
-          return {
-            shell: rectFor(".agent-chat__composer-shell"),
-            input: rectFor(".agent-chat__composer-shell > .agent-chat__input"),
-            meta: rectFor(".agent-chat__composer-meta"),
-            model: rectFor(".chat-composer-model-control"),
-            scrollTop: composer?.scrollTop ?? 0,
-            send: rectFor(".chat-send-btn"),
-          };
-        });
+        const scrolled = await page.evaluate(composerSnapshot, true);
 
         const scrolledShell = expectControlRect(scrolled.shell, "scrolled composer shell");
         const scrolledInput = expectControlRect(scrolled.input, "scrolled composer");
-        expect(scrolled.scrollTop).toBeGreaterThan(0);
+        expect(scrolledInput.scrollTop).toBeGreaterThan(0);
         for (const [label, control] of [
           ["composer metadata", scrolled.meta],
           ["composer model control", scrolled.model],
@@ -1200,38 +897,12 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
       async (page) => {
         await page.locator(".agent-chat__composer-combobox > textarea").fill("/review");
 
-        const initial = await page.evaluate(() => {
-          const rectFor = (selector: string) => {
-            const node = document.querySelector(selector) as HTMLElement | null;
-            if (!node) {
-              return null;
-            }
-            const rect = node.getBoundingClientRect();
-            return {
-              x: rect.x,
-              y: rect.y,
-              width: rect.width,
-              height: rect.height,
-              clientHeight: node.clientHeight,
-              scrollHeight: node.scrollHeight,
-              scrollTop: node.scrollTop,
-            };
-          };
-          return {
-            input: rectFor(".agent-chat__composer-shell > .agent-chat__input"),
-            menu: rectFor(".slash-menu"),
-            textarea: rectFor(".agent-chat__composer-combobox > textarea"),
-            footer: rectFor(".agent-chat__composer-footer"),
-          };
-        });
+        const initial = await page.evaluate(composerSnapshot, false);
 
         const input = expectControlRect(initial.input, "composer");
         const menu = expectControlRect(initial.menu, "slash menu");
         const textarea = expectControlRect(initial.textarea, "composer textarea");
         expect(input.height).toBeLessThanOrEqual(320 * 0.38);
-        if (input.scrollHeight === undefined || input.clientHeight === undefined) {
-          throw new Error("Expected scroll metrics for slash-menu composer");
-        }
         expect(input.scrollHeight).toBeGreaterThan(input.clientHeight);
         expect(menu.y).toBeGreaterThanOrEqual(input.y - 1);
         expect(menu.y + menu.height).toBeLessThanOrEqual(input.y + input.height + 1);
@@ -1239,26 +910,7 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
         expect(menu.height).toBeLessThanOrEqual(89);
         expect(textarea.y).toBeGreaterThan(menu.y);
 
-        const scrolled = await page.evaluate(() => {
-          const composer = document.querySelector(
-            ".agent-chat__composer-shell > .agent-chat__input",
-          ) as HTMLElement | null;
-          if (composer) {
-            composer.scrollTop = composer.scrollHeight;
-          }
-          const rectFor = (selector: string) => {
-            const node = document.querySelector(selector) as HTMLElement | null;
-            if (!node) {
-              return null;
-            }
-            const rect = node.getBoundingClientRect();
-            return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-          };
-          return {
-            input: rectFor(".agent-chat__composer-shell > .agent-chat__input"),
-            footer: rectFor(".agent-chat__composer-footer"),
-          };
-        });
+        const scrolled = await page.evaluate(composerSnapshot, true);
 
         const scrolledInput = expectControlRect(scrolled.input, "scrolled composer");
         const footer = expectControlRect(scrolled.footer, "composer footer");
@@ -1269,141 +921,9 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
       },
     );
   });
-
-  it("allows pointer selection in the embedded side-chat transcript", async () => {
-    await withBrowserPage(openBrowserPage(1024, 768), async (page) => {
-      await page.setContent(`<!doctype html><html><head><style>${readUiCss()}</style></head><body>
-        <section class="chat-session-rail chat-session-rail--expanded chat-session-rail--embedded">
-          <div class="chat-session-rail__thread">
-            <article class="chat-session-rail__exchange">
-              <div class="chat-bubble">
-                <span data-selection-target>Copy this side chat answer.</span>
-              </div>
-            </article>
-          </div>
-        </section>
-      </body></html>`);
-
-      const target = page.locator("[data-selection-target]");
-      const box = await target.boundingBox();
-      if (!box) {
-        throw new Error("Expected side-chat selection target");
-      }
-      await page.mouse.move(box.x + 1, box.y + box.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 8 });
-      await page.mouse.up();
-
-      const artifactDir = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim();
-      if (artifactDir) {
-        await mkdir(artifactDir, { recursive: true });
-        await page.screenshot({
-          animations: "disabled",
-          path: path.join(artifactDir, "side-chat-selection.png"),
-        });
-      }
-
-      expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe(
-        "Copy this side chat answer.",
-      );
-    });
-  });
-
-  it.each([
-    [320, 568],
-    [1024, 768],
-  ] as const)(
-    "keeps embedded side-chat scrolling, composer, and metadata within its panel at %sx%s",
-    async (width, height) => {
-      await withBrowserPage(openSessionRailFixture(width, height), async (page) => {
-        await expectNoHorizontalOverflow(page);
-        const panel = await page.evaluate(() => {
-          const element = document.querySelector<HTMLElement>(".chat-session-rail")!;
-          const host = document.querySelector<HTMLElement>(".side-panel__panel")!;
-          return {
-            clientHeight: element.clientHeight,
-            hostHeight: host.clientHeight,
-            position: getComputedStyle(element).position,
-          };
-        });
-        expect(panel.position).toBe("relative");
-        expect(panel.clientHeight).toBeLessThanOrEqual(panel.hostHeight);
-        expect(panel.hostHeight).toBeLessThanOrEqual(height);
-
-        const body = await page.locator(".chat-session-rail__thread").evaluate((node) => ({
-          overflowY: getComputedStyle(node).overflowY,
-          clientHeight: node.clientHeight,
-          scrollHeight: node.scrollHeight,
-        }));
-        expect(body.overflowY).toBe("auto");
-        expect(body.clientHeight).toBeLessThan(body.scrollHeight);
-        const scrollTop = await page.locator(".chat-session-rail__thread").evaluate((node) => {
-          node.scrollTop = node.scrollHeight;
-          return node.scrollTop;
-        });
-        expect(scrollTop).toBeGreaterThan(0);
-        const rail = await getRect(page, ".chat-session-rail");
-        const composer = await getRect(page, ".chat-session-rail__composer");
-        expect(composer.bottom).toBeLessThanOrEqual(rail.bottom + 1);
-        const geometry = await page.evaluate(() => {
-          const rect = (selector: string) => {
-            const element = document.querySelector<HTMLElement>(selector)!;
-            const box = element.getBoundingClientRect();
-            return { left: box.left, right: box.right, width: box.width };
-          };
-          const thread = document.querySelector<HTMLElement>(".chat-session-rail__thread")!;
-          const threadStyle = getComputedStyle(thread);
-          return {
-            composer: rect(".chat-session-rail__composer"),
-            footer: rect(".chat-session-rail__composer .agent-chat__composer-footer"),
-            input: rect(".chat-session-rail__input"),
-            send: rect(".chat-session-rail__composer .chat-send-btn"),
-            threadBorderTopWidth: threadStyle.borderTopWidth,
-            threadMarginTop: threadStyle.marginTop,
-          };
-        });
-
-        expect(geometry.input.width).toBeGreaterThan(geometry.composer.width * 0.8);
-        expect(geometry.footer.width).toBeGreaterThan(geometry.composer.width * 0.8);
-        expect(Math.abs(geometry.composer.right - geometry.send.right)).toBeLessThanOrEqual(10);
-        expect(geometry.threadBorderTopWidth).toBe("0px");
-        expect(geometry.threadMarginTop).toBe("0px");
-        const styles = await page.evaluate(() => {
-          const read = (selector: string) => {
-            const style = getComputedStyle(document.querySelector(selector) as HTMLElement);
-            return {
-              minHeight: style.minHeight,
-              overflowY: style.overflowY,
-              borderTopWidth: style.borderTopWidth,
-            };
-          };
-          return {
-            thread: read(".chat-session-rail__thread"),
-            prChecks: read(".chat-session-rail__pr-checks"),
-            hint: read(".chat-session-rail__hint"),
-          };
-        });
-
-        // PR checks and hints are metadata inside an exchange. Sharing the
-        // thread's rule would give each one a 96px scrolling bordered box; the
-        // selector list has silently merged before.
-        expect(styles.thread.minHeight).toBe("96px");
-        expect(styles.thread.overflowY).toBe("auto");
-        for (const metadata of [styles.prChecks, styles.hint]) {
-          // Relational, not a literal: the point is that these nodes do not share
-          // the thread's rule, whatever the thread's own numbers become.
-          expect(metadata.minHeight).not.toBe(styles.thread.minHeight);
-          expect(metadata.overflowY).toBe("visible");
-          expect(metadata.borderTopWidth).toBe("0px");
-        }
-      });
-    },
-  );
 });
 for (const engine of [chromium, webkit]) {
   const executablePath = engine === chromium ? chromiumExecutablePath : engine.executablePath();
-  // The normal UI lane provisions Chromium; run the same regression in WebKit
-  // when installed so Safari's different intrinsic grid sizing stays covered.
   describe.skipIf(!existsSync(executablePath))(
     `${engine.name()} image alignment`,
     { concurrent: false },

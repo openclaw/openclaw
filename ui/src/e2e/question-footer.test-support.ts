@@ -15,6 +15,7 @@ import { controlUiSessionUrl, type MockGatewayControls } from "../test-helpers/c
 import { closeChatDetails, openDetailsPullRequests } from "./chat-details.test-support.ts";
 import { requireRecord, requireString } from "./chat-flow.test-support.ts";
 import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
+import { expectTranscriptFailure } from "./chat-presentation.test-support.ts";
 
 type QuestionFooterFixtures = {
   artifactDir: () => string;
@@ -136,7 +137,7 @@ export function defineQuestionFooterTests({
         state: "error",
         errorMessage,
       });
-      await page.locator(".chat-error").filter({ hasText: errorMessage }).waitFor();
+      await expectTranscriptFailure(page, errorMessage);
       const watchedKey = await waitForWatchedSessionKey(gateway, questionSessionKey);
       await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
         sessions: {
@@ -203,7 +204,12 @@ export function defineQuestionFooterTests({
             borderless: shellStyle.borderTopWidth === "0px",
             shadowless: shellStyle.boxShadow === "none",
             noPullRequests: element.querySelector(".chat-pr") === null,
-            noticeBeforeQuestion: get(".chat-error").getBoundingClientRect().bottom <= q.top,
+            noticeBeforeQuestion:
+              element
+                .closest(".chat-main__conversation")!
+                .querySelector(".chat-run-failure-row")!
+                .getBoundingClientRect().bottom <=
+              q.top + 1,
             contextBeforeInput: get(".chat-footer__context").getBoundingClientRect().bottom < i.top,
             inputInViewport: i.bottom <= viewportHeight,
             inputOutsideContext: !input.closest(".chat-footer__context"),
@@ -216,12 +222,10 @@ export function defineQuestionFooterTests({
       await openDetailsPullRequests(page);
       await pullRequest.click({ trial: true });
       if (width > height) {
-        // A child tooltip consumes Escape; dismiss Details through its native owner.
         await composer.locator(".chat-send-btn--send").hover();
         await page.locator("openclaw-tooltip .tooltip-surface[popover]:popover-open").waitFor();
       }
       await closeChatDetails(page);
-      // Closing Details animates the footer back into place before it can be tapped.
       await waitForLayoutSettled(page, ".chat-question-panel__collapsed-button");
       await expand.tap();
       try {

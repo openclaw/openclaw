@@ -1,14 +1,10 @@
-// Removal side effects (spec section 7, decided 2026-10-29): when a member or
-// device key is removed, its relayed Gateway connections are found (open ones and
-// closed ones whose runs are unsettled), its queued and running runs are cancelled
-// through the ordinary Stop path (which keeps the transcript up to the cut), its
-// open connections are closed and its device tokens revoked.
 import { revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
 import {
   getRpcSourceIdentity,
   listRpcSourceEntries,
   resolveRpcSourceSessionProgressState,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { reconcileRevokedDeviceWorker } from "../device-worker-revocation.js";
 import { clearRemovedNodeRuntimeState } from "../node-runtime-state.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
@@ -25,7 +21,6 @@ import {
 
 type EffectsLogger = { warn: (message: string) => void };
 
-// Both causes are policy closes (1008); the reason tells removal and sign-out apart.
 const CLOSE_POLICIES: Record<
   OpenClawIdConnectionCloseCause,
   { reason: string; code: number; message: string }
@@ -38,7 +33,6 @@ const CLOSE_POLICIES: Record<
   },
 };
 
-// Connection ids that still own a registered (queued or running) run source.
 function runOwnerConnections(): Set<string> {
   const owners = new Set<string>();
   for (const [, ref] of listRpcSourceEntries()) {
@@ -50,7 +44,6 @@ function runOwnerConnections(): Set<string> {
   return owners;
 }
 
-/** Builds the effects over the Gateway's live client registry and request context. */
 export function createOpenClawIdRemovalEffects(params: {
   clients: () => Iterable<GatewayWsClient>;
   context: () => GatewayRequestContext;
@@ -79,6 +72,11 @@ export function createOpenClawIdRemovalEffects(params: {
     }
   };
   return {
+    stopPredecessorWork: (openclawIdLineage) =>
+      stopWorkStartedBy(params.context(), { openclawIdLineage, stopReason: "access-removed" }),
+    async cancelProfileWork(profileId) {
+      await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });
+    },
     async removeNodePairings(peerKeys) {
       await clearRemovedNodes(await removeNodePairings(peerKeys));
     },
@@ -94,7 +92,6 @@ export function createOpenClawIdRemovalEffects(params: {
           byConnection.set(client.connId, client);
         }
       }
-      // Runs outlive their socket: earlier connections of these keys still own runs.
       for (const id of openclawIdTunnelConnectionsOf(peerKeys)) {
         ids.add(id);
       }
@@ -103,12 +100,10 @@ export function createOpenClawIdRemovalEffects(params: {
 
     async cancelRuns(connectionIds) {
       const context = params.context();
-      // An internal admin Stop, like an operator pressing Stop on each run.
       const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
       let cancelled = 0;
       for (const [runId, ref] of listRpcSourceEntries()) {
         const owner = ref.adapter.requester?.connectionId;
-        // Queued input is withdrawn too, so nothing the member sent starts later.
         if (
           !owner ||
           !connectionIds.includes(owner) ||
@@ -147,7 +142,6 @@ export function createOpenClawIdRemovalEffects(params: {
       for (const token of tokens) {
         try {
           const result = await revokeDeviceToken({ deviceId: token.deviceId, role: token.role });
-          // An already absent token is revoked for this purpose.
           if (result.ok || result.reason === "unknown-device-or-role") {
             revoked.push(token);
           } else {

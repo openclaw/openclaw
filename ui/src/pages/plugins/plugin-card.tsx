@@ -6,7 +6,7 @@ import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
-export type InstalledPluginState = "enabled" | "disabled" | "needs-setup" | "error";
+type InstalledPluginState = "enabled" | "disabled" | "needs-setup" | "error";
 
 const INSTALLED_PLUGIN_STATUS = {
   enabled: ["pluginsPage.enabled", "ok"],
@@ -18,17 +18,21 @@ const INSTALLED_PLUGIN_STATUS = {
 export function renderPluginStateStatus(state: InstalledPluginState, showInstalledLabel = false) {
   const [labelKey, tone] = INSTALLED_PLUGIN_STATUS[state];
   const label = t(labelKey);
-  const installedLabel = showInstalledLabel ? t("pluginsPage.installed") : undefined;
+  const visibleLabel = showInstalledLabel
+    ? t("pluginsPage.installed")
+    : state === "needs-setup"
+      ? t("pluginsPage.needsSetup")
+      : undefined;
   return (
     <span
       class={["plugin-catalog-card__status", "settings-status", `settings-status--${tone}`]}
       data-plugin-state={state}
       role="img"
-      aria-label={installedLabel ? `${installedLabel} (${label})` : label}
+      aria-label={visibleLabel ? `${visibleLabel} (${label})` : label}
       title={label}
     >
       <span class="settings-status__dot" aria-hidden="true" />
-      {installedLabel}
+      {visibleLabel}
     </span>
   );
 }
@@ -40,7 +44,6 @@ const INSTALLED_PLUGIN_STATUS_WORD = {
   error: ["pluginsPage.needsAttention", "danger"],
 } as const satisfies Record<InstalledPluginState, readonly [string, string]>;
 
-/** The row form: the state's word beside its dot, with the full notice on hover. */
 export function renderPluginStateWord(state: InstalledPluginState) {
   const [wordKey, kind] = INSTALLED_PLUGIN_STATUS_WORD[state];
   return (

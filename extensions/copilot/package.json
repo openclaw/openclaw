@@ -1,14 +1,14 @@
 {
   "name": "@openclaw/copilot",
-  "version": "2026.12.1",
-  "description": "OpenClaw GitHub Copilot agent runtime plugin (registers a `github-copilot` AgentHarness backed by @github/copilot-sdk over JSON-RPC to the GitHub Copilot CLI)",
+  "version": "2026.12.20",
+  "description": "OpenClaw GitHub Copilot agent runtime plugin (registers a `github-copilot` AgentHarness backed by @microsoft/copilot-sdk over JSON-RPC to the GitHub Copilot CLI)",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"
   },
   "type": "module",
   "dependencies": {
-    "@github/copilot-sdk": "1.0.34"
+    "@microsoft/copilot-sdk": "2.0.10"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"
@@ -24,10 +24,10 @@
       "minHostVersion": ">=2026.5.28"
     },
     "compat": {
-      "pluginApi": ">=2026.12.1"
+      "pluginApi": ">=2026.12.20"
     },
     "build": {
-      "openclawVersion": "2026.12.1",
+      "openclawVersion": "2026.12.20",
       "bundledDist": false
     },
     "release": {

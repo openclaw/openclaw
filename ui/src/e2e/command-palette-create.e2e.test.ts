@@ -24,7 +24,6 @@ async function changePicker(
   eventType: "overlay-after-show" | "overlay-after-hide",
   action: () => Promise<void>,
 ) {
-  // Arm the browser listener before input can finish the transition.
   await picker.evaluate((element, type) => {
     element.removeAttribute("data-test-transition");
     const settled = (event: Event) => {
@@ -43,6 +42,46 @@ async function changePicker(
 }
 
 suite.define(() => {
+  it("keeps SSH machines out of the workspace choices for admins", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(page, {
+        ...scenario({
+          "environments.list": {
+            environments: [
+              {
+                id: "node:paired",
+                type: "node",
+                label: "Paired",
+                status: "available",
+                sessionHost: true,
+                workerSlots: { total: 2, available: 1 },
+              },
+              {
+                id: "node:ssh:Cedar",
+                type: "node",
+                label: "Cedar",
+                status: "available",
+                capabilities: ["ssh", "system.run"],
+                sessionHost: false,
+              },
+            ],
+            profiles: [],
+          },
+        }),
+        operatorScopes: ["operator.admin", "operator.read", "operator.write"],
+      });
+      const { palette, input } = await openFromForeground(page, suite.server.baseUrl);
+      await input.press("Tab");
+      await palette.getByRole("button", { name: "New session settings", exact: true }).click();
+      const workspace = palette.locator(".palette-session-settings__workspace");
+      const panel = palette.locator(".palette-session-project");
+      await changePicker(panel, "overlay-after-show", () => workspace.click());
+      const choice = panel.locator('[data-machine="device:ssh:Cedar"]');
+      await panel.locator('[data-machine="device:paired"][data-project=""]').waitFor();
+      expect(await choice.count()).toBe(0);
+    });
+  });
+
   it.each([
     { width: 1280, colorScheme: "dark", reducedMotion: "no-preference" },
     { width: 390, colorScheme: "light", reducedMotion: "reduce" },
@@ -117,7 +156,6 @@ suite.define(() => {
             expect(frame.width).toBeCloseTo(original.width, 1);
             expect(frame.inputY).toBeCloseTo(inputTop, 1);
           }
-          // The card swaps content in one frame: an in-between height would read as jitter.
           for (const frame of frames) {
             expect(
               frame.searchHeight === 0 || Math.abs(frame.searchHeight - initialHeight) < 1,
@@ -350,10 +388,8 @@ suite.define(() => {
           });
           expect(create.params).not.toHaveProperty("execNode");
           expect(create.params).not.toHaveProperty("parentSessionKey");
-          // Optimistic start: the launcher returns to the foreground before admission.
           await input.waitFor({ state: "hidden" });
           await expectForegroundUnchanged(page, composer, url);
-          // The pending start owns its draft; Cmd+K reopens empty and cannot resend it.
           await page.keyboard.press("ControlOrMeta+K");
           await input.waitFor({ state: "visible" });
           expect(await input.inputValue()).toBe("");
@@ -414,20 +450,26 @@ suite.define(() => {
         exact: true,
       });
       await expect.poll(() => start.isEnabled()).toBe(true);
+      await gateway.deferNext("sessions.create");
       await input.press("ControlOrMeta+Enter");
       await gateway.waitForRequest("sessions.create");
       await input.waitFor({ state: "hidden" });
       await expectForegroundUnchanged(page, composer, url);
-      // The destination session owns the rejected prompt; the launcher is already free.
       await page.keyboard.press("ControlOrMeta+K");
       await input.waitFor({ state: "visible" });
+      await palette.locator("openclaw-modal-dialog dialog:modal").waitFor();
+      await gateway.resolveDeferred("sessions.create");
+      await expect
+        .poll(() => palette.locator(".app-toast").textContent())
+        .toContain("OpenClaw created the session but couldn’t finish starting it.");
       expect(await input.inputValue()).toBe("");
-      expect(await palette.getByRole("alert").count()).toBe(0);
+      expect(await palette.locator('.cmd-palette__creation-error[role="alert"]').count()).toBe(0);
       await input.press("Escape");
       await input.waitFor({ state: "hidden" });
-      const toast = page.locator(".app-toast");
-      await expect.poll(() => toast.textContent()).toContain("Initial turn rejected");
-      await toast.getByRole("button", { name: "Open session", exact: true }).click();
+      await page
+        .locator(".app-toast")
+        .getByRole("button", { name: "Open session", exact: true })
+        .click();
       await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(key));
       expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
       expect(await gateway.getRequests("chat.send")).toEqual([]);
@@ -462,7 +504,6 @@ suite.define(() => {
       await gateway.waitForRequest("sessions.create");
       await input.waitFor({ state: "hidden" });
       await expectForegroundUnchanged(page, composer, url);
-      // The pending start never holds the launcher: a new prompt starts immediately.
       await page.keyboard.press("ControlOrMeta+K");
       await input.waitFor({ state: "visible" });
       expect(await input.inputValue()).toBe("");

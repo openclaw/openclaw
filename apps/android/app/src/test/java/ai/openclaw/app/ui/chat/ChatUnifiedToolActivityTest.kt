@@ -35,12 +35,12 @@ class ChatUnifiedToolActivityTest {
     val args = Json.parseToJsonElement("""{"id":"web_search","args":{"query":"OpenClaw release notes October 2026"}}""").jsonObject
     val call = first.copy(name = "tool_call", args = args)
     val group = timeline(listOf(user), listOf(call)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
-    val tool = group.tools.single()
+    val tool = group.tools.single().activity
     assertEquals("web_search", tool.name)
     assertEquals("Web Search", completedToolDisplayName(tool.name))
     assertEquals(args["args"], tool.arguments)
     assertEquals(call.toolCallId, tool.toolCallId)
-    assertEquals(listOf("run:read"), group.toolKeys)
+    assertEquals(listOf("run:read"), group.tools.map { it.key })
     assertEquals(call, group.liveTools.values.single())
     assertEquals("tool_call", call.name)
     assertEquals(args, call.args)
@@ -51,7 +51,7 @@ class ChatUnifiedToolActivityTest {
     val call = first.copy(name = "tool_call", args = args)
     val history = result("read").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("read", "exec", null, "ready", false))))
     val group = timeline(listOf(user, history), listOf(call)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
-    val tool = group.tools.single()
+    val tool = group.tools.single().activity
     assertEquals(args["args"], tool.arguments)
     assertEquals("printf ready", completedCommandText(tool))
     assertEquals("ready", tool.result)
@@ -67,6 +67,7 @@ class ChatUnifiedToolActivityTest {
           .filterIsInstance<ChatTimelineItem.ToolActivity>()
           .single()
           .tools
+          .map { it.activity }
           .single()
       assertEquals("web_search", tool.name)
       assertEquals(JsonObject(emptyMap()), tool.arguments)
@@ -79,12 +80,133 @@ class ChatUnifiedToolActivityTest {
     val complete = timeline(listOf(user, result("read"), result("exec")), emptyList()).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     assertEquals(chatTimelineItemKey(live), chatTimelineItemKey(partial))
     assertEquals(chatTimelineItemKey(live), chatTimelineItemKey(complete))
-    assertEquals(listOf("read", "exec"), partial.tools.map { it.toolCallId })
-    assertEquals(listOf("read", "exec"), complete.tools.map { it.toolCallId })
-    assertEquals("output", partial.tools.first().result)
-    assertEquals(ChatDiffStat(3, 1), partial.liveTools.getValue(partial.toolKeys.first()).liveDiff)
-    assertEquals(live.toolKeys, partial.toolKeys)
-    assertEquals(live.toolKeys, complete.toolKeys)
+    assertEquals(listOf("read", "exec"), partial.tools.map { it.activity.toolCallId })
+    assertEquals(listOf("read", "exec"), complete.tools.map { it.activity.toolCallId })
+    assertEquals(
+      "output",
+      partial.tools
+        .first()
+        .activity.result,
+    )
+    assertEquals(ChatDiffStat(3, 1), partial.liveTools.getValue(partial.tools.first().identity).liveDiff)
+    assertEquals(live.tools.map { it.key }, partial.tools.map { it.key })
+    assertEquals(live.tools.map { it.key }, complete.tools.map { it.key })
+  }
+
+  private fun displayOrder(frame: ChatTimeline): List<String> =
+    frame.items.asReversed().mapNotNull { item ->
+      when (item) {
+        is ChatTimelineItem.Message -> item.message.id
+        is ChatTimelineItem.ToolActivity -> item.tools.map { it.key }.joinToString()
+        else -> null
+      }
+    }
+
+  private fun toolKeys(frame: ChatTimeline) = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().map(::chatTimelineItemKey)
+
+  @Test fun resumedToolFollowsASingleCompletedReply() {
+    val answer = ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Draft is ready")), 4, runId = "run")
+    val history = listOf(user, result("read"), answer)
+    for (owner in listOf("publish", null, "run")) {
+      val run = owner ?: "publish"
+      val calls = listOf(second.copy(runId = run, startedAtMs = 5))
+      val live = timeline(history, calls)
+      assertEquals(listOf("user", "run:read", "answer", "$run:exec"), displayOrder(live))
+      val durable = timeline(history + result("exec", run, "published").copy(runId = owner, timestampMs = 6), calls)
+      assertEquals(listOf("user", "run:read", "answer", "${owner.orEmpty()}:exec"), displayOrder(durable))
+      assertEquals(toolKeys(live), toolKeys(durable))
+      val latest = durable.items.filterIsInstance<ChatTimelineItem.ToolActivity>().first()
+      assertEquals(
+        "published",
+        latest.tools
+          .single()
+          .activity.result,
+      )
+      assertTrue(
+        latest.liveTools.values
+          .single()
+          .isComplete,
+      )
+    }
+  }
+
+  @Test fun overlappingResultsStayOnTheirSideOfAnExplicitAnswer() {
+    val draft = ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Draft is ready")), 4, runId = "run", phase = "final_answer")
+    val history = listOf(user, result("read"), result("check", "publish"), draft)
+    val live = timeline(history, listOf(second.copy(runId = "publish", startedAtMs = 5)))
+    val finished = history + result("exec", "publish").copy(timestampMs = 6) + draft.copy(id = "done", runId = "publish", timestampMs = 7)
+    val expanded = prepareChatHistory(finished, "main", "main").buildTimeline(0, emptyList(), null, expandedWorkKeys = setOf("answer", "done"))
+    val expected = listOf("user", "run:read, publish:check", "answer", "publish:exec")
+    assertEquals(expected, displayOrder(live))
+    assertEquals(expected + "done", displayOrder(expanded))
+    assertEquals(toolKeys(live), toolKeys(expanded))
+  }
+
+  @Test fun textOnlyReplyDoesNotTakeOverEarlierWork() {
+    val answer = ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Draft is ready")), 4, runId = "run", phase = "final_answer")
+    val textOnly = answer.copy(id = "review", runId = "review", timestampMs = 5)
+    val history = listOf(user, result("read"), answer, textOnly)
+    val original = timeline(history, emptyList(), runs = 0)
+    assertEquals(
+      "answer",
+      original.items
+        .filterIsInstance<ChatTimelineItem.WorkedSummary>()
+        .single()
+        .key,
+    )
+    val live = timeline(history, listOf(second.copy(runId = "publish", startedAtMs = 6)))
+    val finished = history + result("exec", "publish").copy(timestampMs = 7) + answer.copy(id = "done", runId = "publish", timestampMs = 8)
+    val expanded = prepareChatHistory(finished, "main", "main").buildTimeline(0, emptyList(), null, expandedWorkKeys = setOf("answer", "done"))
+    assertEquals(listOf("user", "run:read", "answer", "review", "publish:exec", "done"), displayOrder(expanded))
+    assertEquals(toolKeys(live), toolKeys(expanded))
+  }
+
+  @Test fun unmatchedLiveToolFollowsCompletedRepliesAndKeepsItsIdentityInHistory() {
+    val draft = first.copy(runId = "draft", isComplete = true)
+    val verify = first.copy(runId = "verify", startedAtMs = 3, liveDiff = ChatDiffStat(4, 2), isComplete = true)
+    val publish = second.copy(runId = "publish", startedAtMs = 5)
+    val history =
+      listOf(
+        user,
+        result("read", "draft", "draft notes").copy(timestampMs = 1),
+        ChatMessage("draft-answer", "assistant", listOf(ChatMessageContent(text = "Draft is ready")), 2, runId = "draft"),
+        result("read", "verify", "verified notes"),
+        ChatMessage("verify-answer", "assistant", listOf(ChatMessageContent(text = "Notes verified")), 4, runId = "verify", phase = "final_answer"),
+      )
+    val calls = listOf(draft, verify, publish)
+    val original = timeline(history.take(3), listOf(draft)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    val live = timeline(history, calls)
+    val withResult = history + result("exec", "publish", "notes published").copy(timestampMs = 6)
+    val settled = timeline(withResult, calls)
+    val expected = listOf("user", "draft:read", "draft-answer", "verify:read", "verify-answer", "publish:exec")
+    assertEquals(expected, displayOrder(live))
+    assertEquals(expected, displayOrder(settled))
+
+    val liveGroups = live.items.filterIsInstance<ChatTimelineItem.ToolActivity>()
+    val settledGroups = settled.items.filterIsInstance<ChatTimelineItem.ToolActivity>()
+    assertEquals(listOf(publish, verify, draft), liveGroups.map { it.liveTools.values.single() })
+    assertEquals(listOf(publish.copy(isComplete = true), verify, draft), settledGroups.map { it.liveTools.values.single() })
+    assertEquals(chatTimelineItemKey(original), chatTimelineItemKey(liveGroups.last()))
+    assertEquals(toolKeys(live), toolKeys(settled))
+    assertEquals(
+      listOf("notes published", "verified notes", "draft notes"),
+      settledGroups.map {
+        it.tools
+          .single()
+          .activity.result
+      },
+    )
+
+    val reply = ChatMessage("publish-answer", "assistant", listOf(ChatMessageContent(text = "Notes published")), 7, runId = "publish")
+    val completed = prepareChatHistory(withResult + reply, "main", "main")
+    val answers = listOf("draft-answer", "verify-answer", "publish-answer")
+    val collapsed = completed.buildTimeline(0, emptyList(), null)
+    assertEquals(listOf("user") + answers, displayOrder(collapsed))
+    val summaries = collapsed.items.filterIsInstance<ChatTimelineItem.WorkedSummary>()
+    assertEquals(answers, summaries.asReversed().map { it.key })
+    val expanded = completed.buildTimeline(0, emptyList(), null, expandedWorkKeys = answers.toSet())
+    assertEquals(expected + "publish-answer", displayOrder(expanded))
+    assertEquals(toolKeys(live), toolKeys(expanded))
   }
 
   @Test fun commentaryDoesNotCreateASecondDisclosureOrLoseText() {
@@ -98,11 +220,24 @@ class ChatUnifiedToolActivityTest {
     val nextUser = user.copy(id = "next", timestampMs = 5)
     val rows = timeline(listOf(user, result("read"), nextUser, result("read", "next-run", "next-output")), listOf(first.copy(runId = "next-run"))).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
     assertEquals(2, rows.size)
-    assertEquals(listOf("next-output", "output"), rows.map { it.tools.single().result })
+    assertEquals(
+      listOf("next-output", "output"),
+      rows.map {
+        it.tools
+          .single()
+          .activity.result
+      },
+    )
     assertTrue(rows.last().liveTools.isEmpty())
     val sameTurn = timeline(listOf(user, result("read"), result("read", "parallel", "parallel-output")), listOf(first)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
-    assertEquals(2, sameTurn.toolKeys.toSet().size)
-    assertEquals(listOf("output", "parallel-output"), sameTurn.tools.map { it.result })
+    assertEquals(
+      2,
+      sameTurn.tools
+        .map { it.key }
+        .toSet()
+        .size,
+    )
+    assertEquals(listOf("output", "parallel-output"), sameTurn.tools.map { it.activity.result })
   }
 
   @Test fun terminalBeforeHistoryKeepsTheRowWithoutClaimingItIsRunning() {
@@ -131,8 +266,13 @@ class ChatUnifiedToolActivityTest {
 
   @Test fun laterResultArrivingFirstDoesNotReorderRunningRows() {
     val group = timeline(listOf(user, result("exec")), listOf(first, second.copy(isComplete = true))).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
-    assertEquals(listOf("read", "exec"), group.tools.map { it.toolCallId })
-    assertEquals("output", group.tools.last().result)
+    assertEquals(listOf("read", "exec"), group.tools.map { it.activity.toolCallId })
+    assertEquals(
+      "output",
+      group.tools
+        .last()
+        .activity.result,
+    )
   }
 
   @Test fun olderLiveRunDoesNotMoveUnderANewerPrompt() {
@@ -146,6 +286,7 @@ class ChatUnifiedToolActivityTest {
       rows
         .single()
         .tools
+        .map { it.activity }
         .single()
         .result,
     )
@@ -165,11 +306,17 @@ class ChatUnifiedToolActivityTest {
     assertEquals(
       "blocked",
       group.tools
+        .map { it.activity }
         .single()
         .activity
         ?.status,
     )
-    assertEquals("output", group.tools.single().result)
+    assertEquals(
+      "output",
+      group.tools
+        .single()
+        .activity.result,
+    )
   }
 
   @Test fun identicalCallIdsAndTimestampsFromDifferentRunsAreNotTreatedAsAliases() {
@@ -189,7 +336,7 @@ class ChatUnifiedToolActivityTest {
     val rows = timeline(listOf(user.copy(runId = "run"), call, next, result("read")), listOf(first)).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
     assertEquals(1, rows.size)
     assertEquals("user", rows.single().disclosureKey)
-    assertEquals(listOf("output"), rows.single().tools.map { it.result })
+    assertEquals(listOf("output"), rows.single().tools.map { it.activity.result })
   }
 
   @Test fun latePreparedOutcomeControlsVisibilityOutsideFoldedCompletedWork() {
@@ -198,12 +345,94 @@ class ChatUnifiedToolActivityTest {
       val activity = ChatAgentActivity("tool:read", "tool", "end", "Read project", toolCallId = "read", status = status)
       val rows = timeline(listOf(user.copy(runId = "run"), result("read"), answer), listOf(first.copy(activity = activity, isError = true, isComplete = true)), runs = 0).items
       assertEquals(1, rows.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
-      val tools = rows.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools }
+      val tools = rows.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools.map { it.activity } }
       assertEquals("status=$status", if (visible) 1 else 0, tools.size)
       if (visible) {
         assertEquals(status, tools.single().activity?.status)
         assertEquals("output", tools.single().result)
       }
     }
+  }
+
+  @Test fun distinctCallIdentitiesKeepTheirRowsWhenDisplayKeysMatch() {
+    val calls =
+      ChatMessage(
+        "calls",
+        "assistant",
+        listOf(
+          ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("c", "read", null, null, false)),
+          ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("b:c", "exec", null, null, false)),
+        ),
+        1,
+      )
+    val group =
+      timeline(
+        listOf(user, calls, result("c", run = "a:b"), result("b:c", run = "a")),
+        listOf(first.copy(toolCallId = "c", runId = "a:b"), second.copy(toolCallId = "b:c", runId = "a", liveDiff = ChatDiffStat(8, 2))),
+      ).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+
+    assertEquals(listOf("c", "b:c"), group.tools.map { it.activity.toolCallId })
+    assertEquals(listOf("a:b:c", "a:b:c"), group.tools.map { it.key })
+    assertEquals(2, group.liveTools.size)
+    assertEquals(listOf(ChatDiffStat(3, 1), ChatDiffStat(8, 2)), group.tools.map { group.liveTools.getValue(it.identity).liveDiff })
+  }
+
+  @Test fun matchingDisplayKeysSettleOnlyTheirOwnInvocation() {
+    fun invocation(
+      id: String,
+      run: String,
+    ) = ChatMessage("call-$id", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity(id, "exec", null, null, false))), 1, runId = run)
+    val read = first.copy(toolCallId = "c", runId = "a:b")
+    val exec = second.copy(toolCallId = "b:c", runId = "a")
+    val group = timeline(listOf(user, invocation("c", "a:b"), invocation("b:c", "a"), result("c", "a:b")), listOf(read, exec)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals(listOf("a:b:c", "a:b:c"), group.tools.map { it.key })
+    assertEquals(listOf(true, false), group.tools.map { group.liveTools.getValue(it.identity).isComplete })
+  }
+
+  @Test fun matchingDisplayKeysKeepDistinctCompletedOutcomes() {
+    val calls = listOf("c" to "a:b", "b:c" to "a")
+    val history =
+      listOf(user) +
+        calls.map { (id, run) ->
+          result(id, run).copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity(id, "exec", null, "failed", true))))
+        } +
+        calls.map { (_, run) ->
+          ChatMessage("answer-$run", "assistant", listOf(ChatMessageContent(text = "Handled failure")), 4, runId = run, phase = "final_answer")
+        }
+    val summaries = timeline(history, emptyList(), runs = 0).items.filterIsInstance<ChatTimelineItem.WorkedSummary>()
+    assertEquals(2, summaries.sumOf { it.outcomes[WorkedToolOutcome.Failed] ?: 0 })
+  }
+
+  @Test fun bridgeKeepsDistinctCallsWithMatchingPresentationIds() {
+    val bridge = LiveToolActivityBridge()
+    val read = first.copy(toolCallId = "c", runId = "a:b", presentationId = "a:b:c")
+    val exec = second.copy(toolCallId = "b:c", runId = "a", presentationId = "a:b:c")
+    assertEquals(listOf(read, exec), bridge.update("turn", listOf(read, exec)))
+    val retired = bridge.update("turn", listOf(exec))
+    assertTrue(retired.single { it.toolCallId == "c" }.isComplete)
+    assertFalse(retired.single { it.toolCallId == "b:c" }.isComplete)
+  }
+
+  @Test fun duplicateRowsShareSettlementButOnlyTheFirstReceivesLiveDetails() {
+    fun call(id: String) =
+      ChatMessage(
+        id,
+        "assistant",
+        listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("read", "read", null, null, false))),
+        1,
+        runId = "run",
+      )
+    val commentary = ChatMessage("commentary", "assistant", listOf(ChatMessageContent(text = "Checking again")), 2, runId = "run", phase = "commentary")
+    val args = Json.parseToJsonElement("""{"path":"README.md"}""").jsonObject
+    val group =
+      timeline(listOf(user, call("first"), commentary, call("second"), result("read")), listOf(first.copy(args = args)))
+        .items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .single()
+
+    assertEquals(listOf("run:read", "run:read"), group.tools.map { it.key })
+    assertEquals(listOf(null, "output"), group.tools.map { it.activity.result })
+    assertEquals(listOf(args, null), group.tools.map { it.activity.arguments })
+    assertTrue(group.liveTools.getValue("run:read" to "read").isComplete)
   }
 }

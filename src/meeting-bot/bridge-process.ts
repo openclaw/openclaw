@@ -111,7 +111,6 @@ function waitForExit(proc: MeetingBridgeProcess, timeoutMs: number): Promise<boo
   });
 }
 
-/** Settles after the bridge exits or the bounded force-kill sequence finishes. */
 export async function terminateMeetingBridgeProcess(
   proc: MeetingBridgeProcess | undefined,
   options: {

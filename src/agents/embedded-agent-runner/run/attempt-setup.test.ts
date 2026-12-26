@@ -10,12 +10,15 @@ import { withDiagnosticsTimelineObserver } from "../../../infra/diagnostics-time
 import * as mediaLocalRoots from "../../../media/local-roots.js";
 import { attachRuntimePromptMediaFacts } from "../../../media/media-facts.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
+import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
 import { castAgentMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
+import { log } from "../logger.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
+import { prepareEmbeddedThinking } from "../utils.js";
 import { buildEmbeddedForegroundPromptContext } from "./agent-end-context.js";
 import { createTerminalToolPresentationTracker } from "./terminal-tool-presentation.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -191,8 +194,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
       getPrePromptMessageCount: () => 0,
       getPromptCache: () => undefined,
       getPromptCacheRetention: () => undefined,
-      getCompactionReplayEnabled: () => false,
-      getServerToolClearingEnabled: () => false,
+      getSkipsClientPruning: () => false,
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       getSystemPrompt: () => "",
       isOpenAIResponsesApi: false,
@@ -263,6 +265,181 @@ describe("prepareEmbeddedAttemptSetup", () => {
     }
   });
 
+  describe("history replay of a session running in a worktree (#209867)", () => {
+    const describeMessage = (media: Record<string, unknown>) =>
+      castAgentMessage({
+        role: "user",
+        content: [{ type: "text", text: "describe" }],
+        __openclaw: { media: [media] },
+      });
+
+    async function replayStagedImage(params: {
+      effectiveWorkspace: string;
+      canonicalWorkspace: string;
+      imagePath: string;
+      factWorkspaceDir: string;
+    }) {
+      const agent = {} as {
+        transformContext?: (messages: unknown[], signal?: AbortSignal) => Promise<unknown[]>;
+      };
+      const settingsManager = { getBlockImages: () => false };
+      using warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+      const guards = installEmbeddedAttemptContextGuards({
+        activeSession: { agent, settingsManager } as never,
+        agentDir: params.effectiveWorkspace,
+        attempt: {
+          config: { agents: { entries: { main: { workspace: params.canonicalWorkspace } } } },
+          contextTokenBudget: 32_000,
+          model: { input: ["text", "image"] },
+          modelId: "gpt-5.4",
+          provider: "openai",
+          workspaceDir: params.effectiveWorkspace,
+        } as unknown as EmbeddedRunAttemptParams,
+        computerContextEpoch: { value: 0 },
+        dropThinkingBlocksForEstimate: false,
+        effectiveCwd: params.effectiveWorkspace,
+        effectiveFsWorkspaceOnly: false,
+        effectiveWorkspace: params.effectiveWorkspace,
+        getPrePromptMessageCount: () => 0,
+        getPromptCache: () => undefined,
+        getPromptCacheRetention: () => undefined,
+        getSkipsClientPruning: () => false,
+        toolResultPromptProjectionState: createToolResultPromptProjectionState(),
+        getSystemPrompt: () => "",
+        isOpenAIResponsesApi: false,
+        repairToolUseResultPairing: false,
+        sessionAgentId: "main",
+        sessionManager: {} as never,
+        settingsManager: settingsManager as never,
+      });
+      try {
+        if (!agent.transformContext) {
+          throw new Error("expected installed history transform");
+        }
+        const [replayed] = await agent.transformContext([
+          describeMessage({
+            path: params.imagePath,
+            url: `media://inbound/${path.basename(params.imagePath)}`,
+            contentType: "image/png",
+            workspaceDir: params.factWorkspaceDir,
+            staged: true,
+          }),
+        ]);
+        const content = (replayed as { content?: Array<{ type: string }> }).content ?? [];
+        return {
+          images: content.filter((block) => block.type === "image"),
+          warnings: warn.mock.calls.map(([line]) => line),
+        };
+      } finally {
+        guards.remove();
+      }
+    }
+
+    async function withWorktreeWorld(
+      run: (world: {
+        stateDir: string;
+        canonicalWorkspace: string;
+        worktree: string;
+        siblingWorktree: string;
+        worktreesParent: string;
+        stage: (dir: string, name: string) => Promise<string>;
+      }) => Promise<void>,
+    ) {
+      await withOpenClawTestState({ label: "worktree-replay" }, async (state) => {
+        const worktreesParent = path.join(state.stateDir, "worktrees", "repo-fingerprint");
+        const stage = async (dir: string, name: string) => {
+          const file = path.join(dir, "media", "inbound", name);
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          await fs.writeFile(file, Buffer.from(TINY_PNG_BASE64, "base64"));
+          return file;
+        };
+        await run({
+          stateDir: state.stateDir,
+          canonicalWorkspace: path.join(state.stateDir, "workspace"),
+          worktree: path.join(worktreesParent, "session-a"),
+          siblingWorktree: path.join(worktreesParent, "session-b"),
+          worktreesParent,
+          stage,
+        });
+      });
+    }
+
+    const image = { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" };
+    const loaded = { images: [image], warnings: [] };
+    const refused = {
+      images: [],
+      warnings: ["Native image: failed to load (reason=path-not-allowed, ref=path)"],
+    };
+
+    it("replays an image staged inside the session's own worktree", async () => {
+      await withWorktreeWorld(async ({ canonicalWorkspace, worktree, stage }) => {
+        const imagePath = await stage(worktree, "own.png");
+        expect(
+          await replayStagedImage({
+            effectiveWorkspace: worktree,
+            canonicalWorkspace,
+            imagePath,
+            factWorkspaceDir: worktree,
+          }),
+        ).toEqual(loaded);
+      });
+    });
+
+    it("keeps replaying canonical-workspace history after the session moves into a worktree", async () => {
+      await withWorktreeWorld(async ({ canonicalWorkspace, worktree, stage }) => {
+        const imagePath = await stage(canonicalWorkspace, "before-worktree.png");
+        expect(
+          await replayStagedImage({
+            effectiveWorkspace: worktree,
+            canonicalWorkspace,
+            imagePath,
+            factWorkspaceDir: canonicalWorkspace,
+          }),
+        ).toEqual(loaded);
+      });
+    });
+
+    it.each(["sibling worktree", "shared worktrees parent", "worktrees root"] as const)(
+      "refuses an image in a %s even when the persisted fact names it",
+      async (where) => {
+        await withWorktreeWorld(
+          async ({ stateDir, canonicalWorkspace, worktree, siblingWorktree, worktreesParent }) => {
+            const dir =
+              where === "sibling worktree"
+                ? path.join(siblingWorktree, "media", "inbound")
+                : where === "shared worktrees parent"
+                  ? worktreesParent
+                  : path.join(stateDir, "worktrees");
+            await fs.mkdir(dir, { recursive: true });
+            const imagePath = path.join(dir, "foreign.png");
+            await fs.writeFile(imagePath, Buffer.from(TINY_PNG_BASE64, "base64"));
+            expect(
+              await replayStagedImage({
+                effectiveWorkspace: worktree,
+                canonicalWorkspace,
+                imagePath,
+                factWorkspaceDir: where === "sibling worktree" ? siblingWorktree : dir,
+              }),
+            ).toEqual(refused);
+          },
+        );
+      },
+    );
+  });
+
+  it("keeps Ultra orchestration alongside the prepared provider effort", async () => {
+    const preparedThinking = prepareEmbeddedThinking("ultra", attemptModel);
+    const params = {
+      ...attemptDefaults,
+      thinkLevel: "ultra",
+      workspaceDir: tempDirs.make("openclaw-attempt-ultra-"),
+    } as EmbeddedRunAttemptParams;
+    using setup = await prepareEmbeddedAttemptSetup({ ...params, preparedThinking });
+    expect(setup.proactiveSubagentOrchestration).toBe(true);
+    expect(setup.providerThinkingLevel).toBe(preparedThinking.providerThinkingLevel);
+    expect(setup.agentCoreThinkingLevel).toBe(preparedThinking.agentCoreThinkingLevel);
+  });
+
   it("prepares one closed session permission policy", async () => {
     const root = path.join(os.tmpdir(), "openclaw-attempt-permission-root");
     const setup = await prepareEmbeddedAttemptSetup({
@@ -329,6 +506,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
 describe("prepareEmbeddedSkills", () => {
   it.each([
     { label: "unrestricted", toolExecutionAllow: undefined, readable: true },
+    { label: "skill reads only", toolExecutionAllow: ["skills_read"], readable: true },
     { label: "read denied", toolExecutionAllow: ["skill_workshop"], readable: false },
   ])("prepares readable skills with $label execution", async ({ toolExecutionAllow, readable }) => {
     const agentWorkspace = await fs.realpath(tempDirs.make("openclaw-agent-skills-"));
@@ -344,32 +522,36 @@ describe("prepareEmbeddedSkills", () => {
     await writeSkill(agentWorkspace, "agent-workspace-skill");
     await writeSkill(executionWorkspace, "execution-workspace-skill");
 
-    const prepared = await prepareEmbeddedSkills({
-      includeCodeModeSkills: true,
-      attempt: {
-        bootstrapWorkspaceDir: agentWorkspace,
-        config: {},
-        toolExecutionAllow,
-      } as EmbeddedRunAttemptParams,
-      effectiveWorkspace: executionWorkspace,
-      sandbox: null,
-      sessionAgentId: "main",
-    });
-    try {
-      if (readable) {
-        expect(prepared.skillsPrompt).toContain("agent-workspace-skill");
-        expect(prepared.skillsPrompt).toContain("execution-workspace-skill");
-        expect(prepared.codeModeSkills.map((skill) => skill.name)).toEqual(
-          expect.arrayContaining(["agent-workspace-skill", "execution-workspace-skill"]),
-        );
-      } else {
-        expect(prepared.skillsPrompt).toBe("");
-        expect(prepared.codeModeSkills).toEqual([]);
-        expect(prepared.skillsSnapshotForRun).toBeUndefined();
-        expect(prepared.skillUsagePaths).toBeUndefined();
-      }
-    } finally {
-      prepared.restoreSkillEnv();
+    const prepare = (skillsSnapshot?: EmbeddedRunAttemptParams["skillsSnapshot"]) =>
+      prepareEmbeddedSkills({
+        includeCodeModeSkills: true,
+        attempt: {
+          bootstrapWorkspaceDir: agentWorkspace,
+          config: {
+            skills: { entries: { "agent-workspace-skill": { env: { SKILL_FIXTURE_URL: "own" } } } },
+          },
+          skillsSnapshot,
+          toolExecutionAllow,
+        },
+        effectiveWorkspace: executionWorkspace,
+        sandbox: null,
+        sessionAgentId: "main",
+      });
+    const prepared = await prepare();
+    if (readable) {
+      expect(prepared.skillEnv).toEqual({ SKILL_FIXTURE_URL: "own" });
+      expect((await prepare(prepared.skillsSnapshotForRun)).skillEnv).toEqual(prepared.skillEnv);
+      expect(prepared.skillsPrompt).toContain("agent-workspace-skill");
+      expect(prepared.skillsPrompt).toContain("execution-workspace-skill");
+      expect(prepared.codeModeSkills.map((skill) => skill.name)).toEqual(
+        expect.arrayContaining(["agent-workspace-skill", "execution-workspace-skill"]),
+      );
+    } else {
+      expect(prepared.skillEnv).toBeUndefined();
+      expect(prepared.skillsPrompt).toBe("");
+      expect(prepared.codeModeSkills).toEqual([]);
+      expect(prepared.skillsSnapshotForRun).toBeUndefined();
+      expect(prepared.skillUsagePaths).toBeUndefined();
     }
   });
 });

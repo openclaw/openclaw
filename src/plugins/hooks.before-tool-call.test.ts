@@ -5,6 +5,8 @@ import { createExecutionIdentityAdmissionToken } from "../audit/execution-identi
 import { configureRuntimeActionDecisionSink } from "../audit/runtime-action-decision.js";
 import { createHookRunner } from "./hooks.js";
 import { addTestHook, createMockPluginRegistry } from "./hooks.test-fixtures.js";
+import { getPluginValueInstance } from "./plugin-instance-scope.js";
+import { createOwnedTestInstance } from "./plugin-instance.test-support.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import type { PluginHookBeforeToolCallResult, PluginHookRegistration } from "./types.js";
 
@@ -25,6 +27,19 @@ function toolRunner(hooks: ToolHook[], options?: Parameters<typeof createHookRun
 }
 
 describe("before_tool_call isolation and approval", () => {
+  it("retains only the first requesting handler's live instance, not a claimed plugin id", async () => {
+    const owner = createOwnedTestInstance("policy");
+    const late = createOwnedTestInstance("late");
+    const runner = toolRunner([
+      { handler: owner.wrap(() => ({ requireApproval: { ...approval, pluginId: "late" } })) },
+      { pluginId: "late", handler: late.wrap(() => ({ requireApproval: approval })) },
+    ]);
+    const request = (await runner.runBeforeToolCall(event, ctx))?.requireApproval;
+    expect(request).toEqual({ ...approval, pluginId: "policy" });
+    expect(request && getPluginValueInstance(request)).toBe(owner);
+    expect(getPluginValueInstance({ ...request })).toBeUndefined();
+  });
+
   it("binds the first approval to its owner and snapshot while allowing a later block", async () => {
     const params = { command: "safe" };
     const skipped = vi.fn<Handler>(() => ({ block: false, params: { command: "injected" } }));

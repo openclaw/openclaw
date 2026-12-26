@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import { createApplyPatchTool } from "../../apply-patch.js";
 import { createEditTool } from "./edit.js";
 import { createLsTool } from "./ls.js";
 import { createReadTool } from "./read.js";
@@ -79,4 +80,57 @@ it("keeps injected paths independent of colliding local @ files", async () => {
   await expectFile(target, "edited\n");
   await f.expectFile("@target.txt", "local\n");
   await expect(fs.stat(path.join(remote, "@target.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("keeps OpenClaw ID keys out of file tools without hiding other state", async () => {
+  const f = fixture();
+  const key = "openclaw-id/gateway-v2.key";
+  const sibling = "openclaw-id/status.json";
+  await fs.mkdir(f.file("openclaw-id"));
+  await fs.writeFile(f.file(key), "written");
+  const refused = /OpenClaw ID identity key/;
+  await expect(f.read(key)).rejects.toThrow(refused);
+  await expect(f.write(key, "changed")).rejects.toThrow(refused);
+  await expect(f.edit(key)).rejects.toThrow(refused);
+  await expect(f.list(key)).rejects.toThrow(refused);
+  const patch = createApplyPatchTool({ cwd: f.file(".") });
+  await expect(
+    patch.execute("patch", {
+      input: `*** Begin Patch\n*** Delete File: ${key}\n*** End Patch`,
+    }),
+  ).rejects.toThrow(refused);
+  await f.expectFile(key, "written");
+  await f.write(sibling, "written");
+  await f.edit(sibling);
+  expect(await f.read(sibling)).toEqual(text("edited"));
+  expect(await f.list("openclaw-id")).toEqual(text('"status.json"'));
+});
+
+it.each([
+  "openclaw-id/endpoint.key",
+  "openclaw-id/endpoint.key.next",
+  "openclaw-id/gateway.key",
+  "openclaw-id/gateway.key.next",
+  "openclaw-id/gateway-v2.next.key",
+  "node-openclaw-id/endpoint.key",
+  "node-openclaw-id/v2/enrollment/ed25519.key",
+  "node-openclaw-id/v2/enrollment/ml-dsa-87.key",
+  "node-openclaw-id/v2/enrollment/endpoint.key",
+])("refuses to create %s even before setup", async (file) => {
+  const f = fixture();
+  await expect(f.write(file, "changed")).rejects.toThrow(/OpenClaw ID identity key/);
+  await expect(fs.stat(f.file(file))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.runIf(process.platform !== "win32")("checks OpenClaw ID key aliases", async () => {
+  const f = fixture();
+  await fs.mkdir(f.file("openclaw-id"));
+  await fs.writeFile(f.file("openclaw-id/gateway-v2.key"), "written");
+  await fs.symlink("openclaw-id/gateway-v2.key", f.file("alias"));
+  await fs.symlink("openclaw-id", f.file("dir"));
+  await expect(f.read("alias")).rejects.toThrow(/OpenClaw ID identity key/);
+  await expect(f.write("dir/gateway-v2.next.key", "changed")).rejects.toThrow(
+    /OpenClaw ID identity key/,
+  );
+  expect(await f.list("dir")).toEqual(text("(empty directory)"));
 });

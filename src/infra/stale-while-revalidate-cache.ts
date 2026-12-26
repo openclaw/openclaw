@@ -1,5 +1,6 @@
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
+import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import { pruneMapToMaxSize } from "./map-size.js";
 
 type CacheEntry<T> = { expiresAt: number } & (
@@ -22,8 +23,9 @@ export function createStaleWhileRevalidateCache<T>(options: {
     async read(
       key: string,
       load: (previous: T | undefined) => Promise<T>,
-      readOptions: { allowStale?: boolean; refresh?: boolean } = {},
+      readOptions: { allowStale?: boolean; refresh?: boolean; signal?: AbortSignal } = {},
     ): Promise<{ value: T; stale: boolean }> {
+      readOptions.signal?.throwIfAborted();
       const entries = values;
       const loads = pending;
       const cached = entries.get(key);
@@ -54,7 +56,6 @@ export function createStaleWhileRevalidateCache<T>(options: {
         key,
         () => {
           active += 1;
-          // Start synchronously; settle only after the promise is installed in the map.
           return (async () => load(cached?.kind === "value" ? cached.value : undefined))()
             .then((value) => {
               if (loads.get(key) !== refresh) {
@@ -96,14 +97,20 @@ export function createStaleWhileRevalidateCache<T>(options: {
         void refresh.catch(() => {});
         return { value: stale.value, stale: true };
       }
-      return { value: await refresh, stale: false };
+      const value = await racePromiseWithAbortSignal(refresh, readOptions.signal, (signal) => {
+        if (loads.get(key) === refresh) {
+          loads.delete(key);
+          entries.delete(key);
+        }
+        return signal.reason;
+      });
+      return { value, stale: false };
     },
     delete(key: string) {
       values.delete(key);
       pending.delete(key);
     },
     deleteValue(value: T) {
-      // Retire these facts without superseding an already-running replacement.
       for (const [key, entry] of values) {
         if (entry.kind === "value" && entry.value === value) {
           values.delete(key);
@@ -111,7 +118,6 @@ export function createStaleWhileRevalidateCache<T>(options: {
       }
     },
     clear() {
-      // Existing loads may settle, but only into the retired maps they captured.
       values = new Map();
       pending = new Map();
     },

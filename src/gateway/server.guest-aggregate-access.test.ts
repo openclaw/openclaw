@@ -1,10 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { loadConfig } from "../config/config.js";
 import {
   loadSessionEntry,
@@ -68,6 +64,7 @@ it("filters usage, cron and approval responses after invited membership is remov
           {
             agentId: "main",
             range: "all",
+            query: "has:usage",
             projection: "overview",
             offset,
           },
@@ -79,23 +76,18 @@ it("filters usage, cron and approval responses after invited membership is remov
       expect(allowed.sessions.map(({ key: sessionKey }) => sessionKey)).toContain(key);
       expect(allowed.totals.totalTokens).toBe(17);
       expect(allowed.aggregates.sessionCount).toBe(1);
-      const usageEntered = createDeferred();
-      const usageRelease = createDeferred();
+      const usageGate = createEnteredGate();
       const createReporter = usageReports.createUsageOverviewReporter;
       using cleanup = new DisposableStack();
       cleanup.use(
         vi.spyOn(usageReports, "createUsageOverviewReporter").mockImplementation((params) => {
           const reporter = createReporter(params);
-          let count = 0;
           return (
             reporter && {
               ...reporter,
               async run(rows) {
                 const result = await reporter.run(rows);
-                if (++count === 2) {
-                  usageEntered.resolve();
-                  await usageRelease.promise;
-                }
+                await usageGate.hold();
                 return result;
               },
             }
@@ -105,25 +97,25 @@ it("filters usage, cron and approval responses after invited membership is remov
       const pendingUsage = usage(10);
       void pendingUsage.catch(() => {});
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            usageEntered.promise,
-            pendingUsage,
-            "usage skipped final overview aggregation",
-          ),
+        await usageGate.waitForEntry(
+          pendingUsage,
+          "usage skipped final overview aggregation",
           signal,
         );
         await membership("remove");
-        usageRelease.resolve();
-        const result = await pendingUsage;
-        expect(result.sessions).toEqual([]);
-        expect(result.totals.totalTokens).toBe(0);
-        expect(result.aggregates.sessionCount).toBe(0);
-        expect(result.overview).toMatchObject({ total: 0, unfilteredSessionCount: 0 });
+        usageGate.release();
+        const admitted = await pendingUsage;
+        expect(admitted.totals.totalTokens).toBe(17);
+        expect(admitted.aggregates.sessionCount).toBe(1);
       } finally {
-        usageRelease.resolve();
+        usageGate.release();
         await Promise.allSettled([pendingUsage]);
       }
+      const revoked = await usage();
+      expect(revoked.sessions).toEqual([]);
+      expect(revoked.totals.totalTokens).toBe(0);
+      expect(revoked.aggregates.sessionCount).toBe(0);
+      expect(revoked.overview).toMatchObject({ total: 0, unfilteredSessionCount: 0 });
 
       const job = await sender.request<{ id: string }>(
         "cron.add",
@@ -155,35 +147,26 @@ it("filters usage, cron and approval responses after invited membership is remov
         jobs: [expect.objectContaining({ id: job.id })],
         total: 1,
       });
-      const cronEntered = createDeferred();
-      const cronRelease = createDeferred();
+      const cronGate = createEnteredGate();
       const previews = cronPreviews.resolveCronDeliveryPreviews;
       cleanup.use(
         vi
           .spyOn(cronPreviews, "resolveCronDeliveryPreviews")
           .mockImplementationOnce(async (params) => {
             const result = await previews(params);
-            cronEntered.resolve();
-            await cronRelease.promise;
+            await cronGate.hold();
             return result;
           }),
       );
       const pendingCron = cron();
       void pendingCron.catch(() => {});
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            cronEntered.promise,
-            pendingCron,
-            "cron skipped delivery preparation",
-          ),
-          signal,
-        );
+        await cronGate.waitForEntry(pendingCron, "cron skipped delivery preparation", signal);
         await membership("remove");
-        cronRelease.resolve();
+        cronGate.release();
         await expect(pendingCron).rejects.toThrow(/visibility changed/i);
       } finally {
-        cronRelease.resolve();
+        cronGate.release();
         await Promise.allSettled([pendingCron]);
       }
       expect(await cron()).toMatchObject({ jobs: [], total: 0 });
@@ -224,7 +207,7 @@ it("filters usage, cron and approval responses after invited membership is remov
       await expect.poll(() => resolvedEvent("invited-positive")).toBe(true);
 
       await approval("invited-revoked");
-      const approvalEntered = createDeferred();
+      const approvalEntered = createTestCheckpoint();
       // oxlint-disable-next-line typescript/unbound-method -- call preserves the intercepted expiry owner.
       const awaitDecision = ExecApprovalExpiry.prototype.awaitDecision;
       cleanup.use(
@@ -245,12 +228,9 @@ it("filters usage, cron and approval responses after invited membership is remov
         { signal },
       );
       void pendingDecision.catch(() => {});
-      await withinTest(
-        awaitGateBeforeSettlement(
-          approvalEntered.promise,
-          pendingDecision,
-          "approval skipped its retained decision waiter",
-        ),
+      await approvalEntered.waitBefore(
+        pendingDecision,
+        "approval skipped its retained decision waiter",
         signal,
       );
       await membership("remove");

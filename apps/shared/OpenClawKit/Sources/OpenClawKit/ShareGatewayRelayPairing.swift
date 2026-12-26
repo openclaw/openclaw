@@ -20,12 +20,11 @@ extension ShareGatewayRelaySettings {
             deviceAuthGatewayID: gatewayStableID)
     }
 
-    /// Enroll the extension using the paired app's existing authority, not its credentials.
     public static func prepareDeviceAuth(
         operatorGateway: GatewayNodeSession,
         url: URL,
         gatewayStableID: String,
-        sessionBox: WebSocketSessionBox?,
+        sessionBox: @autoclosure @Sendable () -> WebSocketSessionBox?,
         extraHeadersProvider: (@Sendable () async throws -> [String: String])? = nil) async throws
     {
         guard let route = await operatorGateway.currentRoute(ifGatewayID: gatewayStableID),
@@ -34,8 +33,6 @@ extension ShareGatewayRelaySettings {
         guard let identity = DeviceIdentityStore.loadOrCreatePersisted(profile: .shareExtension) else {
             throw self.pairingError("Could not securely save the sharing identity.")
         }
-        // A rejected existing token may have been explicitly revoked. Never undo that
-        // decision by automatically enrolling the extension again.
         guard DeviceAuthStore.loadToken(
             deviceId: identity.deviceId,
             role: "node",
@@ -68,15 +65,13 @@ extension ShareGatewayRelaySettings {
 
         let shareGateway = GatewayNodeSession()
         do {
-            // Reuse the authenticated route and its TLS policy, never a setup response's endpoint.
-            // Only the resulting gateway-scoped node token is persisted in the shared profile.
             try await shareGateway.connect(
                 url: url,
                 credentials: GatewayNodeSessionCredentials(bootstrapToken: bootstrapToken),
                 connectOptions: self.connectOptions(
                     gatewayStableID: gatewayStableID,
                     allowStoredDeviceAuth: false),
-                sessionBox: sessionBox,
+                sessionBox: sessionBox(),
                 extraHeadersProvider: extraHeadersProvider,
                 onConnected: {},
                 onDisconnected: { _ in },

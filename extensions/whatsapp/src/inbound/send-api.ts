@@ -42,10 +42,6 @@ export function createWebSendApi(params: {
     jid: string;
     text: string;
   }) => Promise<WhatsAppOutboundMentionResolution> | WhatsAppOutboundMentionResolution;
-  // When provided, lets outbound resolve `{phone}@s.whatsapp.net` to `{lid}@lid`
-  // via Baileys' lid-mapping-{phone-digits}.json files in the auth dir, so
-  // proactive sends to LID-addressed contacts reach the recipient instead of
-  // ending up in a sender-only ghost chat. Defaults to PN-only.
   authDir?: string;
 }) {
   const resolveOutboundJid = (recipient: string): string =>
@@ -68,7 +64,6 @@ export function createWebSendApi(params: {
   ): Promise<WhatsAppSendResult> => {
     const results: WhatsAppSendResult[] = [];
     try {
-      // Baileys resolves only after relay acceptance; capture that fact before any later work.
       await send((result, sendKind) => {
         rememberWhatsAppAcceptedSend({
           accountId,
@@ -107,7 +102,10 @@ export function createWebSendApi(params: {
         mediaType ??= "application/octet-stream";
       }
       const shouldSendAudioText = Boolean(
-        mediaBuffer && mediaType?.startsWith("audio/") && text.trim(),
+        mediaBuffer &&
+        mediaType?.startsWith("audio/") &&
+        sendOptions?.asDocument !== true &&
+        text.trim(),
       );
       const resolvedPayloadText = shouldSendAudioText
         ? { text, mentionedJids: [] }
@@ -119,7 +117,7 @@ export function createWebSendApi(params: {
             image: mediaBuffer,
             ...mediaFields,
           });
-        } else if (mediaType.startsWith("audio/")) {
+        } else if (mediaType.startsWith("audio/") && sendOptions?.asDocument !== true) {
           payload = { audio: mediaBuffer, ptt: true, mimetype: mediaType };
         } else if (mediaType.startsWith("video/") && sendOptions?.asDocument !== true) {
           const gifPlayback = sendOptions?.gifPlayback;
@@ -231,8 +229,6 @@ export function createWebSendApi(params: {
       fromMe: boolean,
       participant?: string,
     ): Promise<WhatsAppSendResult> => {
-      // Resolve DM targets through the same LID-aware path as normal sends so
-      // reactions land on the delivered WhatsApp message key.
       const jid = resolveOutboundJid(chatJid);
       const result = await params.sock.sendMessage(jid, {
         react: {

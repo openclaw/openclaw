@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createContext, createMemo, createStore, useContext } from "solid-js";
+import { createContext, createSignal, useContext } from "solid-js";
 import { elementRef } from "../lib/reactive/element-ref.ts";
 
 export type SessionBackgroundLayoutTarget = {
@@ -12,25 +12,15 @@ export const SessionBackgroundLayoutContext = createContext<{
   register: (target: SessionBackgroundLayoutTarget) => () => void;
 } | null>(null);
 
-/** Each draft owns the geometry used by its background. */
 export function SessionBackgroundLayoutScope(props: { children: JSX.Element }) {
-  // Geometry consumers read immutable registrations outside reactive computations.
-  const [targets, setTargets] = createStore<Record<number, SessionBackgroundLayoutTarget>>(
-    {},
-    { shallow: true },
-  );
-  let nextRegistration = 0;
+  const [targets, setTargets] = createSignal<readonly SessionBackgroundLayoutTarget[]>([], {
+    ownedWrite: true,
+  });
   const scope = {
-    targets: createMemo(() => Object.values(targets)),
+    targets,
     register(target: SessionBackgroundLayoutTarget) {
-      const registration = nextRegistration++;
-      setTargets((draft) => {
-        draft[registration] = target;
-      });
-      return () =>
-        setTargets((draft) => {
-          delete draft[registration];
-        });
+      setTargets((current) => [...current, target]);
+      return () => setTargets((current) => current.filter((entry) => entry !== target));
     },
   };
   return (
@@ -38,7 +28,6 @@ export function SessionBackgroundLayoutScope(props: { children: JSX.Element }) {
   );
 }
 
-/** Capture the scope during setup; attach the actual element through its renderer ref. */
 export function createBackgroundLayoutRef(kind: SessionBackgroundLayoutTarget["kind"]) {
   const scope = useContext(SessionBackgroundLayoutContext);
   return elementRef((element: HTMLElement) => scope?.register({ kind, element }));

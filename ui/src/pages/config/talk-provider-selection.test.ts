@@ -10,23 +10,31 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-it("blocks Voice provider choices the Gateway would reject", async () => {
-  const { page, runtimeConfig } = createTalkMutationHarness();
-  page.configObject = {
-    talk: {
-      realtime: { mode: "stt-tts" },
-      provider: "a",
-      providers: { a: {}, b: {} },
-    },
-  };
-  const voice = () =>
+function splitProviderConfig(provider: string, providers: Record<string, unknown>) {
+  return { talk: { realtime: { mode: "stt-tts" }, provider, providers } };
+}
+
+function speechProviderPicker(page: HTMLElement) {
+  return () =>
     [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find((candidate) =>
       candidate.params.options.some((option) => option.value === "tts-local-cli"),
     );
+}
+
+function editProvider(page: HTMLElement, current: string, next: string) {
+  const input = page.querySelector<HTMLInputElement>('input[aria-label="Provider"]');
+  expect(input?.value).toBe(current);
+  input!.value = next;
+  input!.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+it("blocks Voice provider choices the Gateway would reject", async () => {
+  const { page, runtimeConfig } = createTalkMutationHarness();
+  page.configObject = splitProviderConfig("a", { a: {}, b: {} });
+  const voice = speechProviderPicker(page);
   await waitForSolid(() => expect(voice()).toBeDefined());
   const byValue = (value: string) =>
     voice()!.params.options.find((option) => option.value === value);
-  // Two entries: unsetting the provider is invalid, and so is a provider outside the map.
   expect(byValue("")?.disabled).toBe(true);
   expect(byValue("tts-local-cli")?.disabled).not.toBe(true);
   voice()!.params.onChange("tts-local-cli");
@@ -51,26 +59,38 @@ it("edits an unlisted realtime provider with a populated catalog", async () => {
   await waitForSolid(() =>
     expect(realtimeProviderPicker(page)?.params.options.length).toBeGreaterThan(2),
   );
-  const input = page.querySelector<HTMLInputElement>('input[aria-label="Provider"]');
-  expect(input?.value).toBe("acme-voice");
-  input!.value = "acme-next";
-  input!.dispatchEvent(new Event("change", { bubbles: true }));
+  editProvider(page, "acme-voice", "acme-next");
   expect(runtimeConfig.patchForm).toHaveBeenCalledWith(
     ["talk", "realtime", "provider"],
     "acme-next",
   );
 });
 
+it("keeps a pending argument edit when the program changes", async () => {
+  const { page } = createTalkMutationHarness();
+  const update = (command: string) => {
+    page.configObject = splitProviderConfig("tts-local-cli", {
+      "tts-local-cli": { command, args: ["one"] },
+    });
+  };
+  update("first");
+  const editor = () =>
+    page.querySelector<HTMLTextAreaElement>('textarea[aria-label="Arguments (one per line)"]');
+  await waitForSolid(() => expect(editor()?.value).toBe("one"));
+  editor()!.value = "two";
+  update("second");
+  await waitForSolid(() =>
+    expect(page.querySelector<HTMLInputElement>('input[aria-label="Program"]')?.value).toBe(
+      "second",
+    ),
+  );
+  expect(editor()?.value).toBe("two");
+});
+
 it("keeps empty Custom command arguments when the editor is committed", async () => {
   const { page, runtimeConfig } = createTalkMutationHarness();
   const args = ["--voice", "", "--text", "{{Text}}"];
-  page.configObject = {
-    talk: {
-      realtime: { mode: "stt-tts" },
-      provider: "tts-local-cli",
-      providers: { "tts-local-cli": { args } },
-    },
-  };
+  page.configObject = splitProviderConfig("tts-local-cli", { "tts-local-cli": { args } });
   const editor = () =>
     page.querySelector<HTMLTextAreaElement>('textarea[aria-label="Arguments (one per line)"]');
   await waitForSolid(() => expect(editor()?.value).toBe(args.join("\n")));
@@ -83,6 +103,27 @@ it("keeps empty Custom command arguments when the editor is committed", async ()
     ["--voice", "", "--text", "Hello", ""],
   );
 });
+
+it.each(["x\ny", "x\r\ny", "x\ry"])(
+  "keeps multiline command arguments in Raw settings (%j)",
+  async (first) => {
+    const { page, runtimeConfig } = createTalkMutationHarness();
+    const args = [first, "x", "y"];
+    page.configObject = splitProviderConfig("tts-local-cli", { "tts-local-cli": { args } });
+    const editor = () =>
+      page.querySelector<HTMLTextAreaElement>('textarea[aria-label="Arguments (one per line)"]');
+    await waitForSolid(() => expect(editor()?.value).toBeTruthy());
+    const box = editor()!;
+    expect(box.readOnly).toBe(true);
+    expect(box.value).toBe(args.map((arg) => JSON.stringify(arg)).join("\n"));
+    expect(page.textContent).toContain("Raw tab of Advanced settings");
+    for (const edit of ["x\nchanged\nx\ny", "x\ny", "x\ny\nx\ny\nz", ""]) {
+      box.value = edit;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    expect(runtimeConfig.patchForm).not.toHaveBeenCalled();
+  },
+);
 
 function mountSplitProvider(provider: string) {
   const harness = createTalkMutationHarness({
@@ -97,11 +138,7 @@ function mountSplitProvider(provider: string) {
     }),
   });
   harness.page.configObject = { talk: { realtime: { mode: "stt-tts" }, provider } };
-  const picker = () =>
-    [...harness.page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find((candidate) =>
-      candidate.params.options.some((option) => option.value === "tts-local-cli"),
-    );
-  return { ...harness, picker };
+  return { ...harness, picker: speechProviderPicker(harness.page) };
 }
 
 it("displays a saved speech provider alias without patching the draft", async () => {
@@ -122,10 +159,7 @@ it("retains and edits a speech provider ID outside the catalog", async () => {
       picker()?.params.options.find(({ value }) => value === picker()?.params.value)?.label,
     ).toMatch(/Custom/),
   );
-  const input = page.querySelector<HTMLInputElement>('input[aria-label="Provider"]');
-  expect(input?.value).toBe("example-voice");
-  input!.value = "example-voice-next";
-  input!.dispatchEvent(new Event("change", { bubbles: true }));
+  editProvider(page, "example-voice", "example-voice-next");
   expect(runtimeConfig.patchForm).toHaveBeenCalledWith(["talk", "provider"], "example-voice-next");
 });
 

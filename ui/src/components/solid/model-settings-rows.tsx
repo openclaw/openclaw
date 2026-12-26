@@ -3,9 +3,10 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { dedupeByKey } from "../../../../src/shared/dedupe-by-key.js";
 import { formatFastModeValue } from "../../../../src/shared/fast-mode.js";
 import type { FastMode, ModelCatalogEntry } from "../../api/types.ts";
+import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { isChatFastModeProviderSupported } from "../../lib/chat/model-select-state.ts";
 import { thinkingLevelLabel } from "../../lib/chat/thinking-level-label.ts";
-import { t } from "../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createSettingsTargetReveal } from "../../lib/reactive/settings-target-arrival.ts";
 import { DecisionModelPicker, type DecisionModelPickerParams } from "./decision-model-picker.tsx";
 import { Icon } from "./icon.tsx";
@@ -13,11 +14,14 @@ import { ModelPicker, type ModelPickerOption, type ModelPickerParams } from "./m
 import { SettingsRow, SettingsSegmented, type SettingIdentifier } from "./settings-ui.tsx";
 import "./model-settings-rows.css";
 
+registerEnglishCatalog(registerSettingsEnglish);
+
 function HelpTitle(params: {
   title: string;
   label: string;
   triggerId: string;
   paragraphs: string[];
+  defaultHelp?: string;
 }) {
   return (
     <span class="model-providers__label-with-help">
@@ -39,6 +43,9 @@ function HelpTitle(params: {
           </button>
           <div slot="content" class="settings-section__help-panel">
             <For each={params.paragraphs}>{(text) => <p>{text}</p>}</For>
+            <Show when={params.defaultHelp}>
+              <p class="settings-section__help-default">{params.defaultHelp}</p>
+            </Show>
           </div>
         </openclaw-tooltip>
       </span>
@@ -72,7 +79,8 @@ function BehaviorSetting<Value extends string>(
           title={t(`quickSettings.model.${props.field}`)}
           label={t(`modelProviders.defaults.${props.field}HelpLabel`)}
           triggerId={`${props.prefix}-${props.field === "thinking" ? "thinking" : "fast-mode"}-help`}
-          paragraphs={[t(`modelProviders.defaults.${props.field}Help`), props.defaultHelp]}
+          paragraphs={[t(`modelProviders.defaults.${props.field}Help`)]}
+          defaultHelp={props.defaultHelp}
         />
       }
       control={
@@ -231,7 +239,6 @@ export function ModelSettingsRows(props: {
     props.speed.value === undefined ? undefined : formatFastModeValue(props.speed.value),
   );
   const speeds = createMemo(() => speedOptions(props.model, speed()));
-  // Start expanded for authored advanced choices. Clearing the last one keeps its row in place.
   const reveal = createSettingsTargetReveal(
     agent() ? "agentsPage.moreModels" : "modelProviders.moreSettings",
   );

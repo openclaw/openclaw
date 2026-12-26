@@ -1,5 +1,5 @@
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import { isAlias, isNode, parseDocument } from "yaml";
+import { isAlias, isMap, isScalar, parseDocument } from "yaml";
 import type { MdAst } from "./ast.js";
 import { OcPathEditError } from "./edit-error.js";
 import { replaceMdSource } from "./emit.js";
@@ -20,25 +20,61 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
     const offset = sourceLineOffset(ast.raw, existing.line);
     const source = ast.raw.slice(offset, sourceLineOffset(ast.raw, ast.frontmatterEndLine));
     const prefix = /^[^:\r\n]*:[ \t]*/.exec(source)?.[0];
-    // YAML owns the selected value's extent, including block scalars and maps.
-    // Normalize lone CR without changing offsets into the original source.
-    const value = parseDocument(source.replace(/\r(?!\n)/g, "\n"), {
+    const { contents, errors } = parseDocument(source.replace(/\r(?!\n)/g, "\n"), {
+      keepSourceTokens: true,
       prettyErrors: false,
       logLevel: "silent",
-    }).get(existing.key, true);
-    if (prefix === undefined || !isNode(value) || !value.range) {
+    });
+    const pair = isMap(contents) ? contents.items[0] : undefined;
+    if (prefix === undefined || !isScalar(pair?.key) || pair.key.source !== existing.key) {
       throw new OcPathEditError("unresolved");
     }
-    const end = value.range[1];
+    const value = pair.value;
+    if (!value?.range) {
+      throw new OcPathEditError("unresolved");
+    }
+    const [start, end, nodeEnd] = value.range;
+    const invalidValue = errors.some(({ pos }) => pos[0] <= end || pos[0] < nodeEnd);
+    const wouldDropComment =
+      typeof pair.key.value !== "string" &&
+      (source.slice(prefix.length, start).includes("#") ||
+        (value.comment != null && end === nodeEnd));
+    if (invalidValue || wouldDropComment) {
+      throw new OcPathEditError("unresolved");
+    }
+    const props = value.srcToken?.type === "block-scalar" ? value.srcToken.props : undefined;
+    const header = props?.[0];
+    const comment = props?.find((token) => token.type === "comment");
+    const headerComment =
+      header?.type === "block-scalar-header" && comment && "source" in comment
+        ? source.slice(header.offset + header.source.length, comment.offset + comment.source.length)
+        : "";
     const separator =
       source.slice(0, end).match(/(?:\r\n|\r|\n)$/)?.[0] ?? (source[end] === "#" ? " " : "");
-    const anchor = !isAlias(value) && value.anchor ? `&${value.anchor} ` : "";
+    let leading = prefix.endsWith(":") ? " " : "";
+    const sep = pair.srcToken?.sep;
+    if (sep?.some((token) => token.type === "comment" && token.offset < start)) {
+      leading = source.slice(prefix.length, start);
+      const tag = sep.find((token) => token.type === "tag");
+      if (tag && "source" in tag) {
+        leading =
+          source.slice(prefix.length, tag.offset) +
+          source.slice(tag.offset + tag.source.length, start).replace(/^[ \t]*/, "");
+      }
+      if (/[\r\n]$/.test(leading)) {
+        leading += "  ";
+      } else if (start === end && !/[ \t]$/.test(leading)) {
+        leading += " ";
+      }
+    } else if (!isAlias(value) && value.anchor) {
+      leading += `&${value.anchor} `;
+    }
     const idx = ast.frontmatter.indexOf(existing);
     return replaceMdSource(
       ast,
       offset + prefix.length,
       offset + end,
-      (prefix.endsWith(":") ? " " : "") + anchor + formatFrontmatterValue(newValue) + separator,
+      leading + formatFrontmatterValue(newValue) + headerComment + separator,
       (shifted) => ({
         ...shifted,
         frontmatter: shifted.frontmatter.map((entry, index) =>

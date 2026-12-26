@@ -101,7 +101,6 @@ const degradedCompaction = {
   details: { readFiles: [], modifiedFiles: [], qualityDegraded: true },
 };
 
-/** Fixture transcript extended past a lossy compaction (c1), then u3/a3. */
 const degradedTranscript: readonly unknown[] = [
   ...transcript,
   degradedCompaction,
@@ -109,9 +108,6 @@ const degradedTranscript: readonly unknown[] = [
   message("a3", "u3", 7, { role: "assistant", content: "Third answer", stopReason: "stop" }),
 ];
 
-/** As above, plus a side branch (u2b) off a1 for switch-away coverage. The leaf
- * control pins the active leaf to a3: without it the last event (u2b) would be
- * the leaf, and switching to u2b would be a refused no-op. */
 const degradedBranchTranscript: readonly unknown[] = [
   ...degradedTranscript,
   message("u2b", "a1", 8, { role: "user", content: "Side question" }),
@@ -142,7 +138,12 @@ describe("memory actor fork and cut", () => {
         },
       });
       await commitMemory(storage(child), "session.entry.create", {
-        entry: { ...forkInput.params.fallbackEntry, visibility: "draft" },
+        entry: {
+          ...forkInput.params.fallbackEntry,
+          visibility: "draft",
+          usageReport: { state: "available" },
+          cacheRead: 25,
+        },
       });
       const patch = mutateMemory(storage(parent), "session.entry.patch", {
         operation: {
@@ -180,6 +181,8 @@ describe("memory actor fork and cut", () => {
         },
       });
       expect(result.sessionEntry.cliSessionBindings?.claude?.forceReuse).toBeUndefined();
+      expect(result.sessionEntry.usageReport).toBeUndefined();
+      expect(result.sessionEntry.cacheRead).toBeUndefined();
       expect(result.sessionEntry.visibility).toBe(preserveVisibility ? "draft" : undefined);
       const activeChild = await acquire(childKey);
       const copied = await readMemory(storage(activeChild), "session.parentFork.source", {});
@@ -205,7 +208,7 @@ describe("memory actor fork and cut", () => {
   });
 
   it("rewinds and switches branches while retaining the original window and rejecting old identity", async () => {
-    const { parent, acquire } = await fixture();
+    const { parent, acquire } = await fixture({ usageReport: { state: "unavailable" } });
     const expectedState = { sessionId: "parent-session", lifecycleRevision: "parent-lifecycle" };
     const boundary = {
       type: "compaction",
@@ -242,10 +245,9 @@ describe("memory actor fork and cut", () => {
       editorAttachments: [{ mimeType: "image/png", data: "c3ludGhldGlj" }],
     });
     assert(rewind.status === "created", "Rewind failed");
-    // The cut keeps the transcript identity; the writer claim is what is retired.
+    expect(rewind.entry.usageReport).toBeUndefined();
     expect(rewind.entry.sessionId).toBe("parent-session");
     expect(rewind.entry.lifecycleRevision).not.toBe(expectedState.lifecycleRevision);
-    // The control rotates the generation, as SQLite does: a pre-cut cursor is refused.
     expect(
       await readMemory(storage(parent), "session.history.raw-delta", {
         limits: { cursor: drained.cursor },
@@ -268,7 +270,6 @@ describe("memory actor fork and cut", () => {
     });
     expect(old.kind).toBe("full");
     if (old.kind === "full") {
-      // The original window is retained: every seeded event plus the one control.
       expect(old.snapshot.events).toMatchObject([
         ...transcript,
         boundary,
@@ -298,8 +299,6 @@ describe("memory actor fork and cut", () => {
     ).toHaveLength(5);
   });
 
-  // Rewinding to before a lossy compaction must not keep warning that the restored
-  // history may be missing details: the degraded flag belongs to the selected path.
   it("rewinds before a degraded compaction and clears the degraded flag", async () => {
     const { parent, acquire } = await fixture({}, degradedTranscript);
     expect((await readParentEntry(parent))?.compactionQualityDegraded).toBe(true);
@@ -319,8 +318,6 @@ describe("memory actor fork and cut", () => {
     expect((await readParentEntry(active))?.compactionQualityDegraded).toBeUndefined();
   });
 
-  // The flag is derived from the selected path, not cleared unconditionally:
-  // switching away drops it, switching back to the degraded branch restores it.
   it("restores the degraded flag when switching back to degraded history", async () => {
     const { parent, acquire } = await fixture({}, degradedBranchTranscript);
     expect((await readParentEntry(parent))?.compactionQualityDegraded).toBe(true);
@@ -391,6 +388,39 @@ describe("memory actor fork and cut", () => {
     expect(
       (await readMemory(storage(parent), "session.parentFork.source", {}))?.branchEntries,
     ).toHaveLength(4);
+  });
+
+  it.each([
+    { stored: "in order", order: [0, 1, 2] },
+    { stored: "reply before question", order: [0, 2, 1] },
+  ])("keeps side entries in a child fork when stored $stored", async ({ order }) => {
+    const side = (id: string, parentId: string, second: number, body: object) => ({
+      ...message(id, parentId, second, body),
+      appendMode: "side",
+    });
+    const rewritten = [
+      side("a1b", "u1", 5, { role: "assistant", content: "Rewritten answer", stopReason: "stop" }),
+      side("u2b", "a1b", 6, { role: "user", content: "Second question" }),
+      side("a2b", "u2b", 7, { role: "assistant", content: "Second answer", stopReason: "stop" }),
+    ];
+    const { child, forkInput } = await fixture({}, [
+      ...transcript,
+      ...order.map((index) => rewritten[index]),
+      {
+        type: "leaf",
+        id: "rewritten-leaf",
+        parentId: "a2",
+        timestamp: "2026-01-01T00:00:08.000Z",
+        targetId: "a2b",
+      },
+      message("u3", "a2b", 9, { role: "user", content: "Third question" }),
+    ]);
+
+    await commitMemory(storage(child), "session.parentFork.commit", forkInput);
+
+    expect(
+      (await readMemory(storage(child), "session.parentFork.source", {}))?.branchEntries,
+    ).toMatchObject(["u1", "a1b", "u2b", "a2b", "u3"].map((id) => ({ id })));
   });
 
   it("does not publish a child when authority refuses the source copy", async () => {

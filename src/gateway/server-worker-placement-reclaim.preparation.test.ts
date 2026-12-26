@@ -152,8 +152,6 @@ it.each(["same-owner", "replacement", "incarnation", "authorization"] as const)(
       }
       expect(active.generation).toBeGreaterThan(initial.generation);
       let authorized = true;
-      // Awaiting dispatch above also retires its coordinator record. B captures only
-      // the older Stop, while its own initial placement is the completed active owner.
       second = f.coordinated
         .reclaim(REQUEST, () => {
           if (!authorized) {
@@ -511,6 +509,7 @@ it.each([
         }
         expect(action === "archive" ? f.placements.get(REQUEST.sessionId) : result).toMatchObject({
           state: advance === "completed" || advance === "observer" ? "reclaimed" : "local",
+          executionMode: "remote-exec",
         });
         expect(f.cancellationStarted).toHaveBeenCalled();
         expect(f.harness.environments.get(f.harness.ready.environmentId)?.state).toBe("destroyed");
@@ -548,7 +547,6 @@ it.each([
       },
       withPreparedRecovery: async (identity, assertCurrent, run) => {
         const result = await recovery.withPreparedRecovery(identity, assertCurrent, run);
-        // Recovery releases its source after publishing the local placement.
         await cleaning.wait();
         return result;
       },

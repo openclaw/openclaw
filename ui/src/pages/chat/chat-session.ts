@@ -8,6 +8,7 @@ import type {
   SessionsListResult,
 } from "../../api/types.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
@@ -22,7 +23,6 @@ import {
   resolveChatModelOverrideValue,
   resolveChatModelSelectValues,
 } from "../../lib/chat/model-select-state.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import {
   isSessionRuntimePinned,
   resolveModelRuntimeEntry,
@@ -49,7 +49,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { DEFAULT_SESSION_LIST_QUERY } from "../../lib/sessions/session-requests.ts";
 import { setChatError } from "./chat-history-state.ts";
-import { patchChatSessionSettings } from "./chat-settings-patches.ts";
+import { formatChatSettingError, patchChatSessionSettings } from "./chat-settings-patches.ts";
 
 registerModelControlsEnglish();
 registerChatSessionEnglish();
@@ -71,6 +71,7 @@ export type ChatModelSettingsHost = ChatSessionRefreshHost & {
   lastError?: string | null;
   chatError?: string | null;
   chatModelCatalog: Parameters<typeof resolveChatModelOverrideValue>[0]["chatModelCatalog"];
+  autoRetryRunId?: string;
   chatModelSwitchPromises?: Record<string, Promise<boolean>>;
   chatMessages?: unknown[];
   chatModelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
@@ -197,7 +198,6 @@ function captureChatSettingsTarget(host: ChatModelSettingsHost, sessionKey: stri
       ) {
         return undefined;
       }
-      // A matching ACK can identify an initially unbound row; dispatch keeps its original target.
       return host.sessionsResult?.sessions.find(
         (row) => matchesOwner(row) && row.sessionId === (sessionId ?? receipt?.entry.sessionId),
       );
@@ -231,7 +231,7 @@ async function applyChatSetting(
       canDispatch,
       onRejected: (error, acknowledgement) => {
         if (captured.isCurrent() || captured.row(acknowledgement)) {
-          setChatError(host, t(`chat.settingErrors.${setting}`, { error: formatUiError(error) }));
+          setChatError(host, formatChatSettingError(`chat.settingErrors.${setting}`, error));
         }
       },
     });
@@ -321,16 +321,16 @@ export function reconcileChatAccessProgram(
     ),
     row.agentRuntime?.id,
   );
-  // A discovery failure also omits the list. Keep saved intent until discovery confirms it is stale.
   if (!entry?.availableAccessPrograms || entry.available === false) {
     return undefined;
   }
+  const current = row.cyberAccessProgram ?? entry.cyberAccessProgramDefault;
   const program = resolveDaybreakModelSwitch(
     entry.availableAccessPrograms.cyber,
-    row.cyberAccessProgram,
+    current,
     row.cyberAccessProgram,
   );
-  return program === undefined
+  return program === undefined || program === current
     ? undefined
     : switchChatSetting(host, { kind: "cyberAccessProgram", value: program }, sessionKey);
 }
@@ -390,7 +390,6 @@ export async function switchChatModel(
   if (activeRow?.modelSelectionLocked === true) {
     return false;
   }
-  // A newer intent retires even a confirmation for a previous selection.
   const selection = claimChatModelSelection(host, targetSessionKey);
   const { ownsSelection, agentScope } = selection;
   const { currentOverride, defaultModel } = resolveChatModelSelectValues({
@@ -465,7 +464,17 @@ export async function switchChatModel(
     return false;
   }
   setChatError(host, null);
+  if (areUiSessionKeysEquivalent(host.sessionKey, targetSessionKey)) {
+    host.autoRetryRunId = undefined;
+  }
   const switchPromiseRef: { current?: Promise<boolean> } = {};
+  const releasePicker = () => {
+    if (host.chatModelSwitchPromises?.[targetSessionKey] === switchPromiseRef.current) {
+      const nextSwitches = { ...host.chatModelSwitchPromises };
+      delete nextSwitches[targetSessionKey];
+      host.chatModelSwitchPromises = nextSwitches;
+    }
+  };
   const switchPromise: Promise<boolean> = (async () => {
     try {
       const hasHistory = host.chatMessages?.some((message) => {
@@ -473,7 +482,9 @@ export async function switchChatModel(
         return role === "user" || role === "assistant";
       });
       if (nextValue && nextValue !== currentValue && nextRuntime?.local !== true && hasHistory) {
-        const { showConfirmDialog } = await import("../../components/confirm-dialog.ts");
+        const { showConfirmDialog } = await retryControlUiImport(
+          () => import("../../components/confirm-dialog.ts"),
+        );
         const nextLabel =
           nextEntry?.name.trim() ||
           formatCatalogChatModelDisplayFromLookup(
@@ -504,6 +515,7 @@ export async function switchChatModel(
         expectedSessionId: selection.expectedSessionId,
         ownsModelOverride,
         canDispatch,
+        onAccepted: releasePicker,
       });
       return patched !== null;
     } catch (err) {
@@ -511,20 +523,18 @@ export async function switchChatModel(
         return false;
       }
       try {
-        const { recoverChatModelSwitch } = await import("./chat-model-recovery.runtime.ts");
+        const { recoverChatModelSwitch } = await retryControlUiImport(
+          () => import("./chat-model-recovery.runtime.ts"),
+        );
         return await recoverChatModelSwitch(host, err, targetSessionKey, patch, selection);
       } catch (error) {
         if (ownsSelection()) {
-          setChatError(host, t("chat.settingErrors.model", { error: formatUiError(error) }));
+          setChatError(host, formatChatSettingError("chat.settingErrors.model", error));
         }
         return false;
       }
     } finally {
-      if (host.chatModelSwitchPromises?.[targetSessionKey] === switchPromiseRef.current) {
-        const nextSwitches = { ...host.chatModelSwitchPromises };
-        delete nextSwitches[targetSessionKey];
-        host.chatModelSwitchPromises = nextSwitches;
-      }
+      releasePicker();
     }
   })();
   switchPromiseRef.current = switchPromise;

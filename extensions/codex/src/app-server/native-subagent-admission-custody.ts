@@ -16,6 +16,8 @@ import type {
   ParentState,
   ParentOwner,
 } from "./native-subagent-monitor-types.js";
+import type { CodexNativeSubagentSubmission } from "./native-subagent-submission.js";
+
 export function releaseCompletionCustody(holder: {
   completionCustody?: AgentHarnessCompletionCustody;
 }) {
@@ -23,10 +25,7 @@ export function releaseCompletionCustody(holder: {
   holder.completionCustody = undefined;
 }
 
-/** Own retained assignment authority while native evidence waits for its exact parent turn. */
 export class CodexNativeSubagentAdmissionCustody {
-  // Notifications can precede turn/start's response. Binding selects the parent;
-  // custody must remain with that evidence until it is consumed or discarded.
   private readonly pending = new Map<string, NativeChildAdmissionEvidence[]>();
 
   constructor(
@@ -51,13 +50,12 @@ export class CodexNativeSubagentAdmissionCustody {
     }
     const pending = this.pending.get(turnId) ?? [];
     if (evidence.kind === "interaction" && !evidence.nativeTurnId) {
-      // Interrupted continuations leave the receipt queue before their
-      // interaction can arrive. Keep pairing against the observed starts.
       const nativeTurn = [
         ...(this.dependencies.knownChildren.get(evidence.childThreadId)?.observedTurns ?? []),
       ].find(
         ([nativeTurnId, observed]) =>
           observed.awaitingInteraction &&
+          (!evidence.modelSourceTurnId || evidence.modelSourceTurnId === nativeTurnId) &&
           ![...this.pending.values()]
             .flat()
             .some(
@@ -121,6 +119,53 @@ export class CodexNativeSubagentAdmissionCustody {
     }
     pending.push(evidence);
     this.pending.set(turnId, pending);
+  }
+
+  submissionInteraction(state: ParentState, receipt: CodexNativeSubagentSubmission) {
+    const entries = this.pending.get(receipt.parentTurnId);
+    const evidence = entries?.find(
+      (entry) =>
+        entry.kind === "interaction" &&
+        entry.parentThreadId === state.parentThreadId &&
+        entry.childThreadId === receipt.childThreadId &&
+        entry.itemId === receipt.callId &&
+        entry.modelSourceTurnId === receipt.submissionId,
+    );
+    if (!entries || evidence?.kind !== "interaction") {
+      return undefined;
+    }
+    return {
+      pause: () => {
+        const input = evidence.completionCustody;
+        const source = evidence.modelSource;
+        const resumeInput = input?.pauseExecution?.();
+        const resumeModel =
+          source && "executionOwner" in source
+            ? source.executionOwner.completionCustody?.pauseExecution?.()
+            : undefined;
+        return () => {
+          if (evidence.completionCustody === input && resumeInput) {
+            const result = resumeInput();
+            if (result !== true) {
+              return result;
+            }
+          }
+          return evidence.modelSource !== source || !resumeModel || resumeModel();
+        };
+      },
+      settleExecution: () => {
+        evidence.completionCustody?.settleExecution();
+        const source = evidence.modelSource;
+        if (source && "executionOwner" in source) {
+          source.executionOwner.completionCustody?.settleExecution();
+        }
+      },
+      release: () =>
+        this.replace(
+          receipt.parentTurnId,
+          entries.filter((entry) => entry !== evidence),
+        ),
+    };
   }
 
   hasUnboundParentOwner(parentThreadId: string): boolean {

@@ -12,7 +12,6 @@ import {
   GOOGLE_GEMINI_MANIFEST_PROVIDER,
   GOOGLE_GEMINI_TEXT_MODEL_BY_ID,
   GOOGLE_GEMINI_TEXT_MODEL_IDS,
-  GOOGLE_GEMINI_COST,
   buildGoogleStaticCatalogProvider,
 } from "./provider-catalog.js";
 import {
@@ -45,8 +44,6 @@ function buildGoogleLiveModel(row: unknown): ModelDefinitionConfig | undefined {
   const methods = record.supportedGenerationMethods;
   const contextWindow = asPositiveSafeInteger(record.inputTokenLimit);
   const maxTokens = asPositiveSafeInteger(record.outputTokenLimit);
-  // Gemini rows may advertise only the Interactions API; the effective endpoint
-  // picks the transport when the model resolves (resolveGoogleModelApi).
   if (
     !id ||
     !isGoogleTextGenerationModelId(id) ||
@@ -57,19 +54,18 @@ function buildGoogleLiveModel(row: unknown): ModelDefinitionConfig | undefined {
   ) {
     return undefined;
   }
-  // Compat flags apply to evaluated weights only. Resolve discovered id
-  // variants (aliases, dated previews, -latest) to the bundled entry with the
-  // same weights; ids that do not resolve keep no compat (fail closed).
   const staticId = resolveGoogleStaticModelId(id, GOOGLE_GEMINI_TEXT_MODEL_IDS);
   const staticModel = staticId ? GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(staticId) : undefined;
   return {
     id,
-    name: normalizeOptionalString(record.displayName) ?? id,
-    reasoning: record.thinking === true,
-    // models.list omits modalities. Gemma has both text-only small variants and
-    // multimodal families, so keep this capability distinction explicit.
+    name:
+      (staticId === id ? staticModel?.name : undefined) ??
+      normalizeOptionalString(record.displayName) ??
+      id,
+    reasoning:
+      typeof record.thinking === "boolean" ? record.thinking : (staticModel?.reasoning ?? false),
     input: googleLiveModelInput(id),
-    cost: GOOGLE_GEMINI_COST,
+    cost: staticModel?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
     maxTokens,
     ...(staticModel?.compat ? { compat: staticModel.compat } : {}),
@@ -83,7 +79,6 @@ type GoogleLiveCatalogParams = {
   discoveryApiKey?: string;
 };
 
-/** The provider config plus every model id the account listing returned, including hidden rows. */
 export async function loadGoogleLiveCatalog(params: GoogleLiveCatalogParams): Promise<{
   provider: ModelProviderConfig;
   listedModelIds?: string[];

@@ -53,7 +53,6 @@ const publication = createKeyedStateDomainPublication<RegistryFact>({
   changedOwnerMessage: "Worktree registry receipt changed owner",
 });
 
-/** Committed record and lease projections. The provisioned file ledger has its own reader. */
 export const worktreeRegistryPublication = {
   subscribeFacts: publication.subscribeFacts,
   rows(db: EngineConnection, rows: readonly RegistryFact[]) {
@@ -67,7 +66,6 @@ export const worktreeRegistryPublication = {
   },
 };
 
-/** The result and existing operation token survive ordinary reply loss without replaying the write. */
 export function withWorktreeRegistryWorkerReceipt<T>(
   db: EngineConnection,
   write: () => T,
@@ -82,7 +80,6 @@ export function withWorktreeRegistryWorkerReceipt<T>(
   if (serialize(payload).byteLength > SQLITE_WORKER_MAX_MESSAGE_BYTES) {
     payload.publication = { kind: "unknown", identity: committed.source.identity };
     if (serialize(payload).byteLength > SQLITE_WORKER_MAX_MESSAGE_BYTES) {
-      // Preserve native COMMIT evidence even when its result needs ordinary chunked delivery.
       payload.result = { kind: "unknown" };
     }
   }
@@ -120,7 +117,6 @@ export function readWorktreeRegistryWorkerReceipt(value: unknown): WorkerReceipt
   try {
     return { ...envelope, publication: publication.readReceipt(receipt) };
   } catch {
-    // Recovery can use the ordinary result when no complete native receipt was retained.
     return undefined;
   }
 }
@@ -140,15 +136,18 @@ export function withWorktreeRegistryPublication(
     } catch (error) {
       try {
         pending.finish(true, true);
-      } catch {
-        // The writer never started; preserve the original constructor failure.
-      }
+      } catch {}
       throw error;
     }
-    observeSqliteWorkerAdmissionFinish(owner.admission, () => {
-      pending.finish(owner.admission.settlement?.kind === "completed");
+    const { admission } = owner;
+    observeSqliteWorkerAdmissionFinish(admission, () => {
+      const confirmed = admission.settlement?.kind === "completed";
+      pending.finish(
+        confirmed,
+        confirmed && !admission.committed && admission.failureSource !== "protocol",
+      );
     });
-    observeSqliteWorkerCommittedFacts(owner.admission, ({ facts }) => {
+    observeSqliteWorkerCommittedFacts(admission, ({ facts }) => {
       const committed = readWorkerReceiptEnvelope(facts);
       if (!committed) {
         throw new Error("Worktree registry receipt is invalid");

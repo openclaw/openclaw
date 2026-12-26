@@ -1,63 +1,124 @@
-import { parseAgentProfileV2Yaml } from "agentprofiles";
 import {
-  prepareOpenClawModelProfiles,
-  toolSearchDefaultsSchema,
-  type PreparedModelProfile,
-} from "../model-profile.js";
+  type AgentProfileV2BindingSelector,
+  type AgentProfileV2Resource,
+  type AgentProfileV2Task,
+  parseAgentProfileV2Yaml,
+} from "agentprofiles";
+import { prepareOpenClawModelProfiles } from "../model-profile.js";
+import type {
+  EmbeddedModelProfile,
+  ModelProfileContext,
+  NonChatOrMixedContext,
+  PreparedModelProfile,
+  PreparedTaskModelProfile,
+  ProviderModelProfilePolicy,
+} from "../model-profile.types.js";
 import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,
 } from "../model-selection-profile-classes.js";
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
+import { PLUGIN_MODEL_PROFILE_BINDINGS } from "./plugin-bindings.generated.js";
+import { SMALL_MODEL_PROFILE } from "./small.generated.js";
 
-const BASE_PROFILE_ID = "openclaw/base";
+type HostBinding = readonly [
+  profile: AgentProfileV2Resource,
+  selector: AgentProfileV2BindingSelector,
+];
+
+const hostBindings: readonly HostBinding[] = [
+  [GPT5_MODEL_PROFILE, { classId: GPT5_PROMPT_CLASS }],
+  [SMALL_MODEL_PROFILE, { modelSizeClass: "tiny" }],
+  [SMALL_MODEL_PROFILE, { modelSizeClass: "small" }],
+  ...PLUGIN_MODEL_PROFILE_BINDINGS,
+];
+
+function profileId({ metadata }: AgentProfileV2Resource) {
+  return `${metadata.namespace}/${metadata.name}`;
+}
+
+const baseProfile = parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML);
+const baseProfileId = profileId(baseProfile);
+const packIdentity = `${baseProfile.metadata.namespace}/built-in`;
+const profiles = [...new Set([baseProfile, ...hostBindings.map(([profile]) => profile)])];
+const profilesWithReasoningDefault = profiles.filter(
+  (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
+);
+
+export function hasBuiltInReasoningDefault(provider: string, runtime: string): boolean {
+  return profilesWithReasoningDefault.some(
+    (profile) =>
+      (profile.appliesTo?.providers?.includes(provider) ?? true) &&
+      (profile.appliesTo?.runtimes?.includes(runtime) ?? true),
+  );
+}
 
 const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
   {
     schemaVersion: 2,
-    profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML), GPT5_MODEL_PROFILE],
-    bindings: [{ selector: { classId: GPT5_PROMPT_CLASS }, profileId: "openclaw/gpt-5" }],
+    profiles,
+    bindings: hostBindings.map(([profile, selector]) => ({
+      selector,
+      profileId: profileId(profile),
+    })),
   },
   {
-    fallbackProfileId: BASE_PROFILE_ID,
-    baseProfileIds: [BASE_PROFILE_ID],
-    packIdentities: {
-      [BASE_PROFILE_ID]: "openclaw/built-in",
-      "openclaw/gpt-5": "openclaw/built-in",
-    },
+    fallbackProfileId: baseProfileId,
+    baseProfileIds: [baseProfileId],
+    packIdentities: Object.fromEntries(
+      profiles.map((profile) => [profileId(profile), packIdentity]),
+    ),
   },
 );
 
-type BuiltInContext = Parameters<typeof resolvePreparedBuiltInProfile>[0];
+type BuiltInContext = ModelProfileContext<"chat"> & {
+  catalogCanonicalModelId?: string;
+};
 type BuiltInSelection = Parameters<typeof resolvePreparedBuiltInProfile>[1];
+
+export function resolveBuiltInModelProfile<Task extends AgentProfileV2Task>(
+  context: NonChatOrMixedContext<Task>,
+  selection?: BuiltInSelection,
+): PreparedTaskModelProfile<Task>;
 export function resolveBuiltInModelProfile(
   context: BuiltInContext & { runtime: "embedded" },
   selection?: BuiltInSelection,
-): PreparedModelProfile & Required<Pick<PreparedModelProfile, "toolSearch">>;
+  policy?: ProviderModelProfilePolicy,
+): EmbeddedModelProfile;
 export function resolveBuiltInModelProfile(
   context: BuiltInContext,
   selection?: BuiltInSelection,
+  policy?: ProviderModelProfilePolicy,
 ): PreparedModelProfile;
 export function resolveBuiltInModelProfile(
-  context: BuiltInContext,
+  context: BuiltInContext | ModelProfileContext<Exclude<AgentProfileV2Task, "chat">>,
   selection?: BuiltInSelection,
-): PreparedModelProfile {
+  policy?: ProviderModelProfilePolicy,
+): PreparedTaskModelProfile<AgentProfileV2Task> {
+  if (context.task !== "chat") {
+    return resolvePreparedBuiltInProfile(context, selection);
+  }
+  const { catalogCanonicalModelId, ...route } = context;
+  const shared = {
+    ...route,
+    classes: resolveModelProfileClasses(route.canonicalModelId, route.classes),
+  };
+  const classes = policy?.resolveModelProfileClasses?.({
+    provider: context.providerId ?? "",
+    modelId: context.canonicalModelId ?? "",
+    ...(catalogCanonicalModelId !== undefined ? { catalogCanonicalModelId } : {}),
+    runtime: context.runtime,
+    task: "chat",
+    classes: shared.classes ?? [],
+  });
   return resolvePreparedBuiltInProfile(
-    {
-      ...context,
-      classes: resolveModelProfileClasses(context.canonicalModelId, context.classes),
-    },
+    classes === undefined ? shared : { ...shared, classes },
     selection,
   );
 }
 
 const builtInBase = resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
 
-/** Embedded tool presentation can use these defaults even when inference is native-owned. */
+export const BASE_CODE_MODE_PROFILE = builtInBase.codeMode;
 export const BASE_TOOL_SEARCH_PROFILE = builtInBase.toolSearch;
-
-/** Shared defaults for callers that resolve Tool Search without a selected model. */
-export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(
-  toolSearchDefaultsSchema.parse(builtInBase.toolSearch.defaults),
-);

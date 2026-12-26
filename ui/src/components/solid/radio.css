@@ -1,8 +1,3 @@
-/* One radio for every single choice: same size, ring, accent fill and focus.
-   Checked matches the toggle switch: accent fill, light content on top. The
-   circle uses --radius-full, which square-corner themes leave round on purpose
-   (a square mark would read as a checkbox). The element-qualified selector
-   outranks form rules such as `.field input` that would restyle the input. */
 :is(span, input[type="radio"]).oc-radio {
   --oc-radio-size: 16px;
 
@@ -35,18 +30,18 @@
 }
 
 :is(span, input[type="radio"]).oc-radio[data-checked],
-:is(span, input[type="radio"]).oc-radio:checked {
+input[type="radio"].oc-radio:checked {
   border-color: var(--accent);
   background: var(--accent);
 }
 
 :is(span, input[type="radio"]).oc-radio[data-checked]::after,
-:is(span, input[type="radio"]).oc-radio:checked::after {
+input[type="radio"].oc-radio:checked::after {
   transform: scale(1);
 }
 
 :is(span, input[type="radio"]).oc-radio[data-disabled],
-:is(span, input[type="radio"]).oc-radio:disabled {
+input[type="radio"].oc-radio:disabled {
   opacity: 0.5;
 }
 
@@ -70,7 +65,6 @@
   }
 }
 
-/* System colors keep selection and keyboard focus visible in high-contrast modes. */
 @media (forced-colors: active) {
   :is(span, input[type="radio"]).oc-radio {
     forced-color-adjust: none;
@@ -78,7 +72,7 @@
   }
 
   :is(span, input[type="radio"]).oc-radio[data-checked],
-  :is(span, input[type="radio"]).oc-radio:checked {
+  input[type="radio"].oc-radio:checked {
     border-color: Highlight;
     background: Highlight;
   }

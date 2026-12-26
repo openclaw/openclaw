@@ -9,7 +9,6 @@ const GC_DURATION_HELP =
   "Elapsed garbage collection duration in seconds by collection kind, callback flags, and isolate role.";
 
 export function reserveMainGcHistograms(store: PrometheusMetricStore): void {
-  // The first native batch can arrive after startup traffic fills the shared series cap.
   for (const kind of ["scavenge", "mark_sweep_compact", "incremental", "weak_processing"]) {
     store.reserveHistogram(GC_DURATION_NAME, GC_DURATION_HELP, {
       kind,
@@ -17,9 +16,13 @@ export function reserveMainGcHistograms(store: PrometheusMetricStore): void {
       thread: "main",
     });
   }
+  store.reserveHistogram(GC_DURATION_NAME, GC_DURATION_HELP, {
+    kind: "mark_sweep_compact",
+    reason: "all_external_memory",
+    thread: "main",
+  });
 }
 
-// Preserve existing le series while narrowing RPC quantile interpolation through 30 seconds.
 const RPC_DURATION_BUCKETS_SECONDS = [
   0.005, 0.01, 0.0125, 0.015, 0.02, 0.025, 0.03, 0.04, 0.05, 0.06, 0.08, 0.1, 0.125, 0.15, 0.2,
   0.25, 0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12.5, 15, 20, 25, 30, 60,
@@ -102,9 +105,8 @@ export function recordOperationTimingEvent(
   switch (evt.type) {
     case "queue.lane.enqueue":
     case "queue.lane.dequeue": {
-      // Custom lane names can carry identities even before the first colon.
       const lane =
-        /^(main|system-agent|system-agent-inference|cron|cron-nested|hook-dispatch|background|restart-recovery|subagent|active-memory|nested|session|cli|context-engine-turn-maintenance|dreaming-narrative|voice|talk|workboard|facetime)(?=:|$)/.exec(
+        /^(main|system-agent|system-agent-inference|cron|cron-nested|hook-dispatch|background|restart-recovery|subagent|active-memory|nested|session|cli|context-engine-turn-maintenance|voice|talk|workboard|facetime)(?=:|$)/.exec(
           evt.lane.trim(),
         )?.[1] ?? "unknown";
       const labels = { lane };
@@ -357,7 +359,6 @@ export function recordOperationTimingEvent(
           "Authenticated Gateway WebSocket requests received.",
           labels,
         );
-        // One extra sample per observed kind/method, without multiplying histogram buckets.
         store.counter(
           "openclaw_gateway_rpc_client_requests_total",
           "Gateway RPC requests by bounded handshake client kind.",
@@ -454,6 +455,13 @@ export function recordOperationTimingEvent(
               "Successful chat history requests by request shape and response outcome.",
               historyLabels,
             );
+            if (history.resetReason) {
+              store.counter(
+                "openclaw_chat_history_resets_total",
+                "Successful chat history replies that made the client reload, by request shape and reason.",
+                { shape: history.shape, reason: history.resetReason },
+              );
+            }
           }
           if (evt.responseBytes !== undefined) {
             store.counter(

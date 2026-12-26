@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import { streamSimple, type Context, type Model } from "openclaw/plugin-sdk/llm";
+import {
+  createAssistantMessageEventStream,
+  streamSimple,
+  type Context,
+  type Model,
+} from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { buildOpenAICompletionsParams } from "openclaw/plugin-sdk/provider-transport-runtime";
@@ -8,6 +13,9 @@ import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { buildZaiCatalogModels, ZAI_CODING_GLOBAL_BASE_URL } from "./model-definitions.js";
+import { ZAI_GLM_52_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-5-2.generated.js";
+import { ZAI_GLM_53_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-5-3.generated.js";
+import { ZAI_GLM_BINARY_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-binary.generated.js";
 
 function expectFields(model: unknown, fields: Record<string, unknown>) {
   expect(model).toEqual(expect.objectContaining(fields));
@@ -50,20 +58,16 @@ async function createStreamCapture(
   params: Pick<ProviderWrapStreamFnContext, "extraParams" | "thinkingLevel"> & {
     modelId?: string;
     model?: Model<"openai-completions">;
-  } = {},
+  },
   direct = false,
 ) {
   const provider = await registerSingleProviderPlugin(plugin);
   const { model: fixtureModel, modelId = fixtureModel?.id ?? "glm-5.1", ...wrapParams } = params;
   let payload: Record<string, unknown> = {};
   const streamFn: StreamFn = (model, streamContext, options) => {
-    payload = buildOpenAICompletionsParams(
-      model,
-      streamContext,
-      direct ? (options ?? {}) : { reasoning: "high" },
-    );
+    payload = buildOpenAICompletionsParams(model, streamContext, options);
     options?.onPayload?.(payload, model);
-    return {} as ReturnType<StreamFn>;
+    return createAssistantMessageEventStream();
   };
   const wrap = direct ? provider.wrapSimpleCompletionStreamFn : provider.wrapStreamFn;
   const wrapped = wrap?.({
@@ -111,6 +115,382 @@ describe("zai provider plugin", () => {
     });
   });
 
+  it.each([true, false])(
+    "retains the configured GLM 5.2 off control after a payload edit (direct %s)",
+    async (direct) => {
+      const model = {
+        ...createGlm47Template(),
+        id: "glm-5.2",
+        baseUrl: "https://proxy.example.test/v1",
+      };
+      for (const [compat, expected] of [
+        [
+          {
+            supportsReasoningEffort: true,
+            supportedReasoningEfforts: ["none", "high"],
+            reasoningEffortMap: { off: "none" },
+          },
+          { reasoning_effort: "none" },
+        ],
+        [
+          {
+            supportsReasoningEffort: true,
+            supportedReasoningEfforts: ["low", "high"],
+            reasoningEffortMap: { off: "low" },
+          },
+          { reasoning_effort: "low" },
+        ],
+        [
+          {
+            supportsReasoningEffort: true,
+            supportedReasoningEfforts: ["high"],
+            reasoningEffortMap: { off: "none" },
+          },
+          {},
+        ],
+        [{ thinkingFormat: "qwen" }, { enable_thinking: false }],
+      ] satisfies [NonNullable<Model<"openai-completions">["compat"]>, Record<string, unknown>][]) {
+        const capture = await createStreamCapture(
+          { model: { ...model, compat }, thinkingLevel: "off" },
+          direct,
+        );
+        const sent = capture(undefined, {
+          reasoning: "off",
+          onPayload: (body) => {
+            expect(body).toMatchObject({ ...expected, thinking: { type: "disabled" } });
+            Object.assign(body as object, { enable_thinking: true, reasoning_effort: "high" });
+          },
+        });
+        expect(sent).toMatchObject({ ...expected, thinking: { type: "disabled" } });
+        if (!("reasoning_effort" in expected)) {
+          expect(sent).not.toHaveProperty("reasoning_effort");
+        }
+        if (!("enable_thinking" in expected)) {
+          expect(sent).not.toHaveProperty("enable_thinking");
+        }
+        const replacement = { reasoning_effort: "high", enable_thinking: true };
+        capture(undefined, { reasoning: "off", onPayload: () => replacement });
+        expect(replacement).toMatchObject({ ...expected, thinking: { type: "disabled" } });
+        if (!("reasoning_effort" in expected)) {
+          expect(replacement).not.toHaveProperty("reasoning_effort");
+        }
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "omits an enabled fallback for a disabled GLM alias (direct %s)",
+    async (direct) => {
+      const model: Model<"openai-completions"> = {
+        ...createGlm47Template(),
+        id: "glm-5.2",
+        baseUrl: "https://proxy.example.test/v1",
+        compat: {
+          supportsReasoningEffort: true,
+          supportedReasoningEfforts: ["high"],
+          reasoningEffortMap: { high: " oFF " },
+        },
+      };
+      const capture = await createStreamCapture({ model, thinkingLevel: "high" }, direct);
+      const replacement = { reasoning_effort: "high" };
+      const sent = capture(undefined, { reasoning: "high", onPayload: () => replacement });
+      for (const body of [sent, replacement]) {
+        expect(body).toHaveProperty("thinking.type", "disabled");
+        expect(body).not.toHaveProperty("reasoning_effort");
+      }
+    },
+  );
+
+  it.each([false, true])("preserves a binary-only GLM proxy switch (direct %s)", async (direct) => {
+    for (const thinkingFormat of ["qwen", "qwen-chat-template"] as const) {
+      for (const id of ["glm-5.2", "glm-5.3"]) {
+        const model = {
+          ...createGlm47Template(),
+          id,
+          baseUrl: "https://proxy.example.test/v1",
+          compat: { thinkingFormat, supportsReasoningEffort: false },
+        };
+        for (const thinkingLevel of ["off", "high"] as const) {
+          for (const configured of [undefined, false, true]) {
+            const control = { enable_thinking: configured };
+            const body =
+              configured === undefined
+                ? {}
+                : thinkingFormat === "qwen"
+                  ? control
+                  : { chat_template_kwargs: Object.freeze(control) };
+            const capture = await createStreamCapture(
+              {
+                model,
+                thinkingLevel,
+                extraParams: { extra_body: body },
+              },
+              direct,
+            );
+            const sent = capture(undefined, {
+              reasoning: thinkingLevel,
+              onPayload: (payload) => {
+                Object.assign(payload as object, body);
+              },
+            });
+            const enabled = configured ?? (id === "glm-5.3" || thinkingLevel !== "off");
+            const field =
+              thinkingFormat === "qwen"
+                ? "enable_thinking"
+                : "chat_template_kwargs.enable_thinking";
+            expect(sent).toHaveProperty(field, enabled);
+            expect(sent).toHaveProperty("thinking.type", enabled ? "enabled" : "disabled");
+            expect(sent).not.toHaveProperty("reasoning_effort");
+            expect(sent).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+          }
+        }
+      }
+    }
+  });
+
+  it.each([false, true])(
+    "validates effort inside the configured GLM template (direct %s)",
+    async (direct) => {
+      for (const supportedReasoningEfforts of [["low"], []]) {
+        const template = Object.freeze({ reasoning_effort: "low", preserve_thinking: true });
+        const capture = await createStreamCapture(
+          {
+            model: {
+              ...createGlm47Template(),
+              id: "glm-5.2",
+              compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts },
+            },
+            thinkingLevel: "high",
+            extraParams: { chat_template_kwargs: template },
+          },
+          direct,
+        );
+        const sent = capture(undefined, {
+          reasoning: "high",
+          onPayload: (payload) => {
+            Object.assign(payload as object, { chat_template_kwargs: template });
+          },
+        });
+        expect(sent).not.toHaveProperty("reasoning_effort");
+        expect(sent.chat_template_kwargs).toEqual({
+          enable_thinking: true,
+          preserve_thinking: true,
+          ...(supportedReasoningEfforts.length ? { reasoning_effort: "low" } : {}),
+        });
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "retains an already encoded low inside the GLM template (direct %s)",
+    async (direct) => {
+      const capture = await createStreamCapture(
+        {
+          model: {
+            ...createGlm47Template(),
+            id: "glm-5.2",
+            compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts: ["low"] },
+          },
+          thinkingLevel: "low",
+        },
+        direct,
+      );
+      const sent = capture(undefined, { reasoning: "low" });
+      expect(sent).not.toHaveProperty("reasoning_effort");
+      expect(sent).toHaveProperty("chat_template_kwargs.reasoning_effort", "low");
+    },
+  );
+
+  it.each([
+    ["qwen", { enable_thinking: false }, "enable_thinking"],
+    [
+      "qwen-chat-template",
+      { chat_template_kwargs: { enable_thinking: false } },
+      "chat_template_kwargs.enable_thinking",
+    ],
+    ["together", { reasoning: { enabled: false } }, "reasoning.enabled"],
+    ["openrouter", { reasoning: { enabled: false } }, "reasoning.enabled"],
+  ] as const)(
+    "keeps a per-request %s switch off only on optional GLM routes",
+    async (thinkingFormat, patch, field) => {
+      for (const direct of [false, true]) {
+        for (const id of ["glm-5.2", "glm-5.3"]) {
+          const send = await createStreamCapture(
+            {
+              model: {
+                ...createGlm47Template(),
+                id,
+                compat: { thinkingFormat, supportedReasoningEfforts: [] },
+              },
+              thinkingLevel: "high",
+            },
+            direct,
+          );
+          const result = send(undefined, {
+            reasoning: "high",
+            onPayload: (payload) => {
+              assert(payload && typeof payload === "object");
+              Reflect.deleteProperty(payload, "reasoning_effort");
+              Object.assign(payload, patch);
+            },
+          });
+          expect(result).toHaveProperty(field, id === "glm-5.3");
+          expect(result).toHaveProperty("thinking.type", id === "glm-5.3" ? "enabled" : "disabled");
+          expect(result).not.toHaveProperty("reasoning_effort");
+        }
+      }
+    },
+  );
+
+  it.each([
+    ["glm-5.2", "none", "low"],
+    ["glm-5.2", "off", "low"],
+    ["glm-5.3", "none", "custom-tier"],
+    ["glm-5.3", "off", "custom-tier"],
+  ] as const)("keeps the %s switch consistent after a %s edit", async (id, effort, other) => {
+    for (const direct of [false, true]) {
+      const send = await createStreamCapture(
+        {
+          model: {
+            ...createGlm47Template(),
+            id,
+            compat: { supportedReasoningEfforts: [effort, other] },
+          },
+          thinkingLevel: "high",
+        },
+        direct,
+      );
+      const result = send(undefined, {
+        reasoning: "high",
+        onPayload: (payload) => {
+          assert(payload && typeof payload === "object");
+          Object.assign(payload, { reasoning_effort: effort });
+        },
+      });
+      if (id === "glm-5.3") {
+        expect(result).toHaveProperty("thinking.type", "enabled");
+        expect(result).not.toHaveProperty("reasoning_effort");
+      } else {
+        expect(result).toMatchObject({ reasoning_effort: effort, thinking: { type: "disabled" } });
+      }
+    }
+  });
+
+  it.each([
+    ["glm-5.2", null, false],
+    ["glm-5.3", null, false],
+    ["glm-5.2", "custom-tier", false],
+    ["glm-5.3", "custom-tier", false],
+    ["glm-5.3", "custom-tier", true],
+  ] as const)(
+    "honors the %s switch policy with effort %j and disabled alias %s",
+    async (id, effort, alias) => {
+      const scalar = { reasoning_effort: effort };
+      for (const direct of [false, true]) {
+        const send = await createStreamCapture(
+          {
+            model: {
+              ...createGlm47Template(),
+              id,
+              compat: {
+                thinkingFormat: "qwen",
+                ...(alias && { reasoningEffortMap: { high: "none" } }),
+                ...(effort
+                  ? { supportedReasoningEfforts: [effort] }
+                  : { supportsReasoningEffort: false }),
+              },
+            },
+            thinkingLevel: "high",
+            extraParams: effort ? {} : { extra_body: scalar },
+          },
+          direct,
+        );
+        const result = send(undefined, {
+          reasoning: "high",
+          onPayload: (payload) => {
+            assert(payload && typeof payload === "object");
+            Object.assign(payload, scalar, alias ? {} : { enable_thinking: false });
+          },
+        });
+        const mandatory = id === "glm-5.3";
+        expect(result).toMatchObject({
+          ...scalar,
+          enable_thinking: mandatory,
+          thinking: { type: mandatory ? "enabled" : "disabled" },
+        });
+      }
+    },
+  );
+
+  it("restores a configured disabled GLM switch after an in-place edit to an admitted turn", async () => {
+    const capture = await createStreamCapture({
+      model: {
+        ...createGlm47Template(),
+        id: "glm-5.2",
+        compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts: ["high"] },
+      },
+      thinkingLevel: "high",
+      extraParams: { chat_template_kwargs: { enable_thinking: false } },
+    });
+    const sent = capture(undefined, {
+      reasoning: "high",
+      onPayload: (payload) => {
+        Object.assign(payload as object, { chat_template_kwargs: { enable_thinking: true } });
+      },
+    });
+    expect(sent).toHaveProperty("chat_template_kwargs.enable_thinking", false);
+    expect(sent).not.toHaveProperty("reasoning_effort");
+  });
+
+  it.each([false, true])(
+    "keeps an undeclared proxy's switch and admitted in-place edit (direct %s)",
+    async (direct) => {
+      const model = {
+        ...createGlm47Template(),
+        id: "glm-5.2",
+        compat: { supportedReasoningEfforts: ["low", "high"] },
+      };
+      const disabled = await createStreamCapture(
+        {
+          model,
+          thinkingLevel: "off",
+          extraParams: { extra_body: { enable_thinking: false } },
+        },
+        direct,
+      );
+      expect(
+        disabled(undefined, {
+          reasoning: "off",
+          onPayload: (payload) => {
+            Object.assign(payload as object, { enable_thinking: false });
+          },
+        }),
+      ).toHaveProperty("enable_thinking", false);
+      for (const enabled of [undefined, true]) {
+        const extraParams = enabled ? { extra_body: { enable_thinking: enabled } } : undefined;
+        const capture = await createStreamCapture(
+          { model, thinkingLevel: "high", extraParams },
+          direct,
+        );
+        for (const effort of ["low", "max"]) {
+          const sent = capture(undefined, {
+            reasoning: "high",
+            onPayload: (payload) => {
+              Object.assign(payload as object, {
+                reasoning_effort: effort,
+                enable_thinking: false,
+              });
+            },
+          });
+          expect(sent.reasoning_effort).toBe(effort === "low" ? "low" : "high");
+          if (enabled) {
+            expect(sent.enable_thinking).toBe(true);
+          }
+        }
+      }
+    },
+  );
+
   it("keeps older GLM models' thinking binary", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     expect(
@@ -128,8 +508,137 @@ describe("zai provider plugin", () => {
     });
   });
 
+  it("disables the active GLM chat template even after a clamped alias and payload replacement", async () => {
+    const model: Model<"openai-completions"> = {
+      ...createGlm47Template(),
+      id: "glm-5.2",
+      baseUrl: "https://proxy.example.test/v1",
+      compat: {
+        thinkingFormat: "qwen-chat-template",
+        supportsReasoningEffort: true,
+        supportedReasoningEfforts: ["high"],
+        reasoningEffortMap: { max: "none" },
+      },
+    };
+    const capture = await createStreamCapture({ model, thinkingLevel: "max" });
+    const replacement = {
+      chat_template_kwargs: {
+        enable_thinking: true,
+        reasoning_effort: "high",
+        preserve_thinking: false,
+      },
+    };
+    const sent = capture(undefined, { reasoning: "high", onPayload: () => replacement });
+    for (const body of [sent, replacement]) {
+      expect(body).toHaveProperty("thinking.type", "disabled");
+      expect(body).toHaveProperty("chat_template_kwargs.enable_thinking", false);
+      expect(body).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+    }
+    expect(replacement.chat_template_kwargs.preserve_thinking).toBe(false);
+  });
+
+  it("uses a changed binary default only for an omitted direct choice on its exact IDs", async () => {
+    const levels = ZAI_GLM_BINARY_DEFAULT_THINKING_LEVELS;
+    const fallback = vi
+      .spyOn(levels, "get")
+      .mockImplementation((id) => (levels.has(id) ? "low" : undefined));
+    try {
+      const provider = await registerSingleProviderPlugin(plugin);
+      for (const modelId of ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"]) {
+        const model = { ...createGlm47Template(), id: modelId };
+        const wrap = provider.wrapSimpleCompletionStreamFn?.({
+          provider: "zai",
+          modelId,
+          model,
+          streamFn: streamSimple,
+        });
+        assert(wrap);
+        const captured = new Error("captured binary request");
+        const onPayload = vi.fn(() => {
+          throw captured;
+        });
+        const stream = await wrap(
+          model,
+          { messages: [{ role: "user", content: "hi", timestamp: 1 }] },
+          { apiKey: "fixture", onPayload },
+        );
+        expect((await stream.result()).errorMessage).toContain(captured.message);
+        expect(onPayload).toHaveBeenCalledWith(
+          expect.objectContaining({ thinking: { type: "enabled", clear_thinking: false } }),
+          model,
+        );
+        expect(onPayload).not.toHaveBeenCalledWith(
+          expect.objectContaining({ reasoning_effort: expect.anything() }),
+          model,
+        );
+        const direct = await createStreamCapture({ modelId }, true);
+        expect(direct(undefined, { reasoning: "off" }).thinking).toEqual({ type: "disabled" });
+        const managed = await createStreamCapture({ modelId, thinkingLevel: "off" });
+        expect(managed().thinking).toEqual({ type: "disabled" });
+      }
+      const sibling = await createStreamCapture({ modelId: "glm-4.7" }, true);
+      expect(sibling().thinking).toEqual({ type: "disabled" });
+    } finally {
+      fallback.mockRestore();
+    }
+  });
+
+  it("keeps the GLM-5.2 direct default separate from requests and family variants", async () => {
+    const levels = ZAI_GLM_52_DEFAULT_THINKING_LEVELS;
+    const fallback = vi
+      .spyOn(levels, "get")
+      .mockImplementation((id) => (levels.has(id) ? "max" : undefined));
+    try {
+      const modelId = "glm-5.2";
+      const direct = await createStreamCapture({ modelId }, true);
+      expect(direct().reasoning_effort).toBe("max");
+      expect(direct(undefined, { reasoning: "low" }).reasoning_effort).toBe("high");
+      expect(direct(undefined, { reasoning: "off" }).thinking).toEqual({ type: "disabled" });
+      const managed = await createStreamCapture({ modelId });
+      expect(managed()).not.toHaveProperty("reasoning_effort");
+      for (const sibling of ["glm-5.2-flash", "glm-5.2-preview", "glm-5.1"]) {
+        const capture = await createStreamCapture({ modelId: sibling }, true);
+        expect(capture().thinking).toEqual({ type: "disabled" });
+      }
+    } finally {
+      fallback.mockRestore();
+    }
+  });
+
+  it("uses a changed GLM-5.3 profile for direct omission only on its exact IDs", async () => {
+    const levels = ZAI_GLM_53_DEFAULT_THINKING_LEVELS;
+    const fallback = vi
+      .spyOn(levels, "get")
+      .mockImplementation((id) => (levels.has(id) ? "low" : undefined));
+    try {
+      for (const modelId of [
+        "glm-5.3",
+        "glm-5.3-flash",
+        "glm-5.3-flashx",
+        "glm-5.3-flashx-legal",
+      ]) {
+        const direct = await createStreamCapture({ modelId }, true);
+        expect(direct().reasoning_effort).toBe("low");
+        expect(direct(undefined, { reasoning: "high" }).reasoning_effort).toBe("high");
+        const managed = await createStreamCapture({ modelId });
+        expect(managed()).not.toHaveProperty("reasoning_effort");
+      }
+      const preview = await createStreamCapture({ modelId: "glm-5.3-flash-preview" }, true);
+      expect(preview().reasoning_effort).toBe("max");
+    } finally {
+      fallback.mockRestore();
+    }
+  });
+
   it("applies Z.AI effort policy to each direct completion request", async () => {
-    for (const modelId of ["glm-5.3", "glm-5.2", "glm-5.1"]) {
+    for (const modelId of [
+      "glm-5.3",
+      "glm-5.3-flash",
+      "glm-5.3-flashx",
+      "glm-5.3-flashx-legal",
+      "glm-5.2",
+      "glm-5.1",
+    ]) {
       const capture = await createStreamCapture({ modelId }, true);
       for (const reasoning of [undefined, "off", "low", "high", "max"] as const) {
         const payload = capture(undefined, { reasoning });
@@ -141,9 +650,196 @@ describe("zai provider plugin", () => {
           expect(payload).not.toHaveProperty("enable_thinking");
         } else if (reasoning === undefined || reasoning === "off") {
           expect(payload.thinking).toEqual({ type: "disabled" });
+        } else if (modelId === "glm-5.2") {
+          expect(payload.reasoning_effort).toBe(reasoning === "max" ? "max" : "high");
+          expect(payload).not.toHaveProperty("thinking");
+          expect(payload).not.toHaveProperty("enable_thinking");
         }
       }
     }
+  });
+
+  it.each(["glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"])(
+    "leaves raw %s omission untouched until a level is selected",
+    async (modelId) => {
+      const row = buildZaiCatalogModels().find(({ id }) => id === modelId);
+      assert(row);
+      const model: Model<"openai-completions"> = {
+        ...row,
+        provider: "zai",
+        api: "openai-completions",
+        baseUrl: modelFields.baseUrl,
+        input: row.input.filter((kind) => kind === "text" || kind === "image"),
+      };
+      const raw = await createStreamCapture({ model });
+      const baseline = raw();
+      expect(baseline.tool_stream).toBe(true);
+      expect(baseline).not.toHaveProperty("reasoning_effort");
+      for (const thinkingLevel of ["low", "high", "max"] as const) {
+        const send = await createStreamCapture({ model, thinkingLevel });
+        expect(send()).toMatchObject({ reasoning_effort: thinkingLevel, tool_stream: true });
+      }
+    },
+  );
+
+  it.each(["glm-5.3", "glm-5.3-flash", "glm-5.2"])(
+    "enforces the selected %s effort restrictions after payload edits",
+    async (id) => {
+      const base = { ...createGlm47Template(), id };
+      const raise: NonNullable<Parameters<StreamFn>[2]>["onPayload"] = (body) => {
+        Object.assign(body as object, { reasoning_effort: "max" });
+      };
+      for (const direct of [false, true]) {
+        const limited = await createStreamCapture(
+          {
+            model: { ...base, thinkingLevelMap: { max: null } },
+            thinkingLevel: "max",
+          },
+          direct,
+        );
+        expect(limited(undefined, { onPayload: raise })).toMatchObject({
+          reasoning_effort: "high",
+          tool_stream: true,
+        });
+        const mapped = await createStreamCapture(
+          {
+            model: { ...base, compat: { reasoningEffortMap: { max: "high" } } },
+            thinkingLevel: "max",
+          },
+          direct,
+        );
+        expect(mapped().reasoning_effort).toBe("high");
+        const stock = await createStreamCapture({ model: base, thinkingLevel: "max" }, direct);
+        expect(
+          stock(undefined, {
+            onPayload: (body) => {
+              Object.assign(body as object, { reasoning_effort: "high" });
+            },
+          }),
+        ).toHaveProperty("reasoning_effort", "high");
+        if (id === "glm-5.2") {
+          const off = await createStreamCapture({ model: base, thinkingLevel: "off" }, direct);
+          expect(off(undefined, { onPayload: raise })).not.toHaveProperty("reasoning_effort");
+        }
+        const low = await createStreamCapture(
+          {
+            model: { ...base, compat: { supportedReasoningEfforts: ["low"] } },
+            thinkingLevel: "max",
+          },
+          direct,
+        );
+        const payload = low(undefined, { onPayload: raise });
+        if (id === "glm-5.2") {
+          expect(payload).not.toHaveProperty("reasoning_effort");
+        } else {
+          expect(payload).toHaveProperty("reasoning_effort", "low");
+        }
+        const binary = await createStreamCapture(
+          {
+            model: { ...base, compat: { supportsReasoningEffort: false } },
+            thinkingLevel: "max",
+          },
+          direct,
+        );
+        const switched = binary(undefined, { onPayload: raise });
+        expect(switched).not.toHaveProperty("reasoning_effort");
+        expect(switched).toHaveProperty("thinking.type", "enabled");
+        const alias = await createStreamCapture(
+          {
+            model: { ...base, compat: { reasoningEffortMap: { high: " oFF " } } },
+            thinkingLevel: "high",
+          },
+          direct,
+        );
+        const aliased = alias(undefined, { onPayload: raise });
+        const toggled = alias(undefined, {
+          onPayload: (body) => {
+            Object.assign(body as object, {
+              thinking: { type: id === "glm-5.2" ? "enabled" : "disabled" },
+            });
+          },
+        });
+        for (const result of [aliased, toggled]) {
+          if (id === "glm-5.2") {
+            expect(result).not.toHaveProperty("reasoning_effort");
+            expect(result).toHaveProperty("thinking.type", "disabled");
+          } else {
+            expect(result).toHaveProperty("reasoning_effort", "low");
+            expect(result).not.toHaveProperty("thinking");
+          }
+        }
+      }
+    },
+  );
+
+  it("keeps GLM-5.4 simple and managed requests aligned at the selected level", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const catalog = await provider.staticCatalog?.run({
+      config: {},
+      env: {},
+      resolveProviderApiKey: () => ({ apiKey: undefined }),
+      resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+    });
+    assert(catalog && "provider" in catalog);
+    const row = catalog.provider.models.find(({ id }) => id === "glm-5.4");
+    assert(row);
+    expect(row).toEqual(buildZaiCatalogModels().find(({ id }) => id === row.id));
+    expect(row).toMatchObject({
+      input: ["text", "image"],
+      compat: {
+        thinkingLevels: ["off", "low", "high", "max"],
+        supportedReasoningEfforts: ["medium", "high", "max"],
+      },
+    });
+    const defaultLevel = row.compat?.defaultThinkingLevel;
+    assert(defaultLevel === "max");
+    const model: Model<"openai-completions"> = {
+      ...row,
+      provider: "zai",
+      api: "openai-completions",
+      baseUrl: ZAI_CODING_GLOBAL_BASE_URL,
+      input: ["text", "image"],
+    };
+    const simple = await createStreamCapture({ model }, true);
+    const unprepared = await createStreamCapture({ model });
+    expect(unprepared().reasoning_effort).toBe("high");
+    for (const [requested, effort] of [
+      [undefined, "max"],
+      ["low", "medium"],
+      ["off", undefined],
+      ["high", "high"],
+    ] as const) {
+      const level = requested ?? defaultLevel;
+      const managed = await createStreamCapture({ model, thinkingLevel: level });
+      const payload = managed(undefined, { reasoning: level });
+      expect(payload).toStrictEqual(simple(undefined, requested ? { reasoning: requested } : {}));
+      expect(payload).toMatchObject({ model: "glm-5.4", tool_stream: true });
+      if (effort) {
+        expect(payload.reasoning_effort).toBe(effort);
+        expect(payload).not.toHaveProperty("thinking");
+      } else {
+        expect(payload).not.toHaveProperty("reasoning_effort");
+        expect(payload.thinking).toEqual({ type: "disabled" });
+      }
+    }
+    expect(simple().reasoning_effort).toBe("max");
+    for (const direct of [false, true]) {
+      const capture = await createStreamCapture({ model: { ...model, reasoning: false } }, direct);
+      const payload = capture(undefined, { reasoning: "max" });
+      expect(payload).not.toHaveProperty("reasoning_effort");
+      expect(payload).not.toHaveProperty("thinking");
+    }
+  });
+
+  it("does not infer GLM-5.4 effort from its ID without a catalog row", async () => {
+    for (const modelId of ["glm-5.4", "glm-5.4-preview", "glm-5.2"]) {
+      const capture = await createStreamCapture({ modelId }, true);
+      const payload = capture();
+      expect(payload.thinking).toEqual({ type: "disabled" });
+      expect(payload).not.toHaveProperty("reasoning_effort");
+    }
+    const sibling = await createStreamCapture({ modelId: "glm-5.3" }, true);
+    expect(sibling().reasoning_effort).toBe("max");
   });
 
   it("builds GLM-5.4 reasoning payloads from the catalog row", async () => {

@@ -18,7 +18,6 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { STALE_WORKER_BUILD_REASON, StaleWorkerBuildError } from "./admission.js";
-import { placementTurnOwner } from "./placement-record.js";
 import { publishPlacementTurnClaimState } from "./placement-turn-authority.js";
 import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import { createProviderReplayDispatch } from "./provider-replay.test-support.js";
@@ -26,11 +25,12 @@ import {
   WorkerRuntimeRefreshPendingError,
   type WorkerRuntimeRefreshInFlight,
 } from "./provider-runtime-refresh.js";
+import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import {
-  WorkerTunnelOwnerDisconnectedError,
-  type WorkerTurnTunnelHandle,
-} from "./tunnel-contract.js";
-import { completeTurn, localResult } from "./worker-turn-launcher-flow.test-support.js";
+  appendNativeRunnerReply,
+  createRemoteExecTunnel,
+  currentTurnClaim,
+} from "./worker-turn-launcher-flow.test-support.js";
 import * as worker from "./worker-turn-launcher.test-support.js";
 import { createWorkerWorkspaceOperationCoordinator } from "./workspace-operation-coordinator.js";
 import {
@@ -49,14 +49,6 @@ const disconnected = () =>
   new WorkerTunnelOwnerDisconnectedError(
     "device worker node is not connected with the supervisor dialect",
   );
-const completedTunnel = (launchTurn: WorkerTurnTunnelHandle["launchTurn"]) =>
-  worker.createWorkerTurnTunnel({
-    quiesceWorkspace: async () => ({ assertActive: async () => {}, resume: async () => {} }),
-    launchTurn,
-    syncWorkspace: vi.fn(),
-    reconcileWorkspace: worker.reconcileUnchangedLocalWorkspace,
-    stop: async () => {},
-  });
 
 function expectCalls(count: number, ...mocks: { mock: { calls: unknown[] } }[]) {
   for (const mock of mocks) {
@@ -110,15 +102,19 @@ async function expectSinglePersistedInput() {
   ).toHaveLength(1);
 }
 
-function refreshPlacementBundle(bundleHash: string) {
-  const placement = activePlacement();
-  // The mock refresh owns this write, including the postimage published by a real refresh.
+function writeActivePlacement(placement: ReturnType<typeof activePlacement>) {
   runOpenClawStateWriteTransaction(
     ({ db }) => {
       db.prepare(
-        "UPDATE worker_session_placements SET worker_bundle_hash = ? WHERE session_id = ?",
-      ).run(bundleHash, worker.SESSION_ID);
-      publishPlacementTurnClaimState(db, { ...placement, workerBundleHash: bundleHash });
+        "UPDATE worker_session_placements SET worker_bundle_hash = ?, session_key = ?, agent_id = ?, execution_mode = ? WHERE session_id = ?",
+      ).run(
+        placement.workerBundleHash,
+        placement.sessionKey,
+        placement.agentId,
+        placement.executionMode,
+        worker.SESSION_ID,
+      );
+      publishPlacementTurnClaimState(db, placement);
     },
     { database: worker.database },
   );
@@ -126,13 +122,7 @@ function refreshPlacementBundle(bundleHash: string) {
 
 async function createBuildRecoveryHarness(
   options: {
-    rejection?:
-      | "recorded"
-      | "admission"
-      | "pending refresh"
-      | "disconnected"
-      | "handoff"
-      | "interrupted";
+    rejection?: "admission" | "pending refresh" | "disconnected";
     repeated?: boolean;
     pendingResult?: boolean;
     refreshInPlace?: boolean;
@@ -142,22 +132,11 @@ async function createBuildRecoveryHarness(
     duringRetryPreparation?: () => void;
   } = {},
 ) {
-  // Recovery reads durable Git refs; this fixture must own its repository root.
   await gitInit(worker.root);
   await worker.seedActivePlacement();
   const rejection = options.rejection ?? "admission";
   const gate = createWorkerSessionPlacementGate(worker.placements);
   let environment = worker.attachedEnvironment();
-  let connected = rejection !== "interrupted";
-  if (rejection === "interrupted") {
-    environment = { ...environment, nodeDeviceId: "retained-node" };
-    await worker.placements.claimTurn({
-      ...worker.sessionTarget,
-      claimId: "interrupted-claim",
-      runId: "interrupted-run",
-      owner: placementTurnOwner(activePlacement()),
-    });
-  }
   const retire = () => {
     environment = {
       ...environment,
@@ -171,16 +150,12 @@ async function createBuildRecoveryHarness(
       error: STALE_WORKER_BUILD_REASON,
     };
   };
-  if (rejection === "recorded") {
-    retire();
-  }
   let replaced = false;
-  const launchTurn = vi.fn<WorkerTurnTunnelHandle["launchTurn"]>(async (request) => {
-    request.onDispatchReady?.();
-    if (rejection === "handoff") {
-      throw new StaleWorkerBuildError();
-    }
-    return completeTurn(request, replacementReply, 51);
+  const attemptClaimIds: string[] = [];
+  const runClaimIds: string[] = [];
+  const runLocal = vi.fn(async () => {
+    runClaimIds.push(currentTurnClaim().claimId);
+    return await appendNativeRunnerReply(replacementReply, 51);
   });
   const destroy = vi.fn(async () => environment);
   const environments: worker.WorkerTurnEnvironmentService &
@@ -188,6 +163,7 @@ async function createBuildRecoveryHarness(
     ...worker.unusedEnvironments(),
     prepareProjectIntent: unexpected("prepared intent"),
     ensureRetainedRunning: unexpected("retained wake"),
+    recoverDisconnectedNode: unexpected("disconnected node recovery"),
     assertPreparedIntentCurrent: vi.fn(),
     getPreparedCandidates: () => [],
     refreshPreparedEnvironment: unexpected("prepared refresh"),
@@ -199,19 +175,13 @@ async function createBuildRecoveryHarness(
     supportsProviderExecutionMode: vi.fn(() => true),
     fenceWorkerTurnForRecovery: gate.fenceWorkerTurnForRecovery,
     get: () => environment,
-    acquireTurnCredential: async (claim) => {
+    startTunnel: vi.fn(async () => {
+      const claim = currentTurnClaim();
+      attemptClaimIds.push(claim.claimId);
       if (options.pendingResult) {
         await worker.placements.markWorkspaceResultPending(claim);
       }
-      return worker.credential();
-    },
-    acknowledgeCredentialDelivery: vi.fn(async () => true),
-    startTunnel: async () => {
-      if (
-        rejection !== "handoff" &&
-        rejection !== "interrupted" &&
-        (!replaced || options.repeated)
-      ) {
+      if (!replaced || options.repeated) {
         if (rejection === "disconnected") {
           throw disconnected();
         }
@@ -220,22 +190,16 @@ async function createBuildRecoveryHarness(
         }
         throw new StaleWorkerBuildError();
       }
-      return completedTunnel(launchTurn);
-    },
-    stopTunnel: vi.fn(async () => {
-      if (!connected) {
-        throw disconnected();
-      }
+      return createRemoteExecTunnel();
     }),
+    stopTunnel: vi.fn(async () => {}),
     destroy,
     reclaim: destroy,
     requestDestroy: destroy,
     attachSession: vi.fn(unexpected("worker session attachment")),
     createWithRequest: vi.fn(unexpected("worker environment creation")),
     reconcileOnce: async () => {
-      if (rejection !== "interrupted") {
-        retire();
-      }
+      retire();
     },
     reconcileEnvironment: vi.fn(),
   };
@@ -253,9 +217,6 @@ async function createBuildRecoveryHarness(
       reportFailure,
     }),
   });
-  if (rejection === "interrupted") {
-    await dispatch.reconcile("startup");
-  }
   const redispatchPlacement = vi.fn(async () => {
     replaced = true;
     environment = worker.attachedEnvironment();
@@ -268,7 +229,6 @@ async function createBuildRecoveryHarness(
     placements: worker.placements,
     waitForAdmissionNode: async (params) => {
       await options.waitForAdmissionNode?.(params);
-      connected = true;
       if (rejection === "disconnected") {
         replaced = true;
       }
@@ -293,7 +253,7 @@ async function createBuildRecoveryHarness(
             ...environment,
             bootstrapReceipt: { ...environment.bootstrapReceipt!, bundleHash: refreshedBundleHash },
           };
-          refreshPlacementBundle(refreshedBundleHash);
+          writeActivePlacement({ ...activePlacement(), workerBundleHash: refreshedBundleHash });
           replaced = true;
         } else {
           await dispatch.reconcileActive(environmentId);
@@ -310,27 +270,17 @@ async function createBuildRecoveryHarness(
     target: { ...worker.sessionTarget, sessionEntry: undefined },
     input: { text: input.prompt },
   });
-  const originalClaimIds: string[] = [];
+  await recorder.persistApproved();
   const onAdmitted = vi.fn(() => {
-    const claim = worker.placements.get(worker.SESSION_ID)?.turnClaim;
-    if (!claim) {
-      throw new Error("admitted turn has no claim");
-    }
-    originalClaimIds.push(claim.claimId);
+    expect(currentTurnClaim().claimId).toBe(attemptClaimIds.at(-1));
   });
-  const runLocal = vi.fn(localResult);
   return {
     environments,
-    launchTurn,
     redispatchPlacement,
-    reportFailure,
     onAdmitted,
-    originalClaimIds,
+    attemptClaimIds,
+    runClaimIds,
     runLocal,
-    reconnect: async () => {
-      connected = true;
-      await dispatch.reconcileActive(worker.ENVIRONMENT_ID);
-    },
     reclaim: () =>
       dispatch.reclaim({
         sessionId: worker.SESSION_ID,
@@ -360,43 +310,6 @@ afterEach(() => {
   resetDiagnosticRunActivityForTest();
 });
 
-it("waits for reconnect and settles the exact interrupted claim before the next turn", async () => {
-  const harness = await createBuildRecoveryHarness({
-    rejection: "interrupted",
-  });
-  expect(harness.reportFailure).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ error: disconnected().message }),
-  );
-  const waiting = createDeferred();
-  const waitForClaimRelease = worker.placements.waitForTurnClaimRelease.bind(worker.placements);
-  const waitForRelease = vi
-    .spyOn(worker.placements, "waitForTurnClaimRelease")
-    .mockImplementation((sessionId, options) => {
-      waiting.resolve();
-      return waitForClaimRelease(sessionId, options);
-    });
-  const controller = new AbortController();
-  const execution = harness.execute(controller.signal);
-  try {
-    await Promise.race([waiting.promise, execution]);
-    expect(worker.placements.get(worker.SESSION_ID)?.turnClaim?.claimId).toBe("interrupted-claim");
-    expect(harness.launchTurn).not.toHaveBeenCalled();
-    // File custody settles independently of the next turn's admission on reconnect.
-    await harness.reconnect();
-    expect(harness.reportFailure).toHaveBeenCalledTimes(1);
-    await expect(execution).resolves.toMatchObject({
-      payloads: [{ text: replacementReply }],
-    });
-    expect(harness.launchTurn).toHaveBeenCalledOnce();
-    expectCalls(0, harness.redispatchPlacement, harness.runLocal);
-    await expectSinglePersistedInput();
-  } finally {
-    controller.abort();
-    await execution.catch(() => {});
-    waitForRelease.mockRestore();
-  }
-}, 180_000);
-
 async function createRefreshWaitHarness(fence = false) {
   await worker.seedActivePlacement();
   const settled = createDeferred();
@@ -413,22 +326,21 @@ async function createRefreshWaitHarness(fence = false) {
       return () => listeners.delete(listener);
     },
   };
-  const launchTurn = vi.fn<WorkerTurnTunnelHandle["launchTurn"]>(async (request) => {
-    request.onDispatchReady?.();
-    return completeTurn(request, "Ran on the refreshed worker", 51);
+  const runBundleHashes: (string | null | undefined)[] = [];
+  const runLocal = vi.fn(async () => {
+    const placement = worker.placements.get(worker.SESSION_ID);
+    runBundleHashes.push(placement?.state === "active" ? placement.workerBundleHash : undefined);
+    return await appendNativeRunnerReply("Ran on the refreshed worker", 51);
   });
-  const acquireTurnCredential = vi.fn(async () => {
-    // This boundary also wakes the negative control on the original launcher.
+  const startTunnel = vi.fn(async () => {
     reachedAdmission.resolve();
-    return { ...worker.credential(), bundleHash: environment.bootstrapReceipt!.bundleHash };
+    return createRemoteExecTunnel();
   });
   const environments: worker.WorkerTurnEnvironmentService = {
     ...worker.unusedEnvironments(),
     get: () => environment,
     readRuntimeRefresh: () => (inFlight && (!fence || claimStarted) ? refresh : undefined),
-    acquireTurnCredential,
-    acknowledgeCredentialDelivery: vi.fn(async () => true),
-    startTunnel: async () => completedTunnel(launchTurn),
+    startTunnel,
   };
   const claim = worker.placements.claimTurn.bind(worker.placements);
   const claimTurn = vi.spyOn(worker.placements, "claimTurn").mockImplementation((...args) => {
@@ -442,9 +354,10 @@ async function createRefreshWaitHarness(fence = false) {
   const input = worker.turn();
   const onAdmitted = vi.fn();
   return {
-    acquireTurnCredential,
+    startTunnel,
     claimTurn,
-    launchTurn,
+    runLocal,
+    runBundleHashes,
     listeners,
     onAdmitted,
     reachedAdmission: reachedAdmission.promise,
@@ -460,7 +373,7 @@ async function createRefreshWaitHarness(fence = false) {
         ...environment,
         bootstrapReceipt: { ...environment.bootstrapReceipt!, bundleHash: refreshedBundleHash },
       };
-      refreshPlacementBundle(refreshedBundleHash);
+      writeActivePlacement({ ...activePlacement(), workerBundleHash: refreshedBundleHash });
       inFlight = false;
       settled.resolve();
     },
@@ -481,7 +394,7 @@ async function createRefreshWaitHarness(fence = false) {
           return provider.executeTurn(
             worker.workerTurnRequest(input.runId),
             { ...input, replyOperation: operation, abortSignal: turnSignal },
-            vi.fn(localResult),
+            runLocal,
             onAdmitted,
           );
         },
@@ -515,7 +428,7 @@ it.each(["before claim", "at claim fence", "Stop", "Gateway restart"] as const)(
         expectCalls(0, harness.claimTurn);
       } else {
         expectNoClaim();
-        expectCalls(0, harness.acquireTurnCredential, harness.onAdmitted, harness.launchTurn);
+        expectCalls(0, harness.startTunnel, harness.onAdmitted, harness.runLocal);
         expect(harness.claimTurn).toHaveBeenCalledTimes(fence ? 1 : 0);
         harness.progress();
         expect(
@@ -530,14 +443,12 @@ it.each(["before claim", "at claim fence", "Stop", "Gateway restart"] as const)(
         });
         await waitForSessionRunEnd(worker.SESSION_ID, null);
         expect(harness.claimTurn).toHaveBeenCalledTimes(fence ? 2 : 1);
-        expectCalls(1, harness.acquireTurnCredential, harness.onAdmitted, harness.launchTurn);
-        expect(harness.launchTurn.mock.calls[0]?.[0].plan.admission.handshake.bundleHash).toBe(
-          refreshedBundleHash,
-        );
+        expectCalls(1, harness.startTunnel, harness.onAdmitted, harness.runLocal);
+        expect(harness.runBundleHashes).toEqual([refreshedBundleHash]);
       }
       expectNoClaim();
       if (outcome === "Stop" || outcome === "Gateway restart") {
-        expectCalls(0, harness.acquireTurnCredential, harness.onAdmitted, harness.launchTurn);
+        expectCalls(0, harness.startTunnel, harness.onAdmitted, harness.runLocal);
       }
       expect(harness.listeners.size).toBe(0);
     } finally {
@@ -545,56 +456,6 @@ it.each(["before claim", "at claim fence", "Stop", "Gateway restart"] as const)(
       await result;
       harness.cleanup();
     }
-  },
-);
-
-// A runtime refresh holds the environment lock that credential acquisition queues on.
-// Stuck-session recovery then cancels the admitted turn before that lock is released.
-async function cancelTurnWhileCredentialQueued() {
-  await worker.seedActivePlacement();
-  const queued = createDeferred();
-  const lockedCredential = createDeferred<ReturnType<typeof worker.credential>>();
-  const startTunnel = vi.fn<worker.WorkerTurnEnvironmentService["startTunnel"]>(async () => {
-    throw new WorkerRuntimeRefreshPendingError(
-      "Worker runtime refresh is waiting for the current turn to finish",
-    );
-  });
-  const provider = worker.createWorkerSessionTurnPlacementProvider({
-    placements: worker.placements,
-    environments: {
-      ...worker.unusedEnvironments(),
-      get: worker.attachedEnvironment,
-      acquireTurnCredential: () => {
-        queued.resolve();
-        return lockedCredential.promise;
-      },
-      startTunnel,
-    },
-  });
-  const input = worker.turn();
-  const execution = provider.executeTurn(
-    worker.workerTurnRequest(input.runId),
-    input,
-    vi.fn(localResult),
-  );
-  await Promise.race([queued.promise, execution]);
-  expect(worker.placements.get(worker.SESSION_ID)?.turnClaim).not.toBeNull();
-  expect(abortEmbeddedAgentRun(worker.SESSION_ID)).toBe(true);
-  return { execution, lockedCredential, startTunnel };
-}
-
-it.each(["granted", "refused"] as const)(
-  "settles cancellation before a queued credential is %s",
-  async (outcome) => {
-    const { execution, lockedCredential, startTunnel } = await cancelTurnWhileCredentialQueued();
-    if (outcome === "granted") {
-      lockedCredential.resolve(worker.credential());
-    } else {
-      lockedCredential.reject(new Error("Worker turn credential claim is not authoritative"));
-    }
-    await expect(execution).rejects.toMatchObject({ name: "AbortError" });
-    expect(startTunnel).not.toHaveBeenCalled();
-    expectNoClaim();
   },
 );
 
@@ -627,7 +488,7 @@ it.each(["backend", "reply"] as const)(
         await expect(harness.execute(operation.abortSignal)).rejects.toThrow();
         expect(duringRetryPreparation).toHaveBeenCalledOnce();
         expect(operation.abortSignal.aborted).toBe(true);
-        expect(harness.launchTurn).not.toHaveBeenCalled();
+        expect(harness.runLocal).not.toHaveBeenCalled();
         expectNoClaim();
       },
     );
@@ -663,7 +524,7 @@ it.each([
     );
     try {
       await Promise.race([wait.waiting, execution]);
-      expect(harness.launchTurn).not.toHaveBeenCalled();
+      expect(harness.runLocal).not.toHaveBeenCalled();
       expect(wait.waitForAdmissionNode).toHaveBeenCalledOnce();
       if (outcome === "cancelled") {
         controller.abort(new Error("original turn cancelled"));
@@ -679,11 +540,11 @@ it.each([
       if (outcome === "reconnected") {
         expect(settled).toHaveProperty("value");
         await waitForSessionRunEnd(worker.SESSION_ID, null);
-        expect(harness.launchTurn).toHaveBeenCalledOnce();
+        expect(harness.runLocal).toHaveBeenCalledOnce();
         await expectSinglePersistedInput();
       } else {
         expect(settled).toHaveProperty("error");
-        expect(harness.launchTurn).not.toHaveBeenCalled();
+        expect(harness.runLocal).not.toHaveBeenCalled();
         expect(harness.environments.get(worker.ENVIRONMENT_ID)).toEqual(before);
       }
       expect(harness.redispatchPlacement).not.toHaveBeenCalled();
@@ -694,6 +555,22 @@ it.each([
     }
   },
 );
+
+it.each([
+  { sessionKey: "agent:main:other" },
+  { agentId: "other" },
+  { executionMode: "worker-turn" },
+] as const)("refuses a retry after refresh changes %j", async (change) => {
+  const harness = await createBuildRecoveryHarness({
+    refreshInPlace: true,
+    afterReconcile: () => writeActivePlacement({ ...activePlacement(), ...change }),
+  });
+
+  await expect(harness.execute()).rejects.toThrow(STALE_WORKER_BUILD_REASON);
+  expect(harness.attemptClaimIds).toHaveLength(1);
+  expectCalls(0, harness.redispatchPlacement, harness.runLocal, harness.onAdmitted);
+  expectNoClaim();
+});
 
 it("bounds reconnect admission by the caller's timeout", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -709,7 +586,7 @@ it("bounds reconnect admission by the caller's timeout", async () => {
     await wait.waiting;
     await vi.advanceTimersByTimeAsync(5_000);
     expect(await result).toBeInstanceOf(Error);
-    expectCalls(0, harness.launchTurn, harness.redispatchPlacement);
+    expectCalls(0, harness.runLocal, harness.redispatchPlacement);
     expectNoClaim();
   } finally {
     wait.reconnect.resolve();
@@ -721,7 +598,6 @@ it("bounds reconnect admission by the caller's timeout", async () => {
 it.each([
   { rejection: "admission", refreshInPlace: true },
   { rejection: "pending refresh", refreshInPlace: true },
-  { rejection: "recorded", refreshInPlace: false },
   { rejection: "admission", refreshInPlace: false },
 ] as const)(
   "continues the same turn after $rejection (refreshInPlace=$refreshInPlace)",
@@ -732,10 +608,10 @@ it.each([
     expect(result.payloads).toEqual([{ text: replacementReply }]);
     await waitForSessionRunEnd(worker.SESSION_ID, null);
     expectCalls(refreshInPlace ? 0 : 1, harness.redispatchPlacement);
-    expectCalls(1, harness.launchTurn, harness.onAdmitted);
-    expect(harness.launchTurn.mock.calls[0]?.[0].turnClaim.claimId).not.toBe(
-      harness.originalClaimIds[0],
-    );
+    expectCalls(1, harness.runLocal, harness.onAdmitted);
+    expect(harness.attemptClaimIds).toHaveLength(2);
+    expect(harness.runClaimIds).toEqual([harness.attemptClaimIds[1]]);
+    expect(harness.runClaimIds[0]).not.toBe(harness.attemptClaimIds[0]);
     expect(worker.placements.get(worker.SESSION_ID)).toMatchObject({
       state: "active",
       turnClaim: null,
@@ -751,7 +627,6 @@ it.each([
     if (refreshInPlace) {
       expect(harness.environments.destroy).not.toHaveBeenCalled();
     }
-    expect(harness.runLocal).not.toHaveBeenCalled();
     await expectSinglePersistedInput();
   },
 );
@@ -789,7 +664,7 @@ it.each([
         }
       }),
     ).rejects.toThrow(outcome === "replaced" ? STALE_WORKER_BUILD_REASON : closed.message);
-    expectCalls(0, harness.redispatchPlacement, harness.launchTurn);
+    expectCalls(0, harness.redispatchPlacement, harness.runLocal);
     expect(worker.placements.get(worker.SESSION_ID)).toMatchObject({
       state: refreshInPlace || outcome === "replaced" ? "active" : "reclaimed",
       turnClaim: null,
@@ -814,8 +689,9 @@ it.each([
         : STALE_WORKER_BUILD_REASON,
     );
     expect(harness.redispatchPlacement).toHaveBeenCalledTimes(refreshInPlace ? 0 : 1);
-    expect(harness.onAdmitted).toHaveBeenCalledOnce();
-    expect(harness.launchTurn).not.toHaveBeenCalled();
+    expect(harness.attemptClaimIds).toHaveLength(2);
+    expect(harness.onAdmitted).not.toHaveBeenCalled();
+    expect(harness.runLocal).not.toHaveBeenCalled();
     expect(worker.placements.get(worker.SESSION_ID)).toMatchObject({
       state: refreshInPlace ? "active" : "reclaimed",
       turnClaim: null,
@@ -823,35 +699,16 @@ it.each([
   },
 );
 
-it("does not retry a build error after worker handoff", async () => {
-  const waitForAdmissionNode = vi.fn(async () => {});
-  const harness = await createBuildRecoveryHarness({
-    rejection: "handoff",
-    waitForAdmissionNode,
-  });
+it("fails a pending local result in place instead of replacing the worker", async () => {
+  const harness = await createBuildRecoveryHarness({ pendingResult: true });
   await expect(harness.execute()).rejects.toThrow(STALE_WORKER_BUILD_REASON);
-  expect(harness.redispatchPlacement).not.toHaveBeenCalled();
-  expect(harness.launchTurn).toHaveBeenCalledOnce();
-  expect(waitForAdmissionNode).not.toHaveBeenCalled();
+  expectCalls(0, harness.redispatchPlacement, harness.runLocal);
+  expect(harness.attemptClaimIds).toHaveLength(1);
+  expect(await worker.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
   expect(worker.placements.get(worker.SESSION_ID)).toMatchObject({
     state: "failed",
     turnClaim: null,
-  });
-});
-
-it("leaves a pending result fenced for its recovery owner instead of replacing the worker", async () => {
-  const harness = await createBuildRecoveryHarness({ pendingResult: true });
-  await expect(harness.execute()).rejects.toThrow(STALE_WORKER_BUILD_REASON);
-  expectCalls(0, harness.redispatchPlacement, harness.launchTurn);
-  expect(await worker.placements.listPendingWorkspaceResultsAsync()).toEqual([
-    expect.objectContaining({
-      sessionId: worker.SESSION_ID,
-      recoveryRequestedAtMs: expect.any(Number),
-    }),
-  ]);
-  expect(worker.placements.get(worker.SESSION_ID)).toMatchObject({
-    state: "active",
-    turnClaim: { claimId: harness.originalClaimIds[0] },
+    terminalReason: expect.stringContaining(STALE_WORKER_BUILD_REASON),
   });
   expect(harness.environments.destroy).not.toHaveBeenCalled();
 });

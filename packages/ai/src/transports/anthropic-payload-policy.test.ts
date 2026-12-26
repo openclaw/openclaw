@@ -1,5 +1,4 @@
 import { expect, it, vi } from "vitest";
-import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import {
   anthropicModel,
   registerParityHostLifecycle,
@@ -9,19 +8,50 @@ import {
   prepareSystemPrompt,
   SYSTEM_PROMPT_CACHE_BOUNDARY,
 } from "../utils/system-prompt-cache-boundary.js";
-import { buildAnthropicRequest } from "./anthropic-messages.js";
+import { buildAnthropicRequest, prepareAnthropicRequest } from "./anthropic-messages.js";
 import {
   applyAnthropicPayloadPolicyToParams,
   isAnthropicServerToolClearingEnabled,
   resolveAnthropicPayloadPolicy,
   resolveAnthropicEphemeralCacheControl,
-  resolveAnthropicServerCompactionPlan,
 } from "./anthropic-payload-policy.js";
 
 const model = { provider: "anthropic", api: "anthropic-messages", contextWindow: 200_000 };
-const direct = { ...model, id: "claude-sonnet-4-6", baseUrl: "https://api.anthropic.com/v1" };
 
 registerParityHostLifecycle();
+
+it.each([false, true, undefined])(
+  "respects temperature support after payload replacement (%s)",
+  async (supportsTemperature) => {
+    const custom = {
+      ...anthropicModel,
+      id: "custom-chat",
+      provider: "fixture",
+      compat: { supportsTemperature },
+    };
+    const { params } = await prepareAnthropicRequest(
+      { model: custom.id, max_tokens: 64, messages: [], stream: true },
+      custom,
+      {
+        onPayload: () => ({
+          model: custom.id,
+          max_tokens: 64,
+          messages: [],
+          stream: true,
+          temperature: 0.2,
+          top_p: 0.7,
+        }),
+      },
+      undefined,
+    );
+    expect(params.top_p).toBe(0.7);
+    if (supportsTemperature === false) {
+      expect(params).not.toHaveProperty("temperature");
+    } else {
+      expect(params.temperature).toBe(0.2);
+    }
+  },
+);
 
 it("normalizes each live system revision and cache policy once without sharing editable blocks", async () => {
   const revisions = ["First 🦞", "Second"].map((prefix) =>
@@ -97,37 +127,6 @@ it.each([
 ] as const)("gates env-configured long retention for %s", (baseUrl, expected) => {
   vi.stubEnv("OPENCLAW_CACHE_RETENTION", "long");
   expect(resolveAnthropicEphemeralCacheControl(baseUrl, undefined)).toEqual(expected);
-});
-it("uses the same host-resolved credential shape as the transport", () => {
-  configureAiTransportHost({
-    ...getAiTransportHost(),
-    resolveSecretSentinel: () => "test-sk-ant-oat-fixture",
-  });
-  expect(
-    resolveAnthropicServerCompactionPlan(
-      model,
-      { anthropicServerCompaction: true },
-      "credential-sentinel",
-    ),
-  ).toEqual({ enabled: false });
-});
-it.each([
-  { name: "OAuth credentials", model: direct, apiKey: "test-sk-ant-oat-fixture" },
-  { name: "a proxy host", model: { ...direct, baseUrl: "https://proxy.example.test/v1" } },
-])("stays off for $name", ({ model: requestModel, apiKey = "test-api-key" }) => {
-  expect(resolveAnthropicServerCompactionPlan(requestModel, {}, apiKey)).toEqual({
-    enabled: false,
-  });
-});
-
-it("triggers inside a configured input cap", () => {
-  expect(
-    resolveAnthropicServerCompactionPlan(
-      { ...direct, contextWindow: 1_000_000, contextTokens: 200_000 },
-      {},
-      "test-api-key",
-    ),
-  ).toEqual({ enabled: true, threshold: 170_000 });
 });
 it("requires resolved authentication before disabling client pruning", () => {
   expect(isAnthropicServerToolClearingEnabled(model, "  ")).toBe(false);

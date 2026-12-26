@@ -8,7 +8,10 @@ import type {
 } from "../agent-tools.before-tool-call.js";
 import type { CodexMcpServersConfig } from "../codex-mcp-config.types.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
-import type { retainBeforeToolCallForNativeHookRelay } from "./host-private-capabilities.js";
+import type {
+  NativeChildApprovalHost,
+  retainBeforeToolCallForNativeHookRelay,
+} from "./host-private-capabilities.js";
 import type {
   NativeHookRelayDeferredApprovalOutcome,
   NativeHookRelayEvent,
@@ -42,18 +45,12 @@ export type NativeHookRelayRegistration = {
   requester?: PluginHookToolRequesterContext;
   approvalContext?: NativeHookRelayApprovalContext;
   allowedEvents: readonly NativeHookRelayEvent[];
-  /** Keep host policy active for every native tool even without plugin hooks. */
   requirePreToolUse?: boolean;
-  /** Wall-clock epoch expiry shared through the cross-process bridge record. */
   expiresAtMs: number;
   signal?: AbortSignal;
-  /** Exact host policy capability for authority-bearing native callbacks. */
   runBeforeToolCall?: AgentHarnessHostCapabilities["runBeforeToolCall"];
-  /** Foreground-only approval authority supplied by the admitted bundled host. */
   approvalHost?: Pick<AgentHarnessHostCapabilities, "requestApproval" | "waitForApproval">;
-  /** Revalidates the exact admitted owner after authority-bearing awaits. */
   assertActive?: AgentHarnessHostCapabilities["assertActive"];
-  /** Reads worker-owned execution policy before returning permission to the native runtime. */
   assertActiveAsync?: () => Promise<void>;
   onPreToolUseFailure?: (failure: {
     toolName: string;
@@ -91,7 +88,6 @@ export type RegisterNativeHookRelayParams = {
   requester?: PluginHookToolRequesterContext;
   approvalContext?: NativeHookRelayApprovalContext;
   allowedEvents?: readonly NativeHookRelayEvent[];
-  /** Never prune the all-tool PreToolUse policy relay. Requires runBeforeToolCall. */
   requirePreToolUse?: boolean;
   ttlMs?: number;
   command?: NativeHookRelayCommandOptions;
@@ -124,15 +120,15 @@ export type ActiveNativeHookRelayRegistrationHandle = NativeHookRelayRegistratio
 };
 
 export type OwnedNativeHookRelayRegistrationHandle = ActiveNativeHookRelayRegistrationHandle & {
-  /** Bind native foreground callbacks to the accepted turn of this run. */
+  withChildApproval: <T>(
+    childId: string,
+    signal: AbortSignal,
+    run: (host: NativeChildApprovalHost) => Promise<T>,
+  ) => Promise<T | undefined>;
   bindForegroundTurn: (threadId: string, turnId: string) => void;
-  /** Explicitly expose only this registration through the token-scoped HTTP callback. */
   enableRemoteCallback: () => { token: string };
-  /** Strict policy preparation and direct publication result. */
   ready: Promise<void>;
-  /** Requires current foreground authority; direct publication may use the Gateway fallback. */
   prepareInvocation: () => Promise<void>;
-  /** Joins accepted policy, publication, renewal and cleanup without retiring retained children. */
   drain: () => Promise<void>;
 };
 
@@ -161,7 +157,6 @@ export type NativeHookRelayBridgeRegistration = {
   cancelStartup: () => void;
   closing?: Promise<void>;
   remoteEnabled?: boolean;
-  /** Remote tool callbacks already accepted, keyed by event and tool use id. */
   remoteToolUses: Set<string>;
 };
 
@@ -176,7 +171,6 @@ export type NativeHookRelaySharedState = {
   permissionAllowAlwaysApprovals: Map<string, { relayId: string; expiresAtMs?: number }>;
 };
 
-/** Private bundled-runtime callbacks for retained direct-child hook policy. */
 type NativeHookRelayRetention = Readonly<{
   readClaim: (rawPayload: unknown) => string | undefined;
   shouldRetainAfterForegroundClose: () => boolean;
@@ -188,10 +182,8 @@ type NativeHookRelayRetention = Readonly<{
   onDispose: () => void;
 }>;
 
-/** Records bundled native execution custody without granting action permission. */
 export type NativeHookRelayExecutionAdmission = Readonly<{
   toolNames: readonly string[];
-  /** A returned guard runs after async admission; a reason denies execution before allow. */
   admit: (
     invocation: NativeHookRelayInvocation,
     assertCurrent: () => void,
@@ -211,6 +203,7 @@ export type NativeHookRelayOwnerOptions = {
       assertCurrent: () => void,
     ) => void | Promise<void>;
   }>;
+  nativeToolNames?: ReadonlyMap<string, string>;
 };
 
 export type OwnedNativeHookRelayParams = RegisterNativeHookRelayParams &
@@ -218,15 +211,14 @@ export type OwnedNativeHookRelayParams = RegisterNativeHookRelayParams &
 
 export type RelayLifetime = {
   foregroundOpen: boolean;
-  /** Null requires turn acceptance; undefined preserves public registration semantics. */
   foregroundTurn?: { threadId: string; turnId: string } | null;
   policyReady: Promise<void>;
-  /** Process-local monotonic expiry used only by the in-process rearm timer. */
   expiresAtMonotonicMs?: number;
   retained?: ReturnType<typeof retainBeforeToolCallForNativeHookRelay>;
   retention?: NativeHookRelayRetention;
   executionAdmission?: NativeHookRelayExecutionAdmission;
   postToolUse?: NativeHookRelayOwnerOptions["postToolUse"];
+  nativeToolNames?: NativeHookRelayOwnerOptions["nativeToolNames"];
   postToolUseWork: Set<Promise<void>>;
   removeAbortListener?: () => void;
   expiryTimer?: ReturnType<typeof setTimeout>;

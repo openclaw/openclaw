@@ -53,7 +53,6 @@ it.each(
   ({ producer, change }) =>
     withRecovery(
       async (fixture, stateDir, profile) => {
-        // Keep this profile independent when its original authentication email moves.
         linkEmail("retained@example.test", profile.id);
         let restored: { release: () => void };
         let authority: AdmittedRunOperatorAuthority;
@@ -92,6 +91,7 @@ it.each(
             agentId: fixture.target.agentId,
             sessionKey: fixture.target.sessionKey,
             context: fixture.context,
+            purpose: "notice",
           });
           restored = await prepareSessionEventTargetForHost(target);
           const event = buildSessionEventContext({
@@ -183,7 +183,6 @@ it.each(
             "child write capability",
           );
           const file = "recovered-child-effect.txt";
-          // The child owns its hold independently of the accepting producer.
           if (producer === "direct") {
             fixture.retire();
           }
@@ -192,7 +191,6 @@ it.each(
           await child.run(() => tool.execute("allowed", { path: file, content: "allowed\n" }));
           expect(await readFile(path.join(stateDir, file), "utf8")).toBe("allowed\n");
 
-          // No Stop was requested: the already-admitted write may finish.
           pauseWrite = true;
           pendingWrite = child.run(() =>
             tool.execute("admitted", { path: file, content: "finished\n" }),
@@ -276,10 +274,10 @@ it("keeps a started cron turn running when its job is edited", () =>
         agentId: fixture.target.agentId,
         sessionKey: fixture.target.sessionKey,
         context: fixture.context,
+        purpose: "notice",
       });
       const restored = await prepareSessionEventTargetForHost(target);
       try {
-        // cron.update re-stamps the source; it applies from the next occurrence.
         getJob.mockReturnValue({
           ...job,
           operatorSource: { ...job.operatorSource!, executionRevision: "edited-revision" },

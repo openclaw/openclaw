@@ -8,6 +8,7 @@ import { expect, it, vi } from "vitest";
 import { PresenceQueryParamsSchema } from "../../packages/gateway-protocol/src/schema/presence.js";
 import type {
   WorkerConnectRequestFrame,
+  WorkerLiveEventParams,
   WorkerTranscriptCommitParams,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
@@ -97,7 +98,6 @@ export function buildWorkerExecToolCall(
 ) {
   const args = options.background
     ? {
-        // POSIX sleep avoids Node startup; Windows keeps the portable Node fixture.
         command:
           fixture.backgroundCommand ??
           (process.platform === "win32"
@@ -161,7 +161,7 @@ type WorkerToolFixture = {
   runId?: string;
 };
 
-export function prepareWorkerPlacementForTest(params: WorkerToolFixture) {
+function prepareWorkerPlacementForTest(params: WorkerToolFixture) {
   const { assignment, config, sessionId } = params;
   const { agentId, permissionMode, workspaceDir: cwd } = assignment;
   const policy = prepareCoreToolPolicy({
@@ -267,6 +267,7 @@ type WorkerGatewayToolFixture = {
     gateway: {
       inferenceRequests: WorkerInferenceStartParams[];
       gatewayToolRequests: WorkerGatewayToolInvokeParams[];
+      liveEventRequests: WorkerLiveEventParams[];
       transcriptRequests: WorkerTranscriptCommitParams[];
       acceptedTranscriptRequests: WorkerTranscriptCommitParams[];
       connectionCount: number;
@@ -343,6 +344,15 @@ export function registerWorkerGatewayToolAvailabilityTests({ setup }: WorkerGate
           arguments: args,
         },
       ]);
+      expect(
+        gateway.liveEventRequests.flatMap(({ event }) =>
+          event.kind === "tool" &&
+          event.payload.phase === "start" &&
+          event.payload.name === "web_fetch"
+            ? [event.payload.parentToolCallId]
+            : [],
+        ),
+      ).toEqual([mode === "direct" ? undefined : "gateway-fetch"]);
     },
   );
 

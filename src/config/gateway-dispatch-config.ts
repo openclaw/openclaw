@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { formatCliCommand } from "../cli/command-format.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { resolveConfigIncludes } from "./includes.js";
+import { createInvalidConfigError, formatInvalidConfigDetails } from "./io.invalid-config.js";
 import { resolveConfigForRead } from "./io.read-helpers.js";
 import { resolveConfigPath, resolveIncludeRoots } from "./paths.js";
 import { setConfigResolutionFacts } from "./resolution-facts.js";
@@ -15,7 +17,6 @@ const GATEWAY_DISPATCH_SHELL_ENV_EXPECTED_KEYS = [
 
 const GATEWAY_DISPATCH_TOP_LEVEL_KEYS = [
   "agents",
-  // Store-backed credential refs read the configured state engine.
   "database",
   "env",
   "gateway",
@@ -24,7 +25,6 @@ const GATEWAY_DISPATCH_TOP_LEVEL_KEYS = [
   "session",
 ] as const;
 
-/** Options for reading the reduced config surface used by Gateway dispatch. */
 type GatewayDispatchConfigReadOptions = {
   configPath?: string;
   env?: NodeJS.ProcessEnv;
@@ -40,11 +40,8 @@ function resolveGatewayDispatchConfig(value: unknown, env: NodeJS.ProcessEnv): O
       projected[key] = value[key];
     }
   }
-  // Substitution owns the fresh nested containers; discarded branches need neither
-  // substitution nor another deep copy after the complete include graph is resolved.
   const { resolvedConfigRaw, resolutionFacts } = resolveConfigForRead(projected, env);
   const config = resolvedConfigRaw as OpenClawConfig;
-  // Process-local main-key aliases resolve to the Gateway's canonical key.
   if (config.session?.mainKey !== undefined) {
     config.session.mainKey = "main";
   }
@@ -63,7 +60,16 @@ function readRawGatewayDispatchConfig(options: GatewayDispatchConfigReadOptions 
   }
 
   const raw = fs.readFileSync(configPath, "utf-8");
-  const parsed = parseJsonWithJson5Fallback(raw);
+  let parsed: unknown;
+  try {
+    parsed = parseJsonWithJson5Fallback(raw);
+  } catch (error) {
+    const message = `JSON5 parse failed: ${String(error)}`;
+    const issue = formatInvalidConfigDetails([{ path: "", message }]);
+    const command = formatCliCommand("openclaw config validate", env);
+    const details = `${issue}\nRun "${command}" for steps to fix it.`;
+    throw createInvalidConfigError(configPath, details, { recovery: "manual" });
+  }
   const resolvedIncludes = resolveConfigIncludes(parsed, configPath, undefined, {
     allowedRoots: resolveIncludeRoots(env),
   });

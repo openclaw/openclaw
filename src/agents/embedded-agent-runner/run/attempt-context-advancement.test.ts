@@ -194,8 +194,7 @@ describe("context advancement through embedded attempt guards", () => {
         getPrePromptMessageCount: () => history.length,
         getPromptCache: () => ({ retention: "none" }),
         getPromptCacheRetention: () => "none",
-        getCompactionReplayEnabled: () => false,
-        getServerToolClearingEnabled: () => false,
+        getSkipsClientPruning: () => false,
         toolResultPromptProjectionState: createToolResultPromptProjectionState(),
         getSystemPrompt: () => "system boundary text ".repeat(64),
         isOpenAIResponsesApi: false,
@@ -227,8 +226,6 @@ describe("context advancement through embedded attempt guards", () => {
           prompt: promptText,
           availableTools: new Set(["read_fixture"]),
         });
-        // 8192 context - 1024 explicit reserve - 472 nominal tokens for the system,
-        // tool schema and pending exchange.
         expect(assemble.mock.calls[1]?.[0].tokenBudget).toBe(6696);
         expect(commitTurn).not.toHaveBeenCalled();
         expect(remembered).toEqual([]);
@@ -316,7 +313,6 @@ describe("context advancement through embedded attempt guards", () => {
           toolResultMaxChars: promptContext.promptToolResultMaxChars,
           toolResultPromptProjectionState: sessionPromptState.toolResults,
           trajectoryRecorder: null,
-          transcriptLeafId: null,
           transcriptPrompt: promptContext.promptForSession,
         });
         expect(modelRequests).toHaveLength(3);

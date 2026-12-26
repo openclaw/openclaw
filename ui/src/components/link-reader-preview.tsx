@@ -93,7 +93,6 @@ export function cachedReaderPreview(
     : undefined;
 }
 
-/** Detail headers share facts, but retain the preview's deliberately compact metric projection. */
 export function cacheEntryFromDocument(
   target: LinkReaderTarget,
   detail: ControlUiLinkReaderPreview,
@@ -117,7 +116,6 @@ export function cacheEntryFromDocument(
   };
 }
 
-/** Preserve last-known facts on refresh failure, but never promote them to fresh cache data. */
 export async function requestReaderPreview(
   scope: {
     client: GatewayBrowserClient | null;
@@ -151,7 +149,6 @@ export async function requestReaderPreview(
     }
     return { ...cached.preview, stale: true };
   }
-  // A reader-first entry owns newer header facts, not the plugin's compact projection.
   const header = cached?.enrichment ? cached.preview : undefined;
   return header
     ? {
@@ -355,8 +352,6 @@ const renderPreviewContent = createPreviewRenderer<{
 }>(
   (props) => {
     const preview = () => props.value.preview;
-    // Match the reader panel: show the badge event (merged/closed) or creation time, never the
-    // last activity time, which bot comments and CI keep bumping.
     const timestamp = () => preview().badge?.timestamp ?? preview().createdAt;
     const authorHref = () => linkReaderAuthorHref(preview().authorUrl, preview().href);
     const author = () => (
@@ -460,7 +455,6 @@ export type PreviewContext = {
   succeeded: boolean;
 };
 
-// Page-memory only. Providers share success, never credentials or persisted state.
 const previewContexts = new WeakMap<GatewayBrowserClient, Map<string, PreviewContext>>();
 
 export function previewContextFor(
