@@ -134,12 +134,12 @@ export function setQueuedInputs(
   const pageIds = new Set(
     page?.items.filter((input) => input.queued && ids.has(input.id)).map((input) => input.id),
   );
-  if (page && before !== "delta") {
-    if (isCompletePendingInputPage(page)) {
+  if (page) {
+    if (before !== "delta" && isCompletePendingInputPage(page)) {
       order = [...ids];
     } else {
       const newer =
-        before === undefined ? -1 : order.findIndex((id) => (bounds?.get(id) ?? 0) >= before);
+        typeof before === "number" ? order.findIndex((id) => (bounds?.get(id) ?? 0) >= before) : -1;
       let at = newer < 0 ? order.length : newer;
       for (const id of [...pageIds].toReversed()) {
         const anchor = order.indexOf(id);

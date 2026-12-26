@@ -532,6 +532,76 @@ describe("server-owned pending input pagination", () => {
     await expectQueueShelfAndEmptyEnter(host, ["z-first", "a-second"], "run-A");
   });
 
+  it.each([false, true])(
+    "keeps wider history order when Earlier replaces discovery (second cancelled=%s)",
+    async (cancelled) => {
+      const first = queuedInput("z-first", 1000, "pending:z-first", "run-A");
+      const second = queuedInput("a-second", 1000, "pending:a-second", "run-B");
+      const wider = createDeferred<unknown>();
+      const earlier = createDeferred<unknown>();
+      const host = makeHost(
+        ({ limit }: { limit: number }) => {
+          if (limit === 8) {
+            return {
+              sessionId,
+              messages: [],
+              pendingInputs: { items: [second], total: 2, queuedCount: 2, nextBefore: 2 },
+            };
+          }
+          return limit === 80 ? wider.promise : earlier.promise;
+        },
+        { currentSessionId: null, chatRunId: "active-run", chatStream: "Working" },
+      );
+      await loadChatHistory(host, { deferBranches: true });
+      await vi.dynamicImportSettled();
+      const loading = loadChatHistory(host, { deferBranches: true });
+      const paging = loadChatPendingInputs(host, 2);
+      await vi.dynamicImportSettled();
+      const reads = requestCalls(host.request, "chat.history");
+      const olderQuery = expect.objectContaining({
+        limit: 20,
+        pendingBefore: 2,
+        inputRunIds: ["run-B"],
+      });
+      expect(reads.map(([, params]) => params)).toEqual([
+        expect.objectContaining({ limit: 8 }),
+        olderQuery,
+        expect.objectContaining({ limit: 80, inputRunIds: ["run-B"] }),
+        olderQuery,
+      ]);
+      wider.resolve({
+        sessionId,
+        messages: [],
+        pendingInputs: { items: [first, second], total: 2, queuedCount: 2 },
+        inputReceipts: [
+          {
+            runId: "run-B",
+            state: "pending",
+            ...(cancelled ? { cancelled: true } : { queued: true }),
+          },
+        ],
+      });
+      await loading;
+      const expected = cancelled ? ["z-first"] : ["z-first", "a-second"];
+      const view = expectDefined(getChatPendingInputs(host), "pending inputs");
+      expect(view.loading).toBe(true);
+      expect(view.page.items.map((item) => item.id)).toEqual(["a-second"]);
+      expect(view.queuedInputs.map((item) => item.id)).toEqual(
+        cancelled ? ["z-first"] : ["a-second", "z-first"],
+      );
+      expect(await queueText(host)).toEqual(expected);
+
+      earlier.resolve({
+        sessionId,
+        pendingInputs: { items: [{ ...first, queued: undefined }], total: 2, queuedCount: 1 },
+        inputReceipts: [{ runId: "run-B", state: "pending", queued: true }],
+      });
+      await paging;
+      expect(view.before).toBe(2);
+      await expectQueueShelfAndEmptyEnter(host, expected, "run-A");
+    },
+  );
+
   it("keeps a receipt-backed tied input first on a disjoint Earlier page", async () => {
     const held = queuedInput("z-held", 1000, "pending:z-held", "run-A");
     const later = queuedInput("a-later", 1000, "pending:a-later", "run-B");
