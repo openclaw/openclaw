@@ -643,9 +643,13 @@ export function createModelProviders(
       patch: Partial<DefaultsDraft>,
       field: ModelDefaultsSaveField = "defaults",
     ) => {
+      const current: DefaultsDraft = state.defaultsDraft ?? configuredDefaults;
       state.defaultsDraft = {
-        ...(state.defaultsDraft ?? configuredDefaults),
+        ...current,
         ...patch,
+        ...(patch.runtimeEdits || current.runtimeEdits
+          ? { runtimeEdits: { ...current.runtimeEdits, ...patch.runtimeEdits } }
+          : {}),
       };
       setMessage("defaults", null);
       void saveDefaults(field);
@@ -678,6 +682,9 @@ export function createModelProviders(
       catalogDiscovering: core.catalogLoading || Boolean(catalog?.pendingProviders?.length),
       catalogDiscoveryError: core.catalogLoading ? null : (core.catalogError ?? data.catalogError),
       configBusy: modelProviderConfigBusy(context),
+      defaultsConfigBusy: modelProviderConfigBusy(context, {
+        ignoreSaving: Boolean(state.busy.defaults) || mutations.defaultsSaving(),
+      }),
       canViewProfiles: profilesVisible,
       mutationBlockedReason: mutationBlockedReason(),
       defaultsMutationBlockedReason: modelProviderConfigMutationBlockedReason(context),

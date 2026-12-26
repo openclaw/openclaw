@@ -155,7 +155,6 @@ export function DefaultModels(props: DefaultModelsViewProps) {
   const primary = createMemo(() => props.selection.primary);
   const canMutate = createMemo(() => props.canMutate);
   const modelControlsDisabled = () => !canMutate() || models().length === 0;
-  const saving = () => props.defaultsSaving || Boolean(props.busy.defaults);
   const title = () => props.mutationBlockedReason ?? "";
   const primaryModel = createMemo(() => {
     const selected = primary();
@@ -307,9 +306,8 @@ export function DefaultModels(props: DefaultModelsViewProps) {
     ...options(),
   ]);
 
-  const behaviorState = (field: "thinking" | "fastMode") => ({
-    disabled: !canMutate() || (saving() && props.defaultsSavingField !== field),
-    saving: saving() && props.defaultsSavingField === field,
+  const behaviorState = () => ({
+    disabled: !canMutate(),
   });
   const catalogProgress = <CatalogProgress {...props} />;
   return (
@@ -325,20 +323,20 @@ export function DefaultModels(props: DefaultModelsViewProps) {
         primary={{
           value: primary(),
           options: primaryOptions(),
-          disabled: props.models.length === 0 || saving(),
+          disabled: props.models.length === 0,
           title: title(),
           onChange: (value) => selectChatChoice(value, props.onPrimaryChange),
         }}
         primaryDescription={props.agentModel}
         thinking={{
-          ...behaviorState("thinking"),
+          ...behaviorState(),
           value: props.thinkingLevel,
           overridden: props.thinkingOverridden,
           onChange: props.onThinkingChange,
           onReset: props.onThinkingReset,
         }}
         speed={{
-          ...behaviorState("fastMode"),
+          ...behaviorState(),
           value: props.fastMode,
           overridden: props.fastModeOverridden,
           onChange: props.onFastModeChange,
@@ -354,7 +352,7 @@ export function DefaultModels(props: DefaultModelsViewProps) {
           fallbacks: props.selection.fallbacks,
           isExcluded: (model) => model === props.selection.primary,
           options: chatOptions(),
-          disabled: modelControlsDisabled() || saving() || !props.selection.primary,
+          disabled: modelControlsDisabled() || !props.selection.primary,
           title: title(),
           onChange: (value) =>
             value ? selectChatChoice(value, props.onFallbackChange) : props.onFallbackChange(null),
@@ -363,7 +361,7 @@ export function DefaultModels(props: DefaultModelsViewProps) {
           id: "model-providers-subagent-model",
           value: subagentValue(),
           options: subagentOptions(),
-          disabled: modelControlsDisabled() || saving(),
+          disabled: modelControlsDisabled(),
           title: title(),
           onChange: (value) =>
             props.onSubagentChange(value === INHERIT_SUBAGENT_VALUE ? null : value),
@@ -372,7 +370,7 @@ export function DefaultModels(props: DefaultModelsViewProps) {
           id: "model-providers-utility-model",
           value: utilityValue(),
           options: utilityOptions(),
-          disabled: modelControlsDisabled() || saving(),
+          disabled: modelControlsDisabled(),
           title: title() || utilityRoute()?.detail || "",
           onChange: (value) =>
             props.onUtilityChange(value === AUTOMATIC_UTILITY_VALUE ? null : value),
@@ -391,7 +389,7 @@ export function DefaultModels(props: DefaultModelsViewProps) {
           fallbacks: modelSettingFallbacks(props.selection.utilityModel),
           isExcluded: (model) => model === modelSettingPrimary(props.selection.utilityModel),
           options: options(),
-          disabled: modelControlsDisabled() || saving() || utilityValue() === "",
+          disabled: modelControlsDisabled() || utilityValue() === "",
           title: title(),
           onChange: props.onUtilityFallbackChange,
         }}
@@ -399,7 +397,7 @@ export function DefaultModels(props: DefaultModelsViewProps) {
           id: "model-providers-decision-model",
           models: props.decisionModels,
           value: props.selection.decisionModel,
-          disabled: !props.canMutate || saving(),
+          disabled: !props.canMutate,
           title: title(),
           onChange: props.onDecisionChange,
         }}

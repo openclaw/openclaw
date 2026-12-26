@@ -129,6 +129,50 @@ describe("model provider config patches", () => {
     },
   );
 
+  it("preserves runtime edits for multiple models staged before saving", async () => {
+    const config: Record<string, unknown> = {
+      agents: {
+        defaults: {
+          model: { primary: "openai/first", fallbacks: ["openai/second"] },
+          models: {
+            "openai/first": { agentRuntime: { id: "openclaw" }, pickerRuntimes: ["codex"] },
+            "openai/second": { agentRuntime: { id: "openclaw" }, pickerRuntimes: ["codex"] },
+          },
+        },
+      },
+    };
+    let draft: DefaultsDraft = {
+      ...readModelProviderConfig(config).defaults,
+      ...readModelBehaviorConfig({}),
+    };
+    const actions = modelDefaultsActions(
+      () => draft,
+      (patch) => {
+        draft = {
+          ...draft,
+          ...patch,
+          ...(patch.runtimeEdits || draft.runtimeEdits
+            ? { runtimeEdits: { ...draft.runtimeEdits, ...patch.runtimeEdits } }
+            : {}),
+        };
+      },
+    );
+    actions.onPrimaryChange("openai/first", { id: "codex", base: "openclaw" });
+    actions.onFallbackChange("openai/second", { id: "codex", base: "openclaw" });
+    const next = applyMergePatch(config, await submitDefaults(draft));
+    expect(next).toEqual({
+      agents: {
+        defaults: {
+          model: { primary: "openai/first", fallbacks: ["openai/second"] },
+          models: {
+            "openai/first": { agentRuntime: { id: "codex" }, pickerRuntimes: ["openclaw"] },
+            "openai/second": { agentRuntime: { id: "codex" }, pickerRuntimes: ["openclaw"] },
+          },
+        },
+      },
+    });
+  });
+
   it("edits utility defaults without changing the regular model chain", () => {
     let defaults = readModelProviderConfig({
       agents: {
