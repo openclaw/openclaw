@@ -386,6 +386,12 @@ if (process.argv[2] === "run") {
     const mount = args.find(arg => arg.endsWith(":/tmp/openclaw-update-first-hop-" + name + ".tgz:ro"));
     if (!mount) return undefined;
     const archive = mount.split(":")[0];
+    if (name === "candidate" || name === "future") {
+      const builds = args.find(arg => arg.endsWith(":/tmp/openclaw-update-first-hop-builds:ro")).split(":")[0];
+      const file = name === "candidate" ? "candidate-build-info.json" : "future-archive.json";
+      const bytes = execFileSync("tar", ["-xzOf", archive, "package/dist/build-info.json"]);
+      if (!fs.readFileSync(path.join(builds, file)).equals(bytes)) throw Error(file);
+    }
     const sha256 = createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
     const entries = name === "negative" ? execFileSync("tar", ["-tzf", archive], { encoding: "utf8" }).trim().split("\\n") : undefined;
     return { sha256, entries };
@@ -823,8 +829,16 @@ it.skipIf(process.platform === "win32")(
       mkdir -p package/dist
       echo future >package/dist/build-info.json
       tar -czf future.tgz package
+      CANDIDATE_PACKAGE=candidate.tgz FUTURE_PACKAGE=future.tgz ADMISSION_PROTOCOL=0
       assert_installed_build future.tgz second
+      TARGET_BUILDS=builds ADMISSION_PROTOCOL=1 SCENARIO=source
+      mkdir builds
+      cp second.expected builds/future-archive.json
       tar() { exit 2; }
+      assert_installed_build future.tgz repeated
+      cp second.expected builds/candidate-build-info.json
+      assert_installed_build candidate.tgz candidate
+      if (assert_installed_build negative.tgz alternate); then exit 4; fi
       assert_installed_build future.tgz refused second.expected
       echo changed >package/dist/build-info.json
       if assert_installed_build future.tgz changed second.expected 2>/dev/null; then exit 3; fi
