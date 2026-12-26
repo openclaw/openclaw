@@ -425,12 +425,13 @@ export function createTeamsReplyStreamController(params: {
       }
       const { text, messageId } = settledPreview;
       settledPreview = undefined;
-      if (retainedPrefix(payload.text, text)) {
-        return {
-          remaining: fallbackPayloadAfterAcknowledgedText(payload, text),
-          receipt: { content: text, messageIds: messageId ? [messageId] : [] },
-        };
+      if (!retainedPrefix(payload.text, text)) {
+        return;
       }
+      return {
+        remaining: fallbackPayloadAfterAcknowledgedText(payload, text),
+        receipt: { content: text, messageIds: messageId ? [messageId] : [] },
+      };
     },
 
     preparePayload(payload: ReplyPayload): ReplyPayload | undefined {
