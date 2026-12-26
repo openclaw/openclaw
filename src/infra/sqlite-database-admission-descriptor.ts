@@ -194,10 +194,15 @@ export function createSqliteDatabaseDescriptorOwner() {
         if (exists) {
           assertDatabaseFileIdentity(opened, observed);
         }
+        let owner = custody;
         if (privateStaging) {
           rollbackDescriptor = acquired;
         } else if (!custody) {
-          state.registry.retainDescriptorCustody(observed.canonicalPath, descriptor, opened);
+          owner = state.registry.retainDescriptorCustody(
+            observed.canonicalPath,
+            descriptor,
+            opened,
+          );
           retained = true;
         }
         const physical = exists ? observed : fileIdentity(opened, observed.canonicalPath);
@@ -218,6 +223,10 @@ export function createSqliteDatabaseDescriptorOwner() {
           }
         }
         params.assertCurrent();
+        if (owner && state.registry.getDescriptorCustody(identity(opened)) !== owner) {
+          creator?.created?.(physical);
+          return prepare();
+        }
         const record = state.registry.retainDescriptor(physical.canonicalPath, descriptor, opened);
         rollbackDescriptor = undefined;
         state.registry.observeLocation(filename, record.identity);

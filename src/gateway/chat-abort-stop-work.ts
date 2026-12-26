@@ -110,7 +110,7 @@ export async function stopAutomationsFor(profileId: string): Promise<void> {
     ({ runId }) => runId !== undefined && runIds.has(runId),
     { includeIndependentServices: true },
   );
-  commands.cancel();
+  commands.cancel(undefined, createChatAbortSignalReason("access-reduced", "authority-revoked"));
   await commands.settle().catch((error: unknown) => {
     log.warn(
       `Could not confirm that automation commands stopped after a role change: ${formatErrorMessage(error)}`,
@@ -162,7 +162,7 @@ async function stopOperatorWork(
     { includeIndependentServices: true },
   );
   context.sessionActivitySummaries?.stopMatching(startedBy);
-  commands.cancel();
+  commands.cancel(undefined, createChatAbortSignalReason(params.stopReason, "authority-revoked"));
   const settlementFailures: unknown[] = [];
   const stopped = await Promise.all(
     [
