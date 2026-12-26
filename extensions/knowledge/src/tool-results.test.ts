@@ -628,8 +628,13 @@ it("corrects a meeting-sourced decision when the new chat identifies its project
     knowledge_scribe: "conversations",
     knowledge_finish_conversation: () => 2000,
   };
+  const dependent = await s.page("Retirement followup", "note", { dependencies: [s.claim.id] });
+  const child = await s.page("Retirement checklist", "note", { dependencies: [dependent.id] });
+  expect((await s.tool("knowledge_grep", { query: "Retirement", kind: "page" })).hits).toHaveLength(
+    2,
+  );
   const sessionKey = "agent:main:meeting-project-correction";
-  await s.tool("knowledge_finish_conversation", {
+  const input = {
     sessionKey,
     through: 2000,
     lessons: [
@@ -640,7 +645,8 @@ it("corrects a meeting-sourced decision when the new chat identifies its project
         replaces: [{ correctionRef: hit.correctionRef, quote: before.body }],
       },
     ],
-  });
+  };
+  const receipt = await s.tool("knowledge_finish_conversation", input);
   const retired = await s.detail(s.claim.id);
   expect(retired.lifecycle).toBe("superseded");
   expect(retired.metadata.source_page).toBe(s.meeting.id);
@@ -648,6 +654,18 @@ it("corrects a meeting-sourced decision when the new chat identifies its project
   expect(replacement.body).toBe("Garden Pilot chose option C.");
   expect(replacement.metadata.entities).toEqual([s.project.id]);
   expect(replacement.metadata.source_page).toBeUndefined();
+  expect((await s.tool("knowledge_grep", { query: "Retirement", kind: "page" })).hits).toHaveLength(
+    0,
+  );
+  expect(receipt.items.map((item: { key: string }) => item.key)).toEqual(["checkpoint", "lesson0"]);
+  expect(receipt.impact).toMatchObject({
+    total: 2,
+    items: expect.arrayContaining([
+      { id: dependent.id, title: "Retirement followup", kind: "page", direct: true },
+      { id: child.id, title: "Retirement checklist", kind: "page", direct: false },
+    ]),
+  });
+  expect((await s.tool("knowledge_finish_conversation", input)).impact).toEqual(receipt.impact);
   expect(
     await s.tool("knowledge_plan_conversations", {
       sources: [{ sessionKey, updatedAt: 2000 }],

@@ -22,6 +22,12 @@ export function publicationReceipt(
   };
   if (prepared.batch) {
     receipt.items = prepared.batch.items;
+    const retired = changed
+      .filter((record) => record.kind === "claim" && record.lifecycle === "superseded")
+      .map((record) => record.id);
+    if (retired.length) {
+      receipt.impact = lifecycleImpact(prepared.data.records, retired);
+    }
   }
   if (prepared.lifecycle) {
     receipt.operation = "replacement" in prepared.lifecycle ? "correct" : "withdraw";
