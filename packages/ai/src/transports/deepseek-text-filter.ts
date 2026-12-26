@@ -1,4 +1,4 @@
-import { findMarkdownCodeRegions } from "../../../markdown-core/src/reasoning-tags.js";
+import { findMarkdownCodeRegions } from "../../../markdown-core/src/markdown-code-regions.js";
 import {
   DEEPSEEK_DSML_MARKERS,
   DEEPSEEK_DSML_MARKER_PATTERN,
