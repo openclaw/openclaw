@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-state.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
 import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
 import { emitAgentRunOutputTokens } from "../../infra/agent-events.js";
@@ -134,8 +135,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       })
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
-  const fullAccessConsentSessionId =
-    attempt.fullAccessConsentSessionId === attempt.sessionId ? attempt.sessionId : undefined;
+  const { sessionId: attemptSessionId, fullAccessConsentSessionId } = attempt;
   const nativeTools = params.nativeTools && Object.freeze([...params.nativeTools]);
   const runGrant = copyToolGrant(readToolGrant(attempt));
   const loopbackAttempt = Object.freeze({ ...attempt, ...projectToolGrant(runGrant) });
@@ -534,8 +534,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         ...toolConstructionFacts,
         sessionSendPermissionPolicy: policy && {
           ...policy,
-          fullAccessConsentSessionId:
-            policy.mode === "full" ? fullAccessConsentSessionId : undefined,
+          fullAccessConsentSessionId: resolveSessionFullAccessConsent({
+            sessionId: attemptSessionId,
+            permissionMode: policy.mode,
+            fullAccessConsentSessionId,
+          }),
         },
         githubPublicationConfigurationAware: undefined,
         exec: { ...effectiveOptions.exec, preparedRunEnvironment },
