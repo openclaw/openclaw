@@ -315,7 +315,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       extractTtsDirectiveFacts(deferredTtsTextPending).facts;
     if (
       taggedBlockSpeech ||
-      (ttsConfig.mode === "final" && (replies.length === 0 || deferFinalTtsText))
+      (ttsConfig.mode === "final" &&
+        (deferFinalTtsText ||
+          replies.every((reply) => getReplyPayloadMetadata(reply)?.blockReplyTimeout)))
     ) {
       const sendTtsFinal = async (payload: ReplyPayload) => {
         const finalReply = await state.sendFinalPayload(payload, {

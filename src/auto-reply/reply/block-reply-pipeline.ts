@@ -4,6 +4,7 @@ import {
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose } from "../../globals.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import {
   copyReplyPayloadMetadata,
@@ -367,19 +368,35 @@ export function createBlockReplyPipeline(params: {
         }
         attempt.outcome = "failed-deliver";
         attempt.pending = true;
-        return await runAbortableTimeout(
-          async (signal) => {
-            timeoutSignal = signal;
-            return await deliverBlockReply(() =>
-              onBlockReply(payload, {
-                abortSignal: signal,
-                timeoutMs,
-              }),
-            );
-          },
-          timeoutMs || undefined,
-          "block reply delivery",
-        );
+        let receipt: ReturnType<typeof deliverBlockReply> | undefined;
+        try {
+          return await runAbortableTimeout(
+            (signal) => {
+              timeoutSignal = signal;
+              receipt = deliverBlockReply(
+                () => onBlockReply(payload, { abortSignal: signal, timeoutMs }),
+                signal,
+              );
+              return receipt;
+            },
+            timeoutMs || undefined,
+            "block reply delivery",
+          );
+        } catch (error) {
+          const pending = receipt;
+          if (!timeoutSignal?.aborted || !pending) {
+            throw error;
+          }
+          const settled = await runAbortableTimeout(
+            () => pending,
+            timeoutMs,
+            "block reply receipt",
+          );
+          if (settled.pending || settled.outcome !== "delivered") {
+            throw error;
+          }
+          return settled;
+        }
       })
       .then((delivery) => {
         if (!delivery) {
@@ -410,8 +427,8 @@ export function createBlockReplyPipeline(params: {
       .catch((err: unknown) => {
         if (timeoutSignal?.aborted) {
           aborted = true;
-          logVerbose(
-            `block reply delivery timed out after ${timeoutMs}ms; skipping remaining block replies to preserve ordering`,
+          createSubsystemLogger("auto-reply").warn(
+            `Block reply delivery timed out after ${timeoutMs}ms without confirmed delivery; remaining blocks withheld to preserve ordering.`,
           );
           return;
         }

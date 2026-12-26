@@ -2879,6 +2879,34 @@ describe("dispatchReplyFromConfig", () => {
     },
   );
 
+  it("speaks the streamed answer instead of the timeout notice in final TTS mode", async () => {
+    setNoAbort();
+    ttsMocks.state.synthesizeFinalAudio = true;
+    const dispatcher = createDispatcher();
+    const notice = setReplyPayloadMetadata(
+      { text: "Delivery timed out.", isStatusNotice: true },
+      { blockReplyTimeout: true },
+    );
+    await dispatchTestReply(
+      buildTestCtx({ Provider: "matrix", Surface: "matrix" }),
+      { tts: { auto: "always", mode: "final" } },
+      dispatcher,
+      async (_ctx, opts) => {
+        await opts?.onBlockReply?.({ text: "Actual answer." });
+        return notice;
+      },
+    );
+    expect(vi.mocked(dispatcher.sendFinalReply).mock.calls).toEqual([
+      [notice],
+      [
+        expect.objectContaining({
+          mediaUrl: "https://example.com/tts-synth.opus",
+          spokenText: "Actual answer.",
+        }),
+      ],
+    ]);
+  });
+
   it("delivers deferred Telegram text after an unrelated final status notice", async () => {
     setNoAbort();
     installCaptionedVoiceTestPlugin("telegram");

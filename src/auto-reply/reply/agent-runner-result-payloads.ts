@@ -615,7 +615,10 @@ export async function prepareReplyAgentPayloads(state: {
   });
 
   const hasVisibleReplyPayload = replyPayloads.some(
-    (payload) => payload.isError || !isReplyPayloadStatusNotice(payload),
+    (payload) =>
+      payload.isError ||
+      getReplyPayloadMetadata(payload)?.blockReplyTimeout ||
+      !isReplyPayloadStatusNotice(payload),
   );
   if (
     !strandedFinal &&

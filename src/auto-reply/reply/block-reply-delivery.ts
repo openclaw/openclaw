@@ -148,9 +148,13 @@ export async function recoverBlockReplySources(
 
 export async function deliverBlockReply(
   send: () => Promise<void> | void,
+  signal?: AbortSignal,
 ): Promise<BlockReplyDelivery> {
   const context: BlockReplyDeliveryContext = {};
   await deliveries.run(context, send);
+  if (!context.settlement) {
+    signal?.throwIfAborted();
+  }
   const delivery = (await context.settlement) ?? { outcome: "delivered" };
   return context.source ? { ...delivery, source: context.source } : delivery;
 }
