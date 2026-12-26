@@ -5,7 +5,7 @@ import { root as fsRoot } from "../infra/fs-safe.js";
 import { gitMaintenanceEnvironment } from "../infra/git-maintenance-env.js";
 import {
   GITHUB_PUBLICATION_CONFIG_GUARD,
-  GITHUB_PUBLICATION_PATHSPECS,
+  GITHUB_PUBLICATION_SCRATCH_IGNORE,
 } from "./github-publication-base.js";
 import {
   MAX_RECONCILIATION_ENTRIES,
@@ -40,7 +40,7 @@ const maxEntries = ${MAX_RECONCILIATION_ENTRIES};
 const objectPattern = /^[a-f0-9]{40}$/;
 const gitNullPath = process.platform === "win32" ? "NUL" : "/dev/null";
 const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_ATTR_NOSYSTEM: "1",
-  GIT_LITERAL_PATHSPECS: "0", GIT_CONFIG_GLOBAL: gitNullPath, GIT_CONFIG_SYSTEM: gitNullPath,
+  GIT_CONFIG_GLOBAL: gitNullPath, GIT_CONFIG_SYSTEM: gitNullPath,
   ${JSON.stringify(gitMaintenanceEnvironment()).slice(1, -1)} };
 function git(args, options = {}) {
   const result = spawnSync("git", ["-c", "core.hooksPath=" + gitNullPath, "-c",
@@ -88,8 +88,19 @@ try {
   fs.utimesSync(env.GIT_INDEX_FILE, indexTimestamp, indexTimestamp);
   // Unresolved merge stages cannot define an accepted tree.
   git(["write-tree"]);
+  const excludesFile = text(["config", "--path",
+    "--default=" + (env.XDG_CONFIG_HOME || "~/.config") + "/git/ignore", "--get", "core.excludesFile"]);
+  let inherited = Buffer.alloc(0);
+  try {
+    if (excludesFile) inherited = fs.readFileSync(path.resolve(cwd, excludesFile));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const excludes = path.join(temporary, "excludes");
+  fs.writeFileSync(excludes, Buffer.concat([inherited,
+    Buffer.from(${JSON.stringify(GITHUB_PUBLICATION_SCRATCH_IGNORE)})]));
   // Ordinary staging preserves unchanged blobs; renormalization would rewrite unrelated CRLF files.
-  git(["add", "-A", "--", ...${JSON.stringify(GITHUB_PUBLICATION_PATHSPECS)}]);
+  git(["-c", "core.excludesFile=" + excludes, "add", "-A"]);
   const workspaceTree = text(["write-tree"]);
   const baseTree = text(["rev-parse", baseCommit + "^{tree}"]);
   const attributes = git(["ls-tree", "-r", "-z", "--full-tree", workspaceTree]);

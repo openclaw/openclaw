@@ -14,7 +14,7 @@ import { runCommandBuffered } from "../process/exec.js";
 import { withGitProcessOperation, type GitProcessOperation } from "../process/spawn-diagnostics.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
-  GITHUB_PUBLICATION_PATHSPECS,
+  GITHUB_PUBLICATION_SCRATCH_IGNORE,
   githubPublicationUnsafeConfigArgs,
   parseGitHubPublicationBaseRef,
 } from "./github-publication-base.js";
@@ -483,7 +483,6 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
       GIT_CONFIG_GLOBAL: gitNullConfigPath(),
       GIT_CONFIG_SYSTEM: gitNullConfigPath(),
       GIT_INDEX_FILE: path.join(tempDir, "index"),
-      GIT_LITERAL_PATHSPECS: "0",
     };
     const indexStat = await step(() => fs.stat(index, { bigint: true }));
     await step(() => fs.copyFile(index, env.GIT_INDEX_FILE));
@@ -494,14 +493,37 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
     }
     try {
       params.markPhase?.("operation.snapshotStage");
+      const excludesFile = await git(
+        [
+          "config",
+          "--path",
+          `--default=${process.env.XDG_CONFIG_HOME || "~/.config"}/git/ignore`,
+          "--get",
+          "core.excludesFile",
+        ],
+        env,
+      );
+      const inherited = excludesFile
+        ? await step(() => readOptionalAttributeFile(path.resolve(params.cwd, excludesFile)))
+        : undefined;
+      const excludes = path.join(tempDir, "excludes");
+      await step(() =>
+        fs.writeFile(
+          excludes,
+          Buffer.concat([
+            inherited ?? Buffer.alloc(0),
+            Buffer.from(GITHUB_PUBLICATION_SCRATCH_IGNORE),
+          ]),
+        ),
+      );
       const args = [
         "-c",
         `core.attributesFile=${os.devNull}`,
+        "-c",
+        `core.excludesFile=${excludes}`,
         "add",
         "-A",
         "--verbose",
-        "--",
-        ...GITHUB_PUBLICATION_PATHSPECS,
       ];
       const options = {
         cwd: params.cwd,
