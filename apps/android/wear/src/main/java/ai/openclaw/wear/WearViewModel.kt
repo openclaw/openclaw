@@ -261,6 +261,10 @@ private fun WearUiState.withoutSessionRoster(): WearUiState =
 
 private fun WearUiState.clearConversationContext(): WearUiState =
   clearReplyState().clearSessionSearch().copy(
+    realtimeTalk = WearRealtimeTalkSnapshot(),
+    realtimeMouthLevel = 0f,
+    talkBusy = false,
+    talkStopping = false,
     modelSearchQuery = null,
     modelSearchResults = emptyList(),
     messages = emptyList(),
@@ -285,10 +289,6 @@ internal fun WearUiState.switchSessionContext(session: WearSession): WearUiState
   clearConversationContext().copy(
     selectedSession = session,
     selectedModelRef = session.modelRef,
-    realtimeTalk = WearRealtimeTalkSnapshot(),
-    realtimeMouthLevel = 0f,
-    talkBusy = false,
-    talkStopping = false,
     failure = null,
   )
 
@@ -700,12 +700,18 @@ internal class WearViewModel(
 
   fun suspendRealtimeTalk() {
     cancelPendingRealtimeTalkStart()
+    val current = mutableState.value
+    val session = current.selectedSession
     val retain =
-      retainBackgroundTalk(
-        enabled = settings.read().backgroundTalk,
-        talkRunning = realtimeTalkRunning(),
-        microphoneServiceReady = app.backgroundTalk.canRetainTalk(),
-      )
+      current.connected &&
+        session != null &&
+        session.phoneNodeId == current.phoneNodeId &&
+        session.gatewayRoute == current.gatewayRoute &&
+        retainBackgroundTalk(
+          enabled = settings.read().backgroundTalk,
+          talkRunning = realtimeTalkRunning(),
+          microphoneServiceReady = app.backgroundTalk.canRetainTalk(),
+        )
     if (!retain) endRealtimeTalk()
   }
 
@@ -734,6 +740,11 @@ internal class WearViewModel(
     } else {
       realtimeTalkClient.disconnectLocal()
     }
+  }
+
+  private fun retireSessionTalk() {
+    endRealtimeTalk()
+    talkAttemptId = null
   }
 
   fun startRealtimeTalk() {
@@ -773,7 +784,7 @@ internal class WearViewModel(
   fun stopRealtimeTalk() {
     if (mutableState.value.talkBusy) return
     val attemptId = talkAttemptId
-    viewModelScope.launch {
+    viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
       // The Watch has stopped locally even while the phone's Stop is pending.
       // Keep the transcript, but never project stale remote Listening/Speaking.
       mutableState.update {
@@ -791,7 +802,7 @@ internal class WearViewModel(
         val snapshot = realtimeTalkClient.stop()
         if (talkAttemptId != attemptId) return@launch
         if (talkAttemptId == snapshot.attemptId) talkAttemptId = null
-        mutableState.update { it.copy(realtimeTalk = snapshot, talkBusy = false, talkStopping = false) }
+        mutableState.update { it.copy(realtimeTalk = if (it.connected) snapshot else WearRealtimeTalkSnapshot(), talkBusy = false, talkStopping = false) }
       } catch (err: Throwable) {
         if (err is CancellationException) throw err
         if (talkAttemptId != attemptId) return@launch
@@ -1430,7 +1441,7 @@ internal class WearViewModel(
             return@launch
           }
           if (mutableState.value.selectedSession != previousSession) return@launch
-          val selectionChanged = selectedSession?.key != previousSession?.key || selectedSession?.gatewayRoute != previousSession?.gatewayRoute
+          val sameSession = status.connected && selectedSession != null && wearTranscriptRequestIsCurrent(selectedSession, previousSession, sessionList.phoneNodeId)
           if (status.connected) {
             sendAttemptTracker.retainForTarget(selectedSession?.key, sessionList.phoneNodeId, selectedSession?.gatewayRoute)
           } else {
@@ -1445,19 +1456,10 @@ internal class WearViewModel(
               sourceNodeId = sessionList.phoneNodeId,
             )
           loadJob = null
-          val notificationSwitch =
-            selectedSession?.takeIf {
-              requestedSession != null && !wearTranscriptRequestIsCurrent(it, previousSession, sessionList.phoneNodeId)
-            }
-          if (notificationSwitch != null) disconnectRealtimeTalk()
+          if (!sameSession) retireSessionTalk()
           mutableState.update {
-            val context =
-              when {
-                notificationSwitch != null -> it.switchSessionContext(notificationSwitch)
-                selectionChanged || !status.connected -> it.clearReplyState()
-                else -> it
-              }
-            context.clearSessionSearch().copy(
+            val context = if (sameSession) it.clearSessionSearch() else it.clearConversationContext()
+            context.copy(
               loading = false,
               connected = status.connected,
               failure = status.failure,
@@ -1475,7 +1477,6 @@ internal class WearViewModel(
               sessionToRestore = (previousSession ?: remembered)?.takeIf { !status.connected },
               modelSearchQuery = null,
               modelSearchResults = emptyList(),
-              messages = if (selectionChanged || !status.connected) emptyList() else it.messages,
             )
           }
           pendingEvents.forEach(::handleEvent)
@@ -1496,9 +1497,13 @@ internal class WearViewModel(
             return@launch
           }
           markDisconnectedContext(mutableState.value.phoneNodeId)
+          val awaitingStop = mutableState.value.talkStopping && talkAttemptId != null
+          if (!awaitingStop) retireSessionTalk()
           mutableState.update {
-            it.withoutSessionRoster().clearReplyState().copy(
+            it.disconnected().copy(
               loading = false,
+              talkBusy = awaitingStop,
+              talkStopping = awaitingStop,
               phoneNodeId = null,
               gatewayRoute = null,
               agents = emptyList(),
@@ -1786,7 +1791,7 @@ internal class WearViewModel(
             }
             mutableState.update {
               it.copy(
-                realtimeTalk = snapshot,
+                realtimeTalk = if (it.connected) snapshot else WearRealtimeTalkSnapshot(),
                 talkBusy = talkStartJob?.isActive == true,
                 talkStopping = false,
               )

@@ -389,6 +389,44 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun failedRosterRefreshEndsLive() = checkLostTalkSession { it.sessionsFails = true }
+
+  @Test
+  fun offlineRosterEndsLive() = checkLostTalkSession { it.gatewayConnected = false }
+
+  @Test
+  fun sameChatKeyOnAnotherGatewayEndsLive() = checkLostTalkSession { it.gatewayRoute = "gateway-b" }
+
+  @Test
+  fun replacementChatOnTheSamePhoneEndsLive() = checkLostTalkSession { it.setPhoneAgent("other") }
+
+  private fun checkLostTalkSession(change: (Flow) -> Unit) =
+    withFlow { flow ->
+      val client = flow.vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      val talk = WearTalkTestFixture(RuntimeEnvironment.getApplication(), client)
+      val call = WearRealtimeTalkSnapshot(attemptId = talk.attempt.attemptId, active = true)
+      talk.activate()
+      flow.vm.setTalkTestField("talkAttemptId", call.attemptId)
+      flow.talk(call)
+      flow.vm.refresh()
+      flow.idle()
+      assertEquals(call, flow.state.realtimeTalk)
+      assertEquals(0, talk.input.closes.get())
+
+      change(flow)
+      flow.vm.refresh()
+      flow.idle()
+      assertEquals("the old audio channel must close before the phone replies", 1, talk.input.closes.get())
+      assertTrue(talk.rpcEntered.isCompleted)
+      assertFalse(flow.state.talkBusy)
+      assertFalse(flow.state.talkStopping)
+      assertEquals(WearRealtimeTalkSnapshot(), flow.state.realtimeTalk)
+      talk.rpcReply.complete(Unit)
+      flow.idle()
+      assertEquals(WearRealtimeTalkSnapshot(), flow.state.realtimeTalk)
+    }
+
+  @Test
   fun aReplyAlertForAnotherChatRetiresThePreviousCallBeforeItsStopReply() =
     withFlow { flow ->
       val client = flow.vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
