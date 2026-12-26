@@ -212,16 +212,27 @@ describe("writeGuardedVaultPage", () => {
                 return origRemove(...args);
               });
             }
+            let contentAtWriteStart: string | undefined;
+            if (kind === "file") {
+              const origWrite = vault.write.bind(vault);
+              vi.spyOn(vault, "write").mockImplementation(async (...args) => {
+                contentAtWriteStart = await fs.readFile(pageAbs, "utf8");
+                return origWrite(...args);
+              });
+            }
             const run = writeGuardedVaultPage({ vault, ...sourcePageOptions, pageStat });
             if (kind === "same" || kind === "file") {
               await expect(run).resolves.toBeUndefined();
+              if (kind === "file") {
+                expect(contentAtWriteStart).toBe("other\n");
+              }
               expect(await fs.readFile(pageAbs, "utf8")).toBe("body");
             } else if (kind === "dir") {
               await expect(run).rejects.toThrow(/\(not-file\): sources\/page\.md/u);
               expect((await fs.lstat(pageAbs)).isDirectory()).toBe(true);
             } else if (kind === "hardlink") {
               await expect(run).rejects.toThrow(
-                /Refusing to write imported source page \(hardlink\): sources\/page\.md: destination changed to a hardlinked file; retry the sync/u,
+                /Refusing to write imported source page \(hardlink\): sources\/page\.md: destination changed to a hardlinked file; restore the destination as a standalone file before running the import again/u,
               );
               expect((await fs.lstat(pageAbs)).nlink).toBe(2);
               expect(await fs.readFile(pageAbs, "utf8")).toBe("peer2\n");

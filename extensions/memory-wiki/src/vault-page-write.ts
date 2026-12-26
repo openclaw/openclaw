@@ -228,7 +228,7 @@ export async function writeGuardedVaultPage(params: {
     if (error instanceof FsSafeError) {
       if (isHardlinkedPathAliasError(error, params.vault, params.pagePath)) {
         throw new Error(
-          `Refusing to write ${params.pageLabel} (hardlink): ${params.pagePath}: destination changed to a hardlinked file; retry the sync`,
+          `Refusing to write ${params.pageLabel} (hardlink): ${params.pagePath}: destination changed to a hardlinked file; restore the destination as a standalone file before running the import again`,
           { cause: error },
         );
       }
