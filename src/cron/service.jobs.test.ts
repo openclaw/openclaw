@@ -286,6 +286,17 @@ it("treats missing enabled as enabled for legacy wake selection", () => {
   expect(nextWakeAtMs(serviceState)).toBe(NOW + 60_000);
 });
 
+it("defaults padded schedules on creation or expression changes, not on same-expression edits", () => {
+  const schedule = { kind: "cron" as const, expr: "00 * * * *", tz: "UTC" };
+  expect(createTestJob(input({ schedule })).schedule).toEqual({ ...schedule, staggerMs: 300_000 });
+  const saved = fixtureJob({ schedule });
+  applyJobPatch(saved, { schedule: { ...schedule, tz: "Europe/London" } });
+  expect(saved.schedule).toEqual({ ...schedule, tz: "Europe/London" });
+  const changed = { ...schedule, expr: "00 00 */2 * * *" };
+  applyJobPatch(saved, { schedule: changed });
+  expect(saved.schedule).toEqual({ ...changed, staggerMs: 300_000 });
+});
+
 it("derives fresh top-of-hour staggering when replacing an expression", () => {
   const current = fixtureJob({ schedule: hourly });
   applyJobPatch(current, { schedule: { kind: "cron", expr: "0 */2 * * *", tz: "UTC" } });

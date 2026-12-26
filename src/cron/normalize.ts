@@ -38,6 +38,7 @@ type UnknownRecord = Record<string, unknown>;
 
 type NormalizeOptions = {
   applyDefaults?: boolean;
+  scheduleSource?: "new" | "stored";
   sessionContext?: { sessionKey?: string };
 };
 
@@ -480,7 +481,7 @@ export function normalizeCronJobInput(
       const schedule = next.schedule;
       if (schedule.staggerMs === undefined) {
         const expr = typeof schedule.expr === "string" ? schedule.expr : "";
-        const defaultStaggerMs = resolveDefaultCronStaggerMs(expr);
+        const defaultStaggerMs = resolveDefaultCronStaggerMs(expr, options.scheduleSource);
         if (defaultStaggerMs !== undefined) {
           schedule.staggerMs = defaultStaggerMs;
         }

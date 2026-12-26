@@ -78,7 +78,7 @@ function normalizeCronJobForSqlite(job: CronStoreFile["jobs"][number]): CronStor
   const hadDeleteAfterRun = Object.hasOwn(raw, "deleteAfterRun");
   raw.id = normalizeOptionalString(raw.id);
   delete raw.jobId;
-  const normalized = normalizeCronJobInput(raw, { applyDefaults: true });
+  const normalized = normalizeCronJobInput(raw, { applyDefaults: true, scheduleSource: "stored" });
   if (!normalized || getInvalidPersistedCronJobReason(normalized)) {
     return null;
   }

@@ -8,12 +8,14 @@ function hasRecurringWildcardHour(field) {
   );
 }
 
-export function resolveDefaultCronStaggerMs(expr) {
+export function resolveDefaultCronStaggerMs(expr, source = "new") {
+  // Older padded jobs with no saved window ran exactly on the hour.
+  const isZero = (field) => field === "0" || (source === "new" && field === "00");
   const fields = expr.trim().split(/\s+/);
-  if (fields.length === 6 && fields[0] === "0") {
+  if (fields.length === 6 && isZero(fields[0])) {
     fields.shift();
   }
-  return fields.length === 5 && fields[0] === "0" && hasRecurringWildcardHour(fields[1])
+  return fields.length === 5 && isZero(fields[0]) && hasRecurringWildcardHour(fields[1])
     ? 5 * 60 * 1000
     : undefined;
 }
