@@ -24,24 +24,31 @@ type LineTextPart = { text: string; table?: boolean };
 type LineTextSegment = { type: "text"; text: string; parts?: LineTextPart[] };
 type LineMessageSegment = LineTextSegment | { type: "flex"; message: FlexMessage };
 
+function linePushText(text: string, firstTable = text.length, lastTable = 0): string {
+  const start = Math.min(text.length - text.replace(/^[ \t\r\n]+/u, "").length, firstTable);
+  const end = Math.max(text.replace(/[ \t\r\n]+$/u, "").length, lastTable);
+  return text.slice(start, end);
+}
+
 export function chunkLineText(
   segment: LineTextSegment,
   limit: number,
   chunkMarkdown: (text: string, limit: number) => string[],
-): Array<{ text: string; pushText?: string }> {
+): Array<{ text: string; pushText: string }> {
   if (!segment.parts) {
-    return chunkMarkdown(segment.text, limit).map((text) => ({ text }));
+    return chunkMarkdown(segment.text, limit).map((text) => ({
+      text,
+      pushText: linePushText(text),
+    }));
   }
-  const chunks: Array<{ text: string; pushText?: string }> = [];
+  const chunks: Array<{ text: string; pushText: string }> = [];
   let text = "";
   let firstTable = Infinity;
   let lastTable = 0;
   const flush = () => {
-    const start = Math.min(text.length - text.trimStart().length, firstTable);
-    const end = Math.max(text.trimEnd().length, lastTable);
-    const pushText = text.slice(start, end);
+    const pushText = linePushText(text, firstTable, lastTable);
     if (pushText) {
-      chunks.push(pushText === text.trim() ? { text } : { text, pushText });
+      chunks.push({ text, pushText });
     }
     text = "";
     firstTable = Infinity;

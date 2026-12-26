@@ -94,16 +94,14 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
         richMessages.push(template);
       }
     }
-    const location = lineData.location
-      ? outboundRuntime.createLocationMessage(lineData.location)
-      : undefined;
-    if (location) {
-      richMessages.push(location);
+    const chunkLimit = resolveLineTextLimit({ cfg, accountId });
+    if (lineData.location) {
+      richMessages.push(...outboundRuntime.createLocationMessages(lineData.location, chunkLimit));
     }
 
     const mode = resolveChunkMode(cfg, "line", accountId);
     const processed = payload.text ? outboundRuntime.processLineMessage(payload.text, mode) : [];
-    const chunkLimit = resolveLineTextLimit({ cfg, accountId });
+
     const chunkText =
       mode === "newline" ? chunkLinePlainText : runtime.channel.text.chunkMarkdownText;
 
@@ -114,7 +112,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
         }
         return outboundRuntime
           .chunkLineText(segment, chunkLimit, chunkText)
-          .map(({ text, pushText }) => ({ type: "text" as const, text: pushText ?? text.trim() }))
+          .map(({ pushText }) => ({ type: "text" as const, text: pushText }))
           .filter((message) => message.text.length > 0);
       },
     );
@@ -167,8 +165,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
         textLimit: chunkLimit,
         messages: applyLineQuoteToken(messages, quoteToken, {
           chatId: to,
-          media: mediaMessages,
-          location,
+          excluded: [...richMessages, ...mediaMessages],
         }),
         preparationError: mediaError,
         push: (batch) => outboundRuntime.pushMessagesLine(to, batch, sendOptions),

@@ -2,6 +2,7 @@ import type { messagingApi } from "@line/bot-sdk";
 import { findGraphemeChunkEnd } from "openclaw/plugin-sdk/text-grapheme";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { messageAction, postbackAction, uriAction, type Action } from "./actions.js";
+import { chunkLinePlainText } from "./text-limit.js";
 import type {
   LineChannelData,
   LineTemplateActionPayload,
@@ -58,23 +59,26 @@ function resolveTemplateAltText(value: string | undefined, fallback: string): st
   return truncateTemplateText(value ?? fallback, TEMPLATE_ALT_TEXT_LIMIT);
 }
 
-export function createLocationMessage(location: LineLocation): LocationMessage | TextMessage {
+export function createLocationMessages(
+  location: LineLocation,
+  limit: number,
+): Array<LocationMessage | TextMessage> {
   if (!location.title.trim() || !location.address.trim()) {
     const authored = [location.title, location.address]
       .map((label) => truncateUtf16Safe(label.trim(), LINE_LOCATION_LABEL_LIMIT))
       .filter(Boolean);
-    return {
-      type: "text",
-      text: [...authored, `${location.latitude}, ${location.longitude}`].join("\n"),
-    };
+    const fallback = [...authored, `${location.latitude}, ${location.longitude}`].join("\n");
+    return chunkLinePlainText(fallback, limit).map((text) => ({ type: "text", text }));
   }
-  return {
-    type: "location",
-    title: truncateUtf16Safe(location.title, LINE_LOCATION_LABEL_LIMIT),
-    address: truncateUtf16Safe(location.address, LINE_LOCATION_LABEL_LIMIT),
-    latitude: location.latitude,
-    longitude: location.longitude,
-  };
+  return [
+    {
+      type: "location",
+      title: truncateUtf16Safe(location.title, LINE_LOCATION_LABEL_LIMIT),
+      address: truncateUtf16Safe(location.address, LINE_LOCATION_LABEL_LIMIT),
+      latitude: location.latitude,
+      longitude: location.longitude,
+    },
+  ];
 }
 
 export function createFlexMessage(

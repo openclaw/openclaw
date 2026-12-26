@@ -22,7 +22,7 @@ import { pushMessagesLine, replyMessageLine } from "./send.js";
 import {
   buildTemplateMessageFromPayload,
   createFlexMessage,
-  createLocationMessage,
+  createLocationMessages,
 } from "./template-messages.js";
 import { resolveLineTextLimit } from "./text-limit.js";
 import type { LineChannelData, LineQuickReplyItem } from "./types.js";
@@ -82,9 +82,8 @@ export async function deliverLineAutoReply(params: {
     }
   }
 
-  const location = lineData.location ? createLocationMessage(lineData.location) : undefined;
-  if (location) {
-    richMessages.push(location);
+  if (lineData.location) {
+    richMessages.push(...createLocationMessages(lineData.location, textLimit));
   }
 
   const visibleText = payload.text ? sanitizeAssistantVisibleText(payload.text) : "";
@@ -148,8 +147,7 @@ export async function deliverLineAutoReply(params: {
   });
   let pending = applyLineQuoteToken(ordered, replyQuoteToken, {
     chatId: to,
-    media: mediaMessages,
-    location,
+    excluded: [...richMessages, ...mediaMessages],
   });
   const options = { cfg: params.cfg, accountId };
   try {

@@ -105,3 +105,17 @@ it("normalizes prose separators without rewriting inline-code separators in para
   );
   expect(batches).toEqual([[{ type: "text", text: "Prose\nline then a\u2028b and c\u2029d." }]]);
 });
+
+it.each(["\u2028", "\u2029"])(
+  "keeps literal separator %j at a two-character chunk boundary",
+  async (separator) => {
+    const text = `a${separator}b`;
+    const batches = await deliverToLoopback("`" + text + "`", "newline", 2);
+    expect(batches).toEqual([
+      [
+        { type: "text", text: text.slice(0, 2) },
+        { type: "text", text: "b" },
+      ],
+    ]);
+  },
+);

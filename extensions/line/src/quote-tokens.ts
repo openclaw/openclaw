@@ -78,16 +78,13 @@ const QUOTABLE_OUTBOUND_TYPES: ReadonlySet<Message["type"]> = new Set([
 export function applyLineQuoteToken(
   messages: readonly Message[],
   quoteToken: string | undefined,
-  context?: { chatId: string; media: readonly Message[]; location: Message | undefined },
+  context?: { chatId: string; excluded: readonly Message[] },
 ): readonly Message[] {
   if (!quoteToken) {
     return messages;
   }
   const target = messages.findIndex(
-    (message) =>
-      QUOTABLE_OUTBOUND_TYPES.has(message.type) &&
-      message !== context?.location &&
-      !context?.media.includes(message),
+    (message) => QUOTABLE_OUTBOUND_TYPES.has(message.type) && !context?.excluded.includes(message),
   );
   if (target < 0) {
     if (context && messages.length) {

@@ -650,6 +650,55 @@ it.each(["direct", "auto-reply", "location only"] as const)(
   },
 );
 
+it.each(["push", "reply"] as const)(
+  "bounds the location fallback without quoting any of its parts on %s",
+  async (route) => {
+    const cfg = { channels: { line: { textChunkLimit: 5 } } };
+    const to = "line:user:Ulocation";
+    const text = "Meet";
+    const replyToId = "location-source";
+    const quoteToken = "location-quote";
+    const line = {
+      location: { title: " ", address: "1 Main Street", latitude: 35.6895, longitude: 139.6917 },
+      quickReplies: ["Continue"],
+    };
+    recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+    if (route === "reply") {
+      await deliverLineAutoReply({
+        ...baseDeliveryParams,
+        accountId: "default",
+        cfg,
+        to,
+        payload: { text, replyToId },
+        lineData: line,
+      });
+    } else {
+      await lineOutboundAdapter.sendPayload!({
+        cfg,
+        to,
+        accountId: "default",
+        text,
+        replyToId,
+        payload: { text, channelData: { line } },
+      });
+    }
+    const messages = requests.flatMap(({ body }) => body.messages);
+    const parts = messages.slice(0, -1);
+    expect(parts.map((part) => part.text).join("")).toBe("1 Main Street\n35.6895, 139.6917");
+    for (const part of parts) {
+      expect(part).toEqual({ type: "text", text: expect.any(String) });
+      expect(part.text?.length).toBeLessThanOrEqual(5);
+    }
+    expect(requests[0]?.path).toBe(`/v2/bot/message/${route}`);
+    expect(messages.at(-1)).toMatchObject({
+      type: "text",
+      text,
+      quoteToken,
+      quickReply: continueReply,
+    });
+  },
+);
+
 it.each(["direct", "auto-reply", "standalone"] as const)(
   "keeps the quote on the caption when a WebP becomes a link on %s",
   async (route) => {
