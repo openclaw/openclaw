@@ -647,10 +647,12 @@ export function resolveParentForkLimitDecision(
   if (!params.enforceTokenLimit) {
     return undefined;
   }
+  const last = source.branchEntries.at(-1);
   const measureSelectedHistory =
     params.contextOnly === true &&
     !params.forkFrom &&
-    isConfirmedForkCompaction(params.parentEntry, source.branchEntries.at(-1));
+    last !== undefined &&
+    isConfirmedForkCompaction(params.parentEntry, readEvent(last));
   const decision = planParentForkDecision(
     params.parentEntry,
     estimateParentForkPromptTokens(source, readEvent, measureSelectedHistory),

@@ -11,10 +11,19 @@ import {
   isConfirmedForkCompaction,
   planParentForkDecision,
   readParentForkUsage,
+  resolveParentForkLimitDecision,
 } from "./session-accessor.sqlite-parent-fork.js";
+import {
+  hydrateSqliteParentForkEvent,
+  planSqliteParentForkSource,
+  readSqliteParentForkContextSource,
+} from "./session-accessor.sqlite-parent-plan.js";
 import { prepareTranscriptEventReadQuery } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
-import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import {
+  readHotSessionTranscriptSnapshot,
+  readSessionColdTranscript,
+} from "./session-cold-storage-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { findLastCompletedForkIndex } from "./session-parent-fork-completion.js";
 import type { ParentForkTailOptions } from "./session-parent-fork.types.js";
@@ -28,7 +37,7 @@ const MAX_TAIL_CHARS = 8 * 1024 * 1024;
 
 /** Decides from the newest usable token count and the rows after it. Undefined: read the whole chat. */
 export function needsParentForkIndex(
-  database: Pick<OpenClawAgentDatabase, "db">,
+  database: OpenClawAgentDatabase,
   parentEntry: SessionEntry,
   options: ParentForkTailOptions = {},
 ): boolean {
@@ -48,7 +57,7 @@ export function needsParentForkIndex(
 }
 
 export function decideSqliteParentForkFromTail(
-  database: Pick<OpenClawAgentDatabase, "db">,
+  database: OpenClawAgentDatabase,
   parentEntry: SessionEntry,
   { forkFrom, maxTokens, checkSelectedHistory }: ParentForkTailOptions = {},
 ): SessionParentForkDecision | undefined {
@@ -95,7 +104,25 @@ export function decideSqliteParentForkFromTail(
       isConfirmedForkCompaction(parentEntry, event)
     ) {
       const decision = planParentForkDecision(parentEntry, undefined, { maxTokens });
-      return decision.status === "skip" ? decision : undefined;
+      if (decision.status === "skip") {
+        return decision;
+      }
+      const { sessionId } = parentEntry;
+      return readHotSessionTranscriptSnapshot(database, sessionId, "events", () => {
+        const source =
+          readSqliteParentForkContextSource(database, {
+            agentId: database.agentId,
+            path: database.path,
+            sessionId,
+          }) ?? planSqliteParentForkSource(database, sessionId);
+        return source
+          ? resolveParentForkLimitDecision(
+              { parentEntry, maxTokens, enforceTokenLimit: true, contextOnly: true },
+              source,
+              (entry) => hydrateSqliteParentForkEvent(database, sessionId, entry),
+            )
+          : undefined;
+      });
     }
     tail.unshift(event);
     expectedId = event.parentId;

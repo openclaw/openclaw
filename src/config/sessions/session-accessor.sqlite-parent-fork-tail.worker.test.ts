@@ -126,6 +126,7 @@ it("rechecks the selected Side Chat history after native compaction but keeps au
   for (const [sessionId, message, totalTokens, fresh, expected] of [
     ["confirmed", notice, 70_267, true, 70_267],
     ["oversized", notice, 70_267, true, "oversized"],
+    ["pruned", notice, 70_267, true, 70_267],
     ["newer", notice, 70_267, true, "newer"],
     ["stale", notice, 70_267, false, 205_916],
     ["mismatch", notice, 60_000, true, 205_916],
@@ -148,7 +149,16 @@ it("rechecks the selected Side Chat history after native compaction but keeps au
     ],
   ] as const) {
     const history = chain();
-    history.say("user", sessionId === "oversized" ? 420_000 : 20);
+    history.say("user", sessionId === "oversized" || sessionId === "pruned" ? 420_000 : 20);
+    if (sessionId === "pruned") {
+      const firstKeptEntryId = history.say("user", 20);
+      history.add({
+        type: "compaction",
+        summary: "short",
+        firstKeptEntryId,
+        tokensBefore: 205_916,
+      });
+    }
     history.say("assistant", 20, {
       stopReason: "stop",
       usage: { contextUsage: { state: "available", totalTokens: 205_916 } },
@@ -180,11 +190,13 @@ it("rechecks the selected Side Chat history after native compaction but keeps au
         maxTokens,
         forkFrom,
       });
+    using parse = expected === "oversized" ? vi.spyOn(JSON, "parse") : undefined;
     const side = await prepare();
     expect.soft(side.status, sessionId).toBe(expected === 70_267 ? "prepared" : "too-large");
     if (side.status === "too-large") {
       if (expected === "oversized") {
         expect(side.decision.parentTokens).toBeGreaterThan(105_000);
+        expect(parse?.mock.calls.some(([json]) => json.includes("x".repeat(4096)))).toBe(false);
       } else if (expected === "newer") {
         expect(side.decision.parentTokens).toBeGreaterThan(205_916);
       } else {
