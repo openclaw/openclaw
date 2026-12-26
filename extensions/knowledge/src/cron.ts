@@ -3,6 +3,7 @@ export type Cron = ReturnType<typeof parseCron>;
 type Wall = ReturnType<typeof wall>;
 
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 const BOUNDS: [number, number][] = [
   [0, 59],
   [0, 23],
@@ -84,7 +85,10 @@ function wall(ms: number, timeZone: string) {
     month: Number(parts.month),
     weekday: WEEKDAYS[parts.weekday!]!,
   };
-  return { ...w, key: `${parts.year}-${w.month}-${w.day} ${w.hour}:${w.minute}` };
+  return {
+    ...w,
+    localMs: Date.UTC(Number(parts.year), w.month - 1, w.day, w.hour, w.minute),
+  };
 }
 
 function dayMatches(cron: Cron, w: Wall) {
@@ -97,12 +101,18 @@ function dayMatches(cron: Cron, w: Wall) {
 }
 
 function civilDay(w: Wall) {
-  return w.key.slice(0, w.key.indexOf(" "));
+  return Math.floor(w.localMs / DAY);
+}
+
+function isRepeatedMinute(ms: number, w: Wall, timeZone: string) {
+  const probe = ms - DAY;
+  const priorOffset = wall(probe, timeZone).localMs - probe;
+  const earlier = w.localMs - priorOffset;
+  return earlier < ms && wall(earlier, timeZone).localMs === w.localMs;
 }
 
 export function nextRun(cron: Cron, afterMs: number): number {
   let t = Math.floor(afterMs / MINUTE) * MINUTE + MINUTE;
-  const seen = wall(afterMs, cron.timeZone).key;
   for (let i = 0; i < 600_000; i++) {
     const w = wall(t, cron.timeZone);
     if (!dayMatches(cron, w)) {
@@ -121,11 +131,7 @@ export function nextRun(cron: Cron, afterMs: number): number {
       t += (60 - w.minute) * MINUTE;
       continue;
     }
-    if (
-      cron.minute.values.has(w.minute) &&
-      w.key !== seen &&
-      wall(t - 3_600_000, cron.timeZone).key !== w.key
-    ) {
+    if (cron.minute.values.has(w.minute) && !isRepeatedMinute(t, w, cron.timeZone)) {
       return t;
     }
     t += MINUTE;
