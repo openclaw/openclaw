@@ -1006,7 +1006,7 @@ describe("tui command handlers", () => {
     });
     const pending = h.handleCommand("/verbose full");
     await entered.promise;
-    expect(h.loadHistory).toHaveBeenCalledOnce();
+    expect(h.loadHistory).toHaveBeenCalledExactlyOnceWith("refresh");
     expectUnused(h.refreshSessionInfo, h.clearTools);
     h.addSystem.mockClear();
     h.state.currentAgentId = "ops";

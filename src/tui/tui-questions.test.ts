@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createBtwPresenter } from "./tui-btw-overlay.js";
 import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
 import "./tui-overlay.test-support.js";
 import { createTuiQuestionController } from "./tui-questions.js";
@@ -315,6 +316,22 @@ describe("TUI questions", () => {
     expect(harness.render()).not.toContain("bad");
     await harness.answer("\x15", "\x1b[200~prefix\tsuffix\x1b[201~");
     harness.expectAnswers({ value: ["prefix\tsuffix"] });
+  });
+
+  it("keeps typing and Enter in the masked prompt when a side answer arrives", async () => {
+    const harness = createHarness(textQuestion({ isSecret: true }), true);
+    const btw = createBtwPresenter({
+      screenReader: true,
+      chatLog: { addSystem: harness.addSystem, showBtw: vi.fn(), dismissBtw: vi.fn() },
+      tui: { requestRender: vi.fn() },
+      openOverlay: harness.openOverlay,
+      closeOverlay: vi.fn(),
+    });
+    harness.input("sample-");
+    btw.showResult({ question: "side", text: "reply" });
+    await harness.answer("value");
+    harness.expectAnswers({ value: ["sample-value"] });
+    expectNoLeak(harness, "sample-value");
   });
 
   it("preserves whitespace-only secret values", async () => {

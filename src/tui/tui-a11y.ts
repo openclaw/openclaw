@@ -3,6 +3,7 @@ import { withScreenReaderTheme } from "./theme/theme.js";
 import {
   formatTuiActivityStatusLabel,
   isTuiBusyActivityStatus,
+  type TuiCompletionCue,
   type TuiRunOutcome,
 } from "./tui-activity-status.js";
 
@@ -21,14 +22,21 @@ export function createA11yStatusReporter(deps: {
   let previous = "idle";
   let startedAt: number | undefined;
   return {
-    update(next: string, runOutcome?: TuiRunOutcome) {
+    update(next: string, runOutcome?: TuiRunOutcome, cue?: TuiCompletionCue) {
+      if (cue === "post-final") {
+        previous = next;
+        return;
+      }
       if (next === "idle") {
         previous = next;
         if (runOutcome === undefined) {
           return;
         }
-        if (runOutcome === "completed" && startedAt !== undefined) {
-          deps.addLine(`Done in ${formatElapsed(startedAt)}`);
+        if (
+          runOutcome === "completed" &&
+          (startedAt !== undefined || cue === "first-event-final")
+        ) {
+          deps.addLine(startedAt === undefined ? "Done" : `Done in ${formatElapsed(startedAt)}`);
           deps.bell();
         }
         startedAt = undefined;

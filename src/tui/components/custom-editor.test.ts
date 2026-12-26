@@ -156,6 +156,54 @@ describe("CustomEditor", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it("opens a pending side answer with Ctrl+X then Ctrl+O without toggling tools or editing the draft", () => {
+    const openAnswer = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    editor.onOpenSideAnswer = openAnswer;
+    const toggleTools = vi.fn();
+    editor.onCtrlO = toggleTools;
+    editor.setText("draft");
+    editor.handleInput("\x18");
+    expect(editor.getText()).toBe("draft");
+    expect(openAnswer).not.toHaveBeenCalled();
+    editor.handleInput("\x0f");
+    expect(openAnswer).toHaveBeenCalledOnce();
+    expect(toggleTools).not.toHaveBeenCalled();
+    editor.handleInput("\x0f");
+    expect(openAnswer).toHaveBeenCalledOnce();
+    expect(toggleTools).toHaveBeenCalledOnce();
+    editor.handleInput("\x18");
+    editor.handleInput("\x0f");
+    expect(openAnswer).toHaveBeenCalledTimes(2);
+    expect(toggleTools).toHaveBeenCalledTimes(2);
+    expect(editor.getText()).toBe("draft");
+  });
+
+  it("opens an unread answer from autocomplete without sending or toggling tools", async () => {
+    editor.setAutocompleteProvider(
+      new CombinedAutocompleteProvider(getSlashCommands(), process.cwd()),
+    );
+    const open = vi.fn(() => true);
+    const send = vi.fn(() => true);
+    const toggle = vi.fn();
+    editor.onOpenSideAnswer = open;
+    editor.onSendNow = send;
+    editor.onCtrlO = toggle;
+    for (const key of "/hel") {
+      editor.handleInput(key);
+    }
+    await vi.waitFor(() => expect(editor.isShowingAutocomplete()).toBe(true));
+    editor.handleInput("\x18");
+    editor.handleInput("\x0f");
+    expect(open).toHaveBeenCalledOnce();
+    expect(toggle).not.toHaveBeenCalled();
+    expect(editor.isShowingAutocomplete()).toBe(true);
+    editor.handleInput("\x18");
+    editor.handleInput("\x13");
+    expect(send).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe("/hel");
+  });
+
   it("types the key after an unfinished Ctrl+X chord", () => {
     const onSendNow = vi.fn(() => true);
     editor.onSendNow = onSendNow;

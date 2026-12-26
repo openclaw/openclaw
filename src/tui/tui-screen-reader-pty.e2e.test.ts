@@ -50,6 +50,63 @@ it(
 );
 
 it(
+  "opens unread answers in order after a history refresh and sends the original draft",
+  { timeout: 40_000 },
+  async ({ signal }) => {
+    const fixture = await startTuiFixture({ screenReader: true });
+    const write = (keys: string) => fixture.run.write(keys, { delay: false });
+    try {
+      await fixture.run.waitForOutput("local ready", 20_000);
+      await write("/btw picker focus proof\r");
+      await waitForSynchronizedFrameRows(
+        fixture.run,
+        (rows) => rows.some((row) => row.includes("Side answer ready")),
+        20_000,
+      );
+      await write("/btw refresh proof\r");
+      await waitForSynchronizedFrameRows(
+        fixture.run,
+        (rows) =>
+          rows.some((row) => row.includes("PTY_REFRESHED_HISTORY")) &&
+          rows.some((row) => row.includes("2 unread side answers · Ctrl+X then Ctrl+O")),
+        20_000,
+      );
+      await write("d");
+      await waitForSynchronizedFrameRows(
+        fixture.run,
+        (rows) => rows.some((row) => row.trimEnd() === "$ d"),
+        20_000,
+      );
+      for (const answer of ["PTY_SIDE_OK", "PTY_SECOND_SIDE_OK"]) {
+        await write("\x18");
+        await write("\x0f");
+        await fixture.run.waitForOutput(`Your btw answer: ${answer}`, 20_000);
+        await write("\r");
+        await waitForSynchronizedFrameRows(
+          fixture.run,
+          (rows) =>
+            rows.some((row) => row.trimEnd() === "$ d") &&
+            (answer === "PTY_SIDE_OK"
+              ? rows.some((row) => row.includes("1 unread side answer · Ctrl+X then Ctrl+O"))
+              : !rows.some((row) => row.includes("unread side answer"))),
+          20_000,
+        );
+      }
+      await write("raft survives\r");
+      await fixture.waitForLogEntry(
+        (entry) =>
+          entry.method === "sendChat" && objectFieldEquals(entry, "message", "draft survives"),
+        signal,
+      );
+      await write("/exit\r");
+      expect((await fixture.run.waitForExit()).exitCode).toBe(0);
+    } finally {
+      await fixture.cleanup();
+    }
+  },
+);
+
+it(
   "draws picker rows over whole chat rows so earlier messages are not read with the options",
   {
     timeout: 90_000,

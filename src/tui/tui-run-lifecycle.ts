@@ -291,6 +291,7 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
       wasActiveRun: boolean;
       status: "idle" | "aborted" | "error";
       runOutcome?: TuiRunOutcome;
+      firstEventFinal?: boolean;
       localModelMayStillBeFinishing?: boolean;
     },
     reconcileIdle: boolean,
@@ -305,6 +306,8 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
         clearCancellationNotice();
         if (params.runOutcome === "completed" && hasPendingSubmit(state)) {
           setActivityStatus(state.pendingSubmit?.phase === "sending" ? "sending" : "waiting");
+        } else if (params.firstEventFinal && params.runOutcome === "completed") {
+          setActivityStatus("idle", "completed", "first-event-final");
         } else if (params.runOutcome) {
           setActivityStatus(params.status, params.runOutcome);
         } else {
@@ -345,6 +348,7 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
     wasActiveRun: boolean;
     status: "idle" | "error";
     runOutcome?: TuiRunOutcome;
+    firstEventFinal?: boolean;
     displayedFinal?: boolean;
     reconcileIdle?: boolean;
   }) => {

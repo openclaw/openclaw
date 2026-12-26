@@ -26,21 +26,56 @@ function setup(screenReader = true) {
 }
 
 const answer = { question: "q", text: "answer" };
+const ready = "Side answer ready. From the editor, press Ctrl+X then Ctrl+O.";
 
 describe("side question presentation", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it("replaces the previous overlay and dismisses the last one only once", () => {
-    const { presenter, openOverlay, closeOverlay } = setup();
-    presenter.clear();
+  it("opens unread answers in order without interrupting the current reader", () => {
+    const { presenter, openOverlay, closeOverlay, chatLog } = setup();
     presenter.showResult(answer);
-    presenter.showResult({ ...answer, text: "second" });
+    expect(openOverlay).not.toHaveBeenCalled();
+    expect(presenter.openNext()).toBe(true);
+    presenter.noteRunId("second");
+    presenter.showResult({ ...answer, text: "second", runId: "second" });
+    presenter.forgetRunId("second", "empty");
+    presenter.showResult({ ...answer, text: "second", runId: "second" });
+    presenter.showResult({ ...answer, text: "third" });
+    expect(presenter.openNext()).toBe(false);
+    expect(closeOverlay).not.toHaveBeenCalled();
+    const first = openOverlay.mock.calls[0]?.[0];
+    expect(first?.render(80)[0]).toBe("Your btw answer: answer");
+    first?.handleInput?.("\x1b");
+    expect(presenter.openNext()).toBe(true);
+    const second = openOverlay.mock.calls[1]?.[0];
+    expect(second?.render(80)[0]).toBe("Your btw answer: second");
+    second?.handleInput?.("\r");
+    expect(presenter.openNext()).toBe(true);
+    expect(openOverlay.mock.calls[2]?.[0].render(80)[0]).toBe("Your btw answer: third");
     presenter.clear();
     presenter.clear();
-    expect(openOverlay).toHaveBeenCalledTimes(2);
+    expect(presenter.openNext()).toBe(false);
     expect(closeOverlay.mock.calls).toEqual(openOverlay.mock.results.map(({ value }) => [value]));
+    expect(chatLog.addSystem.mock.calls).toEqual([
+      [ready],
+      ["Asking side question"],
+      [ready],
+      [ready],
+    ]);
+  });
+
+  it("announces overflow and keeps the newest 200 unread answers in order", () => {
+    const { presenter, openOverlay, chatLog } = setup();
+    for (let n = 1; n <= 201; n++) {
+      presenter.showResult({ question: "q", text: String(n) });
+    }
+    expect(chatLog.addSystem).toHaveBeenCalledWith(
+      "The oldest unread side answer was discarded (limit: 200).",
+    );
+    expect(presenter.openNext()).toBe(true);
+    expect(openOverlay.mock.lastCall?.[0].render(80)[0]).toBe("Your btw answer: 2");
   });
 
   it.each([
@@ -77,6 +112,7 @@ describe("side question presentation", () => {
     try {
       const { presenter, openOverlay } = setup();
       presenter.showResult(answer);
+      presenter.openNext();
       const overlay = openOverlay.mock.calls[0]?.[0];
       if (!(overlay instanceof BtwOverlay)) {
         throw new Error("expected side-answer overlay");
@@ -106,6 +142,7 @@ describe("side question presentation", () => {
     presenter.noteRunId("r");
     presenter.showResult({ ...answer, runId: "r" });
     presenter.forgetRunId("r", "empty");
+    expect(presenter.openNext()).toBe(false);
     presenter.clear();
     expect(chatLog.showBtw).toHaveBeenCalledExactlyOnceWith(answer);
     expect(chatLog.dismissBtw).toHaveBeenCalledOnce();
@@ -125,6 +162,7 @@ describe("side question presentation", () => {
     expect(chatLog.addSystem.mock.calls).toEqual([
       ["Asking side question"],
       ["Asking side question"],
+      [ready],
     ]);
     vi.advanceTimersByTime(55_000);
     presenter.forgetRunId("empty", "empty");
@@ -132,6 +170,7 @@ describe("side question presentation", () => {
     expect(chatLog.addSystem.mock.calls).toEqual([
       ["Asking side question"],
       ["Asking side question"],
+      [ready],
       ["Still waiting for a side answer."],
       ["btw ended without an answer."],
     ]);
@@ -175,7 +214,9 @@ describe("side question presentation", () => {
       }
       await Promise.resolve();
       vi.advanceTimersByTime(120_000);
-      expect(chatLog.addSystem).toHaveBeenCalledExactlyOnceWith("Asking side question");
+      expect(chatLog.addSystem.mock.calls).toEqual(
+        outcome === "answer" ? [["Asking side question"], [ready]] : [["Asking side question"]],
+      );
     },
   );
 });

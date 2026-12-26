@@ -219,6 +219,13 @@ export function createEventHandlers(context: EventHandlerContext) {
         }
       }
     }
+    const firstEventFinal =
+      localMode &&
+      evt.state === "final" &&
+      !isFailedTuiRunStatus(previousProjectedRun?.status) &&
+      !sessionRuns.has(evt.runId) &&
+      !completedRuns.has(evt.runId) &&
+      !finalizedRuns.has(evt.runId);
     acknowledgeChatRun(evt.runId, { protectStream });
     const isLocalBtwRun = isLocalBtwRunId?.(evt.runId) ?? false;
     const isLocalChatRun = isLocalRunId?.(evt.runId) ?? false;
@@ -304,6 +311,7 @@ export function createEventHandlers(context: EventHandlerContext) {
           wasActiveRun,
           status: failed ? "error" : "idle",
           runOutcome: failed ? undefined : "completed",
+          firstEventFinal,
           displayedFinal,
         });
         tui.requestRender(forceRender);
@@ -589,7 +597,7 @@ export function createEventHandlers(context: EventHandlerContext) {
           break;
         case "finishing":
           clearStreamingWatchdog();
-          setActivityStatus("finishing context");
+          setActivityStatus("finishing context", undefined, finalized ? "post-final" : undefined);
           break;
         case "end":
           if (!localMode || !isLocalRunId?.(runId) || finalized) {

@@ -56,6 +56,8 @@ import {
   createTuiProgramStatusReporter,
   formatTuiActivityStatusLabel,
   isTuiBusyActivityStatus,
+  type SetTuiActivityStatus,
+  type TuiCompletionCue,
   type TuiRunOutcome,
 } from "./tui-activity-status.js";
 import { createTuiAuthChildOwner } from "./tui-auth-child.js";
@@ -621,7 +623,7 @@ async function runConfiguredTui(
       if (currentAgentId === value) {
         return;
       }
-      chatLog.dismissBtw();
+      clearSessionBtw();
       currentAgentId = value;
       invalidateSessionRunOwnership();
       notifySessionChanged();
@@ -631,7 +633,7 @@ async function runConfiguredTui(
     },
     set currentSessionKey(value: string) {
       if (!matchesTuiSessionSelection(this, { agentId: currentAgentId, sessionKey: value })) {
-        chatLog.dismissBtw();
+        clearSessionBtw();
       }
       currentSessionKey = value;
       notifySessionChanged();
@@ -658,7 +660,7 @@ async function runConfiguredTui(
     set sessionGeneration(value: number) {
       if (value > this.sessionGeneration) {
         sessionGenerations.set(generationKey(), value);
-        chatLog.dismissBtw();
+        clearSessionBtw();
       }
     },
     activeChatRunId: null,
@@ -737,6 +739,7 @@ async function runConfiguredTui(
   const statusContainer = new Container();
   const footer = new Text("", 1, 0);
   const questionStatus = new Text("", 1, 0);
+  const sideAnswerStatus = screenReader ? new Text("", 1, 0) : undefined;
   const queuedMessages = new QueuedMessages();
   const loadImage = client.loadImage?.bind(client);
   const chatLog = new ChatLog(
@@ -765,6 +768,24 @@ async function runConfiguredTui(
   };
   const newEditor = () => new CustomEditor(tui, editorTheme, screenReader);
   let editor = newEditor();
+  const a11yBell = screenReader ? () => tui.terminal.write("\x07") : undefined;
+  const { openOverlay, closeOverlay } = createOverlayHandlers(tui, () => editor, a11yBell);
+  const btw = createBtwPresenter({
+    screenReader,
+    onUnreadHint: (hint) => sideAnswerStatus?.setText(hint),
+    chatLog,
+    tui,
+    openOverlay,
+    closeOverlay,
+  });
+
+  function clearSessionBtw() {
+    if (screenReader) {
+      btw.clearRunIds();
+    }
+    btw.clear();
+  }
+
   const sessionEditors = new Map<string, CustomEditor>();
   const pendingImagesByEditor = new WeakMap<CustomEditor, TuiPendingImageAttachment[]>();
   const failedImageDrafts = new WeakMap<
@@ -884,6 +905,7 @@ async function runConfiguredTui(
     footer,
     questionStatus,
     queuedMessages,
+    ...(sideAnswerStatus ? [sideAnswerStatus] : []),
     attachmentsBar,
     editor,
   ]) {
@@ -1208,7 +1230,6 @@ async function runConfiguredTui(
     statusLoader = undefined;
   };
 
-  const a11yBell = screenReader ? () => tui.terminal.write("\x07") : undefined;
   const a11yStatus = a11yBell
     ? createA11yStatusReporter({ addLine: (t) => chatLog.addSystem(t), bell: a11yBell })
     : undefined;
@@ -1229,7 +1250,7 @@ async function runConfiguredTui(
     dynamicSlashCommandsRequestId += 1;
   };
 
-  const renderStatus = (runOutcome?: TuiRunOutcome) => {
+  const renderStatus = (runOutcome?: TuiRunOutcome, cue?: TuiCompletionCue) => {
     if (exitRequested) {
       return;
     }
@@ -1238,7 +1259,7 @@ async function runConfiguredTui(
       isConnected: state.isConnected,
       runOutcome,
     });
-    a11yStatus?.update(state.activityStatus, runOutcome);
+    a11yStatus?.update(state.activityStatus, runOutcome, cue);
     if (!screenReader && isTuiBusyActivityStatus(state.activityStatus)) {
       if (lastActivityStatus !== state.activityStatus) {
         statusStartedAt = Date.now();
@@ -1292,9 +1313,9 @@ async function runConfiguredTui(
     }
   };
 
-  const setActivityStatus = (text: string, runOutcome?: TuiRunOutcome) => {
+  const setActivityStatus: SetTuiActivityStatus = (text, runOutcome, cue) => {
     state.activityStatus = text;
-    renderStatus(runOutcome);
+    renderStatus(runOutcome, cue);
     busyQueue.schedule();
   };
 
@@ -1391,7 +1412,6 @@ async function runConfiguredTui(
     );
   };
 
-  const { openOverlay, closeOverlay } = createOverlayHandlers(tui, () => editor, a11yBell);
   const promptContext = {
     client,
     chatLog,
@@ -1420,14 +1440,6 @@ async function runConfiguredTui(
       }
     });
   const pluginApprovals = createTuiPluginApprovalController(promptContext);
-  const btw = createBtwPresenter({
-    screenReader,
-    chatLog,
-    tui,
-    openOverlay,
-    closeOverlay,
-  });
-
   function showEditor(next: CustomEditor) {
     if (editor === next) {
       return;
@@ -1484,11 +1496,11 @@ async function runConfiguredTui(
     setSession,
     abortActive,
   } = sessionActions;
-  const loadHistory = async (reason?: "reconnect" | "toggle-thinking") => {
+  const loadHistory = async (reason?: "refresh" | "reconnect" | "toggle-thinking") => {
     const activeRunAtStart = state.activeChatRunId;
     const reconcileMembership = captureHistoryRunMembership();
     const result = await loadHistorySnapshot({
-      preserveBtw: reason !== undefined,
+      preserveBtw: reason === "refresh" ? screenReader : reason !== undefined,
     });
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
@@ -1556,7 +1568,7 @@ async function runConfiguredTui(
     updateFooter,
     refreshSessionInfo,
     applySessionEventRow,
-    loadHistory,
+    loadHistory: () => loadHistory("refresh"),
     noteLocalRunId: localRunIds.note,
     isLocalRunId: localRunIds.has,
     forgetLocalRunId: localRunIds.forget,
@@ -2320,6 +2332,7 @@ async function runConfiguredTui(
     };
 
     boundEditor.onSendNow = sendNow;
+    boundEditor.onOpenSideAnswer = screenReader ? btw.openNext : undefined;
     boundEditor.onRecallQueued = () => {
       const recalled = busyQueue.recall(
         boundEditor.getExpandedText(),
@@ -2503,7 +2516,7 @@ async function runConfiguredTui(
       void refreshQuestions(isCurrent);
       void refreshPendingPrompts(isCurrent);
 
-      const historyResult = await loadHistory(reconnected ? "reconnect" : undefined);
+      const historyResult = await loadHistory(reconnected ? "reconnect" : "refresh");
       if (!isCurrent()) {
         return;
       }

@@ -146,10 +146,11 @@ export class CustomEditor extends Editor {
   onBackspaceEmpty?: () => boolean;
   onRecallQueued?: () => boolean;
   onSendNow?: () => boolean;
+  onOpenSideAnswer?: () => boolean;
   shouldSubmitAutocomplete?: (text: string) => boolean;
   emojiShortcodesEnabled = true;
 
-  private pendingCtrlX = false;
+  private pendingCtrlX?: "editor" | "side-answer-only";
   private readonly emojiResolver = createTuiEmojiResolver();
 
   private editorInternals(): EditorRuntimeInternals | undefined {
@@ -278,8 +279,12 @@ export class CustomEditor extends Editor {
     }
 
     if (this.pendingCtrlX) {
-      this.pendingCtrlX = false;
-      if (matchesKey(data, Key.ctrl("s")) && this.onSendNow) {
+      const allowSendNow = this.pendingCtrlX === "editor";
+      this.pendingCtrlX = undefined;
+      if (matchesKey(data, Key.ctrl("o")) && this.onOpenSideAnswer?.()) {
+        return;
+      }
+      if (allowSendNow && matchesKey(data, Key.ctrl("s")) && this.onSendNow) {
         this.onSendNow();
         return;
       }
@@ -352,14 +357,19 @@ export class CustomEditor extends Editor {
       return;
     }
 
-    if (this.onSendNow && !this.isShowingAutocomplete()) {
-      if (matchesKey(data, Key.ctrl("x"))) {
-        this.pendingCtrlX = true;
+    if (matchesKey(data, Key.ctrl("x")) && (this.onOpenSideAnswer || this.onSendNow)) {
+      const completing = this.isShowingAutocomplete();
+      if (this.onOpenSideAnswer || !completing) {
+        this.pendingCtrlX = completing ? "side-answer-only" : "editor";
         return;
       }
-      if (matchesKey(data, Key.ctrl("enter")) && this.onSendNow()) {
-        return;
-      }
+    }
+    if (
+      matchesKey(data, Key.ctrl("enter")) &&
+      !this.isShowingAutocomplete() &&
+      this.onSendNow?.()
+    ) {
+      return;
     }
 
     const altGrPrintable = decodeAltGrPrintable(data);

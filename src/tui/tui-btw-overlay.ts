@@ -4,6 +4,8 @@ import { createTuiRunIdTracker } from "./tui-session-run-coordinator.js";
 
 type BtwResult = { question: string; text: string; isError?: boolean; runId?: string };
 
+const MAX_UNREAD_ANSWERS = 200;
+const OPEN_KEYS = "Ctrl+X then Ctrl+O";
 const BTW_ANSWER_TIMEOUT_MS = 60_000;
 
 function needsTerminalSelection(env: NodeJS.ProcessEnv) {
@@ -42,8 +44,11 @@ export function createBtwPresenter(deps: {
   tui: Pick<TUI, "requestRender">;
   openOverlay: TUI["showOverlay"];
   closeOverlay: (handle: OverlayHandle) => void;
+  onUnreadHint?: (text: string) => void;
 }) {
-  const runs = createTuiRunIdTracker<{ answered: boolean; remindAt?: number }>();
+  const runs = createTuiRunIdTracker<{ remindAt?: number }>();
+  const answered = createTuiRunIdTracker();
+  const unread: BtwResult[] = [];
   let handle: OverlayHandle | undefined;
   let waiting: ReturnType<typeof setTimeout> | undefined;
 
@@ -76,23 +81,59 @@ export function createBtwPresenter(deps: {
     );
     waiting.unref();
   };
-  const clear = () => {
-    if (!deps.screenReader) {
-      deps.chatLog.dismissBtw();
-    } else if (handle) {
+  const updateUnreadHint = () => {
+    const count = unread.length;
+    deps.onUnreadHint?.(
+      count ? `${count} unread side ${count === 1 ? "answer" : "answers"} · ${OPEN_KEYS}` : "",
+    );
+  };
+  const close = () => {
+    if (handle) {
       deps.closeOverlay(handle);
       handle = undefined;
       deps.tui.requestRender();
     }
   };
   return {
-    clear,
+    clear() {
+      if (unread.length) {
+        unread.length = 0;
+        updateUnreadHint();
+      }
+      if (deps.screenReader) {
+        close();
+      } else {
+        deps.chatLog.dismissBtw();
+      }
+    },
+    openNext() {
+      const result = handle ? undefined : unread.shift();
+      if (!result) {
+        return false;
+      }
+      handle = deps.openOverlay(
+        new BtwOverlay(result, {
+          close,
+          copy: needsTerminalSelection(process.env) ? undefined : copyLocalAnswer,
+          requestRender: () => deps.tui.requestRender(),
+        }),
+      );
+      updateUnreadHint();
+      return true;
+    },
     isRunId: runs.has,
     noteRunId: (runId: string, previousRunId?: string) => {
       if (previousRunId) {
+        if (answered.has(previousRunId)) {
+          answered.note(runId);
+        }
         if (runs.has(previousRunId)) {
           const run = runs.get(previousRunId);
           runs.forget(previousRunId);
+          if (run && answered.has(runId)) {
+            delete run.remindAt;
+            scheduleNotice();
+          }
           runs.note(runId, run);
         }
         return;
@@ -104,13 +145,13 @@ export function createBtwPresenter(deps: {
         runs.note(runId);
         return;
       }
-      runs.note(runId, { answered: false, remindAt: Date.now() + BTW_ANSWER_TIMEOUT_MS });
+      runs.note(runId, { remindAt: Date.now() + BTW_ANSWER_TIMEOUT_MS });
       deps.chatLog.addSystem("Asking side question");
       scheduleNotice();
     },
     forgetRunId: (runId: string, outcome?: "empty") => {
       const run = runs.get(runId);
-      if (outcome === "empty" && run && !run.answered) {
+      if (outcome === "empty" && run && !answered.has(runId)) {
         deps.chatLog.addSystem("btw ended without an answer.");
       }
       runs.forget(runId);
@@ -120,6 +161,7 @@ export function createBtwPresenter(deps: {
     },
     clearRunIds: () => {
       runs.clear();
+      answered.clear();
       stopWaiting();
     },
     showResult({ runId, ...params }: BtwResult) {
@@ -127,20 +169,26 @@ export function createBtwPresenter(deps: {
         deps.chatLog.showBtw(params);
         return;
       }
-      const run = runId ? runs.get(runId) : undefined;
-      if (run) {
-        run.answered = true;
-        delete run.remindAt;
-        scheduleNotice();
+      if (runId) {
+        if (answered.has(runId)) {
+          return;
+        }
+        answered.note(runId);
+        const run = runs.get(runId);
+        if (run) {
+          delete run.remindAt;
+          scheduleNotice();
+        }
       }
-      clear();
-      handle = deps.openOverlay(
-        new BtwOverlay(params, {
-          close: clear,
-          copy: needsTerminalSelection(process.env) ? undefined : copyLocalAnswer,
-          requestRender: () => deps.tui.requestRender(),
-        }),
-      );
+      if (unread.length === MAX_UNREAD_ANSWERS) {
+        unread.shift();
+        deps.chatLog.addSystem(
+          `The oldest unread side answer was discarded (limit: ${MAX_UNREAD_ANSWERS}).`,
+        );
+      }
+      unread.push(params);
+      updateUnreadHint();
+      deps.chatLog.addSystem(`Side answer ready. From the editor, press ${OPEN_KEYS}.`);
     },
   };
 }

@@ -772,7 +772,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           chatLog.clearTools();
           await refreshSessionInfo();
         } else {
-          await loadHistory();
+          await loadHistory("refresh");
         }
       },
     ),
@@ -1115,7 +1115,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (state.activeChatRunId === acceptedRunId) {
           state.activeChatRunId = null;
         }
-        await loadHistory();
+        await loadHistory("refresh");
         if (!isCurrentSendViewport()) {
           return;
         }

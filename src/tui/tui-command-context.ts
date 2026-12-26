@@ -18,7 +18,7 @@ export type CommandHandlerContext = {
   openOverlay: (component: Component) => OverlayHandle;
   closeOverlay: (handle: OverlayHandle) => void;
   refreshSessionInfo: () => Promise<void>;
-  loadHistory: (reason?: "toggle-thinking") => Promise<unknown>;
+  loadHistory: (reason?: "refresh" | "toggle-thinking") => Promise<unknown>;
   setSession: (key: string, agentId?: string) => Promise<void>;
   beginNewSessionDraft?: () => (createdKey?: string) => void;
   refreshAgents: (ownsRefresh?: () => boolean) => Promise<boolean>;
