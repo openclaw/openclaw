@@ -77,6 +77,12 @@ export function collectEnabledInsecureOrDangerousFlagsFromContracts(
   if (cfg.browser?.ssrfPolicy?.dangerouslyAllowPrivateNetwork === true) {
     enabledFlags.push("browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true");
   }
+  if (cfg.tools?.web?.fetch?.ssrfPolicy?.dangerouslyAllowPrivateNetwork === true) {
+    enabledFlags.push("tools.web.fetch.ssrfPolicy.dangerouslyAllowPrivateNetwork=true");
+  }
+  if (cfg.cron?.webhookSsrfPolicy?.dangerouslyAllowPrivateNetwork === true) {
+    enabledFlags.push("cron.webhookSsrfPolicy.dangerouslyAllowPrivateNetwork=true");
+  }
   if (cfg.tools?.fs?.workspaceOnly === false) {
     enabledFlags.push("tools.fs.workspaceOnly=false");
   }
