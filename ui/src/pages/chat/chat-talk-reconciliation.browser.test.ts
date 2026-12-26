@@ -253,7 +253,7 @@ it("keeps the mobile voice reply in place while the first user caption is saved"
   ).toContain("Checking.");
 });
 
-it("keeps an interrupting voice caption below the reply it interrupted", async () => {
+it("keeps an interruption between the reply and later typing through both saves", async () => {
   const saved = [
     { role: "assistant", content: "Typed answer.", __openclaw: { id: "m-1" } },
     { role: "user", content: "Spoken question.", __openclaw: { id: "voice:call:1" } },
@@ -281,7 +281,8 @@ it("keeps an interrupting voice caption below the reply it interrupted", async (
         id: "rt-3",
         role: "user",
         text: "Wait, shorter please.",
-        isStreaming: true,
+        isStreaming: false,
+        transcriptId: "voice:call:3",
         afterMessageId: "voice:call:1",
       },
     ],
@@ -294,13 +295,24 @@ it("keeps an interrupting voice caption below the reply it interrupted", async (
   ];
   render();
   await expect.poll(order).toEqual(expected);
+  props.messages = [...saved, { role: "user", content: "Add links.", __openclaw: { id: "typed" } }];
+  const withTyping = [...expected, "Add links."];
+  render();
+  await expect.poll(order).toEqual(withTyping);
   props.messages = [
-    ...saved,
+    ...props.messages,
     { role: "assistant", content: "Interrupted answer.", __openclaw: { id: "voice:call:2" } },
   ];
   render();
-  await expect.poll(() => root.querySelectorAll(".chat-text").length).toBe(3);
-  expect(order()).toEqual(expected);
+  await expect.poll(() => root.querySelectorAll(".chat-text").length).toBe(4);
+  expect(order()).toEqual(withTyping);
+  props.messages = [
+    ...props.messages,
+    { role: "user", content: "Wait, shorter please.", __openclaw: { id: "voice:call:3" } },
+  ];
+  render();
+  await expect.poll(() => root.querySelectorAll(".chat-text").length).toBe(5);
+  expect(order()).toEqual(withTyping);
 });
 
 it("keeps a recorded search at dispatch and captions in call order when the second call saves first", async () => {
