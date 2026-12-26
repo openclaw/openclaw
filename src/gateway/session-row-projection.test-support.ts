@@ -361,6 +361,8 @@ export function createSessionRowProjectionFixture(params: {
         : undefined;
     },
     capture: describe,
+    // This fixture excludes incognito entries from its durable row index.
+    captureIncognitoEvent: () => undefined,
     findBySessionId: (query) =>
       [...rows.values()].filter(
         (row) =>
