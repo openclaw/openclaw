@@ -27,6 +27,7 @@ export type OverlayRegistry = {
 };
 const registries = new WeakMap<Document, OverlayRegistry>();
 const modalSurfaces = new Set<HTMLElement>();
+const escapeClaims = new Set<() => boolean>();
 
 export function registerModalSurface(surface: HTMLElement): () => void {
   modalSurfaces.add(surface);
@@ -49,6 +50,15 @@ export function hasModalSurface(doc: Document): boolean {
   return [...(registries.get(doc)?.members.keys() ?? [])].some(
     (overlay) => overlay.open && overlay.surface.getAttribute("aria-modal") === "true",
   );
+}
+
+export function registerEscapeClaim(claimsEscape: () => boolean): () => void {
+  escapeClaims.add(claimsEscape);
+  return () => escapeClaims.delete(claimsEscape);
+}
+
+export function isEscapeClaimed(): boolean {
+  return [...escapeClaims].some((claimsEscape) => claimsEscape());
 }
 
 export function containsComposed(container: Element | undefined, target: Node | null): boolean {

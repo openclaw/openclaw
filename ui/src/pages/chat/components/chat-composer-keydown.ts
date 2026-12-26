@@ -1,4 +1,5 @@
 import type { ChatFollowUpMode, ChatSendShortcut } from "../../../app/settings.ts";
+import { isEscapeClaimed } from "../../../components/overlay-registry.ts";
 import { keepMobileReturnNative } from "../../../lib/browser-platform.ts";
 import { isComposingKeyboardEvent } from "../../../lib/ime.ts";
 import { steerableQueuedMessage } from "../chat-queue.ts";
@@ -247,7 +248,8 @@ export function stopRunFromEscape({
     state.mentionMenu.open ||
     props.replyTarget ||
     state.dictation?.active ||
-    !onStop
+    !onStop ||
+    isEscapeClaimed()
   ) {
     return false;
   }
