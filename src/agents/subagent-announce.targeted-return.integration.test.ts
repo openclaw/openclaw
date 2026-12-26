@@ -10,6 +10,7 @@ import type { QueuedSessionDelivery } from "../infra/session-delivery-queue-stor
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 
 const runtimeLogMock = vi.hoisted(() => vi.fn());
 const runtimeErrorMock = vi.hoisted(() => vi.fn());
@@ -152,6 +153,19 @@ async function readQueuedSystemEventDeliveries(stateDir: string): Promise<Queued
   return loadPendingSessionDeliveries(captureContinuationQueueContext(stateDir));
 }
 
+async function withStateDir(
+  options: Parameters<typeof withTestDir>[0],
+  run: (stateDir: string) => Promise<void>,
+): Promise<void> {
+  await withTestDir(options, async (stateDir) => {
+    try {
+      await run(stateDir);
+    } finally {
+      await cleanupSessionStateForTest({ stateDir });
+    }
+  });
+}
+
 describe("subagent announce targeted continuation return integration", () => {
   beforeEach(() => {
     runtimeLogMock.mockReset();
@@ -180,7 +194,7 @@ describe("subagent announce targeted continuation return integration", () => {
   });
 
   it("owner-binds a main child return to its explicit helper recipient", async () => {
-    await withTestDir({ prefix: "openclaw-targeted-return-runtime-" }, async (stateDir) => {
+    await withStateDir({ prefix: "openclaw-targeted-return-runtime-" }, async (stateDir) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
       const nonce = "TARGETED-RUNTIME-PATH-NONCE-580";
       const targetSessionKey = "agent:helper:recipient-runtime";
@@ -252,7 +266,7 @@ describe("subagent announce targeted continuation return integration", () => {
   });
 
   it("requests a recipient turn for a normal return bound to the sender without explicit targets", async () => {
-    await withTestDir({ prefix: "openclaw-bound-normal-return-" }, async (stateDir) => {
+    await withStateDir({ prefix: "openclaw-bound-normal-return-" }, async (stateDir) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
       const requesterSessionKey = "agent:main:sender";
       const continuationRecipientAuthorityBinding =
@@ -281,7 +295,7 @@ describe("subagent announce targeted continuation return integration", () => {
   });
 
   it("routes an explicit return past an inactive cleaned internal requester", async () => {
-    await withTestDir(
+    await withStateDir(
       { prefix: "openclaw-targeted-return-inactive-explicit-" },
       async (stateDir) => {
         vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
@@ -324,7 +338,7 @@ describe("subagent announce targeted continuation return integration", () => {
   });
 
   it("delivers fanoutMode=tree returns after its inactive intermediate requester was cleaned up", async () => {
-    await withTestDir({ prefix: "openclaw-targeted-return-tree-" }, async (stateDir) => {
+    await withStateDir({ prefix: "openclaw-targeted-return-tree-" }, async (stateDir) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
       const nonce = "TREE-TARGETED-RETURN-NONCE-641";
       const requesterSessionKey = "agent:main:subagent:dispatcher-tree";
@@ -391,7 +405,7 @@ describe("subagent announce targeted continuation return integration", () => {
   });
 
   it("does not reopen a cleaned explicit return target", async () => {
-    await withTestDir(
+    await withStateDir(
       { prefix: "openclaw-targeted-return-explicit-cleaned-" },
       async (stateDir) => {
         vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
@@ -426,7 +440,7 @@ describe("subagent announce targeted continuation return integration", () => {
   });
 
   it("does not reopen cleaned recipients from an all-fanout return", async () => {
-    await withTestDir({ prefix: "openclaw-targeted-return-all-cleaned-" }, async (stateDir) => {
+    await withStateDir({ prefix: "openclaw-targeted-return-all-cleaned-" }, async (stateDir) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
       const requesterSessionKey = "agent:main:subagent:all-cleaned";
       const liveSessionKey = "agent:main:root:all-live";
@@ -469,7 +483,7 @@ describe("subagent announce targeted continuation return integration", () => {
   });
 
   it("freezes completion-time all recipients and reuses them on retry", async () => {
-    await withTestDir({ prefix: "openclaw-targeted-return-all-authority-" }, async (stateDir) => {
+    await withStateDir({ prefix: "openclaw-targeted-return-all-authority-" }, async (stateDir) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
       const firstRecipient = "agent:main:all-authority-first";
       const secondRecipient = "agent:main:all-authority-second";
@@ -544,42 +558,45 @@ describe("subagent announce targeted continuation return integration", () => {
   });
 
   it("does not reopen a cleaned requester on the default silent-return path", async () => {
-    await withTestDir({ prefix: "openclaw-targeted-return-default-cleaned-" }, async (stateDir) => {
-      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-      const requesterSessionKey = "agent:main:subagent:default-cleaned";
-      // The untargeted path must still take the inactive internal-requester
-      // early gate, then leave the cleaned recipient closed with no wake.
-      registryRuntimeMock.isSubagentSessionRunActive.mockReturnValueOnce(false);
-      registryRuntimeMock.shouldIgnorePostCompletionAnnounceForSession.mockImplementation(
-        (sessionKey: string) => sessionKey === requesterSessionKey,
-      );
+    await withStateDir(
+      { prefix: "openclaw-targeted-return-default-cleaned-" },
+      async (stateDir) => {
+        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+        const requesterSessionKey = "agent:main:subagent:default-cleaned";
+        // The untargeted path must still take the inactive internal-requester
+        // early gate, then leave the cleaned recipient closed with no wake.
+        registryRuntimeMock.isSubagentSessionRunActive.mockReturnValueOnce(false);
+        registryRuntimeMock.shouldIgnorePostCompletionAnnounceForSession.mockImplementation(
+          (sessionKey: string) => sessionKey === requesterSessionKey,
+        );
 
-      const didAnnounce = await runSubagentAnnounceFlow({
-        childSessionKey: "agent:main:subagent:default-cleaned-child",
-        childRunId: "run-default-cleaned-return",
-        requesterSessionKey,
-        task: "ordinary silent return",
-        timeoutMs: 100,
-        cleanup: "keep",
-        startedAt: 10,
-        endedAt: 20,
-        outcome: { status: "ok" },
-        roundOneReply: "delegate completed",
-        silentAnnounce: true,
-        wakeOnReturn: true,
-      });
+        const didAnnounce = await runSubagentAnnounceFlow({
+          childSessionKey: "agent:main:subagent:default-cleaned-child",
+          childRunId: "run-default-cleaned-return",
+          requesterSessionKey,
+          task: "ordinary silent return",
+          timeoutMs: 100,
+          cleanup: "keep",
+          startedAt: 10,
+          endedAt: 20,
+          outcome: { status: "ok" },
+          roundOneReply: "delegate completed",
+          silentAnnounce: true,
+          wakeOnReturn: true,
+        });
 
-      expect(didAnnounce).toBe("delivered");
-      expect(await readQueuedSystemEventDeliveries(stateDir)).toEqual([]);
-      expect(peekSystemEventEntries(requesterSessionKey)).toEqual([]);
-      expect(requestContinuationWakeMock).not.toHaveBeenCalled();
-    });
+        expect(didAnnounce).toBe("delivered");
+        expect(await readQueuedSystemEventDeliveries(stateDir)).toEqual([]);
+        expect(peekSystemEventEntries(requesterSessionKey)).toEqual([]);
+        expect(requestContinuationWakeMock).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it.each(["filtered", "refused for stale recipient authority"])(
     "does not fall back to the requester or log a delivery when every tree recipient is %s",
     async (emptied) => {
-      await withTestDir({ prefix: "openclaw-targeted-return-empty-tree-" }, async (stateDir) => {
+      await withStateDir({ prefix: "openclaw-targeted-return-empty-tree-" }, async (stateDir) => {
         vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
         const requesterSessionKey = "agent:main:subagent:cleaned-tree";
         if (emptied === "filtered") {
@@ -632,7 +649,7 @@ describe("subagent announce targeted continuation return integration", () => {
   );
 
   it("delivers post-compaction fanoutMode=tree returns like normal tree returns", async () => {
-    await withTestDir({ prefix: "openclaw-post-compaction-tree-return-" }, async (stateDir) => {
+    await withStateDir({ prefix: "openclaw-post-compaction-tree-return-" }, async (stateDir) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
       const nonce = "POST-COMPACTION-TREE-RETURN-NONCE-642";
       const requesterSessionKey = "agent:main:post-compacted";

@@ -69,6 +69,7 @@ import { emitAgentEvent, resetAgentEventsForTest } from "../infra/agent-events.j
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import {
   countPendingDescendantRuns,
   getSubagentRunByChildSessionKey,
@@ -136,6 +137,7 @@ describe("continuation spawn over the WebSocket fallback", () => {
     await resetSubagentRegistryForTests();
     resetAgentEventsForTest();
     vi.unstubAllEnvs();
+    await cleanupSessionStateForTest({ stateDir });
     closeOpenClawAgentDatabasesForTest();
     closeOpenClawStateDatabaseForTest();
     rmSync(stateDir, { recursive: true, force: true });
