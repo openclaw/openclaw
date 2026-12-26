@@ -604,7 +604,6 @@ describe("exec shell snapshots", () => {
         "builtin() { return 1; }",
         "command() { return 1; }",
         'set() { \\builtin set "$@"; }',
-        "alias builtin=false",
         "printdoc() {",
         "  cat <<'END'",
         "before",
@@ -633,7 +632,22 @@ describe("exec shell snapshots", () => {
     expect(await run(calls)).toBe(
       "alias-okfn-okuser-oknear-okzero-okzeros-okbefore\n_openclaw_command_0 () {\ncontent\n}\nafter\n",
     );
-    expect(readSnapshot()).not.toMatch(/--password|--api-key/);
+    expect(readSnapshot()).toContain("_openclaw_root_completion");
+
+    const { home: aliasHome, run: aliasRun } = setup(zsh);
+    fs.writeFileSync(path.join(aliasHome, "completion.zsh"), getCompletionScript("zsh", program));
+    writeRc(
+      aliasHome,
+      [
+        'source "$HOME/completion.zsh"',
+        "alias builtin=false",
+        "alias oc_snap_keep_alias='printf alias-ok'",
+        "oc_snap_keep_fn() { printf fn-ok; }",
+        "",
+      ],
+      ".zshrc",
+    );
+    expect(await aliasRun("oc_snap_keep_alias; oc_snap_keep_fn")).toBe("alias-okfn-ok");
   });
 
   it("still refuses a literal secret in a zsh function next to completion names", async () => {
@@ -681,7 +695,7 @@ describe("exec shell snapshots", () => {
     expect(await run("oc_snap_legacy_alias; printf ' '; oc_snap_legacy_fn")).toBe(
       "legacy-alias-ok legacy-fn-ok",
     );
-    expect(readSnapshot()).not.toContain("_openclaw_gateway_diagnostics_export");
+    expect(readSnapshot()).toContain("_openclaw_gateway_diagnostics_export");
   });
 
   it("preserves user functions named _openclaw_root_completion and _openclaw_command_0", async () => {
@@ -810,29 +824,6 @@ describe("exec shell snapshots", () => {
     expect(stderrCheck.stderr).toBe("");
   });
 
-  it("skips the fallback enumeration when OpenClaw completion is not loaded", async () => {
-    const zsh = resolveZshForTest();
-    if (!zsh) {
-      return;
-    }
-
-    const { home, run } = setup(zsh);
-    const markerFile = path.join(home, "fallback-ran");
-    writeRc(
-      home,
-      [
-        "alias short='echo alias-ok'",
-        "u() { echo fn-ok; }",
-        `trap '(( $+_openclaw_fn )) && : > ${JSON.stringify(markerFile)}' DEBUG`,
-        "",
-      ],
-      ".zshrc",
-    );
-
-    expect(await run("short; u")).toBe("alias-ok\nfn-ok\n");
-    expect(fs.existsSync(markerFile)).toBe(false);
-  });
-
   it("preserves aliases and heredocs containing legacy fallback marker text in zsh and bash", async () => {
     const zsh = resolveZshForTest();
     if (zsh) {
@@ -877,31 +868,12 @@ describe("exec shell snapshots", () => {
     }
   });
 
-  it("rejects the fallback snapshot when the fallback dump fails or is incomplete", async () => {
+  it("keeps zsh shortcuts with a newline-stripping printf wrapper alongside OpenClaw completion", async () => {
     const zsh = resolveZshForTest();
     if (!zsh) {
       return;
     }
 
-    const { home, wrap } = setup(zsh);
-    writeRc(
-      home,
-      [
-        "alias short='echo alias-ok'",
-        "_openclaw_root_completion() {",
-        "  _arguments -C \\",
-        '    "--password[Gateway password]:password:"',
-        "}",
-        "unset functions 2>/dev/null",
-        "",
-      ],
-      ".zshrc",
-    );
-
-    const { wrapped } = await wrap("true");
-    expect(wrapped).toBe("true");
-
-    // A printf wrapper stripping newlines does not break NUL-separated fallback framing.
     const { home: partialHome, run: partialRun } = setup(zsh);
     writeRc(
       partialHome,
@@ -1025,7 +997,7 @@ describe("exec shell snapshots", () => {
     expect(await run("short")).toBe("alias-ok\n");
   });
 
-  it("preserves custom completion-like _openclaw_ functions during fallback recovery", async () => {
+  it("preserves custom completion-like _openclaw_ functions with a :password: label beside completion", async () => {
     const zsh = resolveZshForTest();
     if (!zsh) {
       return;
@@ -1038,7 +1010,7 @@ describe("exec shell snapshots", () => {
         "alias short='echo alias-ok'",
         "_arguments() { :; }",
         "_openclaw_profile() {",
-        "  _arguments -C '1:profile:(dev prod)'",
+        "  _arguments -C '1:profile:(dev prod)' \"--password[Profile password]:password:\"",
         "  echo custom-profile-ok",
         "}",
         "_openclaw_root_completion() {",
@@ -1051,5 +1023,27 @@ describe("exec shell snapshots", () => {
     );
 
     expect(await run("short; _openclaw_profile")).toBe("alias-ok\ncustom-profile-ok\n");
+  });
+
+  it("blocks zsh snapshots when secret-like text appears outside _arguments option labels", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const cases = [
+      'fn_secret() { echo "--password=hunter2"; }',
+      'fn_secret() { echo "--password=[abc"; }',
+      'fn_secret() { echo "password: x"; }',
+      "fn_secret() { PASSWORD=x; }",
+      'fn_secret() { _arguments -C "--password=[GITHUB_TOKEN=ghp_1234567890]:password:"; }',
+      'fn_secret() { _arguments -C "--password=[desc]:password:(ghp_1234567890)"; }',
+      'fn_secret() { _arguments -C "--password=[desc]:password:hunter2"; }',
+    ];
+    for (const line of cases) {
+      const { home, wrap } = setup(zsh);
+      writeRc(home, ["alias short='echo alias-ok'", line, ""], ".zshrc");
+      expect((await wrap("true")).wrapped).toBe("true");
+    }
   });
 });

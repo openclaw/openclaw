@@ -28,7 +28,6 @@ const SNAPSHOT_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 const SNAPSHOT_CACHE_MAX_ENTRIES = 128;
 const CAPTURE_MARKER = "__OPENCLAW_SHELL_SNAPSHOT_CAPTURE__";
 const ENV_MARKER = "__OPENCLAW_SHELL_SNAPSHOT_ENV__";
-const ZSH_FALLBACK_DONE_MARKER = "__SHELL_SNAPSHOT_ZSH_FALLBACK_DONE__";
 const EXEC_SHELL_SNAPSHOT_ENV = "OPENCLAW_EXEC_SHELL_SNAPSHOT";
 const SNAPSHOT_SHELLS = new Set(["bash", "zsh"]);
 const SNAPSHOT_DISABLE_VALUES = new Set(["0", "false", "no", "off"]);
@@ -47,22 +46,23 @@ const SECRET_SHELL_STATE_PATTERNS = [
   /\b(ghp_|github_pat_|sk-[A-Za-z0-9]|xox[baprs]-|ya29\.|AIza[0-9A-Za-z_-]|AKIA[0-9A-Z]{16})/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ] as const;
-const ZSH_COMPLETION_NAME_PATTERN = /^_openclaw(?:_|$)/;
-const ZSH_GENERATED_COMPLETION_BODY_PATTERN =
-  /^\s*(?:(?:local -a commands\s+)?(?:local -a options\s+)?_arguments\s+(?:-s\s+)?-C\b)/;
+const ZSH_ARGUMENTS_OPTION_SPEC_PATTERN =
+  /(^|(?<=\s))(["'])((?:![^+*]|\*|\+)?(?:\([^)]*\))?)(-[A-Za-z0-9_.-]+)(=?\[(?:\\.|[^\]])*\]:)([^:\n"'\\]+)(:(?:\([^)]*\))?\2)(?=\s|$|;)/g;
 
-// Fallback for zsh profiles where generated completion functions (`_openclaw_*` whose
-// bodies open with optional `local -a commands`/`options` and `_arguments [-s] -C `)
-// contain specs like `--password=` that trip `SECRET_SHELL_STATE_PATTERNS`. Dumps
-// aliases and `${(@kv)functions[@]}` as NUL-separated records in one `builtin print -rN`
-// call only when `_openclaw_root_completion` is loaded; TypeScript reads it only if
-// `main`'s plain capture was rejected by `SECRET_SHELL_STATE_PATTERNS`.
-function buildZshFallbackCaptureCommand(fallbackOutputPath: string): string {
-  return [
-    "if (( ${+functions[_openclaw_root_completion]} )) 2>/dev/null; then",
-    `  ( argv=("\${(@kv)functions[@]}"); \\disable -f builtin command print alias 2>/dev/null || true; argv=("$(\\builtin alias -L 2>/dev/null)" "$@") && builtin print -rN -- "$@" ${shQuote(ZSH_FALLBACK_DONE_MARKER)} ) >| ${shQuote(fallbackOutputPath)} 2>/dev/null || true`,
-    "fi",
-  ].join("\n");
+function neutralizeZshArgumentsOptionLabels(shellState: string): string {
+  return shellState.replace(
+    ZSH_ARGUMENTS_OPTION_SPEC_PATTERN,
+    (
+      _match,
+      leading: string,
+      quote: string,
+      prefix: string,
+      _opt: string,
+      desc: string,
+      _label: string,
+      tail: string,
+    ) => `${leading}${quote}${prefix}opt${desc}arg${tail}`,
+  );
 }
 
 type ShellSnapshotWrapOptions = {
@@ -240,18 +240,6 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
       0o600,
     );
     await output.chmod(0o600);
-    const fallbackOutputPath =
-      shellName === "zsh" ? path.join(directory, "fallback.out") : undefined;
-    await using fallbackOutput = fallbackOutputPath
-      ? await fs.open(
-          fallbackOutputPath,
-          constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-          0o600,
-        )
-      : undefined;
-    if (fallbackOutput) {
-      await fallbackOutput.chmod(0o600);
-    }
     const environmentArgv = [
       process.execPath,
       ...resolveRuntimeWorkerArgv(
@@ -270,16 +258,6 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
       `printf '\\n%s\\n' ${shQuote(ENV_MARKER)}`,
       environmentArgv.map(shQuote).join(" "),
       `} > ${shQuote(captureOutputPath)}`,
-      ...(fallbackOutputPath
-        ? [
-            "case $? in",
-            "  0)",
-            buildZshFallbackCaptureCommand(fallbackOutputPath),
-            "  ;;",
-            "  *) exit $? ;;",
-            "esac",
-          ]
-        : []),
     ].join("\n");
 
     const captureEnv = buildTrustedSnapshotCaptureEnv(opts);
@@ -295,12 +273,7 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
       return null;
     }
     const stdout = await output.readFile("utf8");
-    const plainSnapshot = buildSnapshotFile(stdout, opts.shellPathBaseline, captureEnv.PATH);
-    if (plainSnapshot !== null || !fallbackOutput || !isPlainCaptureRejectedBySecrets(stdout)) {
-      return plainSnapshot;
-    }
-    const fallbackRaw = await fallbackOutput.readFile("utf8");
-    return buildFallbackSnapshotFile(stdout, fallbackRaw, opts.shellPathBaseline, captureEnv.PATH);
+    return buildSnapshotFile(stdout, opts.shellPathBaseline, captureEnv.PATH, shellName);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
@@ -327,10 +300,12 @@ function buildTrustedSnapshotCaptureEnv(
   return env;
 }
 
-function extractPlainShellState(stdout: string): {
-  shellState: string;
-  envRaw: string;
-} | null {
+function buildSnapshotFile(
+  stdout: string,
+  shellPathBaseline?: string,
+  capturePath?: string,
+  shellName?: string,
+): string | null {
   const captureIndex = stdout.indexOf(CAPTURE_MARKER);
   const envIndex = stdout.indexOf(ENV_MARKER);
   if (captureIndex === -1 || envIndex === -1 || envIndex <= captureIndex) {
@@ -343,27 +318,16 @@ function extractPlainShellState(stdout: string): {
     .split(/\r?\n/)
     .filter((line) => !line.includes(CAPTURE_MARKER) && !line.includes(ENV_MARKER))
     .join("\n");
-  return {
-    shellState,
-    envRaw: stdout.slice(envIndex + ENV_MARKER.length).trim(),
-  };
-}
-
-function isPlainCaptureRejectedBySecrets(stdout: string): boolean {
-  const extracted = extractPlainShellState(stdout);
-  return (
-    extracted !== null &&
-    SECRET_SHELL_STATE_PATTERNS.some((pattern) => pattern.test(extracted.shellState))
+  const screenedShellState =
+    shellName === "zsh" ? neutralizeZshArgumentsOptionLabels(shellState) : shellState;
+  if (SECRET_SHELL_STATE_PATTERNS.some((pattern) => pattern.test(screenedShellState))) {
+    return null;
+  }
+  const exports = parseSafeEnvExports(
+    stdout.slice(envIndex + ENV_MARKER.length).trim(),
+    shellPathBaseline,
+    capturePath,
   );
-}
-
-function formatSnapshotFile(
-  shellState: string,
-  envRaw: string,
-  shellPathBaseline?: string,
-  capturePath?: string,
-): string {
-  const exports = parseSafeEnvExports(envRaw, shellPathBaseline, capturePath);
 
   return [
     "# OpenClaw exec shell snapshot. Generated; do not edit.",
@@ -375,79 +339,6 @@ function formatSnapshotFile(
   ]
     .filter((part) => part.trim().length > 0)
     .join("\n");
-}
-
-function buildSnapshotFile(
-  stdout: string,
-  shellPathBaseline?: string,
-  capturePath?: string,
-): string | null {
-  const extracted = extractPlainShellState(stdout);
-  if (!extracted) {
-    return null;
-  }
-  if (SECRET_SHELL_STATE_PATTERNS.some((pattern) => pattern.test(extracted.shellState))) {
-    return null;
-  }
-  return formatSnapshotFile(extracted.shellState, extracted.envRaw, shellPathBaseline, capturePath);
-}
-
-function buildFallbackSnapshotFile(
-  stdout: string,
-  fallbackRaw: string,
-  shellPathBaseline?: string,
-  capturePath?: string,
-): string | null {
-  const extracted = extractPlainShellState(stdout);
-  if (!extracted) {
-    return null;
-  }
-  const records = fallbackRaw.split("\0");
-  if (
-    records.length < 3 ||
-    records[records.length - 1] !== "" ||
-    records[records.length - 2] !== ZSH_FALLBACK_DONE_MARKER
-  ) {
-    return null;
-  }
-  const aliasesText = (records[0] ?? "").trim();
-  const functionRecords = records.slice(1, -2);
-  if (functionRecords.length % 2 !== 0) {
-    return null;
-  }
-
-  let sawRootCompletion = false;
-  const keptFunctions: string[] = [];
-  for (let index = 0; index < functionRecords.length; index += 2) {
-    const name = functionRecords[index];
-    const body = functionRecords[index + 1];
-    if (!name || body === undefined) {
-      return null;
-    }
-    if (name === "_openclaw_root_completion") {
-      sawRootCompletion = true;
-    }
-    const formatted = `${shQuote(name)} () {\n${body}\n}`;
-    if (SECRET_SHELL_STATE_PATTERNS.some((pattern) => pattern.test(formatted))) {
-      if (
-        ZSH_COMPLETION_NAME_PATTERN.test(name) &&
-        ZSH_GENERATED_COMPLETION_BODY_PATTERN.test(body)
-      ) {
-        continue;
-      }
-      return null;
-    }
-    keptFunctions.push(formatted);
-  }
-  if (!sawRootCompletion) {
-    return null;
-  }
-
-  const shellState = [aliasesText, ...keptFunctions].filter(Boolean).join("\n");
-  if (!shellState || SECRET_SHELL_STATE_PATTERNS.some((pattern) => pattern.test(shellState))) {
-    return null;
-  }
-  return formatSnapshotFile(shellState, extracted.envRaw, shellPathBaseline, capturePath);
 }
 
 function parseSafeEnvExports(
