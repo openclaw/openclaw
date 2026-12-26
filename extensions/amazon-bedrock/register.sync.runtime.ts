@@ -34,9 +34,12 @@ import { bedrockMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapte
 import { resolveBedrockOptions, streamSimpleBedrock } from "./stream.runtime.js";
 import {
   isAmazonErgoModel,
+  resolveBackingReasoningReplay,
   resolveBedrockNativeThinkingLevelMap,
   resolveBedrockThinkingProfile,
+  resolveReasoningReplay,
   supportsBedrockNativeMaxEffort,
+  type BedrockReasoningReplay,
 } from "./thinking-policy.js";
 
 type GuardrailConfig = {
@@ -95,6 +98,7 @@ function isBedrockAppInferenceProfile(modelId: string): boolean {
 type BedrockAppProfileTraits = {
   cachePolicy: BedrockPromptCachePolicy | undefined;
   omitTemperature: boolean;
+  reasoningReplay?: BedrockReasoningReplay;
   canonicalModelId?: string;
 };
 
@@ -136,6 +140,7 @@ async function resolveAppProfileTraits(
             : "claude"
           : undefined,
       omitTemperature: modelArns.some((id) => requiresClaudeDefaultSampling({ id })),
+      reasoningReplay: resolveBackingReasoningReplay(modelArns),
     };
     const canonicalModelIds = new Set(
       modelArns.map((arn) => resolveClaudeModelIdentity({ id: arn.split("/").pop() ?? arn })),
@@ -468,6 +473,13 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
               } else if (shouldPatchPayload) {
                 merged.onPayload = patchPayload;
               }
+              const profileOptions = {
+                ...merged,
+                reasoningReplay:
+                  traits.reasoningReplay && traits.reasoningReplay !== "unknown"
+                    ? traits.reasoningReplay
+                    : resolveReasoningReplay(streamModel),
+              };
               return underlying(
                 traits.canonicalModelId
                   ? {
@@ -476,7 +488,7 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
                     }
                   : streamModel,
                 context,
-                merged,
+                profileOptions,
               );
             },
           );

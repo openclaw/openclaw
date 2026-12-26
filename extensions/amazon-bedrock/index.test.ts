@@ -8,6 +8,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bedrockModel,
   checkpoint,
+  replayAssistant,
   runtimeUser,
   wireText,
   wireUser,
@@ -588,6 +589,79 @@ describe("amazon-bedrock provider plugin", () => {
     } as never)?.(descriptor(modelId, { name: "US Claude Fable 5.1" }), {} as Context, {});
     expect(streamed?.params).toEqual({ canonicalModelId: "claude-fable-5-1" });
   });
+
+  const kimi = "moonshotai.kimi-k3.1";
+  const gptOss = "openai.gpt-oss-120b-1:0";
+  const claude = "anthropic.claude-sonnet-4-6";
+  const denied = null;
+  const marker = "reasoning_content";
+  const native = { reasoningContent: { reasoningText: { text: "private notes" } } };
+  const signed = {
+    reasoningContent: { reasoningText: { text: "private notes", signature: "sig" } },
+  };
+  let replayProfileCount = 0;
+  const names = ["Production deployment", "Claude migration backup", "US Claude Fable 5.1"];
+  it.each<[string[] | null, string, string | undefined, unknown[]]>([
+    [[gptOss], "", undefined, []],
+    [["amazon.nova-pro-v1:0"], "", undefined, []],
+    [["deepseek.r1-v1:0"], "", undefined, []],
+    [[kimi, gptOss], "", undefined, []],
+    [[kimi, claude], "", undefined, []],
+    [[kimi], "", undefined, [native]],
+    [[kimi], marker, undefined, [native]],
+    [[claude], "sig", undefined, [signed]],
+    [[claude], "", undefined, [wireText("private notes")]],
+    [[claude], marker, undefined, []],
+    [denied, "", undefined, []],
+    [denied, marker, undefined, []],
+    [denied, "sig", undefined, [signed]],
+    [denied, "", kimi, [native]],
+    [[gptOss], "", kimi, []],
+    [denied, "", "claude-opus-4-8", []],
+    [denied, "sig", "claude-opus-4-8", [signed]],
+  ])(
+    "replays reasoning for backing %j, signature %j, configured %s under any name",
+    async (backing, thinkingSignature, canonicalModelId, expected) => {
+      const provider = await registerWithConfig();
+      for (const name of names) {
+        inferenceProfileGetResults.length = 0;
+        inferenceProfileGetResults.push(
+          backing ? profileTargets(...backing) : { error: new Error("AccessDeniedException") },
+        );
+        const modelId = profileArn(`replay-${replayProfileCount++}`);
+        const model = bedrockModel({ id: modelId, name, params: { canonicalModelId } });
+        let messages: { content?: unknown }[] | undefined;
+        const stream = await provider.wrapStreamFn?.({
+          provider: "amazon-bedrock",
+          modelId,
+          model,
+          streamFn: provider.createStreamFn?.({ model } as never),
+        } as never)?.(
+          model,
+          {
+            messages: [
+              {
+                ...replayAssistant(modelId, [
+                  { type: "thinking", thinking: "private notes", thinkingSignature },
+                  { type: "text", text: "visible" },
+                ]),
+                stopReason: "stop",
+                timestamp: 0,
+              },
+            ],
+          } as never,
+          {
+            onPayload: (payload) => {
+              messages = (payload as { messages: typeof messages }).messages;
+              throw new Error("captured");
+            },
+          },
+        );
+        await stream?.result();
+        expect(messages?.[0]?.content, name).toEqual([...expected, wireText("visible")]);
+      }
+    },
+  );
 
   it("keeps an unparsed profile name out of the fallback identity", async () => {
     inferenceProfileGetResults.push({ error: new Error("AccessDeniedException") });

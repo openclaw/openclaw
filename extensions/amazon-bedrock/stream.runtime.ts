@@ -86,7 +86,9 @@ import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
   isAmazonErgoModel,
   resolveBedrockThinkingProfile,
+  resolveReasoningReplay,
   supportsBedrockNativeMaxEffort,
+  type BedrockReasoningReplay,
 } from "./thinking-policy.js";
 
 type Block = (TextContent | ThinkingContent | ToolCall) & { index?: number };
@@ -372,7 +374,13 @@ function streamBedrock(
       );
       let commandInput = {
         modelId: model.id,
-        messages: convertMessages(context, model, cachePoint, toolConfig !== undefined),
+        messages: convertMessages(
+          context,
+          model,
+          cachePoint,
+          toolConfig !== undefined,
+          options.reasoningReplay ?? resolveReasoningReplay(model),
+        ),
         system: buildBedrockSystemPrompt(context.systemPrompt, cacheRetention, cachePoint),
         inferenceConfig: {
           ...(options.maxTokens !== undefined && { maxTokens: options.maxTokens }),
@@ -759,6 +767,7 @@ function convertMessages(
   model: Model<"bedrock-converse-stream">,
   cachePoint: CachePointBlock | undefined,
   includeToolBlocks: boolean,
+  reasoningReplay: BedrockReasoningReplay,
 ): Message[] {
   const result: Message[] = [];
   let firstVolatileMessageIndex: number | undefined;
@@ -833,27 +842,28 @@ function convertMessages(
                 });
                 break;
               }
-              const thinkingSignature = c.thinkingSignature;
-              const normalizedThinkingSignature = thinkingSignature?.trim();
-              const supportsSignature = isAnthropicClaudeModel(model);
-              const hasNativeThinkingSignature =
-                supportsSignature &&
-                Boolean(normalizedThinkingSignature) &&
-                normalizedThinkingSignature !== "reasoning_content";
-              if (c.thinking.trim().length === 0 && !hasNativeThinkingSignature) {
+              const signature = c.thinkingSignature?.trim();
+              const isCompatibilityMarker = signature === "reasoning_content";
+              const isSigned = Boolean(signature) && !isCompatibilityMarker;
+              if (reasoningReplay === "omit") {
                 continue;
               }
-              if (supportsSignature && normalizedThinkingSignature === "reasoning_content") {
-                continue;
-              }
-              if (hasNativeThinkingSignature) {
+              if (isSigned) {
                 contentBlocks.push({
                   reasoningContent: {
-                    reasoningText: { text: c.thinking, signature: thinkingSignature },
+                    reasoningText: { text: c.thinking, signature: c.thinkingSignature },
                   },
                 });
-              } else {
-                contentBlocks.push({ text: sanitizeSurrogates(c.thinking) });
+                break;
+              }
+              if (c.thinking.trim().length === 0) {
+                continue;
+              }
+              const text = sanitizeSurrogates(c.thinking);
+              if (reasoningReplay === "native") {
+                contentBlocks.push({ reasoningContent: { reasoningText: { text } } });
+              } else if (reasoningReplay === "claude" && !isCompatibilityMarker) {
+                contentBlocks.push({ text });
               }
               break;
             }
