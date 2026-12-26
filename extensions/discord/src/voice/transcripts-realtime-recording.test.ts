@@ -130,7 +130,7 @@ defineDiscordVoiceTests((harness) => {
     );
   });
 
-  it.each(["queued", "unanswered", "ignored"])(
+  it.each(["queued", "unanswered", "ignored"] as const)(
     "orders a reply with a %s previous input",
     async (kind) => {
       const f = await fixture(kind === "ignored" ? "agent-proxy" : "bidi");
@@ -150,6 +150,8 @@ defineDiscordVoiceTests((harness) => {
       });
       const previous = f.streams.get(OWNER);
       const receiving = f.begin(OWNER);
+      const texts = () => f.sink.mock.calls.map(([u]) => u.text);
+      const first = kind === "queued" ? "First question?" : "audio-1-96000";
       try {
         await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
         f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
@@ -163,20 +165,24 @@ defineDiscordVoiceTests((harness) => {
           );
         }
         provider.onTranscript?.("assistant", "Answer.", true);
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 30);
-        });
-        expect(f.sink.mock.calls.map(([u]) => u.text)).not.toContain("Answer.");
+        if (kind === "ignored") {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 30);
+          });
+          expect(texts()).toEqual([first]);
+        } else {
+          await vi.waitFor(() => expect(texts()).toEqual([first, "Answer."]));
+        }
       } finally {
         batch.resolve();
         await f.entry.processingQueue;
       }
-      await vi.waitFor(() =>
-        expect(f.sink.mock.calls.map(([u]) => u.text).slice(-2)).toEqual([
-          kind === "queued" ? "First question?" : "Second question?",
-          "Answer.",
-        ]),
-      );
+      const expected = {
+        queued: [first, "Answer."],
+        unanswered: [first, "Answer.", "Second question?"],
+        ignored: [first, "Second question?", "Answer."],
+      };
+      await vi.waitFor(() => expect(texts()).toEqual(expected[kind]));
     },
   );
 
