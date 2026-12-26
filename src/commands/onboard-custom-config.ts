@@ -9,6 +9,12 @@ import { DEFAULT_PROVIDER, resolveDefaultModelMaxTokens } from "../agents/defaul
 import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selection-normalize.js";
 import { buildModelAliasIndex, modelKey, type ModelRef } from "../agents/model-selection.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
+import {
+  azureResourceAlias,
+  isAzureUrl,
+  normalizeCustomSetupBaseUrl,
+  resolveEndpointProviderId,
+} from "../config/provider-endpoint-identity.js";
 import type { ModelApi } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSecretRef, type SecretInput } from "../config/types.secrets.js";
@@ -65,33 +71,12 @@ export function resolveCustomModelImageInputInference(
   return { supportsImageInput: matchesKnownVision, confidence: knownModel ? "known" : "unknown" };
 }
 
-function isAzureUrl(baseUrl: string, openAiOnly = false): boolean {
-  try {
-    const host = new URL(baseUrl).hostname.toLowerCase();
-    return (
-      host.endsWith(".openai.azure.com") || (!openAiOnly && host.endsWith(".services.ai.azure.com"))
-    );
-  } catch {
-    return false;
-  }
-}
-
 function transformAzureUrl(baseUrl: string, modelId: string): string {
   const normalizedUrl = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
   if (normalizedUrl.includes("/openai/deployments/")) {
     return normalizedUrl;
   }
   return `${normalizedUrl}/openai/deployments/${modelId}`;
-}
-
-function azureResourceAlias(baseUrl: string): string | undefined {
-  const resource =
-    /^(https?:\/\/[^/\\?#]+)(?:\/openai\/(?:v1|deployments\/[A-Za-z0-9][\w.-]*))?([?#].*)?$/.exec(
-      baseUrl,
-    );
-  return resource && isAzureUrl(baseUrl)
-    ? `${resource[1]}/openai/v1${resource[2] ?? ""}`
-    : undefined;
 }
 
 function transformAzureConfigUrl(baseUrl: string): string {
@@ -106,17 +91,6 @@ function transformAzureConfigUrl(baseUrl: string): string {
   const deploymentIdx = normalizedUrl.indexOf("/openai/deployments/");
   const base = deploymentIdx !== -1 ? normalizedUrl.slice(0, deploymentIdx) : normalizedUrl;
   return `${base}/openai/v1`;
-}
-
-function hasSameHost(a: string, b: string): boolean {
-  try {
-    return (
-      normalizeLowercaseStringOrEmpty(new URL(a).hostname) ===
-      normalizeLowercaseStringOrEmpty(new URL(b).hostname)
-    );
-  } catch {
-    return false;
-  }
 }
 
 export type CustomApiCompatibility = "openai" | "openai-responses" | "anthropic";
@@ -380,12 +354,6 @@ function assertValidCustomProviderId(providerId: string | undefined): void {
   }
 }
 
-function normalizeCustomSetupBaseUrl(baseUrl: string): string {
-  const suffix = baseUrl.search(/[?#]/);
-  const pathEnd = suffix < 0 ? baseUrl.length : suffix;
-  return baseUrl.slice(0, pathEnd).replace(/\/+$/, "") + baseUrl.slice(pathEnd);
-}
-
 export function resolveCustomProviderId(params: {
   config: OpenClawConfig;
   baseUrl: string;
@@ -397,51 +365,12 @@ export function resolveCustomProviderId(params: {
   assertValidCustomProviderId(explicitProviderId);
   const requestedId =
     normalizeEndpointId(explicitProviderId || buildEndpointIdFromUrl(baseUrl)) || "custom";
-  const existing = providers[requestedId];
-  if (existing?.baseUrl) {
-    if (
-      normalizeCustomSetupBaseUrl(existing.baseUrl) === baseUrl ||
-      (isAzureUrl(baseUrl) && hasSameHost(existing.baseUrl, baseUrl))
-    ) {
-      return { providerId: requestedId };
-    }
-  } else if (existing || explicitProviderId) {
-    return { providerId: requestedId };
-  }
-  const suffixUrl = azureResourceAlias(baseUrl) ?? baseUrl;
-  const prefix = `${requestedId}-`;
-  let matchingSuffix: bigint | undefined;
-  for (const [id, provider] of Object.entries(providers)) {
-    if (!id.startsWith(prefix) || !provider?.baseUrl) {
-      continue;
-    }
-    const digits = id.slice(prefix.length);
-    if (!/^[1-9]\d*$/.test(digits)) {
-      continue;
-    }
-    const storedUrl = normalizeCustomSetupBaseUrl(provider.baseUrl);
-    if ((azureResourceAlias(storedUrl) ?? storedUrl) !== suffixUrl) {
-      continue;
-    }
-    const suffix = BigInt(digits);
-    if (suffix >= 2n && (matchingSuffix === undefined || suffix < matchingSuffix)) {
-      matchingSuffix = suffix;
-    }
-  }
-  if (matchingSuffix !== undefined) {
-    return {
-      providerId: `${prefix}${matchingSuffix}`,
-      ...(existing ? { providerIdRenamedFrom: requestedId } : {}),
-    };
-  }
-  if (!existing) {
-    return { providerId: requestedId };
-  }
-  let suffix = 2;
-  while (providers[`${prefix}${suffix}`]) {
-    suffix += 1;
-  }
-  return { providerId: `${prefix}${suffix}`, providerIdRenamedFrom: requestedId };
+  return resolveEndpointProviderId({
+    providers,
+    requestedId,
+    baseUrl,
+    explicitProviderId,
+  });
 }
 
 export function resolveCustomProviderNoAuth(params: {

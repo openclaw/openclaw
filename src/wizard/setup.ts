@@ -12,6 +12,7 @@ import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { ConfigMutationConflictError } from "../config/config.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
+import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { preserveGatewaySshRemotePort } from "../gateway/connection-details.js";
 import { resolveGatewayProbeAuthSafeWithSecretInputs } from "../gateway/probe-auth.js";
@@ -88,7 +89,7 @@ async function runSetupWizardOnce(
   let baseConfig: OpenClawConfig = snapshot.valid
     ? (snapshot.runtimeConfig ?? snapshot.config)
     : {};
-  let setupConfigMergeBase = structuredClone(baseConfig);
+  let setupConfigMergeBase = cloneConfigWithResolutionFacts(baseConfig);
   baseConfig = await requireRiskAcknowledgement({ opts, prompter, config: baseConfig });
   const commitSetupConfigFile = async (
     config: OpenClawConfig,
@@ -98,7 +99,7 @@ async function runSetupWizardOnce(
       ...optsLocal,
       mergeBase: setupConfigMergeBase,
     });
-    setupConfigMergeBase = structuredClone(committed.nextConfig);
+    setupConfigMergeBase = cloneConfigWithResolutionFacts(committed.nextConfig);
     return committed;
   };
 

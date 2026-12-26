@@ -1,10 +1,15 @@
+import fs from "node:fs";
+import { setCurrentManifestModelIdNormalizationPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { afterEach, expect, it, vi } from "vitest";
 import { resolvePluginActivationSourceConfig } from "../plugins/activation-source-config.js";
+import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
+import { applyModelDefaults } from "./defaults.js";
 import {
   retainLegacyDefaultAgentId,
   tryGetLegacyDefaultAgentId,
 } from "./legacy.default-agent-owner.js";
+import { materializeRuntimeConfig } from "./materialize.js";
 import {
   createConfigResolutionFacts,
   getConfigResolutionFacts,
@@ -498,4 +503,261 @@ it("does not duplicate or resurrect aliased or whitespace-padded source model ID
   };
   expect(projectSource(removed).models?.providers?.anthropic?.models).toEqual([]);
   expect(projectSource(removed).models?.providers?.fixture?.models).toEqual([]);
+});
+
+it("uses config-scoped model-ID normalization policies when ambient policies are unset", () => {
+  const kimiManifest = JSON.parse(
+    fs.readFileSync(
+      new URL("../../extensions/kimi-coding/openclaw.plugin.json", import.meta.url),
+      "utf8",
+    ),
+  ) as Pick<PluginManifestRecord, "id" | "modelIdNormalization">;
+  const manifestRegistry = { plugins: [kimiManifest as PluginManifestRecord] };
+  setCurrentManifestModelIdNormalizationPolicies(undefined);
+
+  const source: OpenClawConfig = {
+    models: {
+      providers: {
+        kimi: {
+          baseUrl: "https://api.kimi.com/coding/",
+          api: "anthropic-messages",
+          models: [{ id: "k2p5", name: "Kimi" } as ModelDefinitionConfig],
+        },
+      },
+    },
+  };
+  const runtime = materializeRuntimeConfig(structuredClone(source), { manifestRegistry });
+  const kimiRuntime = runtime.models!.providers!.kimi!;
+  expect(kimiRuntime.models.map((row) => row.id)).toEqual(["kimi-for-coding"]);
+  setSnapshot(runtime, source);
+
+  const removed: OpenClawConfig = {
+    ...structuredClone(runtime),
+    models: {
+      ...runtime.models,
+      providers: {
+        kimi: {
+          ...kimiRuntime,
+          models: [],
+        },
+      },
+    },
+  };
+  expect(projectSource(removed).models?.providers?.kimi?.models).toEqual([]);
+
+  const added: OpenClawConfig = {
+    ...structuredClone(runtime),
+    models: {
+      ...runtime.models,
+      providers: {
+        kimi: {
+          ...kimiRuntime,
+          models: [...kimiRuntime.models, modelRow("setup-added")],
+        },
+      },
+    },
+  };
+  expect(projectSource(added).models?.providers?.kimi?.models).toEqual([
+    { id: "k2p5", name: "Kimi" },
+    modelRow("setup-added"),
+  ]);
+});
+
+it("preserves merged fields from repeated authored model rows for retained and appended models", () => {
+  const source: OpenClawConfig = {
+    models: {
+      providers: {
+        anthropic: {
+          baseUrl: "https://api.anthropic.com",
+          api: "anthropic-messages",
+          models: [
+            { id: "sonnet", name: "Sonnet", input: ["text", "image"] } as ModelDefinitionConfig,
+            {
+              id: "sonnet",
+              name: "Sonnet",
+              baseUrl: "https://model-override.invalid/v1",
+            } as ModelDefinitionConfig,
+          ],
+        },
+      },
+    },
+  };
+  const runtime = applyModelDefaults(structuredClone(source), {
+    manifestRegistry: { plugins: [] },
+  });
+  const anthropicRuntime = runtime.models!.providers!.anthropic!;
+  const anthropicSource = source.models!.providers!.anthropic!;
+  const candidate: OpenClawConfig = {
+    ...structuredClone(runtime),
+    models: {
+      ...runtime.models,
+      providers: {
+        anthropic: {
+          ...anthropicRuntime,
+          models: [...anthropicRuntime.models, modelRow("claude-opus-5-6")],
+        },
+      },
+    },
+  };
+
+  // Simulate an unrelated concurrent writer adding complementary repeated rows for local-only.
+  const current: OpenClawConfig = {
+    ...structuredClone(source),
+    models: {
+      providers: {
+        anthropic: {
+          ...anthropicSource,
+          models: [
+            ...anthropicSource.models,
+            {
+              id: "local-only",
+              name: "Local Only",
+              input: ["text", "image"],
+            } as ModelDefinitionConfig,
+            {
+              id: "local-only",
+              name: "Local Only",
+              baseUrl: "https://local-override.invalid/v1",
+            } as ModelDefinitionConfig,
+          ],
+        },
+      },
+    },
+  };
+
+  const projected = projectSetupConfigChanges(current, runtime, candidate);
+  expect(projected.models?.providers?.anthropic?.models).toEqual([
+    {
+      id: "sonnet",
+      name: "Sonnet",
+      input: ["text", "image"],
+      baseUrl: "https://model-override.invalid/v1",
+    },
+    modelRow("claude-opus-5-6"),
+    {
+      id: "local-only",
+      name: "Local Only",
+      input: ["text", "image"],
+      baseUrl: "https://local-override.invalid/v1",
+    },
+  ]);
+});
+
+it("separates concurrently created providers with distinct endpoints and reuses matching endpoints", () => {
+  const localOnly = modelRow("local-only");
+  const setupAdded = modelRow("setup-added");
+  const existingWizard = modelRow("existing-wizard");
+
+  // Case 1: Distinct endpoints -> keep saved provider intact and suffix the wizard provider + refs.
+  const currentDistinct: OpenClawConfig = {
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: "https://saved.invalid/v1",
+          api: "openai-completions",
+          models: [localOnly],
+        },
+      },
+    },
+  };
+  const baseEmpty: OpenClawConfig = { gateway: { mode: "local" } };
+  const candidateDistinct: OpenClawConfig = {
+    gateway: { mode: "local" },
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: "https://wizard.invalid/v1",
+          api: "openai-completions",
+          models: [setupAdded],
+        },
+      },
+    },
+    agents: {
+      defaults: {
+        model: { primary: "fixture/setup-added" },
+        models: { "fixture/setup-added": { alias: "wiz" } },
+      },
+    },
+  };
+
+  const projectedDistinct = projectSetupConfigChanges(
+    currentDistinct,
+    baseEmpty,
+    candidateDistinct,
+  );
+  expect(projectedDistinct.models?.providers?.fixture).toEqual({
+    baseUrl: "https://saved.invalid/v1",
+    api: "openai-completions",
+    models: [localOnly],
+  });
+  expect(projectedDistinct.models?.providers?.["fixture-2"]).toEqual({
+    baseUrl: "https://wizard.invalid/v1",
+    api: "openai-completions",
+    models: [setupAdded],
+  });
+  expect(projectedDistinct.agents?.defaults?.model).toEqual({
+    primary: "fixture-2/setup-added",
+  });
+  expect(projectedDistinct.agents?.defaults?.models).toEqual({
+    "fixture-2/setup-added": { alias: "wiz" },
+  });
+
+  // Case 2: Existing suffixed provider with matching normalized endpoint -> reuse fixture-2 and merge models.
+  const currentWithMatchingSuffix: OpenClawConfig = {
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: "https://saved.invalid/v1",
+          api: "openai-completions",
+          models: [localOnly],
+        },
+        "fixture-2": {
+          baseUrl: "https://wizard.invalid/v1/",
+          api: "openai-completions",
+          models: [existingWizard],
+        },
+      },
+    },
+  };
+  const projectedReuseSuffix = projectSetupConfigChanges(
+    currentWithMatchingSuffix,
+    baseEmpty,
+    candidateDistinct,
+  );
+  expect(projectedReuseSuffix.models?.providers?.fixture?.models).toEqual([localOnly]);
+  expect(projectedReuseSuffix.models?.providers?.["fixture-2"]).toEqual({
+    baseUrl: "https://wizard.invalid/v1",
+    api: "openai-completions",
+    models: [setupAdded, existingWizard],
+  });
+  expect(projectedReuseSuffix.agents?.defaults?.model).toEqual({
+    primary: "fixture-2/setup-added",
+  });
+
+  // Case 3: Same normalized endpoint (trailing slash difference) -> reuse fixture and merge models.
+  const currentSameEndpoint: OpenClawConfig = {
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: "https://wizard.invalid/v1/",
+          api: "openai-completions",
+          models: [localOnly],
+        },
+      },
+    },
+  };
+  const projectedSame = projectSetupConfigChanges(
+    currentSameEndpoint,
+    baseEmpty,
+    candidateDistinct,
+  );
+  expect(projectedSame.models?.providers?.["fixture-2"]).toBeUndefined();
+  expect(projectedSame.models?.providers?.fixture).toEqual({
+    baseUrl: "https://wizard.invalid/v1",
+    api: "openai-completions",
+    models: [setupAdded, localOnly],
+  });
+  expect(projectedSame.agents?.defaults?.model).toEqual({
+    primary: "fixture/setup-added",
+  });
 });
