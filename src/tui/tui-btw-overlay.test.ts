@@ -4,6 +4,7 @@ import { copyToClipboard } from "../infra/clipboard.js";
 import { BtwOverlay } from "./components/btw-overlay.js";
 import { createBtwPresenter } from "./tui-btw-overlay.js";
 import { createTuiCommandHandlersHarness } from "./tui-command-handlers-test-support.js";
+import { createTuiEventHandlersHarness } from "./tui-event-handlers-test-support.js";
 import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
 
 vi.mock("../infra/clipboard.js", async (importOriginal) => ({
@@ -23,6 +24,14 @@ function setup(screenReader = true) {
     closeOverlay,
   });
   return { presenter, openOverlay, closeOverlay, chatLog };
+}
+
+function deliverSideEvents(presenter: ReturnType<typeof createBtwPresenter>, text: string) {
+  const h = createTuiEventHandlersHarness();
+  h.btw.showResult.mockImplementation(presenter.showResult);
+  const event = { kind: "btw", question: " q ", runId: "r", sessionKey: h.state.currentSessionKey };
+  h.handleBtwEvent({ ...event, text: " \n\t" });
+  h.handleBtwEvent({ ...event, text });
 }
 
 const answer = { question: "q", text: "answer" };
@@ -111,7 +120,7 @@ describe("side question presentation", () => {
     vi.mocked(copyToClipboard).mockClear();
     try {
       const { presenter, openOverlay } = setup();
-      presenter.showResult(answer);
+      deliverSideEvents(presenter, "  \x1b[31mשלום\x1b[0m\n  x\t\n");
       presenter.openNext();
       const overlay = openOverlay.mock.calls[0]?.[0];
       if (!(overlay instanceof BtwOverlay)) {
@@ -127,7 +136,7 @@ describe("side question presentation", () => {
         await vi.waitFor(() =>
           expect(overlay.render(100)).toContain(`${CURSOR_MARKER}Copied to clipboard.`),
         );
-        expect(copyToClipboard).toHaveBeenCalledExactlyOnceWith(answer.text);
+        expect(copyToClipboard).toHaveBeenCalledExactlyOnceWith("  שלום\n  x\t\n");
       } else {
         expect(overlay.render(100)).toContain(`${CURSOR_MARKER}${hint}`);
         expect(copyToClipboard).not.toHaveBeenCalled();
@@ -140,7 +149,7 @@ describe("side question presentation", () => {
   it("keeps the inline card and silent sends outside screen reader mode", () => {
     const { presenter, openOverlay, chatLog } = setup(false);
     presenter.noteRunId("r");
-    presenter.showResult({ ...answer, runId: "r" });
+    deliverSideEvents(presenter, "  answer\t\n");
     presenter.forgetRunId("r", "empty");
     expect(presenter.openNext()).toBe(false);
     presenter.clear();

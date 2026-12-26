@@ -1,14 +1,28 @@
-import { Input, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { Input, sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 export function renderScreenReaderOption(
   width: number,
   selected: boolean,
+  position: number,
   label: string,
   description?: string,
 ): string {
-  const row = (selected ? "→ " : "  ") + label;
-  const detail = truncateToWidth(description ?? "", width - visibleWidth(row) - 2, "");
-  return visibleWidth(detail) > 0 ? `${row}, ${detail}` : truncateToWidth(row, width, "");
+  const prefix = selected ? "→ " : "  ";
+  const room = width - 2;
+  const labelWidth = visibleWidth(label);
+  if (labelWidth > room) {
+    const number = `${position}. `;
+    const keep = room - number.length - 1;
+    if (keep < 2) {
+      return truncateToWidth(prefix + String(position), width, "");
+    }
+    const tail = Math.floor(keep / 2);
+    const head = sliceByColumn(label, 0, keep - tail, true);
+    return `${prefix}${number}${head}…${sliceByColumn(label, labelWidth - tail, Infinity)}`;
+  }
+  const row = prefix + label;
+  const detail = truncateToWidth(description ?? "", room - labelWidth - 2, "");
+  return visibleWidth(detail) > 0 ? `${row}, ${detail}` : row;
 }
 
 export class SelectListInput {

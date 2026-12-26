@@ -181,10 +181,19 @@ describe("tui command handlers", () => {
       "  local/team-shared-model-b, Tea",
       "  local/短, 東京",
     ]);
+    expect(rows(80)).toContain("  |local/team-shared-model-a, Team Shared Model A");
+    expect(rows(28)).toContain("  |local/team-shared-model-a");
+    expect(rows(26).slice(-3)).toEqual([
+      "  |1. local/team…ed-model-a",
+      "  2. local/team…ed-model-b",
+      "  local/短, 東京",
+    ]);
+    expect(rows(3).slice(-3)).toEqual(["  |1", "  2", "  3"]);
     expect(rows(15)).toContain("  local/短, 東");
     expect(rows(13)).toContain("  local/短");
     view.handleInput("\x1b[B");
     expect(rows(32)).toContain("  |local/team-shared-model-b, Tea");
+    expect(rows(26)).toContain("  |2. local/team…ed-model-b");
     view.handleInput("\r");
     await flushAsyncSelect();
     expect(h.patchSession).toHaveBeenCalledExactlyOnceWith({

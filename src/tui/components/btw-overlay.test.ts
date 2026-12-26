@@ -153,14 +153,6 @@ describe("BtwOverlay", () => {
     expect(close).toHaveBeenCalledTimes(2);
   });
 
-  it("copies whitespace and RTL text without terminal controls or display isolation", async () => {
-    const { overlay, copy, requestRender } = make(undefined, false, "  \x1b[31mשלום\x1b[0m\n  x\n");
-    overlay.handleInput("c");
-    await vi.waitFor(() => expect(requestRender).toHaveBeenCalledTimes(1));
-    expect(copy).toHaveBeenCalledExactlyOnceWith("  שלום\n  x\n");
-    expect(cursorRow(overlay)).toBe("Copied to clipboard.");
-  });
-
   it("reports a failed copy at the cursor", async () => {
     const { overlay, requestRender } = make(vi.fn(async () => false));
     overlay.handleInput("c");

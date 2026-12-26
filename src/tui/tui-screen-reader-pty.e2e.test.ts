@@ -107,6 +107,40 @@ it(
 );
 
 it(
+  "clips long model IDs before descriptions in a 28-column picker",
+  { timeout: 40_000 },
+  async ({ signal }) => {
+    const fixture = await startTuiFixture({
+      screenReader: true,
+      env: {
+        OPENCLAW_TUI_PTY_COLS: "28",
+        OPENCLAW_TUI_PTY_PICKER_MODEL_VALUE: "fixture-provider/x",
+        OPENCLAW_TUI_PTY_PICKER_MODEL_NAME: "A long description",
+      },
+    });
+    try {
+      await fixture.run.waitForOutput("local ready", 20_000);
+      await fixture.run.write("/models\r", { delay: false });
+      const rows = await waitForSynchronizedFrameRows(
+        fixture.run,
+        (frame) => frame.some((row) => row.includes("fixture-provider/x, A long")),
+        20_000,
+      );
+      expect(rows.map((row) => row.trim())).toContain("1. fixture-pro…xture-model");
+      await fixture.run.write("\x1b[B\r", { delay: false });
+      await fixture.waitForLogEntry(
+        (entry) =>
+          entry.method === "patchSession" &&
+          objectFieldEquals(entry, "model", "fixture-provider/x"),
+        signal,
+      );
+    } finally {
+      await fixture.cleanup();
+    }
+  },
+);
+
+it(
   "draws picker rows over whole chat rows so earlier messages are not read with the options",
   {
     timeout: 90_000,

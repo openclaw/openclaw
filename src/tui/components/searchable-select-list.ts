@@ -225,7 +225,9 @@ export class SearchableSelectList extends SelectListInput implements Component, 
 
       const description = sanitizeRenderableLine(item.description ?? "", this.screenReader);
       if (this.screenReader) {
-        lines.push(renderScreenReaderOption(safeWidth, isSelected, displayValue, description));
+        lines.push(
+          renderScreenReaderOption(safeWidth, isSelected, i + 1, displayValue, description),
+        );
         continue;
       }
       if (description && safeWidth > SearchableSelectList.DESCRIPTION_LAYOUT_MIN_WIDTH) {

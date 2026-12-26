@@ -166,7 +166,7 @@ export function createBtwPresenter(deps: {
     },
     showResult({ runId, ...params }: BtwResult) {
       if (!deps.screenReader) {
-        deps.chatLog.showBtw(params);
+        deps.chatLog.showBtw({ ...params, text: params.text.trim() });
         return;
       }
       if (runId) {

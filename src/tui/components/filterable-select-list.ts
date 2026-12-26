@@ -96,8 +96,14 @@ export class FilterableSelectList extends SelectListInput implements Component, 
       this.windowStart = start;
       rows = this.visibleItems
         .slice(start, start + size)
-        .map((item) =>
-          renderScreenReaderOption(safeWidth, item === selected, item.label, item.description),
+        .map((item, offset) =>
+          renderScreenReaderOption(
+            safeWidth,
+            item === selected,
+            start + offset + 1,
+            item.label,
+            item.description,
+          ),
         );
     } else {
       rows = this.selectList?.render(safeWidth) ?? [this.theme.noMatch("Loading sessions...")];

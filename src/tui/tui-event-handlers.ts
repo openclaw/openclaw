@@ -636,11 +636,11 @@ export function createEventHandlers(context: EventHandlerContext) {
     ) {
       return;
     }
-    const [question, text] = [evt.question.trim(), evt.text.trim()];
-    if (!question || !text) {
+    const question = evt.question.trim();
+    if (!question || !evt.text.trim()) {
       return;
     }
-    btw.showResult({ question, text, isError: evt.isError, runId: evt.runId });
+    btw.showResult({ question, text: evt.text, isError: evt.isError, runId: evt.runId });
     tui.requestRender();
   });
 
