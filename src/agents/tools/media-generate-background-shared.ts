@@ -337,18 +337,14 @@ async function createMediaGenerationTaskRun(
       requesterSessionKey: sessionKey,
       requesterAgentId: params.requesterAgentId,
       requesterOrigin,
-      requesterToolCaller:
+      steeringOrigin:
         params.toolName === "image_generate" &&
         input?.kind === "external_user" &&
         caller?.sessionKey === canonicalKey &&
         caller.agentId === agentId &&
         caller.requesterOrigin?.sessionKey === canonicalKey &&
         resolveGatewayToolCallerSteerEligible(caller)
-          ? {
-              agentId: caller.agentId,
-              sessionKey: canonicalKey,
-              requesterOrigin: caller.requesterOrigin,
-            }
+          ? caller.requesterOrigin
           : undefined,
       requestedThreadOrigin,
       detach,

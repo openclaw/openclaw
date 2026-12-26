@@ -93,8 +93,8 @@ export function captureReplyToolAuthorityContinuation({
     caller.caller.sessionKey?.trim() === snapshot.run.sessionKey?.trim()
       ? caller
       : undefined;
-  const isRequesterCompletion = isRequesterCompletionTurn(snapshot);
-  if (continuation && isRequesterCompletion && (snapshot.disableTools || snapshot.toolsAllow)) {
+  const isSubagentCompletion = isSubagentCompletionTurn(snapshot);
+  if (continuation && isSubagentCompletion && (snapshot.disableTools || snapshot.toolsAllow)) {
     throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
   }
   const incomingProfile = continuation && readTransferredRequesterProfile(continuation.caller);
@@ -159,7 +159,7 @@ export function captureReplyToolAuthorityContinuation({
     ingressChannel &&
     !snapshot.disableTools &&
     !snapshot.run.scheduledToolPolicy &&
-    (isRequesterCompletion || (Boolean(wakeRequesterOrigin) && wakeSteerEligible === true)) &&
+    (isSubagentCompletion || (Boolean(wakeRequesterOrigin) && wakeSteerEligible === true)) &&
     isSameReplyToolAuthorityConversation(
       origin
         ? {
@@ -246,7 +246,7 @@ export function projectReplyToolAuthorityInput(
     participant &&
     !("requesterOrigin" in participant) &&
     participant.allowCollaborativeSteering &&
-    !isRequesterCompletionTurn(snapshot) &&
+    !isSubagentCompletionTurn(snapshot) &&
     !hasWakeRequesterOrigin &&
     requesterPrincipalKey &&
     incomingRequester &&
@@ -499,13 +499,11 @@ export function inboundRequesterRestrictsTools(params: {
   );
 }
 
-function isRequesterCompletionTurn(snapshot: ReplyToolAuthorityInput): boolean {
+function isSubagentCompletionTurn(snapshot: ReplyToolAuthorityInput): boolean {
   const provenance = snapshot.run.inputProvenance;
   return (
     provenance?.kind === "inter_session" &&
-    (provenance.sourceTool === "subagent_announce" ||
-      provenance.sourceTool === "subagent_settle" ||
-      (provenance.sourceTool === "image_generate" && Boolean(snapshot.run.requesterOrigin)))
+    (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
   );
 }
 

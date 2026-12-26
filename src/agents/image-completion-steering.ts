@@ -1,0 +1,32 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { InputProvenance } from "../sessions/input-provenance.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { RequesterOrigin } from "./requester-origin.js";
+
+type ImageSteering = { origin: RequesterOrigin; sourceSessionKey: string; sessionId: string };
+const storage = resolveGlobalSingleton(
+  Symbol.for("openclaw.imageCompletionSteering"),
+  () => new AsyncLocalStorage<ImageSteering>(),
+);
+
+export function withImageCompletionSteering<T>(scope: ImageSteering, run: () => T): T {
+  return storage.run(scope, run);
+}
+
+export function imageCompletionSteeringOrigin(run: {
+  sessionKey?: string;
+  sessionId: string;
+  inputProvenance?: InputProvenance;
+}) {
+  const input = run.inputProvenance;
+  if (input?.kind !== "inter_session" || input.sourceTool !== "image_generate") {
+    return undefined;
+  }
+  const scope = storage.getStore();
+  return scope &&
+    scope.sourceSessionKey === input.sourceSessionKey &&
+    scope.sessionId === run.sessionId &&
+    scope.origin.sessionKey === run.sessionKey
+    ? scope.origin
+    : undefined;
+}

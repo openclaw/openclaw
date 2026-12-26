@@ -1,6 +1,5 @@
 import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import type { AgentRunRequest } from "../../../gateway/server-methods/agent-request-types.js";
-import type { TrustedAgentToolCaller } from "../../../gateway/server-methods/client-types.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
@@ -50,7 +49,6 @@ export type SubagentAnnounceDirectParams = {
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterCwd?: string;
-  requesterToolCaller?: TrustedAgentToolCaller;
   targetRequesterSessionKey: string;
   triggerMessage: string;
   internalEvents?: AgentInternalEvent[];
