@@ -1676,7 +1676,9 @@ describe("cron webhook optional output", () => {
       const event = sendCronWebhook.mock.calls[0]?.[0].event;
       expect(event).toMatchObject({
         triggerFired: true,
-        failureGuidance: expect.stringMatching(/trigger ran.*did not start.*repeat/i),
+        failureGuidance: expect.stringMatching(
+          /trigger ran.*did not start.*may have made changes.*not retried.*repeat/i,
+        ),
       });
       expect(sendCronFailureAlert).toHaveBeenCalledTimes(shared ? 0 : 1);
       if (!shared) {

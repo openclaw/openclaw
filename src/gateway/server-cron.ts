@@ -411,8 +411,16 @@ export function buildGatewayCronService(params: {
       });
       return { ...result, ...completion };
     },
-    sendCronWebhook: async ({ job, event, abortSignal, onDeliveryState, assertCurrent }) => {
+    sendCronWebhook: async ({
+      job,
+      event,
+      abortSignal,
+      onDeliveryState,
+      assertCurrent,
+      readFailureGuidance,
+    }) => {
       return await sendGatewayCronWebhook({
+        readFailureGuidance,
         job,
         event,
         abortSignal,

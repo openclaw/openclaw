@@ -96,3 +96,38 @@ it.each([
     expect(mocks.fetchWithSsrFGuard).toHaveBeenCalledOnce();
   },
 );
+
+it("refreshes timeout guidance after a refused connection", async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  const bodies: string[] = [];
+  try {
+    mocks.fetchWithSsrFGuard.mockImplementation(async (request) => {
+      if (typeof request.init?.body !== "string") {
+        throw new Error("Expected a JSON body");
+      }
+      bodies.push(request.init.body);
+      if (bodies.length === 2) {
+        controller.abort();
+      }
+      throw Object.assign(new Error("connect ECONNREFUSED"), {
+        code: "ECONNREFUSED",
+        syscall: "connect",
+      });
+    });
+    const sending = sendWebhook({
+      event: { jobId: "test", action: "finished", status: "error", error: "timeout" },
+      abortSignal: controller.signal,
+      readFailureGuidance: () => (bodies.length ? "Possible changes" : undefined),
+    });
+    await vi.advanceTimersByTimeAsync(6000);
+    await sending;
+    expect(bodies).toEqual([
+      expect.not.stringContaining("Possible changes"),
+      expect.stringContaining("Possible changes"),
+    ]);
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+  }
+});

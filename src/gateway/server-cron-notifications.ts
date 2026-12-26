@@ -427,6 +427,7 @@ async function postCronWebhook(params: {
 }
 
 export async function sendGatewayCronWebhook(params: {
+  readFailureGuidance?: () => string | undefined;
   event: CronEvent;
   job: CronJob;
   abortSignal?: AbortSignal;
@@ -458,7 +459,12 @@ export async function sendGatewayCronWebhook(params: {
           webhookUrl,
           webhookToken: normalizeOptionalString(params.webhookToken),
           ssrfPolicy: params.ssrfPolicy,
-          payload: buildCronFinishedWebhookPayload(event, params.job),
+          payload: buildCronFinishedWebhookPayload(
+            params.readFailureGuidance
+              ? { ...event, failureGuidance: params.readFailureGuidance() }
+              : event,
+            params.job,
+          ),
           signal: params.abortSignal,
           deadlineAtMs: params.deadlineAtMs,
           onDeliveryState: publish,

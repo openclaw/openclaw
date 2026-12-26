@@ -157,7 +157,12 @@ async function deliverPrimaryWebhook(
     await deliveryAttemptFence?.beforeAttempt();
     deliveryAttemptFence?.assertCurrent();
     webhookAdapterEntered = true;
+    const readFailureGuidance = () =>
+      cronFailureGuidance(
+        effectsReported?.() ? { ...result, hadPotentialSideEffects: true } : result,
+      );
     const outcome = await state.deps.sendCronWebhook({
+      ...(result.status === "error" ? { readFailureGuidance } : {}),
       assertCurrent: deliveryAttemptFence?.assertCurrent,
       job,
       abortSignal,
@@ -176,9 +181,7 @@ async function deliverPrimaryWebhook(
         ...(result.triggerEval ? { triggerFired: result.triggerEval.fired } : {}),
         ...(result.status === "error"
           ? {
-              failureGuidance: cronFailureGuidance(
-                effectsReported?.() ? { ...result, hadPotentialSideEffects: true } : result,
-              ),
+              failureGuidance: readFailureGuidance(),
             }
           : {}),
         error: result.error,

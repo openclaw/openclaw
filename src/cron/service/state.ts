@@ -297,6 +297,7 @@ export type CronServiceDeps = {
       }
   >;
   sendCronWebhook?: (params: {
+    readFailureGuidance?: () => string | undefined;
     job: CronJob;
     event: CronEvent;
     abortSignal: AbortSignal;
