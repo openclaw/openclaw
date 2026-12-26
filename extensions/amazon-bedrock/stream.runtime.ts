@@ -85,6 +85,7 @@ import {
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
   isAmazonErgoModel,
+  isBedrockOpenAiGptModel,
   resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
@@ -815,22 +816,17 @@ function convertMessages(
               break;
             case "thinking": {
               if (c.redacted) {
-                if (!isAnthropicClaudeModel(model)) {
+                const isClaude = isAnthropicClaudeModel(model);
+                if (!isClaude && !isBedrockOpenAiGptModel(model)) {
                   continue;
                 }
-                if (!c.thinkingSignature) {
-                  throw new Error(
-                    "Bedrock redacted reasoning block is missing its opaque signature",
-                  );
+                const redactedContent = isClaude
+                  ? decodeBedrockOpaqueReasoning(c.thinkingSignature)
+                  : tryDecodeBedrockOpaqueReasoning(c.thinkingSignature);
+                if (redactedContent === undefined) {
+                  continue;
                 }
-                contentBlocks.push({
-                  reasoningContent: {
-                    redactedContent: decodeBedrockBase64(
-                      c.thinkingSignature,
-                      "Bedrock redacted reasoning block has a malformed opaque signature",
-                    ),
-                  },
-                });
+                contentBlocks.push({ reasoningContent: { redactedContent } });
                 break;
               }
               const thinkingSignature = c.thinkingSignature;
@@ -1089,10 +1085,32 @@ function decodeBedrockBase64(data: string, errorMessage: string): Uint8Array {
   if (!canonicalBase64) {
     throw new Error(errorMessage);
   }
+  return bedrockBase64Bytes(canonicalBase64);
+}
+
+function bedrockBase64Bytes(canonicalBase64: string): Uint8Array {
   const binaryString = atob(canonicalBase64);
   const bytes = new Uint8Array(binaryString.length);
   for (let i = 0; i < binaryString.length; i++) {
     bytes[i] = binaryString.charCodeAt(i);
   }
   return bytes;
+}
+
+function decodeBedrockOpaqueReasoning(thinkingSignature: string | undefined): Uint8Array {
+  if (!thinkingSignature) {
+    throw new Error("Bedrock redacted reasoning block is missing its opaque signature");
+  }
+  return decodeBedrockBase64(
+    thinkingSignature,
+    "Bedrock redacted reasoning block has a malformed opaque signature",
+  );
+}
+
+function tryDecodeBedrockOpaqueReasoning(thinkingSignature: unknown): Uint8Array | undefined {
+  if (typeof thinkingSignature !== "string" || thinkingSignature.length === 0) {
+    return undefined;
+  }
+  const canonicalBase64 = canonicalizeBase64(thinkingSignature);
+  return canonicalBase64 ? bedrockBase64Bytes(canonicalBase64) : undefined;
 }

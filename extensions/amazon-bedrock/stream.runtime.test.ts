@@ -1,4 +1,3 @@
-import { crc32 } from "node:zlib";
 import {
   BedrockRuntimeClient,
   CacheTTL,
@@ -19,6 +18,7 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BedrockOptions } from "./bedrock-options.js";
 import {
+  bedrockEvent,
   bedrockModel,
   capturePayload,
   checkpoint,
@@ -511,6 +511,211 @@ describe("Bedrock reasoning replay", () => {
     ]);
   });
 
+  it("preserves and replays OpenAI GPT redacted reasoning on Bedrock", async () => {
+    const opaqueReasoning = Uint8Array.from([0xde, 0xad, 0xbe, 0xef]);
+    const model = bedrockModel({ id: "us.openai.gpt-6.2-sol", name: "GPT-6.2 Sol" });
+    mockStream([
+      startEvent,
+      {
+        contentBlockDelta: {
+          contentBlockIndex: 0,
+          delta: { reasoningContent: { redactedContent: opaqueReasoning } },
+        },
+      },
+      { contentBlockStop: { contentBlockIndex: 0 } },
+      { contentBlockDelta: { contentBlockIndex: 1, delta: { text: "K-45" } } },
+      { contentBlockStop: { contentBlockIndex: 1 } },
+      stopEvent,
+    ]);
+
+    const result = await streamBedrockForTest(model, userContext("Think privately")).result();
+
+    expect(result.content).toEqual([
+      {
+        type: "thinking",
+        thinking: "[Reasoning redacted]",
+        thinkingSignature: "3q2+7w==",
+        redacted: true,
+      },
+      { type: "text", text: "K-45" },
+    ]);
+
+    const replay = await captureMessages(model, {
+      messages: [result, { role: "user", content: "Continue", timestamp: 1 }],
+    });
+    expect(replay[0]?.content).toEqual([
+      { reasoningContent: { redactedContent: opaqueReasoning } },
+      { text: "K-45" },
+    ]);
+  });
+
+  it.each([
+    "us.openai.gpt-6.2-sol",
+    "eu.openai.gpt-6.1-sol-v1:0",
+    "global.openai.gpt-5.6-sol",
+    "openai.gpt-6-luna",
+  ])("recognizes %s as a Bedrock OpenAI GPT model for reasoning replay", async (id) => {
+    const messages = await captureMessages(bedrockModel({ id, name: id }), {
+      messages: [
+        replayAssistant(id, [
+          {
+            type: "thinking",
+            thinking: "[Reasoning redacted]",
+            thinkingSignature: "3q2+7w==",
+            redacted: true,
+          },
+        ]),
+      ],
+    } as never);
+    expect(messages[0]?.content).toEqual([
+      { reasoningContent: { redactedContent: Uint8Array.from([0xde, 0xad, 0xbe, 0xef]) } },
+    ]);
+  });
+
+  it("uses the declared backing model to replay redacted reasoning for an opaque deployment", async () => {
+    const model = bedrockModel({
+      id: "opaque-gpt-deployment",
+      name: "Production deployment",
+      params: { canonicalModelId: "openai.gpt-6.2-sol" },
+    });
+    const messages = await captureMessages(model, {
+      messages: [
+        replayAssistant("opaque-gpt-deployment", [
+          {
+            type: "thinking",
+            thinking: "[Reasoning redacted]",
+            thinkingSignature: "3q2+7w==",
+            redacted: true,
+          },
+        ]),
+      ],
+    } as never);
+    expect(messages[0]?.content).toEqual([
+      { reasoningContent: { redactedContent: Uint8Array.from([0xde, 0xad, 0xbe, 0xef]) } },
+    ]);
+  });
+
+  it.each([
+    undefined,
+    "",
+    "  ",
+    "!!!not-base64!!!",
+    "3q2+7w=",
+    "3q2+7x==",
+    ["AQID"],
+    { base64: "AQID" },
+    42,
+    true,
+  ])(
+    "skips an unusable GPT redacted reasoning block (%j) and keeps the rest of the saved turn",
+    async (thinkingSignature) => {
+      const messages = await captureMessages(
+        bedrockModel({ id: "us.openai.gpt-6.2-sol", name: "GPT-6.2 Sol" }),
+        {
+          messages: [
+            replayAssistant("us.openai.gpt-6.2-sol", [
+              {
+                type: "thinking",
+                thinking: "[Reasoning redacted]",
+                thinkingSignature,
+                redacted: true,
+              },
+              { type: "text", text: "Part 1 done, calling shell" },
+              {
+                type: "toolCall",
+                id: "call_1",
+                name: "shell",
+                arguments: { cmd: "echo K-45" },
+              },
+            ]),
+            toolResult("call_1", [{ type: "text", text: "K-45" }], "shell"),
+            { role: "user", content: "Report N and the command output", timestamp: 2 },
+          ],
+          tools: [
+            {
+              name: "shell",
+              description: "Run a shell command",
+              parameters: { type: "object", properties: { cmd: { type: "string" } } },
+            },
+          ],
+        } as never,
+      );
+      expect(messages[0]?.content).toEqual([
+        { text: "Part 1 done, calling shell" },
+        { toolUse: { toolUseId: "call_1", name: "shell", input: { cmd: "echo K-45" } } },
+      ]);
+      expect(messages[1]).toMatchObject({
+        role: "user",
+        content: [{ toolResult: { toolUseId: "call_1", content: [{ text: "K-45" }] } }],
+      });
+      expect(messages[2]?.role).toBe("user");
+    },
+  );
+
+  it.each([
+    [undefined, /missing its opaque signature/],
+    ["!!!not-base64!!!", /malformed opaque signature/],
+  ])(
+    "still rejects an unusable Claude redacted reasoning block (%j)",
+    async (thinkingSignature, expected) => {
+      const result = await streamBedrockForTest(
+        bedrockModel({ id: "anthropic.claude-haiku-4-5-20251001-v1:0" }),
+        {
+          messages: [
+            replayAssistant("anthropic.claude-haiku-4-5-20251001-v1:0", [
+              {
+                type: "thinking",
+                thinking: "[Reasoning redacted]",
+                thinkingSignature,
+                redacted: true,
+              },
+              { type: "text", text: "visible" },
+            ]),
+          ],
+        } as never,
+      ).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toMatch(expected);
+    },
+  );
+
+  it("does not replay redacted reasoning for gpt-oss models", async () => {
+    const messages = await captureMessages(
+      bedrockModel({ id: "openai.gpt-oss-120b-1:0", name: "gpt-oss-120b" }),
+      {
+        messages: [
+          replayAssistant("openai.gpt-oss-120b-1:0", [
+            {
+              type: "thinking",
+              thinking: "[Reasoning redacted]",
+              thinkingSignature: "3q2+7w==",
+              redacted: true,
+            },
+            { type: "text", text: "visible" },
+          ]),
+        ],
+      } as never,
+    );
+    expect(messages[0]?.content).toEqual([{ text: "visible" }]);
+  });
+
+  it("drops redacted reasoning from other model families on replay", async () => {
+    const messages = await captureMessages(bedrockModel({ id: "amazon.nova-micro-v1:0" }), {
+      messages: [
+        replayAssistant("amazon.nova-micro-v1:0", [
+          {
+            type: "thinking",
+            thinking: "[Reasoning redacted]",
+            thinkingSignature: "3q2+7w==",
+            redacted: true,
+          },
+          { type: "text", text: "visible" },
+        ]),
+      ],
+    } as never);
+    expect(messages[0]?.content).toEqual([{ text: "visible" }]);
+  });
+
   const nova = "amazon.nova-micro-v1:0";
   const fable = "anthropic.claude-fable-5";
   const signatureOnly = {
@@ -851,34 +1056,6 @@ it("lifts non-Claude tool images into user content, keeping result associations"
     ),
   ]);
 });
-
-function bedrockEvent(type: string, payload: unknown): Buffer {
-  const headers = Buffer.concat(
-    Object.entries({
-      ":message-type": "event",
-      ":event-type": type,
-      ":content-type": "application/json",
-    }).map(([name, value]) =>
-      Buffer.from([
-        name.length,
-        ...Buffer.from(name),
-        7,
-        value.length >> 8,
-        value.length & 255,
-        ...Buffer.from(value),
-      ]),
-    ),
-  );
-  const body = Buffer.from(JSON.stringify(payload));
-  const frame = Buffer.alloc(16 + headers.length + body.length);
-  frame.writeUInt32BE(frame.length, 0);
-  frame.writeUInt32BE(headers.length, 4);
-  frame.writeUInt32BE(crc32(frame.subarray(0, 8)), 8);
-  headers.copy(frame, 12);
-  body.copy(frame, 12 + headers.length);
-  frame.writeUInt32BE(crc32(frame.subarray(0, -4)), frame.length - 4);
-  return frame;
-}
 
 type Frame = readonly [type: string, payload: unknown];
 const wireStart: Frame = ["messageStart", { role: "assistant" }];
