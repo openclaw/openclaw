@@ -158,6 +158,7 @@ export function readSqliteParentForkContextSource(
     forkFrom?: "last-completed";
     threadFork?: boolean;
     skipLabels?: boolean;
+    onOlderOmitted?: (omitted: { reason: string; bytes: number }) => void;
   } = {},
 ) {
   try {
@@ -167,6 +168,7 @@ export function readSqliteParentForkContextSource(
         compaction: true,
         carryCustomEntries: true,
         threadFork: options.threadFork,
+        onOlderOmitted: options.onOlderOmitted,
         forkFrom: options.forkFrom ?? "current",
         ignoreReadFence: true,
         maxMaterializedBytes: options.threadFork ? MAX_THREAD_FORK_BYTES : MAX_CONTEXT_FORK_BYTES,

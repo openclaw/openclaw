@@ -45,7 +45,7 @@ const context = { systemPrompt: "Follow policy.", messages: [] };
 
 type Row = Record<string, unknown>;
 
-async function fork(
+async function prepareParent(
   older: Row[],
   after: Row[] = [],
   compacted = true,
@@ -116,9 +116,14 @@ async function fork(
     storePath,
     config,
   };
+  return { full, parent };
+}
+
+async function fork(...params: Parameters<typeof prepareParent>) {
+  const { full, parent } = await prepareParent(...params);
   const thread = await forkSessionFromParent({ ...parent, sessionKey: "agent:main:thread" });
   assert(thread);
-  return { full, recent: readEntries(thread.sessionId, storePath), parent, thread };
+  return { full, recent: readEntries(thread.sessionId, parent.storePath), parent, thread };
 }
 
 function readEntries(sessionId: string, databasePath: string) {
@@ -597,11 +602,26 @@ it.each([
     customType: "openclaw.code-mode-store",
     data: { set: { key: 1 }, delete: [], networkContent: { key: false } },
   };
-  const { full, parent } = await fork([...saved, store], [], true, [], {}, unindexed);
+  const later = { type: "custom", customType: "example.later", data: 1 };
+  const uncounted = [
+    { type: "custom", customType: "openclaw.cache-ttl", data: { timestamp: 1 } },
+    { type: "custom", customType: "openclaw.system-prompt", data: {} },
+  ];
+  const { full, parent } = await prepareParent(
+    [...uncounted, ...saved, ...uncounted, store],
+    [{ ...later, id: "later", parentId: "last", timestamp }],
+    true,
+    [],
+    {},
+    unindexed,
+  );
+  openOpenClawAgentDatabase({ agentId: "main", path: parent.storePath })
+    .db.prepare("DELETE FROM session_transcript_active_event_facts WHERE seq <= 4 OR seq >= ?")
+    .run(count + 4);
   const helper = await forkHelper(parent);
   expect(helper.length).toBeLessThan(full.length);
   expect(customEntries(helper).map(({ customType, data }) => ({ customType, data }))).toEqual(
-    [...saved.slice(0, kept), store].map(({ customType, data }) => ({ customType, data })),
+    [...saved.slice(0, kept), store, later].map(({ customType, data }) => ({ customType, data })),
   );
   expect(buildSessionContext(helper).messages).toEqual(buildSessionContext(full).messages);
 });

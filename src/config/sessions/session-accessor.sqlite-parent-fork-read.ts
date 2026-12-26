@@ -2,7 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { CODE_MODE_STORE_CUSTOM_TYPE } from "../../agents/code-mode-session-store-replay.js";
-import { jsonPathValue } from "../../infra/database-engine/json-values.js";
+import { jsonNativeFieldsValid, jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
@@ -163,14 +163,19 @@ export function* iterateForkCustomRows(
   projection: CurrentTranscriptProjection,
   beforeRawSeq?: number,
   carryAll = false,
-): Generator<{ seq: number; serialized_bytes: number; customType: unknown }> {
+  older?: { beforePosition: number; limit: number },
+): Generator<{ seq: number; serialized_bytes: number }> {
   const { db } = projection.database;
-  const storedType = jsonPathValue(
-    db,
-    /* kysely-allow-raw: fixed stored dependency navigation column. */
-    sql.ref("facts.dependency_navigation_json"),
-    sql.lit("$.customType"),
-  );
+  const skipped = [...SKIPPED_CUSTOM_TYPES, ...(older ? [CODE_MODE_STORE_CUSTOM_TYPE] : [])];
+  const navigation = transcriptEventModelNavigationSql(db, "event");
+  const path = sql.lit("$.customType");
+  const position =
+    /* kysely-allow-raw: unary plus keeps SQLite on the custom entry index. */
+    sql<number>`+${sql.ref("active.active_position")}`;
+  const storedType =
+    /* kysely-allow-raw: rows without stored facts read the projection those facts are built from. */
+    sql`coalesce(${jsonPathValue(db, sql.ref("facts.dependency_navigation_json"), path)},
+      CASE WHEN ${jsonNativeFieldsValid(db, navigation)} THEN ${jsonPathValue(db, navigation, path)} END)`;
   const rows = projection.hasUnindexedPrefix
     ? iterateUnindexedForkRows(projection, "custom", beforeRawSeq)
     : iterateSqliteQuerySync(
@@ -189,7 +194,7 @@ export function* iterateForkCustomRows(
           .select([
             "identity.seq",
             transcriptEventHeaderReadBytesSql("event").as("serialized_bytes"),
-            transcriptEventModelNavigationSql(db, "event").as("navigation_json"),
+            navigation.as("navigation_json"),
           ])
           .where("identity.session_id", "=", projection.resolved.sessionId)
           .where("identity.event_type", "=", "custom")
@@ -197,22 +202,25 @@ export function* iterateForkCustomRows(
             eb.or([
               eb(storedType, "is", null),
               carryAll
-                ? eb(storedType, "not in", SKIPPED_CUSTOM_TYPES)
+                ? eb(storedType, "not in", skipped)
                 : eb(storedType, "=", CODE_MODE_STORE_CUSTOM_TYPE),
             ]),
           )
           .$if(beforeRawSeq !== undefined, (query) =>
             query.where("identity.seq", "<", beforeRawSeq!),
+          )
+          .$if(older !== undefined, (query) =>
+            query.where(position, "<", older!.beforePosition).limit(older!.limit),
           ),
       );
   for (const row of rows) {
     const customType = asOptionalRecord(JSON.parse(row.navigation_json))?.customType;
     if (
       carryAll
-        ? typeof customType !== "string" || !SKIPPED_CUSTOM_TYPES.includes(customType)
+        ? typeof customType !== "string" || !skipped.includes(customType)
         : customType === CODE_MODE_STORE_CUSTOM_TYPE
     ) {
-      yield { seq: row.seq, serialized_bytes: row.serialized_bytes + 1, customType };
+      yield { seq: row.seq, serialized_bytes: row.serialized_bytes + 1 };
     }
   }
 }

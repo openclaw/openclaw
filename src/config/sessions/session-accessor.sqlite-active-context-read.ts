@@ -6,7 +6,6 @@ import {
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
-import { CODE_MODE_STORE_CUSTOM_TYPE } from "../../agents/code-mode-session-store-replay.js";
 import { jsonNativeFieldsValid, jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
@@ -16,7 +15,6 @@ import {
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import { currentSqliteOperationTiming } from "../../infra/sqlite-reader-lifecycle.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   readBoundedRetentionRanges,
   transcriptPositionSet,
@@ -213,6 +211,7 @@ export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContext
   maxMaterializedBytes?: number;
   carryCustomEntries?: boolean;
   threadFork?: boolean;
+  onOlderOmitted?: (omitted: { reason: string; bytes: number }) => void;
   ignoreReadFence?: boolean;
   held?: HeldTranscriptEntries;
   onEntry?: (event: TranscriptEvent, row: { rawSeq: number; serializedBytes: number }) => void;
@@ -613,22 +612,17 @@ export function createSessionTranscriptActiveContextReader(
         }
       }
     }
-    const readCustomRows = (all?: boolean) =>
-      forkFrom ? iterateForkCustomRows(projection, fence?.beforeRawSeq, all) : [];
-    let olderEntries = 0;
-    const customRows: typeof settings = [];
     const carryAll = options.carryCustomEntries && !projection.hasUnindexedPrefix;
-    for (const row of readCustomRows(carryAll)) {
-      customRows.push(row);
-      if (
-        !options.threadFork &&
-        row.customType !== CODE_MODE_STORE_CUSTOM_TYPE &&
-        !selectedBySeq.has(row.seq) &&
-        ++olderEntries > MAX_OLDER_CUSTOM_ENTRIES
-      ) {
-        break;
-      }
-    }
+    const readCustomRows = (all?: boolean, older?: { beforePosition: number; limit: number }) =>
+      forkFrom ? [...iterateForkCustomRows(projection, fence?.beforeRawSeq, all, older)] : [];
+    const customRows = readCustomRows(carryAll && options.threadFork);
+    const olderRows =
+      carryAll && !options.threadFork && startPosition !== undefined
+        ? readCustomRows(true, {
+            beforePosition: startPosition,
+            limit: MAX_OLDER_CUSTOM_ENTRIES + 1,
+          })
+        : [];
     const firstKeptPosition =
       forkFrom && window?.boundaryType === "reset" ? window.firstKeptActivePosition : undefined;
     const retainedPlacements =
@@ -658,16 +652,15 @@ export function createSessionTranscriptActiveContextReader(
         boundaryReserved ? boundary?.seq : undefined,
         [...settings, ...custom],
       );
-    let fitted = fit(customRows);
+    let fitted = fit([...customRows, ...olderRows]);
+    const tooMany = olderRows.length > MAX_OLDER_CUSTOM_ENTRIES;
     if (
-      olderEntries > MAX_OLDER_CUSTOM_ENTRIES ||
-      (olderEntries > 0 && fitted.serializedBytes > (options.maxMaterializedBytes ?? Infinity))
+      tooMany ||
+      (olderRows.length > 0 && fitted.serializedBytes > (options.maxMaterializedBytes ?? Infinity))
     ) {
-      createSubsystemLogger("session-sqlite").warn("fork leaves out older plugin entries", {
-        reason: olderEntries > MAX_OLDER_CUSTOM_ENTRIES ? "over 10,000 entries" : "over 16 MiB",
-        bytes: fitted.serializedBytes,
-      });
-      fitted = fit(readCustomRows());
+      const reason = tooMany ? "over 10,000 entries" : "over 16 MiB";
+      options.onOlderOmitted?.({ reason, bytes: fitted.serializedBytes });
+      fitted = fit(customRows);
     }
     const contextSequences = fitted.rows.map((row) => row.seq);
     const serializedBytes = fitted.serializedBytes;
