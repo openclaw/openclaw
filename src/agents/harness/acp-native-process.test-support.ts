@@ -147,10 +147,11 @@ export async function attemptFor(
   config: OpenClawConfig,
   agent: string,
   permissionMode?: EmbeddedRunAttemptParams["permissionMode"],
+  sessionKey = "agent:main:chat",
 ) {
   const target = {
     agentId: "main",
-    sessionKey: "agent:main:chat",
+    sessionKey,
     sessionId: "native-execution",
     storePath: path.join(state.sessionsDir(), "sessions.json"),
   };

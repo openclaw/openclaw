@@ -108,7 +108,7 @@ export async function steerPluginActiveRun(params: {
       userTurnTranscriptRecorder: recorder,
     },
   });
-  const steering = captureOwnedTranscriptSenderAssertion(sessionKey)
+  const steering = captureOwnedTranscriptSenderAssertion(sessionKey, agentId)
     ? runWithoutOwnedSessionTranscriptWrites(dispatch)
     : dispatch();
   const outcome = await steering.catch((error: unknown) => {

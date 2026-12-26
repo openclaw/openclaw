@@ -83,6 +83,7 @@ async function withNativeAttempt(
   overrides: OpenClawConfig,
   peer: Parameters<typeof registerNative>[3] = {},
   agent = "opencode",
+  sessionKey?: string,
 ) {
   const env = {
     OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1",
@@ -96,7 +97,7 @@ async function withNativeAttempt(
       session: { store: path.join(state.sessionsDir(), "sessions.json") },
     };
     const native = await registerNative(state, config, "owner-agent.mjs", peer);
-    const attempt = await attemptFor(state, config, agent, "full");
+    const attempt = await attemptFor(state, config, agent, "full", sessionKey);
     try {
       await body({ state, config, native, attempt });
     } finally {
@@ -278,7 +279,7 @@ it.each([
 const guidance = "Check the totals.";
 
 async function withSteerableAttempt(
-  signal: AbortSignal,
+  { signal, sessionKey }: { signal: AbortSignal; sessionKey?: string },
   steer: Parameters<typeof withNativeAttempt>[0],
 ) {
   await withNativeAttempt(
@@ -303,17 +304,25 @@ async function withSteerableAttempt(
       agentArgs: { antigravity: ["--antigravity"] },
     },
     "antigravity",
+    sessionKey,
   );
 }
 
-it(
-  "saves an accepted ACP steer from another session's writer",
+it.for([
+  { name: "chat", sender: { sessionKey: "agent:main:sender" } },
+  {
+    name: "agent's global chat",
+    sender: { agentId: "work", storePath: "/work/sessions.json" },
+    sessionKey: "global",
+  },
+])(
+  "saves an accepted ACP steer from another $name",
   { timeout: 60000 },
-  async ({ signal }) => {
-    await withSteerableAttempt(signal, async ({ config, attempt }) => {
+  async ({ sender: other, sessionKey }, { signal }) => {
+    await withSteerableAttempt({ signal, sessionKey }, async ({ config, attempt }) => {
       const sender = {
         ...attempt.target,
-        sessionKey: "agent:main:sender",
+        ...other,
         sessionId: "sender",
         expectedWriterRunId: "sender-run",
       };
@@ -353,7 +362,7 @@ it(
   "publishes a chat.send input commit once when steering ACP",
   { timeout: 60000 },
   async ({ signal }) => {
-    await withSteerableAttempt(signal, async ({ attempt }) => {
+    await withSteerableAttempt({ signal }, async ({ attempt }) => {
       const { target } = attempt;
       const { sessionKey, storePath } = target;
       const sourceRef = createRpcSourceForTest(
