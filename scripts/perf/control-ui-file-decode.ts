@@ -1,6 +1,5 @@
 /// <reference lib="es2026.typedarrays" />
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -22,8 +21,10 @@ import { waitForControlUiGatewayReady } from "../../ui/src/test-helpers/control-
 import { controlUiSessionUrl } from "../../ui/src/test-helpers/control-ui-e2e-session-urls.ts";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
 import { createGatewayBenchEnv, summarizeTraceStats } from "../lib/gateway-bench-runtime.ts";
+import { loadManagedChildSpawner } from "../lib/managed-child-process.mts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { freeProofPort, startWarmReloadAdmission } from "./warm-reload-admission.ts";
+import { createWarmReloadGatewayOwner } from "./warm-reload-lifecycle.ts";
 
 const { values } = parseArgs({
   options: {
@@ -133,8 +134,14 @@ async function startGateway(checkout: string, cleanup: AsyncDisposableStack) {
     port: await freeProofPort([port, resolveSandboxHostPort(port)]),
   });
   cleanup.defer(() => admission.close());
+  const owner = await createWarmReloadGatewayOwner(cancellation.signal);
   const state = await mkdtemp(path.join(tmpdir(), "file-proof-"));
-  cleanup.defer(() => rm(state, { recursive: true, force: true }));
+  cleanup.defer(async () => {
+    if (owner.joined()) {
+      await rm(state, { recursive: true, force: true });
+    }
+  });
+  cleanup.defer(() => owner.close());
   const home = path.join(state, "home");
   const workspace = path.join(state, "workspace");
   const temp = path.join(state, "tmp");
@@ -189,25 +196,15 @@ async function startGateway(checkout: string, cleanup: AsyncDisposableStack) {
     OPENCLAW_SYSTEMD_UNIT: resolveGatewaySystemdServiceName(profile),
     OPENCLAW_WINDOWS_TASK_NAME: resolveGatewayWindowsTaskName(profile),
   };
-  const child = spawn(
-    process.execPath,
-    [entry, "gateway", "run", "--bind", "loopback", "--port", String(port)],
-    { cwd: root, env, stdio: "ignore" },
+  const spawnManagedChild = await loadManagedChildSpawner();
+  const child = owner.start(() =>
+    spawnManagedChild(
+      process.execPath,
+      [entry, "gateway", "run", "--bind", "loopback", "--port", String(port)],
+      { cwd: root, env, stdio: "ignore", detached: process.platform !== "win32" },
+    ),
   );
   await once(child, "spawn");
-  cleanup.defer(async () => {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      return;
-    }
-    const exit = once(child, "exit");
-    child.kill("SIGTERM");
-    const timer = setTimeout(() => child.kill("SIGKILL"), 10000);
-    try {
-      await exit;
-    } finally {
-      clearTimeout(timer);
-    }
-  });
   const deadline = Date.now() + 180000;
   while (child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
     cancellation.signal.throwIfAborted();
