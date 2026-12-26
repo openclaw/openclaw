@@ -14,10 +14,7 @@ import {
   computeWorkspaceManifest,
   decodeWorkspaceManifest,
 } from "../gateway/worker-environments/workspace-manifest-worker.js";
-import {
-  createRemoteWorkspaceManifestScript,
-  REMOTE_WORKSPACE_MANIFEST_JS,
-} from "../gateway/worker-environments/workspace-sync-scripts.js";
+import { parseRemoteWorkspaceManifestScript } from "../gateway/worker-environments/workspace-sync-scripts.js";
 import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { executeGitCommandBuffered, executeGitCommandBytes } from "../infra/git-exec.js";
 import { gitMaintenanceEnvironment } from "../infra/git-maintenance-env.js";
@@ -27,7 +24,6 @@ import {
 } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
-  NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES,
   projectNodeWorkerWorkspaceExecResult,
   type NodeWorkerWorkspaceExecInput,
   type NodeWorkerWorkspaceExecResult,
@@ -51,16 +47,13 @@ import type { NodeWorkerWorkspaceProcesses } from "./node-worker-workspace-proce
 import type { NodeWorkerWorkspaceQuiescence } from "./node-worker-workspace-quiescence.js";
 
 export const TRANSFER_TIMEOUT_MS = 10 * 60_000;
-const NODE_MANIFEST_MEMO_BYTES = NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES - 4096;
-const boundedManifestScript = createRemoteWorkspaceManifestScript(NODE_MANIFEST_MEMO_BYTES);
 
 function nodeWorkspaceManifestCapture(argv: readonly string[], workspaceDir: string) {
-  if (
-    argv[0] !== "node" ||
-    argv[1] !== "-e" ||
-    (argv[2] !== REMOTE_WORKSPACE_MANIFEST_JS && argv[2] !== boundedManifestScript) ||
-    argv[3] !== workspaceDir
-  ) {
+  if (argv[0] !== "node" || argv[1] !== "-e" || argv[3] !== workspaceDir) {
+    return undefined;
+  }
+  const maxHashMemoBytes = parseRemoteWorkspaceManifestScript(argv[2]);
+  if (maxHashMemoBytes === null) {
     return undefined;
   }
   const baseCommit = argv[4] || null;
@@ -79,8 +72,7 @@ function nodeWorkspaceManifestCapture(argv: readonly string[], workspaceDir: str
   }
   return {
     argv: argv.slice(3),
-    maxHashMemoBytes:
-      argv[2] === boundedManifestScript ? NODE_MANIFEST_MEMO_BYTES : MAX_WORKSPACE_HASH_MEMO_BYTES,
+    maxHashMemoBytes,
   };
 }
 

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -7,7 +8,11 @@ import { commandResult } from "../agents/github-identity.test-support.js";
 import { parseRemoteWorkspaceManifestEnvelope } from "../gateway/worker-environments/workspace-hash-memo.js";
 import { useAgedWorkspaceHashClock } from "../gateway/worker-environments/workspace-hash-memo.test-support.js";
 import { computeWorkspaceManifest } from "../gateway/worker-environments/workspace-manifest-worker.js";
-import { REMOTE_WORKSPACE_MANIFEST_JS } from "../gateway/worker-environments/workspace-sync-scripts.js";
+import {
+  createRemoteWorkspaceManifestScript,
+  parseRemoteWorkspaceManifestScript,
+  REMOTE_WORKSPACE_MANIFEST_JS,
+} from "../gateway/worker-environments/workspace-sync-scripts.js";
 import * as gitExec from "../infra/git-exec.js";
 import * as exec from "../process/exec.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -66,10 +71,19 @@ async function fixture() {
       return parseRemoteWorkspaceManifestEnvelope(result.stdout);
     },
     runStandalone: (args = ["", "all"], homeDir = home) =>
-      exec.runCommandWithTimeout([process.execPath, ...argv(args).slice(1)], {
-        baseEnv: { ...process.env, HOME: homeDir },
-        timeoutMs: 10_000,
-      }),
+      exec.runCommandWithTimeout(
+        [
+          process.execPath,
+          fileURLToPath(
+            new URL("./node-worker-workspace-manifest.generated.worker.mjs", import.meta.url),
+          ),
+          ...argv(args).slice(3),
+        ],
+        {
+          baseEnv: { ...process.env, HOME: homeDir },
+          timeoutMs: 10_000,
+        },
+      ),
   };
 }
 
@@ -123,7 +137,7 @@ describe("resident node manifest capture", () => {
   });
 
   it("captures, memoizes, and detects small edits through parsed workspace exec without spawning", async () => {
-    const { manifest: capture, workspaceDir } = await fixture();
+    const { manifest: capture, runtime, identity, workspaceDir } = await fixture();
     rejectChild();
     const file = path.join(workspaceDir, "file.txt");
     await fs.writeFile(file, "before");
@@ -132,6 +146,18 @@ describe("resident node manifest capture", () => {
     const second = await capture(JSON.stringify(first.memo));
     expect(second.manifestRef).toBe(first.manifestRef);
     expect(second.metrics).toMatchObject({ contentHashCount: 0, memoHitCount: 1 });
+    const bounded = createRemoteWorkspaceManifestScript(8192);
+    const boundedArgv = [...command.slice(0, 2), bounded, workspaceDir, "", "all", "memo-v1"];
+    const boundedFirst = parseRemoteWorkspaceManifestEnvelope(
+      (
+        await runtime.exec({
+          ...identity,
+          argv: boundedArgv,
+          input: "[]",
+        })
+      ).stdout,
+    );
+    expect(boundedFirst.manifestRef).toBe(first.manifestRef);
     await fs.writeFile(file, "after - different size");
     const changed = await capture(JSON.stringify(second.memo));
     expect(changed.manifestRef).not.toBe(first.manifestRef);
@@ -235,6 +261,52 @@ describe("resident node manifest capture", () => {
       "keep.ignored",
       "new.txt",
     ]);
+  });
+
+  it("captures a memo-bounded program from another gateway version without spawning", async () => {
+    const { runtime, identity, workspaceDir } = await fixture();
+    rejectChild();
+    await fs.writeFile(path.join(workspaceDir, "file.txt"), "before");
+    const bounded = createRemoteWorkspaceManifestScript(8192);
+    expect(bounded).not.toBe(REMOTE_WORKSPACE_MANIFEST_JS);
+    const capture = async (memo: string) => {
+      const result = await runtime.exec({
+        ...identity,
+        argv: [...command.slice(0, 2), bounded, workspaceDir, "", "all", "memo-v1"],
+        input: memo,
+      });
+      expect(result).toMatchObject({ code: 0, termination: "exit" });
+      return parseRemoteWorkspaceManifestEnvelope(result.stdout);
+    };
+    const first = await capture("[]");
+    expect(first.metrics).toMatchObject({ contentHashCount: 1, memoHitCount: 0 });
+    const second = await capture(JSON.stringify(first.memo));
+    expect(second.manifestRef).toBe(first.manifestRef);
+    // The resident witness may serve this exact request from its stat witness
+    // instead of the script's memo, depending on the clock and ctime window.
+    expect(second.metrics.memoHitCount).toBeLessThanOrEqual(1);
+  });
+
+  it("recognizes only the shipped capture program and its memo cap", () => {
+    expect(parseRemoteWorkspaceManifestScript(REMOTE_WORKSPACE_MANIFEST_JS)).toBe(8_388_608);
+    expect(parseRemoteWorkspaceManifestScript(createRemoteWorkspaceManifestScript(2))).toBe(2);
+    expect(parseRemoteWorkspaceManifestScript(`${REMOTE_WORKSPACE_MANIFEST_JS}\n`)).toBeNull();
+    expect(
+      parseRemoteWorkspaceManifestScript(
+        createRemoteWorkspaceManifestScript(8192).replace(
+          "main().catch",
+          "process.exit(0);main().catch",
+        ),
+      ),
+    ).toBeNull();
+    expect(
+      parseRemoteWorkspaceManifestScript(
+        createRemoteWorkspaceManifestScript(8192).replace(
+          "const MAX_WORKSPACE_HASH_MEMO_BYTES = 8192;",
+          "const MAX_WORKSPACE_HASH_MEMO_BYTES = 0;",
+        ),
+      ),
+    ).toBeNull();
   });
 
   it("keeps changed programs on the child path and rejects other workspaces", async () => {

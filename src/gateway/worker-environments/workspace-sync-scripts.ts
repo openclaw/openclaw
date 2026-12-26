@@ -636,3 +636,33 @@ main().catch(reportFailure);`;
 }
 
 export const REMOTE_WORKSPACE_MANIFEST_JS = createRemoteWorkspaceManifestScript();
+
+// Gateways on another version ship the same capture program with their own memo byte cap, so
+// the resident node host recognizes any cap of the current program instead of exact-matching
+// one script and falling back to spawning `node -e <program>`, which exceeds the Windows
+// command-line limit. Any other script change still belongs to the child process path.
+const REMOTE_WORKSPACE_MANIFEST_MEMO_DECLARATION = `const MAX_WORKSPACE_HASH_MEMO_BYTES = ${MAX_WORKSPACE_HASH_MEMO_BYTES};`;
+const REMOTE_WORKSPACE_MANIFEST_SCRIPT_PREFIX = REMOTE_WORKSPACE_MANIFEST_JS.slice(
+  0,
+  REMOTE_WORKSPACE_MANIFEST_JS.indexOf(REMOTE_WORKSPACE_MANIFEST_MEMO_DECLARATION),
+);
+const REMOTE_WORKSPACE_MANIFEST_SCRIPT_SUFFIX = REMOTE_WORKSPACE_MANIFEST_JS.slice(
+  REMOTE_WORKSPACE_MANIFEST_JS.indexOf(REMOTE_WORKSPACE_MANIFEST_MEMO_DECLARATION) +
+    REMOTE_WORKSPACE_MANIFEST_MEMO_DECLARATION.length,
+);
+
+/** Returns the memo byte cap declared by the shipped capture program, or null for any other script. */
+export function parseRemoteWorkspaceManifestScript(script: string): number | null {
+  if (
+    !script.startsWith(REMOTE_WORKSPACE_MANIFEST_SCRIPT_PREFIX) ||
+    !script.endsWith(REMOTE_WORKSPACE_MANIFEST_SCRIPT_SUFFIX)
+  ) {
+    return null;
+  }
+  const declaration = script.slice(
+    REMOTE_WORKSPACE_MANIFEST_SCRIPT_PREFIX.length,
+    script.length - REMOTE_WORKSPACE_MANIFEST_SCRIPT_SUFFIX.length,
+  );
+  const match = /^const MAX_WORKSPACE_HASH_MEMO_BYTES = ([1-9][0-9]{0,8});$/u.exec(declaration);
+  return match ? Number(match[1]) : null;
+}
