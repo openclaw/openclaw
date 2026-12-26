@@ -59,6 +59,25 @@ const RUNTIME_BOOLEAN_OPTIONS = new Set([
   "--bun",
 ]);
 
+export function runtimeOptionKind(option: string, bun: boolean, value?: string) {
+  if (!bun && option === "--test-reporter" && /^(?:dot|junit|lcov|spec|tap)$/.test(value ?? "")) {
+    return "value";
+  }
+  if (RUNTIME_VALUE_OPTIONS.has(option)) {
+    return RUNTIME_MODULE_OPTIONS.has(option) ? "module" : "value";
+  }
+  if (
+    RUNTIME_BOOLEAN_OPTIONS.has(option) ||
+    (bun && (option === "--hot" || option === "--no-install" || option === "--no-env-file")) ||
+    (!bun &&
+      process.allowedNodeEnvironmentFlags.has(option) &&
+      process.allowedNodeEnvironmentFlags.has(`--no-${option.replace(/^--(?:no-)?/, "")}`))
+  ) {
+    return "flag";
+  }
+  return undefined;
+}
+
 export function resolveRuntimeScriptPosition(args: readonly string[]): {
   position: number | { kind: "not-runtime" | "other" } | { kind: "unclassified"; reason: string };
   operands: Array<{ value: string; module: boolean }>;
@@ -103,36 +122,27 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
     }
     const equals = arg.indexOf("=");
     const option = equals < 0 ? arg : arg.slice(0, equals);
+    const kind = arg.startsWith("-")
+      ? runtimeOptionKind(option, bun, equals < 0 ? args[index + 1] : arg.slice(equals + 1))
+      : undefined;
     if (arg.startsWith("-r") && !arg.startsWith("--") && arg.length > 2) {
       operands.push({ value: arg.slice(2), module: true });
-    } else if (RUNTIME_VALUE_OPTIONS.has(option)) {
+    } else if (kind === "value" || kind === "module") {
       const value = equals < 0 ? (args[++index] ?? "") : arg.slice(equals + 1);
       if (option === "--cwd") {
         runtimeCwd = bun && runtimeCwd === undefined ? value : null;
       }
-      const builtinReporter =
-        !bun && option === "--test-reporter" && /^(?:dot|spec|tap)$/.test(value);
-      if (
-        RUNTIME_MODULE_OPTIONS.has(option) &&
-        !builtinReporter &&
-        (!bun || option !== "--loader")
-      ) {
+      if (kind === "module" && (!bun || option !== "--loader")) {
         operands.push({ value, module: true });
       }
     } else if (arg.startsWith("-")) {
       if (bun && arg === "--no-env-file") {
         runtimeDotEnvDisabled = true;
       }
-      const negated = `--no-${option.replace(/^--(?:no-)?/, "")}`;
-      const nodeOption = !bun && process.allowedNodeEnvironmentFlags.has(option);
-      const knownBoolean =
-        RUNTIME_BOOLEAN_OPTIONS.has(option) ||
-        (bun && (option === "--hot" || option === "--no-install" || option === "--no-env-file")) ||
-        (nodeOption && process.allowedNodeEnvironmentFlags.has(negated));
-      if (sourceIndices.length === 0 && !knownBoolean && !/^--[^=]+=/.test(arg)) {
+      if (sourceIndices.length === 0 && !kind && !/^--[^=]+=/.test(arg)) {
         unresolved ??= { kind: "unclassified", reason: `unsupported runtime option ${arg}` };
       }
-      if (equals >= 0 && !knownBoolean && !nodeOption) {
+      if (equals >= 0 && !kind && (bun || !process.allowedNodeEnvironmentFlags.has(option))) {
         operands.push({ value: arg.slice(equals + 1), module: true });
       }
     } else if (sourceIndices.length === 0 && arg === pendingSubcommand) {

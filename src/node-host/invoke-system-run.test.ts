@@ -22,6 +22,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { deleteExecApprovalsConfigRow } from "../infra/exec-approvals-sqlite.js";
 import * as approvalsStore from "../infra/exec-approvals-store.test-support.js";
+import { makeExecutable } from "../infra/exec-approvals-test-helpers.js";
 import * as execApprovals from "../infra/exec-approvals.js";
 import type { ExecAsk, ExecSecurity, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import { createExecApprovalPolicySnapshot, loadExecApprovals } from "../infra/exec-approvals.js";
@@ -698,6 +699,19 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "does not grant an interactive Bash launch from its builtin payload",
+    async () => {
+      const invoke = await runLocal({
+        command: ["/bin/bash", "--rcfile", "./startup", "-c", "-i", "true"],
+        security: "allowlist",
+        ask: "off",
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectError(invoke.sendInvokeResult, "allowlist miss");
+    },
+  );
+
   it("does not auto-review direct system.run approval misses without an approval plan", async () => {
     const tmp = fixtureDir("openclaw-system-run-auto-review-no-plan-");
     const executablePath = executable(tmp, "read-info");
@@ -899,11 +913,28 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   it.runIf(process.platform !== "win32")(
     "does not apply POSIX safe-bin shell rewrites to PowerShell wrappers",
     async () => {
-      await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
-        const { runCommand, sendInvokeResult } = await runLocal({
-          security: "allowlist",
-          command: ["pwsh", "-Command", "head -c 16"],
-        });
+      const dir = fixtureDir("power-shell-");
+      const receiver = makeExecutable(dir, "pwsh");
+      await withEnvAsync({ PATH: dir + ":/usr/bin:/bin" }, async () => {
+        const command = ["pwsh", "-Command", "head -c 16"];
+        const run = () => runLocal({ security: "allowlist", command, cwd: dir });
+        const grant = (pattern: string, argv: string[]) => {
+          const argPattern = commandResolution.buildCwdBoundHashedArgPattern(argv, dir);
+          approvalsStore.saveExecApprovals(
+            policy("allowlist", "off", "deny", { main: { allowlist: [{ pattern, argPattern }] } }),
+          );
+        };
+        expect((await run()).runCommand).not.toHaveBeenCalled();
+        grant(fs.realpathSync(fs.existsSync("/usr/bin/head") ? "/usr/bin/head" : "/bin/head"), [
+          "head",
+          "-c",
+          "16",
+        ]);
+        expect((await run()).runCommand).not.toHaveBeenCalled();
+        grant(receiver, ["pwsh", "-Command", "head -c '16'"]);
+        expect((await run()).runCommand).not.toHaveBeenCalled();
+        grant(receiver, command);
+        const { runCommand, sendInvokeResult } = await run();
 
         expect(runArgv(runCommand)).toEqual(["pwsh", "-Command", "head -c 16"]);
         expectOk(sendInvokeResult);
@@ -1235,6 +1266,53 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "checks the retained receiver and the shell's actual quoting mode before dispatch",
+    async () => {
+      const cwd = fixtureDir("receiver-");
+      const printf = "/usr/bin/printf";
+      const allowlist = [{ pattern: fs.realpathSync(printf), argPattern: "^ab$" }];
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist } } }));
+      const run = (command: string[]) =>
+        runLocal({ security: "allowlist", ask: "on-miss", cwd, command });
+      for (const [text, calls] of [
+        [printf + " ab", 1],
+        ["command " + printf + " ab", 1],
+        ["/usr/bin/env command " + printf + " ab", 0],
+      ] as const) {
+        const result = await run(["/bin/sh", "-c", text]);
+        expect(result.runCommand, text).toHaveBeenCalledTimes(calls);
+      }
+      if (fs.existsSync("/bin/zsh")) {
+        for (const flags of [[], ["-o", "RC_QUOTES"], ["+o", "no_rc_quotes"], ["--rc-quotes"]]) {
+          const result = await run(["/bin/zsh", "-f", ...flags, "-c", printf + " 'a''b'"]);
+          expect(result.runCommand, flags.join(" ")).toHaveBeenCalledTimes(flags.length ? 0 : 1);
+        }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "identifies a missing launcher before running an allowlisted program",
+    async () => {
+      const allowlist = [{ pattern: "/usr/bin/printf" }];
+      approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny", { main: { allowlist } }));
+      const invoke = await runLocal({
+        security: "allowlist",
+        ask: "off",
+        cwd: fixtureDir("missing-launcher-"),
+        command: ["./missing/env", "/usr/bin/printf", "hello"],
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectExecDeniedEvent(invoke.sendNodeEvent);
+      expectError(
+        invoke.sendInvokeResult,
+        "SYSTEM_RUN_DENIED: OpenClaw couldn't find the launcher. Retry with the correct launcher path. Run the program directly only if it has the same effect.",
+        true,
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "checks retained launchers and shell expansion before using a script rule",
     async () => {
       const cwd = fixtureDir("script-launch-");
@@ -1246,9 +1324,19 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist } } }));
       const invoke = (command: string[]) =>
         runLocal({ security: "allowlist", ask: "on-miss", cwd, command });
+      const changedCwd = await invoke([
+        "/usr/bin/env",
+        "-C",
+        "sub",
+        "/bin/sh",
+        "-c",
+        "/bin/bash - -x report",
+      ]);
+      expect(changedCwd.runCommand).not.toHaveBeenCalled();
+      expectExecDeniedEvent(changedCwd.sendNodeEvent);
+      expectError(changedCwd.sendInvokeResult, "cannot safely bind dispatch cwd options");
       for (const command of [
         ["./env", "/bin/sh", "-c", "sh - -x report"],
-        ["/usr/bin/env", "-C", "sub", "/bin/sh", "-c", "/bin/bash - -x report"],
         ["/bin/bash", "-c", "exec -l /bin/sh - -x report"],
         ["/bin/bash", "-c", "exec -a -sh /bin/sh - -x report"],
         ["/bin/sh", "-c", "sh - -x[1] report"],
@@ -2505,6 +2593,91 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
   });
 
+  it.runIf(process.platform !== "win32").each([
+    ["runner", "/bin/bash", "-c", "python3 -c pass"],
+    ["runner ", "/bin/bash", "-c", "python3 -c pass"],
+    ["runner", "/usr/bin/python3", "-c", "pass"],
+    ["runner", "/usr/bin/env", "/usr/bin/python3", "-c", "pass"],
+    ["bash", process.execPath, "-p", "42"],
+  ])(
+    "checks the physical receiver of positional argv in strict mode for %s linked to %s",
+    async (name, receiver, ...args) => {
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+      approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
+      const cwd = fixtureDir("forwarded-shell-");
+      fs.symlinkSync(receiver, path.join(cwd, name));
+      const invoke = await runLocal({
+        cwd,
+        command: ["/bin/sh", "-c", '"$0" "$@"', "./" + name, ...args],
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "requires strict approval for forwarded shell options and transparent env",
+    async () => {
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+      approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
+      const cwd = fixtureDir("forwarded-options-");
+      fs.symlinkSync(process.execPath, path.join(cwd, "nohup"));
+      fs.writeFileSync(path.join(cwd, "gtimeout"), "", { mode: 0o755 });
+      fs.mkdirSync(path.join(cwd, "MODE=blue"));
+      fs.symlinkSync(process.execPath, path.join(cwd, "MODE=blue/run"));
+      fs.symlinkSync("/bin/echo", path.join(cwd, "lock"));
+      fs.writeFileSync(path.join(cwd, "flock"), "", { mode: 0o755 });
+      fs.symlinkSync("flock", path.join(cwd, "nice"));
+      fs.symlinkSync("/bin/echo", path.join(cwd, "runner"));
+      fs.symlinkSync(process.execPath, path.join(cwd, "run'ner"));
+      fs.symlinkSync(process.execPath, path.join(cwd, "linked"));
+      fs.symlinkSync("/bin/echo", path.join(cwd, "run#"));
+      fs.symlinkSync(process.execPath, path.join(cwd, "run"));
+      const shell = ["/bin/sh", "-c", '"$0" "$@"'];
+      for (const command of [
+        [...shell, "/bin/bash", "-kc", "/bin/sh MODE=blue -c 'node -p 42'"],
+        [...shell, "/bin/bash", "-c", "'MODE=blue/run' '--eval=42'"],
+        ["./nohup", "-p", "42"],
+        ["./gtimeout", "-k1s", "5s", "./linked", "-p", "42"],
+        ["/bin/zsh", "-f", "-c", 'command "$0" "$@"', "./linked", "-p", "42"],
+        ["./nice", "./lock", "./linked", "-p", "42"],
+        [...shell, "/bin/zsh", "-f", "-o", "EXTENDED_GLOB", "-c", "./run# -p 42"],
+        ["/usr/bin/nice", "./linked", "-p", "42"],
+        [...shell, "/bin/bash", "-kc", "/usr/bin/env echo -p 42 PATH=sub"],
+        [...shell, "/bin/zsh", "-f", "-o", "RC_QUOTES", "-c", "'./run''ner' -p 42"],
+        ["/usr/bin/env", "./linked", "-p", "42"],
+      ]) {
+        const invoke = await runLocal({ cwd, command });
+        expect(invoke.runCommand).not.toHaveBeenCalled();
+        expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "requires strict approval when a forwarded child changes directory",
+    async () => {
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+      approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
+      const cwd = fixtureDir("forwarded-cwd-");
+      fs.mkdirSync(path.join(cwd, "sub"));
+      fs.symlinkSync("/usr/bin/env", path.join(cwd, "forward"));
+      fs.symlinkSync("/bin/echo", path.join(cwd, "runner"));
+      fs.symlinkSync(process.execPath, path.join(cwd, "sub", "runner"));
+      const shell = ["/bin/sh", "-c", '"$0" "$@"'];
+      const change = ["/usr/bin/env", "-C", "sub"];
+      for (const prefix of [
+        [...shell, ...change],
+        [...change, ...shell],
+        ["./forward", "-C", "sub", ...shell],
+      ]) {
+        const invoke = await runLocal({ cwd, command: [...prefix, "./runner", "-p", "42"] });
+        expect(invoke.runCommand).not.toHaveBeenCalled();
+        expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+      }
+    },
+  );
+
   it.runIf(process.platform !== "win32")(
     "keeps strict review when a child payload cannot be inspected",
     async () => {
@@ -2547,6 +2720,123 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      { command: ["/bin/sh", "-c", '"$0" "$@"', "python3", "-c", "pass"] },
+      { command: ["/bin/zsh", "-c", "--", "python3 -c pass"] },
+      { command: ["/bin/zsh", "-osh_option_letters", "-b", "-c", "python3 -c pass"] },
+      { command: ["/bin/zsh", "-c", "--sh-option-letters", "+b", "--", "python3 -c pass"] },
+      { command: ["/bin/zsh", "-coSH_OPTION_LETTERS", "-b", "-f", "python3 -c pass"] },
+      { command: ["env=dev/python3", "-c", "pass"] },
+      { command: ["/bin/sh", "-c", '"$0" "$@"', "/bin/sh", "-c", "'env=dev/python3' -c pass"] },
+      { command: ["/bin/sh", "-c", "--", "python3 -c pass"] },
+      { command: ["/bin/dash", "-c", "-e", "python3 -c pass"] },
+      { command: ["/tmp/BASH", "-c", "python3 -c pass"] },
+      { command: ["/usr/bin/NICE", "python3", "-c", "pass"] },
+      { command: ["zsh", "-f", "-c", '$0 "$@"', "/tmp/my dir/python3", "-c", "pass"] },
+      { command: ["zsh", "-o", "SH_WORD_SPLIT", "-c", "$0", "python3 -c pass"] },
+      { command: ["sh", "-c", '"$0" "$@"', "busybox", "sh", "-c", "python3 -c pass"] },
+      { command: ["sh", "-c", '"$0" "$@"', "toybox", "--", "sh", "-c", "python3 -c pass"] },
+      { command: ["/usr/bin/env", "-i", "/tmp/BASH", "-c", "python3 -c pass"] },
+      { command: ["/bin/sh", "-c", '"$0" "$@"', "/bin/sh", "-c", "python3 -c pass"] },
+      { command: ["/bin/sh", "-c", '"$0" "$@"', "/bin/sh", "-c", "X=1 python3 -c pass"] },
+      { command: ["/bin/bash", "-c", 'exec "$0" "$@"', "--", "python3", "-c", "pass"] },
+      { command: ["/bin/sh", "-c", `python3 -c pass && bash -c -e 'sh -c "sh -c true"'`] },
+    ])(
+    "checks nested commands in strict mode even under full/off: $command",
+    async ({ command }) => {
+      approvalsStore.saveExecApprovals(policy("full", "off", "deny"));
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+      const strict = await runLocal({ command });
+      expect(strict.runCommand).not.toHaveBeenCalled();
+      expectError(strict.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: false } } });
+      const ordinary = await runLocal({ command });
+      expect(ordinary.runCommand).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "requires independent approval for Bash login after the command flag",
+    async () => {
+      approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny"));
+      const invoke = await runLocal({ command: ["/bin/bash", "-c", "+l", "true"] });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectError(invoke.sendInvokeResult, "allowlist miss");
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "keeps wrapper effects outside the utility grant",
+    async () => {
+      const cwd = fs.realpathSync(fixtureDir("openclaw-wrapper-"));
+      const pattern = executable(cwd, "utility");
+      const env = executable(cwd, "env ");
+      const time = executable(cwd, "time");
+      approvalsStore.saveExecApprovals(
+        allowlistPolicy({ agents: { main: { allowlist: [{ pattern }] } } }),
+      );
+      const run = (wrapper: string) =>
+        runLocal({ cwd, command: ["/bin/sh", "-c", `${wrapper} '${pattern}'`] });
+      for (const wrapper of [`'${env}'`, `'${time}' -f '' -o ./report`]) {
+        expect((await run(wrapper)).runCommand).not.toHaveBeenCalled();
+      }
+      expect((await run(`'${time}' -f ''`)).runCommand).not.toHaveBeenCalled();
+      const shell = ["/bin/sh", "-c", "true"];
+      const wrapped = (prefix: string[]) => runLocal({ cwd, command: [...prefix, ...shell] });
+      for (const prefix of [
+        [time, "-f", "", "-o", "./report"],
+        [env],
+        [executable(cwd, "busybox ")],
+      ]) {
+        expect((await wrapped(prefix)).runCommand).not.toHaveBeenCalled();
+      }
+      for (const format of ["", "ok"]) {
+        expect((await wrapped([time, "-f", format])).runCommand).not.toHaveBeenCalled();
+      }
+      expectOk((await wrapped(["/usr/bin/time", "-p"])).sendInvokeResult);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["busybox", "toybox"])(
+    "does not delegate script grants through workspace %s",
+    async (name) => {
+      const cwd = fs.realpathSync(fixtureDir("openclaw-applet-"));
+      const pattern = executable(cwd, "job");
+      const agents = { main: { allowlist: [{ pattern }] } };
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents }));
+      const run = (bin: string) =>
+        runLocal({ cwd, command: ["/bin/sh", "-c", `'${bin}' sh '${pattern}'`] });
+      expect((await run(executable(cwd, name + " "))).runCommand).not.toHaveBeenCalled();
+      const applet = executable(cwd, name);
+      expect((await run(applet)).runCommand).not.toHaveBeenCalled();
+      approvalsStore.saveExecApprovals(
+        allowlistPolicy({ agents: { main: { allowlist: [{ pattern: applet }] } } }),
+      );
+      const tail = ["sh", "-lc", "echo hi"];
+      const { runCommand } = await runLocal({ cwd, command: [applet, ...tail] });
+      expectCommandPinnedToCanonicalPath(runCommand, applet, tail, cwd);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "keeps an argument grant separate from Bash keyword mode",
+    async () => {
+      const cwd = fs.realpathSync(fixtureDir("openclaw-keyword-"));
+      const pattern = executable(cwd, "fixture");
+      const agents = { main: { allowlist: [{ pattern, argPattern: "^MODE=one tail$" }] } };
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents }));
+      const run = (...flags: string[]) =>
+        runLocal({ cwd, command: ["/bin/bash", ...flags, `"${pattern}" MODE=one tail`] });
+      for (const flags of [["-c", "-k"], ["-kc"], ["-o", "keyword", "-c"]]) {
+        const result = await run(...flags);
+        expect(result.runCommand).not.toHaveBeenCalled();
+      }
+      expectOk((await run("-c", "-e")).sendInvokeResult);
+    },
+  );
+
   it("does not let timeout fallback satisfy strict inline review", async () => {
     const plan = await strictInlinePlan("openclaw-fallback-inline-");
     setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
@@ -2559,6 +2849,50 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expect(invoke.runCommand).not.toHaveBeenCalled();
     expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
   });
+
+  it.runIf(process.platform !== "win32")(
+    "does not skip an empty nice utility to launch the next allowed path",
+    async () => {
+      const cwd = fs.realpathSync(fixtureDir("openclaw-nice-"));
+      const pattern = executable(cwd, "fixture");
+      const agents = { main: { allowlist: [{ pattern }] } };
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents }));
+      const prefix = ["/usr/bin/nice", "-n", "0"];
+      const empty = await runLocal({ cwd, command: [...prefix, "", pattern] });
+      expect(empty.runCommand).not.toHaveBeenCalled();
+      expectExecDeniedEvent(empty.sendNodeEvent);
+      expectError(empty.sendInvokeResult, "cannot verify the shell launcher or its environment");
+      const allowed = await runLocal({ cwd, command: [...prefix, pattern] });
+      expectOk(allowed.sendInvokeResult);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "replays a direct executable grant only with the original empty argument",
+    async () => {
+      const cwd = fs.realpathSync(fixtureDir("openclaw-exec-empty-"));
+      const file = executable(cwd, "fixture");
+      const command = [file, "", "tail"];
+      const params = { cwd, command, security: "allowlist", ask: "on-miss" } as const;
+      approvalsStore.saveExecApprovals(allowlistPolicy());
+      const allowed = await runLocal({
+        ...params,
+        approvalDecision: "allow-always",
+        approved: true,
+      });
+      expectOk(allowed.sendInvokeResult);
+      const allowlist = loadExecApprovals().agents?.main?.allowlist?.filter(
+        (entry) => entry.pattern === file,
+      );
+      expect(allowlist).toHaveLength(1);
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist } } }));
+      const replay = await runLocal(params);
+      expect(runArgv(replay.runCommand)).toEqual(command);
+      const omitted = await runLocal({ ...params, command: [file, "tail"] });
+      expect(omitted.runCommand).not.toHaveBeenCalled();
+      expectError(omitted.sendInvokeResult, "approval required");
+    },
+  );
 
   it("persists benign awk allow-always approvals in strict inline-eval mode without reopening inline carriers", async () => {
     setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });

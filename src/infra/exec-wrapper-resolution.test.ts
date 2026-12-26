@@ -173,6 +173,7 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
       kind: unwrapped ? "unwrapped" : "blocked",
       wrapper: argv[0],
       ...(unwrapped ? { argv: shellCommand } : {}),
+      ...(unwrapped && argv[0] === "script" ? { policyBlocked: true } : {}),
     });
   });
 
@@ -182,7 +183,12 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
         ["script", "--", "/tmp/session.log", "bash", "-lc", "echo hi"],
         "darwin",
       ),
-    ).toEqual({ kind: "unwrapped", wrapper: "script", argv: ["bash", "-lc", "echo hi"] });
+    ).toEqual({
+      kind: "unwrapped",
+      wrapper: "script",
+      argv: ["bash", "-lc", "echo hi"],
+      policyBlocked: true,
+    });
   });
 
   test.each([
@@ -442,6 +448,10 @@ describe("extractEnvAssignmentKeysFromDispatchWrappers", () => {
     [["env", "-SBASH_ENV=/tmp/payload.sh", "bash", "-c", "echo hi"], ["BASH_ENV"]],
     [["env", "-S", "env -SBASH_ENV=/tmp/payload.sh bash", "-c", "echo hi"], ["BASH_ENV"]],
     [["env", "--", "bash", "-lc", "echo hi"], []],
+    [
+      ["env", "--", "mode-name=x", "BASH_ENV=init", "bash"],
+      ["BASH_ENV", "mode-name"],
+    ],
     [["env", "-", "FOO=bar", "bash", "-lc", "echo hi"], ["FOO"]],
     [["env", "--", "FOO=bar", "bash", "-lc", "echo hi"], ["FOO"]],
     [["env", "-", "LD_PRELOAD=/tmp/evil.so", "bash", "-c", "echo safe"], ["LD_PRELOAD"]],

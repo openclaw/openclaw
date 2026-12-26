@@ -52,9 +52,11 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
   allowLiteralTilde?: boolean;
+  allowLiteralDollar?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
   onUnquotedTilde?: (argvIndex: number) => void;
-  onUnquotedZshExpansion?: (argvIndex: number) => void;
+  onUnquotedZshExpansion?: (argvIndex: number, char: string, atWordStart: boolean) => void;
+  onAssignment?: (argvIndex: number) => void;
 };
 
 export function splitShellArgs(raw: string, options?: ShellSyntaxOptions): string[] | null {
@@ -90,6 +92,7 @@ function splitQuotedArgs(
   let quote: "'" | '"' | undefined;
   let escaped = false;
   let wordStarted = false;
+  let wordStart = 0;
 
   const pushToken = () => {
     if (buf.length > 0 || ((rejectShellSyntax || syntax === "prompt") && wordStarted)) {
@@ -159,7 +162,15 @@ function splitQuotedArgs(
         (ch === "=" &&
           (!wordStarted || raw[i - 1] === "=" || (buf.endsWith(":") && buf.includes("=")))))
     ) {
-      options?.onUnquotedZshExpansion?.(tokens.length);
+      options?.onUnquotedZshExpansion?.(tokens.length, ch, !wordStarted);
+    }
+    if (
+      ch === "=" &&
+      options?.onAssignment &&
+      i - wordStart === buf.length &&
+      /^[A-Za-z_]\w*\+?$/u.test(buf)
+    ) {
+      options.onAssignment(tokens.length);
     }
     if (
       rejectShellSyntax &&
@@ -170,7 +181,16 @@ function splitQuotedArgs(
         return null;
       }
       options.onUnquotedTilde(tokens.length);
-    } else if (rejectShellSyntax && /[;&|<>$`\r\n(){}]/u.test(ch)) {
+    } else if (
+      rejectShellSyntax &&
+      (/[;&|<>`\r\n(){}]/u.test(ch) ||
+        (ch === "$" &&
+          !(
+            options?.allowLiteralDollar &&
+            !wordStarted &&
+            (!raw[i + 1] || /[ \t]/u.test(raw[i + 1]!))
+          )))
+    ) {
       return null;
     }
     if (/\s/.test(ch)) {
@@ -178,6 +198,7 @@ function splitQuotedArgs(
         return null;
       }
       pushToken();
+      wordStart = i + 1;
       continue;
     }
     buf += ch;

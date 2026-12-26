@@ -207,6 +207,59 @@ describe("resolveSystemRunExecArgv", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "pins a forwarded PATH command for launch and looks it up again on reuse",
+    async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "node-forward-"));
+      try {
+        const cwd = fs.realpathSync(root);
+        const first = path.join(cwd, "first");
+        fs.mkdirSync(first);
+        const report = path.join(cwd, "report");
+        fs.writeFileSync(report, '#!/bin/sh\nprintf "selected:%s" "$1"\n', { mode: 0o755 });
+        const env = { PATH: [first, cwd, "/usr/bin", "/bin"].join(path.delimiter) };
+        const shellCommand = `sh -c '"$0" "$@"' report blue`;
+        const argv = ["/bin/sh", "-c", shellCommand];
+        const evaluate = () =>
+          evaluateSystemRunAllowlist({
+            shellCommand,
+            argv,
+            cwd,
+            env,
+            approvals: resolveExecApprovalsFromFile({
+              agentId: "main",
+              file: {
+                version: 1,
+                agents: { main: { allowlist: [{ pattern: report, argPattern: "^blue$" }] } },
+              },
+            }),
+            security: "allowlist",
+            safeBins: new Set(),
+            safeBinProfiles: {},
+            trustedSafeBinDirs: new Set(),
+            skillBins: [],
+            autoAllowSkills: false,
+          });
+        const selected = await evaluate();
+        expect(selected.allowlistSatisfied).toBe(true);
+        const shadow = path.join(first, "report");
+        fs.writeFileSync(shadow, "#!/bin/sh\nprintf other\n", { mode: 0o755 });
+        const planned = await resolveArgv({ argv, shellCommand, ...selected });
+        expect.soft((await evaluate()).allowlistSatisfied).toBe(false);
+        expect(await runExecutable({ argv: expectDefined(planned, "dispatch"), cwd, env })).toEqual(
+          {
+            exitCode: 0,
+            stdout: "selected:blue",
+          },
+        );
+        fs.unlinkSync(shadow);
+        expect((await evaluate()).allowlistSatisfied).toBe(true);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.runIf(process.platform !== "win32")(
     "fails closed when shell rewriting has no authorization plan",
     async () => {
@@ -248,6 +301,71 @@ describe("resolveSystemRunExecArgv", () => {
       expect(result).toBeNull();
     },
   );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each([["-lc"], ["-lc", "--"], ["-lc", "-x"], ["-lc", "-o", "errexit", "--"]])(
+    "inspects direct login argv without granting its payload",
+    async (...flags) => {
+      const shell = "/bin/bash";
+      const argv = [shell, ...flags, "python3 -c pass"];
+      const result = await evaluateSystemRunAllowlist({
+        argv,
+        shellCommand: null,
+        approvals: resolveExecApprovalsFromFile({
+          agentId: "main",
+          file: {
+            version: 1,
+            agents: {
+              main: {
+                allowlist: [
+                  {
+                    pattern: fs.realpathSync(shell),
+                    argPattern: "^" + argv.slice(1).join(" ") + "$",
+                  },
+                ],
+              },
+            },
+          },
+        }),
+        security: "allowlist",
+        safeBins: new Set(),
+        safeBinProfiles: {},
+        trustedSafeBinDirs: new Set(),
+        cwd: undefined,
+        env: { PATH: "/usr/bin:/bin" },
+        skillBins: [],
+        autoAllowSkills: false,
+      });
+      expect(result.allowlistAuthorizationSatisfied).toBe(true);
+      expect(result.segments.map((segment) => segment.argv)).toEqual([argv]);
+      expect(result.segments[0]?.nestedInlineEval).toMatchObject({
+        normalizedExecutable: "python3",
+        flag: "-c",
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([
+    ["/bin/bash", true],
+    ["/bin/dash", false],
+  ] as const)("matches shell words using the node transport %s", async (shell, allowed) => {
+    const shellCommand = "true \"app\"$'le'";
+    const analysis = await evaluateSystemRunAllowlist({
+      shellCommand,
+      argv: [shell, "-c", shellCommand],
+      approvals: resolveExecApprovalsFromFile({ agentId: "main", file: { version: 1 } }),
+      security: "allowlist",
+      safeBins: new Set(),
+      safeBinProfiles: {},
+      trustedSafeBinDirs: new Set(),
+      cwd: undefined,
+      env: { PATH: "/usr/bin:/bin" },
+      skillBins: [],
+      autoAllowSkills: false,
+    });
+    expect(analysis.allowlistAuthorizationSatisfied).toBe(allowed);
+  });
 
   it.runIf(process.platform !== "win32")(
     "rewrites safe-bin shell payloads that end in whitespace",

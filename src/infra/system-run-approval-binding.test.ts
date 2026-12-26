@@ -4,6 +4,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTempDir } from "../test-utils/temp-dir.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { planShellAuthorization } from "./exec-authorization-plan.js";
 import { resolveUnpinnedAutoApprovalEligibility } from "./exec-auto-approval-eligibility.js";
@@ -12,6 +13,7 @@ import { resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
   buildSystemRunApprovalBinding,
+  formatSystemRunBindingRecovery,
   buildSystemRunApprovalEnvBinding,
   matchSystemRunApprovalBinding,
   prepareSystemRunMutableFileBinding,
@@ -70,7 +72,7 @@ describe("normalizeSystemRunApprovalPlan", () => {
     argv: Object.freeze(["bash", "-lc", "echo hi"]),
     commandText: 'bash -lc "echo hi"',
   };
-  it("accepts commandText and normalized mutable file operands", () => {
+  it("preserves path whitespace when normalizing mutable file operands", () => {
     expect(
       normalizeSystemRunApprovalPlan({
         ...bash,
@@ -86,7 +88,7 @@ describe("normalizeSystemRunApprovalPlan", () => {
       cwd: " /tmp ",
       agentId: "main",
       sessionKey: "agent:main:main",
-      mutableFileOperand: { argvIndex: 2, path: "/tmp/payload.txt", sha256: "abc123" },
+      mutableFileOperand: { argvIndex: 2, path: " /tmp/payload.txt ", sha256: "abc123" },
     });
   });
   it.each([
@@ -143,7 +145,7 @@ describe("normalizeSystemRunApprovalPlan", () => {
   it.each([
     {
       ...bash,
-      mutableFileOperand: { argvIndex: -1, path: "/tmp/payload.txt", sha256: "abc123" },
+      mutableFileOperand: { argvIndex: -1, path: " /tmp/payload.txt ", sha256: "abc123" },
     },
     {
       ...echo,
@@ -733,6 +735,28 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "keeps Python script data out of command-text approval even with a flag-named file",
+    async () => {
+      await withTempDir("approval-python-data-", async (dir) => {
+        const cwd = await fsp.realpath(dir);
+        const file = path.join(cwd, "job.py");
+        await fsp.writeFile(file, "pass");
+        await fsp.writeFile(path.join(cwd, "-c"), "");
+        await fsp.writeFile(path.join(cwd, "data"), "");
+        const command = (args: string) => ({ kind: "shell" as const, text: "python3 -u " + args });
+        const binding = await bind(command("./job.py -c"), cwd);
+        expect(scriptPaths(binding)).toEqual([file]);
+        await fsp.writeFile(file, "changed");
+        await expectRevalidation(binding, cwd, false);
+        for (const args of ["./job.py -c ./data", "./missing -c"]) {
+          const result = await prepareSystemRunMutableFileBinding({ command: command(args), cwd });
+          expect(result.ok, args).toBe(false);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "distinguishes padded interpreter filenames from data in an assignment wrapper",
     async () => {
       await withTempDir("approval-python-", async (cwd) => {
@@ -781,6 +805,8 @@ describe("mutable file operand binding", () => {
 
   it.runIf(process.platform !== "win32").each([
     ["node", "-e ' console.log(1) '"],
+    ["python3", "-c ''"],
+    ["python3", "-uc ''"],
     ["python3", "-c 'print(1)' ' data '"],
     ["node", "--no-warnings -e ' console.log(1) '"],
     ["python3", "-B -c 'print(1)' ' data '"],
@@ -791,6 +817,15 @@ describe("mutable file operand binding", () => {
       const binding = await bind({ kind: "shell", text }, cwd, { PATH: cwd });
       expect(scriptPaths(binding)).toEqual([]);
       await expectRevalidation(binding, cwd);
+    });
+  });
+
+  it.runIf(process.platform !== "win32")("refuses missing Python command text", async () => {
+    await withTempDir("approval-python-missing-", async (cwd) => {
+      for (const text of ["python3 -c", "python3 -uc", "python3 -m ''"]) {
+        const command = { kind: "shell" as const, text };
+        expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok, text).toBe(false);
+      }
     });
   });
 
@@ -1038,6 +1073,178 @@ describe("mutable file operand binding", () => {
       }
     });
   });
+  it.runIf(process.platform !== "win32").each([
+    ["/usr/bin/python3", "-u", "./app", "./config.json"],
+    ["/usr/bin/python3", "-uW", "ignore", "./app", "./config.json"],
+    ["/usr/bin/python3", "--", "./app", "./config.json"],
+    ["/usr/bin/python3", "-u", "./job.py", "-c", "./config.json"],
+    ["/usr/bin/python3", "-u", "./space.py ", "./config.json"],
+    ["/usr/bin/nice", " --", "/usr/bin/true"],
+    ["/usr/bin/env", "/work/venv/bin/python3", "./job.py"],
+    ["/usr/bin/env", "python3", "./job.py"],
+    ["/usr/bin/env", "/bin/sh", "/work/job.sh"],
+    ["/usr/bin/mksh", "./job.sh"],
+    ["/usr/bin/yash", "./job.sh"],
+  ])("refuses unbound forwarding with a direct retry for %s %s %s", async (...tail) => {
+    await withTempDir("forwarded-script-", async (cwd) => {
+      await fsp.mkdir(path.join(cwd, "app"));
+      await fsp.writeFile(path.join(cwd, "app", "__main__.py"), "first");
+      await fsp.writeFile(path.join(cwd, "job.py"), "first");
+      await fsp.writeFile(path.join(cwd, "config.json"), "{}");
+      await fsp.writeFile(path.join(cwd, "space.py "), "literal");
+      vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockImplementation(
+        async (file) => file.startsWith("/work/"),
+      );
+      const shellCommand = '"$0" "$@"';
+      const argv = ["/bin/sh", "-c", shellCommand, ...tail];
+      const result = await prepareSystemRunMutableFileBinding({
+        command: { kind: "argv", argv, shellCommand },
+        cwd,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        reason: "unsupported-command-shape",
+        message: expect.stringContaining("interpreter and script directly"),
+      });
+    });
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "binds a forwarded program file by filename even when a sibling is named after the option",
+    async () => {
+      await withTempDir("forwarded-program-", async (dir) => {
+        const cwd = await fsp.realpath(dir);
+        const file = path.join(cwd, "rules.sed");
+        await fsp.writeFile(file, "p");
+        vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);
+        const forward = (shell: string, flag: string, shellCommand: string, ...args: string[]) =>
+          prepareSystemRunMutableFileBinding({
+            command: {
+              kind: "argv",
+              argv: [shell, flag, shellCommand, "/usr/bin/sed", ...args, "input.txt"],
+              shellCommand,
+            },
+            cwd,
+          });
+        const prepare = (flag: string, ...args: string[]) =>
+          forward("/bin/sh", flag, '"$0" "$@"', ...args);
+        const withTerminator = (shell: string) =>
+          forward(shell, "-c", 'exec -- "$0" "$@"', "-frules.sed");
+        await expect(prepare("-lc", "-frules.sed")).resolves.toMatchObject({ ok: false });
+        await expect(withTerminator("/bin/dash")).resolves.toMatchObject({ ok: false });
+        await expect(withTerminator("/bin/sh")).resolves.toMatchObject({ ok: false });
+        for (const result of [
+          await withTerminator("/bin/bash"),
+          await prepare("-c", "-f", "rules.sed"),
+          await prepare("-c", "-frules.sed"),
+          await prepare("-lc", `-f${file}`),
+          await prepareSystemRunMutableFileBinding({
+            command: { kind: "argv", argv: ["/usr/bin/sed", "-frules.sed", "input.txt"] },
+            cwd,
+          }),
+        ]) {
+          expect(scriptPaths(expectOk(result).binding)).toEqual([file]);
+        }
+        await fsp.writeFile(path.join(cwd, "-frules.sed"), "sibling");
+        const { binding } = expectOk(await prepare("-c", "-frules.sed"));
+        expect(scriptPaths(binding)).toEqual([file]);
+        await fsp.writeFile(file, "q");
+        await expectRevalidation(binding, cwd, false);
+        await fsp.writeFile(file, "p");
+        await expectRevalidation(binding, cwd);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "requires startup-independent positional executable and script paths at login",
+    async () => {
+      await withTempDir("forwarded-login-", async (dir) => {
+        const cwd = await fsp.realpath(dir);
+        const script = path.join(cwd, "job.py");
+        await fsp.writeFile(script, "first");
+        vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);
+        const shellCommand = '"$0" "$@"';
+        const prepare = (program: string, file: string) =>
+          prepareSystemRunMutableFileBinding({
+            command: {
+              kind: "argv",
+              argv: ["/bin/bash", "-lc", shellCommand, program, file],
+              shellCommand,
+            },
+            cwd,
+            env: { PATH: "/usr/bin:/bin" },
+          });
+        await expect(prepare("/usr/bin/python3", "./job.py")).resolves.toMatchObject({ ok: false });
+        await expect(prepare("python3", script)).resolves.toMatchObject({ ok: false });
+        const { binding } = expectOk(await prepare("/usr/bin/python3", script));
+        expect(scriptPaths(binding)).toEqual([script]);
+        await fsp.writeFile(script, "changed");
+        await expectRevalidation(binding, cwd, false);
+        await fsp.writeFile(script, "first");
+        await expectRevalidation(binding, cwd, true);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32").each([
+    ["/usr/bin/python3", "./job.py"],
+    ["/usr/bin/python3", "./job.py", "-c", "pass"],
+    ["/usr/bin/python3", "-uW", "ignore", "./job.py"],
+    ["/usr/bin/python3", "-u", "./space.py "],
+    ["/usr/bin/env", "/usr/bin/python3", "./job.py"],
+  ])("binds the script forwarded to a protected interpreter %s %s %s", async (...forwarded) => {
+    await withTempDir("forwarded-script-", async (dir) => {
+      const cwd = await fsp.realpath(dir);
+      const script = path.join(cwd, forwarded[1] === "-u" ? "space.py " : "job.py");
+      await fsp.writeFile(script, "first");
+      vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);
+      const shellCommand = '"$0" "$@"';
+      const argv = ["/bin/sh", "-c", shellCommand, ...forwarded];
+      const binding = await bind({ kind: "argv", argv, shellCommand }, cwd);
+      expect(scriptPaths(binding)).toEqual([script]);
+      await expectRevalidation(binding, cwd);
+      await fsp.writeFile(script, "changed");
+      await expectRevalidation(binding, cwd, false);
+      await fsp.writeFile(script, "first");
+      await expectRevalidation(binding, cwd);
+    });
+  });
+
+  it
+    .skipIf(process.platform === "win32")
+    .each(["python3 ./job.py", 'sh -c "python3 ./job.py"', 'bash -lc "python3 ./job.py"'])(
+    "refuses to hide an interpreter file behind a shell alias for %s",
+    async (payload) => {
+      await withTempDir("shell-alias-", async (cwd) => {
+        await fsp.mkdir(path.join(cwd, "bin"));
+        const alias = path.join(cwd, "bin", "BASH");
+        await fsp.symlink("/bin/bash", alias);
+        await fsp.writeFile(path.join(cwd, "job.py"), "first");
+        await expect(
+          prepareSystemRunMutableFileBinding({
+            command: { kind: "shell", text: `'${alias}' -c '${payload}'` },
+            cwd,
+          }),
+        ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "keeps a protected positional executable eligible through a shell wrapper",
+    async () => {
+      vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);
+      const shellCommand = "sh -c '\"$0\" \"$@\"' /bin/echo alpha '' beta";
+      const binding = await bind({
+        kind: "argv",
+        argv: ["/bin/bash", "-c", shellCommand],
+        shellCommand,
+      });
+      expect(scriptPaths(binding)).toEqual([]);
+      await expectRevalidation(binding);
+    },
+  );
   it.runIf(process.platform !== "win32")(
     "binds protected executable identity without hashing or requiring one-shot approval",
     async () => {
@@ -1157,6 +1364,593 @@ describe("mutable file operand binding", () => {
         fs.writeFileSync(script, "# changed");
         await expectRevalidation(binding, cwd, false);
         fs.writeFileSync(script, "# initial");
+        await expectRevalidation(binding, cwd);
+      });
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      "node ./link/../job",
+      "node --no-warnings ./link/../job",
+      "node24 ./link/../job",
+      "node24 --no-warnings ./link/../job",
+      "node-24 ./link/../job",
+      "node24.1.2 --no-warnings ./link/../job",
+      "pwsh -NoProfile -File ./link/../job",
+      "pwsh -NoProfile -File .\\link\\..\\job",
+      "sh ./link/../job",
+      "sh -c '\"$0\"' ./link/../job",
+      "sh -c '\"$0\"' job",
+    ])("rechecks the selected file for %s", async (text) => {
+    await withTempDir("openclaw-system-run-binding-", async (raw) => {
+      const cwd = fs.realpathSync(raw);
+      fs.mkdirSync(path.join(cwd, "dir", "child"), { recursive: true });
+      fs.symlinkSync("dir/child", path.join(cwd, "link"));
+      const local = path.join(cwd, "job");
+      const physical = path.join(cwd, "dir", "job");
+      const shell = text.startsWith("sh ");
+      const [script, neighbor] = shell ? [physical, local] : [local, physical];
+      fs.writeFileSync(script, "true\n", { mode: 0o755 });
+      fs.writeFileSync(neighbor, "true\n");
+      const binding = shell
+        ? await bind({ kind: "shell", text }, cwd, { PATH: path.dirname(script) + ":/bin" })
+        : await bind({ kind: "argv", argv: text.split(" ") }, cwd);
+      expect(scriptPaths(binding)).toEqual([script]);
+      fs.writeFileSync(neighbor, "false\n");
+      await expectRevalidation(binding, cwd);
+      fs.writeFileSync(script, "false\n");
+      await expectRevalidation(binding, cwd, false);
+      fs.writeFileSync(script, "true\n");
+      await expectRevalidation(binding, cwd);
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a single-file binding when Node also loads a relative preload",
+    async () => {
+      await withTempDir("openclaw-node-import-", async (cwd) => {
+        fs.mkdirSync(path.join(cwd, "dir", "child"), { recursive: true });
+        fs.symlinkSync("dir/child", path.join(cwd, "link"));
+        fs.writeFileSync(path.join(cwd, "preload.mjs"), "");
+        fs.writeFileSync(path.join(cwd, "main.mjs"), "");
+        for (const runtime of ["node", "node24", "node-24", "node24.1.2"]) {
+          for (const flags of [
+            ["--import=./link/../preload.mjs"],
+            ["--import", "./link/../preload.mjs"],
+            ["--import=./preload.mjs "],
+            ["--import", "./preload.mjs "],
+          ]) {
+            const argv = [runtime, ...flags, "./main.mjs"];
+            await expect(
+              prepareSystemRunMutableFileBinding({ command: { kind: "argv", argv }, cwd }),
+            ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
+          }
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "checks the receiver of a forwarded interpreter name",
+    async () => {
+      await withTempDir("forwarded-interpreter-", async (cwd) => {
+        const shellCommand = '"$0" "$@"';
+        const prepare = async (receiver: string) => {
+          const link = path.join(cwd, "python3");
+          await fsp.symlink(receiver, link);
+          const argv = ["/bin/sh", "-c", shellCommand, "./python3", "-c", "sh ./job.sh"];
+          const result = await prepareSystemRunMutableFileBinding({
+            command: { kind: "argv", argv, shellCommand },
+            cwd,
+          });
+          await fsp.unlink(link);
+          return result;
+        };
+        for (const name of ["python3.11", "ruby", "env", "sh"]) {
+          await fsp.writeFile(path.join(cwd, name), "", { mode: 0o755 });
+          expect((await prepare(name)).ok, name).toBe(name === "python3.11");
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32").each(["env", "genv"])(
+    "refuses uncertain %s split operands even when the neighboring file exists",
+    async (launcher) => {
+      await withTempDir("split-operand-", async (dir) => {
+        const cwd = await fsp.realpath(dir);
+        const file = path.join(cwd, "job.mjs");
+        await fsp.writeFile(file, "original");
+        await fsp.writeFile(file + "_blue", "neighbor");
+        const command = (text: string) => ({ kind: "argv" as const, argv: [launcher, "-S", text] });
+        const env = { PATH: cwd };
+        const plain = command("node ./job.mjs blue");
+        await expect(
+          prepareSystemRunMutableFileBinding({ command: plain, cwd, env }),
+        ).resolves.toMatchObject(unresolvedLauncher);
+        await fsp.symlink("/usr/bin/env", path.join(cwd, launcher));
+        await expect(
+          prepareSystemRunMutableFileBinding({
+            cwd,
+            env,
+            command: command("node ./job.mjs\\_blue"),
+          }),
+        ).resolves.toMatchObject({ ok: false });
+        const binding = await bind(plain, cwd, env);
+        expect(scriptPaths(binding)).toEqual([file]);
+        await expectRevalidation(binding, cwd);
+        await fsp.writeFile(file, "changed");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "refuses positional code-loading builtins even with same-name programs on PATH",
+    async () => {
+      await withTempDir("positional-source-", async (dir) => {
+        const cwd = await fsp.realpath(dir);
+        await fsp.writeFile(path.join(cwd, "job.sh"), "first");
+        const prepare = (program: string, shellCommand = '"$0" "$@"') =>
+          prepareSystemRunMutableFileBinding({
+            command: {
+              kind: "argv",
+              argv: [
+                "/bin/bash",
+                "-c",
+                shellCommand,
+                program,
+                ...(program.endsWith("enable")
+                  ? ["-f", "./job.sh", "example"]
+                  : ["./job.sh", "EXIT"]),
+              ],
+              shellCommand,
+            },
+            cwd,
+            env: { PATH: cwd },
+          });
+        await expect(prepare(".")).resolves.toMatchObject({ ok: false });
+        for (const name of ["source", "eval", "trap", "enable"]) {
+          const file = path.join(cwd, name);
+          await fsp.writeFile(file, "external", { mode: 0o755 });
+          await expect(prepare(name)).resolves.toMatchObject({ ok: false });
+          for (const result of [
+            await prepare("./" + name),
+            await prepare(name, 'exec "$0" "$@"'),
+            await prepare(name, 'exec -- "$0" "$@"'),
+          ]) {
+            expect(scriptPaths(expectOk(result).binding)).toEqual([file]);
+          }
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "respects Zsh POSIX_BUILTINS when selecting a positional file",
+    async () => {
+      await withTempDir("zsh-source-", async (cwd) => {
+        const file = path.join(cwd, "source");
+        await fsp.writeFile(file, "external", { mode: 0o755 });
+        for (const [options, posix] of [
+          [[], false],
+          [["-o", "POSIX_BUILTINS"], true],
+          [["-oPOSIXBUILTINS", "+o", "POSIX_BUILTINS"], false],
+        ] as const) {
+          for (const prefix of ["exec ", "exec -- ", "command ", "command -- "]) {
+            const shellCommand = prefix + '"$0" "$@"';
+            const prepare = (program: string) =>
+              prepareSystemRunMutableFileBinding({
+                command: {
+                  kind: "argv",
+                  argv: ["/bin/zsh", "-f", ...options, "-c", shellCommand, program, "./job.sh"],
+                  shellCommand,
+                },
+                cwd,
+                env: { PATH: cwd },
+              });
+            if (prefix.startsWith("exec") === posix) {
+              expect(scriptPaths(expectOk(await prepare("source")).binding)).toEqual([file]);
+            } else {
+              expect((await prepare("source")).ok).toBe(false);
+            }
+            expect(scriptPaths(expectOk(await prepare("./source")).binding)).toEqual([file]);
+          }
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "keeps positional Zsh emulate out of external file binding",
+    async () => {
+      await withTempDir("zsh-builtin-", async (cwd) => {
+        const file = path.join(cwd, "emulate");
+        await fsp.writeFile(file, "external", { mode: 0o755 });
+        for (const prefix of ["", "exec ", "exec -- ", "command "]) {
+          const shellCommand = prefix + '"$0" "$@"';
+          const prepare = (program: string) =>
+            prepareSystemRunMutableFileBinding({
+              command: {
+                kind: "argv",
+                argv: ["/bin/zsh", "-f", "-c", shellCommand, program, "sh", "-c", ". ./job.sh"],
+                shellCommand,
+              },
+              cwd,
+              env: { PATH: cwd },
+            });
+          if (prefix === "command ") {
+            expect(scriptPaths(expectOk(await prepare("emulate")).binding)).toEqual([file]);
+          } else {
+            expect((await prepare("emulate")).ok).toBe(false);
+          }
+          expect(scriptPaths(expectOk(await prepare("./emulate")).binding)).toEqual([file]);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "checks the first forwarded dispatcher before binding its arguments",
+    async () => {
+      await withTempDir("forwarded-dispatch-", async (cwd) => {
+        await fsp.symlink("/bin/sh", path.join(cwd, "flock"));
+        await fsp.writeFile(path.join(cwd, "job.sh"), "first");
+        const shellCommand = '"$0" "$@"';
+        for (const program of ["flock", "./flock"]) {
+          const argv = ["/bin/sh", "-c", shellCommand, program, "./job.sh", "/bin/echo"];
+          await expect(
+            prepareSystemRunMutableFileBinding({
+              command: { kind: "argv", argv, shellCommand },
+              cwd,
+              env: { PATH: cwd },
+            }),
+          ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32").each([
+    ["python3", "./job.py"],
+    ["pypy3", "./job.py"],
+    ["pypy3.10", "./job.py"],
+    ["mksh", "./job.sh"],
+    ["yash", "./job.sh"],
+    ["env", "/usr/bin/python3", "./job.py"],
+    ["genv", "/usr/bin/python3", "./job.py"],
+    ["gtimeout", "5", "/usr/bin/python3", "./job.py"],
+    ["nice", "/usr/bin/python3", "./job.py"],
+  ])("refuses a mutable forwarded alias for %s", async (receiver, ...args) => {
+    await withTempDir("forwarded-alias-", async (cwd) => {
+      await fsp.writeFile(path.join(cwd, receiver), "", { mode: 0o755 });
+      await fsp.symlink(receiver, path.join(cwd, "runner"));
+      await fsp.writeFile(path.join(cwd, "job.py"), "first");
+      await fsp.writeFile(path.join(cwd, "job.sh"), "first");
+      const shellCommand = '"$0" "$@"';
+      for (const name of [receiver, "runner"]) {
+        const argv = ["/bin/sh", "-c", shellCommand, "./" + name, ...args];
+        await expect(
+          prepareSystemRunMutableFileBinding({
+            command: { kind: "argv", argv, shellCommand },
+            cwd,
+          }),
+        ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
+      }
+    });
+  });
+
+  it.runIf(process.platform !== "win32").each([
+    ["zsh", "<1-9>", "7", "-o", "GLOB_SUBST"],
+    ["bash", "@(report)", "report", "-O", "extglob"],
+  ])(
+    "keeps a %s positional target literal only when quoting or options prevent glob substitution",
+    async (shell, pattern, expanded, flag, option) => {
+      await withTempDir("forwarded-glob-", async (dir) => {
+        const cwd = await fsp.realpath(dir);
+        const file = path.join(cwd, pattern);
+        await fsp.writeFile(file, "first", { mode: 0o755 });
+        await fsp.writeFile(path.join(cwd, expanded), "other", { mode: 0o755 });
+        const command = (shellCommand: string, ...options: string[]) => ({
+          kind: "argv" as const,
+          argv: [
+            `/bin/${shell}`,
+            ...(shell === "zsh" ? ["-f"] : []),
+            ...options,
+            "-c",
+            shellCommand,
+            `./${pattern}`,
+          ],
+          shellCommand,
+        });
+        await expect(
+          prepareSystemRunMutableFileBinding({ command: command("$0", flag, option), cwd }),
+        ).resolves.toMatchObject({
+          ok: false,
+          message: "SYSTEM_RUN_DENIED: shell expansion can change which command or script runs",
+        });
+        const literal = command("$0", flag, option);
+        literal.argv[literal.argv.length - 1] = "./" + expanded;
+        expect(scriptPaths(await bind(literal, cwd))).toEqual([path.join(cwd, expanded)]);
+        for (const request of [
+          command('"$0"', flag, option),
+          command("$0"),
+          shell === "zsh"
+            ? command("$0", "-oglobsubst", "+o", "globsubst")
+            : command("$0", "-O", "extglob", "+O", "extglob"),
+        ]) {
+          const binding = await bind(request, cwd);
+          expect(scriptPaths(binding)).toEqual([file]);
+        }
+      });
+    },
+  );
+
+  it("refuses Windows mount paths and bare names forwarded through a positional shell command", async () => {
+    await withTempDir("forwarded-mount-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const file = path.join(cwd, "job.sh");
+      fs.writeFileSync(file, "true\n", { mode: 0o755 });
+      const shellCommand = '"$0"';
+      const command = (target: string) => ({
+        kind: "argv" as const,
+        argv: ["bash.exe", "-c", shellCommand, target],
+        shellCommand,
+      });
+      await withMockedPlatform("win32", async () => {
+        const rooted = file.replaceAll("\\", "/").replace(/^[a-z]:/iu, "");
+        for (const ext of [".cmd", ".exe"]) {
+          fs.writeFileSync(path.join(cwd, "report" + ext), ext, { mode: 0o755 });
+        }
+        for (const target of [rooted, "report"]) {
+          await expect(
+            prepareSystemRunMutableFileBinding({
+              command: command(target),
+              cwd,
+              env: { PATH: cwd, PATHEXT: ".CMD;.EXE" },
+            }),
+          ).resolves.toEqual({
+            ok: false,
+            message: "SYSTEM_RUN_DENIED: shell expansion can change which command or script runs",
+          });
+        }
+        const binding = await bind(command("./job.sh"), cwd);
+        expect(scriptPaths(binding)).toEqual([file]);
+        fs.writeFileSync(file, "false\n");
+        await expectRevalidation(binding, cwd, false);
+      });
+    });
+  });
+
+  it("binds a single Node test with built-in filters and reporters and refuses unbound inputs", async () => {
+    await withTempDir("node-reporters-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const file = path.join(cwd, "one.test.mjs");
+      fs.writeFileSync(file, "");
+      fs.writeFileSync(path.join(cwd, "other.mjs"), "");
+      const group = "@(one).test.mjs";
+      fs.writeFileSync(path.join(cwd, group), "");
+      for (const flags of [
+        ["--stack-size=8192"],
+        ["--stack_size=8192"],
+        ["--random-seed=42"],
+        ["--random_seed=0"],
+        ["--initial-old-space-size=16"],
+        ["--max-heap-size=1024"],
+        ["--max_heap_size=1024"],
+        ["--max-semi-space-size=16", "--max-old-space-size=1024"],
+        [
+          "--secure-heap=4096",
+          "--secure-heap-min=32",
+          "--use-largepages=off",
+          "--watch-kill-signal=SIGTERM",
+        ],
+        [
+          "--secure-heap",
+          "4096",
+          "--secure-heap-min",
+          "32",
+          "--use-largepages",
+          "off",
+          "--watch-kill-signal",
+          "SIGTERM",
+        ],
+        [
+          "--tls-cipher-list=DEFAULT",
+          "--inspect-publish-uid",
+          "stderr",
+          "--network-family-autoselection-attempt-timeout=250",
+        ],
+        [
+          "--tls-cipher-list",
+          "DEFAULT",
+          "--inspect-publish-uid=stderr",
+          "--network-family-autoselection-attempt-timeout",
+          "250",
+        ],
+        ["--permission", "--allow-fs-read=./one.test.mjs", "--allow-fs-write", "./out"],
+        ["--permission", "--allow-fs-write=./out", "--allow-fs-read", "./other.mjs"],
+        ["--no-permission"],
+        ["--trace-opt", "--trace-deopt", "--trace-file-names"],
+        ["--trace_opt_verbose", "--trace-deopt-verbose"],
+        ["--trace-opt", "--no-trace-opt", "--no-trace-deopt"],
+        ["--notrace-opt", "--no_trace_deopt"],
+        ["--prof"],
+        ["--prof", "--no-prof"],
+        ["--noprof"],
+        ["--report-signal=SIGQUIT", "--report-directory", ".", "--report-filename=run.json"],
+        ["--report-signal", "SIGQUIT", "--report-dir=.", "--report-filename", "run.json"],
+        [
+          "--heapsnapshot-signal=SIGUSR2",
+          "--heapsnapshot-near-heap-limit",
+          "2",
+          "--redirect-warnings=warnings.log",
+        ],
+        [
+          "--heapsnapshot-signal",
+          "SIGUSR2",
+          "--heapsnapshot-near-heap-limit=2",
+          "--redirect-warnings",
+          "warnings.log",
+        ],
+        ["--test", "--experimental-test-coverage", "--test-coverage-lines=80"],
+        ["--test", "--experimental-test-coverage", "--test-coverage-include=src/app.mjs"],
+        ["--test", "--test-coverage-exclude", "src/*.mjs", "--test-coverage-include", "*.mjs"],
+        ["--test", "--test-coverage-branches", "80", "--test-coverage-functions=90"],
+        ["--test", "--test-random-seed", "17"],
+        ["--test"],
+        ["--test", "--test-name-pattern=smoke"],
+        ["--test", "--test-name-pattern", "smoke"],
+        ["--test", "--test-skip-pattern=slow"],
+        ["--test", "--test-skip-pattern", "slow"],
+        ["--test", "--test-concurrency=1"],
+        ["--test", "--test-concurrency", "1", "--test-skip-pattern=slow"],
+        ["--test", "--test-timeout=1000"],
+        ["--test", "--test-timeout", "1000"],
+        ["--test", "--test-isolation=none", "--test-reporter=spec"],
+        ["--test", "--test-isolation", "process", "--test-shard=1/1"],
+        ["--test", "--experimental-test-isolation=none"],
+        ["--test-reporter=spec", "--test"],
+        ["--test", "--test-reporter", "dot"],
+        ["--test", "--test-reporter=tap", "--"],
+        ["--test", "--test-reporter=junit"],
+        ["--test", "--test-reporter", "lcov"],
+        ["--test", "--test-reporter=tap", "--test-reporter-destination=stdout"],
+        ["--test", "--test-reporter=tap", "--test-reporter-destination=./output"],
+        ["--test", "--test-reporter", "tap", "--test-reporter-destination", "./other.mjs"],
+        ["--test-reporter=tap", "--test-reporter-destination=./output"],
+        ["--test", "--test-reporter=spec", "--test-reporter-destination", "stderr"],
+      ]) {
+        const argv = ["node", ...flags, "./one.test.mjs"];
+        const binding = await bind({ kind: "argv", argv }, cwd);
+        expect(scriptPaths(binding)).toEqual([file]);
+        fs.writeFileSync(file, "changed");
+        await expectRevalidation(binding, cwd, false);
+        fs.writeFileSync(file, "");
+      }
+      for (const tail of [
+        [],
+        ["--stack-size", "8192", "./one.test.mjs"],
+        ["--random-seed", "42", "./one.test.mjs"],
+        ["--random_seed=./other.mjs", "./one.test.mjs"],
+        ["--random-seed=", "./one.test.mjs"],
+        ["--random-seed=42", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--initial-old-space-size", "16", "./one.test.mjs"],
+        ["--max-heap-size", "1024", "./one.test.mjs"],
+        ["--max-heap-size=./other.mjs", "./one.test.mjs"],
+        ["--max_heap_size=1024", "--require", "./other.mjs", "./one.test.mjs"],
+        ["--secure-heap", "./one.test.mjs"],
+        ["--secure-heap-min=32", "--require", "./other.mjs", "./one.test.mjs"],
+        ["--use-largepages=off", "--experimental-config-file=other.json", "./one.test.mjs"],
+        ["--watch-path=.", "./one.test.mjs"],
+        ["--tls-cipher-list", "./one.test.mjs"],
+        ["--inspect-publish-uid=stderr", "--require", "./other.mjs", "./one.test.mjs"],
+        ["--network-family-autoselection-attempt-timeout", "--import", "./one.test.mjs"],
+        ["--permission", "--allow-fs-read", "./one.test.mjs"],
+        ["--permission", "--allow-fs-write", "./one.test.mjs"],
+        ["--permission", "--allow-fs-read=.", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--permission", "--allow-fs-unknown=.", "./one.test.mjs"],
+        ["--trace-opt", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--prof", "--require", "./other.mjs", "./one.test.mjs"],
+        ["--prof-fixture", "./one.test.mjs"],
+        [
+          "--report-on-signal",
+          "--report-signal=SIGQUIT",
+          "--require",
+          "./other.mjs",
+          "./one.test.mjs",
+        ],
+        ["--report-unknown=SIGQUIT", "./one.test.mjs"],
+        ["--report-directory", "./one.test.mjs"],
+        ["--redirect-warnings", "./one.test.mjs"],
+        ["--heapsnapshot-signal", "--require", "./one.test.mjs"],
+        ["--heapsnapshot-signal=SIGUSR2", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--heapsnapshot-unknown=2", "./one.test.mjs"],
+        ["--trace-opt", "./one.test.mjs", "./other.mjs"],
+        ["--trace-unknown-fixture", "./one.test.mjs"],
+        ["--no-trace-unknown-fixture", "./one.test.mjs"],
+        ["--no-trace-opt", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--no-trace-deopt", "./one.test.mjs", "./other.mjs"],
+        ["--stack-size=8192", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--test-coverage-lines", "./one.test.mjs"],
+        ["--test-coverage-include", "./one.test.mjs"],
+        ["--test-coverage-exclude=src", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--test-coverage-include=*.mjs", "./one.test.mjs", "./other.mjs"],
+        ["--test-coverage-lines=80", "./one.test.mjs", "./other.mjs"],
+        ["--experimental-test-coverage", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--test-name-pattern", "smoke", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--test-skip-pattern", "slow", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--test-skip-pattern=slow", "./one.test.mjs", "./other.mjs"],
+        ["--test-skip-pattern=slow", group],
+        ["--test-timeout=1000", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--test-concurrency", "1", "./one.test.mjs", "./other.mjs"],
+        ["--test-reporter=./other.mjs", "./one.test.mjs"],
+        ["--test-reporter=junit.mjs", "./one.test.mjs"],
+        ["--test-reporter=tap", "--test-reporter-destination", "./one.test.mjs"],
+        ["--test-reporter=tap", "--test-reporter-destination=", "./one.test.mjs"],
+        ["--test-reporter=./other.mjs", "--test-reporter-destination=./output", "./one.test.mjs"],
+        ["--test-reporter=./other.mjs", "--test-reporter-destination=stdout", "./one.test.mjs"],
+        ["--test-reporter-destination", "stderr", "./one.test.mjs", "./other.mjs"],
+        ["--test-isolation=none", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--test-isolation=none", "./one.test.mjs", "./other.mjs"],
+        ["./one.test.mjs", "other.mjs"],
+        ["*.mjs"],
+      ]) {
+        const argv = ["node", "--test", ...tail];
+        expect(
+          (await prepareSystemRunMutableFileBinding({ command: { kind: "argv", argv }, cwd })).ok,
+        ).toBe(false);
+      }
+    });
+  });
+
+  it("distinguishes a Node option value from a script before a loader flag", async () => {
+    await withTempDir("openclaw-node-entry-", async (raw) => {
+      const cwd = fs.realpathSync(raw);
+      for (const file of ["0", "preload.mjs", "main.mjs"]) {
+        fs.writeFileSync(path.join(cwd, file), "");
+      }
+      const loader = "--import=./preload.mjs";
+      for (const flag of ["-e", "--eval", "--print"]) {
+        const argv = ["node", flag, "0", loader];
+        await expect(
+          prepareSystemRunMutableFileBinding({ command: { kind: "argv", argv }, cwd }),
+        ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
+      }
+      for (const options of [
+        [],
+        ["--no-warnings"],
+        ["--trace-warnings"],
+        ["--trace-uncaught"],
+        ["--max-old-space-size=4096"],
+        ["--trace-sync-io", "--conditions", "0"],
+        ["--unhandled-rejections", "strict"],
+        ["--title", "0"],
+        ["--"],
+      ]) {
+        const argv = ["node", ...options, "./main.mjs", loader, "0"];
+        expect(scriptPaths(await bind({ kind: "argv", argv }, cwd))).toEqual([
+          path.join(cwd, "main.mjs"),
+        ]);
+      }
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "pins a literal dollar script before later shell flags",
+    async () => {
+      await withTempDir("openclaw-system-run-binding-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const script = path.join(cwd, "$");
+        fs.writeFileSync(script, "true\n");
+        const binding = await bind({ kind: "shell", text: "sh $ -c true" }, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "false\n");
+        await expectRevalidation(binding, cwd, false);
+        fs.writeFileSync(script, "true\n");
         await expectRevalidation(binding, cwd);
       });
     },
@@ -1421,6 +2215,27 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "refuses a script glob while binding a quoted script before an expanding tail",
+    async () => {
+      await withTempDir("openclaw-system-run-binding-", async (raw) => {
+        const cwd = fs.realpathSync(raw);
+        const script = path.join(cwd, "item?");
+        fs.writeFileSync(script, "true\n");
+        fs.writeFileSync(path.join(cwd, "item1"), "true\n");
+        const command = { kind: "shell" as const, text: 'sh ./"item"?' };
+        await expect(prepareSystemRunMutableFileBinding({ command, cwd })).resolves.toMatchObject({
+          ok: false,
+          message: expect.stringContaining("stable script operand"),
+        });
+        const binding = await bind({ kind: "shell", text: "sh './item?' *.txt" }, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        fs.writeFileSync(script, "false\n");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")(
     "requires literal words through the script operand",
     async () => {
@@ -1447,6 +2262,7 @@ describe("mutable file operand binding", () => {
           "bash -o 'pipefail' - -x report",
           "bash -o 'pipefail' -c 'sh - -x report'",
           "sh - -x pipefail*",
+          "sh - -x --filter='*'",
         ]) {
           expect(scriptPaths(await bind({ kind: "shell", text }, cwd))).toEqual([
             path.join(cwd, "-x"),
@@ -1455,6 +2271,34 @@ describe("mutable file operand binding", () => {
         for (const text of ["/bin/echo pipefail*", "/bin/bash -c 'echo okay' pipefail*"]) {
           expect(scriptPaths(await bind({ kind: "shell", text }, cwd))).toEqual([]);
         }
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses expanding shell options before an apparent inline command",
+    async () => {
+      await withTempDir("openclaw-system-run-binding-", async (cwd) => {
+        const denial = await prepareSystemRunMutableFileBinding({
+          command: { kind: "shell", text: "bash -o * -c true" },
+          cwd,
+        });
+        assert(!denial.ok);
+        expect(denial.message).toContain("shell expansion");
+        expect(formatSystemRunBindingRecovery(denial.message)).toContain(
+          "literal shell option values",
+        );
+        await expect(
+          prepareSystemRunMutableFileBinding({
+            command: { kind: "shell", text: "bash -o * ./stable" },
+            cwd,
+          }),
+        ).resolves.toMatchObject({
+          ok: false,
+          message: expect.stringContaining("stable script operand"),
+        });
+        const binding = await bind({ kind: "shell", text: "bash -c true *.txt" }, cwd);
+        expect(scriptPaths(binding)).toEqual([]);
       });
     },
   );
@@ -1480,6 +2324,24 @@ describe("mutable file operand binding", () => {
       }
     });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "pins the actual joined filename including trailing whitespace",
+    async () => {
+      await withTempDir("openclaw-system-run-binding-", async (raw) => {
+        const cwd = fs.realpathSync(raw);
+        const name = path.join(cwd, "item? ");
+        fs.writeFileSync(name, "true\n");
+        fs.writeFileSync(name.trim(), "true\n");
+        const binding = await bind({ kind: "shell", text: 'sh ./"item? "' }, cwd);
+        expect(scriptPaths(binding)).toEqual([name]);
+        fs.writeFileSync(name, "false\n");
+        await expectRevalidation(binding, cwd, false);
+        fs.writeFileSync(name, "true\n");
+        await expectRevalidation(binding, cwd);
+      });
+    },
+  );
 
   it("binds every script in a compound command and detects drift", async () => {
     await withTempDir("openclaw-system-run-binding-", async (rawCwd) => {
@@ -1560,6 +2422,16 @@ describe("mutable file operand binding", () => {
         await expectRevalidation(parent, cwd, false);
         await expectRevalidation(binding, cwd, false);
 
+        for (const args of [
+          "--trace-warnings missing.mjs -r",
+          "--import=./other.mjs ./report.sh",
+        ]) {
+          const text = `/bin/bash -lc 'node ${args}'`;
+          await expect(
+            prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd }),
+          ).resolves.toMatchObject({ ok: false });
+        }
+
         await expectRevalidation(dispatched, cwd, false);
         await expectRevalidation(assigned, cwd, false);
         await expectRevalidation(local, cwd, false);
@@ -1572,6 +2444,9 @@ describe("mutable file operand binding", () => {
           "git status",
           "/bin/ls ~/Downloads",
           "/bin/ls ~/Downloads/*.txt",
+          "python3 -I --version",
+          "python3 -m pip --version",
+          "node --no-warnings --version",
         ]) {
           const unbound = await bind({ kind: "shell", text: `/bin/bash -lc '${payload}'` }, cwd);
           expect(scriptPaths(unbound), payload).toEqual([]);
@@ -1700,6 +2575,7 @@ describe("mutable file operand binding", () => {
           [["bash", "-O", "extglob", "-i", "job.sh"], startup],
           [["bash", "--rcfile", "init.sh", "-c", "echo ok"], startup],
           [["bash", "-i", "job.sh"], startup],
+          [["bash", "-c", "-i", "true"], startup],
           [["bash", "-c", "source loaded.sh"], null],
           [["bash", "-c", "echo ok; source loaded.sh"], null],
           [["env", "BASH_ENV=loaded.sh", "bash", "-c", "echo ok"], environment],
@@ -1782,6 +2658,11 @@ const systemPath = "/usr/bin:/bin";
 const unresolved = {
   ok: false,
   message: "SYSTEM_RUN_DENIED: approval requires a resolved executable",
+};
+const unresolvedLauncher = {
+  ok: false,
+  message:
+    "SYSTEM_RUN_DENIED: OpenClaw couldn't find the launcher. Retry with the correct launcher path. Run the program directly only if it has the same effect.",
 };
 const bindShell = (text: string, cwd?: string, env = { PATH: systemPath }) =>
   bind({ kind: "shell", text }, cwd, env);
@@ -1927,14 +2808,15 @@ describe.runIf(process.platform !== "win32")("dispatch wrapper executable bindin
       await expectRevalidation(binding, cwd, false);
     }));
 
-  it("rejects an unresolved original external wrapper token", () =>
+  it("distinguishes a missing launcher from a missing program", () =>
     withTempDir("openclaw-wrapper-missing-", async (cwd) => {
-      await expect(
+      const prepare = (text: string) =>
         prepareSystemRunMutableFileBinding({
-          command: { kind: "shell", text: "./missing/env ls" },
+          command: { kind: "shell", text },
           cwd,
           env: { PATH: systemPath },
-        }),
-      ).resolves.toEqual(unresolved);
+        });
+      await expect(prepare("./missing/env ls")).resolves.toEqual(unresolvedLauncher);
+      await expect(prepare("env missing-child-program")).resolves.toEqual(unresolved);
     }));
 });

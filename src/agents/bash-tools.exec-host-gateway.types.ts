@@ -32,6 +32,7 @@ export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
 
 export type ProcessGatewayAllowlistResult = {
   execCommandOverride?: string;
+  enforcedShellArgv?: readonly string[];
   allowWithoutEnforcedCommand?: boolean;
   revalidateBeforeExecution?: () => Promise<AgentToolResult<ExecToolDetails> | undefined>;
   assertCurrent?: () => void;

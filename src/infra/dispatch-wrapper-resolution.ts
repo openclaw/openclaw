@@ -1,4 +1,4 @@
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import path from "node:path";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
   envInvocationUsesModifiers,
@@ -80,14 +80,8 @@ function scanWrapperInvocation(
   },
 ): WrapperScanResult {
   let idx = 1;
-  let expectsOptionValue = false;
   while (idx < argv.length) {
     const token = argv[idx] ?? "";
-    if (expectsOptionValue) {
-      expectsOptionValue = false;
-      idx += 1;
-      continue;
-    }
     if (!token || token !== token.trim()) {
       return "ambiguous";
     }
@@ -95,19 +89,16 @@ function scanWrapperInvocation(
       idx += 1;
       break;
     }
-    const directive = params.onToken(token, normalizeLowercaseStringOrEmpty(token));
+    const directive = params.onToken(token, token.toLowerCase());
     if (directive === "stop") {
       break;
     }
     if (directive === "invalid") {
       return null;
     }
-    if (directive === "consume-next") {
-      expectsOptionValue = true;
-    }
-    idx += 1;
+    idx += directive === "consume-next" ? 2 : 1;
   }
-  if (expectsOptionValue) {
+  if (idx >= argv.length) {
     return null;
   }
   const commandIndex = params.adjustCommandIndex ? params.adjustCommandIndex(idx, argv) : idx;
@@ -142,10 +133,12 @@ function unwrapDashOptionInvocation(
     onFlag?: (flag: string, token: string) => WrapperScanDirective;
     flagOptions?: ReadonlySet<string>;
     optionsWithValue?: ReadonlySet<string>;
+    attachedShortValues?: boolean;
     caseSensitive?: boolean;
     allowDoubleDash?: boolean;
     adjustCommandIndex?: (commandIndex: number, argv: string[]) => number | null;
   },
+  onOption?: (flag: string) => void,
 ): WrapperScanResult {
   return scanWrapperInvocation(argv, {
     separators: params.allowDoubleDash === false ? undefined : new Set(["--"]),
@@ -155,6 +148,7 @@ function unwrapDashOptionInvocation(
       }
       const comparableToken = params.caseSensitive ? token : lower;
       const { name: flag } = parseInlineOptionToken(comparableToken);
+      onOption?.(flag);
       if (params.onFlag) {
         return params.onFlag(flag, comparableToken);
       }
@@ -163,6 +157,13 @@ function unwrapDashOptionInvocation(
       }
       if (params.optionsWithValue?.has(flag)) {
         return comparableToken.includes("=") ? "continue" : "consume-next";
+      }
+      if (
+        params.attachedShortValues &&
+        flag.length > 2 &&
+        params.optionsWithValue?.has(flag.slice(0, 2))
+      ) {
+        return "continue";
       }
       return "invalid";
     },
@@ -228,35 +229,6 @@ function unwrapFlockInvocation(argv: string[]): WrapperScanResult {
   });
 }
 
-function timeInvocationWritesOutputFile(argv: string[]): boolean {
-  let expectsOptionValue = false;
-  for (let idx = 1; idx < argv.length; idx += 1) {
-    const token = argv[idx]?.trim() ?? "";
-    if (!token) {
-      continue;
-    }
-    if (expectsOptionValue) {
-      expectsOptionValue = false;
-      continue;
-    }
-    if (token === "--") {
-      return false;
-    }
-    if (!token.startsWith("-") || token === "-") {
-      return false;
-    }
-    const lower = normalizeLowercaseStringOrEmpty(token);
-    const { name: flag } = parseInlineOptionToken(lower);
-    if (flag === "-o" || flag === "--output") {
-      return true;
-    }
-    if (TIME_OPTIONS_WITH_VALUE.has(flag) && !lower.includes("=")) {
-      expectsOptionValue = true;
-    }
-  }
-  return false;
-}
-
 function unwrapScriptInvocation(
   argv: string[],
   platform: NodeJS.Platform = process.platform,
@@ -282,17 +254,6 @@ function unwrapScriptInvocation(
         return idx;
       }
       return null;
-    },
-  });
-}
-
-function unwrapTimeoutInvocation(argv: string[]): WrapperScanResult {
-  return unwrapDashOptionInvocation(argv, {
-    flagOptions: TIMEOUT_FLAG_OPTIONS,
-    optionsWithValue: TIMEOUT_OPTIONS_WITH_VALUE,
-    adjustCommandIndex: (commandIndex, currentArgv) => {
-      const wrappedCommandIndex = commandIndex + 1;
-      return wrappedCommandIndex < currentArgv.length ? wrappedCommandIndex : null;
     },
   });
 }
@@ -408,9 +369,18 @@ const DISPATCH_WRAPPER_SPECS: readonly DispatchWrapperSpec[] = [
       flagOptions: TIME_FLAG_OPTIONS,
       optionsWithValue: TIME_OPTIONS_WITH_VALUE,
     },
-    transparentUsage: (argv) => !timeInvocationWritesOutputFile(argv),
+    transparentUsage: true,
   },
-  { name: "timeout", unwrap: unwrapTimeoutInvocation, transparentUsage: true },
+  {
+    name: "timeout",
+    dashOptions: {
+      flagOptions: TIMEOUT_FLAG_OPTIONS,
+      optionsWithValue: TIMEOUT_OPTIONS_WITH_VALUE,
+      attachedShortValues: true,
+      adjustCommandIndex: (index) => index + 1,
+    },
+    transparentUsage: true,
+  },
   { name: "torify" },
   { name: "torsocks" },
   { name: "unbuffer" },
@@ -430,10 +400,10 @@ const DISPATCH_WRAPPER_SPEC_BY_NAME = new Map(
   DISPATCH_WRAPPER_SPECS.map((spec) => [spec.name, spec] as const),
 );
 
-type DispatchWrapperUnwrapResult =
+export type WrapperUnwrapResult =
   | { kind: "not-wrapper" }
   | { kind: "blocked"; wrapper: string; ambiguousUtility?: true }
-  | { kind: "unwrapped"; wrapper: string; argv: string[] };
+  | { kind: "unwrapped"; wrapper: string; argv: string[]; policyBlocked?: true };
 
 type DispatchWrapperTrustPlan = {
   dispatchChainComplete: boolean;
@@ -453,8 +423,8 @@ export function isDispatchWrapperExecutable(token: string): boolean {
 export function unwrapKnownDispatchWrapperInvocation(
   argv: string[],
   platform: NodeJS.Platform = process.platform,
-): DispatchWrapperUnwrapResult {
-  const token0 = argv[0]?.trim();
+): WrapperUnwrapResult {
+  const token0 = argv[0];
   if (!token0) {
     return { kind: "not-wrapper" };
   }
@@ -463,34 +433,36 @@ export function unwrapKnownDispatchWrapperInvocation(
   if (!spec) {
     return { kind: "not-wrapper" };
   }
+  let blockedOption = false;
   const unwrapped = spec.dashOptions
-    ? unwrapDashOptionInvocation(argv, spec.dashOptions)
+    ? unwrapDashOptionInvocation(argv, spec.dashOptions, (flag) => {
+        blockedOption ||=
+          (wrapper === "time" && (flag === "-o" || flag === "--output")) ||
+          (wrapper === "timeout" && /^-[ks]./u.test(flag));
+      })
     : spec.unwrap?.(argv, platform);
   if (unwrapped === "ambiguous") {
     return { kind: "blocked", wrapper, ambiguousUtility: true };
   }
-  return unwrapped ? { kind: "unwrapped", wrapper, argv: unwrapped } : { kind: "blocked", wrapper };
+  if (!unwrapped) {
+    return { kind: "blocked", wrapper };
+  }
+  const transparent = spec.transparentUsage;
+  const policyBlocked =
+    blockedOption ||
+    (platform !== "win32" && path.posix.basename(token0) !== wrapper) ||
+    !(typeof transparent === "function" ? transparent(argv, platform) : transparent);
+  return {
+    kind: "unwrapped",
+    wrapper,
+    argv: unwrapped,
+    ...(policyBlocked ? { policyBlocked } : {}),
+  };
 }
 
 export function unwrapDispatchWrappersForResolution(argv: string[]): string[] {
   const plan = resolveDispatchWrapperTrustPlan(argv, MAX_DISPATCH_WRAPPER_DEPTH);
   return plan.argv;
-}
-
-function isSemanticDispatchWrapperUsage(
-  wrapper: string,
-  argv: string[],
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  const spec = DISPATCH_WRAPPER_SPEC_BY_NAME.get(wrapper);
-  if (!spec?.unwrap && !spec?.dashOptions) {
-    return true;
-  }
-  const transparentUsage = spec.transparentUsage;
-  if (typeof transparentUsage === "function") {
-    return !transparentUsage(argv, platform);
-  }
-  return transparentUsage !== true;
 }
 
 export function resolveDispatchWrapperTrustPlan(
@@ -519,7 +491,7 @@ export function resolveDispatchWrapperTrustPlan(
     }
     wrappers.push(unwrap.wrapper);
     wrapperInvocations.push({ wrapper: unwrap.wrapper, sourceArgv: [...current] });
-    if (isSemanticDispatchWrapperUsage(unwrap.wrapper, current, platform)) {
+    if (unwrap.policyBlocked) {
       return blocked(unwrap.wrapper);
     }
     current = unwrap.argv;

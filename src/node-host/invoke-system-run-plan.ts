@@ -174,7 +174,8 @@ export async function hardenApprovedExecutionPaths(params: {
   if (
     params.argv.length === 0 ||
     params.shellCommand !== null ||
-    (resolution?.wrapperChain?.length ?? 0) !== 0
+    (resolution?.wrapperChain?.length ?? 0) !== 0 ||
+    (resolution?.effectiveArgv && resolution.effectiveArgv.length !== params.argv.length)
   ) {
     return hardened;
   }
@@ -274,31 +275,35 @@ export async function buildSystemRunApprovalPlan(
   if (!mutableFileOperand.ok) {
     return mutableFileOperand;
   }
-  if (mutableFileOperand.snapshot && command.shellPayload === null) {
-    const { argv, launchers } = unwrapArgvForMutableOperand(hardening.argv);
-    if (isPosixScriptShell(argv[0] ?? "")) {
-      for (const name of [...launchers, argv[0] ?? ""]) {
-        const execution = await resolveExternalLauncher([name], {
-          cwd: hardening.cwd,
-          shellCommand: false,
-        });
-        const { resolvedPath } = execution;
-        if (resolvedPath && !(await pathLooksMutableForShellPayload(resolvedPath))) {
+  if (mutableFileOperand.snapshot) {
+    const { argv, baseIndex, launchers } = unwrapArgvForMutableOperand(hardening.argv);
+    const retained = isPosixScriptShell(argv[0] ?? "")
+      ? [...launchers, { name: argv[0] ?? "", argvIndex: baseIndex }]
+      : launchers;
+    for (const { name, argvIndex } of retained) {
+      if (mutableFileOperand.snapshot.argvIndex === argvIndex) {
+        continue;
+      }
+      const execution = await resolveExternalLauncher([name], {
+        cwd: hardening.cwd,
+        shellCommand: false,
+      });
+      const { resolvedPath } = execution;
+      if (resolvedPath && !(await pathLooksMutableForShellPayload(resolvedPath))) {
+        continue;
+      }
+      if (!launchers.length && resolvedPath && hardening.cwd) {
+        if (await isInstalledGitShell(execution)) {
           continue;
         }
-        if (!launchers.length && resolvedPath && hardening.cwd) {
-          if (await isInstalledGitShell(execution)) {
-            continue;
-          }
-          const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);
-          if (
-            allowlist.some((entry) => entry.pattern === resolvedPath && entry.argPattern === hash)
-          ) {
-            continue;
-          }
+        const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);
+        if (
+          allowlist.some((entry) => entry.pattern === resolvedPath && entry.argPattern === hash)
+        ) {
+          continue;
         }
-        return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
+      return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
   }
   return {

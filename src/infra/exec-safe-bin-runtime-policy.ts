@@ -12,6 +12,7 @@ import {
   listWritableExplicitTrustedSafeBinDirs,
   normalizeTrustedSafeBinDirs,
 } from "./exec-safe-bin-trust.js";
+import { isNodeInterpreter } from "./system-run-mutable-file-options.js";
 
 type ExecSafeBinConfigScope = {
   safeBins?: string[] | null;
@@ -37,8 +38,6 @@ const INTERPRETER_LIKE_SAFE_BINS = new Set([
   "lua",
   "mawk",
   "nawk",
-  "node",
-  "nodejs",
   "perl",
   "php",
   "powershell",
@@ -57,14 +56,14 @@ const INTERPRETER_LIKE_SAFE_BINS = new Set([
   "zsh",
 ]);
 
-const VERSIONED_INTERPRETER_PATTERN = /^(?:python|ruby|perl|php|node)\d+(?:\.\d+)?$/;
+const VERSIONED_INTERPRETER_PATTERN = /^(?:python|ruby|perl|php)\d+(?:\.\d+)?$/;
 
 export function isInterpreterLikeSafeBin(raw: string): boolean {
   const normalized = normalizeSafeBinName(raw);
   if (!normalized) {
     return false;
   }
-  if (INTERPRETER_LIKE_SAFE_BINS.has(normalized)) {
+  if (isNodeInterpreter(normalized) || INTERPRETER_LIKE_SAFE_BINS.has(normalized)) {
     return true;
   }
   return VERSIONED_INTERPRETER_PATTERN.test(normalized);

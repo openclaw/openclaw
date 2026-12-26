@@ -4,20 +4,27 @@ export function hasEscapedLineContinuation(text: string): boolean {
   return /\\(?:\r\n|[\r\n])/.test(text);
 }
 
-function hasUnescapedDynamicPattern(text: string): boolean {
+function hasUnquotedExpansion(node: TreeSitterNode, word: TreeSitterNode, shell?: string): boolean {
+  const text = node.text;
+  const atStart = node.startIndex === word.startIndex;
+  if (atStart && (text.startsWith("~") || (shell === "zsh" && text.startsWith("=")))) {
+    return true;
+  }
+  const assignment =
+    (!shell || shell === "bash") && text.includes("~")
+      ? /^[A-Za-z_][A-Za-z0-9_]*\+?=/u.exec(word.text)?.[0]
+      : undefined;
   for (let index = 0; index < text.length; index += 1) {
     const ch = text[index];
     if (ch === "\\") {
       index += 1;
-      continue;
-    }
-    if (ch === "*" || ch === "?") {
+    } else if (ch === "*" || ch === "?" || ch === "[" || ch === "{") {
       return true;
-    }
-    if (ch === "[" && text.indexOf("]", index + 1) > index + 1) {
-      return true;
-    }
-    if (ch === "{" && text.indexOf("}", index + 1) > index + 1) {
+    } else if (
+      assignment &&
+      text[index + 1] === "~" &&
+      (ch === ":" || (atStart && index + 1 === assignment.length))
+    ) {
       return true;
     }
   }
@@ -45,8 +52,21 @@ export function decodeShellText(
   quoting: "unquoted" | "double" | "ansi-c" = "unquoted",
   sourceOffsets?: number[],
 ): string {
+  return readShellText(text, quoting, sourceOffsets).decoded;
+}
+
+function readShellText(
+  text: string,
+  quoting: "unquoted" | "double" | "ansi-c",
+  sourceOffsets?: number[],
+) {
   const prefix = quoting === "double" ? '"' : quoting === "ansi-c" ? "$'" : "";
-  const hasQuotes = prefix && text.startsWith(prefix) && text.endsWith(prefix.slice(-1));
+  const hasQuotes =
+    prefix &&
+    text.length > prefix.length &&
+    text.startsWith(prefix) &&
+    text.endsWith(prefix.slice(-1));
+  let lossy = quoting === "ansi-c" && !hasQuotes;
   const bodyStart = hasQuotes ? prefix.length : 0;
   const body = hasQuotes ? text.slice(bodyStart, -1) : text;
   let decoded = "";
@@ -65,6 +85,9 @@ export function decodeShellText(
     const ch = body.charAt(index);
     const next = body[index + 1];
     const sourceOffset = bodyStart + index;
+    if (quoting === "ansi-c" && (ch === "'" || (ch === "\\" && next === undefined))) {
+      lossy = true;
+    }
     if (
       ch !== "\\" ||
       next === undefined ||
@@ -97,8 +120,10 @@ export function decodeShellText(
     }
     if (digits) {
       const endOffset = sourceOffset + prefixLength + digits.length;
+      const codePoint = Number.parseInt(digits, radix);
+      lossy ||= codePoint === 0 || codePoint > 0x7f || next === "u" || next === "U";
       try {
-        append(String.fromCodePoint(Number.parseInt(digits, radix)), endOffset);
+        append(String.fromCodePoint(codePoint), endOffset);
       } catch {
         append(`\\${next}${digits}`, endOffset);
       }
@@ -106,14 +131,19 @@ export function decodeShellText(
       continue;
     }
 
-    const value = quoting === "ansi-c" ? (ANSI_C_SIMPLE_ESCAPES[next] ?? next) : next;
-    append(value, sourceOffset + 2);
+    const value = quoting === "ansi-c" ? ANSI_C_SIMPLE_ESCAPES[next] : next;
+    lossy ||= value === undefined;
+    append(value ?? next, sourceOffset + 2);
     index += 1;
   }
-  return decoded;
+  return { decoded, lossy };
 }
 
-type ShellWordValue = { kind: "literal"; value: string } | { kind: "dynamic"; value: string };
+type ShellWordValue = {
+  kind: "literal" | "dynamic" | "pattern";
+  value: string;
+  uncertain?: boolean;
+};
 
 const DYNAMIC_WORD_NODE_TYPES = new Set([
   "arithmetic_expansion",
@@ -136,7 +166,7 @@ function hasDynamicWordPart(root: TreeSitterNode): boolean {
   return false;
 }
 
-export function shellWordValue(node: TreeSitterNode): ShellWordValue {
+export function shellWordValue(node: TreeSitterNode, shell?: string, word = node): ShellWordValue {
   if (DYNAMIC_WORD_NODE_TYPES.has(node.type)) {
     return { kind: "dynamic", value: node.text };
   }
@@ -154,43 +184,46 @@ export function shellWordValue(node: TreeSitterNode): ShellWordValue {
   switch (node.type) {
     case "command_name":
     case "concatenation": {
-      const parts = node.namedChildren;
-      if (
-        node.type === "command_name" ? parts.length === 0 : hasUnescapedDynamicPattern(node.text)
-      ) {
+      const parts = node.children;
+      if (parts.length === 0) {
         return {
-          kind: hasUnescapedDynamicPattern(node.text) ? "dynamic" : "literal",
+          kind: hasUnquotedExpansion(node, word, shell) ? "pattern" : "literal",
           value: decodeShellText(node.text),
         };
       }
       let value = "";
-      let dynamic = false;
+      let kind: ShellWordValue["kind"] = "literal";
+      let uncertain = false;
       for (const part of parts) {
-        const partValue = shellWordValue(part);
+        const partValue = shellWordValue(part, shell, word);
+        uncertain ||= partValue.uncertain === true;
         value += partValue.value;
-        if (partValue.kind !== "literal") {
-          dynamic = true;
-          if (node.type === "command_name") {
-            break;
-          }
+        if (kind === "literal" || partValue.kind === "pattern") {
+          kind = partValue.kind;
         }
       }
-      return { kind: dynamic ? "dynamic" : "literal", value };
+      return { kind, value, uncertain };
     }
     case "word":
       return {
-        kind: hasUnescapedDynamicPattern(node.text) ? "dynamic" : "literal",
+        kind: hasUnquotedExpansion(node, word, shell) ? "pattern" : "literal",
         value: decodeShellText(node.text),
       };
     case "raw_string":
       return { kind: "literal", value: node.text.slice(1, -1) };
     case "string":
       return { kind: "literal", value: decodeShellText(node.text, "double") };
-    case "ansi_c_string":
-      return { kind: "literal", value: decodeShellText(node.text, "ansi-c") };
+    case "ansi_c_string": {
+      const { decoded, lossy } = readShellText(node.text, "ansi-c");
+      return {
+        kind: "literal",
+        value: decoded,
+        uncertain: shell !== undefined && (lossy || (shell !== "bash" && shell !== "zsh")),
+      };
+    }
     default:
       return {
-        kind: node.namedChildren.some((child) => shellWordValue(child).kind === "dynamic")
+        kind: node.namedChildren.some((child) => shellWordValue(child, shell).kind !== "literal")
           ? "dynamic"
           : "literal",
         value: decodeShellText(node.text),

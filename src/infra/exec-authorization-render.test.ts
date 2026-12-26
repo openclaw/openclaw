@@ -29,7 +29,7 @@ async function render(
   segmentSatisfiedBy: RenderOptions["segmentSatisfiedBy"],
   env: NodeJS.ProcessEnv = POSIX_ENV,
 ) {
-  const plan = await planShell({ command, env });
+  const plan = await planShell({ command, env, shellArgv: ["/bin/bash", "-c", command] });
   return renderAuthorized({ plan, mode, segmentSatisfiedBy });
 }
 
@@ -70,8 +70,9 @@ describe("exec authorization renderer", () => {
       "shell expansion in enforced arguments",
     ],
     ["cat ~/secret", "enforced", ["allowlist"], "shell expansion in enforced arguments"],
+    [String.raw`test $'\0\''?v benign`, "enforced", ["safeBuiltins"], "ambiguous-token-separator"],
     [
-      String.raw`test $'\0\''?v benign`,
+      String.raw`test $'a\''?v benign`,
       "enforced",
       ["safeBuiltins"],
       "shell expansion in enforced arguments",
@@ -96,6 +97,8 @@ describe("exec authorization renderer", () => {
 
   it.each<[string, RenderOptions["mode"], RenderOptions["segmentSatisfiedBy"], unknown]>([
     ["env rg -n needle", "safeBins", ["safeBins"], "rg -n needle"],
+    ["env rg '=ls' $", "enforced", ["allowlist"], "rg '=ls' '$'"],
+    ["env rg 'dest==ls' 'dest=bin:=ls'", "enforced", ["allowlist"], "rg 'dest==ls' 'dest=bin:=ls'"],
     [
       "sh -c 'git status && head -c 16'",
       "safeBins",
@@ -150,7 +153,9 @@ describe("exec authorization renderer", () => {
     fs.mkdirSync(dir);
     makeExecutable(dir, "head");
     await expect(
-      render("sh -c 'head -n 5'", "safeBins", ["safeBins"], makePathEnv(dir)),
+      render("sh -c 'head -n 5'", "safeBins", ["safeBins"], {
+        PATH: dir + path.delimiter + POSIX_ENV.PATH,
+      }),
     ).resolves.toEqual({ ok: false, reason: "shell quoting required in wrapper payload" });
   });
 

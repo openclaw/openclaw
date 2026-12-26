@@ -7,15 +7,12 @@ import {
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { buildCommandPayloadArgvCandidates } from "./command-analysis/risks.js";
 import {
-  CommandExplanationWorkLimitError,
   explainShellCommand,
+  isCommandExplanationLimitError,
 } from "./command-explainer/extract.js";
-import {
-  CommandExplanationParseTimeoutError,
-  CommandExplanationSourceSizeLimitError,
-  CommandExplanationUnsupportedControlCharacterError,
-} from "./command-explainer/tree-sitter-runtime.js";
+import { CommandExplanationUnsupportedControlCharacterError } from "./command-explainer/tree-sitter-runtime.js";
 import type { CommandExplanation } from "./command-explainer/types.js";
+import { trimShellBoundaryWhitespace } from "./shell-inline-command.js";
 
 type UnsafeExecControlShellCommandKind =
   | "approve"
@@ -96,22 +93,6 @@ function parseOpenClawChannelsLoginShellCommand(raw: string): boolean {
   );
 }
 
-function isShellBoundaryWhitespace(charCode: number): boolean {
-  return charCode === 0x20 || charCode === 0x09 || charCode === 0x0a;
-}
-
-function trimShellBoundaryWhitespace(command: string): string {
-  let start = 0;
-  let end = command.length;
-  while (start < end && isShellBoundaryWhitespace(command.charCodeAt(start))) {
-    start += 1;
-  }
-  while (end > start && isShellBoundaryWhitespace(command.charCodeAt(end - 1))) {
-    end -= 1;
-  }
-  return command.slice(start, end);
-}
-
 export async function detectUnsafeExecControlShellCommand(
   command: string,
   context: ExecControlShellCommandContext = {},
@@ -123,11 +104,7 @@ export async function detectUnsafeExecControlShellCommand(
   try {
     explanation = await explainShellCommand(rawCommand, { allowLiteralControlArguments: !windows });
   } catch (error) {
-    if (
-      error instanceof CommandExplanationWorkLimitError ||
-      error instanceof CommandExplanationParseTimeoutError ||
-      error instanceof CommandExplanationSourceSizeLimitError
-    ) {
+    if (isCommandExplanationLimitError(error)) {
       return "incomplete-analysis";
     }
     if (error instanceof CommandExplanationUnsupportedControlCharacterError) {

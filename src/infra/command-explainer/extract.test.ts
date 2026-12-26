@@ -119,7 +119,29 @@ describe("command explainer tree-sitter runtime", () => {
   it.each(["[", "[["])("extracts %s test arguments", async (bracket) => {
     const source = `${bracket} -f package.json ${bracket === "[" ? "]" : "]]"}`;
     const explanation = await explainShellCommand(source);
-    expectCommand(explanation.topLevelCommands, [bracket, "-f", "package.json"]);
+    expectCommand(explanation.topLevelCommands, [
+      bracket,
+      "-f",
+      "package.json",
+      ...(bracket === "[" ? ["]"] : []),
+    ]);
+  });
+
+  it("uses the bracket opener and retains the actual operator and closing word", async () => {
+    const source = "  [ 'two words' != '' ]";
+    const result = await explainShellCommand(source);
+    expectCommand(result.topLevelCommands, ["[", "two words", "!=", "", "]"]);
+    expect(result.topLevelCommands[0]?.executableSpan).toMatchObject({
+      startIndex: 2,
+      endIndex: 3,
+    });
+    expectRisk((await explainShellCommand("[ x || true ]")).risks, {
+      kind: "ambiguous-token-separator",
+    });
+    expectRisk((await explainShellCommand("sh -c '[ x || true ]'")).risks, {
+      kind: "ambiguous-token-separator",
+      inWrapperPayload: true,
+    });
   });
 
   it("projects declaration arguments, substitutions, and dynamic argument spans", async () => {
@@ -204,6 +226,25 @@ describe("command explainer tree-sitter runtime", () => {
     await expect(explainShellCommand('bash -c "printf a\\\r\nb"')).rejects.toThrow(
       "unsupported control characters",
     );
+  });
+
+  it("accounts for literal arguments at the original wrapper offsets", async () => {
+    const source = "  sh -c 'tool $ == apple$'";
+    const explanation = await explainShellCommand(source);
+    const step = explanation.nestedCommands[0]!;
+    expect(step.argv).toEqual(["tool", "$", "==", "apple$"]);
+    expect(
+      step.argvSpans?.map(({ startIndex, endIndex }) => source.slice(startIndex, endIndex)),
+    ).toEqual(step.argv);
+    expect(explanation.risks.map((risk) => risk.kind)).toEqual(["shell-wrapper"]);
+  });
+
+  it("retains the inspection span of touching wrapper fields", async () => {
+    const source = "  sh -c 'true'\\$suffix";
+    const explanation = await explainShellCommand(source);
+    expect(explanation.ok).toBe(true);
+    expectRisk(explanation.risks, { kind: "ambiguous-token-separator" });
+    expect(explanation.topLevelCommands[0]?.span.startIndex).toBe(2);
   });
 
   it("normalizes static shell words before classifying commands", async () => {

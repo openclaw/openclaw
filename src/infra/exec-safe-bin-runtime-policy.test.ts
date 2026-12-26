@@ -42,6 +42,9 @@ describe("exec safe-bin runtime policy", () => {
   const interpreterCases: Array<{ bin: string; expected: boolean }> = [
     { bin: "python3.12", expected: true },
     { bin: "node20", expected: true },
+    { bin: "node-24", expected: true },
+    { bin: "node24.1.2", expected: true },
+    { bin: "node-report", expected: false },
     { bin: "ruby3.2", expected: true },
     { bin: "sed", expected: true },
     { bin: "myfilter", expected: false },

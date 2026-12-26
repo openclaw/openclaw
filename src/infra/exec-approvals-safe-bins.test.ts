@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   makeMockCommandResolution,
+  makeExecutable,
   makeMockExecutableResolution,
   makePathEnv,
   makeExecApprovalsTempDir,
@@ -55,6 +56,32 @@ async function evaluateSafeBinApproval(
 }
 
 describe("exec approvals safe bins", () => {
+  it.skipIf(process.platform === "win32")(
+    "keeps implicit trust on the literal executable",
+    async () => {
+      const cwd = makeExecApprovalsTempDir();
+      const skillBins = [{ name: "report", resolvedPath: makeExecutable(cwd, "report") }];
+      const trustedSafeBinDirs = await getTrustedSafeBinDirs({ extraDirs: [cwd] });
+      makeExecutable(cwd, "wc");
+      for (const name of ["wc", "report", "pwd"]) {
+        makeExecutable(cwd, name + " ");
+        for (const token of [name, name + " "]) {
+          const result = await evaluateShellAllowlistWithAuthorization({
+            command: '"' + token + '"',
+            cwd,
+            env: makePathEnv(cwd),
+            allowlist: [],
+            autoAllowSkills: true,
+            skillBins,
+            trustedSafeBinDirs,
+            safeBins: resolveSafeBins(),
+          });
+          expect(result.allowlistSatisfied, token).toBe(token === name);
+        }
+      }
+    },
+  );
+
   it.runIf(process.platform !== "win32").each([
     ["blocks explicitly profiled sed scripts", ["sed", "e"], false, { sed: {} }],
     ["blocks expansion in long options", ["head", "--bytes=${IFS}16"], false],
@@ -171,6 +198,27 @@ describe("exec approvals safe bins", () => {
     expect(
       await evaluateSafeBinApproval({ ...params, trustedSafeBinDirs: new Set(["/custom/bin"]) }),
     ).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    ["cut -f1 -d ':'", true],
+    ["cut -f1 -d $ input", false],
+    ["cut -f1 --output-delimiter == input", false],
+    ["uniq -f 0", true],
+    ["uniq -f 0 `` input", false],
+    ["uniq -f 0 ` ` input `` output", false],
+  ] as const)("checks all file operands of stdin-only filters: %s", async (command, allowed) => {
+    const cwd = makeExecApprovalsTempDir();
+    makeExecutable(cwd, command.split(" ")[0]!);
+    const result = await evaluateShellAllowlistWithAuthorization({
+      cwd,
+      command,
+      allowlist: [],
+      trustedSafeBinDirs: await getTrustedSafeBinDirs({ extraDirs: [cwd] }),
+      safeBins: resolveSafeBins(),
+      env: makePathEnv(cwd),
+    });
+    expect(result.allowlistSatisfied).toBe(allowed);
   });
 
   it("does not auto-trust PATH-shadowed safe bins without explicit trusted dirs", async () => {

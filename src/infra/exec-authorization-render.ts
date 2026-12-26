@@ -20,15 +20,13 @@ type SourceReplacement = {
   text: string;
 };
 
-const SHELL_BARE_TOKEN_PATTERN = /^[A-Za-z0-9_@%+=:,./-]+$/u;
+const SHELL_BARE_TOKEN_PATTERN = /^[A-Za-z0-9_@%+:,./-]+$/u;
 
 function renderBareShellToken(value: string): string {
-  return value.length > 0 && SHELL_BARE_TOKEN_PATTERN.test(value)
-    ? value
-    : shellEscapeSingleArg(value);
+  return SHELL_BARE_TOKEN_PATTERN.test(value) ? value : shellEscapeSingleArg(value);
 }
 
-function hasArgumentShellExpansionSource(
+function hasEnforcedShellExpansionSource(
   candidate: ExecAuthorizationCandidate,
   homeIndex = -1,
 ): boolean {
@@ -100,33 +98,43 @@ function replacementForCandidate(params: {
   satisfiedBy: ExecSegmentSatisfiedBy | undefined;
 }): AuthorizedShellRenderResult | SourceReplacement | null {
   const segment = params.candidate.sourceSegment;
+  const pinForwarded =
+    params.satisfiedBy === "allowlist" && segment.forwardedExecutable !== undefined;
+  const enforce = params.mode === "enforced" || pinForwarded;
   const homeIndex =
     segment.sourceArgv?.findIndex(
       (word, index) => index > 0 && word.startsWith("~/") && word !== segment.argv[index],
     ) ?? -1;
-  if (params.mode === "enforced" && hasArgumentShellExpansionSource(params.candidate, homeIndex)) {
+  if (
+    enforce &&
+    (segment.firstExpansion !== undefined ||
+      hasEnforcedShellExpansionSource(params.candidate, homeIndex))
+  ) {
     return { ok: false, reason: "shell expansion in enforced arguments" };
   }
-  const shouldRewrite =
-    params.mode === "enforced"
-      ? params.satisfiedBy !== "safeBuiltins"
-      : params.satisfiedBy === "safeBins" || params.satisfiedBy === "inlineChain";
+  const shouldRewrite = enforce
+    ? params.satisfiedBy !== "safeBuiltins"
+    : params.satisfiedBy === "safeBins" || params.satisfiedBy === "inlineChain";
   if (!shouldRewrite) {
     return null;
   }
   const plannedArgv = resolvePlannedSegmentArgv(params.candidate.sourceSegment, {
     safeBin: params.satisfiedBy === "safeBins",
+    allowlist: params.satisfiedBy === "allowlist",
   });
   if (!plannedArgv) {
     return { ok: false, reason: "segment execution plan unavailable" };
   }
-  if (params.satisfiedBy === "safeBins" && hasArgumentShellExpansionSource(params.candidate)) {
+  if (
+    params.satisfiedBy === "safeBins" &&
+    params.candidate.sourceSegment.firstExpansion !== undefined
+  ) {
     return { ok: false, reason: "shell expansion in safe-bin arguments" };
   }
-  if (params.mode === "enforced" && params.candidate.transport.kind === "shell-wrapper") {
+  if (enforce && params.candidate.transport.kind === "shell-wrapper") {
     return { ok: false, reason: "shell quoting required in wrapper payload" };
   }
-  if (homeIndex > 0 || segment.resolution?.wrapperChain?.length) {
+  if (pinForwarded || homeIndex > 0 || segment.resolution?.wrapperChain?.length) {
     return validatedReplacement(
       params.command,
       params.candidate.sourceStep.span,

@@ -1,24 +1,34 @@
-import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { splitShellArgs } from "../../utils/shell-argv.js";
 import {
+  inspectEnvInvocation,
   isEnvAssignmentToken,
   parseEnvInvocationPrelude,
   resolveCarrierCommandArgv,
   SOURCE_EXECUTABLES,
 } from "../command-carriers.js";
-import { unwrapKnownDispatchWrapperInvocation } from "../dispatch-wrapper-resolution.js";
+import {
+  MAX_COMMAND_EXPLANATION_NODES,
+  MAX_COMMAND_EXPLANATION_SOURCE_CHARS,
+} from "../command-explainer/tree-sitter-runtime.js";
+import {
+  isDispatchWrapperExecutable,
+  MAX_DISPATCH_WRAPPER_DEPTH,
+  unwrapKnownDispatchWrapperInvocation,
+} from "../dispatch-wrapper-resolution.js";
 import type { ExecCommandSegment } from "../exec-approvals-analysis.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 import {
-  isDirectShellPositionalCarrierCommand,
-  POSIX_INLINE_COMMAND_FLAGS,
-  resolveInlineCommandMatch,
+  hasPositionalGlob,
+  parseShellPositionalCarrier,
+  resolvePosixInlineCommand,
 } from "../shell-inline-command.js";
 import {
   extractShellWrapperInlineCommand,
   isShellWrapperExecutable,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
+  unwrapShellCarrierForInspection,
 } from "../shell-wrapper-resolution.js";
+import { isNodeInterpreter, resolveNodeEntry } from "../system-run-mutable-file-options.js";
 import { detectInterpreterInlineEvalArgv, type InterpreterInlineEvalHit } from "./inline-eval.js";
 
 type CommandCarrierHit = {
@@ -82,156 +92,237 @@ function stripLeadingEnvAssignments(argv: string[]): string[] {
   return index > 0 ? argv.slice(index) : argv;
 }
 
-type ShellPositionalCarrierPlan = { kind: "all" } | { kind: "indexes"; indexes: number[] };
-
-function normalizeShellPositionalToken(
-  token: string,
-): { kind: "all" | "star" | "zero" } | { kind: "index"; index: number } | null {
-  const unquoted =
-    token.length >= 2 && token.startsWith('"') && token.endsWith('"') ? token.slice(1, -1) : token;
-  const match = unquoted.match(/^\$(?:([0-9@*])|\{([0-9@*])\})$/u);
-  const value = match?.[1] ?? match?.[2];
-  if (value === undefined) {
-    return null;
-  }
-  if (value === "@") {
-    return { kind: "all" };
-  }
-  if (value === "*") {
-    return { kind: "star" };
-  }
-  if (value === "0") {
-    return { kind: "zero" };
-  }
-  const index = parseStrictPositiveInteger(value);
-  return index === undefined ? null : { kind: "index", index };
-}
-
-function resolveShellPositionalCarrierPlan(command: string): ShellPositionalCarrierPlan | null {
-  const trimmed = command.trim();
-  if (!isDirectShellPositionalCarrierCommand(trimmed)) {
-    return null;
-  }
-
-  const tokens = trimmed.match(/"[^"]*"|\S+/gu) ?? [];
-  let index = 0;
-  if (tokens[index] === "exec") {
-    index += 1;
-    if (tokens[index] === "--") {
-      index += 1;
-    }
-  }
-  const zero = normalizeShellPositionalToken(tokens[index] ?? "");
-  if (zero?.kind !== "zero") {
-    return null;
-  }
-  index += 1;
-
-  const indexes = [0];
-  for (; index < tokens.length; index += 1) {
-    const positional = normalizeShellPositionalToken(tokens[index] ?? "");
-    if (positional === null || positional.kind === "zero" || positional.kind === "star") {
-      return null;
-    }
-    if (positional.kind === "all") {
-      return { kind: "all" };
-    }
-    if (positional.kind === "index") {
-      indexes.push(positional.index);
-    }
-  }
-  return { kind: "indexes", indexes };
-}
-
-function detectShellPositionalCarrierInlineEvalArgvInternal(
-  argv: string[],
-  seenArgv: Set<string>,
-): InterpreterInlineEvalHit | null {
-  const executableArgv = stripLeadingEnvAssignments(argv);
-  const executable = normalizeExecutableToken(executableArgv[0] ?? "");
-  if (!isShellWrapperExecutable(executable)) {
-    return null;
-  }
-  if (!POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable)) {
-    return null;
-  }
-  const key = commandArgvKey(executableArgv);
-  if (seenArgv.has(key)) {
-    return null;
-  }
-  seenArgv.add(key);
-
-  const inlineMatch = resolveInlineCommandMatch(executableArgv, POSIX_INLINE_COMMAND_FLAGS, {
-    allowCombinedC: true,
-  });
-  if (inlineMatch.valueTokenIndex === null || !inlineMatch.command) {
-    return null;
-  }
-  const carrierPlan = resolveShellPositionalCarrierPlan(inlineMatch.command);
-  if (!carrierPlan) {
-    return null;
-  }
-
-  const positionalArgv = executableArgv.slice(inlineMatch.valueTokenIndex + 1);
-  const carriedArgv = (
-    carrierPlan.kind === "all"
-      ? positionalArgv
-      : carrierPlan.indexes.map((index) => positionalArgv[index] ?? "")
-  )
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0);
-  if (carriedArgv.length === 0) {
-    return null;
-  }
-
-  return detectInlineEvalArgvInternal(carriedArgv, seenArgv);
-}
-
-function detectCarrierInlineEvalArgvInternal(
-  argv: string[],
-  seenArgv: Set<string>,
-): InterpreterInlineEvalHit | null {
-  const executableArgv = stripLeadingEnvAssignments(argv);
-  const key = commandArgvKey(executableArgv);
-  if (seenArgv.has(key)) {
-    return null;
-  }
-  seenArgv.add(key);
-
-  const dispatchUnwrap = unwrapKnownDispatchWrapperInvocation(executableArgv);
-  if (dispatchUnwrap.kind === "unwrapped") {
-    return detectInlineEvalArgvInternal(dispatchUnwrap.argv, seenArgv);
-  }
-
-  const carriedArgv = resolveCarrierCommandArgv(executableArgv);
-  if (!carriedArgv) {
-    return null;
-  }
-  return detectInlineEvalArgvInternal(carriedArgv, seenArgv);
-}
-
-export function detectCarrierInlineEvalArgv(argv: string[]): InterpreterInlineEvalHit | null {
-  return detectCarrierInlineEvalArgvInternal(argv, new Set());
-}
-
-function detectInlineEvalArgvInternal(
+export function detectInlineEvalArgv(
   argv: string[] | undefined | null,
-  seenArgv: Set<string>,
+  inspectPayload = false,
 ): InterpreterInlineEvalHit | null {
-  if (!Array.isArray(argv)) {
-    return null;
-  }
+  const result = inspectInlineEvalArgv(argv, inspectPayload).next();
+  return result.done ? result.value : null;
+}
+
+function physicalShellAlias(argv: string[], real?: string) {
+  return real &&
+    POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(real)) &&
+    !POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))
+    ? argv.with(0, real)
+    : null;
+}
+
+const GNU_DISPATCHERS = new Set(["gchroot", "genv", "gnice", "gnohup", "gstdbuf", "gtimeout"]);
+
+function gnuDispatcher(token: string) {
+  const name = normalizeExecutableToken(token);
+  return GNU_DISPATCHERS.has(name) ? name.slice(1) : undefined;
+}
+
+export function dispatchLauncherName(token: string) {
   return (
-    detectInterpreterInlineEvalArgv(argv) ??
-    detectShellPositionalCarrierInlineEvalArgvInternal(argv, seenArgv) ??
-    detectCarrierInlineEvalArgvInternal(argv, seenArgv)
+    gnuDispatcher(token) ??
+    (isDispatchWrapperExecutable(token) ? normalizeExecutableToken(token) : undefined)
   );
 }
 
-export function detectInlineEvalArgv(
+export function isDispatchLauncher(token: string) {
+  return dispatchLauncherName(token) !== undefined;
+}
+
+export function dispatchArgvForInspection(argv: string[]) {
+  const launcher = gnuDispatcher(argv[0] ?? "");
+  return launcher ? argv.with(0, launcher) : argv;
+}
+
+export function* inspectInlineEvalArgv(
   argv: string[] | undefined | null,
-): InterpreterInlineEvalHit | null {
-  return detectInlineEvalArgvInternal(argv, new Set());
+  inspectPayload = false,
+  lookup?: { realPath?: string },
+): Generator<string[], InterpreterInlineEvalHit | null, string | undefined> {
+  if (!Array.isArray(argv)) {
+    return null;
+  }
+  const realPath = lookup?.realPath;
+  let words =
+    realPath && (isDispatchLauncher(realPath) || isDispatchLauncher(argv[0] ?? ""))
+      ? argv.with(0, realPath)
+      : (physicalShellAlias(argv, realPath) ?? argv);
+  let remainingChars = MAX_COMMAND_EXPLANATION_SOURCE_CHARS;
+  let remainingWords = MAX_COMMAND_EXPLANATION_NODES;
+  let shellDepth = 0;
+  let launcher: "shell" | "external" | undefined =
+    lookup && !realPath && isDispatchLauncher(argv[0] ?? "") ? "external" : undefined;
+  let changedCwd = false;
+  let changedPath = false;
+  const uncertain = (flag: string): InterpreterInlineEvalHit => {
+    const executable = words[0] ?? "";
+    return {
+      executable,
+      normalizedExecutable: normalizeExecutableToken(executable),
+      flag,
+      argv: words,
+    };
+  };
+  while (words.length > 0) {
+    const token = words[0] ?? "";
+    const builtin: boolean = launcher === "shell" && ["exec", "command", "builtin"].includes(token);
+    if (lookup && launcher && !builtin && words.length > 1) {
+      if ((changedCwd && !token.startsWith("/")) || (changedPath && !token.includes("/"))) {
+        return uncertain("<command>");
+      }
+      const real = yield words;
+      if (!real) {
+        return uncertain("<command>");
+      }
+      words = words.with(0, real);
+    }
+    words = dispatchArgvForInspection(words);
+    const hit = detectInterpreterInlineEvalArgv(words);
+    if (hit) {
+      return hit;
+    }
+    const normalizedExecutable = normalizeExecutableToken(words[0] ?? "");
+    if (!POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizedExecutable)) {
+      let carried: string[] | null;
+      const env = lookup && normalizedExecutable === "env" && inspectEnvInvocation(words);
+      if (env) {
+        const { prelude, uncertainCwd } = env;
+        if (!prelude) {
+          return uncertainCwd ? uncertain("<command>") : null;
+        }
+        if (prelude.uncertainSplit) {
+          return uncertain("-S");
+        }
+        launcher = "external";
+        changedCwd ||= uncertainCwd;
+        changedPath ||= prelude.uncertainPath || prelude.assignmentKeys.includes("PATH");
+        carried = prelude.splitArgv ?? words.slice(prelude.commandIndex);
+      } else {
+        const wrapper = unwrapShellCarrierForInspection(words);
+        if (
+          lookup &&
+          wrapper.kind === "blocked" &&
+          isDispatchWrapperExecutable(normalizedExecutable)
+        ) {
+          return uncertain("<command>");
+        }
+        if (wrapper.kind === "unwrapped" && isDispatchWrapperExecutable(normalizedExecutable)) {
+          launcher = "external";
+        }
+        carried = wrapper.kind === "unwrapped" ? wrapper.argv : resolveCarrierCommandArgv(words);
+      }
+      if (!carried) {
+        return null;
+      }
+      remainingWords -= carried.length;
+      if (remainingWords < 0) {
+        return uncertain("<command>");
+      }
+      words = carried;
+      if (launcher) {
+        launcher = builtin && token !== "exec" ? "shell" : "external";
+      }
+      continue;
+    }
+    const inline = resolvePosixInlineCommand(words);
+    if (inline.valueTokenIndex === null || !inline.command) {
+      return null;
+    }
+    if (
+      shellDepth >= MAX_DISPATCH_WRAPPER_DEPTH ||
+      inline.command.length > MAX_COMMAND_EXPLANATION_SOURCE_CHARS
+    ) {
+      return uncertain("-c");
+    }
+    const carrier = parseShellPositionalCarrier(inline.command, normalizedExecutable);
+    if (!carrier) {
+      if (!inspectPayload && shellDepth === 0 && words === argv) {
+        return null;
+      }
+      if (inline.changesQuoting && inline.command.includes("''")) {
+        return uncertain("-c");
+      }
+      const assignments = new Set<number>();
+      let expansion = false;
+      const payload = splitShellArgs(inline.command, {
+        rejectShellSyntax: true,
+        onAssignment: (index) => {
+          if (inline.keywordMode || index === assignments.size) {
+            assignments.add(index);
+          }
+        },
+        onUnquotedZshExpansion: (_, char, atWordStart) => {
+          if (char === "=") {
+            expansion ||=
+              (atWordStart ? inline.zshEquals : inline.zshExpansion?.magicEqualSubst) === true;
+          } else {
+            expansion ||= inline.zshExpansion?.extendedGlob === true;
+          }
+        },
+      });
+      if (!payload || expansion || payload.length > remainingWords) {
+        return uncertain("-c");
+      }
+      remainingWords -= payload.length;
+      words = assignments.size ? payload.filter((_, index) => !assignments.has(index)) : payload;
+      if (launcher) {
+        launcher = "shell";
+      }
+      if (words.length !== payload.length) {
+        changedPath ||= payload.some((word, i) => assignments.has(i) && /^PATH\+?=/u.test(word));
+        const literal = detectInterpreterInlineEvalArgv(payload);
+        if (literal) {
+          return literal;
+        }
+      }
+      shellDepth++;
+      continue;
+    }
+    const { slots, execOptions } = carrier;
+    launcher = carrier.execTerminator || carrier.commandPrefix ? "external" : "shell";
+    if (slots.length > remainingWords) {
+      return uncertain("-c");
+    }
+    const start = inline.valueTokenIndex + 1;
+    const zsh = normalizedExecutable === "zsh";
+    const uncertainSplit =
+      zsh && words.slice(1, inline.valueTokenIndex).some((option) => !/^-[fc]+$/u.test(option));
+    const current: string[] = execOptions && !carrier.commandPrefix ? ["exec"] : [];
+    shellDepth++;
+    for (const slot of slots) {
+      const all = slot.position === "*" || slot.position === "@";
+      const first = start + (all ? 1 : Number(slot.position));
+      const end = all ? words.length : first + 1;
+      const offset = current.length;
+      for (let i = first; i < end; i++) {
+        const word = words[i] ?? "";
+        remainingChars -= word.length + 1;
+        remainingWords -= 1;
+        if (remainingChars < 0 || remainingWords < 0) {
+          return uncertain("$" + slot.position);
+        }
+        if (
+          !slot.quoted &&
+          (hasPositionalGlob(word, inline) || (uncertainSplit && /[ \t\n]/u.test(word)))
+        ) {
+          return uncertain("$" + slot.position);
+        }
+        if (slot.quoted || (zsh && word)) {
+          current.push(word);
+          continue;
+        }
+        for (const [part] of word.matchAll(/[^ \t\n]+/gu)) {
+          remainingWords -= 1;
+          if (remainingWords < 0) {
+            return uncertain("$" + slot.position);
+          }
+          current.push(part);
+        }
+      }
+      if (slot.quoted && slot.position === "*") {
+        current.push(current.splice(offset).join(" "));
+      }
+    }
+    words = current;
+  }
+  return null;
 }
 
 export function segmentsForInspection(
@@ -250,10 +341,12 @@ export function detectInlineEvalInSegments(
 ): InterpreterInlineEvalHit | null {
   for (const segment of segmentsForInspection(segments)) {
     const effective = segment.resolution?.effectiveArgv ?? segment.argv;
+    const alias = physicalShellAlias(effective, segment.resolution?.execution.resolvedRealPath);
     const hit =
-      detectInlineEvalArgv(effective) ??
-      detectInlineEvalArgv(segment.argv) ??
-      segment.nestedInlineEval;
+      segment.nestedInlineEval ??
+      detectInlineEvalArgv(effective, effective.length < segment.argv.length) ??
+      (alias ? detectInlineEvalArgv(alias, true) : null) ??
+      (effective === segment.argv ? null : detectInlineEvalArgv(segment.argv));
     if (hit) {
       return hit;
     }
@@ -263,9 +356,8 @@ export function detectInlineEvalInSegments(
 
 export type ExecProgramVisibility = { opaque: boolean };
 
-const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/u;
+export const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/u;
 const PYTHON_NON_PROGRAM_FLAGS = new Set(["-V", "--version", "-h", "--help"]);
-const NODE_NON_PROGRAM_FLAGS = new Set(["-v", "--version", "-h", "--help", "-c", "--check"]);
 
 function runsProgramOutsideArgv(argv: string[]): boolean {
   const executable = normalizeExecutableToken(argv[0] ?? "");
@@ -274,7 +366,10 @@ function runsProgramOutsideArgv(argv: string[]): boolean {
     if (args.some((arg) => PYTHON_NON_PROGRAM_FLAGS.has(arg) || arg.startsWith("-m"))) {
       return false;
     }
-  } else if (executable !== "node" || args.some((arg) => NODE_NON_PROGRAM_FLAGS.has(arg))) {
+  } else if (isNodeInterpreter(executable)) {
+    const entry = resolveNodeEntry(argv);
+    return typeof entry === "string" ? entry !== "command-text" : !entry?.check;
+  } else {
     return false;
   }
   return detectInterpreterInlineEvalArgv(argv) === null;

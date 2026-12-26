@@ -15,6 +15,27 @@ export class ExecProcessPreflightError extends Error {
   }
 }
 
+export class ExecShellDriftError extends ExecProcessPreflightError {
+  readonly guidance: string;
+
+  constructor(target: "shell" | "working directory") {
+    const guidance = `Exec denied. The approved ${target} changed. Check the ${target} and submit again for approval.`;
+    super({
+      content: [{ type: "text", text: guidance }],
+      details: {
+        status: "failed",
+        code: "SYSTEM_RUN_DENIED",
+        reason: "not-dispatched",
+        exitCode: null,
+        timedOut: false,
+        durationMs: 0,
+        aggregated: guidance,
+      },
+    });
+    this.guidance = guidance;
+  }
+}
+
 export function createExecLaunchLifecycle(
   initialInitiation?: SpawnInitiation,
   initialRelease?: (reason?: "retry") => void,

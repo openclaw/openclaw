@@ -904,6 +904,135 @@ it("denies caller allowlist/off misses before dispatch to a permissive node", as
   expect(invokeCount).toBe(0);
 });
 
+it("reuses the saved child rule through an installed node shell without granting the shell", async () => {
+  saveRules([{ pattern: printfRealPath }], { security: "allowlist", ask: "off" });
+  const command = `sh -c 'exec ${printfRealPath} hello'`;
+  await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
+    expect((await execute({ command })).details).toMatchObject({
+      status: "completed",
+      aggregated: "hello",
+    });
+  });
+  expect(invokeCount).toBe(1);
+  const rules = readExecApprovalsSnapshot().file.agents?.main?.allowlist;
+  expect(rules?.map(({ pattern, argPattern }) => ({ pattern, argPattern }))).toEqual([
+    { pattern: printfRealPath, argPattern: undefined },
+  ]);
+});
+
+it.each(["canonical", "legacy"])(
+  "does not use Gateway files to authorize a node shell command with %s text",
+  async (form) => {
+    const cwd = request.workdir;
+    const dir = path.join(cwd, "~");
+    await fs.mkdir(path.join(dir, "sub"), { recursive: true });
+    await fs.symlink("~/sub", path.join(cwd, "link"), "dir");
+    const local = path.join(dir, "tool");
+    await fs.writeFile(local, "echo local\n", { mode: 0o755 });
+    saveRules([{ pattern: local }, { pattern: printfRealPath }], { security: "full", ask: "off" });
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    let coverage: { complete: boolean; patterns: { pattern: string; argPattern: string }[] } = {
+      complete: false,
+      patterns: [],
+    };
+    rpc.mockImplementation(async (method, options, params) => {
+      if (method === "node.invoke" && params.command === "system.run.prepare") {
+        return {
+          payload: {
+            plan: {
+              argv: params.params.command,
+              cwd,
+              commandText:
+                form === "legacy"
+                  ? params.params.rawCommand
+                  : formatExecCommand(params.params.command),
+            },
+            allowAlwaysCoverage: coverage,
+            execPolicy: { security: "full", ask: "off" },
+          },
+        };
+      }
+      return invoke(method, options, params);
+    });
+    const run = (program: string) =>
+      execute({
+        security: "allowlist",
+        command: 'sh -c \'"$0" "$@"\' ' + quoteCliArg(program) + " hello",
+      });
+    const alias = path.join(cwd, "alias");
+    await fs.symlink(printfRealPath, alias);
+    for (const program of ["~/tool", "./link/../tool", cwd + "/link/../tool", alias]) {
+      await expect(run(program)).rejects.toThrow("allowlist miss");
+    }
+    for (const option of ["--", "-e"]) {
+      await expect(
+        execute({
+          security: "allowlist",
+          command: `bash -c ${option} '"$0" "$@"' ${quoteCliArg(printfRealPath)} hello`,
+        }),
+      ).rejects.toThrow("allowlist miss");
+    }
+    await expect(
+      execute({
+        security: "allowlist",
+        command: `true && bash -c 'exec "$0" "$@"' ${quoteCliArg(printfRealPath)} hello`,
+      }),
+    ).rejects.toThrow("allowlist miss");
+    await expect(run(printfRealPath)).rejects.toThrow("allowlist miss");
+    const proof = {
+      pattern: printfRealPath,
+      argPattern: buildCwdBoundHashedArgPattern([printfRealPath, "hello"], cwd, process.platform),
+    };
+    coverage = { complete: false, patterns: [proof] };
+    await expect(run(printfRealPath)).rejects.toThrow("allowlist miss");
+    coverage = { complete: true, patterns: [{ ...proof, pattern: "/unrelated" }] };
+    await expect(run(printfRealPath)).rejects.toThrow("allowlist miss");
+    coverage = { complete: true, patterns: [proof] };
+    await expect(run(printfRealPath)).rejects.toThrow("allowlist miss");
+    const payload = `exec ${printfRealPath} hello`;
+    const inline = () => execute({ security: "allowlist", command: `sh -c '${payload}'` });
+    await expect(inline()).rejects.toThrow("allowlist miss");
+    const receiver = {
+      pattern: "/bin/sh",
+      argPattern: buildCwdBoundHashedArgPattern(["sh", "-c", payload], cwd, process.platform),
+    };
+    for (const patterns of [
+      [proof, { ...receiver, pattern: path.join(cwd, "sh") }],
+      [proof, { ...receiver, argPattern: proof.argPattern }],
+      [{ ...proof, argPattern: receiver.argPattern }, receiver],
+      [{ ...proof, pattern: "/unrelated" }, receiver],
+    ]) {
+      coverage = { complete: true, patterns };
+      await expect(inline()).rejects.toThrow("allowlist miss");
+    }
+    coverage = { complete: false, patterns: [proof, receiver] };
+    await expect(inline()).rejects.toThrow("allowlist miss");
+    const shell = {
+      pattern: "/bin/sh",
+      argPattern: buildCwdBoundHashedArgPattern(
+        ["sh", "-c", '"$0" "$@"', printfRealPath, "hello"],
+        cwd,
+        process.platform,
+      ),
+    };
+    coverage = { complete: true, patterns: [proof, { ...shell, pattern: path.join(cwd, "sh") }] };
+    await expect(run(printfRealPath)).rejects.toThrow("allowlist miss");
+    expect(invokeCount).toBe(0);
+    coverage = { complete: true, patterns: [proof, shell] };
+    expect((await run(printfRealPath)).details).toMatchObject({
+      status: "completed",
+      aggregated: "hello",
+    });
+    expect(invokeCount).toBe(1);
+    coverage = { complete: true, patterns: [proof, receiver] };
+    expect((await inline()).details).toMatchObject({ status: "completed", aggregated: "hello" });
+    expect(invokeCount).toBe(2);
+  },
+);
+
 it.each([
   { channel: "webchat", decision: "allow-once" },
   { channel: "a2a", decision: "allow-always" },
@@ -1091,20 +1220,28 @@ it("uses prepared node policy without administrator access", async () => {
   expect(rpc.mock.calls.some(([method]) => method === "exec.approval.request")).toBe(false);
 });
 
-it.each([
-  "allowed",
-  "denied",
-  "canonical",
-  "gateway-only",
-  "both-allowlists",
-  "gateway-tightened",
-  "canonical-tightened",
-] as const)(
-  "keeps remote absolute-path matching independent of Gateway aliases (%s)",
-  async (policy) => {
+it.each(
+  [
+    "allowed",
+    "denied",
+    "canonical",
+    "gateway-only",
+    "both-allowlists",
+    "gateway-tightened",
+    "canonical-tightened",
+  ].flatMap((policy) => [
+    { policy, positional: false },
+    { policy, positional: true },
+  ]),
+)(
+  "keeps remote absolute-path matching independent of Gateway aliases ($policy, positional=$positional)",
+  async ({ policy, positional }) => {
     const gatewayRestricted = policy === "gateway-only" || policy === "both-allowlists";
     const canonical = policy === "canonical" || policy === "canonical-tightened";
-    const allowed = policy === "allowed" || canonical;
+    const allowed = (!positional && policy === "allowed") || canonical;
+    const needsApproval =
+      policy === "denied" ||
+      (positional && (policy === "allowed" || policy === "gateway-tightened"));
     const nodeState = await createOpenClawTestState({
       label: "remote-path-node",
       scenario: "minimal",
@@ -1160,8 +1297,11 @@ it.each([
       ask: "off",
       safeBins: [],
     });
+    const program = quoteCliArg(command);
     const execution = tool.execute("remote-path-proof", {
-      command: `${quoteCliArg(command)} remote-path-proof`,
+      command: positional
+        ? 'sh -c \'"$0" "$@"\' ' + program + " remote-path-proof"
+        : `${program} remote-path-proof`,
     });
     if (allowed) {
       expect((await execution).details).toMatchObject({
@@ -1171,7 +1311,7 @@ it.each([
     } else {
       await expect(execution).rejects.toThrow(/exec denied/);
     }
-    expect(calledRpc("exec.approval.request")).toBe(policy === "denied");
+    expect(calledRpc("exec.approval.request")).toBe(needsApproval);
     expect(invokeCount).toBe(allowed ? 1 : 0);
     expect(launches).toHaveBeenCalledTimes(allowed ? 1 : 0);
   },

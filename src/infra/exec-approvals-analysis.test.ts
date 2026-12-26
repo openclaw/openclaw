@@ -154,6 +154,41 @@ describe("exec command analysis", () => {
     });
   });
 
+  it.each(["bash.exe", "sh.exe"])(
+    "preserves empty Windows native arguments for %s",
+    async (name) => {
+      const dir = makeExecApprovalsTempDir();
+      const shell = makeExecutable(dir, name);
+      const command = `"${shell}" job.sh "" " " blue ""`;
+      const analysis = await analyzeWindowsShellCommand({ command, platform: "win32" });
+      expect(analysis.ok).toBe(true);
+      const executable = windowsEscapeArg(shell);
+      assert(executable.ok);
+      expect(enforceWindows(command, analysis.segments)).toEqual({
+        ok: true,
+        nativeShell: true,
+        command: `$PSNativeCommandArgumentPassing='Legacy'; & ${executable.escaped} --% "job.sh" "" " " "blue" ""`,
+      });
+    },
+  );
+
+  it("keeps native Git shell quotes and trailing backslashes literal", async () => {
+    const shell = makeExecutable(makeExecApprovalsTempDir(), "bash.exe");
+    const argv = [shell, "job.sh", 'say "hi"', "C:\\tail\\", "a&b|c"];
+    const analysis = await analyzeArgvCommand({ argv });
+    const executable = windowsEscapeArg(shell);
+    assert(executable.ok);
+    expect(enforceWindows("bash.exe job.sh", analysis.segments)).toEqual({
+      ok: true,
+      nativeShell: true,
+      command: `$PSNativeCommandArgumentPassing='Legacy'; & ${executable.escaped} --% "job.sh" "say \\"hi\\"" "C:\\tail\\\\" "a&b|c"`,
+    });
+    const unsafe = await analyzeArgvCommand({
+      argv: [shell, "job.sh", "%PATH%"],
+    });
+    expect(enforceWindows("bash.exe job.sh", unsafe.segments).ok).toBe(false);
+  });
+
   it.each([
     ["", '""'],
     ["hello world", '"hello world"'],

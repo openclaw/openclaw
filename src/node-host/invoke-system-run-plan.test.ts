@@ -9,6 +9,7 @@ import {
   resolveMutableFileOperandSnapshot,
   revalidateApprovedMutableFileOperand,
 } from "../infra/system-run-approval-binding.js";
+import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -323,8 +324,87 @@ const unsafeRuntimeInvocationCases = [
 ];
 
 describe("hardenApprovedExecutionPaths", () => {
+  it.skipIf(process.platform === "win32")(
+    "rejects shell option expansion before preparing an inline command",
+    async () => {
+      const cwd = createFixtureDir("shell-options-");
+      expect((await shellPlan("bash -o * -c true", cwd)).ok).toBe(false);
+      const dynamic = await buildSystemRunApprovalPlan({
+        command: ["/bin/bash", "-c", 'bash -o "$@" -c true', "run", "errexit", "./job"],
+        cwd,
+      });
+      expect(dynamic.ok).toBe(false);
+      expect((await shellPlan("bash -o errexit -c true", cwd)).ok).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "selects the filename before interpreting option-like arguments",
+    async () => {
+      const cwd = createFixtureDir("literal-script-");
+      writeFiles(cwd, [
+        [" -e", "true\n"],
+        ["$", "true\n"],
+      ]);
+      const prepared = await buildSystemRunApprovalPlan({ command: ["/bin/sh", " -e", "$"], cwd });
+      requireSuccess(prepared);
+      expect(prepared.plan.mutableFileOperand?.path).toBe(path.join(fs.realpathSync(cwd), " -e"));
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "revalidates the literal script when two names differ only by a space",
+    async () => {
+      const cwd = createFixtureDir("literal-filename-");
+      writeFiles(cwd, [
+        ["run", "true\n"],
+        ["run ", "true\n"],
+      ]);
+      const argv = ["/bin/sh", "./run "];
+      const prepared = await buildSystemRunApprovalPlan({ command: argv, cwd });
+      requireSuccess(prepared);
+      const snapshot = normalizeSystemRunApprovalPlan(prepared.plan)?.mutableFileOperand;
+      if (!snapshot) {
+        throw new Error("missing script snapshot");
+      }
+      const check = () => revalidateApprovedMutableFileOperand({ snapshot, argv, cwd });
+      expect(await check()).toBe(true);
+      fs.writeFileSync(path.join(cwd, "run "), "false\n");
+      expect(await check()).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "binds a positional PATH target and refuses expansion before approval",
+    async () => {
+      const cwd = createFixtureDir("positional-command-");
+      const bin = path.join(cwd, "bin");
+      fs.mkdirSync(bin);
+      writeFakeRuntimeBin(bin, "job");
+      await withEnvAsync({ PATH: bin }, async () => {
+        const prepare = (payload: string, name: string) =>
+          buildSystemRunApprovalPlan({ command: ["/bin/sh", "-c", payload, name], cwd });
+        expect((await prepare("$0", "./bin/jo*")).ok).toBe(false);
+        expect((await prepare('"$0"', "missing")).ok).toBe(false);
+        const prepared = await prepare('"$0"', "job");
+        requireSuccess(prepared);
+        const { mutableFileOperand: snapshot, argv } = prepared.plan;
+        if (!snapshot) {
+          throw new Error("missing executable snapshot");
+        }
+        const file = path.join(bin, "job");
+        expect(snapshot.path).toBe(fs.realpathSync(file));
+        const check = () => revalidateApprovedMutableFileOperand({ snapshot, argv, cwd });
+        expect(await check()).toBe(true);
+        fs.writeFileSync(file, "echo changed\n");
+        expect(await check()).toBe(false);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")("handles approval hardening cases", async () => {
     const tmp = createFixtureDir("openclaw-approval-hardening-");
+    fs.copyFileSync("/usr/bin/env", path.join(tmp, "env"));
     const binDir = path.join(tmp, "bin");
     fs.mkdirSync(binDir);
     const link = path.join(binDir, "poccmd");
@@ -457,6 +537,116 @@ describe("hardenApprovedExecutionPaths", () => {
       const command = ["/bin/sh", "-c", `${assignment}\n${interpreter} task.py`];
       expect(await buildSystemRunApprovalPlan({ command, cwd })).toEqual(DENIED_RUNTIME_APPROVAL);
       expect((await buildSystemRunApprovalPlan({ command, cwd }, false)).ok).toBe(true);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "checks the retained shell before binding a positional program",
+    async () => {
+      const cwd = fs.realpathSync(createFixtureDir("positional-shell-"));
+      const pattern = path.join(cwd, "bash");
+      const report = path.join(cwd, "report");
+      for (const file of [pattern, report]) {
+        fs.writeFileSync(file, "", { mode: 0o755 });
+      }
+      const tail = ["-c", '"$0"', "./report"];
+      const command = [pattern, ...tail];
+      const exact = [{ pattern, argPattern: buildCwdBoundHashedArgPattern(command, cwd) }];
+      for (const launcher of ["./bash", pattern]) {
+        expect(
+          await buildSystemRunApprovalPlan({ command: [launcher, ...tail], cwd }),
+        ).toMatchObject({
+          ok: false,
+          message: expect.stringMatching(/launcher/i),
+        });
+      }
+      const selected = { ok: true, plan: { mutableFileOperand: { path: report, argvIndex: 3 } } };
+      expect(await buildSystemRunApprovalPlan({ command, cwd }, true, exact)).toMatchObject(
+        selected,
+      );
+      expect(
+        await buildSystemRunApprovalPlan({ command: ["/bin/sh", ...tail], cwd }),
+      ).toMatchObject(selected);
+      expect((await buildSystemRunApprovalPlan({ command, cwd }, true, [{ pattern }])).ok).toBe(
+        false,
+      );
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "binds the sole writable dispatcher before approving a protected child",
+    async () => {
+      const cwd = fs.realpathSync(createFixtureDir("dispatcher-child-"));
+      const file = path.join(cwd, "gtimeout");
+      for (const prefix of [[], ["/usr/bin/env"]]) {
+        fs.writeFileSync(file, "original", { mode: 0o755 });
+        const command = [...prefix, "./gtimeout", "5", "/usr/bin/true"];
+        const prepared = await buildSystemRunApprovalPlan({ command, cwd });
+        requireSuccess(prepared);
+        const { mutableFileOperand: snapshot, argv } = prepared.plan;
+        expect(snapshot).toMatchObject({ path: file, argvIndex: prefix.length });
+        if (!snapshot) {
+          throw new Error("missing dispatcher snapshot");
+        }
+        const valid = () => revalidateApprovedMutableFileOperand({ snapshot, argv, cwd });
+        expect(await valid()).toBe(true);
+        fs.writeFileSync(file, "replacement");
+        expect(await valid()).toBe(false);
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "rejects a mismatched nested dispatcher before accepting its child",
+    async () => {
+      const cwd = createFixtureDir("nested-dispatcher-");
+      fs.symlinkSync("/bin/bash", path.join(cwd, "flock"));
+      fs.symlinkSync(process.execPath, path.join(cwd, "nice"));
+      writeFiles(cwd, [["job.sh", "echo one"]]);
+      for (const prefix of [[], ["/usr/bin/env"]]) {
+        for (const args of [
+          ["./nice", "-p", "42"],
+          ["./gtimeout", "5", "/usr/bin/true"],
+        ]) {
+          expect(
+            (await buildSystemRunApprovalPlan({ command: [...prefix, ...args], cwd })).ok,
+          ).toBe(false);
+        }
+      }
+      for (const prefix of [["/usr/bin/env"], ["/usr/bin/env", "/usr/bin/env"]]) {
+        const command = [...prefix, "./flock", "./job.sh", "/usr/bin/true"];
+        expect((await buildSystemRunApprovalPlan({ command, cwd })).ok).toBe(false);
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "refuses a mutable dispatcher when the node snapshot is needed for a script",
+    async () => {
+      const cwd = createFixtureDir("mutable-dispatcher-");
+      writeFiles(cwd, [["job.mjs", ""]]);
+      for (const name of ["genv", "nice", "gtimeout"]) {
+        const launcher = path.join(cwd, name);
+        fs.writeFileSync(launcher, "", { mode: 0o755 });
+        const command = [
+          launcher,
+          ...(name === "gtimeout" ? ["5"] : []),
+          process.execPath,
+          "./job.mjs",
+        ];
+        expect(await buildSystemRunApprovalPlan({ command, cwd })).toMatchObject({ ok: false });
+        expect((await buildSystemRunApprovalPlan({ command, cwd }, false)).ok).toBe(true);
+      }
+      fs.symlinkSync("gtimeout", path.join(cwd, "nohup"));
+      for (const flag of ["-k1s", "-sTERM", "--unknown"]) {
+        const command = ["./gtimeout", flag, "5", process.execPath, "./job.mjs"];
+        expect((await buildSystemRunApprovalPlan({ command, cwd })).ok).toBe(false);
+      }
+      const command = ["./nohup", "5", process.execPath, "./job.mjs"];
+      expect((await buildSystemRunApprovalPlan({ command, cwd })).ok).toBe(false);
+      expect(
+        (await buildSystemRunApprovalPlan({ command: [process.execPath, "./job.mjs"], cwd })).ok,
+      ).toBe(true);
     },
   );
 

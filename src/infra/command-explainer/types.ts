@@ -1,3 +1,5 @@
+import type { InterpreterInlineEvalHit } from "../command-analysis/inline-eval.js";
+
 export type CommandContext =
   | "top-level"
   | "command-substitution"
@@ -43,10 +45,12 @@ export type CommandStep = {
   functionInvoked?: boolean;
   pipeInput?: boolean;
   zshEquals?: boolean;
+  zshExpansion?: { magicEqualSubst: boolean; extendedGlob: boolean };
   changedAwkPath?: boolean;
   dynamicShellPayload?: boolean;
   unresolvedHandler?: boolean;
   assignmentContext?: { kind: AssignmentKind; path?: boolean; home?: boolean };
+  expansionIndices?: number[];
 };
 
 export type CommandOperatorKind =
@@ -64,8 +68,8 @@ export type CommandOperator = {
   parentCommandId?: string;
 };
 
-export type CommandRisk = { span: SourceSpan } & (
-  | { kind: "inline-eval"; command: string; flag: string }
+export type CommandRisk = { span: SourceSpan; inWrapperPayload?: boolean } & (
+  | { kind: "inline-eval"; command: string; flag: string; hit: InterpreterInlineEvalHit }
   | {
       kind: "shell-wrapper";
       executable: string;
@@ -98,6 +102,7 @@ export type CommandRisk = { span: SourceSpan } & (
 export type CommandExplanation = {
   ok: boolean;
   shapes: CommandShape[];
+  outerShapes?: CommandShape[];
   topLevelCommands: CommandStep[];
   nestedCommands: CommandStep[];
   operators?: CommandOperator[];

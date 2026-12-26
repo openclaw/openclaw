@@ -17,6 +17,7 @@ import {
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
 import { hasExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
+import { preparedShellIdentity } from "../infra/exec-approvals-allowlist.js";
 import {
   type ExecApprovalsFile,
   type ExecAllowlistEntry,
@@ -460,21 +461,32 @@ export async function analyzeNodeApprovalRequirement(params: {
   const approvalCommand = params.prepared.rawCommand;
   const approvalCwd = params.prepared.cwd ?? params.request.workdir;
   const analysisEnv = { ...params.target.env, PATH: "", Path: "" };
+  const preparedCommand = resolveSystemRunCommandRequest({
+    command: params.prepared.argv,
+    rawCommand: params.prepared.rawCommand,
+  });
+  const preparedShellPayload =
+    extractPreparedNodeShellPayload(params.prepared.argv) ??
+    (preparedCommand.ok ? preparedCommand.shellPayload : null);
   const evaluateCommand = (
     command: string,
     cwd: string | undefined,
     allowlist: ExecAllowlistEntry[] = [],
-    remoteAbsolutePaths = false,
+    remotePaths: "caller" | "node" = "caller",
   ) =>
     evaluateShellAllowlistWithAuthorization({
       command,
+      shellArgv: command.trim() === preparedShellPayload?.trim() ? params.prepared.argv : undefined,
       allowlist,
       safeBins: new Set(),
       cwd,
       env: analysisEnv,
       unknownInheritedEnv: params.hostSecurity === "allowlist",
       platform: params.target.platform,
-      remoteAbsolutePaths,
+      remotePaths,
+      preparedPatterns: params.prepared.allowAlwaysCoverage?.complete
+        ? params.prepared.allowAlwaysCoverage.patterns
+        : undefined,
       trustedSafeBinDirs: params.request.trustedSafeBinDirs,
     });
   const baseAllowlistEval = await evaluateCommand(approvalCommand, approvalCwd);
@@ -503,13 +515,6 @@ export async function analyzeNodeApprovalRequirement(params: {
       allowlistEval: await evaluateCommand(normalizedCommand, cwd),
     });
   };
-  const preparedCommand = resolveSystemRunCommandRequest({
-    command: params.prepared.argv,
-    rawCommand: params.prepared.rawCommand,
-  });
-  const preparedShellPayload =
-    extractPreparedNodeShellPayload(params.prepared.argv) ??
-    (preparedCommand.ok ? preparedCommand.shellPayload : null);
   await addCommandEval(bindingCommandEvals, preparedShellPayload, approvalCwd);
   const autoReviewBindingCommand = preparedShellPayload?.trim() || approvalCommand;
   const autoReviewBindingEval =
@@ -524,13 +529,27 @@ export async function analyzeNodeApprovalRequirement(params: {
     preparedShellPayload === params.request.command &&
     transport.length === params.prepared.argv.length &&
     transport.every((arg, index) => arg === params.prepared.argv[index]);
+  const hostCoverage = params.prepared.allowAlwaysCoverage;
+  const only =
+    autoReviewBindingEval.segments.length === 1 ? autoReviewBindingEval.segments[0] : undefined;
+  const shellIdentity =
+    only && hostCoverage?.complete
+      ? preparedShellIdentity(
+          only.shellWrapper ?? only,
+          hostCoverage.patterns,
+          approvalCwd,
+          params.target.platform,
+        )
+      : undefined;
   const uncertainCwd = isNodeTransport
     ? autoReviewBindingEval.uncertainCwd === true
     : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
   const policyCommandEvals = [...bindingCommandEvals];
   await addCommandEval(policyCommandEvals, params.prepared.plan.commandPreview, approvalCwd);
   await addCommandEval(policyCommandEvals, params.request.command, params.request.workdir);
-  let analysisOk = baseAllowlistEval.analysisOk;
+  let analysisOk =
+    baseAllowlistEval.analysisOk ||
+    (isNodeTransport && preparedCommand.ok && autoReviewBindingEval.analysisOk);
   let allowlistSatisfied = false;
   let remoteAllowlistSatisfied = false;
   let durableApprovalSatisfied = false;
@@ -600,7 +619,8 @@ export async function analyzeNodeApprovalRequirement(params: {
               !allowlistEval.allowlistSatisfied &&
               params.hostSecurity === "full" &&
               params.prepared.execPolicy?.security === "allowlist" &&
-              (await evaluateCommand(entry.command, entry.cwd, allowlist, true)).allowlistSatisfied;
+              (await evaluateCommand(entry.command, entry.cwd, allowlist, "node"))
+                .allowlistSatisfied;
             const exactDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
               allowlist,
               commandText: uncertainCwd ? undefined : entry.command,
@@ -735,7 +755,13 @@ export async function analyzeNodeApprovalRequirement(params: {
       authorizationPlan: baseAllowlistEval.authorizationPlan,
       runtimePayload: inlineEvalHit !== null,
       uncertainCwd,
-      preparedCoverage: params.prepared.allowAlwaysCoverage,
+      preparedCoverage:
+        shellIdentity && hostCoverage
+          ? {
+              complete: true,
+              patterns: hostCoverage.patterns.filter((entry) => entry !== shellIdentity),
+            }
+          : hostCoverage,
     }),
     autoReviewArgv,
   };

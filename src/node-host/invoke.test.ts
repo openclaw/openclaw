@@ -13,6 +13,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
+import { simulateInstalledShell } from "../infra/exec-approvals-test-helpers.js";
 import type { ExecApprovalsSnapshot } from "../infra/exec-approvals.js";
 import { logWarn } from "../logger.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
@@ -617,6 +618,52 @@ describe("node host invoke", () => {
       expect(payload.allowAlwaysCoverage?.patterns?.[0]?.pattern).toBe(
         fs.realpathSync("/bin/echo"),
       );
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "prepares PowerShell file coverage from the invocation, including its directory switch",
+    async () => {
+      const cwd = fs.realpathSync(tempDirs.make("openclaw-node-file-"));
+      const pwsh = path.join(cwd, "pwsh");
+      const script = path.join(cwd, "job.ps1");
+      fs.writeFileSync(pwsh, "", { mode: 0o755 });
+      fs.writeFileSync(script, "");
+      const config = path.join(cwd, "extra.pssc");
+      fs.writeFileSync(config, "");
+      const local = await invokeCommand("system.run.prepare", {
+        command: [pwsh, "-NoProfile", "-File", script, "tail"],
+        cwd,
+      });
+      expect(JSON.parse(local.result?.payloadJSON ?? "{}")).toMatchObject({
+        allowAlwaysCoverage: {
+          complete: true,
+          patterns: [{ pattern: pwsh, argPattern: expect.any(String) }],
+        },
+      });
+      simulateInstalledShell(pwsh);
+      for (const options of [[], ["-NoProfile", "-ConfigurationFile", config]]) {
+        const { result } = await invokeCommand("system.run.prepare", {
+          command: [pwsh, ...options, "-File", script, "tail"],
+          cwd,
+        });
+        expect(result).toMatchObject({
+          ok: false,
+          error: { message: expect.stringMatching(/shell startup files.*pwsh -NoProfile -File/) },
+        });
+      }
+      for (const options of [[], ["-wd", "/other"]]) {
+        const { result } = await invokeCommand("system.run.prepare", {
+          command: [pwsh, "-NoProfile", ...options, "-File", script, "tail"],
+          cwd,
+        });
+        expect(JSON.parse(result?.payloadJSON ?? "{}")).toMatchObject({
+          allowAlwaysCoverage: {
+            complete: false,
+            patterns: options.length ? [] : [{ pattern: script, argPattern: expect.any(String) }],
+          },
+        });
+      }
     },
   );
 

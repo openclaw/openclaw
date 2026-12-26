@@ -13,6 +13,9 @@ test("formats command arguments without losing whitespace", () => {
 test.each([
   { argv: ["busybox", "sh", "-c", "echo hi"], expected: "echo hi" },
   { argv: ["bash", "script.sh"], expected: null },
+  { argv: ["bash", "-c", "-o", "errexit", "-l", "--", "true"], expected: null },
+  { argv: ["bash", "--rcfile", "-i", "-c", "-e", "--", "true", "-i"], expected: "true" },
+  { argv: ["bash", "-c", "--", "-i"], expected: "-i" },
 ])("extracts the shell payload for $argv", ({ argv, expected }) => {
   expect(extractShellCommandFromArgv(argv)).toBe(expected);
 });
@@ -20,6 +23,17 @@ test.each([
 test("keeps rawless sh -lc fail-closed", () => {
   expect(extractShellCommandFromArgv(["/bin/sh", "-lc", "echo hi"])).toBeNull();
 });
+
+test.skipIf(process.platform === "win32")(
+  "keeps the full uppercase CMD invocation on POSIX",
+  () => {
+    const command = ["CMD.EXE", "/D", "/S", "/C", "echo", "safe"];
+    expect(resolveSystemRunCommandRequest({ command, rawCommand: "echo safe" })).toMatchObject({
+      ok: false,
+      details: { code: "RAW_COMMAND_MISMATCH" },
+    });
+  },
+);
 
 test("normalizes non-string argv and empty requests", () => {
   expect(resolveSystemRunCommandRequest({})).toMatchObject({

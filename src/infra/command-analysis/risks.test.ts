@@ -30,6 +30,79 @@ function expectShellCarrier(argv: string[], expected: string | null) {
 }
 
 describe("command-analysis risks", () => {
+  it("checks unquoted positional words when Zsh glob substitution is active", () => {
+    const forward = (slot: string, ...options: string[]) => [
+      "zsh",
+      "-f",
+      "-o",
+      "GLOB_SUBST",
+      ...options,
+      "-c",
+      slot,
+      "./python<1-9>",
+      "-c",
+      "pass",
+    ];
+    expectInlineEval(forward('$0 "$@"'), "$0");
+    expectNoInlineEval(forward('"$0" "$@"'));
+    expectNoInlineEval(forward('$0 "$@"', "+o", "GLOB_SUBST"));
+    expectInlineEval(["zsh", "-f", "-oglobsubst", "-c", '"$0" $1', "echo", "<1-9>"], "$1");
+    for (const slot of ["$1", "$@", "$*"]) {
+      const args = ["zsh", "-f", "-o", "GLOB_SUBST", "-c", '"$0" ' + slot, "/bin/echo"];
+      expectNoInlineEval([...args, "blue"]);
+      expectNoInlineEval([...args, "./foo-bar_12.txt"]);
+      expectInlineEval([...args, "other<1-9>"], slot);
+    }
+  });
+
+  it("checks unquoted positional arguments for enabled Bash extended patterns", () => {
+    const forward = (slot: string, ...flags: string[]) => [
+      "bash",
+      ...flags,
+      "-c",
+      '"$0" ' + slot,
+      "python3",
+      "@(-c)",
+      "pass",
+    ];
+    for (const slot of ["$@", "$*", "$1"]) {
+      expectInlineEval(forward(slot, "-O", "extglob"), slot);
+      expectNoInlineEval(forward(slot, "-O", "extglob", "+O", "extglob"));
+      expectNoInlineEval(forward('"' + slot + '"', "-O", "extglob"));
+    }
+  });
+
+  it.each(["@", "*", "1"])(
+    "requires inspection when repeated $%s exceeds the source budget",
+    (slot) => {
+      const command = (count: number) => [
+        "sh",
+        "-c",
+        '"$0" ' +
+          Array(count)
+            .fill('"$' + slot + '"')
+            .join(" "),
+        "echo",
+        "x".repeat(1024),
+      ];
+      expectNoInlineEval(command(1));
+      expectInlineEval(command(129), "$" + slot);
+    },
+  );
+
+  it("shares the inspection budget across forwarded shells", () => {
+    const shell = ["sh", "-c", '"$0" "$@"'];
+    const ordinary = ["echo", "ok"];
+    expectNoInlineEval([...shell, ...shell, ...ordinary]);
+    expectNoInlineEval([...shell, "sh", "-c", "echo ok"]);
+    expectInlineEval([...shell, "sh", "-c", "python3 -c pass"]);
+    const nested = Array.from({ length: 6 }, () => [...shell]).flat();
+    expect(detectInlineEvalArgv([...nested, ...ordinary])).not.toBeNull();
+    const words = ["echo", "x".repeat(66 * 1024)];
+    expectNoInlineEval([...shell, ...words]);
+    expect(detectInlineEvalArgv([...shell, ...shell, ...words])).not.toBeNull();
+  });
+
   it("detects inline eval through transparent carriers", () => {
     const find = ["find", ".", "-exec", "id", "{}", ";"];
     const trampoline = ["sh", "-lc", '$0 "$@"', "find", "."];
@@ -56,9 +129,15 @@ describe("command-analysis risks", () => {
     expectInlineEval(["env", "-P", "/usr/bin", "python3", "-c", "print(1)"]);
     expectInlineEval(["exec", "python3", "-c", "print(1)"]);
     expectInlineEval(["exec", "-a", "py", "python3", "-c", "print(1)"]);
+    expectInlineEval(["bash", "-c", 'exec "$0" "$@"', "-a", "py", "python3", "-c", "pass"]);
+    expectNoInlineEval(["bash", "-c", 'exec -- "$0" "$@"', "--", "python3", "-c", "pass"]);
     expectInlineEval(["command", "node", "--eval", "1"], "--eval");
+    expectInlineEval(["command", "bash", "-c", "python3 -c pass"]);
+    expect(detectInlineEvalArgv(["command", "bash", "-c", "true"])).toBeNull();
     expectInlineEval(["env", "-S", 'python3 -c "print(1)"']);
     expectInlineEval(["sh", "-lc", '$0 "$@"', ...find], "-exec");
+    expectInlineEval(["sh", "-c", '$0 "$@"', "", ...find], "-exec");
+    expectNoInlineEval(["sh", "-c", '"$0" "$@"', "", ...find]);
     expectInlineEval(["bash", "-c", 'exec -- "$0" "$@"', "xargs", "sh", "-c", "id"], "<command>");
     expectInlineEval(["env", ...trampoline, "-okdir", "id", "{}", ";"], "-okdir");
     expectInlineEval(["sudo", "sh", "-lc", '$0 "$@"', ...find], "-exec");
@@ -77,6 +156,8 @@ describe("command-analysis risks", () => {
     expectNoInlineEval(["sh", "-lc", 'echo "$0"; "$@"', "find", ".", "-exec"]);
     expectNoInlineEval(["sh", "-lc", '$0 "$1"', "find", ".", "-exec", "id", "{}", ";"]);
     expectNoInlineEval(["sh", "-lc", '$0 "$*"', "find", ".", "-exec", "id", "{}", ";"]);
+    expectInlineEval(["sh", "-c", '"$0" $*', "python3", "-c", "pass"], "-c");
+    expectInlineEval(["sh", "-c", '"$0" $*', "python3", "-c pass"], "-c");
   });
 
   it.each([
@@ -193,6 +274,8 @@ describe("opaque interpreter programs", () => {
     ["cd /tmp && python3 a.py", ["cd /tmp", "python3 a.py"]],
     ["cat a.py | python3", ["cat a.py", "python3"]],
     ["echo start && node main.js", ["echo start", "node main.js"]],
+    ["echo start && node-24 main.js", ["echo start", "node-24 main.js"]],
+    ["echo start && node24.1.2 main.js", ["echo start", "node24.1.2 main.js"]],
     ['bash -c "node a.js"', ["node a.js"]],
     [
       `env bash -ceu "python3 a.py"`,

@@ -2,24 +2,32 @@ import path from "node:path";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
-  normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import {
   isInterpreterLikeAllowlistPattern,
   resolveProgramFile,
 } from "./command-analysis/inline-eval.js";
-import { detectInlineEvalArgv } from "./command-analysis/risks.js";
+import {
+  detectInlineEvalArgv,
+  detectInlineEvalInSegments,
+  isDispatchLauncher,
+} from "./command-analysis/risks.js";
+import {
+  explainShellCommand,
+  isCommandExplanationLimitError,
+} from "./command-explainer/extract.js";
 import {
   isDispatchWrapperExecutable,
   resolveDispatchWrapperTrustPlan,
   unwrapDispatchWrappersForResolution,
 } from "./dispatch-wrapper-resolution.js";
 import {
+  analyzeArgvCommand,
   isWindowsPlatform,
   matchAllowlist,
   buildCwdBoundHashedArgPattern,
   resolveExecutableTrustPath,
-  resolveExecutionTargetCandidatePath,
   resolveExecutionTargetResolution,
   resolveExecutionTargetTrustPath,
   resolveCommandResolutionFromArgv,
@@ -32,12 +40,17 @@ import {
 } from "./exec-approvals-analysis.js";
 import type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.types.js";
 import {
+  canDelegateShell,
   canUseReusableWrapperPayloadCandidates,
+  commandSegmentFromStep,
+  effectiveExpansionIndex,
   isPathScopedExecutableToken,
+  planExecAuthorization,
   planShellAuthorization,
   type ExecAuthorizationPlan,
 } from "./exec-authorization-plan.js";
 import {
+  isCwdBoundHashedArgPattern,
   isInstalledGitShell,
   isPosixScriptShell,
   isShellApplet,
@@ -45,6 +58,7 @@ import {
   isVerifiedShellApplet,
   resolveExecutableRealPath,
   resolveExternalLaunchers,
+  resolveLiteralExecutable,
 } from "./exec-command-resolution.js";
 import {
   DEFAULT_SAFE_BINS,
@@ -64,6 +78,7 @@ import {
   POWERSHELL_WRAPPERS,
 } from "./exec-wrapper-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
+import { resolveExecFilePath } from "./executable-path.js";
 import { expandHomePrefix } from "./home-dir.js";
 import {
   hasKnownPackageManagerExecContextOptions,
@@ -71,21 +86,66 @@ import {
 } from "./package-manager-exec-wrapper.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
-  isDirectShellPositionalCarrierCommand,
-  isPowerShellInlineFileCommandFlag,
-  resolveInlineCommandMatch,
-  resolvePowerShellInlineCommandMatch,
+  parseShellPositionalCarrier,
+  shortOptionFlags,
+  resolvePosixInlineCommand,
+  resolveShellPositionalTarget,
+  resolvePowerShellFileInvocation,
 } from "./shell-inline-command.js";
+import {
+  isLiteralShellWrapperExecutable,
+  extractShellWrapperInlineCommand,
+  resolveShellWrapperTransportArgv,
+} from "./shell-wrapper-resolution.js";
 import { resolvesToExistingFile } from "./system-run-mutable-file-policy.js";
 import {
   hasLiteralShellWords,
   isAmbiguousShellScriptPath,
+  resolvePositionalShellProgram,
   resolvePosixShellScriptOperand,
+  resolvePosixShellScriptPath,
 } from "./system-run-shell-file-operand.js";
 import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 function hasShellLineContinuation(command: string): boolean {
   return /\\(?:\r\n|\n|\r)/.test(command);
+}
+
+async function explainShellPolicySegments(params: {
+  command: string;
+  shellArgv: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: string | null;
+}): Promise<ExecCommandSegment[]> {
+  try {
+    const explanation = await explainShellCommand(params.command, params);
+    const steps = [...explanation.topLevelCommands, ...explanation.nestedCommands];
+    const segments: ExecCommandSegment[] = [];
+    for (const step of steps) {
+      if (step.functionInvoked !== false) {
+        segments.push(await commandSegmentFromStep(step, params));
+      }
+    }
+    return segments;
+  } catch (error) {
+    if (isCommandExplanationLimitError(error)) {
+      return [
+        {
+          raw: params.command,
+          argv: [],
+          resolution: null,
+          nestedInlineEval: {
+            executable: "shell",
+            normalizedExecutable: "shell",
+            flag: "<command>",
+            argv: [],
+          },
+        },
+      ];
+    }
+    return [];
+  }
 }
 
 export function resolveSafeBins(entries?: readonly string[] | null): Set<string> {
@@ -109,11 +169,8 @@ async function isSafeBinUsage(params: {
     return false;
   }
   const resolution = params.resolution;
-  const execName = normalizeOptionalLowercaseString(resolution?.executableName);
-  if (!execName) {
-    return false;
-  }
-  if (!params.safeBins.has(execName)) {
+  const execName = resolution?.executableName.toLowerCase();
+  if (!execName || !params.safeBins.has(execName)) {
     return false;
   }
   const trustPath = await resolveExecutableTrustPath(resolution);
@@ -168,15 +225,19 @@ type ExecAllowlistContext = {
   allowShellBuiltins?: boolean;
   enforcePlannedArgv?: boolean;
   transportArgv?: string[];
-  remoteAbsolutePaths?: boolean;
+  shellGrant?: AllowAlwaysPattern;
+  inspectionCommand?: string;
+  remotePaths?: "caller" | "node";
+  preparedPatterns?: readonly AllowAlwaysPattern[];
+  windowsPosixParent?: boolean;
+  windowsNativeArgv?: boolean;
 };
 
 function normalizeSkillBinResolvedPath(value: string | undefined): string | null {
-  const trimmed = normalizeOptionalString(value);
-  if (!trimmed) {
+  if (!value) {
     return null;
   }
-  const resolved = path.resolve(trimmed);
+  const resolved = path.resolve(value);
   if (process.platform === "win32") {
     return normalizeLowercaseStringOrEmpty(resolved.replace(/\\/g, "/"));
   }
@@ -217,11 +278,11 @@ async function isSkillAutoAllowedSegment(params: {
   if (!execution?.resolvedPath || !trustPath) {
     return false;
   }
-  const rawExecutable = execution.rawExecutable?.trim() ?? "";
+  const rawExecutable = execution.rawExecutable;
   if (!rawExecutable || isPathScopedExecutableToken(rawExecutable)) {
     return false;
   }
-  const executableName = normalizeOptionalLowercaseString(execution.executableName);
+  const executableName = execution.executableName.toLowerCase();
   const resolvedPath = normalizeSkillBinResolvedPath(trustPath);
   if (!executableName || !resolvedPath) {
     return false;
@@ -300,35 +361,99 @@ function executableResolutionsReferToSameTarget(
   );
 }
 
+function scriptArgvAt(
+  argv: string[],
+  index: number,
+  isPowerShell: boolean,
+  params: {
+    segment: ExecCommandSegment;
+    cwd?: string;
+    absoluteOnly?: boolean;
+    platform?: string | null;
+  },
+): [string, ...string[]] | null {
+  const token = argv[index];
+  if (
+    !token ||
+    token.trim() !== token ||
+    (params.segment.firstExpansion ?? Infinity) <= index ||
+    (params.absoluteOnly && !path.isAbsolute(token))
+  ) {
+    return null;
+  }
+  const file = isPowerShell && isWindowsPlatform(params.platform) ? expandHomePrefix(token) : token;
+  const script = resolveExecFilePath(file, params.cwd, isPowerShell ? "powershell" : "physical");
+  return [script, ...argv.slice(index + 1)];
+}
+
+async function canDelegateLocalShell(
+  segment: ExecCommandSegment,
+  platform?: string | null,
+): Promise<boolean> {
+  const receiver = segment.resolution?.execution;
+  if (isWindowsPlatform(platform)) {
+    return (
+      !POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(segment.argv[0] ?? "")) ||
+      isInstalledGitShell(receiver)
+    );
+  }
+  return canDelegateShell(segment.argv, receiver?.resolvedRealPath, receiver?.resolvedPath);
+}
+
+function powerShellFileInvocation(argv: string[]) {
+  return POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))
+    ? resolvePowerShellFileInvocation(argv)
+    : null;
+}
+
+export async function requiresShellArgvAuthorization(params: {
+  argv: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  remote?: boolean;
+}): Promise<boolean> {
+  const transport = resolveShellWrapperTransportArgv(params.argv);
+  if (!transport || POWERSHELL_WRAPPERS.has(normalizeExecutableToken(transport[0] ?? ""))) {
+    return true;
+  }
+  if (params.remote) {
+    return false;
+  }
+  const resolution = await resolveCommandResolutionFromArgv(
+    params.argv,
+    params.cwd,
+    params.env,
+    process.platform,
+    { useCache: false },
+  );
+  return (
+    Boolean(resolution?.unverifiedWrapper) ||
+    !canDelegateShell(
+      transport,
+      resolution?.execution.resolvedRealPath,
+      resolution?.execution.resolvedPath,
+    )
+  );
+}
+
 function resolvePowerShellFileScriptArgv(params: {
   segment: ExecCommandSegment;
+  platform?: string | null;
   cwd?: string;
 }): [string, ...string[]] | null {
   const argv = resolveSegmentSourceArgv(params.segment);
-  if (!Array.isArray(argv) || argv.length < 3) {
+  const file = powerShellFileInvocation(argv);
+  if (
+    !file ||
+    (!isWindowsPlatform(params.platform) &&
+      (file.changesDirectory ||
+        file.hasStartup ||
+        !canDelegateShell(argv, params.segment.resolution?.execution.resolvedRealPath))) ||
+    !isLiteralShellWrapperExecutable(argv[0] ?? "", params.platform ?? process.platform)
+  ) {
     return null;
   }
-  const wrapperName = normalizeExecutableToken(argv[0] ?? "");
-  if (!POWERSHELL_WRAPPERS.has(wrapperName)) {
-    return null;
-  }
-
-  const match = resolvePowerShellInlineCommandMatch(argv);
-  if (match.valueTokenIndex === null || !match.command) {
-    return null;
-  }
-  if (!isPowerShellInlineFileCommandFlag(argv[match.valueTokenIndex - 1] ?? "")) {
-    return null;
-  }
-
-  const scriptToken = argv[match.valueTokenIndex]?.trim();
-  if (!scriptToken) {
-    return null;
-  }
-  const expanded = scriptToken.startsWith("~") ? expandHomePrefix(scriptToken) : scriptToken;
-  const base = params.cwd && params.cwd.trim().length > 0 ? params.cwd : process.cwd();
-  const scriptPath = path.isAbsolute(expanded) ? expanded : path.resolve(base, expanded);
-  return [scriptPath, ...argv.slice(match.valueTokenIndex + 1)];
+  return scriptArgvAt(argv, file.argvIndex, true, params);
 }
 
 function resolveSegmentSourceArgv(segment: ExecCommandSegment): string[] {
@@ -351,10 +476,68 @@ function resolveSegmentSourceArgv(segment: ExecCommandSegment): string[] {
     : segment.argv;
 }
 
+function usesRemotePosixPaths(context: ExecAllowlistContext): boolean {
+  return (
+    context.remotePaths !== undefined &&
+    !isWindowsPlatform(context.platform) &&
+    process.platform !== "win32"
+  );
+}
+
+function remoteTrustPath(
+  raw: string,
+  local: string | undefined,
+  context: ExecAllowlistContext,
+  argv?: string[],
+  singleExecutable = false,
+  shellIdentity?: AllowAlwaysPattern,
+) {
+  if (!path.posix.isAbsolute(raw) || raw.split("/").includes("..")) {
+    return undefined;
+  }
+  const { cwd, platform } = context;
+  const preparedPatterns = shellIdentity
+    ? context.preparedPatterns?.filter((entry) => entry !== shellIdentity)
+    : context.preparedPatterns;
+  let target = path.posix.normalize(raw);
+  if (local && local !== target) {
+    if (!singleExecutable || !argv || preparedPatterns?.length !== 1) {
+      return undefined;
+    }
+    target = local;
+  }
+  if (argv && preparedPatterns?.length) {
+    const argPattern = cwd && buildCwdBoundHashedArgPattern(argv, cwd, platform);
+    if (
+      !argPattern ||
+      !preparedPatterns.some((entry) => entry.pattern === target && entry.argPattern === argPattern)
+    ) {
+      return undefined;
+    }
+  }
+  return target;
+}
+
+export function preparedShellIdentity(
+  segment: Pick<ExecCommandSegment, "argv">,
+  patterns: readonly AllowAlwaysPattern[] | undefined,
+  cwd: string | undefined,
+  platform?: string | null,
+) {
+  if (!cwd || patterns?.length !== 2 || !isShellWrapperSegment(segment)) {
+    return undefined;
+  }
+  const argPattern = buildCwdBoundHashedArgPattern(segment.argv, cwd, platform);
+  return patterns.find(
+    (entry) => entry.argPattern === argPattern && canDelegateShell(segment.argv, entry.pattern),
+  );
+}
+
 async function resolveSegmentAllowlistMatch(params: {
   segment: ExecCommandSegment;
   requireArguments?: boolean;
   context: ExecAllowlistContext;
+  multipleCommands?: boolean;
 }): Promise<SegmentMatchEvaluation> {
   const effectiveArgv =
     params.segment.resolution?.effectiveArgv && params.segment.resolution.effectiveArgv.length > 0
@@ -369,70 +552,96 @@ async function resolveSegmentAllowlistMatch(params: {
     return { effectiveArgv, inlineCommand: null, match: null, matches: [] };
   }
   const resolution = params.segment.resolution;
+  if (resolution?.unverifiedWrapper && !isWindowsPlatform(params.context.platform)) {
+    const outer = resolution.unverifiedWrapper;
+    const argv = params.segment.argv;
+    const directPolicyTarget =
+      outer.rawExecutable === resolution.policy.rawExecutable &&
+      outer.resolvedPath === outer.resolvedRealPath;
+    const rules = params.context.allowlist.filter(
+      (entry) =>
+        entry.pattern === outer.resolvedRealPath &&
+        (isCwdBoundHashedArgPattern(entry.argPattern) || (directPolicyTarget && !entry.argPattern)),
+    );
+    const match = params.context.remotePaths
+      ? null
+      : matchAllowlist(rules, outer, argv, params.context.platform, params.context.cwd);
+    return { effectiveArgv: argv, inlineCommand: null, match, matches: match ? [match] : [] };
+  }
   const allowlistSegment =
     effectiveArgv === params.segment.argv
       ? params.segment
-      : { ...params.segment, argv: effectiveArgv };
+      : {
+          ...params.segment,
+          argv: effectiveArgv,
+          firstExpansion: effectiveExpansionIndex(params.segment),
+        };
   const executableResolution = resolvePolicyTargetResolution(resolution);
   const executionResolution = resolveExecutionTargetResolution(resolution);
   const rawExecutable = executableResolution?.rawExecutable ?? "";
-  const remoteAbsolutePath =
-    params.context.remoteAbsolutePaths &&
-    !isWindowsPlatform(params.context.platform) &&
-    process.platform !== "win32" &&
-    path.posix.isAbsolute(rawExecutable)
-      ? rawExecutable
-      : undefined;
+  const isShellWrapperInvocation = isShellWrapperExecutable(effectiveArgv[0] ?? "");
+  const nodeOnly = params.context.remotePaths === "node";
+  const remote = usesRemotePosixPaths(params.context);
   const candidatePath = resolvePolicyTargetCandidatePath(resolution, params.context.cwd);
   const applet = executableResolution && isShellApplet(executableResolution);
   if (applet && !(await isVerifiedShellApplet(executableResolution))) {
     return { effectiveArgv, inlineCommand: null, match: null, matches: [] };
   }
-  const trustPath = applet
-    ? candidatePath
-    : await resolvePolicyTargetTrustPath(resolution, params.context.cwd);
+  const trustPath = remote
+    ? remoteTrustPath(
+        rawExecutable,
+        nodeOnly ? undefined : executableResolution?.resolvedRealPath,
+        params.context,
+        nodeOnly || isShellWrapperInvocation ? undefined : effectiveArgv,
+        params.multipleCommands === false && params.segment.argv[0] === rawExecutable,
+      )
+    : applet
+      ? candidatePath
+      : await resolvePolicyTargetTrustPath(resolution, params.context.cwd);
   const candidateResolution =
     candidatePath && executableResolution
-      ? { ...executableResolution, resolvedPath: candidatePath, resolvedRealPath: trustPath }
+      ? {
+          ...executableResolution,
+          resolvedPath: remote ? trustPath : candidatePath,
+          resolvedRealPath: trustPath,
+        }
       : executableResolution;
   const inlineCommand = extractBindableShellWrapperInlineCommand(allowlistSegment.argv);
   const opaquePosixShellWrapper = isOpaquePosixShellWrapperSegment(allowlistSegment);
-  const powerShellFileScriptArgv = resolvePowerShellFileScriptArgv({
-    segment: allowlistSegment,
-    cwd: params.context.cwd,
-  });
-  const isShellWrapperInvocation = isShellWrapperSegment(allowlistSegment);
-  const isPositionalCarrierInvocation =
-    inlineCommand !== null && isDirectShellPositionalCarrierCommand(inlineCommand);
+  const powerShellFileScriptArgv = !remote
+    ? resolvePowerShellFileScriptArgv({
+        platform: params.context.platform,
+        segment: allowlistSegment,
+        cwd: params.context.cwd,
+      })
+    : null;
+  const carrier = inlineCommand && parseShellPositionalCarrier(inlineCommand);
   const allowlistTargetIsExecutionTarget = executableResolutionsReferToSameTarget(
     executableResolution,
     executionResolution,
   );
-  const invocationRules = params.requireArguments
-    ? params.context.allowlist.filter((entry) => entry.argPattern?.trim())
-    : params.context.allowlist;
-  let executableMatch = isPositionalCarrierInvocation
-    ? null
-    : (matchAllowlist(
-        invocationRules,
-        candidateResolution,
-        effectiveArgv,
-        params.context.platform,
-        params.context.cwd,
-      ) ??
-      (remoteAbsolutePath && executableResolution
-        ? matchAllowlist(
-            invocationRules,
-            {
-              ...executableResolution,
-              resolvedPath: remoteAbsolutePath,
-              resolvedRealPath: remoteAbsolutePath,
-            },
-            effectiveArgv,
-            params.context.platform,
-            params.context.cwd,
-          )
-        : null));
+  let invocationRules = params.context.allowlist;
+  if (carrier) {
+    const target = resolveShellPositionalTarget(
+      effectiveArgv,
+      resolvePosixInlineCommand(effectiveArgv),
+      carrier,
+    );
+    invocationRules =
+      target && target !== "unstable" && effectiveArgv[target.argvIndex]?.trim()
+        ? invocationRules.filter((entry) => isCwdBoundHashedArgPattern(entry.argPattern))
+        : [];
+  } else if (params.requireArguments) {
+    invocationRules = invocationRules.filter((entry) => entry.argPattern?.trim());
+  }
+  let executableMatch = matchAllowlist(
+    invocationRules,
+    candidateResolution,
+    effectiveArgv,
+    params.context.platform,
+    params.context.cwd,
+    params.context.shellGrant ? "shell" : "command",
+  );
   const hasBoundArgPattern =
     typeof executableMatch?.argPattern === "string" && executableMatch.argPattern.trim().length > 0;
   const isBareWildcardMatch = executableMatch?.pattern?.trim() === "*" && !hasBoundArgPattern;
@@ -442,10 +651,26 @@ async function resolveSegmentAllowlistMatch(params: {
   if (requiresBoundArgPattern && !hasBoundArgPattern && !isBareWildcardMatch) {
     executableMatch = null;
   }
+  const shellIdentity = remote
+    ? preparedShellIdentity(
+        allowlistSegment,
+        params.context.preparedPatterns,
+        params.context.cwd,
+        params.context.platform,
+      )
+    : undefined;
+  const delegate =
+    isShellWrapperInvocation &&
+    (carrier || inlineCommand === null || isWindowsPlatform(params.context.platform)) &&
+    (remote
+      ? shellIdentity
+      : await canDelegateLocalShell(allowlistSegment, params.context.platform));
   const shellPositionalArgvCandidate =
-    inlineCommand !== null
+    carrier && delegate
       ? await resolveShellWrapperPositionalArgvCandidate({
+          carrier,
           segment: allowlistSegment,
+          remote,
           cwd: params.context.cwd,
           env: params.context.env,
           platform: params.context.platform,
@@ -456,20 +681,35 @@ async function resolveSegmentAllowlistMatch(params: {
     candidate: string,
     argv: string[],
     candidateTrustPath?: string,
-  ) =>
-    matchAllowlist(
+  ) => {
+    const physical = candidateTrustPath ?? (await resolveExecutableRealPath(candidate));
+    const target = remote
+      ? remoteTrustPath(
+          candidate,
+          physical,
+          params.context,
+          argv,
+          Boolean(carrier && shellIdentity && params.multipleCommands === false),
+          shellIdentity,
+        )
+      : (physical ?? candidate);
+    if (!target) {
+      return null;
+    }
+    return matchAllowlist(
       allowlist,
       {
         kind: "executable",
         rawExecutable: candidate,
         resolvedPath: candidate,
-        resolvedRealPath: candidateTrustPath ?? (await resolveExecutableRealPath(candidate)),
+        resolvedRealPath: target,
         executableName: path.basename(candidate),
       },
       argv,
       params.context.platform,
       params.context.cwd,
     );
+  };
   const shellPositionalArgvMatch = shellPositionalArgvCandidate
     ? await matchShellPath(
         shellPositionalArgvCandidate.durable
@@ -480,9 +720,15 @@ async function resolveSegmentAllowlistMatch(params: {
         shellPositionalArgvCandidate.trustPath,
       )
     : null;
+  if (carrier) {
+    params.segment.forwardedExecutable =
+      shellPositionalArgvMatch && !executableMatch
+        ? shellPositionalArgvCandidate?.forwardedExecutable
+        : undefined;
+  }
   const primary = executableMatch ?? shellPositionalArgvMatch;
   const script =
-    !primary && (powerShellFileScriptArgv || inlineCommand === null)
+    !primary && (powerShellFileScriptArgv || (inlineCommand === null && delegate))
       ? await resolveShellScriptCandidate(
           allowlistSegment,
           params.context,
@@ -495,7 +741,9 @@ async function resolveSegmentAllowlistMatch(params: {
     ? await matchShellPath(
         script.posix
           ? invocationRules.filter(
-              (entry) => entry.source !== "allow-always" || entry.pattern === script.trustPath,
+              (entry) =>
+                (!script.unprovenArguments || !entry.argPattern) &&
+                (entry.source !== "allow-always" || entry.pattern === script.trustPath),
             )
           : invocationRules,
         script.argv[0],
@@ -512,7 +760,12 @@ async function resolveSegmentAllowlistMatch(params: {
     shellScriptMatch && script ? { ...shellScriptMatch, resolvedPath: script.trustPath } : match;
   return {
     effectiveArgv,
-    inlineCommand: powerShellFileScriptArgv || opaquePosixShellWrapper ? null : inlineCommand,
+    inlineCommand:
+      powerShellFileScriptArgv ||
+      opaquePosixShellWrapper ||
+      (isWindowsPlatform(params.context.platform) && !delegate)
+        ? null
+        : inlineCommand,
     match: launchers ? match : null,
     matches: launchers && selected ? [...launchers, selected] : [],
   };
@@ -536,7 +789,7 @@ async function resolveSegmentSatisfaction(params: {
     sourceArgv: params.segment.argv,
     env: params.context.env,
   });
-  if (typeof program === "string") {
+  if (params.segment.resolution?.unverifiedWrapper || typeof program === "string") {
     return null;
   }
   const safe = await isSafeBinUsage({
@@ -564,8 +817,19 @@ async function resolveSegmentSatisfaction(params: {
   return skillAllow ? "skills" : null;
 }
 
+function canDelegateGitShellArgv(argv: string[]): boolean {
+  const executable = argv[0] ?? "";
+  return (
+    /^(?:[a-z]:[\\/]|[.\w~]+\/)/iu.test(executable) &&
+    argv.every(
+      (word) => !/[:/]/u.test(word) || /^(?:[a-z]:[\\/]|(?:\w+=)?[.\w~]+\/)[^:]*$/iu.test(word),
+    )
+  );
+}
+
 async function evaluateShellWrapperInlineCommand(params: {
   inlineCommand: string;
+  posix: boolean;
   context: ExecAllowlistContext;
   inlineDepth: number;
 }): Promise<ExecAllowlistEntry[] | null> {
@@ -575,19 +839,39 @@ async function evaluateShellWrapperInlineCommand(params: {
   if (hasShellLineContinuation(params.inlineCommand)) {
     return null;
   }
-  const analysis = await analyzeWindowsShellCommand({
-    command: params.inlineCommand,
-    cwd: params.context.cwd,
-    env: params.context.env,
-    platform: params.context.platform,
-  });
-  if (!analysis.ok || analysis.segments.length === 0) {
+  const argv = params.posix
+    ? splitShellArgs(params.inlineCommand, { rejectShellSyntax: true })
+    : undefined;
+  if (
+    argv === null ||
+    (argv && !canDelegateGitShellArgv(argv)) ||
+    (argv?.[0] && expandHomePrefix(argv[0], { env: params.context.env }) !== argv[0])
+  ) {
+    return null;
+  }
+  const analysis = argv
+    ? await analyzeArgvCommand({ argv, cwd: params.context.cwd, env: params.context.env })
+    : await analyzeWindowsShellCommand({
+        command: params.inlineCommand,
+        cwd: params.context.cwd,
+        env: params.context.env,
+        platform: params.context.platform,
+      });
+  if (
+    !analysis.ok ||
+    analysis.segments.length === 0 ||
+    (argv && analysis.segments[0]?.resolution?.wrapperChain?.length)
+  ) {
     return null;
   }
 
   const matches: ExecAllowlistEntry[] = [];
   for (const group of analysis.chains ?? [analysis.segments]) {
-    const result = await evaluateSegments(group, params.context, params.inlineDepth);
+    const result = await evaluateSegments(
+      group,
+      { ...params.context, windowsPosixParent: params.posix, windowsNativeArgv: false },
+      params.inlineDepth,
+    );
     if (!result.allowlistSatisfied) {
       return null;
     }
@@ -616,6 +900,19 @@ async function evaluateSegments(
   const allowSkills = params.autoAllowSkills === true && skillBinTrust.size > 0;
 
   for (const segment of segments) {
+    const payload = params.inspectionCommand ?? extractShellWrapperInlineCommand(segment.argv);
+    if (payload && !segment.nestedInlineEval) {
+      segment.nestedInlineEval =
+        detectInlineEvalInSegments(
+          await explainShellPolicySegments({
+            command: payload,
+            shellArgv: segment.argv,
+            cwd: params.cwd,
+            env: params.env,
+            platform: params.platform,
+          }),
+        ) ?? undefined;
+    }
     if (segment.resolution?.policyBlocked === true) {
       segmentAllowlistEntries.push(null);
       segmentSatisfiedBy.push(null);
@@ -639,6 +936,7 @@ async function evaluateSegments(
       by === null && inlineCommand && isWindowsPlatform(params.platform)
         ? await evaluateShellWrapperInlineCommand({
             inlineCommand,
+            posix: isPosixScriptShell(effectiveArgv[0] ?? ""),
             context: params,
             inlineDepth: inlineDepth + 1,
           })
@@ -695,7 +993,7 @@ function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlis
     independent(argv[0]) &&
     (!target || independent(target.rawExecutable, target)) &&
     !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? "")) &&
-    (!isShellWrapperSegment(segment) ||
+    (!isShellWrapperExecutable(argv[0] ?? "") ||
       path.isAbsolute(resolveShellWrapperScriptOperand({ ...segment, argv })?.token ?? ""))
   );
 }
@@ -761,7 +1059,13 @@ async function evaluateAuthorizationPlan(params: {
           : undefined,
         wrapperArgv: segment.shellWrapper?.argv,
       });
-      if (!hasLiteralShellWords(segment)) {
+      const scriptShell = context.transportArgv
+        ? undefined
+        : {
+            argv: resolution.effectiveArgv ?? segment.argv,
+            executable: normalizeExecutableToken(resolution.execution.rawExecutable),
+          };
+      if (!hasLiteralShellWords(segment, scriptShell)) {
         shellLaunch.blocksScript = true;
         context = {
           ...context,
@@ -770,6 +1074,9 @@ async function evaluateAuthorizationPlan(params: {
       }
       segment = { ...segment, resolution: { ...resolution, shellLaunch } };
       result.segments[index] = segment;
+    }
+    if (context.allowlist.length && segment.firstExpansion !== undefined) {
+      context = { ...context, allowlist: context.allowlist.filter((entry) => !entry.argPattern) };
     }
     if (
       candidate.trustMode !== "prompt-only" &&
@@ -780,6 +1087,7 @@ async function evaluateAuthorizationPlan(params: {
         segment,
         context,
         requireArguments: requiresArguments,
+        multipleCommands: candidates.length > 1,
       });
       match = evaluation.match;
       result.allowlistMatches.push(...evaluation.matches);
@@ -844,36 +1152,22 @@ export async function evaluateExecAllowlist(
 }
 
 export type ExecAllowlistAnalysis = ExecAllowlistEvaluation & {
+  directShellArgv?: string[];
+  shellGrant?: AllowAlwaysPattern;
   uncertainCwd?: boolean;
   analysisOk: boolean;
   segments: ExecCommandSegment[];
   authorizationPlan?: ExecAuthorizationPlan;
 };
 
-function hasSegmentExecutableMatch(
-  segment: ExecCommandSegment,
-  predicate: (token: string) => boolean,
-): boolean {
-  const execution = resolveExecutionTargetResolution(segment.resolution);
-  const candidates = [execution?.executableName, execution?.rawExecutable, segment.argv[0]];
-  return candidates.some((candidate) => {
-    const trimmed = normalizeOptionalString(candidate);
-    return trimmed ? predicate(trimmed) : false;
-  });
-}
-
-function isShellWrapperSegment(segment: ExecCommandSegment): boolean {
-  return hasSegmentExecutableMatch(segment, isShellWrapperExecutable);
+function isShellWrapperSegment(segment: Pick<ExecCommandSegment, "argv">): boolean {
+  return isLiteralShellWrapperExecutable(segment.argv[0] ?? "");
 }
 
 function isOpaquePosixShellWrapperSegment(segment: ExecCommandSegment): boolean {
-  return hasSegmentExecutableMatch(segment, (token) => {
-    const wrapper = normalizeExecutableToken(token);
-    return POSIX_SHELL_WRAPPERS.has(wrapper) && !POSIX_PARSEABLE_SHELL_WRAPPERS.has(wrapper);
-  });
+  const wrapper = normalizeExecutableToken(segment.argv[0] ?? "");
+  return POSIX_SHELL_WRAPPERS.has(wrapper) && !POSIX_PARSEABLE_SHELL_WRAPPERS.has(wrapper);
 }
-
-const SHELL_WRAPPER_OPTIONS_WITH_VALUE = new Set(["-c", "--command", "-o", "-O", "+O", "+o"]);
 
 const SHELL_WRAPPER_DISQUALIFYING_SCRIPT_OPTIONS = [
   "--rcfile",
@@ -887,40 +1181,26 @@ function hasDisqualifyingShellWrapperScriptOption(token: string): boolean {
   );
 }
 
-const POWERSHELL_OPTIONS_WITH_VALUE_RE =
-  /^-(?:executionpolicy|ep|windowstyle|w|workingdirectory|wd|inputformat|outputformat|settingsfile|configurationfile|version|v|psconsolefile|pscf|encodedcommand|en|enc|encodedarguments|ea)$/i;
-
 function resolveOtherShellScriptIndex(argv: string[], shell: string): number | null {
-  const isPowerShell = POWERSHELL_WRAPPERS.has(shell);
+  if (POWERSHELL_WRAPPERS.has(shell)) {
+    return null;
+  }
   for (let i = 1; i < argv.length; i += 1) {
-    const token = argv[i]?.trim();
-    if (shell === "fish" && (!token || token !== argv[i])) {
+    const token = argv[i];
+    if (!token || token.trim() !== token) {
       return null;
-    }
-    if (!token) {
-      continue;
     }
     if (token === "--") {
       return i + 1;
     }
-    if (
-      token === "-s" ||
-      hasDisqualifyingShellWrapperScriptOption(token) ||
-      (!isPowerShell && (POSIX_INLINE_COMMAND_FLAGS.has(token) || /^-[^-]*[cs][^-]*$/i.test(token)))
-    ) {
-      return null;
-    }
-    if (
-      isPowerShell &&
-      (SHELL_WRAPPER_OPTIONS_WITH_VALUE.has(token) || POWERSHELL_OPTIONS_WITH_VALUE_RE.test(token))
-    ) {
-      i += 1;
-      continue;
-    }
     if (!token.startsWith("-") && !token.startsWith("+")) {
       return i;
     }
-    if (shell === "fish") {
+    if (
+      shell === "fish" ||
+      hasDisqualifyingShellWrapperScriptOption(token) ||
+      /^-[^-]*[cs][^-]*$/i.test(token)
+    ) {
       return null;
     }
   }
@@ -942,7 +1222,7 @@ function resolveShellWrapperScriptOperand(segment: ExecCommandSegment) {
           (option) =>
             hasDisqualifyingShellWrapperScriptOption(option) ||
             POSIX_INLINE_COMMAND_FLAGS.has(option) ||
-            /^-[^-]*[cs][^-]*$/i.test(option),
+            (option.startsWith("-") && /[cs]/u.test(shortOptionFlags(option, shell))),
         )
       : { index: resolveOtherShellScriptIndex(argv, shell), terminator: undefined };
   if (operand?.index == null) {
@@ -952,8 +1232,10 @@ function resolveShellWrapperScriptOperand(segment: ExecCommandSegment) {
   const token = argv[index];
   if (
     !token ||
+    (segment.firstExpansion !== undefined && segment.firstExpansion <= index) ||
     (posix
-      ? (token.startsWith("~") && !segment.resolution?.shellLaunch) ||
+      ? token !== token.trim() ||
+        (token.startsWith("~") && !segment.resolution?.shellLaunch) ||
         hasPosixShellStartupBeforeInlineCommand(argv)
       : token !== token.trim())
   ) {
@@ -1002,7 +1284,13 @@ async function isTrustedSystemExecutable(
 
 type ShellScriptContext = Pick<
   ExecAllowlistContext,
-  "cwd" | "env" | "platform" | "enforcePlannedArgv" | "transportArgv"
+  | "cwd"
+  | "env"
+  | "platform"
+  | "enforcePlannedArgv"
+  | "transportArgv"
+  | "windowsPosixParent"
+  | "windowsNativeArgv"
 >;
 
 async function matchRetainedShellLaunchers(
@@ -1079,8 +1367,8 @@ async function resolveShellScriptCandidate(
     return undefined;
   }
   const { token, index, posix } = operand;
+  const interpreter = segment.resolution?.execution;
   if (posix) {
-    const interpreter = segment.resolution?.execution;
     const verified = isWindowsPlatform(context.platform ?? process.platform)
       ? await isInstalledGitShell(interpreter)
       : await isTrustedSystemExecutable(
@@ -1088,18 +1376,41 @@ async function resolveShellScriptCandidate(
           interpreter,
           allowlist && context.enforcePlannedArgv && !context.transportArgv,
         );
-    if (!verified || (await isAmbiguousShellScriptPath(token, cwd))) {
+    if (!verified || (!allowlist && (await isAmbiguousShellScriptPath(token, cwd)))) {
       return undefined;
     }
   }
-  const expanded = !posix && token.startsWith("~") ? expandHomePrefix(token) : token;
+  const nativeWindowsEntry =
+    posix &&
+    isWindowsPlatform(context.platform ?? process.platform) &&
+    !context.windowsNativeArgv &&
+    !(
+      context.windowsPosixParent &&
+      source.argv[0] === interpreter?.rawExecutable &&
+      path
+        .basename(path.dirname(path.dirname(interpreter?.resolvedRealPath ?? "")))
+        .toLowerCase() === "usr"
+    );
+  if (nativeWindowsEntry && /[*?[\]{}]/u.test(token)) {
+    return undefined;
+  }
+  const unprovenArguments =
+    nativeWindowsEntry && segment.argv.slice(index + 1).some((arg) => /[*?[\]{}]/u.test(arg));
   const base = cwd?.trim() ? cwd : process.cwd();
-  const candidate = path.isAbsolute(expanded) ? expanded : path.resolve(base, expanded);
+  const candidate = posix
+    ? resolvePosixShellScriptPath(token, base)
+    : path.resolve(base, expandHomePrefix(token));
+  if (!candidate) {
+    return undefined;
+  }
   const oneShot =
     posix &&
-    ((operand.terminator !== undefined && operand.terminator !== "--") ||
+    (unprovenArguments ||
+      (operand.terminator !== undefined && !["--", "-b", "+b"].includes(operand.terminator)) ||
       segment.argv.some(
-        (arg, i) => !arg.trim() || (i < index && path.resolve(base, arg) === candidate),
+        (arg, i) =>
+          (!arg.trim() && (i <= index || !isWindowsPlatform(context.platform))) ||
+          (i < index && path.resolve(base, arg) === candidate),
       ));
   const realPath = await resolveExecutableRealPath(candidate);
   if (
@@ -1124,7 +1435,7 @@ async function resolveShellScriptCandidate(
     return undefined;
   }
   const argv: [string, ...string[]] = [candidate, ...segment.argv.slice(index + 1)];
-  return { argv, trustPath, posix, oneShot, launcherMatches };
+  return { argv, trustPath, posix, oneShot, unprovenArguments, launcherMatches };
 }
 
 type ShellWrapperPositionalArgvCandidate = {
@@ -1132,32 +1443,13 @@ type ShellWrapperPositionalArgvCandidate = {
   trustPath: string;
   argv: string[];
   durable: boolean;
+  forwardedExecutable?: ExecCommandSegment["forwardedExecutable"];
 };
 
-function isDurableShellPositionalCarrierCommand(command: string, tailArgv: string[]): boolean {
-  const trimmed = command.trim();
-  if (trimmed.length === 0) {
-    return false;
-  }
-
-  const shellWhitespace = String.raw`[^\S\r\n]+`;
-  const positionalZero = String.raw`(?:\$(?:0|\{0\})|"\$(?:0|\{0\})")`;
-  if (tailArgv.length === 0) {
-    return new RegExp(
-      `^(?:exec${shellWhitespace}(?:--${shellWhitespace})?)?${positionalZero}$`,
-      "u",
-    ).test(trimmed);
-  }
-
-  const positionalAll = String.raw`(?:\$(?:@|\{@\})|"\$(?:@|\{@\})")`;
-  return new RegExp(
-    `^(?:exec${shellWhitespace}(?:--${shellWhitespace})?)?${positionalZero}${shellWhitespace}${positionalAll}$`,
-    "u",
-  ).test(trimmed);
-}
-
 async function resolveShellWrapperPositionalArgvCandidate(params: {
+  carrier: NonNullable<ReturnType<typeof parseShellPositionalCarrier>>;
   segment: ExecCommandSegment;
+  remote?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: string | null;
@@ -1166,7 +1458,7 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
     return undefined;
   }
 
-  const argv = params.segment.argv;
+  const argv = resolveSegmentSourceArgv(params.segment);
   if (!Array.isArray(argv) || argv.length < 4) {
     return undefined;
   }
@@ -1176,55 +1468,83 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
     return undefined;
   }
 
-  const inlineMatch = resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
-    allowCombinedC: true,
-  });
-  if (inlineMatch.valueTokenIndex === null || !inlineMatch.command) {
+  const inline = resolvePosixInlineCommand(argv);
+  if (params.remote && inline.postCommandOptions) {
+    return undefined;
+  }
+  const selection = resolvePositionalShellProgram(argv, wrapper, inline, params.carrier);
+  if (
+    !selection ||
+    selection === "unstable" ||
+    (params.segment.firstExpansion ?? Infinity) <= selection.argvIndex
+  ) {
     return undefined;
   }
   if (
-    !isDirectShellPositionalCarrierCommand(inlineMatch.command) ||
+    !params.remote &&
     !(await isTrustedSystemExecutable(argv[0] ?? "", params.segment.resolution?.execution))
   ) {
     return undefined;
   }
-
-  const carriedOffset = argv
-    .slice(inlineMatch.valueTokenIndex + 1)
-    .findIndex((token) => token.trim().length > 0);
-  if (carriedOffset === -1) {
+  const { argvIndex, exactTail: durable } = selection;
+  const carriedExecutable = argv[argvIndex];
+  if (!carriedExecutable || carriedExecutable.trim() !== carriedExecutable) {
     return undefined;
   }
-  const carriedIndex = inlineMatch.valueTokenIndex + 1 + carriedOffset;
-  const carriedExecutable = argv[carriedIndex]?.trim() ?? "";
-  if (!carriedExecutable) {
+  const carriedArgv = argv.slice(argvIndex);
+  if (isWindowsPlatform(params.platform) && !canDelegateGitShellArgv(carriedArgv)) {
     return undefined;
   }
-  const carriedTailArgv = argv.slice(carriedIndex + 1);
-  const durable = isDurableShellPositionalCarrierCommand(inlineMatch.command, carriedTailArgv);
-
-  const carriedName = normalizeExecutableToken(carriedExecutable);
-  if (isDispatchWrapperExecutable(carriedName) || isShellWrapperExecutable(carriedName)) {
+  const isWrapper = (file: string) => isDispatchLauncher(file) || isShellWrapperExecutable(file);
+  if (isWrapper(carriedExecutable)) {
     return undefined;
   }
 
-  const resolution = await resolveCommandResolutionFromArgv(
-    [carriedExecutable],
-    params.cwd,
-    params.env,
-    (params.platform ?? undefined) as NodeJS.Platform | undefined,
-  );
-  const candidatePath = resolveExecutionTargetCandidatePath(resolution, params.cwd);
-  if (!candidatePath) {
+  if (params.remote) {
+    if (!path.posix.isAbsolute(carriedExecutable)) {
+      return undefined;
+    }
+    const trustPath =
+      (await resolveExecutableRealPath(carriedExecutable)) ??
+      path.posix.normalize(carriedExecutable);
+    if (isWrapper(trustPath)) {
+      return undefined;
+    }
+    return {
+      path: carriedExecutable,
+      trustPath,
+      argv: carriedArgv,
+      durable,
+    };
+  }
+
+  const { resolvedPath: candidatePath, resolvedRealPath: trustPath } =
+    await resolveLiteralExecutable(carriedExecutable, {
+      cwd: params.cwd,
+      env: params.env,
+      useCache: false,
+    });
+  const bare = !isWindowsPlatform(params.platform) && !carriedExecutable.includes("/");
+  if (
+    !candidatePath ||
+    !trustPath ||
+    isWrapper(trustPath) ||
+    (bare &&
+      (!path.isAbsolute(candidatePath) ||
+        resolveShellPositionalTarget(
+          argv.with(argvIndex, candidatePath),
+          inline,
+          params.carrier,
+        ) === "unstable"))
+  ) {
     return undefined;
   }
-  const trustPath =
-    (await resolveExecutionTargetTrustPath(resolution, params.cwd)) ?? candidatePath;
   return {
     path: candidatePath,
     trustPath,
-    argv: [trustPath, ...carriedTailArgv],
+    argv: carriedArgv.with(0, trustPath),
     durable,
+    forwardedExecutable: bare ? { argvIndex, path: candidatePath } : undefined,
   };
 }
 
@@ -1233,6 +1553,9 @@ function addAllowAlwaysPattern(
   pattern: string,
   argPattern?: string,
 ): void {
+  if (pattern.trim() !== pattern) {
+    return;
+  }
   const exists = out.some(
     (p) => p.pattern === pattern && (p.argPattern ?? undefined) === (argPattern ?? undefined),
   );
@@ -1247,7 +1570,12 @@ async function collectAllowAlwaysPatterns(
   depth: number,
   out: AllowAlwaysPattern[],
 ) {
-  if (depth >= 3 || inputSegment.resolution?.policyBlocked) {
+  if (
+    depth >= 3 ||
+    inputSegment.resolution?.policyBlocked ||
+    inputSegment.firstExpansion !== undefined ||
+    (inputSegment.resolution?.unverifiedWrapper && !isWindowsPlatform(params.platform))
+  ) {
     return;
   }
 
@@ -1295,22 +1623,27 @@ async function collectAllowAlwaysPatterns(
     return;
   }
   const powerShellFileScriptArgv = resolvePowerShellFileScriptArgv({
+    platform: params.platform,
     segment,
     cwd: params.cwd,
   });
+  if (!(await canDelegateLocalShell(segment, params.platform))) {
+    return;
+  }
   const inlineCommand = powerShellFileScriptArgv ? null : trustPlan.shellInlineCommand;
   if (inlineCommand && isOpaquePosixShellWrapperSegment(segment)) {
     return;
   }
-  const positionalArgvCandidate =
-    inlineCommand !== null
-      ? await resolveShellWrapperPositionalArgvCandidate({
-          segment,
-          cwd: params.cwd,
-          env: params.env,
-          platform: params.platform,
-        })
-      : undefined;
+  const carrier = inlineCommand && parseShellPositionalCarrier(inlineCommand);
+  const positionalArgvCandidate = carrier
+    ? await resolveShellWrapperPositionalArgvCandidate({
+        carrier,
+        segment,
+        cwd: params.cwd,
+        env: params.env,
+        platform: params.platform,
+      })
+    : undefined;
   if (positionalArgvCandidate) {
     if (!positionalArgvCandidate.durable) {
       return;
@@ -1374,29 +1707,137 @@ export async function resolveAllowAlwaysPatternEntries(params: {
   return patterns;
 }
 
+export function resolveShellTransportCoverage(
+  segment: ExecCommandSegment,
+  command: string,
+  cwd?: string,
+  platform?: string | null,
+) {
+  const { argv, resolution } = segment;
+  const transport = resolution?.effectiveArgv ?? argv;
+  const target = resolution?.execution.resolvedRealPath;
+  const file = powerShellFileInvocation(transport);
+  const posix = POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(transport[0] ?? ""));
+  if (!posix && (!file || canDelegateShell(transport, target))) {
+    return undefined;
+  }
+  const token = argv[0];
+  const payload = extractBindableShellWrapperInlineCommand(argv);
+  if (
+    !cwd ||
+    !target ||
+    !token ||
+    transport.length !== argv.length ||
+    path.posix.normalize(token) !== target ||
+    token.split("/").includes("..") ||
+    payload === null ||
+    (payload !== command && argv[file?.argvIndex ?? argv.length - 1] !== command) ||
+    (file
+      ? file.hasStartup || file.changesDirectory
+      : resolvePosixInlineCommand(argv).valueTokenIndex !== argv.length - 1)
+  ) {
+    return { complete: false, patterns: [] };
+  }
+  const argPattern = buildCwdBoundHashedArgPattern(argv, cwd, platform, "shell");
+  return { complete: true, patterns: [{ pattern: target, argPattern }] };
+}
+
 export async function evaluateShellAllowlistWithAuthorization(
   params: {
     command: string;
-    shellArgv?: readonly string[];
+    shellArgv?: string[];
+    prepareDirectShellEnv?: () => void;
     unknownInheritedEnv?: boolean;
     env?: NodeJS.ProcessEnv;
   } & ExecAllowlistContext,
 ): Promise<ExecAllowlistAnalysis> {
-  if (isWindowsPlatform(params.platform)) {
-    const analysis = hasShellLineContinuation(params.command)
-      ? undefined
-      : await analyzeWindowsShellCommand(params);
+  const windows = isWindowsPlatform(params.platform);
+  const authorizeArgv =
+    !windows &&
+    params.shellArgv &&
+    (await requiresShellArgvAuthorization({
+      argv: params.shellArgv,
+      cwd: params.cwd,
+      env: params.env,
+      remote: params.remotePaths !== undefined,
+    }));
+  if (authorizeArgv) {
+    params.prepareDirectShellEnv?.();
+  }
+  if (windows || authorizeArgv) {
+    const analysis =
+      authorizeArgv && params.shellArgv
+        ? await analyzeArgvCommand({ argv: params.shellArgv, cwd: params.cwd, env: params.env })
+        : hasShellLineContinuation(params.command)
+          ? undefined
+          : await analyzeWindowsShellCommand(params);
     if (!analysis?.ok) {
       return { analysisOk: false, ...emptyExecAllowlistEvaluation(), segments: [] };
     }
+    const shell = authorizeArgv ? params.shellArgv : undefined;
+    const transport =
+      shell && analysis.segments[0]
+        ? resolveShellTransportCoverage(
+            analysis.segments[0],
+            params.command,
+            params.remotePaths ? undefined : params.cwd,
+            params.platform,
+          )
+        : undefined;
+    const shellGrant = transport?.patterns[0];
+    const exact =
+      shellGrant &&
+      params.allowlist.find(
+        (entry) =>
+          entry.pattern === shellGrant.pattern && entry.argPattern === shellGrant.argPattern,
+      );
+    const evaluation = await evaluateExecAllowlist({
+      ...params,
+      analysis,
+      windowsNativeArgv: windows && params.enforcePlannedArgv === true && !params.transportArgv,
+      allowlist: transport ? (exact ? [exact] : []) : params.allowlist,
+      autoAllowSkills: !transport && params.autoAllowSkills,
+      inspectionCommand: shell ? params.command : undefined,
+      shellGrant,
+      allowShellBuiltins: windows,
+    });
     return {
       analysisOk: true,
-      ...(await evaluateExecAllowlist({ ...params, analysis, allowShellBuiltins: true })),
+      ...evaluation,
       segments: analysis.segments,
+      directShellArgv: shell,
+      uncertainCwd: shell ? true : undefined,
+      shellGrant,
+      authorizationPlan:
+        exact && evaluation.allowlistSatisfied && evaluation.segmentAllowlistEntries[0] === exact
+          ? await planExecAuthorization({ ...params, analysis })
+          : undefined,
     };
   }
   const allowlistContext = { ...params, allowShellBuiltins: true };
-  const authorizationPlan = await planShellAuthorization({ ...params });
+  const authorizationPlan = await planShellAuthorization({
+    ...params,
+    matchesPreparedPayload(wrapper, child) {
+      if (!usesRemotePosixPaths(params) || child.resolution?.unverifiedWrapper) {
+        return false;
+      }
+      const shell = preparedShellIdentity(
+        wrapper,
+        params.preparedPatterns,
+        params.cwd,
+        params.platform,
+      );
+      const argv = child.resolution?.effectiveArgv ?? child.argv;
+      const target = argv[0];
+      return Boolean(
+        shell &&
+        target &&
+        child.firstExpansion === undefined &&
+        !isShellWrapperExecutable(target) &&
+        remoteTrustPath(target, undefined, params, argv, true, shell),
+      );
+    },
+  });
   if (!authorizationPlan.ok) {
     return {
       analysisOk: false,

@@ -1,8 +1,8 @@
 import type { Node as TreeSitterNode } from "web-tree-sitter";
+import { splitShellArgs } from "../../utils/shell-argv.js";
 import { isInterpreterLikeAllowlistPattern } from "../command-analysis/inline-eval.js";
 import {
   detectCarriedShellBuiltinArgv,
-  detectCarrierInlineEvalArgv as detectSharedCarrierInlineEvalArgv,
   detectCommandCarrierArgv,
   detectInlineEvalArgv,
   detectShellWrapperThroughCarrierArgv,
@@ -22,6 +22,7 @@ import {
   advancePosixInlineOptionScan,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
+  resolvePosixInlineCommand,
   resolvePosixShellOptions,
 } from "../shell-inline-command.js";
 import {
@@ -39,7 +40,10 @@ import {
 } from "./topology.js";
 import {
   assertExplainableShellSource,
+  CommandExplanationParseTimeoutError,
+  CommandExplanationSourceSizeLimitError,
   CommandExplanationUnsupportedControlCharacterError,
+  MAX_COMMAND_EXPLANATION_NODES,
   SHELL_CONTROL_CHARACTERS,
   getBashParserForCommandExplanation,
   type BashCommandParser,
@@ -54,6 +58,7 @@ import type {
 
 type MutableExplanation = {
   shapes: Set<CommandShape>;
+  nestedShapes: Set<CommandShape>;
   commands: RecordedCommandStep[];
   operatorSources: CommandOperatorSource[];
   risks: CommandRisk[];
@@ -63,6 +68,8 @@ type MutableExplanation = {
 };
 
 type CommandArgument = {
+  index: number;
+  pattern: boolean;
   text: string;
   value: string;
   span: SourceSpan;
@@ -73,6 +80,8 @@ type CommandArgv = {
   argv: string[];
   arguments: CommandArgument[];
   dynamicArguments: CommandArgument[];
+  expandingExecutable: boolean;
+  uncertain: boolean;
 };
 
 type VariableAttribute = {
@@ -134,7 +143,9 @@ type FunctionAction =
 
 type WalkState = {
   allowLiteralControlArguments: boolean;
+  zshExpansion?: RecordedCommandStep["zshExpansion"];
   parse: BashCommandParser;
+  shell?: string;
   wrapperPayloadDepth: number;
   spanBase: SpanBase;
   shellArgv: readonly string[];
@@ -157,9 +168,16 @@ type WalkFrame = {
 };
 
 const MAX_WRAPPER_PAYLOAD_DEPTH = 2;
-const MAX_COMMAND_EXPLANATION_NODES = 50_000;
 
 export class CommandExplanationWorkLimitError extends Error {}
+
+export function isCommandExplanationLimitError(error: unknown): boolean {
+  return (
+    error instanceof CommandExplanationWorkLimitError ||
+    error instanceof CommandExplanationParseTimeoutError ||
+    error instanceof CommandExplanationSourceSizeLimitError
+  );
+}
 
 type SpanBase = {
   mapOffset?: (offset: number) => { index: number; position: SourceSpan["startPosition"] };
@@ -231,6 +249,9 @@ function decodedSourceOffsetsForNode(node: TreeSitterNode, value: string): numbe
 }
 
 const COMMAND_ARGUMENT_NODE_TYPES = new Set([
+  "$",
+  "==",
+  "=~",
   "ansi_c_string",
   "arithmetic_expansion",
   "command_substitution",
@@ -245,15 +266,24 @@ const COMMAND_ARGUMENT_NODE_TYPES = new Set([
 ]);
 
 function appendCommandArgument(node: TreeSitterNode, parsed: CommandArgv, state: WalkState): void {
-  const value = shellWordValue(node);
+  const value = shellWordValue(node, state.shell);
+  const previous = parsed.argv.at(-1);
+  parsed.uncertain ||=
+    value.uncertain === true ||
+    ((previous === "-" || previous === "--") &&
+      node.type === "concatenation" &&
+      value.value.startsWith("-") &&
+      /[*?[]/u.test(value.value));
   const argument: CommandArgument = {
+    index: parsed.argv.length,
+    pattern: value.kind === "pattern",
     text: node.text,
     value: value.value,
     span: spanFromNode(node, state.spanBase),
     node,
   };
   parsed.arguments.push(argument);
-  if (value.kind === "dynamic") {
+  if (value.kind !== "literal") {
     parsed.dynamicArguments.push(argument);
   }
   parsed.argv.push(value.value);
@@ -265,6 +295,8 @@ function argvFromCommand(
   state: WalkState,
 ): CommandArgv | null {
   let executable: string;
+  let expandingExecutable = false;
+  let uncertain = false;
   if (node.type === "command") {
     if (
       !nameNode ||
@@ -273,8 +305,12 @@ function argvFromCommand(
     ) {
       return null;
     }
-    const value = shellWordValue(nameNode);
-    if (value.kind !== "literal") {
+    const value = shellWordValue(nameNode, state.shell);
+    uncertain = value.uncertain === true;
+    expandingExecutable =
+      value.kind === "pattern" &&
+      (nameNode.text.startsWith("~") || /\/[^/*?[{]+$/u.test(value.value));
+    if (value.kind !== "literal" && !expandingExecutable) {
       return null;
     }
     executable = value.value;
@@ -287,17 +323,40 @@ function argvFromCommand(
   if (node.type !== "command" && !executable) {
     return null;
   }
-  const parsed: CommandArgv = { argv: [executable], arguments: [], dynamicArguments: [] };
+  const parsed: CommandArgv = {
+    argv: [executable],
+    arguments: [],
+    dynamicArguments: [],
+    expandingExecutable,
+    uncertain,
+  };
+  if (executable === "[" && node.type === "test_command") {
+    const tail = node.text.slice(1);
+    const operands = /^[ \t]/u.test(tail) && splitShellArgs(tail, { rejectShellSyntax: true });
+    if (operands && operands.at(-1) === "]") {
+      parsed.argv.push(...operands);
+      return parsed;
+    }
+    parsed.uncertain = true;
+  }
+  let previousEnd = nameNode?.endIndex;
   const children =
     node.type === "command" ? node.childrenForFieldName("argument") : node.namedChildren;
   for (const child of children) {
     if (node.type === "test_command") {
       appendTestCommandArguments(child, parsed, state);
     } else if (
+      node.type === "command" ||
       COMMAND_ARGUMENT_NODE_TYPES.has(child.type) ||
       (node.type === "declaration_command" &&
         (child.type === "variable_assignment" || child.type === "variable_name"))
     ) {
+      if (node.type === "command") {
+        parsed.uncertain ||=
+          !COMMAND_ARGUMENT_NODE_TYPES.has(child.type) ||
+          (previousEnd === child.startIndex && !/^[ \t\n]/u.test(child.text));
+        previousEnd = child.endIndex;
+      }
       appendCommandArgument(child, parsed, state);
     }
   }
@@ -311,12 +370,12 @@ function appendTestCommandArguments(
 ): void {
   const pending = [root];
   for (let node = pending.pop(); node; node = pending.pop()) {
-    if (node.type === "test_operator" || COMMAND_ARGUMENT_NODE_TYPES.has(node.type)) {
+    if (node.childCount === 0 || COMMAND_ARGUMENT_NODE_TYPES.has(node.type)) {
       appendCommandArgument(node, parsed, state);
       continue;
     }
-    for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
-      const child = node.namedChildren[index];
+    for (let index = node.children.length - 1; index >= 0; index -= 1) {
+      const child = node.children[index];
       if (child) {
         pending.push(child);
       }
@@ -327,7 +386,7 @@ function appendTestCommandArguments(
 const COMMAND_TOKEN_SEPARATOR = /^(?:[ \t]|\\\r?\n)*$/;
 const TOKEN_SEPARATOR = /^(?:[ \t\n]|\r\n|\\\r?\n)*$/;
 
-function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boolean {
+function hasAmbiguousTokens(node: TreeSitterNode, source: string): boolean {
   // Gaps inside double quotes are argument data. Nested substitutions are visited separately.
   if (node.type === "string") {
     return false;
@@ -335,9 +394,20 @@ function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boole
   if (node.childCount === 0 || node.type === "heredoc_body") {
     return false;
   }
-  const separator = node.type === "command" ? COMMAND_TOKEN_SEPARATOR : TOKEN_SEPARATOR;
+  const separator =
+    node.type === "command" || node.type === "simple_expansion"
+      ? COMMAND_TOKEN_SEPARATOR
+      : TOKEN_SEPARATOR;
   let gapStart = node.type === "program" ? 0 : node.startIndex;
   for (const child of node.children) {
+    if (
+      node.type === "concatenation" &&
+      (child.startIndex !== gapStart ||
+        !COMMAND_ARGUMENT_NODE_TYPES.has(child.type) ||
+        (child.type === "$" && (child.endIndex !== node.endIndex || child.text !== "$")))
+    ) {
+      return true;
+    }
     if (!separator.test(source.slice(gapStart, child.startIndex))) {
       return true;
     }
@@ -859,27 +929,27 @@ function recordStandaloneAssignment(
   });
 }
 
-function recordShape(node: TreeSitterNode, output: MutableExplanation): void {
+function recordShape(node: TreeSitterNode, shapes: Set<CommandShape>): void {
   if (
     (node.type === "program" || node.type === "list") &&
     (hasDirectChildType(node, ";") || node.namedChildren.filter(isCommandLikeNode).length > 1)
   ) {
-    output.shapes.add("sequence");
+    shapes.add("sequence");
   }
   if (hasDirectChildType(node, "&")) {
-    output.shapes.add("background");
+    shapes.add("background");
   }
   if (node.type === "list") {
     if (hasDirectChildType(node, "&&")) {
-      output.shapes.add("and");
+      shapes.add("and");
     }
     if (hasDirectChildType(node, "||")) {
-      output.shapes.add("or");
+      shapes.add("or");
     }
   }
   const shape = STATEMENT_SHAPES.get(node.type);
   if (shape) {
-    output.shapes.add(shape);
+    shapes.add(shape);
   }
 }
 
@@ -979,7 +1049,14 @@ function recordCommandRisks(
     return null;
   }
   const normalizedExecutable = normalizeExecutableToken(executable);
+  const invocation = target ? argv.slice(target) : argv;
+  const exec = invocation[0] === "exec" ? resolveOptionCarrier(invocation) : null;
+  const shellArgv = exec?.argv ?? invocation;
+  const shellWrapper = extractShellWrapperCommand(shellArgv);
   for (const argument of dynamicArguments) {
+    if (argument.pattern || shellWrapper.isWrapper) {
+      (step.expansionIndices ??= []).push(argument.index);
+    }
     output.risks.push({
       kind: "dynamic-argument",
       command: normalizedExecutable,
@@ -987,20 +1064,17 @@ function recordCommandRisks(
       span: argument.span,
     });
   }
-  const inlineEval = detectInlineEvalArgv(argv) ?? detectSharedCarrierInlineEvalArgv(argv);
+  const inlineEval = detectInlineEvalArgv(argv);
   if (inlineEval) {
     output.risks.push({
       kind: "inline-eval",
+      hit: inlineEval,
       command: inlineEval.normalizedExecutable,
       flag: inlineEval.flag,
       span,
     });
   }
 
-  const invocation = target ? argv.slice(target) : argv;
-  const exec = invocation[0] === "exec" ? resolveOptionCarrier(invocation) : null;
-  const shellArgv = exec?.argv ?? invocation;
-  const shellWrapper = extractShellWrapperCommand(shellArgv);
   const shellWrapperPayload = shellWrapper.command ?? extractShellWrapperInlineCommand(shellArgv);
   let wrapperPayload: WrapperPayload | null = null;
   if (shellWrapper.isWrapper && shellWrapperPayload) {
@@ -1097,7 +1171,9 @@ function visitNode(
   conditional: boolean,
   calls: FunctionAction[],
 ): CommandContext {
-  recordShape(node, output);
+  const inWrapperPayload = state.wrapperPayloadDepth > 0;
+  const shapes = inWrapperPayload ? output.nestedShapes : output.shapes;
+  recordShape(node, shapes);
 
   const span = spanFromNode(node, state.spanBase);
   let childContext = context;
@@ -1106,7 +1182,7 @@ function visitNode(
   } else if (node.type === "word" && /(?:\r\n|[\r\n])\\/.test(node.text)) {
     output.risks.push({ kind: "line-continuation", span });
   }
-  if (hasAmbiguousTokenSeparator(node, source)) {
+  if (hasAmbiguousTokens(node, source)) {
     output.risks.push({ kind: "ambiguous-token-separator", span });
   }
 
@@ -1163,7 +1239,11 @@ function visitNode(
   if (isCommandLikeNode(node)) {
     const nameNode = node.type === "command" ? node.childForFieldName("name") : null;
     const parsed = argvFromCommand(node, nameNode, state);
-    if (node.type === "command" && nameNode && !parsed) {
+    if (
+      node.type === "command" &&
+      nameNode &&
+      (!parsed || (parsed.expandingExecutable && !nameNode.text.startsWith("~/")))
+    ) {
       const handler = state.handlerOwner;
       const outer = state.outerWrapper;
       if (handler || outer) {
@@ -1184,8 +1264,15 @@ function visitNode(
         kind: "dynamic-executable",
         span: spanFromNode(nameNode, state.spanBase),
       });
-    } else if (parsed) {
+    }
+    if (parsed) {
+      if (parsed.uncertain) {
+        output.risks.push({ kind: "ambiguous-token-separator", span });
+      }
       const commandId = `command-${output.commands.length}`;
+      const executableNode =
+        nameNode ??
+        (node.type === "test_command" && parsed.argv[0] === "[" ? node.firstChild : null);
       const step: RecordedCommandStep = {
         id: commandId,
         context,
@@ -1194,12 +1281,15 @@ function visitNode(
         text: node.text,
         span,
         executableSpan:
-          nameNode !== null
-            ? spanFromNode(nameNode, state.spanBase)
+          executableNode !== null
+            ? spanFromNode(executableNode, state.spanBase)
             : (parsed.arguments[0]?.span ?? span),
       };
       if (node.parent?.type === "pipeline" && node.previousNamedSibling) {
         step.pipeInput = true;
+      }
+      if (parsed.expandingExecutable) {
+        step.expansionIndices = [0];
       }
       if (nameNode) {
         step.argvSource = [nameNode.text, ...parsed.arguments.map((argument) => argument.text)];
@@ -1212,8 +1302,10 @@ function visitNode(
         step.assignmentContext = state.assignmentContext;
       }
       if (/[=#^]/u.test(step.text)) {
-        step.zshEquals =
-          !state.shellArgv[0] || normalizeExecutableToken(state.shellArgv[0]) === "zsh";
+        step.zshEquals = !state.shellArgv[0] || state.shell === "zsh";
+        if (state.zshExpansion) {
+          step.zshExpansion = state.zshExpansion;
+        }
       }
       if (state.parentCommandId) {
         step.parentCommandId = state.parentCommandId;
@@ -1366,6 +1458,7 @@ function visitNode(
               handlerOwner: trapBody ? step : state.handlerOwner,
               wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
               spanBase: wrapperSpanBase,
+              shell: normalizeExecutableToken(wrapperPayload.shellArgv[0] ?? ""),
               parentCommandId: commandId,
               shellArgv: wrapperPayload.shellArgv,
               outerWrapper: state.outerWrapper ?? step,
@@ -1680,6 +1773,10 @@ function walk(
     );
   }
   output.remainingNodes -= root.descendantCount;
+  rootState.zshExpansion =
+    rootState.shell === "zsh"
+      ? resolvePosixInlineCommand(rootState.shellArgv).zshExpansion
+      : undefined;
 
   const initialRiskCount = output.risks.length;
   const pending: (WalkFrame | { deferred: FunctionAction[]; target: FunctionAction[] })[] = [
@@ -1764,6 +1861,11 @@ function walk(
   if (rootState.assignmentContext) {
     output.assignmentScopes.add(rootState.parentCommandId);
   }
+  if (rootState.wrapperPayloadDepth === 1) {
+    for (const risk of output.risks.slice(initialRiskCount)) {
+      risk.inWrapperPayload = true;
+    }
+  }
   if (
     SHELL_CONTROL_CHARACTERS.test(source) &&
     (!rootState.allowLiteralControlArguments ||
@@ -1794,6 +1896,7 @@ export async function explainShellCommand(
   try {
     const output: MutableExplanation = {
       shapes: new Set(),
+      nestedShapes: new Set(),
       commands: [],
       operatorSources: [],
       risks: [],
@@ -1805,6 +1908,7 @@ export async function explainShellCommand(
     walk(source, tree.rootNode, output, "top-level", {
       actions,
       allowLiteralControlArguments,
+      shell: normalizeExecutableToken(shellArgv[0] ?? ""),
       parse,
       shellArgv,
       env,
@@ -1828,7 +1932,8 @@ export async function explainShellCommand(
     const operators = resolveCommandOperators(source, output.commands, output.operatorSources);
     return {
       ok: !output.hasParseError,
-      shapes: [...output.shapes],
+      shapes: [...new Set([...output.shapes, ...output.nestedShapes])],
+      outerShapes: [...output.shapes],
       topLevelCommands,
       nestedCommands,
       operators,

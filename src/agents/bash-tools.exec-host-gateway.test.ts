@@ -37,6 +37,7 @@ import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import type { ExecApprovalFollowupOutcome } from "./bash-tools.exec-result.types.js";
 import {
@@ -88,7 +89,7 @@ const durableApprovalMock = vi.hoisted(() => vi.fn(() => true));
 const exactApprovalMock = vi.hoisted(() => vi.fn(() => false));
 const requiresApprovalMock = vi.hoisted(() => vi.fn(() => false));
 const enforcedCommandMock = vi.hoisted(() =>
-  vi.fn<() => { ok: boolean; reason?: string; command?: string }>(),
+  vi.fn<() => { ok: boolean; reason?: string; command?: string; nativeShell?: boolean }>(),
 );
 const reviewerMock = vi.hoisted(() => vi.fn<ExecAutoReviewer>());
 const commitAuthorizationMock = vi.hoisted(() =>
@@ -297,6 +298,27 @@ describe("processGatewayAllowlist", () => {
       ...overrides,
     });
   }
+
+  it.each([true, false])(
+    "preserves first Windows approval transport (native: %s)",
+    async (nativeShell) => {
+      mockAllowlist({
+        segments: [{ raw: 'echo ok ""', argv: ["echo", "ok", ""], resolution: null }],
+      });
+      durableApprovalMock.mockReturnValue(false);
+      requiresApprovalMock.mockReturnValue(true);
+      approvalDecisionMock.mockResolvedValueOnce("allow-once");
+      const command = 'echo ok ""';
+      const rendered = '"echo" "ok" ""';
+      enforcedCommandMock.mockReturnValue({ ok: true, command: rendered, nativeShell });
+      const result = await withMockedPlatform("win32", () =>
+        runGatewayAllowlist({ command, ask: "on-miss", turnSourceChannel: "webchat" }),
+      );
+      expect(result.deniedResult).toBeUndefined();
+      expect(result.execCommandOverride).toBe(nativeShell ? rendered : undefined);
+      expectAuthorization({ source: "explicit-approval" });
+    },
+  );
 
   function mockAllowlist(overrides: Partial<MockAllowlistResult> = {}) {
     allowlistMock.mockReturnValue({
@@ -1492,6 +1514,30 @@ describe("processGatewayAllowlist", () => {
     await vi.waitFor(() => expect(approvalDecisionMock).toHaveBeenCalledOnce());
     expectNoCalls(commitAuthorizationMock, runExecProcessMock, followupMock);
   });
+
+  it.runIf(process.platform !== "win32").each([false, true])(
+    "preserves full-policy timeout execution (headless=%s)",
+    async (headless) => {
+      const command = "node --version";
+      const { invocationPath } = await configurePlanBackedCommand({ command });
+      mockHostPolicy({ hostSecurity: "full", hostAsk: "always", askFallback: "full" });
+      approvalRouteFixture.inline = headless;
+      approvalDecisionMock.mockResolvedValue(null);
+
+      const result = await runGatewayAllowlist({
+        command,
+        security: "full",
+        ask: "always",
+        ...(headless ? { trigger: "cron" } : { turnSourceChannel: "webchat" }),
+      });
+
+      expect(result.deniedResult).toBeUndefined();
+      expect(result.execCommandOverride).toBe(
+        headless ? undefined : `'${invocationPath}' --version`,
+      );
+      expectAuthorization({ source: "ask-fallback", security: "full" });
+    },
+  );
 
   it.each([false, true])(
     "binds a full-policy timeout to the allowlist plan (headless=%s)",

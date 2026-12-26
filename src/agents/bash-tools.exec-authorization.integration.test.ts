@@ -7,11 +7,16 @@ import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js
 import { loadExecApprovalsReadOnly } from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
+import {
+  clearGatewayAgentCliShim,
+  prepareGatewayAgentCliShim,
+} from "../infra/openclaw-cli-shim.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
+import { resolveManagedGitHubProfileDir } from "./github-tool-profile-path.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 const boundary = vi.hoisted(() => ({
@@ -142,6 +147,64 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     ).rejects.toThrow(/GH_TOKEN.*forbidden/);
     expect(review).not.toHaveBeenCalled();
     expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
+  it("refreshes gh and git in a running approved custom shell without Bash startup", async () => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
+    const bin = path.join(root, "bin");
+    fs.mkdirSync(bin);
+    const name = fs.existsSync("/bin/zsh") ? "zsh" : "sh";
+    const shell = path.join(bin, name);
+    fs.writeFileSync(shell, `#!/bin/sh\nexec /bin/${name} "$@"\n`, { mode: 0o700 });
+    vi.stubEnv("SHELL", shell);
+    const profileId = "ghp_" + "1".repeat(32);
+    const profile = resolveManagedGitHubProfileDir({ agentId: "main", scope: "system", profileId });
+    fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(profile, "hosts.yml"), "github.com:\n  oauth_token: initial\n", {
+      mode: 0o600,
+    });
+    for (const toolName of ["gh", "git"]) {
+      fs.writeFileSync(path.join(bin, toolName), '#!/bin/sh\n[ "$GH_TOKEN" = "$1" ]\n', {
+        mode: 0o700,
+      });
+    }
+    fs.writeFileSync(
+      path.join(bin, "rotation-job"),
+      `#!/bin/sh
+set -e
+gh initial
+git initial
+printf 'github.com:\\n  oauth_token: rotated\\n' > "$GH_CONFIG_DIR/hosts.yml"
+gh rotated
+git rotated
+printf refreshed
+`,
+      { mode: 0o700 },
+    );
+    approve("allow-once");
+    try {
+      await prepareGatewayAgentCliShim();
+      const exec = createExecTool({
+        config: { tools: { github: { profileId } } },
+        host: "gateway",
+        mode: "ask",
+        cwd: root,
+        pathPrepend: [bin],
+      });
+      const result = await exec.execute("rotate", { command: "rotation-job" });
+      expect(vi.mocked(callGatewayTool).mock.calls.map(([method]) => method)).toContain(
+        "exec.approval.request",
+      );
+      expect(result.details).toMatchObject({
+        status: "completed",
+        exitCode: 0,
+        aggregated: "refreshed",
+      });
+      expect(boundary.spawn).toHaveBeenCalledOnce();
+    } finally {
+      clearGatewayAgentCliShim();
+    }
   });
 
   it("does not dispatch a dynamic predicate without approval", async () => {

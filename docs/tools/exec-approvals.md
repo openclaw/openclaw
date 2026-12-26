@@ -281,23 +281,19 @@ A stricter approvals document on the host still wins, except in a full-permissio
 
 ## Allowlist (per agent)
 
-Allowlist patterns:
+- Paths and globs include `/opt/homebrew/bin/rg`, `~/.local/bin/*`, and `~/path/to/**/bin/peekaboo`.
+- Bare `rg` matches `PATH` lookups, excluding `./rg` and `/tmp/rg`.
 
-- Paths or globs: `/opt/homebrew/bin/rg`, `~/.local/bin/*`, `~/path/to/**/bin/peekaboo`.
-- Bare names: `rg` matches via `PATH` only, never `./rg` or `/tmp/rg`.
+For `host=node`, use absolute paths or **Always allow here**. The Gateway cannot see the node's `PATH`.
 
-For `host=node`, the Gateway cannot see the node's `PATH`. Use a full path or **Always allow here**.
+Use `agents.main`. `agents.default` writes fail. Run `openclaw doctor --fix` to
+[migrate older policies](/gateway/doctor/config-migrations#exec-approval-policy).
 
-Use the agent id `main`; writes with `agents.default` are rejected. `openclaw doctor --fix` migrates older policies. See
-[Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
-
-Commands that OpenClaw cannot analyze never match automatically. Some are rejected in every mode; see
-[Commands exec rejects](/tools/exec#commands-exec-rejects).
+Unanalyzable commands never match automatically. [Some always fail](/tools/exec#commands-exec-rejects).
 
 ### Restricting arguments with argPattern
 
-`argPattern` tests a JavaScript regular expression against arguments joined with single spaces.
-Use `^` and `$` for an exact match.
+Manual `argPattern` matches space-joined arguments without the executable. Anchor JavaScript regexes with `^` and `$`.
 
 ```json
 {
@@ -310,15 +306,33 @@ Use `^` and `$` for an exact match.
 }
 ```
 
-Replace path-only `python3` rules (all arguments) to allow only `python3 safe.py`.
+Remove broader `python3` rules to allow only `python3 safe.py`.
 
-**Always allow here** binds arguments and working directory. Reapprove inactive pre-2026.8.1 entries;
-`openclaw update` or `openclaw doctor --fix` removes them.
+**Always allow here** binds arguments and directory. Script rules require verified interpreters.
 
-**POSIX directories containing backslashes:** Older approvals may still match the slash spelling.
-Pause affected jobs. In Devices, remove the old generated entry for the enforcing host and agent, then save.
-With prompts off, retries can fail. Use a session permitting `ask: "on-miss"` and `allowAlways: true`.
-Rerun in the original directory, select **Always allow here**, and verify before resuming.
+- Windows Bash and sh require Git for Windows in Program Files (`Git/bin` or `Git/usr/bin`).
+  If wrappers or aliases block approval, invoke `bash.exe` or `sh.exe` directly with `workdir`.
+  Use `./job.sh` or `C:/work/job.sh`. Git Bash and Windows can resolve `/c/work/job.sh` differently.
+  Reuse program rules with explicit paths, as in `bash -c './report.exe blue'`.
+- POSIX PowerShell requires `-NoProfile` without startup or directory switches.
+
+Upgrades retain rules. PortableGit, portable PowerShell or rules missing empty, whitespace-only
+or trailing arguments can interrupt automation. Older Windows rules can still match shorter commands.
+If safe, approve once or reapprove the exact executable, script, directory and all arguments.
+
+Older POSIX rules for `team\app` may match `team/app`.
+Reapprove custom shells for either spelling and nested directories like `/srv/jobs`, even without backslashes.
+
+Pause affected jobs. If the Gateway account can modify or replace the shell, **Always allow here** is unavailable.
+In [Devices](#control-ui-editing), remove the old generated rule for the enforcing host and agent, then save.
+Retries can fail without prompts. Rerun in the original directory with `ask: "on-miss"` and `allowAlways: true`.
+
+If offered, choose **Always allow here** and verify the saved rule before resuming.
+With only **Allow once** and **Deny**, keep jobs paused.
+
+Generated absolute POSIX paths match `*` and `?` literally. Manual globs still work.
+
+Reapprove inactive pre-2026.8.1 entries. `openclaw update` and `openclaw doctor --fix` remove them.
 
 | Field              | Meaning                                                              |
 | ------------------ | -------------------------------------------------------------------- |
@@ -333,24 +347,17 @@ Rerun in the original directory, select **Always allow here**, and verify before
 
 ### Shell chaining, wrappers, and multiplexers
 
-In allowlist mode:
+Allowlist every command in a chain.
 
-- Chains (`&&`, `||`, `;`) are allowed when every part is allowed.
-- Redirections and command substitution (`$()` and backticks) are not supported. For literal text, use single quotes.
-- `NAME=value cmd` never passes on the allowlist alone. Standalone assignments such as `NAME=value; cmd` also fail allowlist analysis, even when the value is literal or single-quoted.
-- Arithmetic loops (`for ((…))`) also fail allowlist analysis. If OpenClaw cannot bind an approval to the command, it denies the request before prompting.
-- The macOS app treats any command with shell syntax as not allowed, unless the shell itself is allowlisted.
-- Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
-  `NO_COLOR`, and `FORCE_COLOR`.
+- Redirections and command substitution fail analysis. Single-quote literal text.
+- Neither `NAME=value cmd` nor `NAME=value; cmd` passes automatically, even with literal values.
+  Arithmetic loops also fail analysis. Unbindable commands fail before prompting.
+- The macOS app requires an allowlisted shell for shell syntax.
+- Wrappers like `bash -c` keep only `TERM`, `LANG`, `LC_*`, `COLORTERM`, `NO_COLOR` and `FORCE_COLOR` overrides.
 
-`allow-always` can unwrap `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and
-BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
-After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
-or those with blank arguments may offer only **Allow once** or **Deny**.
-
-Upgrades can stop unattended jobs without deleting rules. For an unverified
-interpreter such as a private Bash installation, separately approve the exact
-executable, arguments and working directory.
+OpenClaw recognizes `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and BusyBox/Toybox shell applets.
+Approve non-system launchers separately by exact path. After `-` or `--`, only the selected script counts.
+Blank arguments or `sh - -x report` may permit only **Allow once** or **Deny**.
 
 Linux node login startup can change directories, affecting relative launchers,
 `PATH` lookups, scripts after `-` or `--` and `./-x`. Even absolute paths can fail
@@ -538,22 +545,23 @@ This assumes that you trust the Gateway and the node equally. For strict control
 
 ## Control UI editing
 
-**Control UI → Devices → Command approvals** edits defaults, per-agent overrides, and allowlists. Choose **Gateway** or a
-**Node** at the top. If a node does not support remote editing, use `openclaw approvals` on that host. The Windows companion's
-rules are read-only here; edit them in the companion or with `openclaw approvals set --node <id|name|ip>`.
+In **Control UI → Devices → Command approvals**, choose **Gateway** or a **Node**
+to edit defaults, per-agent overrides, and allowlists.
+For nodes without remote editing, run `openclaw approvals` on that host.
+Windows companion rules are read-only here. Edit them in the companion
+or with `openclaw approvals set --node <id|name|ip>`.
 
-A **Full** setting on the host does not allow what the Gateway config denies.
+**Full** on the host cannot override Gateway restrictions.
 
 ## Approval flow
 
 1. The Gateway sends `exec.approval.requested` to connected operators.
-2. You choose **Allow once**, **Deny**, or, if offered, an always option.
-3. OpenClaw checks the policy again just before the command starts. A change or revocation in the meantime denies it.
-4. The agent gets the result, or the denial, in the same turn.
+2. Choose **Allow once**, **Deny**, or an always option if offered.
+3. OpenClaw rechecks policy just before launch. Changes or revocations block the command.
+4. The agent receives the result or denial in the same turn.
 
-Approvals expire after 30 minutes by default. If the turn ends first, a late approval does not start the command.
-`SYSTEM_RUN_DENIED` means the node refused, and the command did not run. **Request details** shows only the names of environment
-variables.
+Approvals expire after 30 minutes by default. They can't start commands after the turn ends.
+`SYSTEM_RUN_DENIED` means the node refused to run the command. **Request details** shows environment variable names only.
 
 In the macOS panel, **Allow Once** or **Command-Return** approves, and **Escape** denies or closes. Check the host in the summary:
 it can be another machine.

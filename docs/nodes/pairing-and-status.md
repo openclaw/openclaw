@@ -64,6 +64,18 @@ Windows omits load averages. For the `hostStats` fields, see
 
 Upgrade the Gateway first, then each node.
 
+An unattended POSIX job can stop with `host=node allowlist miss (ask=off)`
+when its saved rule covers only the program that the shell runs. If the older
+node can't identify the shell, upgrade the node and retry. For a simple command
+where the shell runs the program directly, the Gateway can reuse the saved
+rule once the node verifies both the shell and the program for that command.
+
+If the shell runs the program through another launcher such as `env`, upgrading
+alone may not restore the job. OpenClaw must also verify the launcher.
+Review and [authorize the full command](/tools/exec-approvals) if OpenClaw
+can verify it. If running the program directly has the same effect, you can
+authorize that command separately.
+
 The Gateway accepts nodes one protocol version behind (currently v3 nodes on a v4
 Gateway) and logs `legacy node protocol accepted`. Such a node stays visible and
 manageable, but plugin commands stay hidden until you upgrade it. Upgrade older

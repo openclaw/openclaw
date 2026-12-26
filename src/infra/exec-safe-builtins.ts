@@ -18,7 +18,7 @@ export function isSafeBuiltinSegment(params: {
   if (isWindowsPlatform(params.platform ?? process.platform)) {
     return false;
   }
-  const head = params.segment.argv[0]?.trim();
+  const head = params.segment.argv[0];
   if (!head) {
     return false;
   }
@@ -45,10 +45,8 @@ function isSafePredicateBuiltinArgv(
   argv: ReadonlyArray<string | undefined>,
   params: { requiresClosingBracket?: boolean; fallbackRawCheck: string; head: "test" | "[" },
 ): boolean {
-  if (params.requiresClosingBracket) {
-    if (argv.at(-1) !== "]" && !params.fallbackRawCheck.trim().endsWith("]")) {
-      return false;
-    }
+  if (params.requiresClosingBracket && argv.at(-1) !== "]") {
+    return false;
   }
   if (argv.some((token) => UNSAFE_PREDICATE_BUILTIN_OPERANDS.has(token?.trim() ?? ""))) {
     return false;

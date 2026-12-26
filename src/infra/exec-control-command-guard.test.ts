@@ -9,6 +9,12 @@ function nestedCommandSubstitution(inner: string, depth: number): string {
 }
 
 describe("exec control command guard", () => {
+  it.each(["~", "~+", "~-", "./a[b"])("inspects control commands below %s", async (prefix) => {
+    await expect(
+      detectUnsafeExecControlShellCommand(prefix + "/.local/bin/openclaw channels login"),
+    ).resolves.toBe("channel-login");
+  });
+
   it("rejects a control command below deeply nested command substitutions", async () => {
     const command = nestedCommandSubstitution("/approve abc123 allow-once", 5_000);
 
@@ -102,6 +108,7 @@ describe("exec control command guard", () => {
       "printf 'a\tb\n'",
       `printf '%s' 'a # /approve abc123 allow-once' "openclaw channels login"`,
       "echo ok # /approve abc123 allow-once",
+      "printf '%s' {1..2}\ncat <<'EOF'\n/approve abc123 allow-once\nEOF",
       "cat <<'EOF'\n\t/approve abc123 allow-once\nopenclaw channels login\nEOF",
     ]) {
       await expect(detectUnsafeExecControlShellCommand(command)).resolves.toBe(null);
