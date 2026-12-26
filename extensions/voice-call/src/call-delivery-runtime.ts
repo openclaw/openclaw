@@ -399,7 +399,9 @@ export function createCallDeliveryRuntime(params: {
         status = "completed";
       }
     } finally {
-      await saveStatus(call, "requesterContinuation", { status, at: Date.now() });
+      const settled = { status, at: Date.now() };
+      const persist = () => saveStatus(call, "requesterContinuation", settled);
+      await persist().catch(persist);
     }
   };
 

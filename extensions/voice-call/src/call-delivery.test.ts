@@ -124,17 +124,23 @@ describe("requester call delivery", () => {
   }
 
   it.each([
-    ["hangup-user", "completed"],
-    ["no-answer", "completed"],
-    ["no-answer", "failed"],
+    ["hangup-user", "completed", false],
+    ["no-answer", "completed", false],
+    ["no-answer", "failed", false],
+    ["no-answer", "completed", true],
+    ["no-answer", "failed", true],
   ] as const)(
-    "returns one internal result for %s with %s continuation and no channel send",
-    async (reason, status) => {
+    "returns one internal result for %s with %s continuation (transient status failure: %s)",
+    async (reason, status, transient) => {
       const { manager } = await createManagerHarness({ agentId: "owner" });
       const runtime = createPluginRuntimeMock();
       const config = normalizeVoiceCallConfig({ reports: { enabled: false } });
       const messages: CallDeliveryMessage[] = [];
       const delivery = createDelivery(manager, config, messages, undefined, runtime);
+      using writes = vi.spyOn(manager, "persistDeliveryStatus");
+      if (transient) {
+        writes.mockRejectedValueOnce(new Error("status write unavailable"));
+      }
       if (status === "failed") {
         vi.mocked(runtime.system.enqueueSessionEvent).mockReturnValueOnce({
           id: "refused",
@@ -172,6 +178,7 @@ describe("requester call delivery", () => {
       await delivery.observe(call);
       await delivery.stop();
       expect(runtime.system.enqueueSessionEvent).toHaveBeenCalledOnce();
+      expect(writes).toHaveBeenCalledTimes(transient ? 2 : 1);
       const saved = await manager.getCallFromMemoryOrStore(callId);
       expect(saved?.metadata?.requesterContinuation).toEqual({ status, at: expect.any(Number) });
       const [text, options] = expectDefined(
