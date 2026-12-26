@@ -7,7 +7,11 @@ import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { createSessionEntryWithTranscript } from "./session-accessor.entry-mutation.js";
-import { appendTranscriptMessage, loadSessionEntry } from "./session-accessor.js";
+import {
+  appendTranscriptMessage,
+  loadSessionEntry,
+  replaceSessionEntry,
+} from "./session-accessor.js";
 import { withoutHostSql } from "./session-accessor.observation.test-support.js";
 import { prepareSessionForkTranscript } from "./session-accessor.sqlite-parent-session.js";
 import {
@@ -18,6 +22,7 @@ import { appendTranscriptEvent } from "./session-accessor.sqlite-transcript-writ
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { searchSessionTranscripts } from "./session-transcript-search.js";
 import { createExactAssistantMessage, messageEvent } from "./transcript-message.test-support.js";
+import { SESSION_TOTAL_TOKENS_VERSION } from "./types.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "shared-fork-intent-");
 
@@ -280,6 +285,19 @@ it("refuses a fork whose parent outgrew the token limit before creation", async 
   expect(loadSessionEntry(child)).toBeUndefined();
   expect(await loadSessionTranscriptEvents(child)).toEqual([]);
   await reply(4_000);
+  const recordContext = async (totalTokens: number) => {
+    const entry = loadSessionEntry(parent);
+    assert(entry);
+    await replaceSessionEntry(parent, {
+      ...entry,
+      totalTokens,
+      totalTokensFresh: true,
+      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+    });
+  };
+  await recordContext(9_000);
+  await expect(create()).rejects.toThrow("too large to fork (9000/5000");
+  await recordContext(4_000);
   expect(await create()).toMatchObject({ ok: true });
 });
 

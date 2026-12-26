@@ -108,7 +108,9 @@ export function readSharedParentFork(
     if (decision) {
       return { decision };
     }
-    return shared && limit ? { ...shared, sharedFork: { ...shared.sharedFork, limit } } : shared;
+    return shared && limit
+      ? { ...shared, sharedFork: { ...shared.sharedFork, limit: { maxTokens: limit.maxTokens } } }
+      : shared;
   });
 }
 

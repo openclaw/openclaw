@@ -14,6 +14,7 @@ import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import { resolveLifecyclePrimaryEntry } from "./session-accessor.sqlite-entry-snapshot.js";
 import { decideSqliteParentForkFromTail } from "./session-accessor.sqlite-parent-fork-tail.worker.js";
 import {
   buildForkedChildTranscriptEvents,
@@ -65,7 +66,7 @@ export type SessionSharedForkIntent = {
   forkFrom?: "last-completed";
   sourceVersion: SessionTranscriptContextVersion;
   path: SharedForkPath;
-  limit?: SharedParentForkLimit;
+  limit?: Pick<SharedParentForkLimit, "maxTokens">;
 };
 
 function readSharedForkPreview(
@@ -483,15 +484,24 @@ export function commitSharedSessionFork(
       targetSessionId: scope.sessionId,
       forkFrom: intent.forkFrom,
     };
-    const tooLarge = intent.limit && decideSharedForkLimit(database, input, intent.limit);
-    if (tooLarge) {
-      throw new Error(
-        "parent session is too large to fork (" +
-          tooLarge.parentTokens +
-          "/" +
-          tooLarge.maxTokens +
-          " tokens)",
-      );
+    if (intent.limit) {
+      const parentEntry = resolveLifecyclePrimaryEntry(database, {
+        canonicalKey: input.sessionKey,
+        storeKeys: [input.sessionKey],
+      })?.entry;
+      if (parentEntry?.sessionId !== input.sessionId) {
+        throw new SqliteTranscriptMutationConflictError(input.sessionId);
+      }
+      const tooLarge = decideSharedForkLimit(database, input, { ...intent.limit, parentEntry });
+      if (tooLarge) {
+        throw new Error(
+          "parent session is too large to fork (" +
+            tooLarge.parentTokens +
+            "/" +
+            tooLarge.maxTokens +
+            " tokens)",
+        );
+      }
     }
     const selected = selectSharedSessionFork(database, input);
     if (!selected) {
