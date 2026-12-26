@@ -118,6 +118,15 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
     ) ?? [];
   const sideVisible = () =>
     props.layout.open === true && (!props.layout.expanded || props.layout.expandedSide === true);
+  const panelsIcon = () => {
+    if (sidebarDock(props.layout) === "bottom") {
+      return sideVisible() ? "panelBottomOpen" : "panelBottomClose";
+    }
+    if (macTitlebar) {
+      return "macosTitlebarSidebar";
+    }
+    return sideVisible() ? "sessionPanelsActive" : "sessionPanels";
+  };
   const chatMain = () =>
     !sidebarMainPanel(props.layout) || sidebarMainPanel(props.layout)?.slot === "conversation";
   const collapsed = () =>
@@ -323,13 +332,7 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
             size={28}
             class={["chat-pane__panels-toggle", { "macos-titlebar-sidebar-toggle": macTitlebar }]}
             label={t("chat.sessionHeader.panels")}
-            icon={
-              macTitlebar
-                ? "macosTitlebarSidebar"
-                : sideVisible()
-                  ? "sessionPanelsActive"
-                  : "sessionPanels"
-            }
+            icon={panelsIcon()}
             aria-expanded={sideVisible() ? "true" : "false"}
             onClick={() => props.callbacks.setOpen(!sideVisible())}
           />

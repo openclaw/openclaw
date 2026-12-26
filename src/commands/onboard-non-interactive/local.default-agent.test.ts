@@ -3,10 +3,12 @@ import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readConfigFileSnapshot, resetConfigRuntimeState } from "../../config/io.js";
+import type { AgentEntryConfig } from "../../config/types.agents.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import type { OnboardOptions } from "../onboard-types.js";
 
 const mocks = vi.hoisted(() => ({
@@ -354,6 +356,92 @@ describe("non-interactive local setup default-agent ownership", () => {
     expect(mocks.commitConfig).not.toHaveBeenCalled();
     expect(mocks.logConfigUpdated).not.toHaveBeenCalled();
   });
+
+  it.each<{
+    label: string;
+    agentEntry: AgentEntryConfig;
+    model?: { primary: string };
+    profile?: string;
+    container?: string;
+    expectsHint: boolean;
+    expectsCommand?: string;
+  }>([
+    {
+      label: "no model",
+      agentEntry: {},
+      expectsHint: true,
+      expectsCommand: "openclaw models set <provider/model>",
+    },
+    {
+      label: "native model",
+      agentEntry: {},
+      model: { primary: "fixture/selected" },
+      expectsHint: false,
+    },
+    {
+      label: "acp agent",
+      agentEntry: { runtime: { type: "acp", acp: { agent: "claude" } } },
+      expectsHint: false,
+    },
+    {
+      label: "container with a profile",
+      agentEntry: {},
+      profile: "lab",
+      container: "demo",
+      expectsHint: true,
+      expectsCommand: "openclaw --container demo models set <provider/model>",
+    },
+    {
+      label: "named profile",
+      agentEntry: {},
+      profile: "lab",
+      expectsHint: true,
+      expectsCommand: "openclaw --profile lab models set <provider/model>",
+    },
+  ])(
+    "human completion states whether AI is connected ($label)",
+    async ({ agentEntry, model, profile, container, expectsHint, expectsCommand }) =>
+      withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, () =>
+        withTempHome(async () => {
+          const baseConfig: OpenClawConfig = {
+            agents: {
+              entries: { ops: agentEntry },
+              ...(model ? { defaults: { model } } : {}),
+            },
+          };
+          await runLocal({ authChoice: "skip" }, baseConfig);
+
+          const lines = vi.mocked(runtime.log).mock.calls.map((call) => String(call[0]));
+          const hint = lines.find((line) => line.includes("No model is configured"));
+          if (expectsHint) {
+            expect(hint).toBeDefined();
+            expect(hint).toContain(`run \`${expectsCommand}\``);
+          } else {
+            expect(hint).toBeUndefined();
+          }
+        }),
+      ),
+  );
+
+  it.each([
+    { profile: "lab", container: undefined, selection: " --profile lab" },
+    { profile: "default", container: undefined, selection: " --profile default" },
+    { profile: undefined, container: "demo", selection: " --container demo" },
+    { profile: "lab", container: "demo", selection: " --container demo" },
+    { profile: undefined, container: undefined, selection: "" },
+  ])(
+    "keeps the setup target in team advice ($selection)",
+    async ({ profile, container, selection }) =>
+      withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, async () => {
+        const config = { agents: { entries: { ops: {} } } };
+        await runLocal({ team: true }, config);
+        expect(runtime.error).toHaveBeenLastCalledWith(
+          expect.stringContaining(`openclaw${selection} agents team create`),
+        );
+        await runLocal({ team: true, json: true }, config);
+        expect(lastOutput().message).toContain("openclaw agents team create");
+      }),
+  );
 
   it("creates a role team through non-interactive onboarding and keeps coordinator ownership", async () => {
     const { ensureOnboardingAgent } =

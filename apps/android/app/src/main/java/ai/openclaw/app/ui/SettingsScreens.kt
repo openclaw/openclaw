@@ -196,6 +196,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 
 @Composable
 internal fun SettingsDetailScreen(
@@ -1177,6 +1178,15 @@ private fun NotificationSettingsScreen(
   }
 }
 
+private fun subagentTitle(key: String): String? {
+  val token = key.substringAfterLast(':')
+  if (":subagent:" !in key || !uuidPattern.matches(token)) return null
+  val shortId = token.take(8).uppercase(Locale.ROOT)
+  return nativeString("Subagent · \$shortId", shortId)
+}
+
+private val uuidPattern = Regex("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
 @Composable
 private fun NotificationDestinationPanel(
   sessions: List<ChatSessionEntry>,
@@ -1185,8 +1195,12 @@ private fun NotificationDestinationPanel(
 ) {
   var expanded by remember { mutableStateOf(false) }
   val mainThread = nativeString("Main thread")
-  val selectedTitle =
-    selectedKey?.let { key -> sessions.firstOrNull { it.key == key }?.let { sessionPresentationTitle(it) { mainThread } } ?: key }
+  val threadTitle: (ChatSessionEntry) -> String = { session ->
+    sessionPresentationTitle(session) {
+      if (isHomeSession(session.key, session)) mainThread else subagentTitle(session.key) ?: session.key
+    }
+  }
+  val selectedTitle = selectedKey?.let { key -> sessions.firstOrNull { it.key == key }?.let(threadTitle) ?: key }
   ClawPanel(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
     Text(text = nativeString("Send Alerts To"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
     Text(text = selectedTitle ?: mainThread, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
@@ -1203,7 +1217,7 @@ private fun NotificationDestinationPanel(
           onDismissRequest = { expanded = false },
           items =
             sessions.map { session ->
-              FoldAwareMenuItem(session.key, sessionPresentationTitle(session) { mainThread }, {
+              FoldAwareMenuItem(session.key, threadTitle(session), {
                 expanded = false
                 onSelectedKeyChange(session.key)
               })
@@ -1625,6 +1639,7 @@ private fun GatewaySettingsScreen(
   val uriHandler = LocalUriHandler.current
   val isNodeConnected by viewModel.isNodeConnected.collectAsState()
   val operatorAdminScopeAvailable by viewModel.operatorAdminScopeAvailable.collectAsState()
+  val operatorRoleAllowsAdmin by viewModel.operatorRoleAllowsAdmin.collectAsState()
   val gatewayConnectionDisplay by viewModel.gatewayConnectionDisplay.collectAsState()
   val serverName by viewModel.serverName.collectAsState()
   val remoteAddress by viewModel.remoteAddress.collectAsState()
@@ -1901,7 +1916,7 @@ private fun GatewaySettingsScreen(
     if (gatewayConnectionDisplay.isConnected && !operatorAdminScopeAvailable) {
       SettingsMessagePanel(
         title = nativeString("Limited Gateway access"),
-        text = gatewayLimitedAccessUpgradeText(),
+        text = gatewayLimitedAccessUpgradeText(operatorRoleAllowsAdmin),
         spacing = 4.dp,
       )
     }
@@ -2196,10 +2211,26 @@ internal fun gatewayAccessLabel(
     else -> nativeString("Limited")
   }
 
-internal fun gatewayLimitedAccessUpgradeText(): String =
-  nativeString(
-    "Use a secure wss:// or Tailscale Serve Gateway, generate a full-access setup code in the web app or with openclaw qr, then scan or paste it below and reconnect to enable settings and upgrades.",
-  )
+internal fun gatewayLimitedAccessUpgradeText(roleAllowsAdmin: Boolean?): String =
+  when (roleAllowsAdmin) {
+    false -> {
+      nativeString(
+        "Your role on this Gateway does not include admin access, so pairing again will not change it. Ask a Gateway admin to change your role if you need settings and upgrades.",
+      )
+    }
+
+    true -> {
+      nativeString(
+        "Your role allows admin access, but this connection was not granted it. To enable settings and upgrades, use a secure wss:// or Tailscale Serve Gateway, generate a full-access setup code in the web app or with openclaw qr, then scan or paste it below and reconnect.",
+      )
+    }
+
+    null -> {
+      nativeString(
+        "Admin access can be limited by how this phone was paired or by your role on the Gateway. If it is the pairing, use a secure wss:// or Tailscale Serve Gateway, generate a full-access setup code in the web app or with openclaw qr, then scan or paste it below and reconnect to enable settings and upgrades. If it is your role, ask a Gateway admin.",
+      )
+    }
+  }
 
 @Composable
 private fun AppearanceSettingsScreen(

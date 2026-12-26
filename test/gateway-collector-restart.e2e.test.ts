@@ -195,12 +195,14 @@ it.skipIf(process.platform === "win32")(
               collectorCompletion: { status: "done" },
               completion: { resultText: "CAPTURED_COLLECTOR_RESULT" },
             });
-            for (const [index, id] of ids.slice(1).entries()) {
-              expect(readRun(id)).toMatchObject({
-                collectorCompletion: { status: "done" },
-                completion: { resultText: `RESUMED_COLLECTOR_CHILD_${index + 1}_RESULT` },
-              });
-            }
+            expect(readRun(ids[1]!)).toMatchObject({
+              collectorCompletion: { status: "done", structured: 42 },
+              completion: { resultText: null },
+            });
+            expect(readRun(ids[2]!)).toMatchObject({
+              collectorCompletion: { status: "done" },
+              completion: { resultText: "RESUMED_COLLECTOR_CHILD_2_RESULT" },
+            });
           },
           { timeout: 12_000 },
         );

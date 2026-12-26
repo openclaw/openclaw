@@ -13,6 +13,7 @@ import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
 import { resolvePaletteSessionSettings, type SettingsOptions } from "./palette-session-settings.ts";
+import { createHostedReasonScroll } from "./picker-navigation.ts";
 import { createPresentationAction } from "./submission-action.ts";
 import { repositoryIssueText } from "./submit-gates.ts";
 import { AgentSelect, RequiredSessionPlacement } from "./target-controls-view.tsx";
@@ -233,6 +234,7 @@ export function PaletteSessionSettingsView(properties: {
               ? properties.options.draft.place.freshWorkspace
               : properties.options.draft.place.folder ===
                 properties.options.draft.place.workspacePath())));
+    const guidance = createHostedReasonScroll();
     const choose = nativeListener("click", () => selectMachine(props.machine, props.choice.id));
     const row = () => (
       <button
@@ -270,9 +272,15 @@ export function PaletteSessionSettingsView(properties: {
             class="palette-session-settings__reason"
             placement="right-start"
             prop:openOnClick={true}
-            prop:content={props.machine.disabledReason}
+            prop:content={props.machine.singleChoice ? "" : props.machine.disabledReason}
+            ref={props.machine.singleChoice ? guidance.keydown : undefined}
           >
             {row()}
+            {props.machine.singleChoice ? (
+              <span slot="content" class="new-session-page__hosted-reason" ref={guidance.content}>
+                {props.machine.disabledReason}
+              </span>
+            ) : undefined}
           </openclaw-tooltip>
         ) : (
           row()

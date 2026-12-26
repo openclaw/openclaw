@@ -45,8 +45,12 @@ import {
 import { finalizeSubagentCleanup } from "./subagent-registry-lifecycle-finalize-cleanup.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
 import { createSubagentChildSessionCleanup } from "./subagent-registry-lifecycle-session-cleanup.js";
-import { scheduleRequesterSettleWake } from "./subagent-registry-lifecycle-wake.js";
-import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
+import { scheduleRequesterSettleWakes } from "./subagent-registry-lifecycle-wake.js";
+import {
+  getCurrentSubagentRunOwner,
+  getSubagentRequesterRunCandidates,
+  subagentRuns,
+} from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
@@ -68,19 +72,28 @@ export const resumeAncestorCleanup = (
 ) => {
   const params = context.options;
   const visited = [settledEntry];
-  const wakeSiblings = (settled: SubagentRunRecord) => {
+  const wakeSiblings = (settled: SubagentRunRecord, includeSettled = false) => {
     const requesterAgent = resolveRecordedRequester(settled);
-    for (const entry of params.runs.values()) {
-      if (
-        entry.runId !== settled.runId &&
-        entry.requesterSettleWake &&
-        entry.requesterSessionKey === settled.requesterSessionKey &&
-        resolveRecordedRequester(entry) === requesterAgent &&
-        (entry.requesterStorePath ?? null) === (settled.requesterStorePath ?? null)
-      ) {
-        scheduleRequesterSettleWake(context, entry.runId, entry);
+    function* candidates() {
+      if (includeSettled && settled.requesterSettleWake) {
+        yield settled;
+      }
+      for (const entry of getSubagentRequesterRunCandidates(
+        params.runs,
+        settled.requesterSessionKey,
+      )) {
+        if (
+          entry.runId !== settled.runId &&
+          entry.requesterSettleWake &&
+          (entry.requesterAgentId === settled.requesterAgentId ||
+            resolveRecordedRequester(entry) === requesterAgent) &&
+          (entry.requesterStorePath ?? null) === (settled.requesterStorePath ?? null)
+        ) {
+          yield entry;
+        }
       }
     }
+    scheduleRequesterSettleWakes(context, candidates());
   };
   wakeSiblings(settledEntry);
   let requesterSessionKey = settledEntry.requesterSessionKey;
@@ -103,10 +116,7 @@ export const resumeAncestorCleanup = (
     requesterSessionKey = entry.requesterSessionKey;
     requesterAgentId = entry.requesterAgentId;
     const { runId } = entry;
-    if (entry.requesterSettleWake) {
-      scheduleRequesterSettleWake(context, runId, entry);
-    }
-    wakeSiblings(entry);
+    wakeSiblings(entry, true);
     if (
       typeof entry.execution.endedAt !== "number" ||
       entry.cleanupCompletedAt ||

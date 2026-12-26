@@ -31,6 +31,7 @@ export type TelegramSendOpts = {
   textLimit?: number;
   chunkMode?: ChunkMode;
   asVoice?: boolean;
+  isSpeech?: boolean;
   asVideoNote?: boolean;
   silent?: boolean;
   promptContextProjectionPlan?: {

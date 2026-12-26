@@ -31,13 +31,16 @@ export function buildChatApiAttachments(attachments?: readonly ChatAttachment[])
         if (!parsed) {
           throw new Error(t("chat.sendErrors.outboxPayloadMissing"));
         }
+        const nativeAudio = attachment.recordedAudio && isNativeAudioMime(parsed.mimeType);
         return {
-          type:
-            attachment.recordedAudio && isNativeAudioMime(parsed.mimeType)
-              ? "native-audio"
-              : parsed.mimeType.startsWith("image/")
-                ? "image"
-                : "file",
+          type: nativeAudio
+            ? "native-audio"
+            : parsed.mimeType.startsWith("image/")
+              ? "image"
+              : "file",
+          ...(nativeAudio && attachment.recordingRevision !== undefined
+            ? { recordingRevision: attachment.recordingRevision }
+            : {}),
           mimeType: parsed.mimeType,
           fileName: attachment.fileName,
           ...(attachment.origin ? { origin: attachment.origin } : {}),

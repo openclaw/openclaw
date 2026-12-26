@@ -34,10 +34,12 @@ import {
   hasSessionControllerQueuedWork,
   readSessionControllerAdmissionError,
 } from "../../sessions/session-controller.lifecycle.js";
+import { hasEarlierTurnInput } from "../../sessions/session-controller.mailbox-source.js";
 import {
   hasRpcSourceForController,
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { hasScheduledReplyOwner } from "../../sessions/session-controller.steer.js";
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
 import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
@@ -211,6 +213,7 @@ export async function admitChatSend(
   let replyTargets: ReturnType<typeof captureChatSendReplyTargets> | undefined;
   let gatewayWorkAdmission: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
   let localInputAdmission = false;
+  let remotePlacement = false;
   let commitInitialInput = false;
   let initialSessionEntry: InternalSessionEntry | undefined;
   let admittedSessionEntry: InternalSessionEntry | undefined;
@@ -223,7 +226,7 @@ export async function admitChatSend(
   let assertAcceptedInputAuthority: (() => void) | undefined;
   const sessionTarget = captureSessionTarget({
     storeScope: storePath,
-    physicalStorePath: session.sessionTarget.readSource?.path,
+    physicalStorePath: session.physicalStorePath,
     sessionKey,
     aliases: [rawSessionKey, session.sessionTarget.storeKey],
     agentId,
@@ -253,6 +256,14 @@ export async function admitChatSend(
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),
     lifecycleGeneration,
   });
+  const reservedInput = admittedRunAbort.entry?.input;
+  if (
+    reservedInput &&
+    p.queueMode === "steer" &&
+    hasScheduledReplyOwner(reservedInput.mailbox.owner.active)
+  ) {
+    reservedInput.scheduledAtAdmission = true;
+  }
   const runInterruptCapture =
     admittedRunAbort.entry?.input.policy.mode === "interrupt" && !request.humanAddressed
       ? captureSessionControllerInterruptBefore(admittedRunAbort.entry.input)
@@ -410,6 +421,7 @@ export async function admitChatSend(
           return;
         }
         const placement = preparedPlacement?.facts.current();
+        remotePlacement = Boolean(placement && placement.state !== "local");
         const acpMeta = acp?.meta ?? null;
         if (
           request.goalStart &&
@@ -447,6 +459,7 @@ export async function admitChatSend(
         const idleForInput =
           (localInput || params.sessionCreate === true || p.requireIdle === true) &&
           replyTargets.expectedActiveReplyOperation === undefined &&
+          !(admittedRunAbort.entry && hasEarlierTurnInput(admittedRunAbort.entry.input)) &&
           resolveProjectedAgentRunProgressState({
             agentId,
             sessionId: admittedSessionId,
@@ -581,6 +594,9 @@ export async function admitChatSend(
       admittedRunAbort.registered
     ) {
       interruptedActiveRun = preparedInterrupt.interrupt();
+    }
+    if (p.queueMode === "interrupt" || !replyTargets?.target) {
+      handler?.takeSessionInterventionDecision?.()?.();
     }
   } catch (err) {
     const pendingReservationAtFailure = reservation.clear();
@@ -731,6 +747,7 @@ export async function admitChatSend(
     ok: true as const,
     value: {
       activeRunAbort: admittedRunAbort,
+      remotePlacement,
       operatorAuthority: capturedOperator.authority,
       armOperatorRunCancellation: capturedOperator.armCancellation,
       retireOperatorRunCancellation: capturedOperator.retireCancellation,

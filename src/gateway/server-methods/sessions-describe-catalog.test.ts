@@ -21,6 +21,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareAgentRequestPreflight } from "../agent-turn/agent-request-preflight.js";
 import { registerAgentTurnSourceAdmission } from "../agent-turn/agent-turn-source-admission.js";
 import { registerChatAbortController } from "../chat-abort.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { createSessionGoalFixture } from "../session-goal.test-support.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
@@ -229,14 +230,11 @@ it.each(["replacement", "draft", "failure"] as const)(
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const config = await seedSessions();
       if (change === "draft") {
-        config.gateway = {
-          roles: {
-            default: "reader",
-            definitions: {
-              reader: { agents: "*", scopes: ["operator.read"], sessions: { others: "view" } },
-            },
-          },
-        };
+        config.gateway = gatewayWithRole("reader", {
+          agents: "*",
+          scopes: ["operator.read"],
+          sessions: { others: "view" },
+        });
         await upsertSessionEntryCore(scope, {
           createdActor: {
             type: "human",

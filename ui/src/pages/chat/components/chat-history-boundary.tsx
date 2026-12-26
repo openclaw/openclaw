@@ -14,6 +14,7 @@ export type ChatHistoryBoundaryProps = {
 };
 
 export const CHAT_HISTORY_BOUNDARY_HEIGHT_PX = 44;
+export const CHAT_CONTEXT_BOUNDARY_HEIGHT_PX = 56;
 
 export function ChatHistoryBoundary(
   props: ChatHistoryBoundaryProps & { bindAction?: (button: HTMLButtonElement) => () => void },

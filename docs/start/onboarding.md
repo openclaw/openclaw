@@ -39,8 +39,8 @@ openclaw onboard
 On a fresh install, **Quick start** detects available AI access, waits for you
 to choose a connection, verifies it with a real completion, asks whether to keep
 OpenClaw running in the background, and opens the web dashboard. **Custom
-setup** keeps the full guided flow. `openclaw setup` runs the same flow
-([Setup](/cli/setup) covers the `--baseline` config-only variant).
+setup** keeps the full guided flow. On a fresh system, `openclaw setup` runs the
+same flow; see [Setup](/cli/setup).
 
 <Info>
 On a fresh install, run `npx openclaw@latest` and choose **Quick start** for the
@@ -48,22 +48,10 @@ browser dashboard. Reopen it later with `openclaw dashboard`.
 Docs: [Dashboard](/web/dashboard).
 </Info>
 
-Detected connections and supported providers share one picker. Failure or
-cancellation never selects another provider automatically. In local onboarding,
-**Skip for now** prepares the agent's workspace and local Gateway configuration,
-then exits without starting either. Interrupted baseline setup resumes on the
-next run. The **Local setup** summary confirms workspace and Gateway
-configuration, not a working AI connection; **Inference ready** appears only
-after the selected connection passes verification.
-
 Run the classic wizard with `openclaw onboard --classic` for detailed
 model/auth, remote Gateway, channel pairing, daemon, skill, or import setup.
 `--install-daemon` also selects the classic flow and installs the background
-service in one step. The guided picker does not open the classic wizard.
-`openclaw onboard --modern` is a compatibility alias for
-[OpenClaw](/cli/openclaw) with the same inference gate as `openclaw setup`:
-verified inference starts the assistant, and an interactive failure returns to
-guided inference setup.
+service in one step.
 
 After inference passes, configure the rest in the OpenClaw chat:
 
@@ -79,8 +67,8 @@ After inference passes, configure the rest in the OpenClaw chat:
 | `import memory`                     | Copies detected local memory into the default agent workspace. Does not change config, credentials, or skills. |
 
 Remote Gateway mode is an onboarding or `openclaw configure` choice, not a chat
-wizard. To change the model provider or its authentication, exit OpenClaw and
-run `openclaw onboard`. For other settings later:
+wizard. To change the model provider or its sign-in, exit OpenClaw and run
+`openclaw onboard`. For other settings later:
 
 ```bash
 openclaw configure
@@ -94,42 +82,35 @@ openclaw agents add <name>
 
 ### Guided default
 
-Fresh local interactive onboarding offers **Quick start** and **Custom setup**
-after a one-line pointer to the [security guide](/gateway/security). Quick start
-records the security acknowledgment; Custom setup shows the full security note
-and asks for confirmation. Quick start uses full access, leaves telemetry
-consent unset, and skips memory import and app recommendations. Custom setup
-keeps the telemetry choice, access mode, and optional setup prompts. Both lanes
-require an explicit provider choice before a live completion or any provider
-installation, model selection, or credential write.
+**Quick start** records the security acknowledgment, uses full access, leaves
+telemetry consent unset, and skips memory import and app recommendations.
+**Custom setup** asks you to confirm the security notice and choose telemetry
+and access settings.
+
+For recommendations on macOS, the CLI can search ClawHub by app name and send
+names and available bundle IDs to your configured model. To opt out, set
+`wizard.appRecommendations` to `false`.
 
 Quick start follows this path:
 
-1. Choose **Quick start** after the one-line security pointer.
+1. Choose **Quick start** after the [security guide](/gateway/security) link.
 2. OpenClaw detects configured models, API-key environment variables, supported
    local AI CLIs, and tool-capable models already loaded in reachable Ollama or
-   LM Studio servers on the Gateway host. Detection never downloads a model. Pi
-   and OpenCode installs may be listed for context when they cannot serve as
-   the inference route. Gemini CLI and Antigravity are not offered as detected
-   routes.
+   LM Studio servers on the Gateway host. It never downloads a model. Gemini CLI
+   and Antigravity are not detected.
 3. Choose a detected connection or a supported provider. Only that connection is
    tested with a real completion. If it fails, retry, select another provider,
-   or skip. You can retry a saved sign-in without signing in again, and keep the
-   suggested model ID or enter another ID from the same provider. The default
-   model changes only after a reply passes verification.
-4. Choose **More…** to search every provider group, including installable
-   official plugins. Each provider's regions, plans, and browser, device,
-   API-key, or token methods appear in a second menu. Plugin installation
-   requires its capability review first. For an unlisted endpoint, choose
+   or skip. The default model changes only after a reply passes verification.
+4. Choose **More…** to search every provider, including installable official
+   plugins. For an unlisted endpoint, choose
    **Custom Provider** (see [Custom or unlisted providers](#custom-or-unlisted-providers)).
-   **Skip for now** prepares the local baseline and exits without starting the
-   Gateway or AI chat.
+   **Skip for now** prepares the workspace and local Gateway settings and exits
+   without starting the Gateway or AI chat.
 5. Answer **Keep OpenClaw running in the background?** (default yes). Yes
    installs the background service so the Gateway keeps running after the
    terminal closes. No starts the Gateway in the foreground: **Ctrl+C** stops
    it, config persists, and `openclaw gateway install` enables background
-   operation later. Hosts where OpenClaw can't manage the service skip the
-   question. From `npx`, `pnpm dlx`, or another temporary copy, Yes first
+   operation later. From `npx`, `pnpm dlx`, or another temporary copy, Yes first
    installs the same OpenClaw version into the state directory; this needs npm
    and network access. If the service fails to start, setup reports why and
    continues in setup chat.
@@ -144,8 +125,7 @@ Quick start is not offered for configured installs, remote Gateway chat setup,
 non-interactive runs, or runs with `--skip-ui` or `--tui`.
 
 On a configured installation, onboarding offers the current default model
-first. Select it for a verification and repair pass. A failed check never
-replaces the configured model; onboarding waits for your next choice.
+first. Select it to verify and repair it. A failed check never replaces it.
 
 ### Choose one agent or a team
 
@@ -171,11 +151,9 @@ openclaw onboard --team
 openclaw onboard --non-interactive --team --accept-risk
 ```
 
-The usual non-interactive provider and Gateway options still apply. Onboarding
-sets `agents.defaults.systemAgent.agentId` to the coordinator only when no
-owner is configured; an existing owner is kept and reported. A team does not
-add a default agent or change global delegation or tool policy. Address it with
-an explicit target:
+Onboarding sets `agents.defaults.systemAgent.agentId` to the coordinator only
+when none is configured. A team does not add a default agent, so name the agent
+you want:
 
 ```bash
 openclaw agent --agent coordinator --message "Research a topic and prepare a draft."
@@ -190,9 +168,8 @@ and [`agents team create`](/cli/agents#agents-team-create).
 
 After a local AI connection is verified, guided onboarding and the classic
 wizard offer a skippable memory embedding step. Choose a cloud provider or a
-local Ollama/LM Studio server; OpenClaw verifies a synthetic embedding before
-saving and sends no memory files. Existing OAuth access is tested, not assumed.
-Skipping does not disable memory or change an existing selection. Return later
+local Ollama/LM Studio server; OpenClaw tests it before saving and sends no
+memory files. Skipping does not disable memory. Return later
 with `openclaw configure --section memory`. See
 [Memory configuration](/reference/memory-config).
 
@@ -226,9 +203,8 @@ depends on the installation:
   source path. Use Back to return to **Setup mode** before an import begins.
 
 `--flow quickstart` or `--flow manual` (alias `advanced`) skips the prompt.
-`--flow import` runs a detected migration (for example Hermes) instead of fresh
-setup; see [Migrate](/cli/migrate) and [Migrating from Hermes](/install/migrating-hermes).
-Import flags select the import flow directly.
+`--flow import` runs a detected migration; see [Migrate](/cli/migrate) and
+[Migrating from Hermes](/install/migrating-hermes).
 
 <Tabs>
   <Tab title="QuickStart (defaults)">
@@ -236,8 +212,8 @@ Import flags select the import flow directly.
     - Workspace default (or existing workspace)
     - Gateway port **18789**
     - Gateway auth **Token** (auto-generated, even on loopback)
-    - Tool policy: `tools.profile: "full"` when no profile is configured; explicit profiles and other policies are preserved. Execution permissions remain separate. See [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
-    - DM sessions: an explicit `session.dmScope` is kept; otherwise it stays unset, so the `"main"` default keeps all direct messages in the agent's main session. For shared or multi-user inboxes, use `"per-channel-peer"`; `openclaw security audit` recommends isolation when it detects multi-user DM traffic. Details: [CLI setup reference](/start/wizard-cli-reference#outputs-and-internals)
+    - Tool policy: `tools.profile: "full"` when no profile is configured. This does not grant execution permissions. See [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
+    - DM sessions: all direct messages share the agent's main session unless you set `session.dmScope`. If several people message the agent, use `"per-channel-peer"`.
     - Tailscale exposure **Off**
     - Telegram and WhatsApp DMs default to **allowlist**: Telegram asks for a numeric Telegram user ID, WhatsApp asks for a phone number
 
@@ -267,23 +243,15 @@ Local mode (default) walks through these steps:
      expired or cannot renew (as `openclaw models status` reports), it is
      marked **sign-in expired** and its sign-in methods come first.
    - Fresh OpenAI API-key and ChatGPT/Codex setup default to
-     `openai/gpt-6-astra`. The bare direct-API `openai/gpt-5.6` alias resolves
-     to Sol. Re-running setup keeps an existing explicit model, including
-     `openai/gpt-5.5`. Select `openai/gpt-5.5` explicitly if the account does
-     not expose GPT-5.6.
+     `openai/gpt-6-astra`. Re-running setup keeps an existing model.
    - If this agent will run tools or process webhook/hook content, prefer the
      strongest latest-generation model and keep tool policy strict; weaker or
      older tiers are easier to prompt-inject.
    - For non-interactive runs, `--secret-input-mode ref` stores new credentials
-     as env-backed refs; set the provider env var when adding a credential.
-     Existing resolvable named profiles and their `env`, `file`, `exec`, or
-     `store` refs are reused without a new credential write. Plaintext is not
-     migrated; see [Secrets management](/gateway/secrets). Interactive secret
-     reference mode can point at an environment variable or a configured
-     provider ref (`file` or `exec`), with a preflight check before saving.
-   - An optional live completion test follows. A failure can return to
-     model/auth setup once or be ignored. Ignoring it does not unlock
-     OpenClaw; conversational setup still requires a passing inference check.
+     as env-backed refs; set the provider env var first. Existing plaintext is
+     not migrated. See [Secrets management](/gateway/secrets).
+   - An optional live completion test follows. You can ignore a failure, but
+     setup in the OpenClaw chat needs a passing test.
 3. **Gateway** - port, bind address, secret storage, and Tailscale exposure.
    Token mode with a generated Gateway secret is the default. Existing
    password-mode configs are kept; `--gateway-auth password` or
@@ -293,9 +261,8 @@ Local mode (default) walks through these steps:
 4. **Channels** - built-in and official plugin chat channels, including
    Discord, Feishu, Google Chat, iMessage, Mattermost, Microsoft Teams,
    QQ Bot, Signal, Slack, Telegram, WhatsApp, and more. When no command owner
-   exists, channel setup offers an operator-account step for `/update` and other
-   administration: enter and confirm your own user ID, or skip. This works in
-   servers and groups without DM pairing and does not change chat allowlists.
+   exists, channel setup asks for your own user ID so you can run `/update` and
+   other administration commands. You can skip this.
    See [command owner setup](/channels/pairing#set-up-an-owner-without-dm-pairing).
 5. **Web search** - an optional provider: Brave, DuckDuckGo, Exa, Firecrawl,
    Gemini, Grok, Kimi, MiniMax Search, Ollama Web Search, Perplexity, SearXNG,
@@ -305,24 +272,17 @@ Local mode (default) walks through these steps:
 6. **Skills** - installs recommended skills and their optional dependencies.
 7. **Daemon** - installs a LaunchAgent (macOS), a systemd user unit
    (Linux/WSL2), or a native Windows Scheduled Task with a per-user
-   Startup-folder fallback. If token auth is required and `gateway.auth.token`
-   is SecretRef-managed, install validates it but does not write the resolved
-   token into service environment metadata; an unresolved SecretRef blocks
-   install with guidance. If both `gateway.auth.token` and
-   `gateway.auth.password` are set while `gateway.auth.mode` is unset, install
-   is blocked until you set the mode.
-8. **Health check** - waits for the Gateway that onboarding started and checks
-   that it is reachable. If onboarding did not start one, it checks current
-   reachability and explains how to start a Gateway.
+   Startup-folder fallback. Install stops if `gateway.auth.token` is a SecretRef
+   that cannot be resolved, or if both `gateway.auth.token` and
+   `gateway.auth.password` are set without `gateway.auth.mode`.
+8. **Health check** - checks that the Gateway is reachable, or explains how to
+   start one.
 
 <Note>
 Re-running onboarding does **not** wipe anything unless you pass `--reset`.
-Reset is a command flag, not a **Setup mode** choice. It defaults to config,
-credentials, and sessions; `--reset-scope full` also removes the workspace.
-The command validates TTY availability and CLI options before moving state to
-Trash; non-interactive setup also requires `--accept-risk`. Interactive classic
-setup resets before its risk acknowledgement, and declining that prompt does
-not undo the reset. `--flow import`, `--import-from`, `--import-source`, and
+Reset moves config, credentials, and sessions to Trash; `--reset-scope full` also
+removes the workspace. The reset runs before the risk prompt, and declining that
+prompt does not undo it. `--flow import`, `--import-from`, `--import-source`, and
 `--import-secrets` cannot be combined with `--reset`.
 Without `--reset`, an invalid config or legacy keys make onboarding ask you to
 run `openclaw doctor` first.
@@ -364,11 +324,9 @@ The welcome screen introduces OpenClaw and asks where it runs:
 
 If you already have a model configured, OpenClaw keeps it. To connect to a
 Gateway on another computer, select **On another computer** before continuing.
-Existing configurations and saved connections keep their settings; setup does
-not switch to a discovered Gateway automatically. Nix mode and background-only
-launches skip first-run setup. If you close setup early, reopen it from the app
-menu. If runtime preparation, Gateway startup, authentication, or dashboard
-loading fails, setup opens at that step with the error visible.
+Nix mode and background-only launches skip first-run setup. If you close setup
+early, reopen it from the app menu. If a step fails, setup opens at that step and
+shows the error.
 
 ### macOS prompts
 
@@ -419,19 +377,13 @@ separate trust boundaries and limit tool access; see [Security](/gateway/securit
 Use a strong modern model and strict tool policy or sandboxing when enabling
 hooks, webhooks, or other untrusted content feeds.
 
-Local setup sets `tools.profile: "full"` only if no profile is set. Existing
-profiles and tool policies stay unchanged. Setup ends with a `Tool profile:`
-line that names the profile, where it is set, what it allows, other tool
-settings that change it, and how to add a tool. A full tool profile does not
-grant execution permissions. See [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
-These rules apply to automatic setup too.
+Local setup sets `tools.profile: "full"` only if no profile is set. A full tool
+profile does not grant execution permissions. See [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
 
 - **On this Mac** (default): choose **Next** to set up authentication, save
   credentials on this Mac, and prepare the runtime.
 - **On another computer:** connect to a Gateway that already has credentials
-  on its host. The app does not configure local authentication. Its remote token
-  field saves the connection token and keeps an existing
-  `gateway.remote.token` SecretRef until you replace it.
+  on its host, using its token.
 - **Set up later:** leave the app unconfigured.
 
 <Frame>
@@ -452,9 +404,7 @@ any local process connect; use it only on a fully trusted machine.
 <a id="cli" />
 **Getting things ready** shows each step while the app prepares its runtime
 and starts the Gateway. If a step fails, the error stays on this page and you
-can choose **Try again**. Connecting to an independently managed Gateway skips
-installation without taking over its CLI or service. See
-[Gateway on macOS](/platforms/mac/bundled-gateway#automatic-setup).
+can choose **Try again**. See [Gateway on macOS](/platforms/mac/bundled-gateway#automatic-setup).
 
 macOS may offer to install Command Line Tools when OpenClaw initializes Git in
 a new workspace. Git is optional; setup continues without it.
@@ -482,15 +432,10 @@ On a fresh setup, verifying a primary model opens **🦞 Welcome to OpenClaw**, 
 saved conversation with Molty, your default agent, with the lobster avatar
 unless you named it during setup. Your configured model introduces itself; you
 don't need to type first. With a local Gateway, the welcome can show up to three
-optional plugin cards: OpenClaw compares the names of apps on the Gateway's Mac
-with OpenClaw-published document, productivity, inbox, and scheduling plugins in
-the public ClawHub catalog and shows the most downloaded matches. The comparison
-runs locally; it does not send your app list to ClawHub or the model, install a
-plugin, or sign in to an app. With no matches, the welcome shows general
-examples. A utility-only model cannot run the agent, so **Ask OpenClaw** opens
-to help you add one. If you already had a model configured, the normal
-dashboard opens instead. If the chat window cannot open, your setup is still
-saved; click the OpenClaw menu bar icon to continue.
+optional plugin cards that match apps on the Gateway's Mac. This comparison runs
+locally and does not send your app list to ClawHub or the model. If the chat
+window cannot open, your setup is still saved; click the OpenClaw menu bar icon
+to continue.
 
 Optional features later:
 
@@ -525,15 +470,13 @@ If no model is configured, automatic setup checks these sources in order:
 
 It tries at most four detected connections and saves the first model that
 passes a live completion test. Apple Foundation Models is a utility option,
-never the primary model. If Codex detection or runtime inspection fails, setup
-shows the error and stops instead of selecting a local model; a missing Codex
-executable or login lets the remaining sources be tried.
+never the primary model.
 
 If none works, setup installs or enables the official Codex plugin, then reuses
-a Codex login or offers ChatGPT sign-in. This is the only plugin capability
-approval automatic setup grants. If a connection failed for a reason other than
-credentials, setup shows **Couldn’t connect your AI** with the failed attempts
-instead of a sign-in prompt.
+a Codex login or offers ChatGPT sign-in. This is the only plugin that automatic
+setup approves for you. If a connection failed for a reason
+other than credentials, setup shows **Couldn’t connect your AI** with the failed
+attempts.
 
 Gemini CLI and Antigravity are not detected setup routes. Use a Gemini API key
 or Vertex AI. The optional Gemini CLI runtime requires a Gemini API key profile.
@@ -593,31 +536,22 @@ openclaw onboard --auth-choice custom-api-key
 Then refresh detection in the app. The Mac does not collect the remote host's secret.
 </Accordion>
 <Accordion title="Plugin approval and replacing a sign-in">
-When a connection needs a runtime plugin, review its source, capabilities, and
-integrity (when available), then confirm installation or activation. This also
-applies to verified first-party packages in manual setup.
+When a connection needs a runtime plugin, review its source and capabilities,
+then confirm. If you decline, setup stops the attempt. Retry the saved sign-in in
+**Models**.
 
-Declining stops the attempt without choosing another route. If confirmation
-fails, retry the saved sign-in in **Models**; your credential and any plugins
-installed for that attempt are kept.
-
-A replacement sign-in becomes active only after verification and your acceptance
-of **Activate this saved sign-in?** Declining keeps your current connection and
-the saved replacement. If connection settings changed during verification,
-review them and retry.
+A replacement sign-in becomes active only after it passes the test and you accept
+**Activate this saved sign-in?** If you decline, your current connection stays.
 </Accordion>
 </AccordionGroup>
 
 #### If AI setup stalls
 
-- **An earlier attempt may still be running:** choose **Check again** to check
-  its status without starting another activation. Wait for it to finish before
-  replacing the connection.
-- **The wait ends without a confirmed result:** setup returns to connection
-  choices with the error visible. Retry that connection or choose another;
-  it does not retry detected credentials automatically.
+- **An earlier attempt may still be running:** choose **Check again** and wait
+  for it to finish.
+- **The wait ends without a result:** retry that connection or choose another.
 - **You want to cancel:** choose **Cancel** and wait for confirmation. If the
-  sheet says setup may still be running, retry **Cancel**.
+  sheet says setup may still be running, choose **Cancel** again.
 
 ## Linux app onboarding
 
@@ -628,10 +562,8 @@ service. Remote setup connects to a discovered Gateway, a Gateway URL, or a
 Gateway reached through an SSH tunnel, with token or password authentication.
 
 Models checks existing provider access and offers sign-in or API-key entry.
-The selected Gateway verifies a real model response before guided onboarding
-begins; an already configured Gateway opens the normal agent UI instead. After
-a restart, a known model is verified without repeating activation; an unknown
-result needs **Verify & use selected model**. See
+Guided onboarding starts after a real model response; an already configured
+Gateway opens the normal agent UI instead. See
 [First-run setup](/platforms/linux#first-run-setup) and
 [Remote access](/gateway/remote).
 
@@ -644,18 +576,11 @@ Gateway host, choose **Custom Provider** (under **More…** when shown), and ent
 - Base URL and API key (API key is optional if the endpoint does not require one)
 - Model ID and optional model alias
 
-Each custom endpoint gets its own endpoint ID. Setup verifies a real model reply
-before saving the provider and activating its model; a failed or cancelled
-check keeps the previous configuration. The classic wizard has the same
-custom-provider setup.
-
-A refused connection, unknown hostname, server error, rate limit, or overload
-response is reported after the first attempt. Fix the server, URL, or network
-settings on the Gateway host, or wait for the provider to recover, then retry.
-The dialog shows how long the check has been waiting, and you can cancel at any
-time without changing your configuration. Remote APIs fail the check after 30
-seconds; local model servers, CLI runtimes, and native harnesses get up to 90
-seconds to start or load a model.
+Setup verifies a real model reply before saving the provider. A failed or
+cancelled check keeps the previous configuration. If the check fails, fix the
+server, URL, or network settings on the Gateway host, then retry. Remote APIs get
+30 seconds to answer; local model servers, CLI runtimes, and native harnesses get
+up to 90 seconds.
 
 ## Related
 

@@ -8,6 +8,7 @@ import {
   SqliteWorkerError,
 } from "../../infra/sqlite-worker-contract.js";
 import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
+import { expectCallCount, expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import type { WorkerInferenceExecutor } from "./connection-identity.js";
 import { createWorkerInferenceManager } from "./inference.js";
 import {
@@ -296,9 +297,7 @@ describe("worker inference manager", () => {
             },
           }),
         ).rejects.toBe(failure);
-        expect(begin).not.toHaveBeenCalled();
-        expect(complete).not.toHaveBeenCalled();
-        expect(execute).not.toHaveBeenCalled();
+        expectNoCalls(begin, complete, execute);
         expect(sink.frames).toEqual([]);
         expect(instance.hasSession(REQUEST.sessionId)).toBe(false);
         await expect(
@@ -356,8 +355,7 @@ describe("worker inference manager", () => {
       drain.release();
       await expect(instance.stop()).rejects.toBe(failure);
       expect(begin).toHaveBeenCalledOnce();
-      expect(complete).not.toHaveBeenCalled();
-      expect(execute).not.toHaveBeenCalled();
+      expectNoCalls(complete, execute);
     },
   );
 
@@ -612,14 +610,12 @@ describe("worker inference manager", () => {
         successorDrain.start();
         await expect(successorDrain.drained).resolves.toBeUndefined();
         successorDrain.release();
-        expect(begin).toHaveBeenCalledTimes(2);
-        expect(complete).toHaveBeenCalledTimes(2);
+        expectCallCount(2, begin, complete);
         expect(await start(instance, { sink: retry.sink })).toEqual({
           ok: false,
           reason: "provider-error",
         });
-        expect(begin).toHaveBeenCalledTimes(2);
-        expect(complete).toHaveBeenCalledTimes(2);
+        expectCallCount(2, begin, complete);
         await expect(instance.stop()).rejects.toBe(failure);
       } else {
         if (!retried.ok) {
