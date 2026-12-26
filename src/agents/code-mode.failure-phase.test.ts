@@ -15,12 +15,10 @@ import {
   expectFailure,
   expectCompleted,
   expectCodeModeSharedBudget,
-  mcpTool,
   pluginToolWithExecute,
   resetCodeModeTestState,
   testing,
 } from "./code-mode.test-support.js";
-import { projectMcpCallToolResult } from "./mcp-content.js";
 import { createAgentRunDirectAbortError } from "./run-termination.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
@@ -84,18 +82,6 @@ it("warns on tool rejections but logs projection and session-store replay failur
     }),
   );
   addClientToolsToToolCatalog({ enabled: true, ...ctx, tools: [raw, wrapped] });
-  const mcpError = { content: [{ type: "text" as const, text: "fixture failed" }], isError: true };
-  const { run: runMcp } = createCatalogCodeModeHarness(
-    [
-      mcpTool({
-        name: "docs__failed",
-        serverName: "docs",
-        toolName: "failed",
-        execute: async () => projectMcpCallToolResult(mcpError),
-      }),
-    ],
-    { codeMode: { executor: "node" } },
-  );
   const manager = SessionManager.inMemory();
   await manager.appendCustomEntryAsync("openclaw.code-mode-store", {
     set: { key: "x".repeat(256 * 1024) },
@@ -110,16 +96,12 @@ it("warns on tool rejections but logs projection and session-store replay failur
     expectFailure(await run("await raw_failure({});", "client"), "bridge");
     expect(raw.execute).toHaveBeenCalledOnce();
     expectFailure(await run("await wrapped_failure();", "wrapped"), "bridge");
-    expectCompleted(await runMcp("return await MCP.docs.failed({});", "mcp-result"), mcpError);
-    const returned = { ...mcpError, details: { error: "fixture failed" } };
-    vi.mocked(raw.execute).mockResolvedValueOnce(returned);
-    expectCompleted(await run("return await raw_failure({});", "native-result"), returned.details);
     const blocked = markToolExecutionRefused(
-      { ...returned },
+      { content: [], isError: true, details: { error: "fixture failed" } },
       { kind: "blocked", reason: "policy fixture" },
     );
     vi.mocked(raw.execute).mockResolvedValueOnce(blocked);
-    expectCompleted(await run("return await raw_failure({});", "policy"), returned.details);
+    expectCompleted(await run("return await raw_failure({});", "policy"), blocked.details);
     const cycle: Record<string, unknown> = {};
     cycle.self = cycle;
     vi.mocked(raw.execute).mockResolvedValueOnce({ content: [], details: cycle });
@@ -145,8 +127,6 @@ it("warns on tool rejections but logs projection and session-store replay failur
       ["tool", "tool_error", "WARN"],
       ["client", "tool_error", "WARN"],
       ["wrapped", "tool_error", "WARN"],
-      ["mcp-result", "tool_error", "WARN"],
-      ["native-result", "tool_error", "WARN"],
       ["projection", "bridge_error", "ERROR"],
       ["replay", "bridge_error", "ERROR"],
     ]);

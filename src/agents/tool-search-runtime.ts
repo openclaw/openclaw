@@ -572,7 +572,6 @@ export class ToolSearchRuntime {
     const parentToolCallId = options?.parentToolCallId ?? toolCallId;
     let excludeNetworkContent = false;
     let toolExecuting = false;
-    let returnedToolError = false;
     // Reuse only this call's accepted snapshot; outer schema validation must still run.
     let acceptedSnapshot: AgentToolResult<unknown> | undefined;
     let frameDelivery: ComputerFrameDelivery | undefined;
@@ -617,12 +616,6 @@ export class ToolSearchRuntime {
         // objects with it, and middleware may mutate by reference.
         const guestBefore =
           entry.source === "mcp" ? peekMcpCodeModeGuestResult(rawResult) : undefined;
-        returnedToolError =
-          !refusal &&
-          (("isError" in rawResult && rawResult.isError === true) ||
-            ((entry.mcp?.operation ?? "tool") === "tool" &&
-              isRecord(guestBefore) &&
-              guestBefore.isError === true));
         const update = await this.applyToolResultMiddleware({
           ...middlewareEvent,
           result: candidate,
@@ -768,9 +761,6 @@ export class ToolSearchRuntime {
         }
       } else {
         frameDelivery?.(parentToolCallId, acceptedResult.content);
-      }
-      if (returnedToolError && !readToolExecutionRefusal(acceptedResult)) {
-        options.onToolError?.(new Error("Tool returned an error result."));
       }
       return {
         tool: compactToolSearchCatalogEntry(entry),

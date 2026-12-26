@@ -234,18 +234,6 @@ export async function runBridgeRequest(params: {
   const onToolError = (error: unknown) => {
     rejection = { error };
   };
-  const failureContext = () => ({
-    sessionId: params.ctx.sessionId,
-    sessionKey: params.ctx.sessionKey,
-    runId: params.ctx.runId,
-    toolCallId: params.parentToolCallId,
-    codeModeRunId: params.activeRunId,
-    workerId: params.workerId,
-    failurePhase: "bridge",
-    bridgeDispatchStarted: true,
-    bridgeRequestId: params.request.id,
-    bridgeMethod: params.request.method,
-  });
   const catalogBinding = (callableName: unknown, operation: "describe" | "catalog") => {
     if (typeof callableName !== "string") {
       throw new ToolInputError(`${operation} callable name must be a string.`);
@@ -532,16 +520,12 @@ export async function runBridgeRequest(params: {
             typeof detail === "string"
               ? detail
               : result.content.find((part) => part.type === "text")?.text;
-          const error = new Error(
+          throw new Error(
             `Installed skill request failed: ${truncateUtf16Safe(
               redactToolPayloadText(message || "missing structured result details"),
               1_024,
             )}`,
           );
-          if (rejection && isRecord(result) && result.isError === true) {
-            onToolError(error);
-          }
-          throw error;
         }
         if (params.request.method === "skillsRead") {
           const { name, location, locationNote, relativePath, content } = result.details;
@@ -574,9 +558,6 @@ export async function runBridgeRequest(params: {
       }
     }
     params.reply.settle(true, value);
-    if (rejection && !params.signal?.aborted) {
-      logCodeModeFailure(rejection.error, { ...failureContext(), failureCode: "tool_error" });
-    }
   } catch (error) {
     if (error instanceof McpNamespaceSchemaInputError) {
       params.runtime.observeNetworkContent(params.parentToolCallId);
@@ -601,8 +582,17 @@ export async function runBridgeRequest(params: {
       !params.signal?.aborted;
     logCodeModeFailure(error, {
       stoppedByOwner: isErrorFromAgentRunStop(error, params.signal),
-      ...failureContext(),
+      sessionId: params.ctx.sessionId,
+      sessionKey: params.ctx.sessionKey,
+      runId: params.ctx.runId,
+      toolCallId: params.parentToolCallId,
+      codeModeRunId: params.activeRunId,
+      workerId: params.workerId,
+      failurePhase: "bridge",
       failureCode: code === "tool_error" && !toolFailure ? "bridge_error" : code,
+      bridgeDispatchStarted: true,
+      bridgeRequestId: params.request.id,
+      bridgeMethod: params.request.method,
       ...(calledName && (code === "input_contract" || code === "invalid_input")
         ? { callableName: calledName.slice(0, 80), ...contract?.input }
         : {}),

@@ -123,8 +123,7 @@ Guest exceptions, rejected input, inner-tool runtime failures, and admitted gues
 are logged at warning level under `agents/code-mode`. Worker startup/crash failures, bridge
 infrastructure failures, and output-contract violations remain errors. A bridge
 rejection is logged once at its host boundary, including when the guest catches
-it; an uncaught rejection does not add a second projected error record. Tools that
-return `isError: true` can also log a warning without rejecting the guest call.
+it; an uncaught rejection does not add a second projected error record.
 The server record includes a bounded error category and failure kind, without
 message or tool content. When a catalog tool rejects input, the warning names
 its callable. Schema rejections also report why validation failed and the
