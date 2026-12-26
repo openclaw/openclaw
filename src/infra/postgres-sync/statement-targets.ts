@@ -20,9 +20,11 @@ export function traceStatementTargets(sql: string, limit: number) {
     if (
       raw === "'" ||
       raw === '"' ||
-      (raw.startsWith("'") && (previous.endsWith("'") || raw.includes("\\"))) ||
-      (previous === "U" && raw === "&" && sql[tokens.lastIndex] === '"')
+      (raw.startsWith("'") && (previous.endsWith("'") || raw.includes("\\")))
     ) {
+      return undefined;
+    }
+    if (previous === "U" && raw === "&" && sql[tokens.lastIndex] === '"') {
       collectionsKnown = false;
     }
     if (raw.startsWith("--")) {

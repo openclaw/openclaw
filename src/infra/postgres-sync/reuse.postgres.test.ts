@@ -485,6 +485,12 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     const db = open(connection!, schema, { store: "agent" });
     exec(db, "CREATE TEMP TABLE session_nodes (id integer); SET standard_conforming_strings = off");
     const { batch } = traced(() => {
+      expect(() =>
+        exec(
+          db,
+          "WITH input AS (SELECT E'prefix'\n'\\') UPDATE -- suffix' AS label)\nINSERT INTO session_nodes SELECT 1 / 0 FROM input",
+        ),
+      ).toThrow(/division by zero/);
       exec(db, "SELECT 'prefix\\' FROM session_nodes -- suffix'");
       expect(() =>
         exec(
@@ -500,6 +506,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
         collection,
       ]),
     ).toEqual([
+      ["OTHER", "error", undefined],
       ["SELECT", "ok", undefined],
       ["INSERT", "error", undefined],
     ]);
