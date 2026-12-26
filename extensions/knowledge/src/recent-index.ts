@@ -127,7 +127,10 @@ class RecentRecords {
   // Checked before a record counts against the limits, so imported old claims cannot use them up.
   isOldClaim(id: string): boolean {
     const record = this.read(id)?.record;
-    return record?.kind === "claim" && !isRecent(record, Date.parse(this.at));
+    return record !== undefined && this.isOld(record);
+  }
+  private isOld({ kind, metadata }: LoadedRecord): boolean {
+    return kind === "claim" && !isRecent(metadata.recorded_at, Date.parse(this.at));
   }
   private find(id: string): LoadedRecord | undefined {
     if (this.present.has(id)) {
@@ -227,6 +230,7 @@ class RecentRecords {
     return label &&
       label.kind === record.kind &&
       listable(label) &&
+      !this.isOld(label) &&
       this.hasEvidence(label) &&
       this.supported(label)
       ? { record, label }
@@ -344,13 +348,25 @@ export function readRecentIndex(
       }
     }
   };
+  let skipped = false;
   for (const id of new Set(rows.map((row) => row.id))) {
     if ((pages.size >= MAX_PAGES && claims.size >= MAX_CLAIMS) || records.full) {
       break;
     }
-    if (!records.isOldClaim(id)) {
+    if (records.isOldClaim(id)) {
+      skipped = true;
+    } else {
       add(id);
     }
+  }
+  // Old claims filled the window, so a recent claim may lie behind it.
+  if (
+    skipped &&
+    claims.size < MAX_CLAIMS &&
+    newest.length === HISTORY_ROWS &&
+    isRecent(rows.at(-1)!.at, asOf)
+  ) {
+    throw new ScanRequired();
   }
   if (!pages.size && !claims.size) {
     throw new ScanRequired();

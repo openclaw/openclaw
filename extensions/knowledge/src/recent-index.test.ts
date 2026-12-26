@@ -575,11 +575,11 @@ it("lists only claims recorded in the last 14 days, whatever number of old ones 
   const text = "The ferry leaves at nine.";
   const { id, raw } = await claim(f, text);
   const day = 86_400_000;
-  const copy = (name: string, title: string, age: number) =>
+  const copy = (name: string, title: string, age: number, copyId: string = randomUUID()) =>
     writeFile(
       path.join(f.root, "private", "claims", `${name}.md`),
       raw!
-        .replaceAll(id, randomUUID())
+        .replaceAll(id, copyId)
         .replaceAll(text, title)
         .replace(
           /^(\s*"?recorded_at"?:\s*)"?[^",\n]+"?/mu,
@@ -597,6 +597,30 @@ it("lists only claims recorded in the last 14 days, whatever number of old ones 
   expect(index).toContain(`- fact: ${text}`);
   expect(index).toContain("- fact: Recorded thirteen days ago");
   expect(index).not.toContain("Imported old claim");
+
+  // An open chat keeps the revision of its start, so the date of that revision counts.
+  const corrected = randomUUID();
+  await copy("corrected", "Recorded a year ago", 365, corrected);
+  await search(f);
+  const at = Date.now();
+  await setTimeout(5);
+  await copy("corrected", "Recorded yesterday", 1, corrected);
+  await search(f);
+  const open = await newChat(f, at);
+  expect(open).toContain(RECENT);
+  expect(open).toContain(`- fact: ${text}`);
+  expect(open).not.toContain("Recorded a year ago");
+  expect(await newChat(f)).toContain("- fact: Recorded yesterday");
+
+  // Enough old claims to hide the recent ones from the short read: the scan decides.
+  for (let n = 200; n < 1_200; n++) {
+    await copy(`old-${n}`, `Imported old claim ${n}`, 365);
+  }
+  await search(f);
+  await f.save("Page after the import");
+  const scanned = await newChat(f);
+  expect(scanned).toContain(FULL);
+  expect(scanned).toContain(`- fact: ${text}`);
 });
 
 it("keeps later saves out of an open chat after the clock steps back", async () => {
