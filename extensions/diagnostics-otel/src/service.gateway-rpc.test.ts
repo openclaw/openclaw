@@ -15,6 +15,7 @@ import {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import {
   emitInternalDiagnosticEventForTest,
+  emitDiagnosticEventWithTrustedTraceContext,
   createExporterDiagnosticsForTest,
   runWithDiagnosticTraceContext,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -133,6 +134,14 @@ test("marks only unresolved local parents, not intentional roots", async () => {
   const unrelated = sdk.provider.getTracer("test").startSpan("unrelated");
   onTestFinished(() => unrelated.end());
   await context.with(trace.setSpan(context.active(), unrelated), async () => {
+    emitDiagnosticEventWithTrustedTraceContext({
+      type: "exec.process.completed",
+      target: "host",
+      mode: "child",
+      commandLength: 12,
+      ...completed,
+      trace: createDiagnosticTraceContext(),
+    });
     for (const runTrace of [
       root,
       createChildDiagnosticTraceContext(createDiagnosticTraceContext()),
@@ -144,6 +153,9 @@ test("marks only unresolved local parents, not intentional roots", async () => {
     await waitForDiagnosticEventsDrained();
   });
   const runs = sdk.exporter.getFinishedSpans().filter((span) => span.name === "openclaw.run");
+  const exec = spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.exec")!;
+  expect(exec.parentSpanContext).toBeUndefined();
+  expect(exec.attributes["openclaw.parent_missing"]).toBeUndefined();
   expect(runs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
   expect(runs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([undefined, true]);
 });
