@@ -13,6 +13,10 @@ import { isMainThread } from "node:worker_threads";
 
 const COUNTED = ["splitMediaFromOutput", "findMarkdownCodeRegions", "findMarkdownFileLinkSpans"];
 
+const REQUEST_MS = 60_000;
+let context = "setup";
+let phase = "arguments";
+
 if (process.env.FILE_LINK_PROBE_PORT) {
   if (isMainThread && process.argv.includes("gateway")) {
     await probe(Number(process.env.FILE_LINK_PROBE_PORT));
@@ -22,9 +26,9 @@ if (process.env.FILE_LINK_PROBE_PORT) {
     await main();
   } catch (error) {
     console.error(
-      error.code === "EEXIST"
+      error?.code === "EEXIST" && context === "setup"
         ? "Output already exists. Choose a new directory."
-        : "Benchmark failed. Check the arguments, built checkouts and free loopback ports.",
+        : `Benchmark failed (${context}, phase=${phase}). Check the arguments, built checkouts and free loopback ports.`,
     );
     process.exitCode = 1;
   }
@@ -159,6 +163,20 @@ function round1(value) {
   return Math.round(value * 10) / 10;
 }
 
+async function withDeadline(promise, ms) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Timed out")), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function measure(baseline, candidate, out, root, mode, rounds, warm, portArg, only) {
   const rows = [];
   const exclusive = { flag: "wx", mode: 0o600 };
@@ -273,12 +291,13 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
     );
     res.end(event("message_stop", {}), () => asked && lastByteAt.set(asked[2], performance.now()));
   });
+  phase = "model.listen";
   await new Promise((resolve, reject) => {
     model.once("error", reject);
     model.listen(MODEL, "127.0.0.1", resolve);
   });
 
-  const get = (port, url) =>
+  const get = (port, url, timeoutMs = REQUEST_MS) =>
     new Promise((resolve, reject) => {
       http
         .get(
@@ -287,22 +306,30 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
             port,
             path: url,
             agent: false,
+            signal: AbortSignal.timeout(timeoutMs),
             headers: port === PROBE ? { authorization: probeToken } : undefined,
           },
-          async (res) => {
+          (res) => {
             let body = "";
-            for await (const chunk of res) {
+            res.on("error", reject);
+            res.on("data", (chunk) => {
               body += chunk;
-            }
-            if (port === PROBE && res.statusCode !== 200) {
-              reject(new Error("Probe failed"));
-              return;
-            }
-            resolve({ status: res.statusCode, body });
+            });
+            res.on("end", () => {
+              if (port === PROBE && res.statusCode !== 200) {
+                reject(new Error("Probe failed"));
+                return;
+              }
+              resolve({ status: res.statusCode, body });
+            });
           },
         )
         .on("error", reject);
     });
+  const readProbe = async (url) => {
+    phase = url;
+    return JSON.parse((await get(PROBE, url)).body);
+  };
   const textOf = (message) =>
     typeof message?.content === "string"
       ? message.content
@@ -310,8 +337,8 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
           .filter((b) => b.type === "text")
           .map((b) => b.text)
           .join("");
-  const attachmentsOf = (message) =>
-    (Array.isArray(message?.content) ? message.content : [])
+  const attachmentsOf = (content) =>
+    (Array.isArray(content) ? content : [])
       .filter((b) => b.type !== "text")
       .map((b) =>
         b.type === "attachment" && b.attachment?.label === "report.txt"
@@ -335,15 +362,16 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
 
   let turns = 0;
   async function turn(client, finals, build, round, name, kind) {
+    context = `build=${build}, round=${round}, case=${name}, kind=${kind}`;
     const runId = `run-${++turns}`;
     const prefix = path.join(out, `${mode}-${build}-r${round}-${name}-${kind}-${runId}`);
     const profile = mode === "profile" && kind !== "warmup";
     if (profile) {
-      await get(PROBE, "/profile/start");
+      await readProbe("/profile/start");
     }
     const { reply, text = reply, attachments = 0, agent = "main" } = CASES[name];
     const sessionKey = `agent:${agent}:${runId}`;
-    await get(PROBE, "/reset");
+    await readProbe("/reset");
     const poll = { on: true };
     let healthzMaxMs = 0;
     let healthFailed = false;
@@ -352,6 +380,7 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
         const at = performance.now();
         if ((await get(GATEWAY, "/healthz").catch(() => undefined))?.status !== 200) {
           healthFailed = true;
+          return;
         }
         healthzMaxMs = Math.max(healthzMaxMs, performance.now() - at);
         await sleep(20);
@@ -363,37 +392,38 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
     const load1 = loadavg()[0];
     let final;
     let probed;
-    let timer;
     try {
+      phase = "chat.send";
       await client.request("chat.send", {
         sessionKey,
         message: `RUN:${name}:${runId}`,
         idempotencyKey: runId,
       });
-      final = await Promise.race([
-        done,
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error("Turn timed out")), 180_000);
-        }),
-      ]);
+      phase = "chat.final";
+      final = await withDeadline(done, 180_000);
       await sleep(250);
-      probed = JSON.parse((await get(PROBE, "/read")).body);
+      probed = await readProbe("/read");
     } finally {
-      clearTimeout(timer);
       finals.delete(runId);
       poll.on = false;
       await poller;
     }
+    phase = healthFailed ? "/healthz" : "chat.final";
     if (healthFailed || !lastByteAt.has(runId) || final.state !== "final") {
       throw new Error("Incomplete turn");
     }
+    phase = "chat.history";
     const { messages } = await client.request("chat.history", {
       sessionKey,
       limit: 20,
       maxChars: 400_000,
     });
     const stored = messages.findLast((m) => m.role === "assistant");
-    const storedAttachments = attachmentsOf(stored);
+    phase = "output";
+    const finalAttachments = attachmentsOf(
+      final.message?.openclawDisplayContent ?? final.message?.content,
+    );
+    const storedAttachments = attachmentsOf(stored?.content);
     const row = {
       build,
       round,
@@ -409,6 +439,7 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
       finalText: textOf(final.message).trimEnd() === text,
       storedText: textOf(stored).trimEnd() === text,
       storedSha: sha(textOf(stored)),
+      finalAttachments,
       attachments: storedAttachments,
       attachmentsOk:
         storedAttachments.length === attachments && !storedAttachments.includes("other"),
@@ -422,6 +453,7 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
           final: mismatch(text, textOf(final.message).trimEnd()),
           stored: mismatch(text, textOf(stored).trimEnd()),
           expectedAttachments: attachments,
+          finalAttachments: finalAttachments.length,
           actualAttachments: row.attachments.length,
         }),
         exclusive,
@@ -431,12 +463,14 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
     writeFileSync(`${prefix}.jsonl`, `${JSON.stringify(row)}\n`, exclusive);
     console.log(JSON.stringify(row));
     if (profile) {
-      const times = inclusiveMs(JSON.parse((await get(PROBE, "/profile/stop")).body));
+      const times = inclusiveMs(await readProbe("/profile/stop"));
       writeFileSync(`${prefix}.profile.json`, JSON.stringify({ inclusiveMs: times }), exclusive);
     }
   }
 
   async function gateway(build, checkout, round) {
+    context = `build=${build}, round=${round}, case=${selected[0]}`;
+    phase = "startup";
     for (const dir of ["home", "tmp", "state", "workspace"]) {
       mkdirSync(path.join(run, dir), { recursive: true, mode: 0o700 });
     }
@@ -532,23 +566,29 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
     });
     let client;
     try {
+      phase = "/readyz";
       const deadline = Date.now() + 120_000;
-      while ((await get(GATEWAY, "/readyz").catch(() => undefined))?.status !== 200) {
+      while (
+        (await get(GATEWAY, "/readyz", Math.max(1, deadline - Date.now())).catch(() => undefined))
+          ?.status !== 200
+      ) {
         if (!child.pid || child.exitCode !== null || child.signalCode || Date.now() > deadline) {
           throw new Error(`Gateway ${build} did not become ready`);
         }
         await sleep(250);
       }
       await sleep(3000);
+      phase = "connect";
       const { GatewayClient } = await import(
         pathToFileURL(path.join(checkout, "dist/plugin-sdk/gateway-runtime.js")).href
       );
       const finals = new Map();
-      await new Promise((resolve, reject) => {
+      const connected = new Promise((resolve, reject) => {
         client = new GatewayClient({
           url: `ws://127.0.0.1:${GATEWAY}`,
           token,
           deviceIdentity: null,
+          requestTimeoutMs: REQUEST_MS,
           clientName: "gateway-client",
           mode: "backend",
           role: "operator",
@@ -563,6 +603,7 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
         });
         client.start();
       });
+      await withDeadline(connected, REQUEST_MS);
       await turn(client, finals, build, round, selected[0], "cold");
       await turn(client, finals, build, round, "attachment", "warmup");
       if (mode === "profile") {
@@ -619,9 +660,10 @@ function summary(rows) {
         const mid = (v[Math.floor((v.length - 1) / 2)] + v[Math.ceil((v.length - 1) / 2)]) / 2;
         return `${metric} ${round1(mid)} / ${v[Math.ceil(0.95 * v.length) - 1]} [${v[0]}-${v.at(-1)}]`;
       });
+      const finals = new Set(cell.map((r) => r.finalAttachments.join(",") || "none"));
       const same = cell.filter((r) => r.finalText && r.storedText && r.attachmentsOk).length;
       console.log(
-        `${key} ${build} n=${cell.length} text+attachments ok ${same}/${cell.length} | ${stats.join(" | ")}`,
+        `${key} ${build} n=${cell.length} text+attachments ok ${same}/${cell.length}, in final event: ${[...finals].join(" or ")} | ${stats.join(" | ")}`,
       );
     }
   }

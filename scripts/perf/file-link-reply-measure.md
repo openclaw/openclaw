@@ -32,6 +32,10 @@ reply in 24-character chunks, waiting 2 ms between chunks.
   `citations25k` and `citations70k` (one warm pass each). Omitting the list
   selects all cases except the 70 KB count run, which can time out.
 
+Readiness has a 120-second deadline. Connection, health checks, probe
+requests and chat requests each have 60 seconds. The final event has
+180 seconds after send. Failures identify the build, round, case and phase.
+
 Compare cold and warm separately. The summary gives median, p95 and range
 for main-thread CPU, longest event-loop delay, time from the last model byte
 to the final event, and slowest health check, all in milliseconds. It also
@@ -47,7 +51,9 @@ checks. A mismatch adds a report with lengths, hashes and the first differing
 UTF-16 offset, plus attachment counts. The script retains no raw profiles,
 Gateway logs or message bodies.
 
-Require matching final and stored text and the expected attachments.
+Require matching final and stored text and the expected stored attachments.
+The summary also lists the attachments in the final event. They must be the
+same on both builds. A local attachment is currently only in the history.
 Look for zero Markdown scans on citations, unchanged scan counts on the
 standalone attachment, and lower warm citation median CPU and last-byte
 latency. Flag any median or p95 more than 20% worse, including controls.
