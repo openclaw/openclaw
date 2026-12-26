@@ -4,6 +4,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { userProfileDisplayName } from "../../../src/shared/user-profile-display-name.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import { createGatewayRetryOwner } from "../lib/gateway-retry.ts";
 import { userProfileAvatarUrl } from "../pages/profile/profile-avatar-url.ts";
 import type { ApplicationGatewayConnection, ApplicationGatewaySnapshot } from "./gateway.ts";
 import { hasOperatorReadAccess, hasOperatorSelfReadAccess } from "./operator-access.ts";
@@ -19,6 +20,7 @@ export function createGatewaySelfProfile(options: {
   getConnection: () => ApplicationGatewayConnection;
   publish: (selfUser: AuthenticatedUser | null) => void;
   resourceBasePath?: string;
+  createRetryOwner?: typeof createGatewayRetryOwner;
 }) {
   let selfProfileRequest: Promise<UsersSelfProfile | null> | null = null;
   let cachedSelfProfile: {
@@ -28,6 +30,11 @@ export function createGatewaySelfProfile(options: {
     profile: UsersSelfProfile;
   } | null = null;
   let fallbackAvatarUrl: string | undefined;
+  let retry: ReturnType<typeof createGatewayRetryOwner> | null = null;
+  const cancelRetry = () => {
+    retry?.cancel();
+    retry = null;
+  };
   const readCachedSelfProfile = (): UsersSelfProfile | null => {
     const snapshot = options.getSnapshot();
     if (
@@ -154,9 +161,42 @@ export function createGatewaySelfProfile(options: {
     selfProfileRequest = request;
     return request;
   };
+  const refresh = (onError: (error: unknown) => void) => {
+    const owner = (retry ??= (options.createRetryOwner ?? createGatewayRetryOwner)());
+    void loadSelfProfile().then(
+      () => {
+        if (retry === owner) {
+          cancelRetry();
+        }
+      },
+      (error: unknown) => {
+        if (retry !== owner) {
+          return;
+        }
+        if (
+          options.getSnapshot().selfUser === undefined &&
+          error instanceof GatewayRequestError &&
+          error.code === "UNAVAILABLE" &&
+          error.retryable
+        ) {
+          owner.schedule(() => {
+            if (options.getSnapshot().selfUser === undefined) {
+              refresh(onError);
+            } else {
+              cancelRetry();
+            }
+          }, error.retryAfterMs);
+        } else {
+          cancelRetry();
+          onError(error);
+        }
+      },
+    );
+  };
   return {
     load: loadSelfProfile,
-    pending: () => selfProfileRequest,
+    refresh,
+    pending: () => retry ?? selfProfileRequest,
     read: readCachedSelfProfile,
     applyPresence: (payload: unknown) => {
       const snapshot = options.getSnapshot();
@@ -176,6 +216,7 @@ export function createGatewaySelfProfile(options: {
         (presence.id !== current?.id ||
           (presence.identity && presence.identity.id !== current.identity?.id))
       ) {
+        cancelRetry();
         selfProfileRequest = null;
         cachedSelfProfile = null;
         fallbackAvatarUrl = undefined;
@@ -193,6 +234,7 @@ export function createGatewaySelfProfile(options: {
       }
     },
     invalidate: () => {
+      cancelRetry();
       selfProfileRequest = null;
       cachedSelfProfile = null;
       if (options.getSnapshot().phase !== "connected") {

@@ -139,7 +139,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #cronRefreshNeeded = false;
   #cronInventoryRequested = false;
   readonly #automationObservers = { route: 0, inbox: 0 };
-  #initialInbox?: { request: Promise<unknown>; sessionKey: string };
+  #initialInbox?: { resolution: object; sessionKey: string };
   #cronRetryAt?: number;
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
   readonly #stopSubscriptions: Array<() => void>;
@@ -272,9 +272,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       hello &&
       hasOperatorReadAccess(hello.auth)
     ) {
-      const request = gateway.pendingSelfProfile?.();
-      if (request) {
-        this.#initialInbox = { request, sessionKey };
+      const resolution = gateway.pendingSelfProfile?.();
+      if (resolution) {
+        this.#initialInbox = { resolution, sessionKey };
       }
     }
     const first = !this.#observesAutomations();
@@ -865,7 +865,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       (identityChanged ||
         snapshot.client?.offlineRecoveryRetired ||
         snapshot.sessionKey !== this.#initialInbox.sessionKey ||
-        this.sources.gateway.pendingSelfProfile?.() !== this.#initialInbox.request)
+        this.sources.gateway.pendingSelfProfile?.() !== this.#initialInbox.resolution)
     ) {
       this.#initialInbox = undefined;
     }

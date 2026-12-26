@@ -753,6 +753,79 @@ describe("sidebar attention refresh ownership", () => {
     },
   );
 
+  it.each(["in flight", "backoff", "untouched", "session", "replacement", "retired"] as const)(
+    "scopes dismissed Inbox demand across a Gateway profile retry: %s",
+    async (scenario) => {
+      const { gateway, current } = createGatewayStoreTestStore();
+      const first = deferred<unknown>();
+      const second = deferred<unknown>();
+      try {
+        gateway.start();
+        const client = current();
+        let attempts = 0;
+        client.request.mockImplementation((method) => {
+          if (method === "users.self") {
+            return ++attempts === 1 ? first.promise : second.promise;
+          }
+          return Promise.resolve(cronResponse("failed"));
+        });
+        client.testOptions.onHello?.({
+          ...GATEWAY_STORE_TEST_HELLO,
+          auth: { role: "operator", scopes: ["operator.read"] },
+          features: { methods: ["users.self", "cron.list"] },
+        });
+        const { element, store, trigger } = await mountAttention({ gateway }, true);
+        const reads = () => client.request.mock.calls.filter(([name]) => name === "cron.list");
+        const dismiss = async () => {
+          await openPanel(element, trigger);
+          issues(element, "panel")!.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+          );
+          flush();
+          expect(issues(element, "panel")).toBeNull();
+        };
+        if (scenario === "in flight") {
+          await dismiss();
+        }
+        vi.useFakeTimers();
+        first.reject(
+          gatewayRequestError("UNAVAILABLE", "Profile busy", {
+            retryable: true,
+            retryAfterMs: 45_000,
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(1_000);
+        if (scenario !== "untouched" && scenario !== "in flight") {
+          await dismiss();
+        }
+        expect(gateway.snapshot.selfUser).toBeUndefined();
+        expect(attempts).toBe(1);
+        expect(reads()).toHaveLength(0);
+        if (scenario === "session") {
+          gateway.setSessionKey("agent:main:other");
+        } else if (scenario === "replacement") {
+          client.testOptions.onEvent?.(
+            createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
+          );
+        } else if (scenario === "retired") {
+          client.retireOfflineRecoveryScope();
+        }
+        await vi.advanceTimersByTimeAsync(45_000);
+        expect(attempts).toBe(2);
+        expect(reads()).toHaveLength(0);
+        second.resolve({ profile: { id: "reader", emails: [] } });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(gateway.snapshot.selfUser?.id).toBe("reader");
+        const requested = scenario === "in flight" || scenario === "backoff";
+        expect(reads()).toHaveLength(requested ? 1 : 0);
+        expect(store.hasFailedAutomation).toBe(requested);
+        expect(attempts).toBe(2);
+      } finally {
+        gateway.stop();
+      }
+    },
+  );
+
   it("retains a dismissed Inbox request while a reconnecting profile loads", async () => {
     const request = respond({
       "cron.list": cronResponse("failed"),

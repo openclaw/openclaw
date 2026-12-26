@@ -8,7 +8,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { registerListener } from "../../../src/shared/listeners.js";
 import type { EventLogEntry } from "../api/event-log.ts";
-import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import {
   GatewayBrowserClient,
   resolveGatewayErrorDetailCode,
@@ -110,13 +109,15 @@ export function createApplicationGateway(
   let client: GatewayBrowserClient | null = null;
   const updateAvatarContext = (hello?: GatewayHelloOk) =>
     updateGatewayAvatarContext(client, connection, options.resourceBasePath, hello);
-  const selfProfileRetry = createGatewayRetryOwner();
   const selfProfile = createGatewaySelfProfile({
     getSnapshot: () => snapshot,
     getConnection: () => connection,
     publish: (selfUser) => setSnapshot({ selfUser }),
     resourceBasePath: options.resourceBasePath,
+    createRetryOwner: createGatewayRetryOwner,
   });
+  const refreshSelfProfile = () =>
+    selfProfile.refresh((error) => setSnapshot({ lastError: formatUiError(error) }));
   const canvasSurface = createGatewayCanvasSurfaceLease(
     () => client,
     (canvasPluginSurfaceUrl) => setSnapshot({ canvasPluginSurfaceUrl }),
@@ -179,7 +180,6 @@ export function createApplicationGateway(
       snapshot.phase !== "connected"
     ) {
       selfProfile.invalidate();
-      selfProfileRetry.reset();
     }
     if (snapshot.phase === "connected") {
       clearOfflineIndicatorTimer();
@@ -210,36 +210,6 @@ export function createApplicationGateway(
     isStopped: () => stopped,
     publish: setSnapshot,
   });
-  const refreshSelfProfile = () => {
-    const requestClient = client;
-    const hello = snapshot.hello;
-    void selfProfile.load().then(
-      () => {
-        if (isCurrentHello(requestClient, hello)) {
-          selfProfileRetry.reset();
-        }
-      },
-      (error: unknown) => {
-        if (!isCurrentHello(requestClient, hello)) {
-          return;
-        }
-        if (
-          snapshot.selfUser === undefined &&
-          error instanceof GatewayRequestError &&
-          error.code === "UNAVAILABLE" &&
-          error.retryable
-        ) {
-          selfProfileRetry.schedule(() => {
-            if (isCurrentHello(requestClient, hello) && snapshot.selfUser === undefined) {
-              refreshSelfProfile();
-            }
-          }, error.retryAfterMs);
-        } else {
-          setSnapshot({ lastError: formatUiError(error) });
-        }
-      },
-    );
-  };
   const updateSettings = (patch: Partial<typeof settings>, selectGateway = false) => {
     if (!persistConnectionSettings && !selectGateway) {
       settings = { ...settings, ...patch };
