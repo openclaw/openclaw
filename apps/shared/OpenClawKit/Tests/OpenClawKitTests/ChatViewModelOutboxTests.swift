@@ -1596,7 +1596,8 @@ struct ChatViewModelOutboxTests {
         if !isSent { #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "new-tip") }
     }
 
-    @Test @MainActor func `a steering message waits for the live chat instead of a saved copy`() async throws {
+    @Test(arguments: [false, true]) @MainActor
+    func `a steering message is decided by the live chat instead of an older copy`(historyFails: Bool) async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
@@ -1607,18 +1608,38 @@ struct ChatViewModelOutboxTests {
         try #require(await store.enqueueCommand(outboxTestCommand(
             id: "steer", text: "Go left", createdAt: Date().timeIntervalSince1970, queueMode: .steer)))
         let transport = OutboxTestTransport(healthy: true)
-        await transport.state.update { $0.supportsInputCustody = true }
+        @Sendable func rows(entryID: String) -> [AnyCodable] {
+            [AnyCodable([
+                "role": "assistant",
+                "content": [["type": "text", "text": entryID]],
+                "timestamp": 500.0,
+                "__openclaw": ["id": entryID],
+            ] as [String: Any])]
+        }
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = .legacyAdminScopeRejection
+            $0.staleHistoryRows = rows(entryID: "last-read")
+        }
         let model = await makeOutboxViewModel(transport: transport, outbox: store)
         defer { model.detachTransport() }
-        model.isShowingCachedTranscript = true
+        model.load()
+        await model.bootstrapTask?.value
+        try #require(model.messages.contains { $0.transcriptMessageID == "last-read" })
+        model.applyTransportHealth(false)
+        await transport.state.update {
+            $0.historyFails = historyFails
+            $0.staleHistoryRows = rows(entryID: "new-tip")
+        }
         let reconciled = await model.reconcileOutboxBranchScope(
             scope,
             branches: [OpenClawChatSessionBranch(
                 leafEntryId: "new-tip", headline: "", messageCount: 2, updatedAt: nil, active: true)],
             previousState: store.branchState(for: scope))
-        #expect(!reconciled)
-        #expect(await store.loadCommands().map(\.status) == [.queued])
-        #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "last-read")
+        #expect(reconciled == !historyFails)
+        #expect(await store.loadCommands().map(\.status) == [historyFails ? .queued : .failed])
+        if historyFails { #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "last-read") }
     }
 
     @Test @MainActor func `a lost route keeps a moved background chat queued`() async throws {

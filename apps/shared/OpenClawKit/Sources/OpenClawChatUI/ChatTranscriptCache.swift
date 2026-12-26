@@ -1104,15 +1104,16 @@ extension OpenClawChatSQLiteTranscriptCache {
                 try db.execute(
                     sql: """
                     UPDATE outbox_branch_scopes
-                    SET last_active_leaf_id = ?, branch_state_revision = branch_state_revision + 1
+                    SET last_active_leaf_id = ?,
+                        branch_state_revision = branch_state_revision + (last_active_leaf_id IS NOT NULL)
                     WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
                       AND branch_epoch = ? AND switch_pending_since IS NULL
                       AND needs_reconciliation = 0
-                      AND NOT EXISTS (
+                      AND (last_active_leaf_id IS NULL OR NOT EXISTS (
                           SELECT 1 FROM outbox_commands
                           WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
                             AND status IN ('queued', 'sending', 'awaiting_confirmation')
-                      )
+                      ))
                     """,
                     arguments: [
                         leaf,
@@ -1204,7 +1205,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                         gatewayID: gatewayID,
                         scope: scope,
                         epoch: state.epoch,
-                        lastActiveLeafEntryID: defersToGateway ? previousState.lastActiveLeafEntryID : leaf,
+                        lastActiveLeafEntryID: defersToGateway ? state.lastActiveLeafEntryID : leaf,
                         expectedRevision: previousState.revision)
                 }
                 return try (Self.readCommands(db, gatewayID: gatewayID), invalidated)

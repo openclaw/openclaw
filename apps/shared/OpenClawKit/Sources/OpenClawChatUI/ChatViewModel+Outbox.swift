@@ -88,6 +88,8 @@ extension OpenClawChatViewModel {
         var connectionHistoryFloor: UInt64 = 0
         /// Newest live (not cached) history request applied to the visible session.
         var latestLiveHistoryRequestID: UInt64 = 0
+        /// Newest history request shown in the open chat, complete or not.
+        var latestAppliedHistoryRequestID: UInt64 = 0
         /// Shared across outbox refreshes until the person opens another chat.
         var olderHistoryLoads = 0
         /// Reported by the presenting view: on screen, unobscured, and the app active.
@@ -257,6 +259,11 @@ extension OpenClawChatViewModel {
         }
     }
 
+    private var isTranscriptCurrent: Bool {
+        self.hasAppliedLiveHistory && !self.isShowingCachedTranscript &&
+            self.outboxRestoreEvidence.latestAppliedHistoryRequestID > self.outboxRestoreEvidence.connectionHistoryFloor
+    }
+
     @discardableResult
     func reconcileOutboxBranchScope(
         _ scope: OpenClawChatOutboxScope?,
@@ -281,9 +288,12 @@ extension OpenClawChatViewModel {
             if state.hadPendingCommands {
                 guard let checksLeaf = await self.transport.gatewayChecksExpectedLeaf() else { return false }
                 gatewayChecksLeaf = checksLeaf
-                // A saved transcript does not show where the chat is now; wait for the live one.
-                if !checksLeaf || state.hasPendingSteer, visibleSession() != nil, self.isShowingCachedTranscript {
-                    return false
+                // Rows from before this connection do not show where the chat is now; wait for the live ones.
+                if !checksLeaf || state.hasPendingSteer, visibleSession() != nil,
+                   !self.usesWebConversation, !self.isTranscriptCurrent
+                {
+                    await self.refreshHistoryAfterRun()
+                    guard visibleSession() != nil, self.isTranscriptCurrent else { return false }
                 }
             }
         }

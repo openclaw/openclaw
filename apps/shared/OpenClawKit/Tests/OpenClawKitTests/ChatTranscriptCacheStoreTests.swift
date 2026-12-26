@@ -2069,6 +2069,16 @@ final class ChatCommandOutboxStoreTests: ClientDatabaseTestSuite, @unchecked Sen
         #expect(await store.loadCommands().map(\.status) == [.failed])
     }
 
+    @Test func `a chat first read while a message waits checks that entry from then on`() async throws {
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        let state = try #require(await store.branchState(for: scope))
+        #expect(await store.enqueueCommand(outboxCommand(id: "offline", text: "send me")))
+        #expect(await store.updateLastActiveLeafEntryID("first-read", expectedEpoch: 0, for: scope))
+        #expect(await !store.updateLastActiveLeafEntryID("later", expectedEpoch: 0, for: scope))
+        _ = try #require(await store.reconcileForTest(scope, previousState: state, gatewayChecksLeaf: true))
+        #expect(await store.claimNextCommand()?.expectedLeafEntryID == "first-read")
+    }
+
     @Test func `empty root reconcile permits first row and parks a wiped scope`() async throws {
         let root = OpenClawChatOutboxScope(sessionKey: "root", agentID: "main")
         let rootState = try #require(await store.branchState(for: root))
