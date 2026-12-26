@@ -103,7 +103,6 @@ export async function prepareMemoryFlushAttempt(params: {
         context.messageProvider,
       ).map((tool) => tool.name),
       toolMeta: () => ({ pluginId: resolution.pluginId }),
-      warn: () => {},
     });
     if (!permitted.some((name) => name !== "read")) {
       log.debug("memory flush skipped: no declared persistence tool survived policy", {
@@ -117,7 +116,6 @@ export async function prepareMemoryFlushAttempt(params: {
     const permittedFileWriters = projectConversationToolNames({
       capabilityProfile,
       toolNames: MEMORY_FLUSH_FILE_WRITE_TOOLS,
-      warn: () => {},
     });
     if (permittedFileWriters.length === 0) {
       log.debug("memory flush skipped: no file-write tool survived policy", {

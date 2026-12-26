@@ -42,7 +42,7 @@ async function applyFinalPolicy(
       config,
       ...profileParams,
     }),
-    warn: warn ?? (() => {}),
+    warn,
     fixedListing,
   });
 }
@@ -166,10 +166,14 @@ describe("applyFinalEffectiveToolPolicy", () => {
     expect(warnings.filter((message) => message.includes("unknown entries"))).toStrictEqual([]);
   });
 
-  it("still warns on genuinely unknown entries in the bundled pass", async () => {
-    const warnings = await warningsFor({
-      config: { tools: { allow: ["mcp__bundle__read", "totally-made-up-tool"] } },
+  it("still warns on unknown entries after a silent fixed listing", async () => {
+    const config = { tools: { allow: ["mcp__bundle__read", "totally-made-up-tool"] } };
+    await applyFinalPolicy({
+      bundledTools: [makeTool("mcp__bundle__read")],
+      config,
+      fixedListing: true,
     });
+    const warnings = await warningsFor({ config });
 
     expect(warnings.filter((message) => message.includes("totally-made-up-tool"))).toHaveLength(1);
   });

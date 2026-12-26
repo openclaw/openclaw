@@ -23,7 +23,7 @@ type FinalEffectiveToolPolicyParams = {
   workspaceDir?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
   conversationCapabilityProfile: ResolvedConversationCapabilityProfile;
-  warn: (message: string) => void;
+  warn?: (message: string) => void;
   onFilter?: (event: ToolPolicyFilterEvent) => void;
   fixedListing?: boolean;
 };
@@ -37,24 +37,19 @@ export function applyFinalEffectiveToolPolicy(
   const capabilityProfile = params.conversationCapabilityProfile;
   const policies = resolveConversationToolPolicies({ capabilityProfile });
   const participationCeiling = capabilityProfile.policy.operatorAuthority?.participationCeiling;
-  const applyPolicies = (
-    pipelinePolicies: typeof policies,
-    warn: (message: string) => void,
-    onFilter?: (event: ToolPolicyFilterEvent) => void,
-    includeParticipation = true,
-  ) => {
+  const applyPolicies = (pipelinePolicies: typeof policies, scope: "turn" | "listing") => {
     const pipelineSteps = buildConversationToolPolicyPipelineSteps({
       capabilityProfile,
       policies: pipelinePolicies,
       includeRuntimeToolPolicy: false,
-      includeParticipation,
+      includeParticipation: scope === "turn",
     }).map((step) => Object.assign({}, step, { suppressUnavailableCoreToolWarning: true }));
     return applyToolPolicyPipeline({
       tools: params.bundledTools,
       toolMeta: getPluginToolMeta,
-      warn,
+      warn: scope === "turn" ? params.warn : undefined,
       steps: pipelineSteps,
-      onFilter,
+      onFilter: scope === "turn" ? params.onFilter : undefined,
       declaredToolAllowlist: buildDeclaredToolAllowlistContext({
         config: params.config,
         workspaceDir: params.workspaceDir,
@@ -63,7 +58,7 @@ export function applyFinalEffectiveToolPolicy(
       }),
     });
   };
-  const turnTools = applyPolicies(policies, params.warn, params.onFilter);
+  const turnTools = applyPolicies(policies, "turn");
   const assertionFor =
     capabilityProfile.policy.delegatedToolPolicy?.allow &&
     createDelegatedToolExecutionAssertion({
@@ -93,15 +88,13 @@ export function applyFinalEffectiveToolPolicy(
         turnTools,
         sessionTools: applyPolicies(
           { ...policies, groupPolicy: undefined, senderPolicy: undefined },
-          () => {},
-          undefined,
-          false,
+          "listing",
         ),
         outsideTurnReason: (name) =>
           `${name} is outside the tools this run allows. Do not retry ${name}.`,
         participation: participationCeiling
           ? {
-              toolsBeforeParticipation: applyPolicies(policies, () => {}, undefined, false),
+              toolsBeforeParticipation: applyPolicies(policies, "listing"),
               gate: (tool, admitted) =>
                 holdParticipationTool(tool, participationCeiling, delegate(admitted)),
             }
