@@ -103,10 +103,9 @@ it.each([false, true])(
       request.mockImplementationOnce(() => approval.promise);
     }
     const approvals = { includeApprovals: true };
-    const opening = { deadline: performance.now() + 500 };
-    const acquire = (inline: boolean) =>
-      coordinator.acquire("main", inline ? { ...liveApproval, opening } : approvals);
-    const requests = [acquire(inlineFirst), acquire(!inlineFirst)] as const;
+    const inline = { ...liveApproval, opening: { deadline: performance.now() + 500 } };
+    const order = inlineFirst ? [inline, approvals] : [approvals, inline];
+    const requests = order.map((options) => coordinator.acquire("main", options));
     const failure = { code: "CLIENT_TIMEOUT", requestSent: inlineFirst };
     const timeout = expect(requests[inlineFirst ? 0 : 1]).rejects.toMatchObject(failure);
     await vi.advanceTimersByTimeAsync(500);
@@ -183,19 +182,21 @@ it.each([false, true, "joining", "inline"] as const)(
   },
 );
 
-const sidebarPeers = ["narration", "busy narration", "approval narration", "held narration"];
-it.each([...sidebarPeers, "full", "full approvals", "live"])(
+const sidebarPeers = ["narration", "approval narration", "queued approval narration"];
+const failingPeers = ["busy narration", "held narration", "timeout narration"];
+it.each([...sidebarPeers, ...failingPeers, "full", "full approvals", "live"])(
   "restores %s after two applied opening upgrades lose their replies",
   async (peer) => {
     let observer: Record<string, unknown> | undefined;
     const inflight = new Set<unknown>();
     const unsubscribe = "sessions.messages.unsubscribe";
     const rejected = peer === "held narration" ? unsubscribe : subscribe;
-    let busy = peer === "held narration" || peer === "busy narration";
+    const queued = peer === "queued approval narration";
+    let busy = failingPeers.includes(peer);
     const { coordinator, client } = createClient(async (method, params) => {
       if (busy && !params.initialHistory && wire.mock.calls.length > 1 && method === rejected) {
         busy = false;
-        throw new Error("busy");
+        throw peer === "timeout narration" ? lostOpening(method) : new Error("busy");
       }
       if (method === unsubscribe) {
         observer = undefined;
@@ -209,21 +210,23 @@ it.each([...sidebarPeers, "full", "full approvals", "live"])(
       return { key: params.key };
     });
     const wire = vi.spyOn(client, "request");
-    const survivor = await coordinator.acquire("main", {
+    const interest = {
       mode: peer.endsWith("narration") ? "narration" : undefined,
       includeApprovals: peer.includes("approval"),
       includeLiveToolOutput: peer === "live",
-    });
+    } as const;
+    const survivor = await coordinator.acquire("main", interest);
     const original = observer;
-    const viewer = { initialHistory: { limit: 8 }, ...liveApproval };
+    const viewer = { ...liveApproval, initialHistory: { limit: 8 }, includeApprovals: !queued };
     for (const timeoutMs of [45_000, 14_500]) {
       const upgrade = coordinator.acquire("main", { ...viewer, opening: { timeoutMs } });
+      const replay = queued ? coordinator.acquire("main", interest) : undefined;
       await expect(upgrade).rejects.toMatchObject({ requestSent: true });
+      await replay?.then((lease) => coordinator.release(lease));
       await vi.waitFor(() => expect([observer, inflight.size]).toEqual([original, 0]));
       expect.soft(wire.mock.lastCall?.[2]).toMatchObject({ background: true, timeoutMs: 30_000 });
     }
-    const joined = await coordinator.acquire("main", { mode: "narration" });
-    await coordinator.release(joined);
+    await coordinator.release(await coordinator.acquire("main", { mode: "narration" }));
     await coordinator.release(survivor);
     expect(observer).toBeUndefined();
     expect(wire.mock.lastCall?.[2]).toEqual({ timeoutMs: 30_000 });

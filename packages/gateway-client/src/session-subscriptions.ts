@@ -315,20 +315,22 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     retainFailedCleanup?: RetainFailedCleanup,
     recovery = true,
   ) {
-    const reset = entry.handles.size > 0 && entry.cleanupRequired?.initialHistory;
+    const reset = entry.cleanupRequired?.initialHistory;
+    entry.cleanupRequired = undefined;
     const reconcile = async (retry = false): Promise<void> => {
       if (!reset || !entry.handles.size || entry.release || entry.pending.size || this.#retired) {
         return this.#release(entry, undefined, recovery);
       }
       entry.admission = "uncertain";
-      const retired = this.#requestMessages(entry, undefined, true);
+      const retired = this.#requestMessages(entry, undefined, true).catch((error: unknown) => {
+        if (!isSentTimeout(error)) {
+          throw error;
+        }
+      });
       const restored = this.#release(entry, undefined, true);
       try {
         await Promise.all([retired, restored]);
       } catch (error) {
-        if (isSentTimeout(error)) {
-          return restored;
-        }
         await Promise.allSettled([restored]);
         if (retry) {
           throw error;
@@ -562,7 +564,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         entry.ready = Promise.resolve({ key: entry.key });
       }
       entry.admission = "active";
-      entry.cleanupRequired = undefined;
       this.#clearCleanupRegistrations(entry);
       const responseAgentId = response?.agentId;
       entry.ownerAgentId = normalizedAgentScope(
