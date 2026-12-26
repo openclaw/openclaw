@@ -136,6 +136,18 @@ it.each([
   },
 );
 
+it("forwards Scribe tool bindings to the Claude CLI run", async () => {
+  state.isCliProviderMock.mockReturnValue(true);
+  selectFallback("claude-cli", "opus");
+  state.runCliAgentMock.mockResolvedValueOnce(createRunResult("final"));
+  const toolBindings = { knowledge_scribe: "memory" };
+  const result = await runTurn({
+    followupRun: createFollowupRun({ provider: "claude-cli", model: "opus", toolBindings }),
+  });
+  expect(result.kind).toBe("success");
+  expectMockCallArgFields(state.runCliAgentMock, 0, "CLI run params", { toolBindings });
+});
+
 it.each([
   ["codex-cli", "test-model", "standard"],
   ["codex-cli", "test-model", "daybreak_blue"],

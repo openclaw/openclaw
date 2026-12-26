@@ -263,6 +263,7 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     gitContributorProfileId: run.gitContributorProfileId,
     mcpRequesterProfileId: run.mcpRequesterProfileId,
     conversationToolPolicy: run.conversationToolPolicy,
+    toolBindings: run.toolBindings,
     requesterOrigin: run.requesterOrigin,
     operatorProfileId: run.operatorProfileId,
     conversationId: run.conversationId,
