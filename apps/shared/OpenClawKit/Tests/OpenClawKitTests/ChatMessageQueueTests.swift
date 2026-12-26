@@ -445,7 +445,8 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messages.map(\.id) == gatewayOrder.map(\.id))
     }
 
-    @Test func `a collect turn that takes two waiting messages lets both go`() async throws {
+    @Test(arguments: [false, true])
+    func `a collect turn that takes two waiting messages lets both go`(rowFirst: Bool) async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
@@ -479,7 +480,23 @@ struct ChatMessageQueueViewModelTests {
          "inputConsumptions":[{"runId":"first","consumedByEventId":"batch"},
            {"runId":"second","consumedByEventId":"batch"}]}
         """#.utf8)
-        await transport.state.update { $0.historyForRequestedInput = ("first", history) }
+        if rowFirst {
+            let merged = Data(#"""
+            {"sessionKey":"agent:main:main","deltaCursor":"tip","messages":[
+              {"role":"user","content":[{"type":"text","text":"Add a day trip\n\nUnder 600 euros"}],"timestamp":3,
+               "__openclaw":{"id":"batch"}}]}
+            """#.utf8)
+            await transport.state.update { $0.historyForRequestedInput = ("first", merged) }
+            _ = await model.refreshHistoryAfterRun()
+            #expect(model.messages.contains { $0.transcriptMessageID == "batch" })
+            #expect(await store.loadCommands().count == 2)
+        }
+        let receipts = rowFirst ? Data(#"""
+        {"sessionKey":"agent:main:main","kind":"delta","deltaCursor":"tip","messages":[],
+         "inputConsumptions":[{"runId":"first","consumedByEventId":"batch"},
+           {"runId":"second","consumedByEventId":"batch"}]}
+        """#.utf8) : history
+        await transport.state.update { $0.historyForRequestedInput = ("first", receipts) }
         _ = await model.refreshHistoryAfterRun()
         #expect(await transport.state.historyForRequestedInput == nil)
         try await waitForOutboxState { model.outboxStatesByMessageID.isEmpty }

@@ -919,28 +919,26 @@ extension OpenClawChatViewModel {
                 consumedEventIDs[command.id] != nil
         }
         for command in commands {
-            // A collect turn carries this send inside another row; its own bubble goes once that row is here.
-            var mergedInto: String?
             if let canonicalMessage = messages.first(where: {
                 ChatPayloadDecoding.trimmedNonEmptyString($0.idempotencyKey) ==
                     Self.outboxUserIdempotencyKey(command.id)
             }) {
                 await self.persistCanonicalOutboxEvidence(canonicalMessage, for: command)
             } else if let event = consumedEventIDs[command.id] {
-                guard messages.contains(where: { $0.transcriptMessageID == event }) else { continue }
-                mergedInto = event
+                // A collect turn carries this send inside another row, already on screen or in this page.
+                guard (messages + self.messages).contains(where: { $0.transcriptMessageID == event }) else { continue }
             } else if !self.canonicalOutboxMessageKeys.contains(Self.outboxUserIdempotencyKey(command.id)) {
                 _ = await outbox.confirmCancellation(id: command.id, attemptVersion: command.attemptVersion)
                 continue
             }
             let result = await outbox.confirmCommand(id: command.id, attemptVersion: command.attemptVersion)
             if result == .updated || result == .confirmed {
-                let messageID = self.outboxMessageIDsByCommandID[command.id]
                 self.clearOutboxState(forCommandID: command.id)
-                if mergedInto != nil, let messageID,
-                   let row = self.messages.first(where: { $0.id == messageID }), row.transcriptMessageID == nil
-                {
-                    self.replaceMessages(self.messages.filter { $0.id != messageID })
+                if consumedEventIDs[command.id] != nil {
+                    // Matched by the send's key, so it goes whichever confirmation observer cleared the mapping.
+                    let key = Self.outboxUserIdempotencyKey(command.id)
+                    let kept = self.messages.filter { $0.idempotencyKey != key || $0.transcriptMessageID != nil }
+                    if kept.count != self.messages.count { self.replaceMessages(kept) }
                 }
             }
         }
