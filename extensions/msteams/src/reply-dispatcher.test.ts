@@ -402,65 +402,229 @@ describe("createMSTeamsReplyDispatcher", () => {
     },
   );
 
-  it.each(["Done", "Revised answer"])(
-    "settles a tool image before the delayed final without closing its preview (%s)",
-    async (text) => {
-      const teams = createImageDispatcher();
-      const stream = teams.stream();
-      const image = { mediaUrl: "https://example.com/image.png" };
-      const deliveries: Array<Awaited<ReturnType<typeof teams.delivery.deliver>>> = [];
-      const producer = createReplyDispatcher({
-        deliver: async (payload, info) => {
-          const result = await teams.delivery.deliver(payload, info);
-          deliveries.push(result);
-          return result;
-        },
-        onIdle: async () => {
-          await teams.dispatcherOptions.onSettled?.();
-        },
-      });
+  function makeImageQueue() {
+    const teams = createImageDispatcher();
+    const stream = teams.stream();
+    const image = { mediaUrl: "https://example.com/image.png" };
+    const deliveries: Array<Awaited<ReturnType<typeof teams.delivery.deliver>>> = [];
+    const producer = createReplyDispatcher({
+      deliver: async (payload, info) => {
+        const result = await teams.delivery.deliver(payload, info);
+        deliveries.push(result);
+        return result;
+      },
+      onIdle: async () => {
+        await teams.dispatcherOptions.onSettled?.();
+      },
+    });
+    return { teams, stream, image, producer, deliveries };
+  }
+
+  it("settles a tool image before the delayed final without closing its preview", async () => {
+    const { teams, stream, image, producer, deliveries } = makeImageQueue();
+    const text = "Done";
+    teams.replyOptions.onPartialReply?.({ text });
+    stream.acknowledge(text);
+    expect(producer.sendToolResult(image)).toBe(true);
+    await producer.waitForIdle();
+    expect(deliveries).toEqual([{ visibleReplySent: true, messageIds: ["image-id"] }]);
+    expect(stream.close).not.toHaveBeenCalled();
+    expect(producer.sendFinalReply({ text })).toBe(true);
+    producer.markComplete();
+    await producer.waitForIdle();
+    await expectFinalization(deliveries[1], text, ["stream-final"]);
+    expect(stream.close).toHaveBeenCalledTimes(1);
+    expect(sendMessagesMock).toHaveBeenCalledTimes(1);
+    expect(sendMessagesMock.mock.calls[0]?.[0].messages).toEqual([image]);
+  });
+
+  it.each(["stop", "same", "extended", "failed"])(
+    "settles the replacement before a tool image and a delayed answer (%s)",
+    async (outcome) => {
+      const { teams, stream, image, producer, deliveries } = makeImageQueue();
       teams.replyOptions.onPartialReply?.({ text: "Done" });
       stream.acknowledge("Done");
+      const text = outcome === "failed" ? "# Status" : "Revised answer";
       teams.replyOptions.onPartialReply?.({ text });
+      if (outcome === "stop" || outcome === "failed") {
+        stream.close.mockImplementationOnce(async () => {
+          stream.canceled = outcome === "stop";
+          return undefined;
+        });
+      }
       expect(producer.sendToolResult(image)).toBe(true);
       await producer.waitForIdle();
-      expect(deliveries).toEqual([{ visibleReplySent: true, messageIds: ["image-id"] }]);
-      expect(stream.close).not.toHaveBeenCalled();
-
-      expect(producer.sendFinalReply({ text })).toBe(true);
+      expect(stream.close).toHaveBeenCalledTimes(1);
+      const stopped = outcome === "stop";
+      const preview = stopped || outcome === "failed";
+      await expectFinalization(deliveries[0], preview ? "Done" : text, [
+        preview ? "stream-acknowledged" : "stream-final",
+        ...(stopped ? [] : ["image-id"]),
+      ]);
+      if (!stopped) {
+        expect(stream.close.mock.invocationCallOrder[0]).toBeLessThan(
+          sendMessagesMock.mock.invocationCallOrder[0]!,
+        );
+      }
+      const answer = outcome === "extended" ? text + " today" : text;
+      expect(producer.sendFinalReply({ text: answer })).toBe(true);
       producer.markComplete();
       await producer.waitForIdle();
-      await expectFinalization(deliveries[1], text, ["stream-final"]);
+      const remaining = outcome === "extended" ? " today" : outcome === "failed" ? text : undefined;
+      if (remaining) {
+        await expectFinalization(deliveries[1], remaining, ["text-id"]);
+      } else {
+        expect(deliveries[1]).toMatchObject({
+          visibleReplySent: false,
+          suppression: { reason: "no_visible_result" },
+        });
+      }
+      expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual(
+        stopped ? [] : remaining ? [image, { text: remaining }] : [image],
+      );
       expect(stream.close).toHaveBeenCalledTimes(1);
-      expect(sendMessagesMock).toHaveBeenCalledTimes(1);
-      expect(sendMessagesMock.mock.calls[0]?.[0].messages).toEqual([image]);
     },
   );
 
+  it.each([true, false])(
+    "keeps a batched tool and a divergent final in their own deliveries (Stop: %s)",
+    async (stop) => {
+      const { teams, stream, image, producer, deliveries } = makeImageQueue();
+      teams.replyOptions.onPartialReply?.({ text: "Done" });
+      stream.acknowledge("Done");
+      teams.replyOptions.onPartialReply?.({ text: "Different" });
+      if (stop) {
+        stream.close.mockImplementationOnce(async () => {
+          stream.canceled = true;
+          return undefined;
+        });
+      }
+      expect(producer.sendToolResult(image)).toBe(true);
+      expect(producer.sendFinalReply({ text: "Different answer" })).toBe(true);
+      producer.markComplete();
+      await producer.waitForIdle();
+      expect(stream.close).toHaveBeenCalledTimes(1);
+      await expect(deliveries[0]?.finalization).resolves.toEqual(
+        stop ? { visibleReplySent: false } : { visibleReplySent: true, messageIds: ["image-id"] },
+      );
+      await expectFinalization(deliveries[1], stop ? "Done" : "Different answer", [
+        stop ? "stream-acknowledged" : "stream-final",
+      ]);
+      expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual(
+        stop ? [] : [image],
+      );
+    },
+  );
+
+  it("retains a matching answer from a later assistant segment", async () => {
+    const { teams, stream, image, producer, deliveries } = makeImageQueue();
+    teams.replyOptions.onAssistantMessageStart?.();
+    teams.replyOptions.onPartialReply?.({ text: "Done" });
+    stream.acknowledge("Done");
+    const text = "Revised answer";
+    teams.replyOptions.onPartialReply?.({ text });
+    expect(producer.sendToolResult(image)).toBe(true);
+    await producer.waitForIdle();
+    await expectFinalization(deliveries[0], text, ["stream-final", "image-id"]);
+    teams.replyOptions.onAssistantMessageStart?.();
+    teams.replyOptions.onPartialReply?.({ text });
+    expect(producer.sendFinalReply({ text })).toBe(true);
+    producer.markComplete();
+    await producer.waitForIdle();
+    await expectFinalization(deliveries[1], text, ["text-id"]);
+    expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual([
+      image,
+      { text },
+    ]);
+  });
+
+  it("does not replace a complete emphasized segment with a later preview before its block arrives", async () => {
+    const { teams, stream, image, producer, deliveries } = makeImageQueue();
+    const text = "**Checking the logs now.**";
+    expect(teams.replyOptions.preserveProgressCallbackStartOrder).toBe(true);
+    teams.replyOptions.onAssistantMessageStart?.();
+    teams.replyOptions.onPartialReply?.({ text });
+    stream.acknowledge(text);
+    teams.replyOptions.onAssistantMessageStart?.();
+    const next = { text: "Here is what I found." };
+    teams.replyOptions.onPartialReply?.(next);
+    expect(producer.sendToolResult(image)).toBe(true);
+    await producer.waitForIdle();
+    expect(stream.clearText).not.toHaveBeenCalled();
+    expect(stream.close).not.toHaveBeenCalled();
+    expect(producer.sendBlockReply({ text })).toBe(true);
+    expect(producer.sendFinalReply(next)).toBe(true);
+    producer.markComplete();
+    await producer.waitForIdle();
+    await expectFinalization(deliveries[1], text, ["stream-final"]);
+    await expectFinalization(deliveries[2], next.text, ["text-id"]);
+    expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual([image, next]);
+  });
+
+  it("credits the acknowledged preview once when Stop arrives before the final", async () => {
+    const record = vi.fn();
+    const teams = createDispatcher("personal", { streaming: { mode: "partial" } }, record);
+    teams.replyOptions.onPartialReply?.({ text: "Done" });
+    const stream = teams.stream();
+    stream.acknowledge("Done");
+    stream.canceled = true;
+    const first = await teams.send({ text: "Done after all" });
+    await teams.dispatcherOptions.onSettled?.();
+    await expectFinalization(first, "Done", ["stream-acknowledged"]);
+    const next = await teams.delivery.deliver(
+      { mediaUrl: "https://example.com/image.png" },
+      { kind: "tool" },
+    );
+    await teams.dispatcherOptions.onSettled?.();
+    expect(next).toMatchObject({
+      visibleReplySent: false,
+      suppression: { reason: "no_visible_result" },
+    });
+    expect(record.mock.calls).toEqual([[["stream-acknowledged"]]]);
+    expect(stream.close).not.toHaveBeenCalled();
+    expect(sendMessagesMock).not.toHaveBeenCalled();
+  });
+
   it.each(["tool", "final"] as const)(
-    "does not use an unseen preview as a %s image caption",
+    "keeps the complete emphasized preview separate from a %s image",
     async (kind) => {
       const teams = createImageDispatcher();
       const image = { mediaUrl: "https://example.com/image.png" };
       const answer = { text: "**Deployment complete.**" };
-      teams.replyOptions.onPartialReply?.(answer);
-      const media = await teams.delivery.deliver(image, { kind });
-      const final = kind === "tool" ? await teams.send(answer) : undefined;
-      await teams.dispatcherOptions.onSettled?.();
-
-      expect(await (media?.finalization ?? media)).toEqual({
-        visibleReplySent: true,
-        messageIds: ["image-id"],
-      });
-      if (kind === "tool") {
-        await expectFinalization(final, answer.text, ["text-id"]);
-      }
+      teams.replyOptions.onPartialReply?.({ text: "**Deployment complete." });
       expect(teams.stream().emit).not.toHaveBeenCalled();
-      expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual(
-        kind === "tool" ? [image, answer] : [image],
+      teams.replyOptions.onPartialReply?.(answer);
+      expect(teams.stream().emit.mock.calls).toEqual([[answer.text]]);
+      teams.stream().acknowledge(answer.text);
+      const media = await teams.delivery.deliver(image, { kind });
+      const final = kind === "tool" ? await teams.send(answer) : media;
+      await teams.dispatcherOptions.onSettled?.();
+      if (kind === "tool") {
+        expect(media).toEqual({ visibleReplySent: true, messageIds: ["image-id"] });
+      }
+      await expectFinalization(
+        final,
+        answer.text,
+        kind === "tool" ? ["stream-final"] : ["stream-final", "image-id"],
       );
+      expect(teams.stream().close).toHaveBeenCalledTimes(1);
+      expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual([image]);
     },
   );
+
+  it("does not invent a caption from an unfinished draft on an image-only final", async () => {
+    const teams = createImageDispatcher();
+    const image = { mediaUrl: "https://example.com/image.png" };
+    teams.replyOptions.onPartialReply?.({ text: "**Unfinished" });
+    const media = await teams.send(image);
+    await teams.dispatcherOptions.onSettled?.();
+    await expect(media?.finalization).resolves.toEqual({
+      visibleReplySent: true,
+      messageIds: ["image-id"],
+    });
+    expect(teams.stream().emit).not.toHaveBeenCalled();
+    expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual([image]);
+  });
 
   it("preserves acknowledged text when a media-only final has no logical text", async () => {
     renderMessagesMock.mockReturnValue([{ mediaUrl: "https://example.com/image.png" }] as never);

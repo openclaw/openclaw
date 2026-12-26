@@ -202,9 +202,9 @@ describe("createTeamsReplyStreamController", () => {
   it("leaves the turn to block delivery when held text was never streamed", () => {
     const stream = makeStream();
     const ctrl = makeController(stream);
-    ctrl.onPartialReply({ text: "**Checking the logs now.**" });
-    expect(ctrl.preparePayload({ text: "**Checking the logs now.**" })).toEqual({
-      text: "**Checking the logs now.**",
+    ctrl.onPartialReply({ text: "# Checking the logs now." });
+    expect(ctrl.preparePayload({ text: "# Checking the logs now." })).toEqual({
+      text: "# Checking the logs now.",
     });
     ctrl.onPartialReply({ text: "Here is what I found." });
     expect(ctrl.preparePayload({ text: "Here is what I found." })).toEqual({
@@ -216,11 +216,11 @@ describe("createTeamsReplyStreamController", () => {
   it("does not start the stream on a second segment while the first is held", () => {
     const stream = makeStream();
     const ctrl = makeController(stream);
-    ctrl.onPartialReply({ text: "**Checking the logs now.**" });
+    ctrl.onPartialReply({ text: "# Checking the logs now." });
     ctrl.onPartialReply({ text: "Here is what I found." });
     expect(stream.emit).not.toHaveBeenCalled();
-    expect(ctrl.preparePayload({ text: "**Checking the logs now.**" })).toEqual({
-      text: "**Checking the logs now.**",
+    expect(ctrl.preparePayload({ text: "# Checking the logs now." })).toEqual({
+      text: "# Checking the logs now.",
     });
   });
 
