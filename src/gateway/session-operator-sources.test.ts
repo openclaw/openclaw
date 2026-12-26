@@ -3,7 +3,10 @@ import { expect, it, vi } from "vitest";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { emitResetCommandHooks } from "../auto-reply/reply/commands-reset-hooks.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
-import { prepareFollowupRunOperatorAuthority } from "../auto-reply/reply/queue/lifecycle.js";
+import {
+  markFollowupRunEnqueued,
+  prepareFollowupRunOperatorAuthority,
+} from "../auto-reply/reply/queue/lifecycle.js";
 import type { FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -681,6 +684,75 @@ it("starts no new work from a role-only turn after its person is removed from si
       expect((await start(worker)).grant.owner).toBe(true);
     },
   ));
+
+it("starts a job's queued command result for an owner who may manage automations, but no message", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const owner = ensureProfileForEmail("automation-owner@example.test");
+    const config = (...scopes: Array<"operator.read" | "operator.cron">): OpenClawConfig => ({
+      gateway: gatewayWithRole("planner", { scopes, agents: "*", sessions: { others: "write" } }),
+    });
+    setRuntimeConfigSnapshot(config("operator.read", "operator.cron"));
+    const fixture = await recoveryFixture(stateDir, owner.id, {
+      config: config("operator.read", "operator.cron"),
+      device: pairedOperator(),
+      scopes: ["operator.read", "operator.cron"],
+    });
+    const { context, target } = fixture;
+    const job = await restoreScheduledAutomationOperator({
+      source: { kind: "gateway", snapshot: fixture.snapshot },
+      context,
+      assertCurrent() {},
+    });
+    const own = expectDefined(
+      await prepareGatewayOperatorRunAuthority({
+        client: captureAgentTurnPrincipal(fixture.client),
+        context,
+        sourceAuthority: null,
+      }),
+      "owner's own permission",
+    );
+    const wait = (operatorAuthority: AdmittedRunOperatorAuthority, sourceTool?: string) => {
+      const run: FollowupRun = createQueueTestRun(
+        { prompt: "carry on" },
+        {
+          ...target,
+          inputProvenance: sourceTool ? { kind: "internal_system", sourceTool } : undefined,
+        },
+      );
+      run.operatorAuthority = operatorAuthority;
+      run.controllerInput = submitSessionControllerInput(target.sessionKey, run, {
+        mode: "followup",
+      });
+      expect(markFollowupRunEnqueued(run)).toBe(true);
+      return run;
+    };
+    const result = wait(job.authority, "exec");
+    const lateResult = wait(job.authority, "exec");
+    const refused = [wait(own.authority), wait(own.authority, "exec"), wait(job.authority)];
+    try {
+      for (const run of refused) {
+        await expect(prepareFollowupRunOperatorAuthority(run, context)).rejects.toMatchObject({
+          refusal: "role-denies",
+        });
+      }
+      await prepareFollowupRunOperatorAuthority(result, context);
+      expect(result.operatorAuthority?.scopes.toSorted()).toEqual([
+        "operator.cron",
+        "operator.read",
+      ]);
+
+      fixture.setConfig(config("operator.read"));
+      await expect(prepareFollowupRunOperatorAuthority(lateResult, context)).rejects.toMatchObject({
+        refusal: "role-denies",
+      });
+    } finally {
+      for (const { controllerInput } of [result, lateResult, ...refused]) {
+        retireSessionControllerInput(expectDefined(controllerInput, "queued input"));
+      }
+      own.release();
+      job.release();
+    }
+  }));
 
 it("saves a v2 member's automation source without scopes and keeps their own", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {

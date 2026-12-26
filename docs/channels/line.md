@@ -94,7 +94,7 @@ openclaw pairing approve line <CODE>
 | Key under `channels.line` | Values                                                                                                                                                                  |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `dmPolicy`                | `pairing \| allowlist \| open \| disabled` (default `pairing`)                                                                                                          |
-| `allowFrom`               | LINE user IDs for DMs. `dmPolicy: "open"` requires `["*"]`                                                                                                              |
+| `allowFrom`               | LINE user IDs for DMs. Public DMs need `dmPolicy: "open"` and `["*"]`                                                                                                   |
 | `groupPolicy`             | `allowlist \| open \| disabled` (default `allowlist`, also when `channels.line` is missing entirely)                                                                    |
 | `groupAllowFrom`          | LINE user IDs for groups. DM `allowFrom` entries do not admit group senders. With `allowlist`, set this or a per-group `allowFrom`; an empty list blocks group messages |
 | `groups.<groupId>`        | Per-group `allowFrom`, `enabled`, `requireMention`, `systemPrompt`, `skills`                                                                                            |

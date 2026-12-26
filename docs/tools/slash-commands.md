@@ -197,6 +197,7 @@ The commands you see depend on your config, channel, plugins, and skills.
       In the [Control UI](/web/control-ui/chat), `/new` normally opens a separate
       chat, even from the main session. If you see **Reset conversation?**,
       confirming resets the current conversation and keeps your dashboard.
+      In both cases, text after `/new` becomes the first message and doesn't choose a model.
     </Note>
 
   </Accordion>

@@ -492,9 +492,7 @@ export async function searchKeyword(
         resolveSearchSqlFunctions(params.db).wholeWords =
           wordSearch?.matchers ??
           queryTokens.map((word) =>
-            params.matchAny && UNSPACED_SCRIPT_WORD.test(word)
-              ? literalSearchMatcher(word)
-              : wholeWordMatcher(word),
+            UNSPACED_SCRIPT_WORD.test(word) ? literalSearchMatcher(word) : wholeWordMatcher(word),
           );
       }
     }
@@ -598,7 +596,7 @@ export async function searchKeyword(
   }
 
   const queryMatchers = queryTokens.map((token) => ({
-    word: literalSearchMatcher(token, !(params.matchAny && UNSPACED_SCRIPT_WORD.test(token))),
+    word: literalSearchMatcher(token, !UNSPACED_SCRIPT_WORD.test(token)),
     substring: literalSearchMatcher(token),
   }));
   const snippetQuery =

@@ -223,6 +223,7 @@ public struct OpenClawChatView: View {
                 request: request,
                 viewModel: self.viewModel,
                 markdownVariant: self.markdownVariant)
+                .environment(\.openClawChatUserAccent, self.userAccent)
         }
         #if os(iOS)
         .sheet(item: self.$selectedWork) { selection in

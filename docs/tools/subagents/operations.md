@@ -101,6 +101,8 @@ collectors, including queued ones. It does not stop visible child chats
 After a Stop:
 
 - Children keep the text they already produced, but do not report back. The parent sees which ones were cancelled on its next turn.
+- Results from sub-agents that had already finished, but were not yet added to the chat, are not added. The agent usually learns how many there were on its next turn. If the parent was waiting with `sessions_yield`, the number can be too low or missing. Open a sub-agent's chat to read its result.
+- Finished sub-agents that would normally be deleted after reporting back are kept for `agents.defaults.subagents.archiveAfterMinutes` after the Stop, or until you delete the parent chat. A `cleanup: "delete"` sub-agent that finished while its parent was waiting with `sessions_yield` may already have been deleted before the Stop.
 - A tool call without a result may or may not have taken effect. Check before repeating it.
 - The child's commands are stopped, including `background: true` services.
 
@@ -108,6 +110,10 @@ After a Stop:
 could not be cancelled, list them with `subagents` and retry. A response with
 `found: true` and `killed: false` means OpenClaw left the child alone because it
 could not confirm that the child belongs to this session.
+
+Deleting, archiving, or resetting a chat also drops results that are still
+waiting to be added. If one is being saved at that moment, the action waits for
+that save before it finishes.
 
 Children keep running when their parent finishes, yields, or times out.
 

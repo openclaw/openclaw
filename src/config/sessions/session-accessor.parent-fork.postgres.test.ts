@@ -8,11 +8,15 @@ import {
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
-import { prepareSessionForkTranscript } from "./session-accessor.sqlite-parent-session.js";
+import {
+  forkSessionEntryFromParentTargetWithPatch,
+  prepareSessionForkTranscript,
+} from "./session-accessor.sqlite-parent-session.js";
+import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 
-describe.skipIf(!mixedAgentConnection)("PostgreSQL side chat context", () => {
+describe.skipIf(!mixedAgentConnection)("PostgreSQL model context copies", () => {
   useMixedAgentPair("postgres", "postgres");
 
   it.each(["indexed", "unindexed"])("copies a saved NUL from %s history", async (kind) => {
@@ -80,11 +84,24 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL side chat context", () => {
       contextOnly: true,
     });
     assert(fork.status === "prepared");
-    expect(fork.events.slice(1)).toMatchObject([
-      { id: "model" },
-      saved,
-      { id: "kept" },
-      { id: "cut" },
-    ]);
+    const copied = [{ id: "model" }, saved, { id: "kept" }, { id: "cut" }];
+    expect(fork.events.slice(1)).toMatchObject(copied);
+    const childKey = `${sessionKey}-helper`;
+    const helper = await forkSessionEntryFromParentTargetWithPatch({
+      agentId: "main",
+      contextOnly: true,
+      storePath,
+      parentTarget: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+      sessionTarget: { canonicalKey: childKey, storeKeys: [childKey] },
+      fallbackEntry: { sessionId: "", updatedAt: 1 },
+    });
+    assert(helper.status === "forked");
+    const events = admit(() =>
+      runOpenClawAgentWriteTransaction(
+        (writer) => loadTranscriptEventsFromDatabase(writer, helper.fork.sessionId),
+        { agentId: "main" },
+      ),
+    );
+    expect(events.slice(1)).toMatchObject(copied);
   });
 });

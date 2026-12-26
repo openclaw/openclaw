@@ -182,6 +182,7 @@ it("keeps a saved recording without a destination until the user retries it", as
   expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
     { attachments: [{ type: "native-audio", content }] },
   ]);
+  expect(requestCalls(host.request, "chat.send")[0]?.[2]).not.toHaveProperty("resentOnReconnect");
 });
 
 it("retries a stopped legacy recording only with a user click and its original receipt", async () => {
@@ -211,6 +212,7 @@ it("retries a stopped legacy recording only with a user click and its original r
       attachments: [{ type: "native-audio", content }],
     },
   ]);
+  expect(requestCalls(host.request, "chat.send")[0]?.[2]).not.toHaveProperty("resentOnReconnect");
 });
 
 it("dispatches an anchored reconnect without loading the history fallback", async () => {

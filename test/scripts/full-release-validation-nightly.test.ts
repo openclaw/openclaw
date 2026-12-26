@@ -38,12 +38,35 @@ it.each([
   },
 );
 
-it("schedules nightly qualification every 3 hours without overlaps, with manual dispatch", () => {
-  expect(nightly.on.schedule).toEqual([{ cron: "7 */3 * * *" }]);
+it("keeps two Boat qualifications per day and preserves the other backend schedules", () => {
+  const primary = "7 6,18 * * *";
+  const extra = "7 0,3,9,12,15,21 * * *";
+  expect(nightly.on.schedule).toEqual([{ cron: primary }, { cron: extra }]);
   expect(nightly.concurrency["cancel-in-progress"]).toBe(false);
-  for (const eventName of ["schedule", "workflow_dispatch"] as const) {
-    expect(workflow.evaluateWorkflow(nightly.concurrency.group, { eventName })).toBe(
-      "full-release-validation-nightly",
+  for (const [runnerBackend, schedule, provision, validate] of [
+    ["boat", primary, true, true],
+    ["boat", extra, false, false],
+    ["boat", undefined, true, true],
+    ["github", primary, false, true],
+    ["hybrid", extra, false, true],
+    ["blacksmith", undefined, false, true],
+  ] as const) {
+    const context = {
+      runnerBackend,
+      eventName: schedule ? "schedule" : "workflow_dispatch",
+      githubEvent: { schedule },
+      jobResults: { boat_nightly_runner: provision ? "success" : "skipped" },
+    } as const;
+    const admits = (name: string) =>
+      workflow.evaluateWorkflow("${{ " + nightly.jobs[name].if + " }}", context);
+    expect(admits("boat_nightly_runner")).toBe(provision);
+    expect(admits("validate")).toBe(validate);
+    expect(admits("cleanup_boat_nightly_runner")).toBe(provision);
+    expect(workflow.evaluateWorkflow(nightly.concurrency.group, context)).toBe(
+      validate ? "full-release-validation-nightly" : "full-release-validation-nightly-idle",
+    );
+    expect(workflow.evaluateWorkflow(helperStep?.env?.HOSTED_NPM, context)).toBe(
+      runnerBackend === "boat" && schedule !== undefined,
     );
   }
   expect(nightly.on.workflow_dispatch?.inputs?.operation).toMatchObject({
@@ -280,19 +303,23 @@ it("pins candidate, tooling and qualification inputs through the SHA-pinned help
   });
   expect(helperStep?.env).toEqual({
     GH_TOKEN: "${{ github.token }}",
+    HOSTED_NPM: expect.any(String),
     VALIDATION_SHA: "${{ github.sha }}",
   });
   const sha = "a".repeat(40);
   const command = helperStep!.run!.replaceAll("\\\n", " ").trim();
   const [pnpm, script, ...argv] = command.split(/\s+/u);
   expect([pnpm, script]).toEqual(["pnpm", "ci:full-release"]);
-  const args = validation.parseArgs(argv.map((arg) => arg.replaceAll('"$VALIDATION_SHA"', sha)));
+  const args = validation.parseArgs(
+    argv.map((arg) => arg.replaceAll('"$VALIDATION_SHA"', sha).replaceAll('"$HOSTED_NPM"', "true")),
+  );
   expect(args).toMatchObject({
     sha,
     workflowSha: sha,
     targetRef: "",
     trustedWorkflowRef: "main",
     keepBranch: false,
+    failOnBlocked: true,
     dryRun: false,
   });
   const { validation_purpose, ...wireInputs } = args.inputs;
@@ -300,6 +327,7 @@ it("pins candidate, tooling and qualification inputs through the SHA-pinned help
     provider: "openai",
     mode: "both",
     release_profile: "stable",
+    npm_preflight_use_github_hosted_runners: "true",
     run_release_soak: "true",
     reuse_evidence: "true",
     rerun_group: "all",

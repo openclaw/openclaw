@@ -35,6 +35,29 @@ function supportsFts(ftsTokenizer: "unicode61" | "trigram" = "unicode61"): boole
 
 const itWithTrigramFts = supportsFts("trigram") ? it : it.skip;
 
+function insertTrigramNotes(db: DatabaseSync, fixtures: Array<[id: string, text: string]>) {
+  for (const [id, text] of fixtures) {
+    insertKeywordFixture(db, { id, path: `memory/${id}.md`, text });
+  }
+  return async (query: string, limit: number) => {
+    const options = {
+      query,
+      ftsTokenizer: "trigram" as const,
+      limit,
+      snippetMaxChars: 200,
+      sourceFilter: { sql: "", params: [] },
+    };
+    const { body } = await searchKeywordWithFallback({
+      db,
+      body: { ...options, ftsTable: "memory_index_chunks_fts", boostFallbackRanking: true },
+      path: { ...options, pathFtsTable: "memory_index_paths_fts" },
+    });
+    expect(body.error).toBeUndefined();
+    expect(body.rows.length).toBeLessThanOrEqual(limit);
+    return body.rows.toSorted((left, right) => right.score - left.score).map((hit) => hit.id);
+  };
+}
+
 itWithTrigramFts("ranks short trigram hits before limiting candidates", async () => {
   const { db, search } = createKeywordSearch("trigram");
   insertKeywordFixture(db, { id: "mail", path: "MEMORY.md", text: "İşlem: Project email" });
@@ -131,26 +154,7 @@ itWithTrigramFts(
           `The supplier confirmed delivery ${index} for the morning route.`,
         ]),
       ];
-      for (const [id, text] of fixtures) {
-        insertKeywordFixture(db, { id, path: `memory/${id}.md`, text });
-      }
-      const search = async (query: string, limit: number) => {
-        const options = {
-          query,
-          ftsTokenizer: "trigram" as const,
-          limit,
-          snippetMaxChars: 200,
-          sourceFilter: { sql: "", params: [] },
-        };
-        const { body } = await searchKeywordWithFallback({
-          db,
-          body: { ...options, ftsTable: "memory_index_chunks_fts", boostFallbackRanking: true },
-          path: { ...options, pathFtsTable: "memory_index_paths_fts" },
-        });
-        expect(body.error).toBeUndefined();
-        expect(body.rows.length).toBeLessThanOrEqual(limit);
-        return body.rows.toSorted((left, right) => right.score - left.score).map((hit) => hit.id);
-      };
+      const search = insertTrigramNotes(db, fixtures);
 
       for (const limit of [20, 4]) {
         expect((await search("有虫 退款 supplier", limit))[0]).toBe("zh-worms");
@@ -158,6 +162,32 @@ itWithTrigramFts(
       }
       expect(await search("有虫 退款 eggs", 1)).toEqual(["zh-worms"]);
       expect(await search("有虫 退款", 4)).toEqual(["zh-worms"]);
+    } finally {
+      db.close();
+    }
+  },
+);
+
+itWithTrigramFts(
+  "counts CJK words inside longer runs when partial matches fill all-word results",
+  async () => {
+    const { db } = createMemorySearchDb({ ftsTokenizer: "trigram" });
+    try {
+      const fixtures: Array<[id: string, text: string]> = [
+        ["zh-case", "Order #4815 已退款，款项将在三个工作日内退回客户原支付账户。"],
+        ["en-case", "Order #4816 has been refunded to the original payment account."],
+        ["zh-only", "退款流程说明。"],
+        ...Array.from({ length: 8 }, (_, index): [string, string] => [
+          `preorder-${index}`,
+          `退款 refund: Preorder #${index}.`,
+        ]),
+      ];
+      const search = insertTrigramNotes(db, fixtures);
+
+      const zh = await search("退款 order", 4);
+      expect(zh[0]).toBe("zh-case");
+      expect(zh).not.toContain("zh-only");
+      expect(await search("refund order", 4)).not.toContain("en-case");
     } finally {
       db.close();
     }

@@ -1,3 +1,5 @@
+import path from "node:path";
+import { isStandaloneRuntimeExecutable } from "../../../cli-invocation.mjs";
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
 import { resolveRetainedNodeExtraCaCerts } from "../../bootstrap/node-startup-env.js";
 import {
@@ -20,7 +22,10 @@ import {
 import { resolveContainerHostServiceBlock } from "../../daemon/container-host.js";
 import { installDurableServiceCli } from "../../daemon/durable-service-entrypoint.js";
 import { resolveNodeService } from "../../daemon/node-service.js";
-import { resolveNodeProgramArguments } from "../../daemon/program-args.js";
+import {
+  resolveNodeProgramArguments,
+  resolveOpenClawWrapperPath,
+} from "../../daemon/program-args.js";
 import {
   buildPlatformRuntimeLogHints,
   buildPlatformServiceStartHints,
@@ -109,6 +114,46 @@ function formatNodeStateSelectors(
   ];
 }
 
+function classifyNodeRunLauncher(
+  programArguments: readonly string[] | undefined,
+): { launcher: string; kind: "standalone" | "wrapper" | "unidentified" } | undefined {
+  const [launcher, command, action] = programArguments ?? [];
+  if (!launcher || command !== "node" || action !== "run" || !path.isAbsolute(launcher)) {
+    return undefined;
+  }
+  try {
+    return { launcher, kind: isStandaloneRuntimeExecutable(launcher) ? "standalone" : "wrapper" };
+  } catch {
+    return { launcher, kind: "unidentified" };
+  }
+}
+
+async function resolveUnsavedNodeWrapper(
+  existing: ReturnType<typeof classifyNodeRunLauncher>,
+  runtimeChosen: boolean,
+): Promise<{ path?: string; refusal?: string }> {
+  if (!existing || existing.kind === "standalone") {
+    return {};
+  }
+  const { launcher } = existing;
+  const choose = `Set OPENCLAW_WRAPPER to the wrapper to keep using one, or to an empty value to start OpenClaw directly (on Windows a single space, such as set "OPENCLAW_WRAPPER= " in Command Prompt), then run ${formatCliCommand("openclaw node install --force")} again.`;
+  if (existing.kind === "unidentified") {
+    return {
+      refusal: `Node service starts through ${launcher}, which could not be identified as a wrapper or an OpenClaw build. ${choose}`,
+    };
+  }
+  try {
+    return { path: await resolveOpenClawWrapperPath(launcher) };
+  } catch {
+    if (runtimeChosen) {
+      return {};
+    }
+    return {
+      refusal: `Node service starts through ${launcher}, which is no longer an executable file. ${choose}`,
+    };
+  }
+}
+
 export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const { json, stdout, warnings, warn, emit, emitMessage, fail } =
     createDaemonInstallActionContext(opts.json);
@@ -154,11 +199,23 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
+  const existingLauncher = classifyNodeRunLauncher(existingManagedCommand?.programArguments);
+  const unsaved: { path?: string; refusal?: string } =
+    process.env.OPENCLAW_WRAPPER === undefined &&
+    existingManagedCommand?.environment?.OPENCLAW_WRAPPER === undefined &&
+    opts.restoreServiceCli === undefined
+      ? await resolveUnsavedNodeWrapper(
+          existingLauncher,
+          opts.runtime !== undefined || opts.runtimePath !== undefined,
+        )
+      : {};
   const installEnv: NodeJS.ProcessEnv = {
     ...process.env,
     OPENCLAW_HOME: process.env.OPENCLAW_HOME,
     OPENCLAW_WRAPPER:
-      process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
+      process.env.OPENCLAW_WRAPPER ??
+      existingManagedCommand?.environment?.OPENCLAW_WRAPPER ??
+      unsaved.path,
   };
   const containerBlock = existingManagedCommand
     ? undefined
@@ -244,6 +301,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     }
     return;
   }
+  if (unsaved.refusal) {
+    fail(unsaved.refusal);
+    return;
+  }
   const serviceEnv = mergeGatewayServiceEnv(process.env, existingServiceCommand);
   const serviceState = resolveStateDir(serviceEnv);
   const shellState = resolveStateDir(process.env);
@@ -270,7 +331,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   }
 
   const recordedRuntime =
-    opts.runtime === undefined && !pinnedRuntimePath && !installEnv.OPENCLAW_WRAPPER?.trim()
+    opts.runtime === undefined &&
+    !pinnedRuntimePath &&
+    !installEnv.OPENCLAW_WRAPPER?.trim() &&
+    (!existingLauncher || existingLauncher.kind === "standalone")
       ? await resolveRecordedDaemonRuntime(existingManagedCommand?.programArguments[0], installEnv)
       : undefined;
   const retainedRuntime = recordedRuntime?.status === "supported" ? recordedRuntime : undefined;
@@ -328,6 +392,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
         omitProcessLocalServiceEnv(process.env),
         omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {}),
       ),
+      ...(wrapperPath?.trim() ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
     },
     execPath: restoreServiceCli?.executable,
     runtime,
