@@ -109,6 +109,18 @@ it.each(["tool_calls", "calls", " calls"])(
   },
 );
 
+it("hides a bare DSML invoke block and orphan closing tags without executing them", async () => {
+  const content =
+    'Hallo <|DSML|invoke name="exec"><|DSML|parameter name="command">ls</|DSML|parameter></|DSML|invoke> einde' +
+    " en klaar.</｜｜DSML｜｜ parameter>";
+
+  const { output, events } = await runDsml(characterChunks(content));
+
+  expect(output.stopReason).toBe("stop");
+  expect(output.content).toEqual([text("Hallo  einde en klaar.")]);
+  expect(JSON.stringify(events)).not.toContain("DSML");
+});
+
 it("hides reported calls markup with slashless closing tags without executing it", async () => {
   const content =
     'before <｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="write">' +

@@ -63,6 +63,35 @@ describe("createDeepSeekTextFilter", () => {
       ],
       expected: "abc",
     },
+    {
+      name: "bare invoke block",
+      chunks: [
+        'Hallo <|DSML|invoke name="exec"><|DSML|parameter name="command">ls</|DSML|parameter></|DSML|invoke> einde',
+      ],
+      expected: "Hallo  einde",
+    },
+    {
+      name: "streamed bare invoke block with spaced full-width marker",
+      chunks: Array.from(
+        'Hallo <｜｜DSML｜｜ invoke name="exec"><｜｜DSML｜｜ parameter name="command">ls</｜｜DSML｜｜ parameter></｜｜DSML｜｜ invoke> einde',
+      ),
+      expected: "Hallo  einde",
+    },
+    {
+      name: "orphan closing tag",
+      chunks: ["Hallo </|DSML|parameter> einde"],
+      expected: "Hallo  einde",
+    },
+    {
+      name: "bare invoke after a closed code span",
+      chunks: Array.from('Run `ls` <|DSML|invoke name="exec">ls</|DSML|invoke> now'),
+      expected: "Run `ls`  now",
+    },
+    {
+      name: "closing tag cut at stream end",
+      chunks: ["Your laundry is folded.</｜｜DSM", "L｜｜ param"],
+      expected: "Your laundry is folded.",
+    },
   ])("drops DSML: $name", ({ chunks, expected }) => {
     const text = filteredText(chunks);
     expect(text).toBe(expected);
@@ -79,6 +108,20 @@ describe("createDeepSeekTextFilter", () => {
       ...filter.flush(),
     ];
     expect(all.join("")).toBe("safe text done");
+  });
+
+  it.each([
+    "F# uses <| to pass an argument backward.",
+    "Haskell's <|> is the alternative operator.",
+    "DeepSeek writes <|DSML| before tool names.",
+    "If <|DSML| appears and a > b, say so.",
+    "Type </| then Enter, and a < b.",
+    "The marker <|DSML| calls for a wrapper.",
+    "Use `<|DSML|invoke>` to start an invocation.",
+    'Example:\n\n```xml\n<|DSML|invoke name="exec"><|DSML|parameter name="command">ls</|DSML|parameter></|DSML|invoke>\n```\n\nDone.',
+  ])("keeps prose that is not a DSML tag: %s", (prose) => {
+    expect(filteredText([prose])).toBe(prose);
+    expect(filteredText(Array.from(prose))).toBe(prose);
   });
 
   it("emits normal short text immediately", () => {
