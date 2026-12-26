@@ -7,8 +7,8 @@ export function buildLineQuickReplyFallbackMessages(
   limit: number,
 ): messagingApi.TextMessage[] {
   const normalized = normalizeStringEntries(quickReply.items?.map((item) => item.action?.label));
-  const text = normalized.length
+  const fallback = normalized.length
     ? `Options:\n${normalized.map((label) => `- ${label}`).join("\n")}`
     : "Choose an option.";
-  return chunkLinePlainText(text, limit).map((text) => ({ type: "text", text }));
+  return chunkLinePlainText(fallback, limit).map((text) => ({ type: "text", text }));
 }

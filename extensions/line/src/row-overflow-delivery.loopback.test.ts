@@ -246,9 +246,12 @@ it.each(["push", "reply", "rich push recovery"] as const)(
       ({ body }) => body.messages,
     );
     expect(sent.map(({ text }) => text).join("")).toBe("Options:\n- One\n- Two");
-    expect(sent.every(({ type, text }) => type === "text" && !!text && text.length <= 5)).toBe(
-      true,
-    );
+    expect(
+      sent.every(
+        ({ type, text }) =>
+          type === "text" && typeof text === "string" && text.length > 0 && text.length <= 5,
+      ),
+    ).toBe(true);
     expect(sent.filter(({ quickReply }) => quickReply)).toEqual([sent.at(-1)]);
     expect(sent.at(-1)?.quickReply?.items.map(({ action }) => action.label)).toEqual([
       "One",
