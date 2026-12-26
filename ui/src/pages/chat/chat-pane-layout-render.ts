@@ -140,10 +140,9 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
 
     const sidebarLayout = this.presentSidebarLayout(savedLayout);
     const conversationVisible = isSidebarSlotVisible(sidebarLayout, "conversation");
-    const sessionCheckout =
-      !selectedSession?.deviceFolder && !selectedSession?.execNode
-        ? selectedSession?.spawnedCwd?.trim() || selectedSession?.spawnedWorkspaceDir?.trim()
-        : undefined;
+    const sessionCheckout = selectedSession?.deviceFolder
+      ? undefined
+      : selectedSession?.spawnedCwd?.trim() || selectedSession?.spawnedWorkspaceDir?.trim();
     const workspace = resolveSessionWorkspace({
       session: selectedSession,
       agentWorkspace,

@@ -586,6 +586,58 @@ suite.define(() => {
     ).toEqual([{ sessionKeys: [sessionKey] }]);
   });
 
+  it.each([
+    { source: "saved checkout", folder: { spawnedCwd: "/example/project" }, watch: true },
+    { source: "saved workspace", folder: { spawnedWorkspaceDir: "/example/project" }, watch: true },
+    { source: "node only", folder: {}, watch: false },
+    {
+      source: "device folder",
+      folder: {
+        spawnedCwd: "/example/project",
+        deviceFolder: { deviceId: "paired-runner", path: "/device/project" },
+      },
+      watch: false,
+    },
+  ])(
+    "uses the Gateway checkout for mobile PR discovery with an execution node: $source",
+    async ({ folder, watch }) => {
+      const context = await newBrowserContext({ viewport: { width: 393, height: 852 } });
+      const page = await context.newPage();
+      const sessionKey = "agent:main:node-checkout";
+      const session = (key: string) =>
+        createControlUiSessionRow(key, "Checkout task", 1, {
+          execNode: "paired-runner",
+          execCwd: "/node/project",
+          ...folder,
+        });
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessions: [session(sessionKey), session("agent:main:other-checkout")],
+        workspace: "/example/not-git",
+        workspaceGit: false,
+        operatorScopes: ["operator.read"],
+        featureMethods: subscriptionMethods,
+        methodResponses: subscriptionResponses,
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
+      if (watch) {
+        const watched = await waitForWatchedSessionKey(gateway, sessionKey);
+        await emitPullRequests(gateway, watched, {
+          pullRequests: [pullRequest(17, { state: "open" })],
+          rateLimited: false,
+          status: "ready",
+        });
+        await pollText(page.locator('.activity-pill[data-family="pull-request"]')).toContain("#17");
+      }
+      expect(
+        (await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD)).map(
+          (item) => item.params,
+        ),
+      ).toEqual(watch ? [{ sessionKeys: [sessionKey] }] : []);
+    },
+  );
+
   it("shows detected PRs in Details with rate-limit staleness", async () => {
     const context = await newBrowserContext();
     const page = await context.newPage();
