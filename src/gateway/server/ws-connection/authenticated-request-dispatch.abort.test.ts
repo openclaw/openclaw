@@ -14,7 +14,9 @@ import {
   stageActivePluginRegistry,
 } from "../../../plugins/runtime.js";
 import { createPluginRecord } from "../../../plugins/status.test-helpers.js";
+import { getAsyncWorkSignal, trackAsyncWork } from "../../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { invalidateGatewayDeviceRevocation } from "../../device-revocation.js";
 import { errorShapeFromError } from "../../error-shape.js";
 import { NodeRegistry } from "../../node-registry.js";
 import {
@@ -25,6 +27,7 @@ import {
 import { handleGatewayRequest as dispatchGatewayRequest } from "../../server-methods.js";
 import { createLazyCoreHandlers } from "../../server-methods/lazy-core-handlers.js";
 import type { GatewayRequestOptions } from "../../server-methods/types.js";
+import { withUsageRequestBudget } from "../../server-methods/usage-session-loading.js";
 import { dispatchProfile } from "../client-fixtures.test-support.js";
 import type { GatewayWsClient } from "../ws-types.js";
 import { createRequestGate } from "./authenticated-request-dispatch.fixtures.test-support.js";
@@ -232,6 +235,78 @@ it.each(["admission", "preparation", "handler", "handler-response", "response"])
 );
 
 describe("authenticated WebSocket request cancellation", () => {
+  it("retains the paired device until background usage work settles", async () => {
+    const { client, dispatcher, socket } = createDispatcher();
+    client.connect.device = {
+      id: "reader",
+      publicKey: "key",
+      signature: "signature",
+      signedAt: 1,
+      nonce: "nonce",
+    };
+    const release = createDeferredCore();
+    let refresh: AbortSignal | undefined;
+    let revoke: (() => void) | undefined;
+    handleGatewayRequest.mockImplementationOnce(async (request: GatewayRequestOptions) => {
+      revoke = () => invalidateGatewayDeviceRevocation(request.context, "reader", "operator");
+      const handler = withUsageRequestBudget(async ({ respond }, budget) => {
+        await budget.read(
+          async () => {
+            refresh = getAsyncWorkSignal();
+            void trackAsyncWork(() => release.promise);
+          },
+          () => undefined,
+        );
+        respond(true, { cacheStatus: { status: "refreshing" } });
+      });
+      await handler({ ...request, params: {} });
+    });
+    try {
+      await dispatcher.dispatch(requestFrame("usage", "sessions.usage", { range: "all" }), client);
+      socket.emit("close", 1000, Buffer.alloc(0));
+      expect(refresh?.aborted).toBe(false);
+      revoke?.();
+      expect(refresh?.aborted).toBe(true);
+    } finally {
+      release.resolve();
+    }
+  });
+
+  it.each([
+    ["sent", true],
+    ["sent", false],
+    ["unavailable", true],
+  ] as const)(
+    "keeps a usage refresh only after a successful reply (%s, ok=%s)",
+    async (kind, ok) => {
+      const { client, dispatcher, socket, send } = createDispatcher();
+      const connection = new AbortController();
+      const grant = new AbortController();
+      client.connectionSignal = connection.signal;
+      client.internal = {
+        operatorAccessAuthority: {
+          signal: grant.signal,
+          assertCurrent: () => grant.signal.throwIfAborted(),
+        },
+      };
+      send.mockReturnValueOnce({ kind });
+      let refresh: AbortSignal | undefined;
+      handleGatewayRequest.mockImplementationOnce(
+        async ({ signal, respond }: GatewayRequestOptions) => {
+          refresh = signal;
+          respond(ok, { cacheStatus: { status: "refreshing" } });
+        },
+      );
+      await dispatcher.dispatch(requestFrame("usage", "sessions.usage", { range: "all" }), client);
+      connection.abort();
+      socket.emit("close", 1000, Buffer.alloc(0));
+      expect(refresh?.aborted).toBe(!ok || kind !== "sent");
+      grant.abort();
+      expect(refresh?.aborted).toBe(true);
+      expect(socket.listenerCount("close")).toBe(0);
+    },
+  );
+
   it.each([
     ["plugins.reload", { plugins: [{ pluginId: "demo" }] }, false],
     ["plugins.reload", { plugins: [{ pluginId: "demo" }], waitForDrain: true }, true],
