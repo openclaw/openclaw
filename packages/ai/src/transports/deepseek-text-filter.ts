@@ -1,3 +1,4 @@
+import { findMarkdownCodeRegions } from "../../../markdown-core/src/reasoning-tags.js";
 import {
   DEEPSEEK_DSML_MARKERS,
   DEEPSEEK_DSML_MARKER_PATTERN,
@@ -20,25 +21,26 @@ const PARTIAL_ATTRIBUTES_RE = new RegExp(
 );
 const PARTIAL_CLOSE_RE = /^\s*$/;
 const MAX_PARTIAL_TAG_LENGTH = 1_024;
-const CODE_DELIMITER_RE = /`+|~{3,}/g;
 
-type CodeRegion = { kind: "inline"; ticks: number } | { kind: "fence"; delimiter: string };
+type DsmlClose = { prefix: string; pattern: RegExp };
 
 function findDsmlTag(text: string) {
   DSML_TAG_RE.lastIndex = 0;
   for (let match = DSML_TAG_RE.exec(text); match; match = DSML_TAG_RE.exec(text)) {
     const [tag, slash, marker = "", name = "", attributes] = match;
-    if (!slash || !attributes) {
-      return { index: match.index, tag, close: slash ? undefined : `</${marker}${name}>` };
+    if (slash && attributes) {
+      continue;
     }
+    const prefix = `</${marker}${name}`;
+    const close: DsmlClose | undefined = slash
+      ? undefined
+      : { prefix, pattern: new RegExp(`${prefix.replace(/[|\\/]/g, "\\$&")}\\s*>`) };
+    return { index: match.index, tag, close };
   }
   return null;
 }
 
 function isPartialDsmlTag(tail: string, final: boolean): boolean {
-  if (tail.length > MAX_PARTIAL_TAG_LENGTH) {
-    return false;
-  }
   const closing = tail.startsWith("</");
   const rest = tail.slice(closing ? 2 : 1);
   return DEEPSEEK_DSML_MARKERS.some((marker) => {
@@ -62,17 +64,53 @@ function isPartialDsmlTag(tail: string, final: boolean): boolean {
   });
 }
 
-function isAtLineStart(text: string, index: number, bufferAtLineStart: boolean): boolean {
-  const lineStart = text.lastIndexOf("\n", index - 1) + 1;
-  const indent = text.slice(lineStart, index);
-  return /^ {0,3}$/.test(indent) && (lineStart > 0 || bufferAtLineStart);
+function findPartialDsmlTagStart(text: string, final: boolean): number | undefined {
+  for (
+    let start = text.indexOf("<", Math.max(0, text.length - MAX_PARTIAL_TAG_LENGTH));
+    start !== -1;
+    start = text.indexOf("<", start + 1)
+  ) {
+    if (isPartialDsmlTag(text.slice(start), final)) {
+      return start;
+    }
+  }
+  return undefined;
+}
+
+function isPartialClose(tail: string, close: DsmlClose): boolean {
+  return (
+    close.prefix.startsWith(tail) ||
+    (tail.startsWith(close.prefix) && PARTIAL_CLOSE_RE.test(tail.slice(close.prefix.length)))
+  );
+}
+
+function classifyCode(text: string, index: number, final: boolean): "code" | "text" | "pending" {
+  const covers = (source: string) =>
+    findMarkdownCodeRegions(source).some((region) => region.start <= index && index < region.end);
+  if (covers(text)) {
+    return "code";
+  }
+  if (final) {
+    return "text";
+  }
+  const runs = new Set(
+    text
+      .slice(0, index)
+      .match(/`+/g)
+      ?.map((run) => run.length),
+  );
+  for (const length of runs) {
+    if (covers(text + "`".repeat(length))) {
+      return "pending";
+    }
+  }
+  return "text";
 }
 
 export function createDeepSeekTextFilter() {
   let buffer = "";
-  let closeToken: string | undefined;
-  let code: CodeRegion | undefined;
-  let atLineStart = true;
+  let visible = "";
+  let close: DsmlClose | undefined;
 
   const consume = (final: boolean): string[] => {
     const output: string[] = [];
@@ -81,123 +119,48 @@ export function createDeepSeekTextFilter() {
       buffer = buffer.slice(length);
       if (text) {
         output.push(text);
-        atLineStart = text.endsWith("\n");
+        visible += text;
       }
     };
 
     while (buffer) {
-      if (closeToken) {
-        const closeIndex = buffer.indexOf(closeToken);
-        if (closeIndex !== -1) {
-          buffer = buffer.slice(closeIndex + closeToken.length);
-          closeToken = undefined;
+      if (close) {
+        const match = close.pattern.exec(buffer);
+        if (match) {
+          buffer = buffer.slice(match.index + match[0].length);
+          close = undefined;
           continue;
         }
-        const keep = final ? 0 : Math.min(buffer.length, closeToken.length - 1);
-        buffer = buffer.slice(buffer.length - keep);
+        const tailStart = buffer.lastIndexOf("<");
+        const keep =
+          !final && tailStart !== -1 && isPartialClose(buffer.slice(tailStart), close)
+            ? buffer.slice(tailStart)
+            : "";
+        buffer = keep;
         if (final) {
-          closeToken = undefined;
+          close = undefined;
         }
         return output;
-      }
-
-      if (code?.kind === "fence") {
-        const char = code.delimiter[0] ?? "`";
-        const closer = new RegExp(`(?:^|\\n) {0,3}(\\${char}{${code.delimiter.length},})`, "g");
-        let closed = false;
-        for (let match = closer.exec(buffer); match; match = closer.exec(buffer)) {
-          if (match.index === 0 && !match[0].startsWith("\n") && !atLineStart) {
-            continue;
-          }
-          const end = match.index + match[0].length;
-          if (end === buffer.length && !final) {
-            break;
-          }
-          emit(end);
-          code = undefined;
-          closed = true;
-          break;
-        }
-        if (closed) {
-          continue;
-        }
-        const lastLine = buffer.lastIndexOf("\n") + 1;
-        const canClose =
-          !final &&
-          (lastLine > 0 || atLineStart) &&
-          new RegExp(`^ {0,3}\\${char}*$`).test(buffer.slice(lastLine));
-        emit(canClose ? lastLine : buffer.length);
-        return output;
-      }
-
-      if (code?.kind === "inline") {
-        const ticks = code.ticks;
-        const delimiter = /`+|\n/g;
-        let match = delimiter.exec(buffer);
-        while (match && match[0] !== "\n" && match[0].length !== ticks) {
-          if (match.index + match[0].length === buffer.length && !final) {
-            break;
-          }
-          match = delimiter.exec(buffer);
-        }
-        if (!match) {
-          emit(buffer.length);
-          return output;
-        }
-        if (match.index + match[0].length === buffer.length && match[0] !== "\n" && !final) {
-          emit(match.index);
-          return output;
-        }
-        emit(match.index + match[0].length);
-        code = undefined;
-        continue;
       }
 
       const tag = findDsmlTag(buffer);
-      const limit = tag?.index ?? buffer.length;
-      CODE_DELIMITER_RE.lastIndex = 0;
-      let opener: { index: number; end: number; region: CodeRegion } | { hold: number } | undefined;
-      for (
-        let match = CODE_DELIMITER_RE.exec(buffer);
-        match && match.index < limit;
-        match = CODE_DELIMITER_RE.exec(buffer)
-      ) {
-        const end = match.index + match[0].length;
-        if (end === buffer.length && !final) {
-          opener = { hold: match.index };
-          break;
+      const partialStart = findPartialDsmlTagStart(buffer, final);
+      if (tag && (partialStart === undefined || tag.index <= partialStart)) {
+        const code = classifyCode(visible + buffer, visible.length + tag.index, final);
+        if (code === "code") {
+          emit(tag.index + tag.tag.length);
+          continue;
         }
-        const run = match[0];
-        const fence = run.length >= 3 && isAtLineStart(buffer, match.index, atLineStart);
-        if (fence) {
-          opener = { index: match.index, end, region: { kind: "fence", delimiter: run } };
-          break;
-        }
-        if (run.startsWith("`")) {
-          opener = { index: match.index, end, region: { kind: "inline", ticks: run.length } };
-          break;
-        }
-      }
-      if (opener && "hold" in opener) {
-        emit(opener.hold);
-        return output;
-      }
-      if (opener) {
-        emit(opener.end);
-        code = opener.region;
-        continue;
-      }
-
-      if (tag) {
         emit(tag.index);
+        if (code === "pending") {
+          return output;
+        }
         buffer = buffer.slice(tag.tag.length);
-        closeToken = tag.close;
+        close = tag.close;
         continue;
       }
 
-      const tailStart = buffer.lastIndexOf("<");
-      const partial = tailStart !== -1 && isPartialDsmlTag(buffer.slice(tailStart), final);
-      emit(partial ? tailStart : buffer.length);
+      emit(partialStart ?? buffer.length);
       if (final) {
         buffer = "";
       }
