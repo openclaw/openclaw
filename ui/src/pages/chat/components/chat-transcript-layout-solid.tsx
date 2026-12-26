@@ -16,6 +16,7 @@ import {
 } from "../solid-render-lifecycle.ts";
 import { yieldChatTask } from "../yield-chat-task.ts";
 import { createTranscriptPluginCards, TranscriptPluginCards } from "./chat-clawhub-card-updates.ts";
+import { ChatConversationLoading } from "./chat-conversation-loading.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import {
   TranscriptRowKeyContext,
@@ -231,6 +232,7 @@ export class ChatTranscriptRenderer {
   private accepted?: TranscriptLayoutProps;
   private committed?: TranscriptLayoutProps;
   private lifecycle?: SolidRenderLifecycle<TranscriptLayoutProps>;
+  private finishPositioning?: () => void;
   private publishPresentation?: () => void;
   private disposeRoot?: () => void;
   private binding?: PresentationBinding;
@@ -311,8 +313,10 @@ export class ChatTranscriptRenderer {
   }
 
   syncInitialPosition(): void {
-    if (this.element && this.accepted) {
-      this.element.style.visibility = this.accepted.initialPositionPending() ? "hidden" : "";
+    if (this.element && this.accepted && !this.accepted.initialPositionPending()) {
+      this.element.style.visibility = "";
+      this.finishPositioning?.();
+      this.finishPositioning = undefined;
     }
   }
 
@@ -394,10 +398,15 @@ export class ChatTranscriptRenderer {
     if (!this.element) {
       const element = document.createElement("div");
       element.className = "chat-thread-inner chat-thread-inner--virtual";
-      element.style.visibility = next.initialPositionPending() ? "hidden" : "";
+      const pending = next.initialPositionPending();
+      element.style.visibility = pending ? "hidden" : "";
       this.element = element;
       this.disposeRoot = runWithOwner(null, () =>
         render(() => {
+          const [positioning, setPositioning] = createSignal(pending, {
+            ownedWrite: true,
+          });
+          this.finishPositioning = () => setPositioning(false);
           const [presented, setPresented] = createSignal(this.isPresented(), { ownedWrite: true });
           this.publishPresentation = () => setPresented(this.isPresented());
           const active = () => presented() && this.isPresented();
@@ -420,6 +429,11 @@ export class ChatTranscriptRenderer {
             <TranscriptMessageElementsContext value={next.messageElements}>
               <TranscriptMediaDisconnect value={this.mediaDisconnect}>
                 <ContentPresentation value={active}>
+                  <Show when={positioning()}>
+                    <div class="chat-transcript-positioning">
+                      <ChatConversationLoading route />
+                    </div>
+                  </Show>
                   <TranscriptRows
                     snapshot={snapshot()}
                     measureRowRefFor={next.measureRowRefFor}
@@ -461,6 +475,7 @@ export class ChatTranscriptRenderer {
     this.binding = undefined;
     this.disposeRoot?.();
     this.disposeRoot = undefined;
+    this.finishPositioning = undefined;
     this.publishPresentation = undefined;
     this.lifecycle = undefined;
     this.accepted = undefined;

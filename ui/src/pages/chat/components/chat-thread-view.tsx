@@ -198,6 +198,7 @@ export function ChatThread(input: ChatThreadInput) {
                 <ChatErrorBoundary>
                   <ChatThreadContent
                     {...input}
+                    coldSkeleton={!initialReady && !heldWarmBoot}
                     presented={isPresented()}
                     projectAutomations={projectAutomations()}
                   />
@@ -232,7 +233,11 @@ export function ChatThread(input: ChatThreadInput) {
 }
 
 function ChatThreadContent(
-  input: ChatThreadInput & { presented: boolean; projectAutomations?: AutomationProjection },
+  input: ChatThreadInput & {
+    coldSkeleton: boolean;
+    presented: boolean;
+    projectAutomations?: AutomationProjection;
+  },
 ) {
   const mobile = useContext(ChatConversationMobile);
   const [templateIntent, setTemplateIntent] = createSignal<TemplateReference | null>(null);
@@ -448,9 +453,14 @@ function ChatThreadContent(
       return (
         <div class="chat-thread-inner">
           {isEmpty() && !showLoadingSkeleton() ? historyHeader()?.content : undefined}
+          {input.coldSkeleton && showLoadingSkeleton() && !mobile() && (
+            <div class="chat-loading-handoff" aria-hidden="true">
+              <ChatConversationLoading route />
+            </div>
+          )}
           {showLoadingSkeleton() ? (
             mobile() ? (
-              <ChatConversationLoading route={false} />
+              <ChatConversationLoading route={input.coldSkeleton} />
             ) : routeLoading() ? (
               <LoadingState messagesOnly />
             ) : (

@@ -449,8 +449,13 @@ it("reveals measured opening rows after one frame even when compact history is s
     const inner = requireElement(container, ".chat-thread-inner");
     expect(inner.style.visibility).toBe("hidden");
     expect(transcript.isPositionSettled).toBe(false);
+    expect(
+      inner.querySelector(".chat-transcript-positioning > .chat-conversation-loading"),
+    ).not.toBeNull();
+    expect(inner.querySelector("openclaw-panel-loading-skeleton")).toBeNull();
     frame();
     await waitForSolid(() => expect(inner.style.visibility).toBe(""));
+    expect(inner.querySelector(".chat-transcript-positioning")).toBeNull();
     expect(transcript.isPositionSettled).toBe(true);
     expect(container.scrollTop).toBe(0);
   } finally {
