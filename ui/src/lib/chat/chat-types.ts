@@ -9,9 +9,13 @@ import type {
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { extractCanvasFromText } from "../../../../src/chat/canvas-render.js";
+import type { ExternalReplyReference } from "../../../../src/chat/external-reply.js";
 import type { MessageClientSource } from "../../../../src/chat/message-client-source.js";
 import type { ClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
-import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
+import type {
+  RunFailureCause,
+  RunFailureNotice,
+} from "../../../../src/shared/run-failure-notice.js";
 import type { SkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
 import type { WidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import type { CyberAccessProgram } from "../../api/types.ts";
@@ -20,6 +24,19 @@ import type { IconName } from "../../components/icon-data.ts";
 import type { SenderIdentity } from "./sender-label.ts";
 
 export type { HumanMention };
+
+export type ChatRunError = {
+  kind?:
+    | "auth_refresh"
+    | "state_contention"
+    | "stop"
+    | "chatgpt_business_usage_limit"
+    | "chatgpt_consumer_usage_limit";
+  summary: string;
+  provider?: string;
+  failureCause?: RunFailureCause;
+  runId?: string;
+};
 
 export type BrowserAnnotationAttachment = {
   modelContext: string;
@@ -157,7 +174,7 @@ export type ChatGuardianNotice = {
   runId: string;
   timestamp: number;
   kind: "approved" | "denied" | "reviewing" | "strict-review-required" | "warning";
-  source?: "system";
+  source?: "system" | "webchat";
   command?: string;
   riskLevel?: string;
   rationale?: string;
@@ -168,6 +185,7 @@ export type { ToolApprovalReview } from "../../../../src/shared/tool-approval-re
 
 export type ChatQueueDisplayItem = ChatQueueItem & {
   serverQueued?: true;
+  waitingFor?: "automation" | "background";
   removing?: boolean;
   cancelled?: true;
 };
@@ -278,9 +296,11 @@ export type ChatItem =
       failure?: true;
       files?: string;
       runError?: RunFailureNotice;
+      fallbackRunError?: ChatRunError;
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;
-      retiredPendingInput?: { id: string; preview: string };
+      helperSessionKey?: string;
+      retiredPendingInput?: { id: string; preview?: string };
     }
   | {
       kind: "divider";
@@ -494,6 +514,7 @@ export type NormalizedMessage = {
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
   audioAsVoice?: boolean;
+  externalReply?: ExternalReplyReference;
   replyPreview?: { text: string; senderLabel?: string | null };
   replyTarget?:
     | {

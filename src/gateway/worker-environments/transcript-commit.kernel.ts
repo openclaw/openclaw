@@ -26,9 +26,34 @@ import type {
 } from "./transcript-commit.types.js";
 
 export function prepareTranscriptCommit(input: TranscriptCommitInput): PreparedTranscriptCommit {
-  return prepareTranscriptCommitFromSnapshot(input, loadSessionEntry(input.scope), () =>
+  const plan = prepareTranscriptCommitFromSnapshot(input, loadSessionEntry(input.scope), () =>
     loadTranscriptReadSnapshotSync(input.scope),
   );
+  if (!plan.result.ok || plan.result.messages.length === 0) {
+    return plan;
+  }
+  const database = openOpenClawAgentDatabase(
+    toDatabaseOptions(resolveSqliteTranscriptScope(input.scope)),
+  );
+  const resolved = resolveSqliteTranscriptScope(input.scope);
+  const messages = plan.result.messages.map(({ recordTimestamp, ...message }) => {
+    const anchor =
+      recordTimestamp === undefined
+        ? undefined
+        : stampCommittedTranscriptEntryAnchor(
+            database,
+            resolved,
+            readActiveTranscriptEntryAnchorInTransaction({
+              database,
+              resolved,
+              entryId: message.messageId,
+              message: message.message,
+            }),
+            { timestamp: recordTimestamp, message: message.message },
+          );
+    return anchor ? { ...message, anchor } : message;
+  });
+  return { ...plan, result: { ...plan.result, messages } };
 }
 
 export function applyPreparedTranscriptCommit(
@@ -63,24 +88,7 @@ export function applyPreparedTranscriptCommit(
   ) {
     return { ok: false, reason: "stale-base-leaf" };
   }
-  const resolved = resolveSqliteTranscriptScope(input.scope);
-  const recovered = plan.result.messages.map(({ recordTimestamp, ...message }) => {
-    const anchor =
-      recordTimestamp === undefined
-        ? undefined
-        : stampCommittedTranscriptEntryAnchor(
-            database,
-            resolved,
-            readActiveTranscriptEntryAnchorInTransaction({
-              database,
-              resolved,
-              entryId: message.messageId,
-              message: message.message,
-            }),
-            { timestamp: recordTimestamp, message: message.message },
-          );
-    return anchor ? { ...message, anchor } : message;
-  });
+  const recovered = plan.result.messages;
   if (recovered.length === input.messages.length) {
     return { ...plan.result, messages: recovered };
   }

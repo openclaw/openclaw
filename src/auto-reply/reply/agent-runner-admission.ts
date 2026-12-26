@@ -62,8 +62,13 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
   if (automation && !sessionKey) {
     throw new Error("A scheduled session turn requires its admitted session key");
   }
-  const { permissionMode, sessionRoot } = params.followupRun.run;
-  const executionGrant = { permissionMode, sessionRoot };
+  const { permissionMode, sessionRoot, permissionCeiling } = params.followupRun.run;
+  const executionGrant = {
+    permissionMode,
+    sessionRoot,
+    permissionCeiling,
+    scheduledOwnerReadOnly: automation?.ownerReadOnly,
+  };
   const onAdmitted = (context: AdmittedRunContext) => {
     bindGatewayContextResolver(context, gatewayContextResolver);
     admittedRunContext.current = context;

@@ -7,8 +7,10 @@ import { isTransientNetworkError } from "../../../infra/retryable-network-errors
 import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
+import { hasRunningCommandFromRun } from "../../bash-process-registry.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
+  FailoverError,
   describeFailoverError,
   findCliTerminalStopError,
   recordModelFallbackStop,
@@ -22,6 +24,7 @@ import { classifyFailoverSignal } from "../../failover/classify.js";
 import { getFailoverErrorCode } from "../../failover/error.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
+import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../live-model-switch-error.js";
 import { shouldSwitchToLiveModel, clearLiveModelSwitchPending } from "../../live-model-switch.js";
 import { observeReplyDelivery } from "../../reply-completion.js";
@@ -30,6 +33,7 @@ import {
   turnHoldsToolFailureInstruction,
 } from "../../tool-outcome-instructions.js";
 import type { normalizeUsage } from "../../usage.js";
+import { isFailoverProviderRefusal } from "../embedded-cyber-failover.js";
 import { log } from "../logger.js";
 import { isEmbeddedRunReplaySafe } from "../transcript-conflict.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
@@ -62,6 +66,7 @@ import {
   recoverEmbeddedRunOverflow,
 } from "./overflow-context-recovery.js";
 import { handleEmbeddedPromptFailure } from "./prompt-failure.js";
+import { resolveProviderRefusal } from "./provider-refusal.js";
 import type { prepareAndDispatchEmbeddedRunAttempt } from "./run-attempt-dispatch.js";
 import type { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
@@ -89,6 +94,7 @@ type StoppedOutputDeclinedReason =
 export async function recoverEmbeddedRunAttempt(input: {
   runInput: PreparedEmbeddedRunInput;
   preparedRuntime: PreparedRuntime;
+  runtime: ReturnType<PreparedRuntime["snapshot"]>;
   normalizedAttempt: NormalizedEmbeddedRunAttempt;
   runtimePlan: Dispatch["runtimePlan"];
   sessionPromptState: SessionPromptState;
@@ -119,6 +125,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   | {
       action: "proceed";
       settledToolContinuation?: SettledToolContinuation;
+      providerRefusalHandoff?: true;
     }
 > {
   const {
@@ -131,7 +138,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     compactionRuntime,
   } = input;
   const params = runInput.runParams;
-  const runtime = preparedRuntime.snapshot();
+  const { runtime } = input;
   const {
     attempt,
     sessionIdUsed,
@@ -156,6 +163,9 @@ export async function recoverEmbeddedRunAttempt(input: {
     timedOutByRunBudget,
     idleTimedOut,
   } = terminal;
+  if (promptError instanceof AgentHarnessModelRequestPolicyError) {
+    throw promptError;
+  }
   const terminalInterrupted = isEmbeddedRunTerminalInterrupted(terminalState.outcome);
   const currentAttemptReplaySafe = isCurrentAttemptReplaySafe(attempt);
   const boundaryCompacted =
@@ -252,13 +262,20 @@ export async function recoverEmbeddedRunAttempt(input: {
     !runtime.pluginHarnessOwnsTransport &&
     !promptError &&
     canContinueSettledTranscript(attempt, settledEvidence, allowSettledAsync);
+  const modelWentSilent =
+    idleTimedOut &&
+    !externalAbort &&
+    !terminalState.signalOwnedInterruption &&
+    !timedOutDuringCompaction &&
+    !timedOutDuringToolExecution &&
+    !isEmbeddedRunTimeoutFinal(attempt);
   const canRetryPrompt =
     !attempt.yieldDetected &&
     !attempt.clientToolCalls &&
     (!promptError || promptErrorSource === "prompt");
   const canContinueToolResults =
     !runtime.pluginHarnessOwnsTransport &&
-    !terminalInterrupted &&
+    (!terminalInterrupted || modelWentSilent) &&
     canRetryPrompt &&
     toolsAllowContinuation;
   const canRecoverSettledToolResults =
@@ -478,12 +495,17 @@ export async function recoverEmbeddedRunAttempt(input: {
       log.warn("Retry status callback failed. Continuing recovery.");
     }
   };
+  const emitNetworkWaitStatus = async () => {
+    const event = {
+      stream: "run_status",
+      data: { phase: "retrying", message: "Waiting for network", reason: "offline" },
+    };
+    emitAgentEvent({ runId: params.runId, sessionKey: params.sessionKey, ...event });
+    await params.onAgentEvent?.(event);
+  };
   if (boundaryCompacted && !aborted && !signalOwnedInterruption) {
     if (attempt.engineCompactionRequested) {
       await compactForEngineRequest(commonRecoveryInput);
-      if (params.onContextEngineTurnCandidate) {
-        sessionPromptState.activePrompt.resumeAfterEngineCompaction = true;
-      }
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({ transcript: attempt.messagesSnapshot });
@@ -534,6 +556,25 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
     stoppedOutputDeclined = `reply_${reply}`;
   }
+  const runContext = getAgentRunContext(params.runId);
+  const canFallback =
+    runInput.fallbackConfigured &&
+    runContext !== undefined &&
+    (params.isFinalFallbackAttempt === false || (await params.modelWorkState?.offline) === true);
+  const failoverRefusal =
+    canFallback &&
+    !promptError &&
+    isFailoverProviderRefusal(resolveProviderRefusal(recoveryAssistant));
+  const commandStillRunning =
+    canFallback && (modelWentSilent || failoverRefusal) && hasRunningCommandFromRun(params.runId);
+  const canHandOffSilentTurn =
+    modelWentSilent &&
+    canFallback &&
+    !commandStillRunning &&
+    settledRunTools &&
+    canContinueTranscript &&
+    canContinueToolResults &&
+    attempt.itemLifecycle.activeCount === 0;
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
@@ -543,6 +584,10 @@ export async function recoverEmbeddedRunAttempt(input: {
     attemptAssistant?.stopReason === "error" &&
     attemptAssistant.content.length === 0;
   const terminalAssistantError = isTerminalAssistantError(attemptAssistant);
+  const providerAnswered =
+    inferSignalStatus(
+      promptError ? describeFailoverError(promptError) : (assistantSignal ?? {}),
+    ) !== undefined;
   if (
     !boundaryCompacted &&
     !externalAbort &&
@@ -569,16 +614,24 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? resolveRetryAfterMs(retryMessage, Date.now(), promptError)
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
-      failoverEligible: currentAttemptReplaySafe,
+      idleTimedOut,
+      providerAnswered,
+      failoverEligible: currentAttemptReplaySafe || canHandOffSilentTurn,
+      fallbackAfterRetry:
+        canFallback &&
+        failureReason === "timeout" &&
+        !commandStillRunning &&
+        settledRunTools &&
+        canContinueTranscript &&
+        canContinueToolResults,
       connectionFailureReplaySafe:
         isConnectionFailureCode(retryCode) &&
         currentAttemptReplaySafe &&
         (Boolean(promptError) || providerTransportFailed === true) &&
-        inferSignalStatus(
-          promptError ? describeFailoverError(promptError) : (assistantSignal ?? {}),
-        ) === undefined &&
+        !providerAnswered &&
         isEmbeddedRunReplaySafe(normalizedAttempt.replayState, attempt),
       onRetry: emitRetryStatus,
+      onNetworkWait: emitNetworkWaitStatus,
     }))
   ) {
     runInput.laneController.throwIfAborted();
@@ -673,6 +726,13 @@ export async function recoverEmbeddedRunAttempt(input: {
   }
   if (overflowRecovery.action === "surface") {
     recordRecoveryDecision("rejected", "overflow_unrecoverable");
+    if (runContext?.transcriptContinuation && (await params.modelWorkState?.offline)) {
+      throw new FailoverError(overflowRecovery.errorText, {
+        reason: "context_overflow",
+        provider: preparedRuntime.provider,
+        model: preparedRuntime.modelId,
+      });
+    }
     return completeBlocked(
       overflowRecovery.kind,
       overflowRecovery.errorText,
@@ -681,24 +741,28 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
   }
   let keepPromptFailureOnModel = false;
-  const runContext = getAgentRunContext(params.runId);
-  const canFallback =
-    runInput.fallbackConfigured &&
-    params.isFinalFallbackAttempt === false &&
-    runContext !== undefined;
-  const quotaHandoff =
-    canFallback && (failureReason === "rate_limit" || failureReason === "billing");
+  const refusalHandoff =
+    failoverRefusal &&
+    !attempt.toolMetas.some((entry) => entry.codeModeSuspended === true) &&
+    !commandStillRunning &&
+    (await resolveReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery)) === "owed";
+  const modelHandoff =
+    refusalHandoff ||
+    (canFallback &&
+      (failureReason === "rate_limit" ||
+        failureReason === "billing" ||
+        (modelWentSilent && !commandStillRunning)));
   if (
     !currentAttemptReplaySafe ||
     !attempt.replayMetadata.replaySafe ||
-    (quotaHandoff && settledRunTools && canContinueTranscript && canContinueToolResults)
+    (modelHandoff && settledRunTools && canContinueTranscript && canContinueToolResults)
   ) {
     const canRepairCurrentStep =
       currentAttemptReplaySafe &&
       failureReason !== "rate_limit" &&
       (Boolean(promptError) || attemptAssistant?.stopReason === "error");
     const canRecoverRejection =
-      quotaHandoff ||
+      modelHandoff ||
       (!promptError &&
         (failureReason === "auth" || failureReason === "billing") &&
         (canFallback || Boolean(runtime.lastProfileId || runtime.runtimeAuthState)));
@@ -709,7 +773,8 @@ export async function recoverEmbeddedRunAttempt(input: {
       !canContinueTranscript ||
       !canContinueToolResults ||
       attempt.itemLifecycle.activeCount !== 0 ||
-      terminalAssistantError
+      (modelWentSilent && commandStillRunning) ||
+      (terminalAssistantError && !refusalHandoff)
     ) {
       recordRecoveryDecision("rejected", stoppedOutputDeclined ?? "replay_unsafe");
       return { action: "proceed" };
@@ -727,6 +792,10 @@ export async function recoverEmbeddedRunAttempt(input: {
     if (canFallback) {
       runContext.transcriptContinuation = continuation;
     }
+    if (refusalHandoff) {
+      recordRecoveryDecision("accepted", "settled_tools_fallback");
+      return { action: "proceed", providerRefusalHandoff: true };
+    }
     if (
       (failureReason !== "rate_limit" || Boolean(promptError)) &&
       (!canRepairCurrentStep || !sessionPromptState.activePrompt.internal)
@@ -738,7 +807,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       });
     }
     recordRecoveryDecision("accepted", "settled_tools_fallback");
-    if (!promptError) {
+    if (!promptError || (modelWentSilent && canFallback)) {
       return {
         action: "proceed",
         settledToolContinuation: canFallback ? "model_fallback" : "same_model",
@@ -791,7 +860,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       recordRecoveryDecision("rejected", "prompt_failure");
       return promptFailureOutcome;
     }
-    preparedRuntime.setThinkLevel(promptFailureOutcome.thinkLevel);
+    preparedRuntime.setThinkLevel(promptFailureOutcome.thinkLevel, runtime);
     recordRecoveryDecision("accepted", "prompt_recovery");
     return retry(promptFailureOutcome);
   }

@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, test, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as repositorySetup from "../../agents/worktrees/repository-setup.js";
 import { ManagedWorktreeService, managedWorktrees } from "../../agents/worktrees/service.js";
 import {
@@ -18,10 +18,7 @@ import { refreshProjectClone } from "../../projects/project-clone.js";
 import { registerProjectRegistry, removeProjectRegistry } from "../../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../../projects/project-registry.test-support.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-} from "../../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
   controlUiClient,
   initializeRepository,
@@ -39,7 +36,7 @@ import {
 } from "../test/server-sessions.test-helpers.js";
 import type { GatewayClient } from "./client-types.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = createTempDirTracker();
 const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
 const execFileAsync = promisify(execFile);
 const git = (cwd: string, ...args: string[]) => execFileAsync("git", ["-C", cwd, ...args]);
@@ -335,9 +332,9 @@ vi.mock("../../projects/project-clone.js", async (importOriginal) => {
 afterEach(async () => {
   projectCloneMocks.materialize.mockReset();
   dispatchInboundMessageMock.mockReset();
-  await closeOpenClawStateDatabaseAsync();
-  closeOpenClawStateDatabaseForTest();
+  await closeStateDatabaseForTest();
   testState.agentConfig = undefined;
+  tempDirs.cleanup();
 });
 
 test.each(["fresh", "retry"] as const)(

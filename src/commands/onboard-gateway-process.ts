@@ -1,6 +1,7 @@
 import { CLI_RESPAWN_PARENT_ENV } from "../../cli-parent-lifetime.mjs";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
 import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
@@ -55,13 +56,19 @@ export async function startOnboardingGatewayProcess(
     ...(options.port === undefined ? [] : ["--port", String(options.port)]),
   ]);
   const detached = process.platform !== "win32";
+  const trace = isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_STARTUP_TRACE);
   const child = await spawnAndWait({
     argv: [invocation.command, ...invocation.args],
     options: {
       cwd: tryProcessCwd() ?? invocation.cwd,
-      env: { ...process.env, ...invocation.env, [CLI_RESPAWN_PARENT_ENV]: String(process.pid) },
+      env: {
+        ...process.env,
+        ...invocation.env,
+        [CLI_RESPAWN_PARENT_ENV]: String(process.pid),
+        ...(!trace && process.stderr.isTTY && { OPENCLAW_GATEWAY_STARTUP_TRACE: "onboard" }),
+      },
       detached,
-      stdio: ["ignore", "inherit", "inherit", "ipc"],
+      stdio: ["ignore", !trace && process.stdout.isTTY ? "ignore" : "inherit", "inherit", "ipc"],
       windowsHide: true,
     },
   });

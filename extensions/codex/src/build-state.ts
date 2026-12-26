@@ -1,7 +1,7 @@
 import codexPluginPackage from "../package.json" with { type: "json" };
 
-export function codexBuildSymbol(name: string): symbol {
-  return Symbol.for(`${name}@${codexPluginPackage.version}`);
+export function codexBuildSymbol(name: string, version = codexPluginPackage.version): symbol {
+  return Symbol.for(`${name}@${version}`);
 }
 
 export function defineCodexBuildState<T extends object>(name: string, create: () => T): () => T {

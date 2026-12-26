@@ -33,7 +33,13 @@ export type UserTurnPromptReactionSource = Readonly<{
   createReaction: (recorder: UserTurnTranscriptRecorder) => CurrentPromptReaction;
 }>;
 
+export type RewriteAdmittedUserTurn = (
+  prepare: (message: PersistedUserTurnMessage) => PersistedUserTurnMessage | undefined,
+  assertCurrent?: () => void,
+) => Promise<{ generation: string; message: PersistedUserTurnMessage } | null>;
+
 type AdmissionOwner = {
+  rewriteRecording?: RewriteAdmittedUserTurn;
   markInputAccepted: () => void;
   onCollectedInputPersisted?: (approved: PersistedUserTurnMessage, unchanged: boolean) => void;
   onCollectedInputCommitted?: (
@@ -138,7 +144,7 @@ export function getUserTurnTranscriptAdmissionOwner(
   return admissionOwners.get(recorder);
 }
 
-export function readUnsentRecording(recorder: UserTurnTranscriptRecorder | undefined) {
+export function readRecordingDestination(recorder: UserTurnTranscriptRecorder | undefined) {
   if (!recorder) {
     return undefined;
   }
@@ -149,9 +155,17 @@ export function readUnsentRecording(recorder: UserTurnTranscriptRecorder | undef
     return undefined;
   }
   const owner = admissionOwners.get(recorder);
-  return owner?.sentToProvider()
-    ? undefined
-    : { recorder, revision, queuedRevision: owner?.queuedRecordingRevision };
+  return {
+    recorder,
+    revision,
+    queuedRevision: owner?.queuedRecordingRevision,
+    submitted: owner?.sentToProvider() === true,
+  };
+}
+
+export function readUnsentRecording(recorder: UserTurnTranscriptRecorder | undefined) {
+  const recording = readRecordingDestination(recorder);
+  return recording?.submitted ? undefined : recording;
 }
 
 export function isDispatchedUserTurnFallback(attempt: {

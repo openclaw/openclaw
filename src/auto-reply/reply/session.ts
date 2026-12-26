@@ -139,7 +139,7 @@ import {
   stopSessionResetWork,
 } from "./session-reset-cleanup.js";
 import { resolveAuthorizedSessionResetCommand } from "./session-reset-command.js";
-import { runReplySessionRolloverMutation } from "./session-rollover-mutation.js";
+import { runReplySessionRolloverMutation, type StopChildren } from "./session-rollover-mutation.js";
 import {
   resolveReplySessionFreshness,
   resolveReplySessionRolloverState,
@@ -194,7 +194,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
   while (rollover.kind !== "complete") {
     const candidate = rollover;
     let preparedOutcome: InitSessionStateAttemptOutcome | undefined;
-    let stopResetSubagents = async (applyParentStop: () => Promise<boolean>) => {
+    let stopResetSubagents: StopChildren = async (applyParentStop) => {
       await applyParentStop();
       return { stopped: 0, failed: 0 };
     };
@@ -208,7 +208,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
         assertOperatorAccessProgramAllowed(params.operatorAuthority, candidate.cyberAccessProgram);
         return preparedOutcome === undefined;
       },
-      stopChildren: async (applyParentStop) => await stopResetSubagents(applyParentStop),
+      stopChildren: async (...args) => await stopResetSubagents(...args),
       prepare: async () => {
         const currentEntry = await readSessionEntryReadOnlyInWorker({
           agentId: attemptContext.agentId,
@@ -223,7 +223,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
           return;
         }
         if (candidate.resetTriggered) {
-          stopResetSubagents = async (applyParentStop) => {
+          stopResetSubagents = async (applyParentStop, onSaveWait) => {
             const current = await runLockedAttempt();
             if (
               current.kind === "complete" ||
@@ -244,6 +244,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
                 cfg: params.cfg,
                 sessionKey: candidate.sessionKey,
                 agentId: attemptContext.agentId,
+                storePath: attemptContext.storePath,
                 assertCurrent: cleanup.assertCurrent,
                 beforeKill: async () => {
                   assertOperatorAccessProgramAllowed(
@@ -252,6 +253,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
                   );
                   return await applyParentStop();
                 },
+                onSaveWait,
               });
             } finally {
               cleanup.release();

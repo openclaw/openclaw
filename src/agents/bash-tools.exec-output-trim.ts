@@ -14,6 +14,13 @@ const EXEC_TRIM_MIN_SAVINGS_RATIO = 0.15;
 const EXEC_TRIM_MIN_HEAD_LINES = 6;
 const EXEC_TRIM_MIN_TAIL_LINES = 8;
 const EXEC_TRIM_ESTIMATED_MARKER_OVERHEAD = 200;
+/** Largest share of the kept budget that error lines from the folded middle may use. */
+const EXEC_TRIM_ERROR_SHARE = 0.25;
+const EXEC_TRIM_ERROR_LINE_MAX_CHARS = 300;
+const EXEC_TRIM_ERROR_CONTEXT_CHARS = 80;
+const EXEC_TRIM_ERROR_HEADER_CHARS = 80;
+const EXEC_TRIM_ERROR_MIN_ROOM_CHARS =
+  EXEC_TRIM_ERROR_HEADER_CHARS + EXEC_TRIM_ERROR_LINE_MAX_CHARS + 20;
 
 // Matches ANSI CSI sequences, OSC sequences, and standalone carriage returns.
 const ESC = String.fromCharCode(0x1b);
@@ -24,7 +31,8 @@ const ANSI_NOISE_RE = new RegExp(
 );
 const NUM_OR_HEX_RE = /(?:\b0x[0-9a-f]+\b|\b[0-9a-f]{7,}\b|[0-9]+(?:\.[0-9]+)?)/gi;
 const ERROR_LINE_RE =
-  /(?:^|\s)(?:error|err|fail(?:ed|ure)?|exception|traceback|panic|fatal|assert(?:ion)?|killed|sigkill|oom|exit code [1-9]|denied|timeout|not found|command not found)\b/i;
+  /(?:^|[\s[(])(?:[a-z_.]*(?:error|exception)|err|fail(?:ed|ure)?|traceback|panic|fatal|assert(?:ion)?|killed|sigkill|oom|exit code [1-9]|denied|timeout|not found|command not found)\b/i;
+const ERROR_MATCH_RE = new RegExp(ERROR_LINE_RE, "gi");
 
 // Conservative explicit file-read command detector (skips folding when the user/agent
 // intentionally asked to view a file directly without piping into another command).
@@ -170,34 +178,161 @@ function condensePlainLogLines(
   return { lines, condensed };
 }
 
-function foldHeadTail(
-  lines: readonly IndexedLine[],
-  targetChars: number,
-): {
+type FoldedOutput = {
   templateText: string;
   middleFolded: boolean;
   foldedRange?: { startLine: number; endLine: number };
-} {
+};
+
+type HiddenError = {
+  readonly text: string;
+  readonly matchIndex: number;
+  readonly rawLine: number;
+};
+
+/** Keep the text around the match, plus the line end, where long paths and codes differ. */
+function excerptErrorLine(text: string, matchIndex: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= EXEC_TRIM_ERROR_LINE_MAX_CHARS) {
+    return trimmed;
+  }
+  const start = Math.max(0, matchIndex - EXEC_TRIM_ERROR_CONTEXT_CHARS);
+  const lead = start > 0 ? "…" : "";
+  if (text.length - start <= EXEC_TRIM_ERROR_LINE_MAX_CHARS) {
+    return `${lead}${sliceUtf16Safe(text, start).trim()}`;
+  }
+  const windowEnd = start + EXEC_TRIM_ERROR_LINE_MAX_CHARS - EXEC_TRIM_ERROR_CONTEXT_CHARS;
+  const lineEnd = sliceUtf16Safe(text, text.length - EXEC_TRIM_ERROR_CONTEXT_CHARS);
+  return `${lead}${sliceUtf16Safe(text, start, windowEnd).trim()}…${lineEnd.trim()}`;
+}
+
+/**
+ * Match whole lines, so an error whose keyword or message crosses a cut counts as hidden.
+ * A long line can hold several unrelated errors; each one gets its own excerpt.
+ */
+function findHiddenErrors(
+  lines: readonly IndexedLine[],
+  hiddenStart: number,
+  hiddenEnd: number,
+): HiddenError[] {
+  const errors: HiddenError[] = [];
+  let offset = 0;
+  for (const { text, rawStartLine } of lines) {
+    if (offset >= hiddenEnd) {
+      break;
+    }
+    if (offset + text.length > hiddenStart) {
+      let coveredUntil = 0;
+      for (const { index } of text.matchAll(ERROR_MATCH_RE)) {
+        const messageEnd = Math.min(text.length, index + EXEC_TRIM_ERROR_LINE_MAX_CHARS / 2);
+        if (offset + index >= hiddenEnd) {
+          break;
+        }
+        if (index < coveredUntil || offset + messageEnd <= hiddenStart) {
+          continue;
+        }
+        errors.push({ text, matchIndex: index, rawLine: rawStartLine });
+        coveredUntil =
+          text.length <= EXEC_TRIM_ERROR_LINE_MAX_CHARS
+            ? text.length
+            : index + EXEC_TRIM_ERROR_CONTEXT_CHARS;
+      }
+    }
+    offset += text.length + 1;
+  }
+  return errors;
+}
+
+/** List distinct hidden errors, earliest first, within `budget`. */
+function renderHiddenErrors(
+  errors: readonly HiddenError[],
+  budget: number,
+  retentionCapDropped: boolean,
+): string {
+  const kept: string[] = [];
+  const seen = new Set<string>();
+  let used = EXEC_TRIM_ERROR_HEADER_CHARS;
+  for (const { text, matchIndex, rawLine } of errors) {
+    const excerpt = excerptErrorLine(text, matchIndex);
+    if (seen.has(excerpt)) {
+      continue;
+    }
+    // Line numbers are wrong once the retention cap has dropped earlier output.
+    const rendered = retentionCapDropped ? `  ${excerpt}` : `  ${rawLine}: ${excerpt}`;
+    if (used + rendered.length + 1 > budget) {
+      continue;
+    }
+    seen.add(excerpt);
+    kept.push(rendered);
+    used += rendered.length + 1;
+  }
+  return kept.length > 0
+    ? `[${kept.length} of ${errors.length} possible errors from the folded output:]\n${kept.join("\n")}`
+    : "";
+}
+
+type HeadTailCut = {
+  head: string;
+  tail: string;
+  foldedRange?: { startLine: number; endLine: number };
+};
+
+function foldHeadTail(
+  lines: readonly IndexedLine[],
+  targetChars: number,
+  retentionCapDropped: boolean,
+): FoldedOutput {
   const joined = lines.map((entry) => entry.text).join("\n");
   if (joined.length <= targetChars) {
     return { templateText: joined, middleFolded: false };
   }
+  const hiddenErrors = (cut: HeadTailCut) =>
+    findHiddenErrors(lines, cut.head.length, joined.length - cut.tail.length);
+  const render = (cut: HeadTailCut, errors: string): FoldedOutput => ({
+    templateText: [cut.head, FOLD_PLACEHOLDER, ...(errors ? [errors] : []), cut.tail].join("\n"),
+    middleFolded: true,
+    foldedRange: cut.foldedRange,
+  });
 
+  const cut =
+    lines.length < EXEC_TRIM_MIN_HEAD_LINES + EXEC_TRIM_MIN_TAIL_LINES + 2
+      ? cutByChars(joined, targetChars)
+      : cutByLines(lines, targetChars);
+  if (!cut) {
+    return { templateText: joined, middleFolded: false };
+  }
+  if (hiddenErrors(cut).length === 0) {
+    return render(cut, "");
+  }
+
+  // Only outputs that hide an error give up head/tail space for it.
+  const reducedTarget = targetChars - Math.floor(targetChars * EXEC_TRIM_ERROR_SHARE);
+  const roomFor = (candidate: HeadTailCut) =>
+    targetChars - candidate.head.length - candidate.tail.length;
+  let reduced = cut.foldedRange && cutByLines(lines, reducedTarget);
+  // Oversized boundary lines can use up the reserved space; cut inside them instead.
+  if (!reduced || roomFor(reduced) < EXEC_TRIM_ERROR_MIN_ROOM_CHARS) {
+    reduced = cutByChars(joined, reducedTarget) ?? cut;
+  }
+  return render(
+    reduced,
+    renderHiddenErrors(hiddenErrors(reduced), roomFor(reduced), retentionCapDropped),
+  );
+}
+
+/** Slice UTF-16 safely without guessing line bounds. */
+function cutByChars(joined: string, targetChars: number): HeadTailCut | undefined {
   const headBudget = Math.floor(targetChars * EXEC_TRIM_HEAD_SHARE);
   const tailBudget = targetChars - headBudget;
+  const head = sliceUtf16Safe(joined, 0, headBudget);
+  const tail = sliceUtf16Safe(joined, Math.max(head.length, joined.length - tailBudget));
+  return head.length + tail.length >= joined.length ? undefined : { head, tail };
+}
 
-  // Single-line or ultra-long-line fallback: slice UTF-16 safely without guessing line bounds.
-  if (lines.length < EXEC_TRIM_MIN_HEAD_LINES + EXEC_TRIM_MIN_TAIL_LINES + 2) {
-    const head = sliceUtf16Safe(joined, 0, headBudget);
-    const tail = sliceUtf16Safe(joined, Math.max(head.length, joined.length - tailBudget));
-    if (head.length + tail.length >= joined.length) {
-      return { templateText: joined, middleFolded: false };
-    }
-    return {
-      templateText: `${head}\n${FOLD_PLACEHOLDER}\n${tail}`,
-      middleFolded: true,
-    };
-  }
+/** Cut on line bounds; undefined when at most one line would be folded. */
+function cutByLines(lines: readonly IndexedLine[], targetChars: number): HeadTailCut | undefined {
+  const headBudget = Math.floor(targetChars * EXEC_TRIM_HEAD_SHARE);
+  const tailBudget = targetChars - headBudget;
 
   let headEnd = 0;
   let headChars = 0;
@@ -229,22 +364,15 @@ function foldHeadTail(
   }
 
   if (tailStart <= headEnd + 1) {
-    return { templateText: joined, middleFolded: false };
+    return undefined;
   }
 
   const startLine = lines[headEnd]!.rawStartLine;
   const endLine = lines[tailStart - 1]!.rawEndLine;
-  const headText = lines
-    .slice(0, headEnd)
-    .map((entry) => entry.text)
-    .join("\n");
-  const tailText = lines
-    .slice(tailStart)
-    .map((entry) => entry.text)
-    .join("\n");
+  const joinLines = (part: readonly IndexedLine[]) => part.map((entry) => entry.text).join("\n");
   return {
-    templateText: `${headText}\n${FOLD_PLACEHOLDER}\n${tailText}`,
-    middleFolded: true,
+    head: joinLines(lines.slice(0, headEnd)),
+    tail: joinLines(lines.slice(tailStart)),
     foldedRange: { startLine, endLine },
   };
 }
@@ -273,7 +401,7 @@ export function planExecOutputTrim(
     EXEC_TRIM_MAX_KEEP_CHARS,
     Math.max(EXEC_TRIM_MIN_KEEP_CHARS, Math.floor(rawText.length * EXEC_TRIM_TARGET_SHARE)),
   );
-  const folded = foldHeadTail(indexed.lines, targetChars);
+  const folded = foldHeadTail(indexed.lines, targetChars, retentionCapDropped);
   if (!indexed.condensed && !folded.middleFolded) {
     return undefined;
   }

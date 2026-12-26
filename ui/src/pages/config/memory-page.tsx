@@ -16,10 +16,8 @@ import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/oper
 import { DocsLink, SettingsRow } from "../../components/solid/settings-ui.tsx";
 import { i18n } from "../../i18n/lib/translate.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
-import { persistedConfigReceipt } from "../../lib/config/config-gateway-operations.ts";
 import {
   currentConfigObject,
-  markConfigAwaitingApply,
   resolveEditableSnapshotConfig,
 } from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -32,11 +30,9 @@ import { projectAgentSelection, projectGateway } from "../../lib/reactive/applic
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { t, getLocale, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
-import { listen } from "../../lib/reactive/listener.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
-import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
 import { ControlUiSettingsPresentation } from "../../plugins/control-ui-settings-view.solid.tsx";
-import { pluginPageLocation } from "../../plugins/page-location.ts";
+import { PluginContribution } from "../../plugins/control-ui-view.solid.tsx";
 import { memoryAddonPresentations } from "./memory-addon-presentation.ts";
 import {
   memoryTabForRoute,
@@ -165,16 +161,15 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
 
   const [upgradeNotice, setUpgradeNotice] = createSignal<{
     message: string;
-    blockedHash?: string;
+    snapshotHash: string | null | undefined;
+    kind: "saved" | "blocked" | "failed";
   }>();
   const upgradeError = createMemo(() => {
     const notice = upgradeNotice();
-    return notice?.blockedHash && notice.blockedHash !== runtime.read().state.configSnapshot?.hash
-      ? undefined
-      : notice;
+    return notice?.snapshotHash === runtime.read().state.configSnapshot?.hash ? notice : undefined;
   });
   const [switching, setSwitching] = createSignal(false);
-  let upgrade: AbortController | undefined;
+  let upgrade: CatalogConnection | undefined;
   const [engineOutcome, setEngineOutcome] = createSignal<MemoryEngineOutcome | null>(null);
 
   const [addonOutcomes, setAddonOutcomes] = createStore<{
@@ -235,7 +230,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     };
     retireMutationPresentation();
     pageConnection = connection;
-    upgrade?.abort();
     upgrade = undefined;
     setSwitching(false);
     setUpgradeNotice(undefined);
@@ -510,7 +504,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     syncGateway(gateway.read().snapshot);
     return () => {
       retireMutationPresentation();
-      upgrade?.abort();
       upgrade = undefined;
       active = false;
       pageConnection = null;
@@ -528,9 +521,10 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   const offer = createMemo(() => {
     const id = agentId();
     const snapshot = gateway.read().snapshot;
+    const notice = upgradeError();
     return (
       id &&
-      !upgradeError()?.blockedHash &&
+      (!notice || notice.kind === "failed") &&
       readGatewayOperatorAccess(snapshot).canAdmin &&
       application.runtimeConfig.canPatch &&
       canSwitchToKnowledge(props.configObject, id, catalogSource.read().value)
@@ -542,16 +536,16 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     if (!error) {
       return t("memoryPage.upgrade.title");
     }
-    if (error.blockedHash) {
+    if (error.kind === "saved") {
+      return t("memoryPage.upgrade.check");
+    }
+    if (error.kind === "blocked") {
       return t("memoryPage.upgrade.blocked");
     }
     return t(offer() ? "memoryPage.upgrade.unsuccessful" : "memoryPage.upgrade.check");
   }
 
   function upgradeDescription() {
-    if (switching()) {
-      return t("memoryPage.upgrade.pending");
-    }
     const error = upgradeError();
     if (error) {
       return error.message;
@@ -582,162 +576,43 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     ) {
       return;
     }
-    const operation = new AbortController();
-    upgrade = operation;
+    upgrade = connection;
     setSwitching(true);
     setUpgradeNotice(undefined);
-    const current = () => upgrade === operation;
-    const sameAgent = () => application.settingsAgentSelection.state.selectedId === id;
-    let failure: string | undefined;
-    let blockedHash: string | undefined;
-    const patchSettings = async (
-      client: GatewayClient,
-      baseHash: string,
-      memory: string | null,
-    ) => {
-      try {
-        const { hash } = await client.request<{ hash: string }>("config.patch", {
-          baseHash,
-          raw: JSON.stringify({ plugins: { slots: { memory } } }),
-        });
-        return { hash, status: "applied" } as const;
-      } catch (error) {
-        const receipt = persistedConfigReceipt(error);
-        if (!receipt) {
-          throw error;
-        }
-        return {
-          hash: receipt.ack.hash,
-          status: receipt.deferred ? "deferred" : "failed",
-        } as const;
-      }
-    };
+    let snapshotHash = application.runtimeConfig.state.configSnapshot?.hash;
     try {
-      const { value } = await runPluginConfigMutation(
+      const { value, refreshError } = await runPluginConfigMutation(
         application.runtimeConfig,
         connection.client,
         async (client) => {
           const snapshot = application.runtimeConfig.state.configSnapshot;
+          snapshotHash = snapshot?.hash;
           const config = resolveEditableSnapshotConfig(snapshot);
           if (!config || !snapshot?.hash || !canSwitchToKnowledge(config, id, catalogState.value)) {
             throw new Error(t("memoryPage.upgrade.failed"));
           }
-          if (asNullableRecord(asNullableRecord(config.gateway)?.reload)?.mode === "off") {
-            blockedHash = snapshot.hash;
-            failure = t("memoryPage.upgrade.restart");
-            return null;
-          }
-          const { blocked } = await client.request<{
-            blocked: "paths" | "notes" | "sessions" | null;
-          }>("memory.knowledgeImport.check", {});
-          if (blocked !== null) {
-            blockedHash = snapshot.hash;
-            failure = t(
-              blocked === "paths"
-                ? "memoryPage.upgrade.paths"
-                : blocked === "sessions"
-                  ? "memoryPage.upgrade.sessions"
-                  : "memoryPage.upgrade.notes",
-            );
-            return null;
-          }
-          const previous = resolveMemoryEngineSelection(config);
-          const saved = await patchSettings(client, snapshot.hash, "knowledge");
-          if (saved.status === "deferred" && current()) {
-            markConfigAwaitingApply(application.runtimeConfig.state);
-          }
-          return { ...saved, restore: previous.kind === "pinned" ? previous.pluginId : null };
+          return client.request<{
+            blocked: "restart" | "notes" | "sessions" | null;
+          }>("memory.knowledgeImport.start", { baseHash: snapshot.hash });
         },
-        { canDispatch: () => current() && sameAgent() && canDispatchPluginMutation(connection) },
+        { canDispatch: () => upgrade === connection && canDispatchPluginMutation(connection) },
       );
-      if (!value) {
-        return;
-      }
-      let applied = value.status === "applied";
-      if (value.status === "deferred" && current()) {
-        const { runtimeConfig } = application;
-        const pending = () =>
-          runtimeConfig.state.configNeedsApply && !runtimeConfig.state.configSnapshot?.applyFailed;
-        if (pending()) {
-          const settled = Promise.withResolvers<void>();
-          const stop = listen(operation.signal, "abort", () => settled.resolve());
-          const unsubscribe = runtimeConfig.subscribe(() => {
-            if (!pending()) {
-              settled.resolve();
-            }
-          });
-          try {
-            await settled.promise;
-          } finally {
-            unsubscribe();
-            stop();
-          }
-        }
-        const config = resolveEditableSnapshotConfig(runtimeConfig.state.configSnapshot);
-        if (
-          current() &&
-          (!config || selectedEngineId(resolveMemoryEngineSelection(config)) !== "knowledge")
-        ) {
-          return;
-        }
-        applied = !runtimeConfig.state.configNeedsApply;
-      }
-      let reason: string | undefined;
-      if (applied && current()) {
-        try {
-          await application.plugins.refresh();
-          await runControlUiPluginAction({
-            runtime: application.plugins,
-            id: "knowledge/import-memory",
-            placement: "memory",
-            agentId: id,
-            sessionKey: application.gateway.snapshot.sessionKey,
-            signal: operation.signal,
-            isCurrent: current,
-          });
-        } catch (error) {
-          reason =
-            error instanceof Error && error.name === "MemoryImportError"
-              ? formatUiError(error)
-              : t("memoryPage.upgrade.incomplete");
-        }
-      } else {
-        reason = t("memoryPage.upgrade.deferred");
-      }
-      if (!reason) {
-        if (current() && sameAgent() && activeTab(props.admittedRoute.read()) === "overview") {
-          const target = pluginPageLocation(
-            application.gateway.snapshot.hello?.controlUiTabs,
-            "knowledge",
-            { id: "overview", params: { agent: id, view: "scribes", scribe: "memory" } },
-            application.basePath,
-          );
-          application.navigate(target.route, target);
-        }
-        return;
-      }
-      failure = t("memoryPage.upgrade.importFailed", { reason });
-      if (value.hash) {
-        const restored = await runPluginConfigMutation(
-          application.runtimeConfig,
-          connection.client,
-          (client) => patchSettings(client, value.hash, value.restore),
-        );
-        failure = t(
-          restored.value.status === "applied"
-            ? "memoryPage.upgrade.restored"
-            : "memoryPage.upgrade.restorePending",
-          { reason },
-        );
+      if (upgrade === connection && (value.blocked || refreshError)) {
+        setUpgradeNotice({
+          snapshotHash,
+          kind: value.blocked ? "blocked" : "saved",
+          message: value.blocked
+            ? t(`memoryPage.upgrade.${value.blocked}`)
+            : t("memoryPage.upgrade.refresh"),
+        });
       }
     } catch {
-      failure ??= t("memoryPage.upgrade.failed");
-    } finally {
-      if (current()) {
-        setUpgradeNotice(failure ? { message: failure, blockedHash } : undefined);
+      if (upgrade === connection) {
+        setUpgradeNotice({ snapshotHash, kind: "failed", message: t("memoryPage.upgrade.failed") });
+        await application.runtimeConfig.refresh({ background: true }).catch(() => undefined);
       }
-      operation.abort();
-      if (upgrade === operation) {
+    } finally {
+      if (upgrade === connection) {
         upgrade = undefined;
         setSwitching(false);
       }
@@ -852,6 +727,20 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
                     }
                   />
                 </div>
+              </div>
+            </Show>
+            <Show
+              when={
+                selectedEngineId(engineSelection()) === "knowledge" &&
+                readGatewayOperatorAccess(gateway.read().snapshot).canAdmin
+              }
+            >
+              <div class="settings-page">
+                <PluginContribution
+                  kind="pages"
+                  contributionKey="knowledge/memory-import"
+                  props={{}}
+                />
               </div>
             </Show>
             <Show when={!switching()}>

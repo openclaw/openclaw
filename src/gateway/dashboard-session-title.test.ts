@@ -41,6 +41,7 @@ vi.mock("./session-transcript-title-reader.js", () => ({
   readSessionTitleFieldsFromTranscriptAsync: mocks.readTranscript,
 }));
 
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import { clearAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
 import type { WorktreeSourceStage } from "../agents/worktrees/types.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
@@ -493,6 +494,13 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     ).resolves.toBeNull();
     expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ utilityOnly: true }));
     expect(mocks.patch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the fallback title without retrying a blocked request after the reply", async () => {
+    mocks.generate.mockRejectedValueOnce(new AgentHarnessModelRequestPolicyError());
+    await maybeGenerateDashboardSessionTitle({ ...titleParams(), retryAfter: Promise.resolve() });
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    expect(mocks.load().titleFallbackReady).toBe(true);
   });
 
   it.each(["unavailable", "renamed"])(

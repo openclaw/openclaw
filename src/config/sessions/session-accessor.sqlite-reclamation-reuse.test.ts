@@ -383,7 +383,13 @@ test("retains reclamation Workers across alternating databases and retires all i
     const plan =
       pass % 3 === 0
         ? fixture.plans[0]!
-        : { kind: "maintenance-pages" as const, databaseOptions, materializedPlans: [] };
+        : {
+            kind: "maintenance-finalize" as const,
+            agentId: "main",
+            databaseOptions,
+            entries: [],
+            materializedPlans: [],
+          };
     await expect(reclaim({ plan, diagnostics })).resolves.toMatchObject({
       kind: plan.kind,
     });

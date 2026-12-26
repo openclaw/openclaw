@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import { isAgentRunResetAbortReason } from "../../agents/run-termination.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { dispatchInboundMessageWithProjectedDispatcher } from "../../auto-reply/dispatch.js";
 import type {
@@ -22,6 +23,7 @@ import {
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
 import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
 import { describeTranscriptCorrectionFailure } from "../../config/sessions/session-transcript-cold-error.js";
+import { reserveAgentTerminalEvent } from "../../infra/agent-events.js";
 import {
   measureDiagnosticsTimelineSpan,
   withDiagnosticsTimelineObserver,
@@ -35,8 +37,10 @@ import { trackSessionControllerSourceWork } from "../../sessions/session-control
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
+  getRpcSourceLifecycleGeneration,
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { getOperationBackendRunIds } from "../../sessions/session-controller.state.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -53,7 +57,10 @@ import { broadcastChatDelta } from "./chat-broadcast.js";
 import { projectChatCommandDisplay } from "./chat-command-display.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import * as dashboardTitle from "./chat-send-background.js";
-import { readChatSendReplyPayload } from "./chat-send-command-replies.js";
+import {
+  readChatSendReplyPayload,
+  type DeliveredChatSendReply,
+} from "./chat-send-command-replies.js";
 import { createChatSendDashboardReadAdmission } from "./chat-send-dashboard-authority.js";
 import {
   createChatSendDispatchErrorLifecycle,
@@ -130,7 +137,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   const { beginCapturedMessageInjection, replyContextFieldsPromise } = injection;
   let messageInjectionAttempt: Awaited<ReturnType<typeof beginCapturedMessageInjection>>;
 
-  const titleTurn = createDeferredCore();
+  const titleTurn = createDeferredCore<readonly DeliveredChatSendReply[]>();
 
   let agentRunStarted = false;
   let replyDispatchRun: ReplyDispatchRun | undefined;
@@ -473,6 +480,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                     : {}),
                   runId: clientRunId,
                   operatorAuthority: admission.operatorAuthority,
+                  ...(toolsAllow?.length === 0 ? { disableTools: true } : {}),
                   deferWorkspaceBootstrap,
                   providerReviewAcknowledgment: request.providerReviewAcknowledgment,
                   dashboardReadAdmission,
@@ -665,11 +673,44 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             emitFirstAssistantServerTiming,
             session,
           };
+          const owner = injectionDisposition.runState.agentTurnOwner;
+          const fallbackCancellation =
+            runtimeCancelled &&
+            !agentRunStarted &&
+            !replyDispatchRun &&
+            replyDispatch.deliveredReplies.length === 0;
+          if (
+            fallbackCancellation &&
+            owner &&
+            isAgentRunResetAbortReason(owner.abortSignal.reason) &&
+            getOperationBackendRunIds(owner)?.has(clientRunId) &&
+            isRpcSourceRegistered(activeRunAbort.entry) &&
+            !activeRunAbort.entry.adapter.terminalOutcomeObserved &&
+            !context.chatRunState.hasAbortMarker(clientRunId)
+          ) {
+            reserveAgentTerminalEvent({
+              runId: clientRunId,
+              lifecycleGeneration: getRpcSourceLifecycleGeneration(activeRunAbort.entry),
+              sessionKey,
+              sessionId: owner.sessionId,
+              agentId,
+            }).publish({
+              phase: "end",
+              status: "cancelled",
+              aborted: true,
+              executionStarted: false,
+              stopReason: "aborted",
+              endedAt: Date.now(),
+            });
+          }
+          const nativeCancellation =
+            fallbackCancellation && activeRunAbort.entry.adapter.terminalOutcomeObserved === true;
           let finalizedSourceReply = false;
           let sideReply: ReplyPayload | undefined;
           if (
             !progressRefresh &&
             (!agentRunStarted || replyDispatchRun || hasOnlyFinalWarnings) &&
+            !nativeCancellation &&
             !hasReturnedAgentError &&
             !context.chatRunState.hasAbortMarker(clientRunId)
           ) {
@@ -743,14 +784,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               entry: {
                 ts: Date.now(),
                 ok: !hasTerminalAgentError,
-                ...(admission.sourceRef.adapter.workerAssignment &&
-                  agentRunStarted &&
-                  !runtimeFailed &&
-                  !runtimeCancelled &&
-                  !hasTerminalAgentError &&
-                  !queuedFollowup.isSteered() && {
-                    workerResult: admission.sourceRef.adapter.workerAssignment,
-                  }),
                 payload: hasTerminalAgentError
                   ? {
                       runId: clientRunId,
@@ -795,6 +828,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       );
     })
     .catch((error: unknown) => {
+      injection.finishDecision?.();
       diagnostics.finish(dispatchDisposition);
       return dispatchErrorLifecycle.handleError(error);
     });
@@ -803,9 +837,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     try {
       await dispatch;
     } finally {
-      // Retain the naming fence through error-finalization input persistence.
-      await dispatchErrorLifecycle.finalize().finally(() => titleTurn.resolve());
-      // Terminal lifecycle can precede owner release; publish exact liveness after cleanup.
+      await dispatchErrorLifecycle
+        .finalize()
+        .finally(() => titleTurn.resolve(replyDispatch.deliveredReplies));
       emitSessionsChanged(
         context,
         { sessionKey, agentId, reason: "agent.input.settled" },

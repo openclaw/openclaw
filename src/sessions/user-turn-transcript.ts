@@ -65,6 +65,7 @@ import {
 import type {
   CreateUserTurnTranscriptRecorderParams,
   NativeSteerInputIdentity,
+  UserTurnCommittedEntry,
   UserTurnTranscriptAdmissionReceipt,
   UserTurnOriginalInputCommit,
   UserTurnTranscriptPersistResult,
@@ -333,6 +334,46 @@ export function createUserTurnTranscriptRecorder(
       (confirmed) => confirmed && refreshAdmission(confirmed.admission, confirmed.message),
       identity ? undefined : handlePersistenceError,
     );
+
+  const admitRuntimeMessage = (
+    receipt: TranscriptEntryAnchor | UserTurnTranscriptAdmissionReceipt,
+    persistedMessage: PersistedUserTurnMessage,
+    appended: boolean,
+  ): Promise<void> => {
+    if (appended) {
+      notifyOriginalInputCommitted({ message: persistedMessage, anchor: receipt });
+    }
+    const admission = recordAdmission(receipt, persistedMessage, true);
+    const runId = confirmedSteerTargetRunId;
+    if (!runId) {
+      return admission;
+    }
+    const stamped = admission.then(async () => {
+      await runInDetachedAsyncContext(() => stampSteer(runId));
+    });
+    admissionWrite = stamped;
+    stamped.catch(() => undefined);
+    return stamped;
+  };
+
+  const resolveRuntimeAdmission = async (
+    persistedMessage: PersistedUserTurnMessage,
+    appended: boolean,
+    committed: UserTurnCommittedEntry,
+  ): Promise<void> => {
+    const result = await resolveCommittedUserTurnTranscript(
+      {
+        appended,
+        message: persistedMessage,
+        messageId: committed.entryId,
+        sessionEntry: undefined,
+      },
+      { ...committed.target, sessionEntry: undefined, logicalTurnId },
+    );
+    if (result && !admissionReceipt) {
+      await admitRuntimeMessage(result.admission, result.message, appended);
+    }
+  };
 
   const waitForRuntimePersistence = async () => {
     if (runtimePersistencePromise) {
@@ -677,6 +718,8 @@ export function createUserTurnTranscriptRecorder(
       }
       assertCurrent?.();
       sentToProvider = true;
+      const rewrite = admissionOwner.rewriteRecording;
+      delete admissionOwner.rewriteRecording;
       if (params.onInputSubmitted) {
         try {
           void Promise.resolve(params.onInputSubmitted()).catch(handlePersistenceError);
@@ -688,14 +731,17 @@ export function createUserTurnTranscriptRecorder(
       if (blocked || !revision || !admissionReceipt || !admittedMessage?.excludeFromContext) {
         return;
       }
-      admissionWrite = confirmPersistedRecording(admissionReceipt, revision, assertCurrent).then(
-        (result) => {
-          if (result) {
-            refreshAdmission(result.admission, result.message);
-          }
-        },
-        handlePersistenceError,
-      );
+      admissionWrite = confirmPersistedRecording(
+        admissionReceipt,
+        revision,
+        assertCurrent,
+        rewrite,
+      ).then((result) => {
+        if (result) {
+          refreshAdmission(result.admission, result.message);
+          notifyOriginalInputCommitted({ anchor: result.admission, message: result.message });
+        }
+      }, handlePersistenceError);
     },
     markRuntimePersistencePending: (pending) => {
       runtimePersistencePromise = pending;
@@ -704,15 +750,12 @@ export function createUserTurnTranscriptRecorder(
       runtimePersistedMessage = persistedMessage;
       runtimePersisted = true;
       if (persistedMessage && receipt) {
-        if (persistence?.appended === true) {
-          notifyOriginalInputCommitted({ message: persistedMessage, anchor: receipt });
-        }
-        const admission = recordAdmission(receipt, persistedMessage, true);
-        const runId = confirmedSteerTargetRunId;
-        if (runId) {
-          admissionWrite = admission.then(() => runInDetachedAsyncContext(() => stampSteer(runId)));
-          admissionWrite.catch(() => undefined);
-        }
+        void admitRuntimeMessage(receipt, persistedMessage, persistence?.appended === true);
+      } else if (persistedMessage && persistence?.committed && !admissionReceipt) {
+        const { appended, committed } = persistence;
+        admissionWrite = runInDetachedAsyncContext(() =>
+          resolveRuntimeAdmission(persistedMessage, appended, committed),
+        ).catch(handlePersistenceError);
       }
       if (persistedMessage && persistedResult) {
         persistedResult = {

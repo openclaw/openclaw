@@ -111,11 +111,11 @@ function estimateValueBytes(
   if (value instanceof Date) {
     return 48;
   }
-  const record = value as Record<string, unknown>;
   let total = 64;
-  for (const key in record) {
-    if (Object.hasOwn(record, key)) {
-      total += 24 + key.length + estimateValueBytes(record[key], depth + 1, seen, pending);
+  for (const key in value) {
+    if (Object.hasOwn(value, key)) {
+      total +=
+        24 + key.length + estimateValueBytes(Reflect.get(value, key), depth + 1, seen, pending);
     }
   }
   return total;

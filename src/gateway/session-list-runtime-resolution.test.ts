@@ -116,6 +116,34 @@ it("shares runtime decisions while projecting a cold page in one materialization
   );
 });
 
+it("rejects stale model facts when a session is replaced under the same key", async () => {
+  await withSessionRowProjectionState(async (create) => {
+    const cfg = { agents: { defaults: { model: "fixture/first" } } };
+    setRuntimeConfigSnapshot(cfg);
+    const key = "agent:main:replaced";
+    writeRow(key, { sessionId: "original", archivedAt: 1 });
+    const projection = await create({ cfg, modelCatalog: [] });
+    const select = async () => {
+      await projection.prepareSelection();
+      return projection.selectEntries({ key })[0]!;
+    };
+    const previous = await select();
+    writeRow(key, {
+      sessionId: "replacement",
+      archivedAt: 1,
+      updatedAt: 2,
+      providerOverride: "fixture",
+      modelOverride: "second",
+    });
+    const current = await select();
+
+    expect(() => projection.modelFacts(previous, true)).toThrow(
+      "Session changed while preparing search facts",
+    );
+    expect(projection.modelFacts(current, true).selectedModel?.model).toBe("second");
+  });
+});
+
 it("resolves cold search runtimes per agent and selection, observing later runtime and config changes", async () => {
   await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
     withSessionRowProjectionState(async (create) => {

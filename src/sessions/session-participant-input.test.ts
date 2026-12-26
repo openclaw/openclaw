@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  isPersonInput,
   isSessionPersonalBootstrapTurn,
   prepareSessionParticipantInput,
   type SessionParticipantInputContext,
@@ -29,4 +30,32 @@ it("uses the session selection for qualified humans and internal continuations o
       InputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
     }),
   ).toBe(false);
+});
+
+it("counts only a known sender's own message as a person's", () => {
+  const profile = (ctx: SessionParticipantInputContext) => {
+    prepareSessionParticipantInput(ctx, { type: "profile", id: "participant" });
+    return ctx;
+  };
+  const channel = { Provider: "telegram", SenderId: "42", ChatType: "group" };
+  for (const ctx of [
+    profile({}),
+    profile({ InputProvenance: { kind: "external_user" } }),
+    channel,
+  ] satisfies SessionParticipantInputContext[]) {
+    expect(isPersonInput(ctx)).toBe(true);
+  }
+  for (const ctx of [
+    {},
+    { Provider: "webchat", SenderId: "unverified" },
+    { ...channel, SenderId: undefined },
+    { ...channel, SenderIsBot: true },
+    { ...channel, InboundEventKind: "room_event" },
+    profile({ InputProvenance: { kind: "external_user", sourceTool: "sessions_send" } }),
+    profile({ InputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" } }),
+    profile({ InputProvenance: { kind: "internal_system", sourceTool: "exec" } }),
+    profile({ InternalTurnSource: "cron" }),
+  ] satisfies SessionParticipantInputContext[]) {
+    expect(isPersonInput(ctx)).toBe(false);
+  }
 });
