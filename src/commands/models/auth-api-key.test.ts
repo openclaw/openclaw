@@ -1046,6 +1046,7 @@ it.each([
 it.each([
   ["tenant=export synthetic=", "tenant=export synthetic="],
   ["export\r\nSynthetic=", "exportSynthetic="],
+  ["export\u2009Synthetic=", "exportSynthetic="],
   ["export\tsynthetic-key==", "exportsynthetic-key=="],
 ])("saves %j as a key", async (pasted, key) => {
   await save(pasted);

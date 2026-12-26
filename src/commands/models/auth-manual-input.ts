@@ -20,8 +20,8 @@ export async function readPipedStdin(
 }
 
 export function validateApiKeyPaste(input: string): string | undefined {
-  const text = normalizeSecretInput(input.replaceAll(/[\t\p{Zs}]/gu, " "));
-  return /^export +[A-Za-z_]\w* *=/.test(text)
+  const text = normalizeSecretInput(input.replaceAll("\t", " "));
+  return /^export\s+[A-Za-z_]\w*\s*=/.test(text)
     ? "Nothing was saved. This is an export line, not an API key. Paste only the key"
     : undefined;
 }
