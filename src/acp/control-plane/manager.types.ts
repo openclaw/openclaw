@@ -9,6 +9,7 @@ import type {
   AcpRuntimeStatus,
   AcpRuntimeTurnAttachment,
 } from "@openclaw/acp-core/runtime/types";
+import type { ChatType } from "../../channels/chat-type.js";
 import type {
   SessionAcpIdentity,
   AcpSessionRuntimeOptions,
@@ -84,6 +85,7 @@ export type AcpRunTurnInput = {
   sessionKey: string;
   agentId?: string;
   provenance: "human" | "agent" | "system";
+  chatType?: ChatType;
   text: string;
   attachments?: AcpTurnAttachment[];
   mode: AcpRuntimePromptMode;

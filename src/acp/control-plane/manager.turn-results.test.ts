@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import type {
   AcpRuntimeEvent,
   AcpRuntimeTurn,
@@ -7,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
 import { ACPX_STALE_HANDLE, AcpRuntimeError } from "../runtime/errors.js";
+import * as acpPromptBootstrap from "./acp-prompt-bootstrap.js";
 import { createAcceptedFixture } from "./manager.ownership.test-support.js";
 import {
   extractStatesFromUpserts,
@@ -529,4 +533,125 @@ describe("AcpSessionManager turn results", () => {
       expect(states).not.toContain("error");
     },
   );
+
+  it("injects scoped workspace instructions at the resolved-session boundary and re-injects on handle replacement", async () => {
+    const staleDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-acp-stale-"));
+    const resolvedDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-acp-resolved-"));
+    try {
+      await fs.writeFile(path.join(staleDir, "SOUL.md"), "Stale workspace.", "utf8");
+      await fs.writeFile(path.join(resolvedDir, "SOUL.md"), "Resolved workspace.", "utf8");
+      await fs.writeFile(path.join(resolvedDir, "MEMORY.md"), "Private DM memory.", "utf8");
+
+      const state = setupRuntime(
+        readySessionMeta({
+          cwd: staleDir,
+          runtimeOptions: { cwd: resolvedDir },
+          identity: resolvedIdentity({ agentSessionId: "agent-sid-1" }),
+        }),
+        "agent:codex:acp:bootstrap-boundary",
+      );
+      state.ensureSession.mockImplementation(async (input) =>
+        runtimeHandle(input.sessionKey, `${input.sessionKey}:${input.mode}:runtime`, {
+          cwd: input.cwd,
+          agentSessionId: input.resumeSessionId ? "agent-sid-1" : "agent-sid-2",
+        }),
+      );
+      const sentTexts: string[] = [];
+      state.runTurn.mockImplementation(async function* (input) {
+        sentTexts.push(input.text);
+        yield { type: "done" as const };
+      });
+
+      await state.run({ text: "Turn 1", chatType: "direct" });
+      expect(sentTexts[0]).toContain("Resolved workspace.");
+      expect(sentTexts[0]).toContain("Private DM memory.");
+      expect(sentTexts[0]).not.toContain("Stale workspace.");
+      expect(sentTexts[0]).toContain("Turn 1");
+
+      await state.run({ text: "Turn 2", chatType: "direct" });
+      expect(sentTexts[1]).toBe("Turn 2");
+
+      await state.run({ text: "Turn 3", chatType: "group", requestId: "req-3" });
+      expect(sentTexts[2]).toContain("Resolved workspace.");
+      expect(sentTexts[2]).not.toContain("Private DM memory.");
+      expect(sentTexts[2]).toContain("Turn 3");
+
+      state.getStatus.mockRejectedValueOnce(staleHandle);
+      state.ensureSession.mockResolvedValueOnce(
+        runtimeHandle(state.sessionKey, `${state.sessionKey}:persistent:runtime`, {
+          cwd: resolvedDir,
+          agentSessionId: "agent-sid-2",
+          lastRequestId: "req-3",
+        }),
+      );
+      await state.run({ text: "Turn 4", chatType: "group", requestId: "req-4" });
+      expect(sentTexts[3]).toContain("Resolved workspace.");
+      expect(sentTexts[3]).not.toContain("Private DM memory.");
+      expect(sentTexts[3]).toContain("Turn 4");
+    } finally {
+      await Promise.all([
+        fs.rm(staleDir, { recursive: true, force: true }),
+        fs.rm(resolvedDir, { recursive: true, force: true }),
+      ]);
+    }
+  });
+
+  it("omits private MEMORY.md when chatType is unknown on ACP turns", async () => {
+    const resolvedDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-acp-unknown-"));
+    try {
+      await fs.writeFile(path.join(resolvedDir, "SOUL.md"), "Shared workspace.", "utf8");
+      await fs.writeFile(path.join(resolvedDir, "MEMORY.md"), "Private DM memory.", "utf8");
+
+      const state = setupRuntime(
+        readySessionMeta({
+          runtimeOptions: { cwd: resolvedDir },
+          identity: resolvedIdentity({ agentSessionId: "agent-sid-unknown-1" }),
+        }),
+        "agent:codex:acp:bootstrap-unknown-audience",
+      );
+      const sentTexts: string[] = [];
+      state.runTurn.mockImplementation(async function* (input) {
+        sentTexts.push(input.text);
+        yield { type: "done" as const };
+      });
+
+      await state.run({ text: "Steer turn" });
+      expect(sentTexts[0]).toContain("Shared workspace.");
+      expect(sentTexts[0]).not.toContain("Private DM memory.");
+      expect(sentTexts[0]).not.toContain("MEMORY.md");
+      expect(sentTexts[0]).toContain("Steer turn");
+    } finally {
+      await fs.rm(resolvedDir, { recursive: true, force: true });
+    }
+  });
+
+  it("skips ACP bootstrap loading when the turn is aborted before preparation", async () => {
+    const resolvedDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-acp-aborted-"));
+    const prepareSpy = vi.spyOn(acpPromptBootstrap, "prepareAcpTurnPromptContext");
+    try {
+      await fs.writeFile(path.join(resolvedDir, "SOUL.md"), "Workspace rules.", "utf8");
+      const state = setupRuntime(
+        readySessionMeta({
+          runtimeOptions: { cwd: resolvedDir },
+          identity: resolvedIdentity({ agentSessionId: "agent-sid-abort-1" }),
+        }),
+        "agent:codex:acp:bootstrap-aborted",
+      );
+      const controller = new AbortController();
+      state.ensureSession.mockImplementationOnce(async (input) => {
+        controller.abort("stopped");
+        return runtimeHandle(input.sessionKey, `${input.sessionKey}:${input.mode}:runtime`, {
+          cwd: input.cwd,
+          agentSessionId: "agent-sid-abort-1",
+        });
+      });
+
+      await state.run({ text: "Stopped turn", signal: controller.signal });
+      expect(prepareSpy).not.toHaveBeenCalled();
+      expect(state.runTurn).not.toHaveBeenCalled();
+    } finally {
+      prepareSpy.mockRestore();
+      await fs.rm(resolvedDir, { recursive: true, force: true });
+    }
+  });
 });
