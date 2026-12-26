@@ -15,7 +15,7 @@ const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
 
 const orderedTalkHistory = createTranscriptMemo<{
   messages: unknown[];
-  displayedTails?: ReadonlyMap<string, string>;
+  displayedTails?: ReadonlyMap<string, string | null>;
 }>();
 
 // Keep a caption ahead of later messages and notices, including when its
@@ -81,7 +81,7 @@ function savedCaptionPosition(
 function visibleTalkAnchor(
   { messages, messagesWithContext }: Pick<ChatThreadProps, "messages" | "messagesWithContext">,
   anchor: string,
-  displayedTails?: ReadonlyMap<string, string>,
+  displayedTails?: ReadonlyMap<string, string | null>,
 ) {
   const visible = savedMessageAnchors(messages);
   const start = visible.get(anchor);
@@ -93,7 +93,11 @@ function visibleTalkAnchor(
   ) {
     return null;
   }
-  const tail = start && displayedTails?.get(start);
+  const tail = start ? displayedTails?.get(start) : undefined;
+  // A provisional input has no saved ID yet. Keep new speech at the end.
+  if (tail === null) {
+    return undefined;
+  }
   return tail ? visible.get(tail) : start === undefined ? anchor : start;
 }
 
@@ -142,7 +146,7 @@ export function placeTalkCaptions(
     // Gateway activity placement needs the original sequence. Moving a saved
     // caption first can make an entire source look out of order.
     const result = displayChatHistory({ messages });
-    const displayedTails = new Map<string, string>();
+    const displayedTails = new Map<string, string | null>();
     // Before the first transcript ID arrives, grouping and live captions
     // already need the same displayed predecessors that a save will use.
     if (!anchors.size) {
@@ -160,8 +164,10 @@ export function placeTalkCaptions(
       }
       let anchor = anchors.get(id);
       if (anchor && displayedTails.has(anchor)) {
-        anchor = displayedTails.get(anchor)!;
-        anchors.set(id, anchor);
+        anchor = displayedTails.get(anchor) ?? undefined;
+        if (anchor) {
+          anchors.set(id, anchor);
+        }
       }
       if (anchor === undefined) {
         continue;
@@ -170,10 +176,7 @@ export function placeTalkCaptions(
       if (to < from) {
         // New captions reference the raw history tail. If this row moved up,
         // later speech follows the row that was already visible below it.
-        const tail = persistedMessageEntryId(result[from - 1]);
-        if (tail) {
-          displayedTails.set(id, tail);
-        }
+        displayedTails.set(id, persistedMessageEntryId(result[from - 1]));
         result.splice(to, 0, ...result.splice(from, 1));
       }
     }
