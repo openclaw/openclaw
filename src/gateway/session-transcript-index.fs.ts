@@ -147,7 +147,7 @@ function archiveNavigationRecord(record: Record<string, unknown>): Record<string
 
 function appendArchiveNavigationRecord(state: TranscriptIndexPreparation) {
   const line = Buffer.concat(state.fragments, state.length).toString("utf8");
-  const record = line.trim() ? parseTranscriptRecord(line) : null;
+  const record = line.trim() ? parseTranscriptRecord(line, { recoverTransport: false }) : null;
   if (!record) {
     return;
   }
