@@ -300,7 +300,7 @@ export type ChatItem =
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;
       helperSessionKey?: string;
-      retiredPendingInput?: { id: string; preview: string };
+      retiredPendingInput?: { id: string; preview?: string };
     }
   | {
       kind: "divider";

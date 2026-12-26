@@ -531,6 +531,7 @@ export async function runCliFallbackCandidate(
             messageProvider: hookMessageProvider,
             currentChannelId:
               turn.followupRun.originatingTo ?? turn.sessionCtx.OriginatingTo ?? turn.sessionCtx.To,
+            currentMessagingTarget: cliThreadingContext.currentMessagingTarget,
             senderId: turn.followupRun.run.senderId,
             senderName: turn.followupRun.run.senderName,
             senderUsername: turn.followupRun.run.senderUsername,

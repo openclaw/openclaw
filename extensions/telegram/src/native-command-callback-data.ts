@@ -8,6 +8,10 @@ export function buildTelegramNativeCommandCallbackData(commandText: string): str
   return `${TELEGRAM_NATIVE_COMMAND_CALLBACK_PREFIX}${commandText}`;
 }
 
+export const TELEGRAM_STOP_CALLBACK_DATA = "tgstop";
+export const TELEGRAM_STOP_BUTTON = { text: "⏹ Stop", callback_data: TELEGRAM_STOP_CALLBACK_DATA };
+export const liveTelegramStopButtons = new Set<string>();
+
 export function parseTelegramNativeCommandCallbackData(data?: string | null): string | null {
   const trimmed = data?.trim();
   if (!trimmed?.startsWith(TELEGRAM_NATIVE_COMMAND_CALLBACK_PREFIX)) {

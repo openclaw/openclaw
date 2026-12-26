@@ -154,10 +154,10 @@ openclaw update status --json
 openclaw update status --timeout 10
 ```
 
-| Flag                  | Default | Description                                                                                                 |
-| --------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
-| `--json`              | `false` | Print machine-readable status JSON.                                                                         |
-| `--timeout <seconds>` | Unset   | Limit for each update check. The whole command takes up to 30 seconds, or longer if you set a larger value. |
+| Flag                  | Default | Description                                                                                                      |
+| --------------------- | ------- | ---------------------------------------------------------------------------------------------------------------- |
+| `--json`              | `false` | Print machine-readable status JSON.                                                                              |
+| `--timeout <seconds>` | Unset   | Limit for each update check. The whole command takes up to 30 seconds, or 10 seconds more than a value above 20. |
 
 **Settings changed** lists settings that Doctor migrated. If the history database is
 too large to read from the CLI, use `openclaw gateway call update.status`.
@@ -173,6 +173,7 @@ too large to read from the CLI, use `openclaw gateway call update.status`.
 | `runStatusPending: "offline-maintenance"`     | Database maintenance is running. Retry later.                                                                                                                                   |
 | `runStatusError`                              | History could not be read. Run fields are omitted.                                                                                                                              |
 | `inspectionErrors`                            | Sections that stalled or failed, with `section` and `message`.                                                                                                                  |
+| `serviceDefinition.warnings`                  | Service warnings, including [systemd shutdown limits](/platforms/linux#gateway-service-systemd).                                                                                |
 | `owedSteps`                                   | [Owed steps](/cli/update/how-updates-run#owed-steps) with `id`, `runId`, and `reason`. Absent when nothing is owed.                                                             |
 | `migrationWarnings`, `migrationWarningsError` | Unfinished plugin data or settings upgrades and their repair commands.                                                                                                          |
 | `historicalMigrationNotices`                  | `Past session import` notices for skipped legacy entries.                                                                                                                       |

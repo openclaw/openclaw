@@ -32,7 +32,7 @@ mkdir -p ~/Backups/openclaw
 openclaw backup create --output ~/Backups/openclaw --verify
 ```
 
-The archive can contain credentials, so store it with owner-only permissions. See [Backup](/cli/backup) for omitted files. For a byte-for-byte copy, stop the Gateway and take a filesystem, volume, or VM snapshot.
+The archive can contain credentials, so store it with owner-only permissions. See [Backup](/cli/backup) for omitted files. For a byte-for-byte copy, stop the Gateway and snapshot the filesystem, volume, or VM.
 
 A migration of a large old history needs room for the old files and the new database at once. See [Session SQLite migration](/cli/doctor#session-sqlite-migration).
 
@@ -60,7 +60,7 @@ After a failed update in a terminal, choose **Diagnose update failure**, **Repor
 
 Unattended updates save diagnostics and print `openclaw triage --run --update-result <path>`.
 
-To start it yourself, run `openclaw triage`. See [Triage](/cli/triage).
+To start it yourself: [`openclaw triage`](/cli/triage).
 
 ### Recover in the Control UI
 
@@ -70,7 +70,7 @@ To start it yourself, run `openclaw triage`. See [Triage](/cli/triage).
 2. Open **View details** and fix the failing step.
 3. Select **Retry update**. Running sessions are interrupted. If only the plugin step failed, use the plugin command shown instead.
 
-**Diagnose update** investigates and never retries. **Copy debug report** gives redacted text. **Report update failure** shows a redacted report before it is posted. Only the Gateway owner or an internal system administrator can post it through the host's `gh`.
+**Diagnose update** investigates and never retries. **Copy debug report** gives redacted text. **Report update failure** shows a redacted report before posting. Only the Gateway owner or an internal system administrator can post it through the host's `gh`.
 
 ### If you are stuck
 
@@ -93,13 +93,13 @@ To repair with a model configured in OpenClaw, run `openclaw triage --run` on th
 
 Ctrl-C during `activating`, `restarting`, or `verifying` rolls back an update that has not finished activating.
 
-If the updater was killed, run `openclaw update status`, then `openclaw update repair`. The next `openclaw update` also finishes the work when it can, or names the command to run.
+If the updater was killed, run `openclaw update status`, then `openclaw update repair`. The next `openclaw update` finishes the work when it can, or names the command.
 
 ## Rollback
 
 ### Protected release rollback
 
-Updates migrate copies of your databases. If the new release fails, the previous release and the original data return. Anything written while the new release was being tried is lost.
+Updates migrate copies of your databases. If the new release fails, the previous release and the original data return. Anything written while trying the new release is lost.
 
 <Warning>
 Larger PostgreSQL stores migrate in place without data rollback. The update output names them. Back them up first.
@@ -281,7 +281,7 @@ For `candidate-migration-rehearsal: <step> exceeded budget` or `candidate-checks
 
 ### Headless nodes waiting on 2026.9.6
 
-A headless node on 2026.9.6 with default plugins never activates its automatic update and logs `node auto-update <version> is ready; waiting for active work to finish`. Run `openclaw update` once, then `openclaw node restart`. Restart a foreground `openclaw node run` yourself.
+A headless node on 2026.9.6 with default plugins never activates its automatic update and logs `node auto-update <version> is ready; waiting for active work to finish`. [Update the node by hand](/install/updating/automatic-updates#update-a-node-by-hand), using the procedure for how the node was installed.
 
 ### Candidate Doctor stack overflow
 

@@ -43,6 +43,11 @@ scenario:
         qaImpact: P1
         action: hard gate searchable discovery and call/result proof in live Codex plus the core runtime-pair lane
         reason: session_status is deferred behind the OpenClaw namespace for Codex and must be discovered before its target call/result can count as live proof.
+      failurePrompt: >-
+        tool search qa failure target=session_status. Call session_status exactly once with
+        sessionKey="runtime-tool-fixture-missing-session" to exercise the unknown-session
+        rejection. Do not correct the key, call it with other arguments, or retry. Then
+        summarize the error.
       promptSnippet: "target=session_status"
       failurePromptSnippet: "failure target=session_status"
 
