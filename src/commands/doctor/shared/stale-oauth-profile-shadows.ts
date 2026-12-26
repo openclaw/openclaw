@@ -1,28 +1,56 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentDir, listAgentEntries } from "../../../agents/agent-scope.js";
-import { hasUsableOAuthCredential } from "../../../agents/auth-profiles/credential-state.js";
+import {
+  hasRefreshableOAuthGrant,
+  hasUsableOAuthCredential,
+} from "../../../agents/auth-profiles/credential-state.js";
 import {
   isLegacyOAuthRef,
   LEGACY_OAUTH_REF_PROVIDER,
 } from "../../../agents/auth-profiles/legacy-oauth-ref.js";
+import { hasOidcRegistration } from "../../../agents/auth-profiles/oauth-identity.js";
+import {
+  isFailedOAuthRefreshFence,
+  isOAuthRefreshFence,
+  isPendingOAuthRefreshFence,
+} from "../../../agents/auth-profiles/oauth-refresh-marker.js";
 import {
   areOAuthCredentialsEquivalent,
+  hasMatchingOAuthIdentity,
   isSafeToAdoptMainStoreOAuthIdentity,
 } from "../../../agents/auth-profiles/oauth-shared.js";
+import { resolveAuthProfileOrder } from "../../../agents/auth-profiles/order.js";
+import { resolveSharedAuthStorePath } from "../../../agents/auth-profiles/path-resolve.js";
 import {
   loadPersistedAuthProfileStore,
   loadPersistedSharedAuthProfileStore,
+  mergeAuthProfileStores,
 } from "../../../agents/auth-profiles/persisted.js";
-import { resolveSharedMainAuthAgentDir } from "../../../agents/auth-profiles/shared-main-dir.js";
+import { resolveAuthProfileDatabasePath } from "../../../agents/auth-profiles/sqlite.js";
 import { updateAuthProfileStoreWithLock } from "../../../agents/auth-profiles/store-runtime.js";
-import type { AuthProfileStore, OAuthCredential } from "../../../agents/auth-profiles/types.js";
+import type {
+  AuthProfileCredential,
+  AuthProfileStore,
+  OAuthCredential,
+  ProfileUsageStats,
+} from "../../../agents/auth-profiles/types.js";
+import { resolveProfileUnusableUntil } from "../../../agents/auth-profiles/usage-state.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../../infra/errno.js";
+import {
+  loadBundledPluginPublicSurfaceModuleSyncCore,
+  MissingPublicSurfaceError,
+} from "../../../plugin-sdk/facade-loader.js";
+import type { ProviderPlugin } from "../../../plugins/types.js";
 import { shortenHomePath } from "../../../utils.js";
-import { resolveLegacyAuthProfilesPath as resolveAuthStorePath } from "../../doctor-auth-legacy-paths.js";
+import { resolveLegacyAuthProfilesPath } from "../../doctor-auth-legacy-paths.js";
 
 type StaleOAuthProfileShadow = {
   agentDir: string;
@@ -30,7 +58,10 @@ type StaleOAuthProfileShadow = {
   profileId: string;
 };
 
-async function loadRawAuthProfileStore(authPath: string): Promise<Record<string, unknown> | null> {
+async function loadLegacyAuthProfileStore(
+  agentDir: string,
+): Promise<Record<string, unknown> | null> {
+  const authPath = resolveLegacyAuthProfilesPath(agentDir);
   try {
     const raw = JSON.parse(await fs.readFile(authPath, "utf8")) as unknown;
     if (!isRecord(raw)) {
@@ -88,22 +119,321 @@ async function collectCandidateAgentDirs(
   return { dirs: [...dirs].toSorted((left, right) => left.localeCompare(right)), warnings };
 }
 
-function shouldRemoveLocalOAuthShadow(params: {
-  local: OAuthCredential;
-  main: OAuthCredential | undefined;
-  now: number;
-}): boolean {
-  const { local, main, now } = params;
-  if (!main || isLegacyOAuthRef(local.oauthRef) || local.provider !== main.provider) {
+function parseOAuthScopes(scope: string | undefined): Set<string> {
+  const normalized = normalizeOptionalString(scope);
+  return new Set(normalized ? normalized.split(/\s+/u) : []);
+}
+
+function coversOAuthScopes(localScope: string | undefined, mainScope: string | undefined): boolean {
+  const localScopes = parseOAuthScopes(localScope);
+  if (localScopes.size === 0) {
+    return true;
+  }
+  const mainScopes = parseOAuthScopes(mainScope);
+  for (const scope of localScopes) {
+    if (!mainScopes.has(scope)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+type OpenAIProviderContractSurface = {
+  createOpenAIProvider: () => ProviderPlugin;
+};
+
+let cachedOpenAIMatchers:
+  | {
+      matchesSharedAccount?: NonNullable<ProviderPlugin["auth"][number]["matchesSharedAccount"]>;
+      matchesTokenSharingAccount?: NonNullable<
+        ProviderPlugin["auth"][number]["matchesPersonalAccount"]
+      >;
+    }
+  | null
+  | undefined;
+
+function loadOpenAISharedMatchers() {
+  if (cachedOpenAIMatchers !== undefined) {
+    return cachedOpenAIMatchers;
+  }
+  try {
+    const surface = loadBundledPluginPublicSurfaceModuleSyncCore<OpenAIProviderContractSurface>({
+      dirName: "openai",
+      artifactBasename: "provider-contract-api.js",
+      env: {},
+    });
+    const provider = surface.createOpenAIProvider();
+    const sharedMethod = provider.auth.find((method) => method.matchesSharedAccount);
+    const siwcMethod = provider.auth.find(
+      (method) => method.id === "siwc" && method.matchesPersonalAccount,
+    );
+    cachedOpenAIMatchers = {
+      matchesSharedAccount: sharedMethod?.matchesSharedAccount,
+      matchesTokenSharingAccount: siwcMethod?.matchesPersonalAccount,
+    };
+  } catch (error) {
+    if (error instanceof MissingPublicSurfaceError) {
+      cachedOpenAIMatchers = null;
+      return null;
+    }
+    throw error;
+  }
+  return cachedOpenAIMatchers;
+}
+
+function matchesOpenAISharedAccountIdentity(
+  local: OAuthCredential,
+  main: OAuthCredential,
+): boolean {
+  if (local.provider !== "openai" && local.provider !== "openai-codex") {
+    return true;
+  }
+  const matchers = loadOpenAISharedMatchers();
+  if (!matchers) {
     return false;
   }
-  if (!isSafeToAdoptMainStoreOAuthIdentity(local, main)) {
+  const normalizedLocal = local.provider === "openai" ? local : { ...local, provider: "openai" };
+  const normalizedMain = main.provider === "openai" ? main : { ...main, provider: "openai" };
+  if (hasOidcRegistration(local) || hasOidcRegistration(main)) {
+    if (local.idToken && main.idToken && matchers.matchesTokenSharingAccount) {
+      return matchers.matchesTokenSharingAccount(normalizedMain, normalizedLocal);
+    }
+    return true;
+  }
+  return Boolean(matchers.matchesSharedAccount?.(normalizedMain, normalizedLocal));
+}
+
+function isProfileUsageUnusable(stats: ProfileUsageStats | undefined, now: number): boolean {
+  if (!stats) {
+    return false;
+  }
+  const unusableUntil = resolveProfileUnusableUntil(stats);
+  return unusableUntil !== null && unusableUntil > now;
+}
+
+function canSharedOAuthGrantReplaceLocal(local: OAuthCredential, main: OAuthCredential): boolean {
+  const localEmail = normalizeOptionalLowercaseString(local.email);
+  const mainEmail = normalizeOptionalLowercaseString(main.email);
+  if (localEmail !== undefined && mainEmail !== undefined && localEmail !== mainEmail) {
+    return false;
+  }
+  if (normalizeOptionalString(local.authFlow) !== normalizeOptionalString(main.authFlow)) {
+    return false;
+  }
+  if (
+    !coversOAuthScopes(local.grantedScope, main.grantedScope) ||
+    !coversOAuthScopes(local.authorizationScope, main.authorizationScope)
+  ) {
+    return false;
+  }
+  const localProjectId = normalizeOptionalString(local.projectId);
+  if (localProjectId !== undefined && localProjectId !== normalizeOptionalString(main.projectId)) {
+    return false;
+  }
+  const localTokenEndpoint = normalizeOptionalString(local.tokenEndpoint);
+  if (
+    localTokenEndpoint !== undefined &&
+    localTokenEndpoint !== normalizeOptionalString(main.tokenEndpoint)
+  ) {
+    return false;
+  }
+  const localDeviceAuthEndpoint = normalizeOptionalString(local.deviceAuthorizationEndpoint);
+  if (
+    localDeviceAuthEndpoint !== undefined &&
+    localDeviceAuthEndpoint !== normalizeOptionalString(main.deviceAuthorizationEndpoint)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function hasUsableLocalRefreshGrant(credential: OAuthCredential, now: number): boolean {
+  return !isFailedOAuthRefreshFence(credential) && hasRefreshableOAuthGrant(credential, now);
+}
+
+function coversRefreshGrantLifetime(
+  local: OAuthCredential,
+  main: OAuthCredential,
+  now: number,
+): boolean {
+  if (!hasUsableLocalRefreshGrant(local, now)) {
+    return true;
+  }
+  if (isOAuthRefreshFence(main) || !hasRefreshableOAuthGrant(main, now)) {
+    return false;
+  }
+  if (main.refreshExpiresAt === undefined) {
+    return true;
+  }
+  if (local.refreshExpiresAt === undefined) {
+    return false;
+  }
+  return main.refreshExpiresAt >= local.refreshExpiresAt;
+}
+
+function retireProfileFromStore(store: AuthProfileStore, profileId: string): void {
+  delete store.profiles[profileId];
+  if (store.usageStats && profileId in store.usageStats) {
+    delete store.usageStats[profileId];
+    if (Object.keys(store.usageStats).length === 0) {
+      store.usageStats = undefined;
+    }
+  }
+  if (store.lastGood) {
+    for (const [provider, lastGoodProfileId] of Object.entries(store.lastGood)) {
+      if (lastGoodProfileId === profileId) {
+        delete store.lastGood[provider];
+      }
+    }
+    if (Object.keys(store.lastGood).length === 0) {
+      store.lastGood = undefined;
+    }
+  }
+}
+
+function cloneAuthProfileStoreForRetirement(localStore: AuthProfileStore): AuthProfileStore {
+  return {
+    ...localStore,
+    profiles: { ...localStore.profiles },
+    usageStats: localStore.usageStats ? { ...localStore.usageStats } : undefined,
+    lastGood: localStore.lastGood ? { ...localStore.lastGood } : undefined,
+  };
+}
+
+const OTHER_MODEL_ORDER_SENTINEL = "__openclaw_other_model_order_check__";
+
+function collectScopedUsageModels(stores: readonly AuthProfileStore[]): string[] {
+  const models = new Set<string>();
+  for (const store of stores) {
+    if (!store.usageStats) {
+      continue;
+    }
+    for (const stats of Object.values(store.usageStats)) {
+      const blockedModel = normalizeOptionalString(stats.blockedModel);
+      if (blockedModel) {
+        models.add(blockedModel);
+      }
+      const cooldownModel = normalizeOptionalString(stats.cooldownModel);
+      if (cooldownModel) {
+        models.add(cooldownModel);
+      }
+      const resetModel = normalizeOptionalString(stats.rateLimitReset?.model);
+      if (resetModel) {
+        models.add(resetModel);
+      }
+      const otherModelCooldowns = (
+        stats as ProfileUsageStats & {
+          otherModelCooldowns?: ReadonlyArray<{ model?: unknown }>;
+        }
+      ).otherModelCooldowns;
+      if (Array.isArray(otherModelCooldowns)) {
+        for (const entry of otherModelCooldowns) {
+          const secondaryModel = normalizeOptionalString(entry?.model);
+          if (secondaryModel) {
+            models.add(secondaryModel);
+          }
+        }
+      }
+    }
+  }
+  if (models.size > 0) {
+    models.add(OTHER_MODEL_ORDER_SENTINEL);
+  }
+  return [...models];
+}
+
+function wouldChangeEffectiveAccountOrder(params: {
+  cfg: OpenClawConfig;
+  localStore: AuthProfileStore;
+  mainStore: AuthProfileStore;
+  profileId: string;
+  main: StoredOAuthCredential;
+}): boolean {
+  const { cfg, localStore, mainStore, profileId, main } = params;
+  const afterLocal = cloneAuthProfileStoreForRetirement(localStore);
+  retireProfileFromStore(afterLocal, profileId);
+  const beforeMerged = mergeAuthProfileStores(mainStore, localStore);
+  const afterMerged = mergeAuthProfileStores(mainStore, afterLocal);
+  const modelsToCheck: Array<string | undefined> = [
+    undefined,
+    ...collectScopedUsageModels([localStore, mainStore]),
+  ];
+  for (const forModel of modelsToCheck) {
+    const beforeOrder = resolveAuthProfileOrder({
+      cfg,
+      store: beforeMerged,
+      provider: main.provider,
+      forModel,
+      readinessMode: "read-only",
+    });
+    const afterOrder = resolveAuthProfileOrder({
+      cfg,
+      store: afterMerged,
+      provider: main.provider,
+      forModel,
+      readinessMode: "read-only",
+    });
+    if (beforeOrder.length === 0) {
+      continue;
+    }
+    if (JSON.stringify(beforeOrder) !== JSON.stringify(afterOrder)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+type StoredOAuthCredential = Extract<AuthProfileCredential, { type: "oauth" }>;
+
+function shouldRemoveLocalOAuthShadow(params: {
+  cfg: OpenClawConfig;
+  local: StoredOAuthCredential;
+  main: StoredOAuthCredential | undefined;
+  localStore: AuthProfileStore;
+  mainStore: AuthProfileStore;
+  profileId: string;
+  now: number;
+}): boolean {
+  const { cfg, local, main, localStore, mainStore, profileId, now } = params;
+  const mainUsageStats = mainStore.usageStats?.[profileId];
+  if (
+    !main ||
+    isLegacyOAuthRef(local.oauthRef) ||
+    isPendingOAuthRefreshFence(local) ||
+    local.provider !== main.provider ||
+    local.setup !== undefined ||
+    main.setup !== undefined ||
+    (local.dpop !== undefined && main.dpop === undefined) ||
+    !canSharedOAuthGrantReplaceLocal(local, main) ||
+    !coversRefreshGrantLifetime(local, main, now) ||
+    wouldChangeEffectiveAccountOrder({
+      cfg,
+      localStore,
+      mainStore,
+      profileId,
+      main,
+    })
+  ) {
+    return false;
+  }
+  if (mainUsageStats?.disabledUntil !== undefined && mainUsageStats.disabledUntil > now) {
+    return false;
+  }
+  if (
+    (hasUsableOAuthCredential(local, { now, refreshMarginMs: 0 }) ||
+      hasUsableLocalRefreshGrant(local, now)) &&
+    isProfileUsageUnusable(mainUsageStats, now)
+  ) {
     return false;
   }
   if (areOAuthCredentialsEquivalent(local, main)) {
-    return true;
+    return isSafeToAdoptMainStoreOAuthIdentity(local, main);
   }
-  if (!hasUsableOAuthCredential(main, { now })) {
+  if (
+    !matchesOpenAISharedAccountIdentity(local, main) ||
+    !hasMatchingOAuthIdentity(local, main) ||
+    !hasUsableOAuthCredential(main, { now })
+  ) {
     return false;
   }
   if (!hasUsableOAuthCredential(local, { now })) {
@@ -121,11 +451,11 @@ export async function scanStaleOAuthProfileShadows(params: {
 }): Promise<{ hits: StaleOAuthProfileShadow[]; warnings: string[] }> {
   const env = params.env ?? process.env;
   const now = params.now ?? Date.now();
-  const mainAuthPath = path.resolve(resolveAuthStorePath(resolveSharedMainAuthAgentDir(env)));
   const mainStore = loadPersistedSharedAuthProfileStore(env);
   if (!mainStore) {
     return { hits: [], warnings: [] };
   }
+  const sharedAuthPath = path.resolve(resolveSharedAuthStorePath(env));
   const hits: StaleOAuthProfileShadow[] = [];
   const warnings: string[] = [];
   const { dirs: candidateDirs, warnings: dirWarnings } = await collectCandidateAgentDirs(
@@ -134,11 +464,11 @@ export async function scanStaleOAuthProfileShadows(params: {
   );
   warnings.push(...dirWarnings);
   for (const agentDir of candidateDirs) {
-    const authPath = path.resolve(resolveAuthStorePath(agentDir));
-    if (authPath === mainAuthPath) {
+    const authPath = resolveAuthProfileDatabasePath(agentDir);
+    if (authPath === sharedAuthPath) {
       continue;
     }
-    const rawLocalStore = await loadRawAuthProfileStore(authPath).catch((error: unknown) => {
+    const rawLocalStore = await loadLegacyAuthProfileStore(agentDir).catch((error: unknown) => {
       warnings.push(String(error));
     });
     if (rawLocalStore === undefined) {
@@ -155,8 +485,12 @@ export async function scanStaleOAuthProfileShadows(params: {
       const main = mainStore.profiles[profileId];
       if (
         shouldRemoveLocalOAuthShadow({
+          cfg: params.cfg,
           local,
           main: main?.type === "oauth" ? main : undefined,
+          localStore,
+          mainStore,
+          profileId,
           now,
         })
       ) {
@@ -168,41 +502,33 @@ export async function scanStaleOAuthProfileShadows(params: {
 }
 
 function removeStaleProfilesFromStore(params: {
+  cfg: OpenClawConfig;
   store: AuthProfileStore;
   mainStore: AuthProfileStore;
   profileIds: Set<string>;
   now: number;
 }): string[] {
   const removedProfileIds: string[] = [];
-  const { profiles, usageStats, lastGood } = params.store;
+  const { profiles } = params.store;
   for (const profileId of params.profileIds) {
     const local = profiles[profileId];
     const main = params.mainStore.profiles[profileId];
     if (
       local?.type !== "oauth" ||
       !shouldRemoveLocalOAuthShadow({
+        cfg: params.cfg,
         local,
         main: main?.type === "oauth" ? main : undefined,
+        localStore: params.store,
+        mainStore: params.mainStore,
+        profileId,
         now: params.now,
       })
     ) {
       continue;
     }
-    delete profiles[profileId];
-    delete usageStats?.[profileId];
-    if (lastGood) {
-      for (const [provider, lastGoodProfileId] of Object.entries(lastGood)) {
-        if (lastGoodProfileId === profileId) {
-          delete lastGood[provider];
-        }
-      }
-    }
+    retireProfileFromStore(params.store, profileId);
     removedProfileIds.push(profileId);
-  }
-  if (removedProfileIds.length > 0) {
-    params.store.usageStats =
-      usageStats && Object.keys(usageStats).length > 0 ? usageStats : undefined;
-    params.store.lastGood = lastGood && Object.keys(lastGood).length > 0 ? lastGood : undefined;
   }
   return removedProfileIds;
 }
@@ -213,7 +539,7 @@ export function collectStaleOAuthProfileShadowWarnings(params: {
 }): string[] {
   return params.hits.map(
     (hit) =>
-      `- ${shortenHomePath(hit.authPath)} has stale OAuth auth profile ${hit.profileId}; it shadows the fresher main-agent credential. Run "${params.doctorFixCommand}" to remove the local shadow and inherit main auth.`,
+      `- ${shortenHomePath(hit.authPath)} has stale OAuth auth profile ${hit.profileId}; it shadows the shared credential. Run "${params.doctorFixCommand}" to remove the local copy and use shared auth.`,
   );
 }
 
@@ -237,7 +563,7 @@ export async function repairStaleOAuthProfileShadows(params: {
       continue;
     }
     try {
-      const rawStore = await loadRawAuthProfileStore(resolveAuthStorePath(agentDir));
+      const rawStore = await loadLegacyAuthProfileStore(agentDir);
       const removableIds = new Set(
         [...profileIds].filter((profileId) => !hasLegacyOAuthSidecarRef(rawStore, profileId)),
       );
@@ -249,6 +575,7 @@ export async function repairStaleOAuthProfileShadows(params: {
         agentDir,
         updater: (store) => {
           removedProfileIds = removeStaleProfilesFromStore({
+            cfg: params.cfg,
             store,
             mainStore,
             profileIds: removableIds,
@@ -259,13 +586,13 @@ export async function repairStaleOAuthProfileShadows(params: {
       });
       if (removedProfileIds.length > 0) {
         changes.push(
-          `Removed stale OAuth auth profile shadow ${removedProfileIds.length === 1 ? removedProfileIds[0] : `${removedProfileIds.length} profiles`} from ${shortenHomePath(resolveAuthStorePath(agentDir))}; this agent now inherits main auth.`,
+          `Removed stale OAuth auth profile shadow ${removedProfileIds.length === 1 ? removedProfileIds[0] : `${removedProfileIds.length} profiles`} from ${shortenHomePath(resolveAuthProfileDatabasePath(agentDir))}; this agent now uses shared auth.`,
         );
       }
     } catch (error) {
       warnings.push(
         `Failed to remove stale OAuth auth profile shadow from ${shortenHomePath(
-          resolveAuthStorePath(agentDir),
+          resolveAuthProfileDatabasePath(agentDir),
         )}: ${String(error)}`,
       );
     }
