@@ -168,7 +168,7 @@ function renderHistoryMessage(entry: CliSessionReseedMessage, fallback = ""): st
 }
 
 export function escapeCliFileReferences(text: string): string {
-  return text.replace(/(?<!\\)@(?=[^ \t\n\r])/gu, "\\@");
+  return text.replace(/(?<!\\)@(?=\\.|[^ \t\n\r,;!?()[\]{}.]|\.(?!$|[ \t\n\r]))/gu, "\\@");
 }
 
 export async function prepareCliSessionHistoryInput(

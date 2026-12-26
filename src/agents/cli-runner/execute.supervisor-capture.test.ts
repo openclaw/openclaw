@@ -408,14 +408,17 @@ it("binds Claude image prompts to the persisted local transcript turn", async ()
 });
 
 it.each([
-  { limited: true, text: "ask bob\\@example.com about \\@notes.txt and \\@done.txt, a @ b" },
-  { limited: false, text: "ask bob@example.com about @notes.txt and \\@done.txt, a @ b" },
+  {
+    limited: true,
+    text: "ask bob\\@example.com about \\@notes.txt and \\@done.txt, a @ b, @! or @.",
+  },
+  { limited: false, text: "ask bob@example.com about @notes.txt and \\@done.txt, a @ b, @! or @." },
 ])("sends prompt file references as text when tools are limited: $limited", async (row) => {
   const context = buildPreparedCliRunContext({ output: "text", provider: "google-gemini-cli" });
   if (row.limited) {
     context.params.cliToolAvailability = { native: [], openClaw: [] };
   }
-  context.params.prompt = "ask bob@example.com about @notes.txt and \\@done.txt, a @ b";
+  context.params.prompt = "ask bob@example.com about @notes.txt and \\@done.txt, a @ b, @! or @.";
   context.preparedBackend.backend.imageArg = "@";
   context.params.images = [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }];
   mockOutput(["done"]);
