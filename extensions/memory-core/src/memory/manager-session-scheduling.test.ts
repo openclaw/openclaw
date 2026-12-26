@@ -188,6 +188,30 @@ describe("session index scheduling", () => {
     expect(harness.syncCalls).toHaveLength(4);
   });
 
+  it.each([
+    { name: "keeps the failure delay", queued: true, retryDelay: 60_000 },
+    { name: "keeps the recovery request", queued: false, retryDelay: 30_000 },
+  ])("$name when a recovery timer fires early", async ({ queued, retryDelay }) => {
+    if (queued) {
+      await append("queued");
+    }
+    harness["sessionsDirty"] = true;
+    const start = performance.now();
+    harness["sessionRetryAt"] = queued ? start + retryDelay : 0;
+    harness["fullReindexRetryBackoff"].retryAt = start + 30_000;
+    harness["requestIndexRecovery"]();
+    await vi.advanceTimersByTimeAsync(29_999);
+    const now = performance.now.bind(performance);
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now() - 0.5);
+    await vi.advanceTimersByTimeAsync(1);
+    clock.mockRestore();
+    await harness.waitForSessionSync();
+    expect(harness.syncCalls).toEqual([]);
+
+    await advanceSessionTime(retryDelay - 30_000 + 1);
+    expect(harness.syncCalls).toHaveLength(1);
+  });
+
   it("lets a search restart the rebuild after automatic retries stop", async () => {
     await append("stopped");
     harness["sessionRetryAt"] = Infinity;

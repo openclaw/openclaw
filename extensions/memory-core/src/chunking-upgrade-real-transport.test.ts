@@ -41,6 +41,7 @@ function errorBody(mode: Exclude<ServerMode, "ok">): Record<string, unknown> {
 async function startEmbeddingServer() {
   const requests: Array<{ status: number; body: Record<string, unknown> }> = [];
   let mode: ServerMode = "ok";
+  let held: Promise<void> | undefined;
   const respond = (res: ServerResponse, status: number, body: Record<string, unknown>) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -49,6 +50,7 @@ async function startEmbeddingServer() {
     void (async () => {
       try {
         const body = (await json(req)) as Record<string, unknown>;
+        await held;
         if (mode !== "ok") {
           const status = mode === "quota" ? 429 : 401;
           requests.push({ status, body });
@@ -79,6 +81,11 @@ async function startEmbeddingServer() {
     requests,
     setMode: (next: ServerMode) => {
       mode = next;
+    },
+    hold: () => {
+      const gate = Promise.withResolvers<void>();
+      held = gate.promise;
+      return gate.resolve;
     },
     close: () =>
       new Promise<void>((resolve, reject) => {
@@ -276,10 +283,51 @@ it("keeps keyword results readable when a real quota-exhausted server rate-limit
       owner: "openclaw",
       chunkingVersionOnly: true,
     });
+    await vi.waitFor(
+      () => expect(server.requests.some((request) => request.status === 429)).toBe(true),
+      { timeout: 30_000 },
+    );
   } finally {
     await manager.close();
     await closeAllMemorySearchManagers();
     closeOpenClawAgentDatabasesForTest();
   }
-  expect(server.requests.some((request) => request.status === 429)).toBe(true);
+});
+
+it("serves keyword results while a slow upgrade rebuild is still running", async () => {
+  const server = await startEmbeddingServer();
+  const cfg = createConfig({ baseUrl: server.baseUrl });
+  await prepareUpgrade(cfg, "UpgradeSlowRebuild");
+  const tool = createMemorySearchTool({
+    config: cfg,
+    agentId: "main",
+    runInBackgroundContext: runInMemoryTestBackgroundContext,
+  });
+  if (!tool) {
+    throw new Error("memory_search tool missing");
+  }
+  const manager = await acquireManager(cfg);
+  const identity = () => manager.status().custom?.indexIdentity;
+  const release = server.hold();
+  try {
+    const result = await tool.execute("slow", { query: "UpgradeSlowRebuild", corpus: "memory" });
+    expect(result.details).toMatchObject({
+      results: [expect.objectContaining({ path: "memory/UpgradeSlowRebuild.md" })],
+    });
+    expect(result.details).not.toHaveProperty("timedOut");
+    expect(identity()).toMatchObject({ status: "mismatched", chunkingVersionOnly: true });
+  } finally {
+    release();
+  }
+  await vi.waitFor(
+    async () => {
+      await manager.search("UpgradeSlowRebuild", { lexicalOnly: true });
+      expect(identity()).toEqual({ status: "valid" });
+    },
+    { timeout: 60_000, interval: 100 },
+  );
+  const upgraded = await tool.execute("after", { query: "UpgradeSlowRebuild", corpus: "memory" });
+  expect(upgraded.details).toMatchObject({
+    results: [expect.objectContaining({ snippet: expect.stringContaining("changed after") })],
+  });
 });

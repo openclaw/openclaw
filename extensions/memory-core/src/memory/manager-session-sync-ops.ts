@@ -427,9 +427,15 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     this.scheduleSessionIndexPass();
   }
 
-  protected requestIndexRecovery(): void {
+  protected requestIndexRecovery(params?: { full?: boolean }): void {
     if (this.sessionBackgroundIndexing) {
       return;
+    }
+    if (params?.full) {
+      this.markFailedFullReindexRetry({
+        memory: this.sources.has("memory"),
+        sessions: this.sources.has("sessions"),
+      });
     }
     if (this.sessionRetryAt === Infinity) {
       this.sessionRetryAt = this.fullReindexRetryBackoff.retryAt;
@@ -465,6 +471,10 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       () => {
         this.sessionWatchTimer = null;
         if (this.closing || this.closed) {
+          return;
+        }
+        if (performance.now() < deadline) {
+          this.scheduleSessionIndexPass();
           return;
         }
         const failed = (err: unknown) => {
@@ -524,6 +534,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       try {
         if (recovery) {
           this.dirty ||= this.sources.has("memory");
+          this.sessionsDirty ||= !this.sources.has("memory");
           await this.markSessionStartupCatchupDirtyFiles(false, () => this.closing);
           if (this.dirty || this.sessionsDirty) {
             await this.syncPublishedIndexInBackground({ reason: "reconcile" });

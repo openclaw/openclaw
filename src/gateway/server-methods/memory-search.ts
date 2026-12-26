@@ -229,7 +229,13 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
     readRebuildWarning = captureMemoryRebuildNotice(
       await readMemorySearchManagerStatus(manager, { includeCounts: false }),
     );
-    const results = await manager.search(searchQuery, searchOptions);
+    let keywordOnly = false;
+    const results = await manager.search(searchQuery, {
+      ...searchOptions,
+      onDebug: (debug) => {
+        keywordOnly = debug.effectiveMode === "keyword-only";
+      },
+    });
     const status = await readMemorySearchManagerStatus(manager, { includeCounts: false });
     const staleness = resolveMemorySearchStaleness(status, agentId);
     const warning = [staleness?.warning, readRebuildWarning()]
@@ -238,7 +244,7 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
     const payload: MemorySearchResponse = {
       agentId,
       provider: status.provider,
-      searchMode: resolveSearchMode(status),
+      searchMode: keywordOnly ? "fts-only" : resolveSearchMode(status),
       results,
       ...staleness,
       ...(warning ? { warning } : {}),

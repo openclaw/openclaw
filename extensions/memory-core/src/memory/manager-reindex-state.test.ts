@@ -122,6 +122,23 @@ describe("memory reindex state", () => {
     expect(compare(key(first), key())).toMatchObject({ code: "embedding_weights" });
     expect(compare(`${key()}:other`, key())).toMatchObject({ code: "provider_settings" });
     expect(compare(key(first, 256))).toMatchObject({ code: "provider_settings" });
+    const upgraded = (published: string) =>
+      identity({
+        provider,
+        providerKey: key(second),
+        meta: createMeta({
+          provider: provider.id,
+          model: provider.model,
+          providerKey: published,
+          chunkingVersion: MEMORY_CHUNKING_VERSION - 1,
+        }),
+      });
+    expect(upgraded(key(first))).toMatchObject({
+      code: "chunking_version",
+      chunkingVersionOnly: true,
+      embeddingWeightsChanged: true,
+    });
+    expect(upgraded(key(second))).not.toHaveProperty("embeddingWeightsChanged");
   });
 
   it.each<[string, Partial<MemoryIndexMeta>, boolean]>([

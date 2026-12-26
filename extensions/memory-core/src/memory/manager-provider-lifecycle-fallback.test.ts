@@ -1,8 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
+import {
+  MEMORY_CHUNKING_VERSION,
+  resolveMemoryIndexIdentityDiagnostic,
+} from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { describe, expect, it, vi } from "vitest";
+import { MemoryIndexDatabase } from "./manager-database-context.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
 import type { MemoryIndexManager } from "./manager.js";
 
@@ -249,6 +255,41 @@ describe("memory index", () => {
     );
     expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
   });
+
+  it.each(["succeeds", "fails"])(
+    "waits when an upgrade changes the format and weights and the rebuild %s",
+    async (outcome) => {
+      const cfg = { provider: "local" as const, model: "local-embed", cacheEnabled: false };
+      providerFixture.localWeightsSha256 = "a".repeat(64);
+      const { dbPath } = await publish(cfg);
+      const db = new DatabaseSync(dbPath!);
+      db.prepare(
+        "UPDATE memory_index_meta SET value = json_set(value, '$.chunkingVersion', ?) WHERE key = 'memory_index_meta_v1'",
+      ).run(MEMORY_CHUNKING_VERSION - 1);
+      db.close();
+      providerFixture.localWeightsSha256 = "b".repeat(64);
+      const manager = await getFreshManager(createCfg(cfg));
+      if (outcome === "succeeds") {
+        expect(await manager.search("alphasignal")).toContainEqual(
+          expect.objectContaining({ path: "memory/2026-01-12.md", textScore: 0 }),
+        );
+        expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+        return;
+      }
+      const openShadow = vi
+        .spyOn(MemoryIndexDatabase, "openShadow")
+        .mockRejectedValue(new Error("disk I/O error"));
+      try {
+        expectAlpha(await manager.search("alpha"));
+        expect(openShadow).toHaveBeenCalled();
+      } finally {
+        openShadow.mockRestore();
+      }
+      expect(resolveMemoryIndexIdentityDiagnostic(manager.status())).toMatchObject({
+        chunkingVersionOnly: true,
+      });
+    },
+  );
 
   it("uses the current weights when an indexed model is restored during a rebuild", async () => {
     const cfg = { provider: "local" as const, model: "local-embed", cacheEnabled: false };

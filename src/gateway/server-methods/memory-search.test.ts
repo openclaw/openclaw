@@ -446,10 +446,13 @@ describe("memory.search gateway method", () => {
 
     await invokeMemorySearch({ query: "lantern", maxResults: requested, minScore: 0.42 }, cfg);
 
-    expect(manager.search).toHaveBeenCalledWith("lantern", {
-      maxResults: expected,
-      minScore: 0.42,
-    });
+    expect(manager.search).toHaveBeenCalledWith(
+      "lantern",
+      expect.objectContaining({
+        maxResults: expected,
+        minScore: 0.42,
+      }),
+    );
     expect(manager.close).not.toHaveBeenCalled();
   });
 
@@ -571,6 +574,33 @@ describe("memory.search gateway method", () => {
       },
       undefined,
     );
+  });
+
+  it("reports keyword mode when a hybrid index serves only keyword hits", async () => {
+    const manager = createStubManager();
+    manager.status.mockReturnValue({
+      backend: "builtin",
+      provider: "local",
+      dirty: false,
+      custom: { searchMode: "hybrid" },
+    });
+    getActiveMemorySearchManagerCore.mockResolvedValue({ manager });
+    const cfg = createConfig(testState.workspaceDir);
+    const searchMode = async () =>
+      (await invokeMemorySearch({ query: "lantern" }, cfg)).mock.calls[0]?.[1]?.searchMode;
+
+    expect(await searchMode()).toBe("hybrid");
+    manager.search.mockImplementation(async (_query, opts) => {
+      opts?.onDebug?.({ backend: "builtin", effectiveMode: "keyword-only" });
+      return [];
+    });
+    expect(await searchMode()).toBe("fts-only");
+    manager.search.mockImplementation(async (_query, opts) => {
+      opts?.onDebug?.({ backend: "builtin", effectiveMode: "keyword-only" });
+      opts?.onDebug?.({ backend: "builtin" });
+      return [];
+    });
+    expect(await searchMode()).toBe("hybrid");
   });
 
   it("returns unavailable when no memory manager is configured", async () => {

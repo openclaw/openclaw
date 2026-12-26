@@ -205,6 +205,27 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
 
     const currentIdentity = this.refreshIndexIdentityDirty({ providerKeyKnown: true, indexState });
     let activeFailure = failure;
+    const keywordOnlyIndex =
+      this.purpose === "default" &&
+      this.fts.enabled &&
+      this.fts.available &&
+      currentIdentity.status !== "valid" &&
+      indexState.hasIndexedChunks &&
+      indexState.meta?.model === "fts-only" &&
+      this.refreshKeywordFallbackIndexIdentity(indexState).status === "valid";
+    if (keywordOnlyIndex || this.canDeferFormatUpgrade(currentIdentity)) {
+      if (keywordOnlyIndex) {
+        this.requestIndexRecovery({ full: true });
+      }
+      onDebug?.({
+        backend: "builtin",
+        embeddingBootstrap: {
+          ...failure,
+          reason: "Embedding provider retry is pending until the memory index rebuild finishes.",
+        },
+      });
+      return true;
+    }
     if (currentIdentity.status !== "valid") {
       try {
         await this.syncAdmitted({ reason: "embedding-bootstrap-recovery", force: true });
@@ -230,6 +251,28 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     activeFailure = this.embeddingBootstrapFailure ?? activeFailure;
     onDebug?.({ backend: "builtin", embeddingBootstrap: activeFailure });
     return true;
+  }
+
+  protected isKeywordCompatibleFormatUpgrade(state: MemoryIndexIdentityState): boolean {
+    return (
+      state.status === "mismatched" &&
+      state.owner === "openclaw" &&
+      state.versionOrder === "older" &&
+      (state.chunkingVersionOnly === true || state.lexicalCompatible === true) &&
+      this.fts.enabled &&
+      this.fts.available
+    );
+  }
+
+  protected canDeferFormatUpgrade(state: MemoryIndexIdentityState): boolean {
+    return (
+      this.purpose === "default" &&
+      state.status === "mismatched" &&
+      state.owner === "openclaw" &&
+      state.code !== "embedding_weights" &&
+      !state.embeddingWeightsChanged &&
+      this.isKeywordCompatibleFormatUpgrade(state)
+    );
   }
 
   protected refreshEmbeddingBootstrapFailure(failure: MemoryEmbeddingBootstrapDebug) {

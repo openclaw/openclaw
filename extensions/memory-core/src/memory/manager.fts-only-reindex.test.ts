@@ -483,14 +483,19 @@ describe("memory manager FTS-only reindex", () => {
       { ok: true },
     ]);
     expect(createEmbeddingProviderMock).toHaveBeenCalledTimes(callsBeforeRetry + 1);
-    await expect(memoryManager.search("Alpha topic")).resolves.toHaveLength(1);
-    expect(memoryManager.status()).toMatchObject({
-      provider: "openai",
-      custom: {
-        indexIdentity: { status: "valid" },
-        providerState: { mode: "active", providerId: "openai" },
+    await vi.waitFor(
+      async () => {
+        await expect(memoryManager.search("Alpha topic")).resolves.toHaveLength(1);
+        expect(memoryManager.status()).toMatchObject({
+          provider: "openai",
+          custom: {
+            indexIdentity: { status: "valid" },
+            providerState: { mode: "active", providerId: "openai" },
+          },
+        });
       },
-    });
+      { timeout: 10_000, interval: 50 },
+    );
   });
 
   it("keeps keyword results when semantic recovery reindex fails", async () => {
@@ -504,6 +509,20 @@ describe("memory manager FTS-only reindex", () => {
     const queryCallsAfterProbe = providerQueryCalls;
     const debug: unknown[] = [];
 
+    await expect(
+      memoryManager.search("Alpha topic", { onDebug: (entry) => debug.push(entry) }),
+    ).resolves.toHaveLength(1);
+    expectBootstrap(debug, {
+      degradedTo: "keyword-only",
+      reason: expect.stringContaining("rebuild"),
+    });
+    await vi.waitFor(
+      () =>
+        expect(memoryManager.status().custom?.providerUnavailableReason).toContain(
+          "embedding request failed during rebuild",
+        ),
+      { timeout: 10_000 },
+    );
     await expect(
       memoryManager.search("Alpha topic", { onDebug: (entry) => debug.push(entry) }),
     ).resolves.toHaveLength(1);

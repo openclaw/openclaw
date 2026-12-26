@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { MEMORY_CHUNKING_VERSION } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { describe, expect, it, vi } from "vitest";
 import {
   createManagerIndexFixture,
@@ -44,7 +45,10 @@ describe("memory maintenance reindex backoff", () => {
     const manager = await baseline(provider);
     const fields = manager as unknown as {
       syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
+      awaitManagerIdle(): Promise<void>;
+      scheduleSessionIndexPass(): void;
     };
+    const schedules = vi.spyOn(fields, "scheduleSessionIndexPass");
     memoryIndexFixtureWriter(manager).exec(oldChunking);
     await reviseMemory("first");
     const time = clock();
@@ -52,9 +56,9 @@ describe("memory maintenance reindex backoff", () => {
     await expect(manager.sync({ force: true })).rejects.toThrow("full rebuild failed");
     expect(embedding).toHaveBeenCalledTimes(1);
     const searchPublished = async (attempts?: number) => {
-      await fields.syncPublishedIndexInBackground({ reason: "reconcile" }).catch(() => undefined);
       const results = await manager.search("zebra", { minScore: 0 });
       expect(results.some((entry) => entry.path === "memory/2026-01-12.md")).toBe(true);
+      await fields.awaitManagerIdle();
       if (attempts !== undefined) {
         expect(embedding).toHaveBeenCalledTimes(attempts);
       }
@@ -63,25 +67,42 @@ describe("memory maintenance reindex backoff", () => {
     for (const delay of [30_000, 60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000]) {
       const attempts = embedding.mock.calls.length;
       await searchPublished(attempts);
-      expect(manager.status().lastSyncError).toContain(
-        provider === "auto" ? "Memory sync aborted" : "full rebuild failed",
-      );
+      expect(manager.status().lastSyncError).toContain("full rebuild failed");
       time.now += delay - 1;
-      await searchPublished(attempts);
+      const before = schedules.mock.calls.length;
+      await searchPublished();
+      await vi.waitFor(
+        () => expect(schedules.mock.calls.length).toBeGreaterThanOrEqual(before + 2),
+        {
+          timeout: 10_000,
+        },
+      );
+      await fields.awaitManagerIdle();
+      expect(embedding).toHaveBeenCalledTimes(attempts);
       time.now += 1;
-      await searchPublished(attempts + 1);
+      await manager.search("zebra", { minScore: 0 });
+      await vi.waitFor(() => expect(embedding).toHaveBeenCalledTimes(attempts + 1), {
+        timeout: 30_000,
+      });
+      await fields.awaitManagerIdle();
     }
 
     fixture.provider.embedBatchPermanentFailure = null;
     time.now += 1_800_000;
-    await searchPublished();
-    expect(manager.status().lastSyncError).toBeUndefined();
+    await vi.waitFor(
+      async () => {
+        await searchPublished();
+        expect(manager.status().lastSyncError).toBeUndefined();
+      },
+      { timeout: 30_000, interval: 50 },
+    );
     await reviseMemory("second");
     fixture.provider.embedBatchPermanentFailure = new Error("next rebuild failed");
     await expect(manager.sync({ force: true })).rejects.toThrow("next rebuild failed");
     const attempts = embedding.mock.calls.length;
     time.now += 30_000;
-    await searchPublished(attempts + 1);
+    await fields.syncPublishedIndexInBackground({ reason: "reconcile" }).catch(() => undefined);
+    expect(embedding).toHaveBeenCalledTimes(attempts + 1);
   });
 
   it.each(["missing", "older chunking"])(
@@ -96,17 +117,27 @@ describe("memory maintenance reindex backoff", () => {
       await reviseMemory("repair");
       const time = clock();
       const embedding = failEmbedding("identity rebuild failed");
-      for (let attempt = 0; attempt < 2; attempt++) {
+      const searchAndSettle = async () => {
         await manager.search("zebra");
-        expect(embedding).toHaveBeenCalledTimes(1);
-      }
+        await (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+      };
+      const maintenance = vi.spyOn(
+        manager as unknown as { syncPublishedIndexInBackground(): Promise<void> },
+        "syncPublishedIndexInBackground",
+      );
+      await manager.search("zebra");
+      await vi.waitFor(() => expect(embedding).toHaveBeenCalledTimes(1), { timeout: 30_000 });
+      await searchAndSettle();
+      await searchAndSettle();
+      expect(embedding).toHaveBeenCalledTimes(1);
+      expect(maintenance).toHaveBeenCalledTimes(identity === "missing" ? 0 : 1);
       expect(manager.status().lastSyncError).toContain("identity rebuild failed");
 
       time.now += 29_000;
       await expect(manager.sync({ reason: "cli" })).rejects.toThrow("identity rebuild failed");
       expect(embedding).toHaveBeenCalledTimes(2);
       time.now += 1_000;
-      await manager.search("zebra");
+      await searchAndSettle();
       expect(embedding).toHaveBeenCalledTimes(2);
 
       fixture.provider.embedBatchPermanentFailure = null;
@@ -115,6 +146,131 @@ describe("memory maintenance reindex backoff", () => {
       expect(manager.status().lastSyncError).toBeUndefined();
       expect(await manager.search("zebra")).toEqual(
         expect.arrayContaining([expect.objectContaining({ path: "memory/2026-01-12.md" })]),
+      );
+    },
+  );
+
+  it.each(["semantic", "keyword-only"])(
+    "serves an upgraded %s index while a recovered optional provider rebuilds",
+    async (origin) => {
+      const manager = await fixture.getPersistentManager(
+        fixture.createConfig({
+          provider: "auto",
+          sources: ["memory"],
+          minScore: 0,
+          cacheEnabled: false,
+        }),
+      );
+      const fields = manager as unknown as {
+        awaitManagerIdle(): Promise<void>;
+        syncPublishedIndexInBackground(): Promise<void>;
+      };
+      const hit = expect.arrayContaining([
+        expect.objectContaining({ path: "memory/2026-01-12.md" }),
+      ]);
+      const time = clock();
+      failEmbedding("provider outage");
+      if (origin === "semantic") {
+        fixture.provider.embedBatchPermanentFailure = null;
+        await manager.sync({ reason: "baseline", force: true });
+        failEmbedding("provider outage");
+      } else {
+        expect(await manager.search("zebra")).toEqual(hit);
+      }
+      const indexedModel = () =>
+        memoryIndexFixtureWriter(manager)
+          .prepare(
+            "SELECT json_extract(value, '$.model') AS model, json_extract(value, '$.chunkingVersion') AS version FROM memory_index_meta WHERE key = 'memory_index_meta_v1'",
+          )
+          .get();
+      const model = origin === "semantic" ? "mock-embed" : "fts-only";
+      expect(indexedModel()).toMatchObject({ model });
+      memoryIndexFixtureWriter(manager).exec(oldChunking);
+      await reviseMemory("recovery");
+      const maintenance = vi.spyOn(fields, "syncPublishedIndexInBackground");
+      expect(await manager.search("zebra")).toEqual(hit);
+      await vi.waitFor(() => expect(maintenance).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      await fields.awaitManagerIdle();
+      expect(await manager.search("zebra")).toEqual(hit);
+      await fields.awaitManagerIdle();
+      expect(maintenance).toHaveBeenCalledTimes(1);
+      expect(indexedModel()).toMatchObject({
+        model,
+        version: origin === "semantic" ? 0 : MEMORY_CHUNKING_VERSION,
+      });
+
+      const release = createDeferred<void>();
+      const embedding = vi.fn(() => release.promise);
+      fixture.provider.embedBatchPermanentFailure = null;
+      fixture.provider.beforeEmbedBatch = embedding;
+      time.now += 30_000;
+      let results: Awaited<ReturnType<typeof manager.search>> | undefined;
+      const search = manager.search("zebra").then((found) => {
+        results = found;
+      });
+      try {
+        await vi.waitFor(() => expect(results).toEqual(hit), { timeout: 10_000 });
+        await vi.waitFor(() => expect(embedding).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+        expect(await manager.search("zebra")).toEqual(hit);
+        expect(maintenance).toHaveBeenCalledTimes(2);
+      } finally {
+        release.resolve();
+        await search;
+      }
+      await vi.waitFor(
+        async () => {
+          expect(await manager.search("recovery revision")).toEqual(hit);
+          expect(manager.status().custom).toMatchObject({
+            searchMode: "hybrid",
+            indexIdentity: { status: "valid" },
+          });
+        },
+        { timeout: 30_000, interval: 50 },
+      );
+      expect(embedding).toHaveBeenCalledTimes(1);
+      expect(maintenance).toHaveBeenCalledTimes(2);
+      expect(indexedModel()).toMatchObject({ model: "mock-embed" });
+    },
+  );
+
+  it.each([false, true])(
+    "rebuilds an older sessions-only index (reopened=%s)",
+    async (reopened) => {
+      const session = { sessionId: "sessions-only", sessionKey: "agent:main:chat:sessions-only" };
+      const cfg = fixture.createConfig({
+        provider: "openai",
+        sources: ["sessions"],
+        sessionMemory: true,
+        minScore: 0,
+        cacheEnabled: false,
+      });
+      let manager = await fixture.getPersistentManager(cfg);
+      await fixture.seedSessionTranscript({
+        ...session,
+        messages: [{ role: "user", timestamp: 1, content: "Amethyst upgrade marker." }],
+      });
+      await manager.sync({ reason: "baseline", force: true });
+      memoryIndexFixtureWriter(manager).exec(oldChunking);
+      if (reopened) {
+        await manager.close();
+        await memory.closeAllMemorySearchManagers();
+        manager = await fixture.getFreshManager(cfg);
+      }
+      const hit = [expect.objectContaining({ source: "sessions" })];
+      const release = createDeferred<void>();
+      fixture.provider.beforeEmbedBatch = () => release.promise;
+      try {
+        expect(await manager.search("amethyst")).toEqual(hit);
+        expect(manager.status().custom?.indexIdentity).toMatchObject({ status: "mismatched" });
+      } finally {
+        release.resolve();
+      }
+      await vi.waitFor(
+        async () => {
+          expect(await manager.search("amethyst")).toEqual(hit);
+          expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+        },
+        { timeout: 30_000, interval: 50 },
       );
     },
   );
