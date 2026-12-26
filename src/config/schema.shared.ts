@@ -27,7 +27,24 @@ export function asSchemaObject(value: unknown): ConfigJsonSchemaObject | null {
   return asNullableRecord(value);
 }
 
-export function schemaHasChildren(schema: ConfigJsonSchemaObject): boolean {
+export function isExtensionRootRef(
+  node: Record<string, unknown>,
+  ancestors: readonly Record<string, unknown>[],
+): node is Record<string, unknown> & { $ref: string } {
+  return (
+    typeof node.$ref === "string" &&
+    (node.$ref === "#" || node.$ref.startsWith("#/")) &&
+    ![...ancestors, node].some(
+      ({ $id }) => typeof $id === "string" && $id !== "" && !$id.startsWith("#"),
+    )
+  );
+}
+
+export function schemaHasChildren(
+  schema: ConfigJsonSchemaObject,
+  readVariant: (variant: ConfigJsonSchemaObject) => ConfigJsonSchemaObject | null = (variant) =>
+    variant,
+): boolean {
   if (schema.properties && Object.keys(schema.properties).length > 0) {
     return true;
   }
@@ -38,7 +55,12 @@ export function schemaHasChildren(schema: ConfigJsonSchemaObject): boolean {
     return schema.items.some((entry) => typeof entry === "object" && entry !== null);
   }
   for (const branch of [schema.oneOf, schema.anyOf, schema.allOf]) {
-    if (branch?.some((entry) => entry && typeof entry === "object" && schemaHasChildren(entry))) {
+    if (
+      branch?.some((entry) => {
+        const variant = entry && typeof entry === "object" ? readVariant(entry) : null;
+        return variant !== null && schemaHasChildren(variant, readVariant);
+      })
+    ) {
       return true;
     }
   }
