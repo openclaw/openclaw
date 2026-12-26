@@ -268,6 +268,15 @@ describe("resolveRequesterToolPolicies", () => {
       restricted: true,
     },
     {
+      name: "a saved allowlist from a restricted chat turn",
+      owner: true,
+      marker: "restricted-conversation" as const,
+      tools: { deny: ["session_project"] },
+      allow: ["read", "sessions_spawn"],
+      scope: "turn",
+      restricted: true,
+    },
+    {
       name: "a configured deny the chat has since dropped",
       owner: true,
       marker: "restricted-conversation" as const,

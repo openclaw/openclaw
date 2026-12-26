@@ -760,7 +760,9 @@ export function resolvePluginHarnessToolPolicies(
     safeDenyToolNameSet !== undefined &&
     policy.requesterPolicySource === "completion-handoff" &&
     (policy.inheritedToolPolicyScope === "conversation" ||
-      (policy.inheritedToolPolicyScope === "restricted-conversation" && currentRestricted)) &&
+      (policy.inheritedToolPolicyScope === "restricted-conversation" &&
+        currentRestricted &&
+        !toolPolicyRestrictsTools({ allow: policy.inheritedToolPolicy?.allow }))) &&
     expandToolGroups(policy.inheritedToolPolicy?.deny ?? []).every((entry) => {
       const name = normalizeToolPolicyName(entry);
       return (
