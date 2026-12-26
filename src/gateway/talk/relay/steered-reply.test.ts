@@ -1324,6 +1324,28 @@ describe("steered realtime relay consults", () => {
     ]);
   });
 
+  it("closes a consult without speech if its chat is stopped after the run has ended", async () => {
+    voiceBound(false);
+    steer("second");
+    reply("The answer");
+    keepSpeaking();
+    steer("third");
+    reply("Another answer");
+    await end();
+    notifySessionRunStopped({
+      source: "client-session",
+      sessions: [{ agentId: "main", sessionKey: "agent:main:main" }],
+      runIds: [],
+    });
+    await vi.advanceTimersByTimeAsync(PLAYBACK_MS + 250);
+    expect(results()).toEqual([
+      ["second", { result: "The answer" }],
+      ["third", expect.objectContaining({ status: "cancelled" }), silent],
+    ]);
+    expect(laterTexts()).toEqual([]);
+    expect(relay.steeredReplies.size).toBe(0);
+  });
+
   it("stops following when the turn is cancelled", async () => {
     steer("second");
     reply("The answer");

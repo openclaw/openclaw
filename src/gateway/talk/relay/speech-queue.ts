@@ -9,6 +9,7 @@ const RESPONSE_WAIT_MS = 10_000;
 type SpeechEntry = {
   owner: object;
   run: () => Array<void | Promise<void>>;
+  isClosing?: boolean;
 };
 
 type QueuedEntry = SpeechEntry & { epoch: number | undefined };
@@ -127,7 +128,7 @@ export class RelaySpeechQueue {
   }
 
   drop(owner: object): void {
-    this.entries = this.entries.filter((entry) => entry.owner !== owner);
+    this.entries = this.entries.filter((entry) => entry.owner !== owner || entry.isClosing);
   }
 
   private isQuiet(): boolean {

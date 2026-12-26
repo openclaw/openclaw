@@ -440,14 +440,19 @@ export class SteeredReplyFollower implements SteeredReplies {
     const settleOpen = () => {
       const open = this.stillOpen(this.callIds);
       const isAnswered = (callId: string) => this.answeredCallIds.has(callId);
+      const isStopped = (callId: string) => this.session.toolCalls.isStopped(callId);
       const isUnheard = (callId: string) =>
         outcome === "success" && this.unheardCallIds.has(callId);
+      const wanted = open.filter((callId) => !isStopped(callId));
       const spoken =
-        open.findLast(isUnheard) ??
-        (silent ? undefined : open.findLast((callId) => !isAnswered(callId)));
+        wanted.findLast(isUnheard) ??
+        (silent ? undefined : wanted.findLast((callId) => !isAnswered(callId)));
       return open.map((callId) => {
         if (isAnswered(callId)) {
           return this.settleSilently(callId, buildAlreadyDeliveredToolResult());
+        }
+        if (isStopped(callId)) {
+          return this.settleSilently(callId, buildRealtimeVoiceAgentCancelProviderResult());
         }
         const error = isUnheard(callId) ? UNHEARD_TEXT : failure;
         if (callId === spoken) {
@@ -458,6 +463,7 @@ export class SteeredReplyFollower implements SteeredReplies {
     };
     this.session.speech.enqueue({
       owner: this,
+      isClosing: true,
       run: () => {
         this.stop();
         return settleOpen();
