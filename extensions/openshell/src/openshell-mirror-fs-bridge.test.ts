@@ -278,6 +278,8 @@ it("reads materialized skills through protected mounts instead of workspace shad
   const text = "# Demo\nmaterialized\n";
   await seedLocal(skill, text);
   await seedLocal("materialized/skills/demo/examples.md", "examples");
+  await seedLocal("materialized/skills/skills", "trap");
+  await seedLocal("skills/skills", "trap");
   await seedLocal("skills/hooks/allowed.txt", "allowed");
   await seedLocal(virtual, "# Demo\nworkspace shadow\n");
   bridge = createBridge({ skillsWorkspaceDir });
@@ -292,6 +294,17 @@ it("reads materialized skills through protected mounts instead of workspace shad
   await expect(readLocal(skill)).resolves.toContain("materialized");
   expect(await readLocal(virtual)).toContain("workspace shadow");
   expect(backend.syncLocalPathToRemote).not.toHaveBeenCalled();
+});
+
+it("reads admitted read-only resource mounts outside the workspace root", async () => {
+  const resourceDir = path.join(outsideDir(), "attachments");
+  await fs.mkdir(resourceDir, { recursive: true });
+  await fs.writeFile(path.join(resourceDir, "note.txt"), "attachment");
+  bridge = createBridge({
+    readOnlyResourceMounts: [{ hostPath: resourceDir, containerPath: "/openclaw/attachments" }],
+  });
+  await expectDirectory("/openclaw/attachments", { "note.txt": false });
+  await expectRead("/openclaw/attachments/note.txt", "attachment");
 });
 
 it.each([

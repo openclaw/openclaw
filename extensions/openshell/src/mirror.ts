@@ -97,6 +97,7 @@ const NESTED_MIRROR_EXCLUDE_SET = new Set(
 export async function isMirrorHostOnlyPath(
   hostRoot: string,
   parts: readonly string[],
+  depthOffset = 0,
 ): Promise<boolean> {
   if (parts.some((part) => !part || part === "." || part === "..")) {
     return true;
@@ -105,12 +106,12 @@ export async function isMirrorHostOnlyPath(
   if (await isMirrorOwnedRecoveryDirectory(parentDirectory)) {
     return true;
   }
-  for (const [depth, part] of parts.entries()) {
+  for (const [index, part] of parts.entries()) {
     const candidatePath = path.join(parentDirectory, part);
     if (await isMirrorOwnedRecoveryDirectory(candidatePath)) {
       return true;
     }
-    if (await matchesMirrorExcludedComponent(parentDirectory, part, depth)) {
+    if (await matchesMirrorExcludedComponent(parentDirectory, part, depthOffset + index)) {
       return true;
     }
     parentDirectory = candidatePath;
@@ -121,8 +122,9 @@ export async function isMirrorHostOnlyPath(
 export async function containsMirrorHostOnlyPath(
   hostRoot: string,
   parts: readonly string[],
+  depthOffset = 0,
 ): Promise<boolean> {
-  if (await isMirrorHostOnlyPath(hostRoot, parts)) {
+  if (await isMirrorHostOnlyPath(hostRoot, parts, depthOffset)) {
     return true;
   }
   const targetPath = parts.length === 0 ? hostRoot : path.join(hostRoot, ...parts);
@@ -130,7 +132,7 @@ export async function containsMirrorHostOnlyPath(
   if (!stats?.isDirectory()) {
     return false;
   }
-  return await directoryContainsMirrorHostOnlyPath(targetPath, parts.length);
+  return await directoryContainsMirrorHostOnlyPath(targetPath, depthOffset + parts.length);
 }
 
 async function isMirrorOwnedRecoveryDirectory(directory: string): Promise<boolean> {

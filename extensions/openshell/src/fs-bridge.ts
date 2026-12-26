@@ -28,6 +28,7 @@ import {
 type ResolvedMountPath = SandboxResolvedPath & {
   hostPath: string;
   mountHostRoot: string;
+  mirrorDepthOffset: number;
   owner: "workspace" | "agent";
   writable: boolean;
 };
@@ -88,12 +89,16 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     const hostPath = target.hostPath;
     const root = await fsRoot(target.mountHostRoot);
     const entries: DirectoryEntry[] = [];
-    const baseParts = this.mirrorRelativeParts(target);
+    const baseParts = this.mirrorHostRelativeParts(target);
     for await (const { name, isDirectory } of root.entries(relativeToRoot(target, hostPath), {
       order: "sorted",
     })) {
       if (
-        await isMirrorHostOnlyPath(target.mountHostRoot, [...baseParts, name]).catch(() => true)
+        await isMirrorHostOnlyPath(
+          target.mountHostRoot,
+          [...baseParts, name],
+          target.mirrorDepthOffset,
+        ).catch(() => true)
       ) {
         continue;
       }
@@ -224,10 +229,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     };
   }
 
-  private mirrorRelativeParts(target: ResolvedMountPath): string[] {
-    if (target.owner === "workspace") {
-      return target.relativePath ? target.relativePath.split("/") : [];
-    }
+  private mirrorHostRelativeParts(target: ResolvedMountPath): string[] {
     const relative = path.relative(target.mountHostRoot, target.hostPath);
     return relative ? relative.split(path.sep) : [];
   }
@@ -237,10 +239,11 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     action: string,
     includeDescendants = false,
   ): Promise<void> {
-    const parts = this.mirrorRelativeParts(target);
+    const parts = this.mirrorHostRelativeParts(target);
     if (
-      (await isMirrorHostOnlyPath(target.mountHostRoot, parts)) ||
-      (includeDescendants && (await containsMirrorHostOnlyPath(target.mountHostRoot, parts)))
+      (await isMirrorHostOnlyPath(target.mountHostRoot, parts, target.mirrorDepthOffset)) ||
+      (includeDescendants &&
+        (await containsMirrorHostOnlyPath(target.mountHostRoot, parts, target.mirrorDepthOffset)))
     ) {
       throw new Error(
         `Sandbox path is host-only in OpenShell mirror mode; cannot ${action}: ${target.containerPath}`,
@@ -357,6 +360,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         containerPath: relative
           ? path.posix.join(containerMount.remote, relative)
           : containerMount.remote,
+        mirrorDepthOffset:
+          containerMount.owner === "agent"
+            ? 0
+            : workspaceMirrorDepthOffset(containerMount.remote, workspaceContainerRoot),
         mountHostRoot: containerMount.value.hostRoot,
         owner: containerMount.owner,
         writable: containerMount.value.writable,
@@ -497,6 +504,23 @@ function isNotFoundError(err: unknown): boolean {
   return (
     (err instanceof FsSafeError && err.code === "not-found") || extractErrorCode(err) === "ENOENT"
   );
+}
+
+function workspaceMirrorDepthOffset(mountRemote: string, workspaceContainerRoot: string): number {
+  const relative = path.posix.relative(
+    path.posix.resolve(workspaceContainerRoot),
+    path.posix.resolve(mountRemote),
+  );
+  if (
+    !relative ||
+    relative === "." ||
+    relative === ".." ||
+    relative.startsWith("../") ||
+    path.posix.isAbsolute(relative)
+  ) {
+    return 0;
+  }
+  return relative.split("/").filter(Boolean).length;
 }
 
 async function assertLocalPathSafety(params: {
