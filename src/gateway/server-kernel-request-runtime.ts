@@ -86,7 +86,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       );
     }
     log.warn(
-      `Dangerous permission enabled: ${orchestrator} can send messages as you to its independent workers.`,
+      `Dangerous permission enabled: ${orchestrator} can send messages as you to any chat you can write to.`,
     );
     gatewayRequestContext.startupRequiredAgentId = orchestrator;
     const matches = bindAgentLifecycleMatcher(binding);
