@@ -191,6 +191,25 @@ describe("lintMemoryWikiVault", () => {
     }
   });
 
+  it("preserves literal percent escapes in native backlinks and reports", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/guide.md", { pageType: "entity", id: "entity.guide", title: "Guide" });
+    for (const [index, name] of ["plan%20notes.md", "plan notes.md", "a%2Fb.md"].entries()) {
+      await page(
+        `entities/${name}`,
+        { pageType: "entity", id: `entity.n${index}`, title: `Note ${index}` },
+        "[Guide](guide.md)\n",
+      );
+    }
+
+    const result = await lintMemoryWikiVault(config);
+    const guide = await read("entities/guide.md");
+    expect(guide).toContain("[Note 0](plan%2520notes.md)");
+    expect(guide).toContain("[Note 1](<plan notes.md>)");
+    expect(await read("reports/stale-pages.md")).toContain("[Note 2](../entities/a%252Fb.md)");
+    expect(result.issues.filter((issue) => issue.code === "broken-wikilink")).toEqual([]);
+  });
+
   it("keeps percent-escaped links distinct from literal percent-escape filenames", async () => {
     const { config, page, read } = await createLintVault({
       config: { vault: { renderMode: "obsidian" } },
