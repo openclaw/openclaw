@@ -170,7 +170,7 @@ it.each([
       }),
     );
     await onTimer(state);
-    expect(sendCronWebhook).toHaveBeenCalledTimes(stage === "command" ? 1 : 0);
+    expect(sendCronWebhook).not.toHaveBeenCalled();
     expect(runCommandJob).toHaveBeenCalledTimes(stage === "command" ? 1 : 0);
     expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(start + (wrote ? 3_600_000 : 30_000));
     expect(cron.getJob(job.id)?.state.triggerEvalCount ?? 0).toBe(stage === "command" ? 1 : 0);

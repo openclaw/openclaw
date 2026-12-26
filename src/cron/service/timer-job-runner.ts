@@ -516,7 +516,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         if (!firedTrigger && !hadPotentialSideEffects && !replacementRejected) {
           throw error;
         }
-        rejectedBeforePayload = Boolean(job.trigger && !firedTrigger);
+        rejectedBeforePayload = true;
         return cronRunFailureOutcome(error);
       });
       if (result.status === "error") {
