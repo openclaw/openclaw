@@ -338,9 +338,14 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     assertDashboardReadCurrent,
   });
   const phase = diagnostics.scope("dispatch");
-  dashboardTitle.scheduleChatDashboardSessionTitle(
-    dashboardTitle.makeApprovedChatDashboardSessionTitleRequest(params, titleTurn.promise),
+  const titleRequest = dashboardTitle.makeApprovedChatDashboardSessionTitleRequest(
+    params,
     titleTurn.promise,
+  );
+  dashboardTitle.scheduleApprovedChatDashboardSessionTitle(
+    titleRequest,
+    titleTurn.promise,
+    dashboardTitle.scheduleChatDashboardSessionTitle,
   );
   const dispatch = replyDispatch
     .runAgentMediaTranscript<DispatchFromConfigResult>(dispatchAdmission, () =>
@@ -496,6 +501,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   onSessionPrepared: (binding) => {
                     phase?.mark("preparation");
                     admission.onSessionPrepared(binding);
+                    if (binding.sessionKey === sessionKey && !titleRequest.entry) {
+                      titleRequest.preparedSession ??= binding;
+                    }
                     replyDispatch.notePreparedSession(binding);
                     void recordSessionOperatorSource({
                       agentId,

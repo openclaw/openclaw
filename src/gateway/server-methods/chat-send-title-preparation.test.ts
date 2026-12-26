@@ -30,7 +30,10 @@ import {
 import { generateWorktreeSessionTitle } from "../dashboard-session-title.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { sessionTitleRequests } from "../session-title-state.js";
-import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
+import {
+  scheduleApprovedChatDashboardSessionTitle,
+  scheduleChatDashboardSessionTitle,
+} from "./chat-send-background.js";
 import type { DeliveredChatSendReply } from "./chat-send-command-replies.js";
 import { createReplyDispatch } from "./chat-send-reply-dispatch.test-support.js";
 import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -221,7 +224,7 @@ it("ignores a blocked input after the recorder settles", async () => {
         import("../../sessions/user-turn-input.types.js").PersistedUserTurnMessage
       >();
     const finished = createDeferredCore();
-    scheduleChatDashboardSessionTitle({
+    scheduleApprovedChatDashboardSessionTitle({
       ...scope,
       admittedSessionId: scope.sessionId,
       entry: scope,
@@ -250,7 +253,7 @@ it("ignores a blocked input after the recorder settles", async () => {
 it("does not read attachment contents from restored media facts", async () => {
   await withTitle({ writeConfig: true }, async ({ scope, context, finish, generationStarted }) => {
     const body = "Secret release plan";
-    scheduleChatDashboardSessionTitle({
+    scheduleApprovedChatDashboardSessionTitle({
       ...scope,
       admittedSessionId: scope.sessionId,
       entry: scope,
@@ -429,7 +432,7 @@ it.each(["", "Approved caption"])(
           timestamp: 1,
           __openclaw: { media: [{ url: mediaRef, contentType: "text/plain" }] },
         };
-        scheduleChatDashboardSessionTitle({
+        scheduleApprovedChatDashboardSessionTitle({
           ...scope,
           admittedSessionId: "temporary-run-id",
           entry: scope,
@@ -500,7 +503,7 @@ it.each(["", "  \n  "])(
           timestamp: 1,
           __openclaw: { media: [{ url: mediaRef, contentType: "text/plain" }] },
         };
-        scheduleChatDashboardSessionTitle({
+        scheduleApprovedChatDashboardSessionTitle({
           ...scope,
           admittedSessionId: "temporary-run-id",
           entry: scope,
@@ -571,7 +574,7 @@ it("starts naming collected approved input only after the aggregate identity is 
       pendingInputSourcesAreLossless: true,
       target,
     });
-    scheduleChatDashboardSessionTitle({
+    scheduleApprovedChatDashboardSessionTitle({
       ...scope,
       admittedSessionId: "temporary-run-id",
       entry: scope,
@@ -671,7 +674,7 @@ it("does not save a deferred title across a reset that preserves the session id"
 });
 
 it("names a confirmed audio-only opening from the visible reply", async () => {
-  await withTitle({}, async ({ cfg, context, scope, append, reply, finish }) => {
+  await withTitle({}, async ({ cfg, context, scope, append, reply, finish, generationStarted }) => {
     const anchor = await append("");
     await append("Unrelated later question");
     const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
@@ -689,8 +692,10 @@ it("names a confirmed audio-only opening from the visible reply", async () => {
       anchor,
     );
     expect(generate).not.toHaveBeenCalled();
-    const pending = sessionTitleRequests.get(scope);
     turn.resolve(await reply("Local audio playback tools are available."));
+    await generationStarted;
+    const pending = sessionTitleRequests.get(scope);
+    expect(pending).toBeDefined();
     await finish("Local audio playback");
     await pending;
     expect(generate).toHaveBeenCalledExactlyOnceWith(

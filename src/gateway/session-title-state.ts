@@ -8,10 +8,8 @@ type SessionTitleTarget = {
   lifecycleRevision?: string;
 };
 function requestKey(target: SessionTitleTarget) {
-  const resolved = target.storePath.endsWith(".sqlite")
-    ? undefined
-    : resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath);
-  const storePath = resolved?.agentId ? resolved.path : target.storePath;
+  const resolved = resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath);
+  const storePath = resolved.agentId ? resolved.path : target.storePath;
   return `${storePath}\0${target.sessionKey}\0${target.sessionId}\0${target.lifecycleRevision ?? ""}`;
 }
 

@@ -285,7 +285,10 @@ test.for([false, true])(
           ctx: finalizeInboundContext(ctx),
           commandAuthorized: true,
         });
-        replyOptions?.onSessionPrepared?.(binding);
+        replyOptions?.onSessionPrepared?.({
+          ...binding,
+          lifecycleRevision: binding.sessionEntry.lifecycleRevision,
+        });
         expect(dashboardTitleScheduleMocks.schedule).not.toHaveBeenCalled();
         const input = await replyOptions?.userTurnTranscriptRecorder?.persistApproved();
         expect(input?.admission.sessionId).toBe(binding.sessionId);

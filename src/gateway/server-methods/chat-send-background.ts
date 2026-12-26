@@ -51,12 +51,16 @@ type DashboardSessionTitleRequest = {
   sessionKey: string;
   storePath: string;
   awaitingFirstMessage?: boolean;
-  baseInput?: Pick<UserTurnInput, "display" | "excludeFromContext" | "provenance">;
-  approvedInput?: Promise<PersistedUserTurnMessage>;
+  approvedOpeningText?: string;
+};
+
+type ApprovedDashboardTitleRequest = DashboardSessionTitleRequest & {
+  preparedSession?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
+  baseInput: Pick<UserTurnInput, "display" | "excludeFromContext" | "provenance">;
+  approvedInput: Promise<PersistedUserTurnMessage>;
   committedInput?: Promise<UserTurnOriginalInputCommit> | null;
   currentUploads?: readonly { mediaRef: string; sourceIndex: number }[];
-  approvedOpeningText?: string;
-  inputFinished?: Promise<unknown>;
+  inputFinished: Promise<unknown>;
 };
 
 export function holdCreatedDashboardSessionTitle(
@@ -83,7 +87,7 @@ export function holdCreatedDashboardSessionTitle(
 export function makeApprovedChatDashboardSessionTitleRequest(
   params: StartChatDispatchParams,
   finalized: Promise<unknown>,
-): DashboardSessionTitleRequest {
+): ApprovedDashboardTitleRequest {
   const { request, session, admission, context } = params;
   return {
     admittedSessionId: admission.admittedSessionId,
@@ -174,10 +178,10 @@ function openingReplyText(replies: readonly DeliveredChatSendReply[] | void) {
   return text || undefined;
 }
 
-export function scheduleChatDashboardSessionTitle(
-  params: DashboardSessionTitleRequest,
+export function scheduleApprovedChatDashboardSessionTitle(
+  params: ApprovedDashboardTitleRequest,
   retryAfter?: Promise<readonly DeliveredChatSendReply[] | void>,
-  inputAnchor?: Pick<TranscriptEntryAnchor, "activeMessagePosition">,
+  schedule = scheduleChatDashboardSessionTitle,
 ): void {
   const {
     approvedInput,
@@ -187,82 +191,93 @@ export function scheduleChatDashboardSessionTitle(
     inputFinished,
     ...titleParams
   } = params;
-  if (approvedInput && baseInput && inputFinished) {
-    if (
-      committedInput === null ||
-      baseInput.display === false ||
-      baseInput.excludeFromContext === true ||
-      (baseInput.provenance && baseInput.provenance.kind !== "external_user")
-    ) {
-      return;
-    }
-    // The admission ID can still be the run ID on a first send. Never race
-    // a byte-only approval against the authoritative commit when one is expected.
-    const source =
-      committedInput ?? approvedInput.then((message) => ({ message, anchor: undefined }));
-    void Promise.race([source, inputFinished.then(() => undefined)])
-      .then((commit) => {
-        if (!commit) {
-          return;
-        }
-        const { anchor, message } = commit;
-        if (
-          anchor &&
-          (anchor.sessionKey !== params.sessionKey || anchor.agentId !== params.agentId)
-        ) {
-          return;
-        }
-        if (
-          !message ||
-          message["__openclaw"]?.beforeAgentRunBlocked !== undefined ||
-          message.display === false ||
-          message.excludeFromContext === true ||
-          (message.provenance && message.provenance.kind !== "external_user")
-        ) {
-          return;
-        }
-        const approvedText =
-          readMessageWorkContext(message)?.text ??
-          extractTextFromChatContent(message.content, {
-            joinWith: "\n",
-            normalizeText: (value) => value,
-          }) ??
-          "";
-        const uploads = new Map(
-          currentUploads?.map(
-            ({ mediaRef, sourceIndex }) =>
-              [mediaRef, params.request.normalizedAttachments[sourceIndex]] as const,
-          ),
-        );
-        const normalizedAttachments =
-          readPersistedMediaFacts(message)?.flatMap(({ url, contentType }) => {
-            const attachment = url && uploads.get(url);
-            return attachment ? [{ mimeType: contentType, content: attachment.content }] : [];
-          }) ?? [];
-        scheduleChatDashboardSessionTitle(
-          {
-            ...titleParams,
-            admittedSessionId: anchor?.sessionId ?? params.admittedSessionId,
-            storePath: anchor?.storePath ?? params.storePath,
-            confirmedRecording: Boolean(message["__openclaw"]?.chatSendRuntime?.recordingRevision),
-            approvedOpeningText: approvedText,
-            request: {
-              ...params.request,
-              rawMessage: approvedText,
-              normalizedAttachments,
-            },
-          },
-          retryAfter,
-          anchor,
-        );
-      })
-      .catch((error: unknown) => {
-        params.context.logGateway.warn(
-          "dashboard session title input failed: " + formatForLog(error),
-        );
-      });
+  if (
+    committedInput === null ||
+    baseInput.display === false ||
+    baseInput.excludeFromContext === true ||
+    (baseInput.provenance && baseInput.provenance.kind !== "external_user")
+  ) {
     return;
   }
+  // The admission ID can still be the run ID on a first send. Never race
+  // a byte-only approval against the authoritative commit when one is expected.
+  const source =
+    committedInput ?? approvedInput.then((message) => ({ message, anchor: undefined }));
+  void Promise.race([source, inputFinished.then(() => undefined)])
+    .then((commit) => {
+      if (!commit) {
+        return;
+      }
+      const { anchor, message } = commit;
+      if (
+        anchor &&
+        (anchor.sessionKey !== params.sessionKey || anchor.agentId !== params.agentId)
+      ) {
+        return;
+      }
+      if (
+        !message ||
+        message["__openclaw"]?.beforeAgentRunBlocked !== undefined ||
+        message.display === false ||
+        message.excludeFromContext === true ||
+        (message.provenance && message.provenance.kind !== "external_user")
+      ) {
+        return;
+      }
+      const approvedText =
+        readMessageWorkContext(message)?.text ??
+        extractTextFromChatContent(message.content, {
+          joinWith: "\n",
+          normalizeText: (value) => value,
+        }) ??
+        "";
+      const uploads = new Map(
+        currentUploads?.map(
+          ({ mediaRef, sourceIndex }) =>
+            [mediaRef, params.request.normalizedAttachments[sourceIndex]] as const,
+        ),
+      );
+      const normalizedAttachments =
+        readPersistedMediaFacts(message)?.flatMap(({ url, contentType }) => {
+          const attachment = url && uploads.get(url);
+          return attachment ? [{ mimeType: contentType, content: attachment.content }] : [];
+        }) ?? [];
+      schedule(
+        {
+          ...titleParams,
+          // A first send can acquire its physical session only during dispatch.
+          // Bind it to the prepared occurrence, never to a later read after reset.
+          entry:
+            params.entry ??
+            (anchor && params.preparedSession?.sessionId === anchor.sessionId
+              ? params.preparedSession
+              : undefined),
+          admittedSessionId: anchor?.sessionId ?? params.admittedSessionId,
+          storePath: anchor?.storePath ?? params.storePath,
+          confirmedRecording: Boolean(message["__openclaw"]?.chatSendRuntime?.recordingRevision),
+          approvedOpeningText: approvedText,
+          request: {
+            ...params.request,
+            rawMessage: approvedText,
+            normalizedAttachments,
+          },
+        },
+        retryAfter,
+        anchor,
+      );
+    })
+    .catch((error: unknown) => {
+      params.context.logGateway.warn(
+        "dashboard session title input failed: " + formatForLog(error),
+      );
+    });
+}
+
+export function scheduleChatDashboardSessionTitle(
+  params: DashboardSessionTitleRequest,
+  retryAfter?: Promise<readonly DeliveredChatSendReply[] | void>,
+  inputAnchor?: Pick<TranscriptEntryAnchor, "activeMessagePosition">,
+): void {
   const lifecycleRevision = params.entry?.lifecycleRevision;
   const titleSource = buildDashboardSessionTitleSource({
     message: params.request.rawMessage,
