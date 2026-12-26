@@ -485,13 +485,20 @@ describe("shared model saturation guards", () => {
     await vi.advanceTimersByTimeAsync(250);
     await expect(admitted).resolves.toBeUndefined();
   });
-  it("keeps the full hold for a provider-wide 429 from a provider that manages its own availability", async () => {
-    const model = { id: "managed-shared-limit", provider, baseUrl };
+  it.each([
+    ["a provider-wide", "managed-shared-limit", "429 Provider-wide rate limit exceeded"],
+    [
+      "an organization",
+      "managed-org-limit",
+      "429 Too many requests in organization org-example on tokens per minute",
+    ],
+  ])("keeps the full hold for %s 429 from a provider that manages its own availability", async (_kind, id, errorMessage) => {
+    const model = { id, provider, baseUrl };
     await asManagedProvider(async () => {
       createProviderRateLimitRequest(model, { apiKey }).observe?.(
         buildEmbeddedRunnerAssistant({
           stopReason: "error",
-          errorMessage: "429 Provider-wide rate limit exceeded",
+          errorMessage,
           errorBody: JSON.stringify({ headers: { "retry-after": "120" } }),
         }),
       );

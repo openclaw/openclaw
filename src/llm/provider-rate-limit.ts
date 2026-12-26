@@ -503,10 +503,12 @@ function observeProviderRateLimit(
   if (!Number.isFinite(delay) || (!sharedTpm && delay <= 60_000)) {
     return;
   }
-  const floor =
-    sharedTpm || sharedScope || !resolveProviderManagesOwnAvailability(provider) ? delay : 60_000;
   const org = message.errorMessage?.match(/\bin organization\s+(\S+)\s+on tokens per min/i)?.[1];
   const orgKey = org ? `${scope}:org:${sha256Hex(org)}` : undefined;
+  const floor =
+    sharedTpm || sharedScope || orgKey || !resolveProviderManagesOwnAvailability(provider)
+      ? delay
+      : 60_000;
   const gate: Gate = existing ?? {
     keys: new Set([key]),
     retryAt: 0,
