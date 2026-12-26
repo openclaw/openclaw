@@ -271,6 +271,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "tools.web.search.enabled": "Enable Web Search Tool",
   "tools.web.search.provider": "Web Search Provider",
   "tools.web.search.maxResults": "Web Search Max Results",
+  "tools.web.outputBudget.maxChars": "Web Output Budget Max Chars",
   "tools.web.search.timeoutSeconds": "Web Search Timeout (sec)",
   "tools.web.search.cacheTtlMinutes": "Web Search Cache TTL (min)",
   "tools.web.search.openaiCodex.enabled": "Enable Native Codex Web Search",

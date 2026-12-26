@@ -655,6 +655,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.web.search.provider":
     "Search provider id. Auto-detected from available API keys if omitted.",
   "tools.web.search.maxResults": "Number of results to return (1-10).",
+  "tools.web.outputBudget.maxChars":
+    "Character budget for the structured web_search results and answers returned to the model: result URLs and sanitized prose share it (default 20000), and the same budgeted payload is the structured value Code Mode reads. It does not bound the raw compatibility text, which keeps its own separate 20000-character cap.",
   "tools.web.search.timeoutSeconds": "Timeout in seconds for web_search requests.",
   "tools.web.search.cacheTtlMinutes": "Cache TTL in minutes for web_search results.",
   "tools.web.search.openaiCodex.enabled":
