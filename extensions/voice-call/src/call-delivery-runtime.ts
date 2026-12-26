@@ -393,7 +393,10 @@ export function createCallDeliveryRuntime(params: {
     });
     const outcome = await receipt.settled;
     if (outcome.status !== "completed" && !abort.signal.aborted) {
-      throw new Error("Requester continuation did not complete");
+      const stage = outcome.executionStarted ? "execution" : "admission";
+      params.logger.warn(
+        `[voice-call] Requester continuation ${outcome.status} during ${stage} for ${call.callId}`,
+      );
     }
   };
 

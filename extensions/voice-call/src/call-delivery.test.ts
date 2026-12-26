@@ -149,6 +149,7 @@ describe("requester call delivery", () => {
         type: "call.ended",
         reason,
       });
+      expect(runtime.system.enqueueSessionEvent).toHaveBeenCalledOnce();
       await delivery.observe(call);
       await delivery.stop();
       expect(runtime.system.enqueueSessionEvent).toHaveBeenCalledOnce();

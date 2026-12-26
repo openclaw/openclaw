@@ -146,6 +146,7 @@ export default definePluginEntry({
     const resolveCreation = (params: {
       client?: GatewayRequestHandlerOptions["client"];
       requesterSessionKey?: string;
+      expectedRequesterSessionId?: string;
       agentId?: string;
     }) =>
       resolveCallSessionCreation({
@@ -154,6 +155,7 @@ export default definePluginEntry({
         agentId: params.agentId ?? normalizeAgentId(config.agentId),
         client: params.client ?? undefined,
         requesterSessionKey: params.requesterSessionKey,
+        expectedRequesterSessionId: params.expectedRequesterSessionId,
       });
     const registerGatewayCommand = (
       method: string,
@@ -454,15 +456,22 @@ export default definePluginEntry({
               senderIsOwner: toolContext.senderIsOwner,
               brief: rawParams.brief,
             };
-            const placeCall = async () => {
+            const placeCall = async (expectedRequesterSessionId?: string) => {
               if (rawParams.to !== undefined && !initiateParams.to) {
                 throw new VoiceCallCommandInputError("to must be a non-empty string");
               }
               return {
                 ...initiateParams,
-                sessionCreation: await resolveCreation({ requesterSessionKey, agentId }),
+                sessionCreation: await resolveCreation({
+                  requesterSessionKey,
+                  agentId,
+                  expectedRequesterSessionId,
+                }),
               };
             };
+            if ("resumeOnEnd" in rawParams && rawParams.action !== "initiate_call") {
+              throw new VoiceCallCommandInputError("resumeOnEnd requires action initiate_call");
+            }
             const { mode } = rawParams;
             if ("action" in rawParams) {
               if (typeof rawParams.action !== "string") {
@@ -485,7 +494,7 @@ export default definePluginEntry({
                   if (!rawParams.resumeOnEnd) {
                     return json(await commands.initiate({ ...(await placeCall()), mode }));
                   }
-                  if (!requesterSessionKey || !agentId) {
+                  if (!requesterSessionKey || !agentId || !toolContext.sessionId) {
                     throw new VoiceCallCommandInputError(
                       "resumeOnEnd requires a requesting session",
                     );
@@ -494,7 +503,8 @@ export default definePluginEntry({
                     agentId,
                     requesterSessionKey,
                   );
-                  const options = await placeCall();
+                  const options = await placeCall(toolContext.sessionId);
+                  toolContext.assertInvocationCurrent?.();
                   signal?.throwIfAborted();
                   return json(await commands.initiate({ ...options, mode, resultTarget }));
                 }

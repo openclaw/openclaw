@@ -33,7 +33,8 @@ const legacyIntro = {
   message: Type.Optional(Type.String({ description: "Optional intro message" })),
   dtmfSequence: Type.Optional(Type.String({ description: "DTMF digits to play before connect" })),
 };
-const withoutAction = { not: { required: ["action"] } };
+const explicitOnly = ["action", "resumeOnEnd"];
+const withoutAction = { not: { anyOf: explicitOnly.map((key) => ({ required: [key] })) } };
 export const voiceCallOperationFields = ["sid", "callId", "digits"] as const;
 
 export const VoiceCallToolSchema = Type.Union([
@@ -88,7 +89,9 @@ export const VoiceCallToolSchema = Type.Union([
     { to: callTarget, ...legacyIntro },
     {
       not: {
-        anyOf: ["action", "mode", ...voiceCallOperationFields].map((key) => ({ required: [key] })),
+        anyOf: [...explicitOnly, "mode", ...voiceCallOperationFields].map((key) => ({
+          required: [key],
+        })),
       },
     },
   ),

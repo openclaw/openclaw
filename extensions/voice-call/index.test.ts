@@ -433,17 +433,25 @@ it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
 
 it("captures only the invoking session before dialing with resumeOnEnd", async () => {
   const { system } = createPluginRuntimeMock();
-  const { service, toolFactory } = registerVoiceCall({ system });
-  await service.start(createServiceContext());
   const sessionKey = "agent:support:main";
-  const tool = toolFactory({ agentId: "support", sessionKey });
+  const sessionId = "requester-session";
+  const sessionStore: Record<string, unknown> = { [sessionKey]: { sessionId } };
+  const { service, toolFactory } = registerVoiceCall({ system, sessionStore });
+  await service.start(createServiceContext());
+  const tool = toolFactory({ agentId: "support", sessionKey, sessionId });
   const args = {
     action: "initiate_call",
     message: "Hello",
     resumeOnEnd: true,
     requesterSessionKey: "agent:other:main",
   };
+  expect(Value.Check(VoiceCallToolSchema, args)).toBe(true);
   expect(Value.Check(VoiceCallToolSchema, { ...args, resumeOnEnd: "false" })).toBe(false);
+  const unbound = toolFactory({ agentId: "support", sessionKey });
+  expect((await unbound.execute("unbound", args)).details.error).toContain(
+    "requires a requesting session",
+  );
+  expect(system.captureSessionEventTarget).not.toHaveBeenCalled();
   await tool.execute("id", args);
   expect(system.captureSessionEventTarget).toHaveBeenCalledWith("support", sessionKey);
   const target = await vi.mocked(system.captureSessionEventTarget).mock.results[0]?.value;
@@ -454,6 +462,10 @@ it("captures only the invoking session before dialing with resumeOnEnd", async (
   );
   const refused = await tool.execute("refused", args);
   expect(refused.details.error).toContain("session unavailable");
+  sessionStore[sessionKey] = { sessionId: "replacement" };
+  expect((await tool.execute("replaced", args)).details.error).toContain("call not placed");
+  delete sessionStore[sessionKey];
+  expect((await tool.execute("missing", args)).details.error).toContain("call not placed");
   expect(runtimeStub.manager.initiateCall).toHaveBeenCalledOnce();
 });
 
@@ -638,6 +650,13 @@ it.each([
   ["a call ID without an action", { to: "explicit-recipient", callId: "call-1" }],
   ["a legacy ID without status mode", { to: "explicit-recipient", sid: "call-1" }],
   ["digits without an action", { to: "explicit-recipient", digits: "1" }],
+  [
+    "a legacy call with continuation",
+    { mode: "call", to: "explicit-recipient", resumeOnEnd: true },
+  ],
+  ["a configured-number continuation", { mode: "call", resumeOnEnd: true }],
+  ["a recipient-only continuation", { to: "explicit-recipient", resumeOnEnd: true }],
+  ["a legacy call with the option disabled", { mode: "call", resumeOnEnd: false }],
 ])("rejects %s without placing a call", async (_name, params) => {
   const tool = await activeTool();
   const args = { ...params, message: "Hello" };

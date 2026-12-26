@@ -14,6 +14,7 @@ export async function resolveCallSessionCreation(params: {
   agentId: string;
   client?: Parameters<typeof resolveSandboxedSessionCreation>[0];
   requesterSessionKey?: string;
+  expectedRequesterSessionId?: string;
 }): Promise<CallSessionCreation | undefined> {
   const operator = params.client
     ? await resolveSandboxedSessionCreation(params.client, params.cfg)
@@ -32,6 +33,12 @@ export async function resolveCallSessionCreation(params: {
     sessionKey,
     readConsistency: "latest",
   });
+  if (
+    params.expectedRequesterSessionId &&
+    requester?.sessionId !== params.expectedRequesterSessionId
+  ) {
+    throw new Error("The requesting session is missing or has changed; call not placed.");
+  }
   return requester?.sandbox === "required"
     ? { actor: requester.createdActor, sandbox: "required" }
     : undefined;
