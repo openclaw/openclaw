@@ -249,7 +249,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       ["restricted", { tools: { deny: ["write", "exec", "read"] } }, "none"],
       ["none", { tools: { deny: ["*"] } }, "none"],
       ["custom", { tools: { allow: ["read"] } }, "none"],
-      ["senderSpecific", { toolsBySender: { admin: { allow: [] } } }, "none"],
+      ["sender", { toolsBySender: { admin: { allow: [] } } }, "none"],
       ["coexist", { toolPolicy: "full", tools: { deny: ["*"] } }, "none"],
     ] as const;
     const { qqbot } = migrateChannel({
@@ -285,13 +285,13 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       false,
     ],
   ])("migrates group tools given as %s", (_name, group, toolPolicy, blocked) => {
-    const { config, changes, qqbot } = migrateChannel({ groups: { G1: group } });
-    expect(qqbot?.groups).toEqual({ G1: { toolPolicy } });
+    const { config, changes, qqbot } = migrateChannel({ groups: { g1: group } });
+    expect(qqbot?.groups).toEqual({ g1: { toolPolicy } });
     const notice = changes.filter((change) => change.includes("isn't a usable tool policy"));
     expect(notice).toHaveLength(blocked ? 1 : 0);
     expect(changes.join("\n")).not.toContain("synthetic-value");
     if (blocked) {
-      expect(notice[0]).toContain("channels.qqbot.groups.G1.tools");
+      expect(notice[0]).toContain("channels.qqbot.groups.g1.tools");
     }
     expect(migrate(config).changes).toEqual([]);
   });
@@ -328,6 +328,64 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(changes).toContain(
       'Tools are now off for messages in channels.qqbot.groups.G1, because Tencent QQBot 2.0 can\'t block single tools or senders. Scheduled runs may still use them. toolPolicy "full" allows all tools.',
     );
+  });
+
+  it.each<[string, Record<string, unknown>, Record<string, unknown>, boolean, RegExp]>([
+    [
+      "adds the lowercase entry with only the tool policy",
+      { G1: { tools: { deny: ["exec"] }, requireMention: false, name: "Room" } },
+      {
+        G1: { toolPolicy: "none", requireMention: false, name: "Room" },
+        g1: { toolPolicy: "none" },
+      },
+      true,
+      /Added channels\.qqbot\.groups\.g1\.toolPolicy=none for channels\.qqbot\.groups\.G1/,
+    ],
+    [
+      "keeps an existing lowercase entry and says that it decides",
+      { G1: { tools: { deny: ["exec"] } }, g1: { toolPolicy: "full" } },
+      { G1: { toolPolicy: "none" }, g1: { toolPolicy: "full" } },
+      false,
+      /groups\.g1 already exists and decides which tools channels\.qqbot\.groups\.G1 can use/,
+    ],
+    [
+      "keeps an existing lowercase entry without a policy",
+      { G1: { tools: { deny: ["exec"] } }, g1: { name: "Room" } },
+      { G1: { toolPolicy: "none" }, g1: { name: "Room" } },
+      false,
+      /groups\.g1 already exists/,
+    ],
+    [
+      "reads the lowercase entry after converting it",
+      { G1: { tools: { deny: ["exec"] } }, g1: { tools: { deny: ["exec"] } } },
+      { G1: { toolPolicy: "none" }, g1: { toolPolicy: "none" } },
+      true,
+      /Moved channels\.qqbot\.groups\.g1\.tools/,
+    ],
+    [
+      "doesn't loosen the default for a group without a limit",
+      { "*": { toolPolicy: "none" }, G1: { tools: {} } },
+      { "*": { toolPolicy: "none" }, G1: { toolPolicy: "full" } },
+      false,
+      /Moved channels\.qqbot\.groups\.G1\.tools/,
+    ],
+  ])("%s", (_name, groups, expected, saysOff, message) => {
+    const { config, changes, qqbot } = migrateChannel({ groups, accounts: { ops: { groups } } });
+    expect(qqbot?.groups).toEqual(expected);
+    expect(qqbot).toHaveProperty("accounts.ops.groups", expected);
+    expect(changes.join("\n")).toMatch(message);
+    expect(
+      changes.some((change) =>
+        change.startsWith("Tools are now off for messages in channels.qqbot.groups.G1,"),
+      ),
+    ).toBe(saysOff);
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it("leaves uppercase groups that were already converted alone", () => {
+    const { changes, qqbot } = migrateChannel({ groups: { G1: { toolPolicy: "none" } } });
+    expect(qqbot?.groups).toEqual({ G1: { toolPolicy: "none" } });
+    expect(changes.join("\n")).not.toContain("groups.g1");
   });
 
   it("removes command levels and locks only accounts with restrictive group commands", () => {

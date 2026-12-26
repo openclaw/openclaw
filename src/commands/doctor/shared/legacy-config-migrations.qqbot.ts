@@ -283,6 +283,7 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
   if (!groups) {
     return;
   }
+  const blockedGroups: Array<{ groupId: string; notice?: string }> = [];
   for (const [groupId, groupValue] of Object.entries(groups)) {
     const group = getRecord(groupValue);
     if (!group || (!Object.hasOwn(group, "tools") && !Object.hasOwn(group, "toolsBySender"))) {
@@ -293,6 +294,7 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
       ? "none"
       : mapTencentToolPolicy(group.tools);
     const deny = getRecord(group.tools)?.deny;
+    let notice: string | undefined;
     if (
       migratedPolicy === "none" &&
       group.toolPolicy !== "none" &&
@@ -301,9 +303,7 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
       const reason = isUnusableToolPolicy(group.tools)
         ? `${groupPath}.tools isn't a usable tool policy`
         : "Tencent QQBot 2.0 can't block single tools or senders";
-      params.changes.push(
-        `Tools are now off for messages in ${groupPath}, because ${reason}. Scheduled runs may still use them. toolPolicy "full" allows all tools.`,
-      );
+      notice = `Tools are now off for messages in ${groupPath}, because ${reason}. Scheduled runs may still use them. toolPolicy "full" allows all tools.`;
     }
     group.toolPolicy =
       group.toolPolicy === undefined
@@ -318,6 +318,27 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
       params.changes.push(
         `Removed ${groupPath}.toolsBySender; Tencent QQBot 2.0 cannot represent sender-specific tool policy, so the group policy was not broadened.`,
       );
+    }
+    if (group.toolPolicy === "none") {
+      blockedGroups.push({ groupId, notice });
+    }
+  }
+  for (const { groupId, notice } of blockedGroups) {
+    const lowercaseId = groupId.toLowerCase();
+    const lowercasePath = `${params.path}.groups.${lowercaseId}`;
+    if (!Object.hasOwn(groups, lowercaseId)) {
+      groups[lowercaseId] = { toolPolicy: "none" };
+      params.changes.push(
+        `Added ${lowercasePath}.toolPolicy=none for ${params.path}.groups.${groupId}, because Tencent QQBot 2.0 looks up group tools by the lowercase ID. To change the tools later, change both entries.`,
+      );
+    } else if (getRecord(groups[lowercaseId])?.toolPolicy !== "none") {
+      params.changes.push(
+        `${lowercasePath} already exists and decides which tools ${params.path}.groups.${groupId} can use. Doctor didn't change it. Set its toolPolicy to "none" to turn them off.`,
+      );
+      continue;
+    }
+    if (notice) {
+      params.changes.push(notice);
     }
   }
 }

@@ -261,6 +261,23 @@ Older configs use `tools` and `toolsBySender` for groups. Run `openclaw doctor -
 
 `toolPolicy: "restricted"`, also the default, doesn't block any tools with plugin versions 2.0.3 and 2.0.5. Set `none` for groups that shouldn't use tools.
 
+Plugin versions 2.0.3 and 2.0.5 look up a group's `toolPolicy` by its lowercase ID. If the ID has uppercase letters, put the policy under the lowercase ID too, and keep the group's other settings under the original ID:
+
+```json5
+{
+  channels: {
+    qqbot: {
+      groups: {
+        "0123ABCD": { requireMention: false, toolPolicy: "none" },
+        "0123abcd": { toolPolicy: "none" },
+      },
+    },
+  },
+}
+```
+
+You can also set `toolPolicy` under `"*"` for every group. Doctor adds the lowercase entry when it migrates an older `tools` limit to `none`.
+
 `commandLevel` is no longer supported, and Doctor removes it. If a group used
 `safety` or `strict`, Doctor also sets `groupPolicy: "disabled"` for that account.
 Check your group settings before you turn groups back on.
