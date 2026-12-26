@@ -3,8 +3,8 @@ import type { Locator, Page } from "playwright";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.ts";
 import type { DesktopClient } from "../components/desktop/desktop-client.ts";
 
-export function createRfbClipboardProvide(format: "text" | "unsupported"): number[] {
-  const text = Buffer.from("Clipboard continuity: Café Ω\0");
+export function createRfbClipboardProvide(format: "text" | "unsupported", value: string): number[] {
+  const text = Buffer.from(`${value}\0`);
   const payload = Buffer.alloc(4 + text.length);
   payload.writeUInt32BE(text.length);
   text.copy(payload, 4);

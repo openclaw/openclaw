@@ -16,7 +16,11 @@ import {
   type ControlUiMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
 import { readMiddleTruncation } from "../test-helpers/middle-truncation.ts";
-import { chatSessionListResponse } from "./chat-flow.test-support.ts";
+import {
+  chatSessionListResponse,
+  copiedViaExec,
+  installPlainHttpClipboardCapture,
+} from "./chat-flow.test-support.ts";
 import {
   activateChatHeaderPanelAction,
   openChatSidePanelType,
@@ -1224,6 +1228,7 @@ suite.define(() => {
     "honors initial control=$control and renders the next frame after clipboard updates",
     async ({ route, control, formats }) => {
       await suite.withPage(desktopContextOptions, async ({ page }) => {
+        await installPlainHttpClipboardCapture(page);
         const { gateway, panel } = await startDesktopDocument(page, route, {
           desktopObserve: observe("clipboard", control),
         });
@@ -1235,17 +1240,23 @@ suite.define(() => {
         const copy = button(panel, "Copy to my computer");
         let red = 24;
         for (const format of formats) {
-          const provide = createRfbClipboardProvide(format);
           for (const fragmented of [false, true]) {
+            // Distinct text and pixels prevent the previous delivery from satisfying either check.
+            const text = fragmented ? "Café Ω fragmented" : "Café Ω coalesced";
+            const provide = createRfbClipboardProvide(format, text);
             const frame = createRfbRawFrame();
-            // Each delivery needs a distinct pixel so a stale frame cannot satisfy the wait.
             red += 1;
             frame[16] = red;
             await peer.send(
               fragmented ? [...provide.map((byte) => [byte]), frame] : [[...provide, ...frame]],
             );
             await expect.poll(() => canvasPixel(canvas)).toEqual([red, 180, 160, 255]);
-            await expect.poll(() => copy.isVisible()).toBe(control && format === "text");
+            if (control && format === "text") {
+              await copy.click();
+              expect((await copiedViaExec(page)).at(-1)).toBe(text);
+            } else {
+              expect(await copy.count()).toBe(0);
+            }
           }
         }
         expect(await peer.events()).toEqual(["authenticated:1"]);
