@@ -15,7 +15,10 @@ vi.mock("openclaw/plugin-sdk/plugin-config-runtime", () => ({
   requireRuntimeConfig: requireConfig,
 }));
 // mock-isolation: Use one synthetic account without resolving installed account state.
-vi.mock("./accounts.js", () => ({ resolveLineAccount: resolveAccount }));
+vi.mock("./accounts.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./accounts.js")>()),
+  resolveLineAccount: resolveAccount,
+}));
 // mock-isolation: Credential lookup is fixed to a synthetic token for HTTP retry proof.
 vi.mock("./channel-access-token.js", () => ({ resolveLineChannelAccessToken: resolveToken }));
 // mock-isolation: Capture activity without publishing to the live channel runtime.

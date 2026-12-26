@@ -1514,6 +1514,7 @@ const startupEnglish = {
       creatingWorktree: "Creating worktree",
       runningSetup: "Running setup",
       provisioningEnvironment: "Provisioning environment",
+      waitingForDevice: "Waiting for the device to reconnect",
       startingFromSnapshot: "Starting from snapshot",
       allocating: "Allocating cloud device",
       booting: "Booting cloud device",
