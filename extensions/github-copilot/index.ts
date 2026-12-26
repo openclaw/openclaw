@@ -337,10 +337,12 @@ export default definePluginEntry({
         ? null
         : resolveExistingCopilotAuthProfile(ctx.existingProfiles);
       if (existing && !domainChanged) {
-        const runLogin = await ctx.prompter.confirm({
-          message: "GitHub Copilot auth already exists. Re-run login?",
-          initialValue: false,
-        });
+        const runLogin = ctx.opts?.overwriteExisting
+          ? true
+          : await ctx.prompter.confirm({
+              message: "GitHub Copilot auth already exists. Re-run login?",
+              initialValue: false,
+            });
         if (!runLogin) {
           ctx.signal?.throwIfAborted();
           ctx.assertCurrent?.();
