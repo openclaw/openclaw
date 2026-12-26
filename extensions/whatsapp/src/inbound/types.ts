@@ -49,6 +49,7 @@ export type { WhatsAppStructuredContactContext } from "../vcard.js";
 
 export type WhatsAppGroupText = {
   id?: string;
+  forwarded?: true;
   timestamp?: number;
   body: string;
   structuredContext?: WebInboundCallbackMessage["payload"]["channelStructuredContext"];
@@ -110,6 +111,7 @@ export type WebInboundCallbackMessage = {
       options?: MiscMessageGenerationOptions,
     ) => Promise<WhatsAppSendResult>;
   };
+  forwarded?: true;
   quote?: {
     context?: WhatsAppReplyContext;
     id?: string;

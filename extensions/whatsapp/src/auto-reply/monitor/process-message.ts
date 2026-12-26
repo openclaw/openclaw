@@ -38,6 +38,7 @@ import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
   groupHistoryScope,
+  renderGroupHistoryBody,
   isWhatsAppGroupHistorySenderVisible,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
@@ -244,7 +245,7 @@ export async function processMessage(params: {
             channel: "WhatsApp",
             from: conversationId,
             timestamp: entry.timestamp,
-            body: [entry.body, formatMediaPlaceholderText(entry.media ?? [])]
+            body: [renderGroupHistoryBody(entry), formatMediaPlaceholderText(entry.media ?? [])]
               .filter(Boolean)
               .join("\n"),
             chatType: "group",
