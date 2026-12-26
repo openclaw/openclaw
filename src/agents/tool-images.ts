@@ -258,13 +258,31 @@ export async function sanitizeContentBlocksImages(
         let smallestSize: number | undefined;
         for (const side of sideGrid) {
           for (const quality of imageOps.IMAGE_REDUCE_QUALITY_STEPS) {
-            const candidateBuffer = await imageOps.resizeToJpeg({
-              buffer: buf,
-              maxSide: side,
-              quality,
-              withoutEnlargement: true,
-              maxInputPixels: MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
-            });
+            let candidateBuffer: Buffer;
+            try {
+              candidateBuffer = await imageOps.resizeToJpeg({
+                buffer: buf,
+                maxSide: side,
+                quality,
+                withoutEnlargement: true,
+                maxInputPixels: MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
+              });
+            } catch (err) {
+              if (
+                requiresJpeg &&
+                imageOps.isImageProcessorUnavailableError(err) &&
+                imageWithinLimits(
+                  buf,
+                  meta,
+                  maxDimensionPx,
+                  maxBytes,
+                  imageOps.MAX_IMAGE_INPUT_PIXELS,
+                )
+              ) {
+                return { base64: canonicalData, mimeType };
+              }
+              throw err;
+            }
             if (smallestSize === undefined || candidateBuffer.byteLength < smallestSize) {
               smallestSize = candidateBuffer.byteLength;
             }

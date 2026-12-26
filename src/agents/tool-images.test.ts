@@ -78,6 +78,23 @@ describe("tool image sanitizing", () => {
       expect(resizeToJpegMock).toHaveBeenCalledOnce();
     });
 
+    it("retries HEIC conversion after an uncached in-limit fallback", async () => {
+      const source = await readFile(
+        new URL("../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+      );
+      const block = { ...imageBlock(source), mimeType: "image/heic" };
+      const unavailable = new RastermillUnavailableError("encode", "backend missing");
+      const jpeg = createTinyJpegBuffer();
+      resizeToJpegMock.mockRejectedValueOnce(unavailable).mockResolvedValueOnce(jpeg);
+      expect(await replay(block, 1023)).toEqual([block]);
+      expect(await replay(block, 1023)).toEqual([{ ...imageBlock(jpeg), mimeType: "image/jpeg" }]);
+      resizeToJpegMock.mockRejectedValueOnce(unavailable);
+      expect(await sanitizeImageBlocks([block], "prompt:images", { maxDimensionPx: 1 })).toEqual({
+        images: [],
+        dropped: 1,
+      });
+    });
+
     it("prepares unchanged image bytes once and revalidates edits", async () => {
       const canonicalize = vi.mocked(canonicalizeBase64).mockClear();
       const original = solidImage(35, 24);
