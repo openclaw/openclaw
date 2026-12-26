@@ -28,6 +28,14 @@ const byteLimit = (role: PublicationRole) =>
     : role === "source-descriptor"
       ? SOURCE_DESCRIPTOR_MAX_BYTES
       : AUXILIARY_MAX_BYTES;
+const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+
+function bytesComparableToPublicationRead(bytes: Buffer, role: PublicationRole): Buffer {
+  if (role !== "artifact" && bytes.subarray(0, UTF8_BOM.length).equals(UTF8_BOM)) {
+    return bytes.subarray(UTF8_BOM.length);
+  }
+  return bytes;
+}
 
 export class PublicationFiles {
   readonly root: string;
@@ -87,9 +95,17 @@ export class PublicationFiles {
       : new TextDecoder("utf-8", { fatal: true, ignoreBOM: role === "artifact" }).decode(bytes);
   }
   isUntouchedUpdate(change: Pick<FileChange, "path" | "stage" | "backup" | "before">): boolean {
+    if (change.before === null) {
+      return false;
+    }
+    const bytes = this.readBytes(change.path);
+    if (bytes === null) {
+      return false;
+    }
     return (
-      change.before !== null &&
-      this.readBytes(change.path)?.equals(Buffer.from(change.before)) === true &&
+      bytesComparableToPublicationRead(bytes, publicationRole(change.path)).equals(
+        Buffer.from(change.before),
+      ) &&
       this.read(change.stage) === null &&
       this.read(change.backup) === null
     );
