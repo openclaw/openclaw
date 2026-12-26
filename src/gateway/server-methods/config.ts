@@ -209,7 +209,6 @@ async function prepareConfigReplacementOrRespond(
     ? projectRuntimeChangesOntoSource(snapshot.resolved, snapshot.config, restored.result)
     : restored.result;
   const validatedSubmission = validateSubmittedConfigOrRespond({
-    previous: snapshot.sourceConfig,
     candidate: stripBundledProviderRuntimeDefaults({
       candidate: sourceCandidate,
       sourceConfig: snapshot.sourceConfig,
@@ -737,7 +736,6 @@ export const configHandlers: GatewayRequestHandlers = {
       return;
     }
     const validatedSubmission = validateSubmittedConfigOrRespond({
-      previous: sourceConfig,
       candidate: restoredMerge.result,
       pluginMetadataSnapshot: writeOptions.basePluginMetadataSnapshot,
       respond,

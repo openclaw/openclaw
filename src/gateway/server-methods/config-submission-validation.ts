@@ -1,7 +1,6 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { formatConfigIssueLines } from "../../config/issue-format.js";
-import { withoutReplacedMcpStdioGrants } from "../../config/mcp-config-normalize.js";
 import { normalizeSubmittedConfigModelRefs } from "../../config/model-input-normalization.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -31,13 +30,12 @@ export function summarizeConfigValidationIssues(
 
 export function validateSubmittedConfigOrRespond(params: {
   candidate: unknown;
-  previous: OpenClawConfig;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   respond: RespondFn;
 }): { validationCandidate: OpenClawConfig; config: OpenClawConfig } | null {
   // SAFETY: normalization is shape-preserving; the raw validator below remains authoritative.
   const normalizationCandidate = params.candidate as OpenClawConfig;
-  const normalized = normalizeSubmittedConfigModelRefs(
+  const validationCandidate = normalizeSubmittedConfigModelRefs(
     normalizationCandidate,
     params.pluginMetadataSnapshot?.owners.modelIdNormalizationPolicies,
   );
@@ -51,12 +49,11 @@ export function validateSubmittedConfigOrRespond(params: {
     );
   };
   const validationParams = { pluginMetadataSnapshot: params.pluginMetadataSnapshot };
-  const sourceValidated = validateConfigObjectRawWithPlugins(normalized, validationParams);
+  const sourceValidated = validateConfigObjectRawWithPlugins(validationCandidate, validationParams);
   if (!sourceValidated.ok) {
     respondInvalid(sourceValidated.issues);
     return null;
   }
-  const validationCandidate = withoutReplacedMcpStdioGrants(params.previous, normalized);
   const validated = validateConfigObjectWithPlugins(validationCandidate, validationParams);
   if (!validated.ok) {
     respondInvalid(validated.issues);

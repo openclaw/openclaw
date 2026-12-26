@@ -24,7 +24,7 @@ it("drops a replaced stdio grant from authored and effective config without chan
 
 it("revokes stdio consent when a config variable selects another script", () => {
   const original = {
-    env: { MCP_SERVER_SCRIPT: "first.mjs" },
+    env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
     mcp: {
       servers: { probe: { command: "node", args: ["${MCP_SERVER_SCRIPT}"] } },
       traceContextTargets: { probe: "stdio" },
@@ -38,12 +38,12 @@ it("revokes stdio consent when a config variable selects another script", () => 
     ...createSnapshot({ path: "/fixture/config.json", sourceConfig, parsed: original }),
     authoredConfig: original,
   };
-  const nextConfig = { ...sourceConfig, env: { MCP_SERVER_SCRIPT: "second.mjs" } };
+  const nextConfig = { ...sourceConfig, env: { vars: { MCP_SERVER_SCRIPT: "second.mjs" } } };
   const values = prepareConfigWriteValues({
     snapshot,
     nextConfig,
     env: {},
-    explicitSetPaths: [["env", "MCP_SERVER_SCRIPT"]],
+    explicitSetPaths: [["env", "vars", "MCP_SERVER_SCRIPT"]],
     explicitSetValueSource: nextConfig,
   });
   expect(values.resolvedConfig.mcp?.servers?.probe?.args).toEqual(["second.mjs"]);
