@@ -67,7 +67,7 @@ function restoreCopiedClear(
   const enabled = configured?.enable_thinking;
   const keepTemplate = input && configured && input.enable_thinking === enabled;
   const keepTop =
-    typeof body.enable_thinking === "boolean" && payload.enable_thinking === body.enable_thinking;
+    Object.hasOwn(body, "enable_thinking") && payload.enable_thinking === body.enable_thinking;
   return () => {
     payload.reasoning_effort = null;
     if (keepTop && Object.hasOwn(payload, "enable_thinking")) {
@@ -75,9 +75,9 @@ function restoreCopiedClear(
     }
     const output = asOptionalRecord(payload.chat_template_kwargs);
     if (keepTemplate && output) {
-      if (typeof enabled === "boolean") {
+      if (Object.hasOwn(configured, "enable_thinking")) {
         output.enable_thinking = enabled;
-      } else if (bodyTemplate && !Object.hasOwn(bodyTemplate, "enable_thinking")) {
+      } else if (bodyTemplate) {
         delete output.enable_thinking;
       }
       if (

@@ -47,8 +47,10 @@ export function streamWithPayloadPatch(
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
             patchPayload(replacement);
-            if (reconcileEdit) {
-              patchOptions?.[copiedPayloadOverrides]?.get(replacement)?.();
+            const restore = patchOptions?.[copiedPayloadOverrides]?.get(replacement);
+            if (restore && reconcileEdit) {
+              restore();
+              reconcileEdit(replacement, () => patchPayload(replacement));
             }
           } else if (originalOnPayload && reconcileEdit && edited) {
             // In-place edits can change independent request fields. A provider
