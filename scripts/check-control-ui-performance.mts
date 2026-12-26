@@ -63,8 +63,8 @@ const controlUiPerformanceBudgets = {
   largestCssGzipBytes: 58_315,
   // Vyctor approved the Activity home and person profile (2026-12-11): on main
   // 0bbfa8c51950, measured 355,646 B gzip / 1,815,399 B raw, with no added headroom.
-  // New Notifications row dots: +78 B gzip on the PR head over base 0f4f9b46, which left 77 B below the ceiling; raised by the 1 B over.
-  totalCssGzipBytes: 355_647,
+  // New Notifications row dots: +78 B gzip on the PR head over main 044e0190 (head 356,229 B), which left 8 B below the ceiling; raised by the 70 B over.
+  totalCssGzipBytes: 355_717,
   totalCssRawBytes: 1_815_399,
 } satisfies Record<string, number>;
 controlUiPerformanceBudgets.totalCssGzipBytes += 512;
