@@ -160,9 +160,10 @@ function damagedServiceStore(env: NodeJS.ProcessEnv, error: unknown): MigrationM
     "Service database damaged. Stop the Gateway and other processes using this profile. Preserve the files offline and prefer a verified backup.",
     `Failed migrating daemon runtime pins: ${String(error)}. Service database: ${resolveDaemonRuntimePinStorePath(env)}.`,
     "`--session-sqlite recover` does not repair it. Before restoring or rebuilding, move the database and any -wal, -shm and -journal files together to a safe location.",
+    "On Linux and macOS, restore the service database under the same user account that runs Doctor and the Gateway, and set its mode to 0600; otherwise the next run fails with `Runtime pin store owner is unsafe`.",
     "Only rebuild if no service is registered and losing runtime pins and intentional launchd stop state is acceptable.",
     env.OPENCLAW_CONTAINER_HINT?.trim()
-      ? `Keep the Gateway container stopped. Run \`${retry}\` inside a separate repair container with the same image and mounts.`
+      ? `Keep the Gateway container stopped. Run \`${retry}\` inside a separate repair container with the same image and mounts, and the same user and original environment as the Gateway. Preserve the variables that select state, including \`OPENCLAW_STATE_DIR\`, \`OPENCLAW_CONFIG_PATH\`, \`OPENCLAW_PROFILE\`, and \`HOME\`, and confirm Doctor opens the Service database path shown above before changing files.`
       : `On macOS, an older backup may predate an intentional LaunchAgent disable. If the service must stay disabled, reapply \`${formatRecoveryCommand("openclaw gateway stop --disable", profile)}\` after restoring it. Then run \`${retry}\`.`,
   ].join(" ");
   return { changes: [], warnings: [warning] };

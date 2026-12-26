@@ -77,10 +77,19 @@ describe("runtime pin migration before service resume", () => {
         expect(warning).toContain(file);
         expect(warning).toContain("verified backup");
         expect(warning).toContain("--session-sqlite recover");
+        expect(warning).toContain("same user account");
+        expect(warning).toContain("mode to 0600");
+        expect(warning).toContain("Runtime pin store owner is unsafe");
         expect(warning).toContain("openclaw --profile test-service doctor --fix");
         if (container) {
           expect(warning).toContain("separate repair container");
           expect(warning).toContain("same image and mounts");
+          expect(warning).toContain("same user and original environment");
+          expect(warning).toContain("OPENCLAW_STATE_DIR");
+          expect(warning).toContain("OPENCLAW_CONFIG_PATH");
+          expect(warning).toContain("OPENCLAW_PROFILE");
+          expect(warning).toContain("HOME");
+          expect(warning).toContain("Service database path shown above");
           expect(warning).not.toContain("--container gateway-test");
         } else {
           const disable = "openclaw --profile test-service gateway stop --disable";
