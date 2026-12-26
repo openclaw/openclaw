@@ -9,6 +9,7 @@ import { normalizeLineMessage } from "./actions.js";
 import { buildLineQuickReplyFallbackMessages } from "./quick-reply-fallback.js";
 import { withoutLineQuoteTokens } from "./quote-tokens.js";
 import { isDefinitiveLineBadRequest } from "./send-retry.js";
+import { boundLineTextMessages } from "./text-limit.js";
 import type { LineSendResult } from "./types.js";
 
 type Message = messagingApi.Message;
@@ -68,7 +69,7 @@ export async function deliverLinePushBatches(params: {
     return undefined;
   };
 
-  const failed = await pushBatches(params.messages);
+  const failed = await pushBatches(boundLineTextMessages(params.messages, params.textLimit));
   if (failed) {
     const { failedBatch, unattemptedTail } = failed;
     const recovery =

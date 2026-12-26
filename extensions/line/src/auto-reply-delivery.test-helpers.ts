@@ -9,7 +9,7 @@ import * as templates from "./template-messages.js";
 
 export type LineAutoReplyDeps = Pick<typeof send, "replyMessageLine" | "pushMessagesLine"> & {
   createFlexMessage: typeof templates.createFlexMessage;
-  createLocationMessages: typeof templates.createLocationMessages;
+  createLocationMessage: typeof templates.createLocationMessage;
   buildTemplateMessageFromPayload: typeof templates.buildTemplateMessageFromPayload;
   processLineMessage: typeof markdown.processLineMessage;
   chunkMarkdownText: typeof replyRuntime.chunkMarkdownText;
@@ -68,7 +68,7 @@ export function createDeps(overrides?: Partial<LineAutoReplyDeps>) {
     pushMessagesLine,
     createFlexMessage,
     buildMediaMessage,
-    createLocationMessages: (location) => [{ type: "location", ...location }],
+    createLocationMessage: (location) => ({ type: "location", ...location }),
     ...overrides,
   };
 
@@ -82,7 +82,7 @@ export function createDeps(overrides?: Partial<LineAutoReplyDeps>) {
     vi.spyOn(send, "pushMessagesLine").mockImplementation(deps.pushMessagesLine),
     vi.spyOn(templates, "createFlexMessage").mockImplementation(deps.createFlexMessage),
     vi.spyOn(media, "buildLineMediaMessage").mockImplementation(deps.buildMediaMessage),
-    vi.spyOn(templates, "createLocationMessages").mockImplementation(deps.createLocationMessages),
+    vi.spyOn(templates, "createLocationMessage").mockImplementation(deps.createLocationMessage),
   );
 
   return { replyMessageLine, buildMediaMessage, pushMessagesLine };

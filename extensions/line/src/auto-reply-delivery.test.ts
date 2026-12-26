@@ -13,7 +13,7 @@ import { processLineMessage as processOrderedLineMessage } from "./markdown-to-l
 import { prepareLineReplyPayload } from "./rich-messages.js";
 import {
   buildTemplateMessageFromPayload,
-  createLocationMessages as createRealLocationMessages,
+  createLocationMessage as createRealLocationMessage,
 } from "./template-messages.js";
 import type { LineChannelData } from "./types.js";
 
@@ -155,8 +155,8 @@ describe("deliverLineAutoReply", () => {
       location: { title: "Meet here", address: " ", latitude: 35.6895, longitude: 139.6917 },
     };
     const degraded = { type: "text" as const, text: "Meet here\n35.6895, 139.6917" };
-    const createLocationMessages = vi.fn(createRealLocationMessages);
-    const { replyMessageLine } = createDeps({ createLocationMessages });
+    const createLocationMessage = vi.fn(createRealLocationMessage);
+    const { replyMessageLine } = createDeps({ createLocationMessage });
 
     const result = await deliver(
       { text: "Meet me there.", channelData: { line: lineData } },
@@ -166,7 +166,7 @@ describe("deliverLineAutoReply", () => {
     expect(replyMessageLine).toHaveBeenCalledExactlyOnceWith(
       ...replyArgs([{ type: "text", text: "Meet me there." }, degraded]),
     );
-    expect(createLocationMessages).toHaveBeenCalledOnce();
+    expect(createLocationMessage).toHaveBeenCalledOnce();
     expect(result.visibleReplySent).toBe(true);
   });
 

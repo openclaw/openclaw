@@ -650,6 +650,78 @@ it.each(["direct", "auto-reply", "location only"] as const)(
   },
 );
 
+it.each([
+  ["push", "carousel"],
+  ["reply", "carousel"],
+  ["push", "media"],
+  ["reply", "media"],
+] as const)("bounds %s %s fallback text and preserves its controls", async (route, kind) => {
+  const cfg = { channels: { line: { textChunkLimit: 5 } } };
+  const to = "line:user:Ugenerated";
+  const replyToId = "fallback-source";
+  const quoteToken = "fallback-quote";
+  recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+  const mediaUrl = "https://example.test/document.pdf";
+  const carousel: LineChannelData = {
+    templateMessage: {
+      type: "carousel",
+      columns: [{ title: "First", text: "Missing actions", actions: [] }],
+    },
+  };
+
+  const first = requests.length;
+  const line: LineChannelData = {
+    ...(kind === "carousel" ? carousel : {}),
+    quickReplies: ["Continue"],
+  };
+  const payload = {
+    text: "",
+    replyToId,
+    channelData: { line },
+    ...(kind === "media" ? { mediaUrl } : {}),
+  };
+  if (route === "push") {
+    await lineOutboundAdapter.sendPayload!({
+      cfg,
+      to,
+      accountId: "default",
+      text: "",
+      payload,
+      replyToId,
+    });
+  } else {
+    await deliverLineAutoReply({
+      ...baseDeliveryParams,
+      cfg,
+      to,
+      accountId: "default",
+      payload,
+      lineData: line,
+    });
+  }
+  const batches = requests.slice(first);
+  expect(batches[0]?.path).toBe(`/v2/bot/message/${route}`);
+  expect(batches.every(({ body }) => body.messages.length <= 5)).toBe(true);
+  const sent = batches.flatMap(({ body }) => body.messages);
+  expect(sent.map(({ text }) => text).join("")).toBe(
+    kind === "carousel" ? "First: Missing actions" : mediaUrl,
+  );
+  expect(
+    sent.every(
+      ({ type, text }) =>
+        type === "text" && typeof text === "string" && text.length > 0 && text.length <= 5,
+    ),
+  ).toBe(true);
+  expect(sent.filter((message) => "quoteToken" in message)).toEqual(
+    kind === "carousel" ? [sent[0]] : [],
+  );
+  if (kind === "carousel") {
+    expect(sent[0]).toMatchObject({ quoteToken });
+  }
+  expect(sent.filter(({ quickReply }) => quickReply)).toEqual([sent.at(-1)]);
+  expect(sent.at(-1)?.quickReply?.items[0]?.action.label).toBe("Continue");
+});
+
 it.each(["push", "reply"] as const)(
   "bounds the location fallback without quoting any of its parts on %s",
   async (route) => {

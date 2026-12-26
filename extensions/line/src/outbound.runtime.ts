@@ -3,6 +3,6 @@ export { pushMessageLine, pushMessagesLine } from "./send.js";
 export {
   buildTemplateMessageFromPayload,
   createFlexMessage,
-  createLocationMessages,
+  createLocationMessage,
   createQuickReplyItems,
 } from "./template-messages.js";
