@@ -4,7 +4,11 @@ import {
   resetPublishedConfigRuntimeEnv,
 } from "../../config/config-env-vars.js";
 import { ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV } from "../../config/future-version-guard.js";
-import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../../config/gateway-env-selection.js";
+import {
+  convergeGatewaySelectedConfigEnv,
+  GATEWAY_CONFIG_SELECTION_ENV_KEYS,
+  resolveGatewayConfigSelectionSignature,
+} from "../../config/gateway-env-selection.js";
 import { CONFIG_AUDIT_STORE_LABEL } from "../../config/io.audit.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { describeConfigSnapshotInputChange } from "../../config/snapshot-inputs.js";
@@ -108,10 +112,6 @@ const GATEWAY_RESET_SELECTION_ENV_KEYS = new Set([
   "OPENCLAW_WORKSPACE_DIR",
 ]);
 
-function resolveGatewayConfigSelectionSignature(env: NodeJS.ProcessEnv): string {
-  return JSON.stringify([...GATEWAY_CONFIG_SELECTION_ENV_KEYS].map((key) => [key, env[key]]));
-}
-
 function snapshotGatewayConfigSelectionEnvironment(
   env: NodeJS.ProcessEnv,
 ): Record<string, string | undefined> {
@@ -162,11 +162,12 @@ function restoreGatewayEnvChanges(params: {
 function restoreSupersededGatewaySelectionEnv(params: {
   beforeCurrentPass: Record<string, string | undefined>;
   environmentSelection?: GatewayRunEnvironmentSelection;
+  preservedKeys?: ReadonlySet<string>;
 }): void {
   restoreGatewayEnvChanges({
     before: params.beforeCurrentPass,
     after: { ...fsSafeEnvInput(process.env) },
-    preservedKeys: GATEWAY_CONFIG_SELECTION_ENV_KEYS,
+    preservedKeys: params.preservedKeys ?? GATEWAY_CONFIG_SELECTION_ENV_KEYS,
   });
   if (params.environmentSelection) {
     restoreGatewayEnvChanges({
@@ -299,61 +300,46 @@ async function guardGatewayRunSelectedConfig(
     }
     applyInvocationDestructiveOverride(invocationDestructiveOverride);
   };
-  for (;;) {
-    const envBeforeTrustedApply = { ...fsSafeEnvInput(process.env) };
-    const trustedSelectionSignature = resolveGatewayConfigSelectionSignature(process.env);
-    const dotenvStartedAt = performance.now();
-    const trustedEnvLoad = applyTrustedGatewayEnv(invocationDestructiveOverride);
-    recordGatewayBootstrapStep("cli.environment.dotenv", dotenvStartedAt, performance.now());
-    if (resolveGatewayConfigSelectionSignature(process.env) !== trustedSelectionSignature) {
-      const stateEnvSelectedTarget = trustedEnvLoad.stateEnvAppliedKeys.some((key) =>
-        GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key.toUpperCase()),
-      );
-      if (stateEnvSelectedTarget) {
-        const fallbackSelectorKeys = new Set(
-          trustedEnvLoad.gatewayEnvAppliedKeys
-            .map((key) => key.toUpperCase())
-            .filter((key) => GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key)),
-        );
-        restoreGatewayEnvChanges({
-          before: envBeforeTrustedApply,
-          after: { ...fsSafeEnvInput(process.env) },
-          preservedKeys: new Set(
-            [...GATEWAY_CONFIG_SELECTION_ENV_KEYS].filter((key) => !fallbackSelectorKeys.has(key)),
-          ),
+  return await convergeGatewaySelectedConfigEnv<ConfigFileSnapshot | null>({
+    env: process.env,
+    captureEnvSnapshot: () => ({ ...fsSafeEnvInput(process.env) }),
+    loadDotEnv: () => {
+      const dotenvStartedAt = performance.now();
+      const loaded = applyTrustedGatewayEnv(invocationDestructiveOverride);
+      recordGatewayBootstrapStep("cli.environment.dotenv", dotenvStartedAt, performance.now());
+      return loaded;
+    },
+    readConfig: async (trustedEnvLoad) => {
+      const snapshot = await readGuardedGatewayRunConfig(params);
+      if (!snapshot || !snapshot.valid) {
+        return { done: true, value: snapshot };
+      }
+      if (trustedEnvLoad) {
+        clearMissingManagedServiceEnvKeys({
+          environment: process.env,
+          managedKeys: readManagedSystemdServiceEnvKeysFromEnvironment(process.env),
+          presentKeys: trustedEnvLoad.dotenvPresentKeys,
+          preserveKeys: collectEnvSecretRefIds(snapshot.sourceConfig),
         });
       }
-      restoreSupersededGatewaySelectionEnv({
-        beforeCurrentPass: envBeforeTrustedApply,
-        environmentSelection: params.environmentSelection,
-      });
-      continue;
-    }
-    const snapshot = await readGuardedGatewayRunConfig(params);
-    if (!snapshot) {
-      return null;
-    }
-    if (!snapshot.valid) {
-      return snapshot;
-    }
-    clearMissingManagedServiceEnvKeys({
-      environment: process.env,
-      managedKeys: readManagedSystemdServiceEnvKeysFromEnvironment(process.env),
-      presentKeys: trustedEnvLoad.dotenvPresentKeys,
-      preserveKeys: collectEnvSecretRefIds(snapshot.sourceConfig),
-    });
-    const selectionSignature = resolveGatewayConfigSelectionSignature(process.env);
-    applySelectedConfigEnv(snapshot);
-    if (resolveGatewayConfigSelectionSignature(process.env) !== selectionSignature) {
+      return { done: false, value: snapshot };
+    },
+    applyConfigEnv: (snapshot) => {
+      if (snapshot) {
+        applySelectedConfigEnv(snapshot);
+      }
+    },
+    onTargetSelectedByConfig: () => {
       gatewayRunTargetSelectedByConfig = true;
+    },
+    restoreSupersededEnv: ({ beforePass, preservedKeys }) => {
       restoreSupersededGatewaySelectionEnv({
-        beforeCurrentPass: envBeforeTrustedApply,
+        beforeCurrentPass: beforePass,
         environmentSelection: params.environmentSelection,
+        preservedKeys,
       });
-      continue;
-    }
-    return snapshot;
-  }
+    },
+  });
 }
 
 async function guardGatewayRunReset(

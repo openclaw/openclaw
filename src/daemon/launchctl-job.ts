@@ -67,6 +67,8 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
     defaultEnvironment: environments.get("default environment"),
     inheritedEnvironment: environments.get("inherited environment"),
     environment: environments.get("environment"),
+    inheritedEnvironment: environments.get("inherited environment"),
+    defaultEnvironment: environments.get("default environment"),
     environmentBlocks: [...environments.values()].join("\n"),
   };
 }

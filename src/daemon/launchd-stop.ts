@@ -1,4 +1,22 @@
+import fs from "node:fs";
+import fsPromises from "node:fs/promises";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import JSON5 from "json5";
+import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
+import { applyConfigEnvVars, isConfigRuntimeEnvVarAllowed } from "../config/config-env-vars.js";
+import { convergeGatewaySelectedConfigEnv } from "../config/gateway-env-selection.js";
+import { resolveConfigIncludes } from "../config/includes.js";
+import { resolveConfigForRead } from "../config/io.read-helpers.js";
+import {
+  normalizeStateDirEnv,
+  resolveConfigPath,
+  resolveGatewayPort,
+  resolveIncludeRoots,
+} from "../config/paths.js";
+import { resolveStateDir } from "../config/state-dir.js";
+import type { OpenClawConfig } from "../config/types.js";
+import { loadGlobalRuntimeDotEnvFilesAsync } from "../infra/dotenv-global.js";
 import { readLockPayloadSync, resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
 import { readGatewayOwnerLeaseFromDatabase } from "../infra/gateway-owner-lease.read.js";
@@ -13,6 +31,7 @@ import {
 import { cleanStaleGatewayProcesses } from "../infra/restart-stale-pids.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
+import { parseTcpPort, parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import { createManagedHandoffLeaseStore } from "../infra/update-managed-service-handoff-lease.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -21,8 +40,11 @@ import {
   isPidAlive,
   isPidDefinitelyDead,
 } from "../shared/pid-alive.js";
-import { sleep } from "../utils.js";
-import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
+import { resolveConfigDir, sleep } from "../utils.js";
+import {
+  isCurrentProcessInsideLaunchdService,
+  probeCurrentProcessLaunchdService,
+} from "./launchd-current-service.js";
 import {
   execLaunchctl,
   formatLaunchctlResultDetail,
@@ -34,13 +56,17 @@ import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "./launchd-plist.js";
 import { scheduleDetachedLaunchdMaintenancePark } from "./launchd-restart-handoff.js";
 import {
   probeLaunchAgentState,
+  readCorrespondingLaunchAgentCommandForProbe,
   readLaunchAgentProgramArguments,
   readLaunchAgentRuntime,
   resolveLaunchAgentGatewayContext,
   resolveLaunchAgentGuiDomain,
+  type LaunchAgentProbeResult,
 } from "./launchd-runtime.js";
+import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import { formatLine } from "./output.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
+import { resolveServiceEntrypointIndex } from "./service-layout.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
 import type { GatewayServiceControlArgs, GatewayServiceEnv } from "./service-types.js";
 import {
@@ -346,11 +372,275 @@ export async function stopLaunchAgent({
   );
 }
 
-export async function parkCurrentLaunchAgentForMaintenance(): Promise<boolean> {
+function normalizePathForCompare(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  let cursor = resolved;
+  const suffix: string[] = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync(cursor);
+      return suffix.length > 0 ? path.join(real, ...suffix.toReversed()) : real;
+    } catch {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return resolved;
+      }
+      suffix.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function inferHomeFromLaunchAgentPlistPath(sourcePath: string): string | undefined {
+  const resolved = path.resolve(sourcePath);
+  const parent = path.dirname(resolved);
+  if (path.basename(parent) !== "LaunchAgents") {
+    return undefined;
+  }
+  const libraryDir = path.dirname(parent);
+  if (path.basename(libraryDir) !== "Library") {
+    return undefined;
+  }
+  const home = path.dirname(libraryDir);
+  return home && home !== path.parse(home).root ? home : undefined;
+}
+
+function restoreSupersededJobSelectionEnv(params: {
+  env: NodeJS.ProcessEnv;
+  before: Record<string, string | undefined>;
+  preservedKeys: ReadonlySet<string>;
+}): void {
+  const keys = new Set([...Object.keys(params.before), ...Object.keys(params.env)]);
+  for (const key of keys) {
+    if (params.preservedKeys.has(key.toUpperCase())) {
+      continue;
+    }
+    const previous = params.before[key];
+    if (previous === undefined) {
+      delete params.env[key];
+    } else {
+      params.env[key] = previous;
+    }
+  }
+}
+
+function resolveRelativeSelectorValue(value: string, baseDir: string): string {
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed === "~" ||
+    trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\") ||
+    path.isAbsolute(trimmed)
+  ) {
+    return value;
+  }
+  return path.resolve(baseDir, trimmed);
+}
+
+function resolveRelativeSelectorPaths(env: NodeJS.ProcessEnv, baseDir?: string): void {
+  if (!baseDir) {
+    return;
+  }
+  for (const key of ["HOME", "OPENCLAW_HOME", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"]) {
+    const raw = env[key];
+    if (typeof raw === "string" && raw.trim()) {
+      env[key] = resolveRelativeSelectorValue(raw, baseDir);
+    }
+  }
+  const includeRoots = env.OPENCLAW_INCLUDE_ROOTS;
+  if (typeof includeRoots === "string" && includeRoots.trim()) {
+    env.OPENCLAW_INCLUDE_ROOTS = includeRoots
+      .split(path.delimiter)
+      .map((entry) => (entry.trim() ? resolveRelativeSelectorValue(entry, baseDir) : entry))
+      .join(path.delimiter);
+  }
+}
+
+async function readResolvedConfigForComparison(
+  configPath: string,
+  env: NodeJS.ProcessEnv,
+): Promise<OpenClawConfig | undefined> {
+  const rawConfig = await fsPromises.readFile(configPath, "utf8").catch(() => null);
+  if (!rawConfig) {
+    return undefined;
+  }
+  try {
+    const parsedConfig = JSON5.parse(rawConfig);
+    const resolvedIncludes = resolveConfigIncludes(parsedConfig, configPath, undefined, {
+      allowedRoots: resolveIncludeRoots(env),
+    });
+    const resolvedConfig = resolveConfigForRead(resolvedIncludes, { ...env }).resolvedConfigRaw;
+    if (!resolvedConfig || typeof resolvedConfig !== "object" || Array.isArray(resolvedConfig)) {
+      return undefined;
+    }
+    return resolvedConfig as OpenClawConfig;
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveLaunchAgentEffectiveJobEnv(
+  jobEnv: NodeJS.ProcessEnv,
+  jobWorkingDirectory?: string,
+): Promise<OpenClawConfig | undefined> {
+  const preparePass = () => {
+    resolveRelativeSelectorPaths(jobEnv, jobWorkingDirectory);
+    normalizeStateDirEnv(jobEnv);
+  };
+  return await convergeGatewaySelectedConfigEnv<OpenClawConfig | undefined>({
+    env: jobEnv,
+    preparePass,
+    loadDotEnv: async (targetSelectedByConfig) => {
+      const stateEnvPath = path.join(resolveStateDir(jobEnv), ".env");
+      const configEnvPath = path.join(resolveConfigDir(jobEnv), ".env");
+      return await loadGlobalRuntimeDotEnvFilesAsync({
+        env: jobEnv,
+        ...(targetSelectedByConfig ? { entryFilter: isConfigRuntimeEnvVarAllowed } : {}),
+        stateEnvPath,
+        ...(path.resolve(stateEnvPath) === path.resolve(configEnvPath)
+          ? {}
+          : { additionalEnvPaths: [configEnvPath] }),
+      }).catch(() => undefined);
+    },
+    readConfig: async () => {
+      const configPath = resolveConfigPath(jobEnv, resolveStateDir(jobEnv));
+      const resolvedConfig = await readResolvedConfigForComparison(configPath, jobEnv);
+      return resolvedConfig
+        ? { done: false, value: resolvedConfig }
+        : { done: true, value: undefined };
+    },
+    applyConfigEnv: (resolvedConfig) => {
+      if (resolvedConfig) {
+        applyConfigEnvVars(resolvedConfig, jobEnv);
+      }
+    },
+    restoreSupersededEnv: ({ beforePass, preservedKeys }) => {
+      restoreSupersededJobSelectionEnv({
+        env: jobEnv,
+        before: beforePass,
+        preservedKeys,
+      });
+    },
+  });
+}
+
+async function matchesLaunchAgentMaintenanceTarget(params: {
+  label: string;
+  serviceEnv: GatewayServiceEnv;
+  probe: Extract<LaunchAgentProbeResult, { state: "running" }>;
+  port?: string | number;
+}): Promise<boolean> {
+  const { label, serviceEnv, probe, port } = params;
+  const sourcePath =
+    probe.sourcePath && path.isAbsolute(probe.sourcePath) ? probe.sourcePath : undefined;
+  const inferredHome = sourcePath ? inferHomeFromLaunchAgentPlistPath(sourcePath) : undefined;
+  const plistReadEnv = inferredHome ? { ...serviceEnv, HOME: inferredHome } : serviceEnv;
+  if (
+    probe.environment === null ||
+    probe.inheritedEnvironment === null ||
+    probe.defaultEnvironment === null
+  ) {
+    return false;
+  }
+  if (sourcePath && inferredHome && serviceEnv.HOME?.trim()) {
+    const expectedPlistPath = resolveLaunchAgentPlistPath(serviceEnv);
+    if (normalizePathForCompare(expectedPlistPath) !== normalizePathForCompare(sourcePath)) {
+      return false;
+    }
+  }
+
+  const command = await readCorrespondingLaunchAgentCommandForProbe({
+    env: plistReadEnv,
+    label,
+    probe,
+  }).catch(() => undefined);
+  if (command === undefined) {
+    return false;
+  }
+  const jobArgs = command?.programArguments ?? probe.programArguments?.slice();
+  if (
+    !sourcePath &&
+    !command &&
+    !probe.environment &&
+    !probe.inheritedEnvironment &&
+    !probe.defaultEnvironment &&
+    !jobArgs?.length
+  ) {
+    return false;
+  }
+  const jobWorkingDirectory = probe.workingDirectory ?? command?.workingDirectory ?? "/";
+  const jobEnv: NodeJS.ProcessEnv = {
+    ...(inferredHome ? { HOME: inferredHome } : {}),
+    ...probe.defaultEnvironment,
+    ...probe.inheritedEnvironment,
+    ...probe.environment,
+    ...command?.environment,
+  };
+  if (!jobEnv.HOME && serviceEnv.HOME) {
+    jobEnv.HOME = serviceEnv.HOME;
+  }
+  const jobEntrypoint = jobArgs ? resolveServiceEntrypointIndex(jobArgs) : undefined;
+  if (jobArgs && jobEntrypoint !== undefined) {
+    const jobProfile = parseCliProfileArgs(["node", ...jobArgs.slice(jobEntrypoint)]);
+    if (!jobProfile.ok) {
+      return false;
+    }
+    if (jobProfile.profile) {
+      try {
+        applyCliProfileEnv({ profile: jobProfile.profile, env: jobEnv });
+      } catch {
+        return false;
+      }
+    }
+  }
+  const jobConfig = await resolveLaunchAgentEffectiveJobEnv(jobEnv, jobWorkingDirectory);
+
+  const currentStateDir = normalizePathForCompare(resolveStateDir(serviceEnv));
+  const serviceStateDir = normalizePathForCompare(resolveStateDir(jobEnv));
+  if (currentStateDir !== serviceStateDir) {
+    return false;
+  }
+
+  const currentConfigPath = normalizePathForCompare(resolveConfigPath(serviceEnv, currentStateDir));
+  const serviceConfigPath = normalizePathForCompare(resolveConfigPath(jobEnv, serviceStateDir));
+  if (currentConfigPath !== serviceConfigPath) {
+    return false;
+  }
+
+  const currentConfig =
+    (await readResolvedConfigForComparison(currentConfigPath, serviceEnv)) ?? jobConfig;
+  const currentPort =
+    (port !== undefined ? parseTcpPort(String(port)) : null) ??
+    parseTcpPortFromArgs(process.argv) ??
+    resolveGatewayPort(currentConfig, serviceEnv);
+  const servicePort = parseTcpPortFromArgs(jobArgs) ?? resolveGatewayPort(jobConfig, jobEnv);
+  if (currentPort !== servicePort) {
+    return false;
+  }
+
+  return true;
+}
+
+export async function parkCurrentLaunchAgentForMaintenance(options?: {
+  port?: string | number;
+}): Promise<boolean> {
   const serviceEnv = process.env as GatewayServiceEnv;
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(serviceEnv);
-  if (!(await isCurrentProcessInsideLaunchdService(label))) {
+  const membership = await probeCurrentProcessLaunchdService(label);
+  if (!membership.inside) {
+    return false;
+  }
+  if (
+    !membership.directPid &&
+    !(await matchesLaunchAgentMaintenanceTarget({
+      label,
+      serviceEnv,
+      probe: membership.probe,
+      port: options?.port,
+    }))
+  ) {
     return false;
   }
   const serviceTarget = `${domain}/${label}`;
