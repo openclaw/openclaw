@@ -140,6 +140,7 @@ describe.skipIf(process.platform === "win32")("bundle LSP child environment", ()
     vi.stubEnv("HOME", "/home/lsp-user");
     vi.stubEnv("LC_ALL", "C.UTF-8");
     vi.stubEnv("RUSTUP_HOME", "/opt/rustup");
+    vi.stubEnv("PYTHONPLATLIBDIR", "lib");
 
     const env = await capturedChildEnv();
 
@@ -150,6 +151,7 @@ describe.skipIf(process.platform === "win32")("bundle LSP child environment", ()
     expect(env.HOME).toBe("/home/lsp-user");
     expect(env.LC_ALL).toBe("C.UTF-8");
     expect(env.RUSTUP_HOME).toBe("/opt/rustup");
+    expect(env.PYTHONPLATLIBDIR).toBeUndefined();
   });
 
   it("still applies the server's configured env", async () => {
@@ -157,10 +159,12 @@ describe.skipIf(process.platform === "win32")("bundle LSP child environment", ()
 
     const env = await capturedChildEnv({
       LSP_LOG_LEVEL: "verbose",
+      PYTHONPLATLIBDIR: "lib64",
       OPENAI_API_KEY: "server-owned",
     });
 
     expect(env.LSP_LOG_LEVEL).toBe("verbose");
+    expect(env.PYTHONPLATLIBDIR).toBe("lib64");
     expect(env.OPENAI_API_KEY).toBe("server-owned");
   });
 

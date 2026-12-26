@@ -111,6 +111,45 @@ it("keeps offline custody through credential input, writes, order changes, and r
   });
 });
 
+it("saves an offline key for the named agent without replacing the shared key", async () => {
+  await withOpenClawTestState({ label: "models-auth-offline-agent" }, async (state) => {
+    await state.writeConfig({
+      agents: { ownership: "explicit", entries: { main: {}, work: {} } },
+      plugins: { enabled: false },
+    });
+    const profileId = "synthetic:manual";
+    await upsertAuthProfileWithLockOrThrow({
+      profileId,
+      credential: { type: "api_key", provider: "synthetic", key: "shared-key" },
+    });
+    mocks.password.mockResolvedValueOnce("work-key");
+    const ttyMock = createCliTtyMock([process.stdin]);
+    ttyMock.set(true);
+    vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
+    try {
+      const program = new Command().enablePositionalOptions();
+      registerModelsCli(program);
+      const args = [
+        "models",
+        "auth",
+        "paste-api-key",
+        "--agent",
+        "work",
+        "--provider",
+        "synthetic",
+      ];
+      await program.parseAsync(args, { from: "user" });
+      const savedKey = (id: string) =>
+        loadAuthProfileStoreWithoutExternalProfiles(state.agentDir(id)).profiles[profileId];
+      expect(savedKey("main")).toMatchObject({ key: "shared-key" });
+      expect(savedKey("work")).toMatchObject({ key: "work-key" });
+    } finally {
+      ttyMock.restore();
+    }
+  });
+});
+
 it("reports billing changes when the CLI sets or clears one agent's priority", async () => {
   await withOpenClawTestState({ label: "model-auth-order-billing-cli" }, async (state) => {
     await state.writeConfig({
