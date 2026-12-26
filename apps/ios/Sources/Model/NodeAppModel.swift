@@ -442,7 +442,7 @@ final class NodeAppModel {
         case screenRecording
     }
 
-    private var isSceneActive = false
+    private(set) var isSceneActive = false
     var isBackgrounded: Bool = false
     private let camera: any CameraServicing
     private(set) var preferredCameraFacing: OpenClawCameraFacing
@@ -598,6 +598,7 @@ final class NodeAppModel {
     var lastPublishedShareDestinations: ShareRecentDestinations?
     var shareDestinationStore: ShareDestinationStore? = ShareDestinationStore.shared
     private var gatewaySessionScope: String?
+    @ObservationIgnored private var chatSessionRoutingGatewayKey: GatewayStableIdentifier.Key?
     var gatewayAccentColorHex: String?
     private var focusedChatSessionKey: String?
     private var chatSessionPreview: ChatSessionPreview?
@@ -1065,7 +1066,10 @@ final class NodeAppModel {
     }
 
     private var chatTranscriptCacheGeneration = 0 {
-        didSet { self.invalidateChatSessionRoutingRestore() }
+        didSet {
+            self.chatSessionRoutingGatewayKey = nil
+            self.invalidateChatSessionRoutingRestore()
+        }
     }
 
     var hasSavedActiveGateway: Bool {
@@ -1181,10 +1185,18 @@ final class NodeAppModel {
               let identity,
               self.chatSessionRoutingContract == nil
         else { return }
-        self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: owner.gatewayKey.rawValue)
+        self.applyChatSessionRoutingIdentity(identity, gatewayKey: owner.gatewayKey)
+    }
+
+    private func applyChatSessionRoutingIdentity(
+        _ identity: OpenClawChatSessionRoutingIdentity,
+        gatewayKey: GatewayStableIdentifier.Key)
+    {
+        self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayKey.rawValue)
         self.gatewaySessionScope = identity.scope
         self.mainSessionBaseKey = identity.mainSessionKey
         self.gatewayDefaultAgentId = identity.defaultAgentID
+        self.chatSessionRoutingGatewayKey = gatewayKey
         self.synchronizeTalkSessionKey()
     }
 
@@ -1450,21 +1462,7 @@ final class NodeAppModel {
         guard !self.isResettingClientDatabases else { return nil }
         if let clientDatabases { return clientDatabases }
         let generation = self.chatTranscriptCacheGeneration
-        let preparation: (id: UUID, task: Task<OpenClawClientDatabases?, Never>)
-        if let pending = self.clientDatabasePreparation {
-            preparation = pending
-        } else {
-            let directoryURL = Self.chatDatabaseDirectoryURL()
-            let legacyDirectories = Self.legacyChatDatabaseDirectoryURL().map { [$0] } ?? []
-            let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
-            preparation = (UUID(), Task.detached(priority: .userInitiated) { [weak self] in
-                self?.makeClientDatabases(
-                    directoryURL: directoryURL,
-                    legacyDirectories: legacyDirectories,
-                    registeredGatewayIDs: registeredGatewayIDs)
-            })
-            self.clientDatabasePreparation = preparation
-        }
+        let preparation = self.clientDatabasePreparation ?? self.startClientDatabasePreparation()
         let databases = await preparation.task.value
         guard !self.isResettingClientDatabases, self.chatTranscriptCacheGeneration == generation else { return nil }
         guard self.clientDatabasePreparation?.id == preparation.id else { return self.clientDatabases }
@@ -1476,6 +1474,76 @@ final class NodeAppModel {
         }
         self.hasPreparedClientDatabases = true
         return databases
+    }
+
+    @discardableResult
+    private func startClientDatabasePreparation(
+        onOpen: @escaping @Sendable (OpenClawClientDatabases?) -> Void = { _ in })
+        -> (id: UUID, task: Task<OpenClawClientDatabases?, Never>)
+    {
+        let directoryURL = Self.chatDatabaseDirectoryURL()
+        let legacyDirectories = Self.legacyChatDatabaseDirectoryURL().map { [$0] } ?? []
+        let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
+        let preparation = (id: UUID(), task: Task.detached(priority: .userInitiated) { [weak self] in
+            let databases = self?.makeClientDatabases(
+                directoryURL: directoryURL,
+                legacyDirectories: legacyDirectories,
+                registeredGatewayIDs: registeredGatewayIDs)
+            onOpen(databases)
+            return databases
+        })
+        self.clientDatabasePreparation = preparation
+        return preparation
+    }
+
+    func beginChatLaunchRestore() -> ChatLaunchRestore? {
+        guard !self.isLocalGatewayFixtureEnabled, self.clientDatabases == nil,
+              self.clientDatabasePreparation == nil,
+              let gatewayID = self.chatTranscriptCacheGatewayID else { return nil }
+        let restore = ChatLaunchRestore()
+        let selectedAgentID = self.selectedAgentId
+        self.startClientDatabasePreparation { databases in
+            restore.finish(databases.map { databases in
+                let snapshot = databases.chatLaunchSnapshot(gatewayID: gatewayID) { routing in
+                    Self.launchTarget(routing: routing, selectedAgentID: selectedAgentID)
+                }
+                let portraits = (snapshot?.agents ?? []).reduce(into: [String: UIImage]()) { images, agent in
+                    images[agent.agentID] = agent.avatar.flatMap(AgentIdentityPresentation.image(data:))
+                }
+                return .init(databases: databases, snapshot: snapshot, portraits: portraits)
+            })
+        }
+        return restore
+    }
+
+    func finishChatLaunchRestore(_ restore: ChatLaunchRestore, within limit: DispatchTimeInterval) {
+        guard let result = restore.wait(within: limit), self.clientDatabases == nil else { return }
+        self.clientDatabasePreparation = nil
+        self.clientDatabases = result.databases
+        self.hasPreparedClientDatabases = true
+        guard let snapshot = result.snapshot, self.makeChatOfflineStore() != nil,
+              GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, snapshot.gatewayID),
+              let gatewayKey = GatewayStableIdentifier.key(snapshot.gatewayID) else { return }
+        self.cachedAgentIdentitiesMemo = IOSCachedAgentIdentities(
+            ownerID: self.chatViewModelOwnerID, agents: snapshot.agents, images: result.portraits)
+        self.applyChatSessionRoutingIdentity(snapshot.routing, gatewayKey: gatewayKey)
+        let target = OpenClawChatLaunchSnapshot.Target(
+            sessionKey: self.chatSessionKey, agentID: self.chatDeliveryAgentId)
+        guard target == snapshot.target else { return }
+        self.chatPresentation.sync(appModel: self, restoring: snapshot.transcript)
+    }
+
+    private nonisolated static func launchTarget(
+        routing: OpenClawChatSessionRoutingIdentity,
+        selectedAgentID: String?) -> OpenClawChatLaunchSnapshot.Target
+    {
+        let sessionKey = self.mainSessionKey(
+            baseKey: routing.mainSessionKey,
+            selectedAgentID: selectedAgentID,
+            defaultAgentID: routing.defaultAgentID)
+        let agentID = OpenClawChatSessionKey.agentID(from: sessionKey) ??
+            self.trimmedOrNil(selectedAgentID) ?? self.trimmedOrNil(routing.defaultAgentID)
+        return .init(sessionKey: sessionKey, agentID: agentID?.lowercased())
     }
 
     private nonisolated func makeClientDatabases(
@@ -2252,6 +2320,7 @@ final class NodeAppModel {
             self.gatewayDefaultAgentId = decoded.defaultid
             self.gatewayAgents = decoded.agents
             self.gatewaySessionScope = decoded.scope.value as? String
+            self.chatSessionRoutingGatewayKey = GatewayStableIdentifier.key(sourceGatewayID)
             self.applyMainSessionKey(decoded.mainkey)
 
             self.retireSelectedAgentIfRemoved(from: decoded.agents)
@@ -3780,9 +3849,20 @@ extension NodeAppModel {
 
 extension NodeAppModel {
     var mainSessionKey: String {
-        let base = SessionKey.normalizeMainKey(self.mainSessionBaseKey)
-        let agentId = (selectedAgentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaultId = (gatewayDefaultAgentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        Self.mainSessionKey(
+            baseKey: self.mainSessionBaseKey,
+            selectedAgentID: self.selectedAgentId,
+            defaultAgentID: self.gatewayDefaultAgentId)
+    }
+
+    nonisolated static func mainSessionKey(
+        baseKey: String,
+        selectedAgentID: String?,
+        defaultAgentID: String?) -> String
+    {
+        let base = SessionKey.normalizeMainKey(baseKey)
+        let agentId = (selectedAgentID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultId = (defaultAgentID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if agentId.isEmpty || (!defaultId.isEmpty && agentId == defaultId) { return base }
         return SessionKey.makeAgentSessionKey(agentId: agentId, baseKey: base)
     }
@@ -4338,10 +4418,15 @@ extension NodeAppModel {
         self.operatorEventTask?.cancel()
         self.operatorEventTask = nil
         LiveActivityManager.shared.endActivity(reason: "new_gateway_connect")
-        self.mainSessionBaseKey = "main"
-        self.gatewaySessionScope = nil
+        if self.chatSessionRoutingContract == nil ||
+            self.chatSessionRoutingGatewayKey != GatewayStableIdentifier.key(stableID)
+        {
+            self.mainSessionBaseKey = "main"
+            self.gatewaySessionScope = nil
+            self.gatewayDefaultAgentId = nil
+            self.chatSessionRoutingGatewayKey = nil
+        }
         self.gatewayAccentColorHex = nil
-        self.gatewayDefaultAgentId = nil
         self.gatewayAgents = []
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
         // Session keys are gateway-owned: transport reconnects keep the active chat,
@@ -5788,6 +5873,7 @@ extension NodeAppModel {
     private func configureLocalGatewayFixtureSession(_ fixture: LocalChatFixture) {
         self.mainSessionBaseKey = "main"
         self.gatewaySessionScope = "per-sender"
+        self.chatSessionRoutingGatewayKey = nil
         self.gatewayAccentColorHex = nil
         self.selectedAgentId = nil
         self.gatewayDefaultAgentId = fixture.defaultAgentID
