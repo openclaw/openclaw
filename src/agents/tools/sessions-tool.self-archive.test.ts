@@ -382,7 +382,7 @@ describe("sessions tool self-reset", () => {
   ] as const)("hands the message to the fresh session, answering in %s", async (_, turn, route) => {
     const session = await createArchiveSession("reset-message");
     const { sessionKey } = session;
-    const requesterOrigin = { messageProvider: "telegram", senderId: "42" };
+    const requesterOrigin = { sessionKey, messageProvider: "telegram", senderId: "42" };
     const caller = { agentId: "main", sessionKey, requesterOrigin };
     const continuation = inProcessGateway.runWithGatewayToolContinuationContext;
     vi.spyOn(inProcessGateway, "runWithGatewayToolContinuationContext").mockImplementation(
