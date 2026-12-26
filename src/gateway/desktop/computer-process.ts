@@ -12,6 +12,7 @@ import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { ManagedRun, RunExit } from "../../process/supervisor/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createPendingRequestRegistry } from "../../shared/pending-request-registry.js";
+import type { PreparedComputerLaunch } from "./computer-launch.js";
 import { DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS } from "./computer-process-timeout.js";
 import {
   ComputerHostFinalizationError,
@@ -55,6 +56,7 @@ export function startComputerHostProcess(params: {
   env: NodeJS.ProcessEnv;
   pluginIds: string[];
   native?: boolean;
+  onLoginBound?(check: NonNullable<PreparedComputerLaunch["assertLogin"]>): void;
   check?: { signal: AbortSignal; update(message: string): void };
   assertCurrent(): void;
 }) {
@@ -251,6 +253,9 @@ export function startComputerHostProcess(params: {
           const { prepareNativeComputerLaunch } = await import("./native-computer-launch.js");
           const prepared = await prepareNativeComputerLaunch(command, signal);
           cleanupLaunch = prepared.cleanup;
+          if (prepared.assertLogin) {
+            params.onLoginBound?.(prepared.assertLogin);
+          }
           command = { argv: prepared.argv, env: prepared.env };
         }
         assertActive();

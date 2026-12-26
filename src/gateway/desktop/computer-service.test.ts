@@ -409,6 +409,39 @@ describe("Gateway computer service", () => {
     f.config.desktop = { computer: logicalId };
   }
 
+  it.each(["screen.snapshot", "computer.act", "status"])(
+    "retires a lost login before reusing a prepared worker for %s",
+    async (operation) => {
+      selectInteractive();
+      using capture = vi
+        .spyOn(consent, "captureComputerConsent")
+        .mockResolvedValue(async () => true);
+      const login = vi.fn(async () => {});
+      const start = startHost.getMockImplementation()!;
+      startHost.mockImplementationOnce((options) => {
+        options.onLoginBound?.(login);
+        return start(options);
+      });
+      await f.service.status();
+      await f.invoke();
+      login.mockRejectedValueOnce(new Error("login lost"));
+      if (operation === "status") {
+        expect(await f.service.status()).toMatchObject({ available: false, error: "login lost" });
+      } else {
+        const request =
+          operation === "screen.snapshot" ? f.request({ idempotencyKey: "next" }) : f.click("next");
+        await expect(f.service.invoke(request)).rejects.toThrow("login lost");
+      }
+      f.calls({ start: 1, snapshot: 1, act: 0 });
+      expect(f.children[0]!.close).toHaveBeenCalledOnce();
+      expect((await f.service.status()).computerUse?.provider.generation).toBe("generation-2");
+      expect(capture).toHaveBeenCalledTimes(2);
+      await expect(f.invoke({ generation: "generation-1" })).rejects.toThrow(
+        "COMPUTER_STALE_OBSERVATION",
+      );
+    },
+  );
+
   it.each(["ordered", "inverted"])(
     "dispatches overlapping approved clicks in admission order: %s",
     async (mode) => {

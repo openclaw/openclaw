@@ -51,6 +51,7 @@ type HostRuntime = {
   provider: PluginNodeHostCommandRegistration;
   desktopTarget: ReturnType<typeof resolveGatewayComputerTarget>;
   consentCurrent?: () => Promise<boolean>;
+  assertLogin?: (signal?: AbortSignal) => Promise<void>;
   prepared: Promise<ComputerUseCapabilityDescriptor>;
   computerUse?: ComputerUseCapabilityDescriptor;
   process?: ComputerHostProcess;
@@ -197,10 +198,21 @@ export function createGatewayComputerService(options: {
       log.warn(error.message);
     }
   };
-  const checkRuntimeConsent = async (runtime: HostRuntime, waitForCleanup = true) => {
+  const checkRuntimeAccess = async (
+    runtime: HostRuntime,
+    waitForCleanup = true,
+    signal?: AbortSignal,
+  ) => {
     try {
       await requireConsent(runtime.consentCurrent);
+      if (runtime.assertLogin) {
+        signal?.throwIfAborted();
+        await runtime.assertLogin(signal);
+      }
     } catch (error) {
+      if (signal?.aborted && error === signal.reason) {
+        throw error;
+      }
       if (waitForCleanup) {
         await retireForShutdown(runtime);
       } else {
@@ -281,6 +293,9 @@ export function createGatewayComputerService(options: {
         env,
         pluginIds: [provider.pluginId],
         native: interactive,
+        onLoginBound: (check) => {
+          runtime.assertLogin = check;
+        },
         assertCurrent: () => assertRuntime(runtime),
       });
       const computerUse = await runtime.process.ready;
@@ -396,7 +411,7 @@ export function createGatewayComputerService(options: {
         const runtime = probe ? await prepare() : current;
         if (runtime) {
           if (runtime.consentCurrent && runtime.computerUse) {
-            await checkRuntimeConsent(runtime, probe);
+            await checkRuntimeAccess(runtime, probe);
           }
           assertRuntime(runtime);
           if (runtime.computerUse) {
@@ -576,7 +591,11 @@ export function createGatewayComputerService(options: {
           task: async () => {
             timeoutSignal?.throwIfAborted();
             assertCurrent();
-            await checkRuntimeConsent(runtime);
+            const signal =
+              request.signal && timeoutSignal
+                ? AbortSignal.any([request.signal, timeoutSignal])
+                : (request.signal ?? timeoutSignal);
+            await checkRuntimeAccess(runtime, true, signal);
             assertCurrent();
             timeoutSignal?.throwIfAborted();
             const remaining = Math.ceil(remainingMonotonicMs(deadline));

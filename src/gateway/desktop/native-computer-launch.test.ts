@@ -100,6 +100,34 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
     );
   });
 
+  it("rechecks only the bound login and seat before reuse", async () => {
+    const { seat, replies, query } = fixture();
+    const { assertLogin } = await prepareNativeComputerLaunch(launch);
+    query.mockClear();
+    await assertLogin!();
+    expect(query.mock.calls.map(([, args]) => args.slice(0, 2))).toEqual([
+      ["show-session", "c1"],
+      ["show-seat", "seat0"],
+    ]);
+    for (const change of [
+      { LockedHint: "yes" },
+      { Active: "no" },
+      { User: "1002" },
+      { Display: ":4" },
+      { Type: "wayland" },
+    ]) {
+      const original = { ...seat };
+      Object.assign(seat, change);
+      await expect(assertLogin!()).rejects.toThrow("COMPUTER_DRIVER_UNAVAILABLE");
+      Object.assign(seat, original);
+    }
+    replies.ActiveSession = "c2";
+    await expect(assertLogin!()).rejects.toThrow("COMPUTER_DRIVER_UNAVAILABLE");
+    replies.ActiveSession = "c1";
+    query.mockRejectedValueOnce(new Error("loginctl unavailable"));
+    await expect(assertLogin!()).rejects.toThrow("COMPUTER_DRIVER_UNAVAILABLE");
+  });
+
   it("uses the display socket for Xorg screen zero without rewriting DISPLAY", async () => {
     const { seat, query } = fixture();
     seat.Display = ":3.0";

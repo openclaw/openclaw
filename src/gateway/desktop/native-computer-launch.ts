@@ -69,7 +69,7 @@ async function nativeReadinessWindowEnv(
   };
 }
 
-async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
+async function linuxLogin(signal?: AbortSignal, boundId?: string) {
   const uid = process.getuid?.();
   const runtime = `/run/user/${uid}`;
   const bus = { XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: `unix:path=${runtime}/bus` };
@@ -90,7 +90,9 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
   };
   const login =
     "Sign in locally on the Gateway computer as the Gateway user, unlock the desktop and retry.";
-  const id = await query("loginctl", "show-seat", "seat0", "-p", "ActiveSession", "--value");
+  const activeSession = () =>
+    query("loginctl", "show-seat", "seat0", "-p", "ActiveSession", "--value");
+  const id = boundId ?? (await activeSession());
   if (id === undefined) {
     unavailable(
       "Cannot query the local seat. Check systemd-logind and loginctl on the Gateway computer, then retry.",
@@ -124,7 +126,12 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
   ) {
     unavailable(login);
   }
-  const desktop: NodeJS.ProcessEnv = {
+  return { id, bus, query, login, activeSession, session };
+}
+
+async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
+  const { id, bus, query, login, activeSession, session } = await linuxLogin(signal);
+  const desktop: NodeJS.ProcessEnv & { XDG_SESSION_ID: string } = {
     ...resolveDiagnosticProcessEnv(env),
     ...computerWorkerProfileEnv(env),
     GDK_BACKEND: "x11",
@@ -186,7 +193,7 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
   } else {
     unavailable(login);
   }
-  if ((await query("loginctl", "show-seat", "seat0", "-p", "ActiveSession", "--value")) !== id) {
+  if ((await activeSession()) !== id) {
     unavailable(login);
   }
   signal?.throwIfAborted();
@@ -200,7 +207,22 @@ export async function prepareNativeComputerLaunch(
   signal?.throwIfAborted();
   if (process.platform === "linux") {
     const env = await linuxDesktop(launch.env, signal);
-    return { argv: [...launch.argv, `--desktop-login=${env.XDG_SESSION_ID}`], env };
+    const id = env.XDG_SESSION_ID;
+    const display = env.DISPLAY;
+    return {
+      argv: [...launch.argv, `--desktop-login=${id}`],
+      env,
+      async assertLogin(operationSignal) {
+        const { activeSession, session, login } = await linuxLogin(operationSignal, id);
+        if (
+          session.Type !== "x11" ||
+          session.Display !== display ||
+          (await activeSession()) !== id
+        ) {
+          unavailable(login);
+        }
+      },
+    };
   }
   if (process.platform === "win32") {
     return prepareWindowsComputerLaunch(launch, signal);
