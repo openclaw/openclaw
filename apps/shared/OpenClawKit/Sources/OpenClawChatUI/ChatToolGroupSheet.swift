@@ -477,6 +477,9 @@ struct ToolSheetStep {
             return timedOut ? String(localized: "Approval expired") : String(localized: "Denied")
         }
         if timedOut { return String(localized: "Timed out") }
+        if self.isCommand, !self.item.isPending, details?["status"]?.stringValue == "running" {
+            return String(localized: "In background")
+        }
         if self.item.isError, let code = self.item.exitCode, code != 0 {
             return String(format: String(localized: "Exit %lld"), Int64(code))
         }

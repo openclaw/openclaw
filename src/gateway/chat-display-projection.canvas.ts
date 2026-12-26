@@ -63,6 +63,9 @@ export function projectToolResultDetails(
     }
     projected.status = record.status;
   }
+  if (typeof name === "string" && isExecLikeToolName(name) && record.status === "running") {
+    projected.status = record.status;
+  }
   if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {
     projected.browserDownload = true;
   }

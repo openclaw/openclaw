@@ -4432,6 +4432,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatToolGroupSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.8f1e0dcee56373d4","source":"Denied"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatToolGroupSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d800fa5d7ab06b98","source":"Done"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatToolGroupSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.c1631bb84fe68ae4","source":"Exit %lld"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatToolGroupSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.edf1073423988692","source":"In background"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatToolGroupSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d9674797c75e7828","source":"Running"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatToolGroupSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.b0a904004047cdee","source":"Subagent"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatToolGroupSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.183c99683fa35870","source":"Timed out"},

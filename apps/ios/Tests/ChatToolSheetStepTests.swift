@@ -105,6 +105,20 @@ struct ChatToolSheetStepTests {
         #expect(step.duration(now: .now) == nil)
     }
 
+    @Test func `a command left running in the background is not done`() {
+        let item = ChatToolActivityItem(
+            id: "exec",
+            name: "exec",
+            arguments: Self.json(["command": "pnpm dev"]),
+            details: Self.json(["status": "running"]),
+            resultText: "Command still running",
+            state: .finished,
+            liveDiffStat: nil)
+        let step = Self.step(item)
+        #expect(step.status == "In background")
+        #expect(!step.isLive && !step.isFailure)
+    }
+
     @Test func `a file step keeps the path its title leaves out`() {
         let item = ChatToolActivityItem(
             id: "read",
