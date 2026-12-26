@@ -172,6 +172,9 @@ function describeLegacySessionOutcome(outcome: LegacyMainSessionMigrationOutcome
   const claims = (outcome.sourceKeys ?? []).map(
     (key, index) => `${outcome.paths?.[index] ?? outcome.paths?.[0] ?? "session store"}#${key}`,
   );
+  if (outcome.formerStore) {
+    return `former agent history was left as it is (${outcome.detail ?? outcome.kind}): ${outcome.paths?.join(", ") ?? "unknown"}. Keep the original and use another agent id while it remains`;
+  }
   switch (outcome.kind) {
     case "divergent-aliases":
     case "divergent-canonical":
@@ -217,9 +220,11 @@ async function evaluateMainCreationGate(
   const blocked = migration.armed ? !migration.ledgerComplete : !provenClean;
   if (blocked) {
     const details = migration.outcomes.map(describeLegacySessionOutcome).join("; ");
+    const onlyFormer =
+      migration.outcomes.length > 0 && migration.outcomes.every((outcome) => outcome.formerStore);
     return createError(
       "legacy-session-migration-required",
-      `Cannot create agent "main": ${details}. Run openclaw doctor --fix, then retry.`,
+      `Cannot create agent "main": ${details}.${onlyFormer ? "" : " Run openclaw doctor --fix, then retry."}`,
       agentId,
     );
   }

@@ -149,6 +149,19 @@ restore also refuse a `session-sqlite-import-archive` directory that you moved
 behind a symlink. There is no automatic recovery for that case; leave the files
 unchanged and ask for help.
 
+### Former agent stores
+
+`former_store_deferred` means that a `sessions.json` index, or its archived copy,
+sits next to a database that now belongs to another agent, usually after that
+agent's folder changed. Doctor does not import or recover it, so another agent's
+history is never mixed in. Keep the files unchanged; nothing else is damaged and
+normal use does not need them. `dry-run`, `validate`, and `recover` exit non-zero
+while the files are present.
+
+`openclaw doctor --fix` repairs the database itself in place. During an update,
+Doctor skips this database's session-entry repairs and leaves them to the next
+`openclaw doctor --fix`. Other database migrations still apply to it.
+
 ### Import staging and validation
 
 Importing large histories needs disk space for the original files, a temporary

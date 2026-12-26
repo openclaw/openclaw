@@ -1,17 +1,22 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Compilable } from "kysely";
+import { note } from "../../packages/terminal-core/src/note.js";
 import { listSessionEntryKeysReadOnly } from "../config/sessions/session-accessor.js";
 import { publishSessionEntryCacheInvalidation } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { attachSessionEntrySnapshots } from "../config/sessions/session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "../config/sessions/session-entry-snapshots.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
+  sqliteStringSet,
   iterateSqliteQuerySync,
 } from "../infra/kysely-sync.js";
 import {
   listExistingAgentDatabaseTargets,
+  listFormerAgentDatabaseTargets,
+  listUnconfirmedFormerDatabaseTargets,
   resolveTargetSqliteOptions,
   type ExistingAgentDatabaseTarget,
 } from "../infra/session-sqlite-migration-readers.js";
@@ -92,12 +97,14 @@ export async function repairReservedIncognitoSessionKeys(params: {
 }): Promise<ReservedIncognitoKeyRepairReport> {
   const signal = resolveSqliteInspectionSignal();
   signal?.throwIfAborted();
-  const targets = (params.targets ?? listExistingAgentDatabaseTargets(params.cfg, params.env)).map(
-    (target) => ({
-      target,
-      databaseOptions: resolveTargetSqliteOptions(target, params.env),
-    }),
+  const withOptions = (target: ExistingAgentDatabaseTarget) => ({
+    target,
+    databaseOptions: resolveTargetSqliteOptions(target, params.env),
+  });
+  const current = (params.targets ?? listExistingAgentDatabaseTargets(params.cfg, params.env)).map(
+    withOptions,
   );
+  const former = listFormerAgentDatabaseTargets(params.cfg, params.env).map(withOptions);
   const sharedState = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
     (database) => readReservedIncognitoKeyRepairState(database.db),
     { env: params.env },
@@ -106,26 +113,47 @@ export async function repairReservedIncognitoSessionKeys(params: {
   const occupiedKeys = sharedState?.occupiedKeys ?? new Set<string>();
   let hasPostgresAgent = agentEngineInput() !== undefined;
   let inspectionFailed = false;
-  for (const { target, databaseOptions } of targets) {
-    const operation = await runDoctorAgentDatabaseOperationAsync({
-      agentId: target.agentId,
-      path: target.sqlitePath,
-      run: async () => {
-        await prepareArtifactPreservingSqliteRead(target.sqlitePath, signal);
-        return withOpenClawAgentDatabaseReadOnly((database) => {
-          hasPostgresAgent ||= isPostgresSqlConnection(database.db);
-          return collectOccupiedSessionKeys(database.db);
-        }, databaseOptions);
-      },
-    });
-    signal?.throwIfAborted();
-    if (!operation.ok) {
-      inspectionFailed = true;
-    } else if (operation.value.found) {
-      for (const key of operation.value.value) {
-        occupiedKeys.add(key);
+  const blockedPaths: string[] = [];
+  const inspect = async (targets: typeof current) => {
+    for (const { target, databaseOptions } of targets) {
+      const operation = await runDoctorAgentDatabaseOperationAsync({
+        agentId: target.agentId,
+        path: target.sqlitePath,
+        run: async () => {
+          await prepareArtifactPreservingSqliteRead(target.sqlitePath, signal);
+          return withOpenClawAgentDatabaseReadOnly((database) => {
+            hasPostgresAgent ||= isPostgresSqlConnection(database.db);
+            return {
+              keys: collectOccupiedSessionKeys(database.db),
+              blocked: holdsRenameDestination(database.db, journalRenames),
+            };
+          }, databaseOptions);
+        },
+      });
+      signal?.throwIfAborted();
+      if (!operation.ok) {
+        inspectionFailed = true;
+      } else if (operation.value.found) {
+        if (operation.value.value.blocked) {
+          blockedPaths.push(target.sqlitePath);
+        }
+        for (const key of operation.value.value.keys) {
+          occupiedKeys.add(key);
+        }
       }
     }
+  };
+  await inspect(current);
+  let includeFormer =
+    !isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS) ||
+    journalRenames.length > 0 ||
+    [...occupiedKeys].some(isIncognitoSessionKey);
+  for (const { databaseOptions } of includeFormer ? [] : former) {
+    includeFormer ||= holdsReservedSessionRow(databaseOptions);
+  }
+  const targets = includeFormer ? [...current, ...former] : current;
+  if (includeFormer) {
+    await inspect(former);
   }
   const reservedKeys = new Set([...occupiedKeys].filter(isIncognitoSessionKey));
   const pendingKeys = new Set(reservedKeys);
@@ -145,6 +173,30 @@ export async function repairReservedIncognitoSessionKeys(params: {
   }
   if (reservedKeys.size === 0 && journalRenames.length === 0) {
     return { found: 0, repaired: 0 };
+  }
+
+  for (const { agentId, sqlitePath } of listUnconfirmedFormerDatabaseTargets(
+    params.cfg,
+    params.env,
+  )) {
+    try {
+      const read = withOpenClawAgentDatabaseReadOnly(
+        (database) => collectOccupiedSessionKeys(database.db),
+        { agentId, env: params.env, path: sqlitePath },
+      );
+      if (read.found && [...pendingKeys].some((key) => read.value.has(key))) {
+        blockedPaths.push(sqlitePath);
+      }
+    } catch {
+      blockedPaths.push(sqlitePath);
+    }
+  }
+  if (blockedPaths.length > 0) {
+    note(
+      `Did not rename reserved session keys or their references. These databases cannot take part: ${blockedPaths.join(", ")}. Nothing was changed.`,
+      "Doctor warnings",
+    );
+    return { found: pendingKeys.size, repaired: 0 };
   }
 
   for (const rename of journalRenames) {
@@ -212,6 +264,49 @@ export async function repairReservedIncognitoSessionKeys(params: {
     { operationLabel: "doctor.complete-reserved-incognito-session-keys" },
   );
   return { found: pendingKeys.size, repaired: renames.length };
+}
+
+function holdsReservedSessionRow(
+  databaseOptions: ReturnType<typeof resolveTargetSqliteOptions>,
+): boolean {
+  try {
+    const read = withOpenClawAgentDatabaseReadOnly(
+      (database) =>
+        executeSqliteQuerySync(
+          database.db,
+          getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+            .selectFrom("session_nodes")
+            .select("session_key")
+            .where("session_key", "like", "%incognito%"),
+        ).rows.some((row) => isIncognitoSessionKey(row.session_key)),
+      databaseOptions,
+    );
+    return read.found && read.value;
+  } catch {
+    return true;
+  }
+}
+
+function holdsRenameDestination(
+  database: EngineConnection,
+  renames: readonly ReservedKeyRename[],
+): boolean {
+  if (renames.length === 0) {
+    return false;
+  }
+  const rows = executeSqliteQuerySync(
+    database,
+    getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database)
+      .selectFrom("session_nodes")
+      .select("session_key")
+      .where(
+        "session_key",
+        "in",
+        sqliteStringSet(renames.flatMap((rename) => [rename.from, rename.to])),
+      ),
+  ).rows;
+  const held = new Set(rows.map((row) => row.session_key));
+  return renames.some((rename) => held.has(rename.from) && held.has(rename.to));
 }
 
 function planReservedIncognitoKeyRenames(

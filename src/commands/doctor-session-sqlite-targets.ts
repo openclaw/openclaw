@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
+import { note } from "../../packages/terminal-core/src/note.js";
 import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { loadConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
+import { createDatabaseFolderOwnerResolver } from "../config/sessions/session-database-folder-owner.js";
 import { selectSessionStoreMaintenanceTargets } from "../config/sessions/targets-maintenance.js";
 import {
   resolveAgentSessionStoreTargetsSync,
@@ -14,6 +16,7 @@ import {
   type SessionStoreTarget as ResolvedSessionStoreTarget,
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { isPathInside } from "../infra/path-guards.js";
 import {
   canonicalMigrationFilePath,
@@ -29,11 +32,15 @@ import {
 } from "../infra/sqlite-files.js";
 import {
   LEGACY_IMPLICIT_AGENT_ID,
+  normalizeAgentId,
   normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
 } from "../routing/session-key.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import type { HistoricalArchiveSources } from "./doctor-session-sqlite-discovery.js";
+import {
+  collectHistoricalArchiveSources,
+  type HistoricalArchiveSources,
+} from "./doctor-session-sqlite-discovery.js";
 import type {
   DoctorSessionSqliteMode,
   DoctorSessionSqliteOptions,
@@ -73,7 +80,9 @@ export async function prepareDoctorSessionSqliteTargets(
       cfg: params.cfg,
       env: params.env,
       authority: params.authority,
-      targets: projectExistingAgentDatabaseTargets(targets, params.env, params.cfg),
+      targets: projectExistingAgentDatabaseTargets(targets, params.env, params.cfg, {
+        includeFormerOwners: !isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS),
+      }),
       deferSchemaRepair: params.mode === "import",
       integrityCheck: params.mode === "import" ? params.integrityCheck : "full",
     });
@@ -82,6 +91,41 @@ export async function prepareDoctorSessionSqliteTargets(
     await repairEntryStates(resolved.targets);
   }
   return { ...resolved, repairEntryStates };
+}
+
+export function deferFormerStoreImports(
+  targets: SessionStoreTarget[],
+  params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv; mode: DoctorSessionSqliteMode },
+): { targets: SessionStoreTarget[]; deferred: SessionStoreTarget[] } {
+  const deferred: SessionStoreTarget[] = [];
+  if (!["import", "dry-run", "validate", "recover"].includes(params.mode)) {
+    return { targets, deferred };
+  }
+  const resolveFolderOwner = createDatabaseFolderOwnerResolver(params.cfg, params.env);
+  let historical: HistoricalArchiveSources | undefined;
+  const kept = targets.filter((target) => {
+    if (target.storePath.endsWith(".sqlite")) {
+      return true;
+    }
+    const folderAgentId = normalizeAgentId(target.agentId);
+    const owner = resolveFolderOwner(folderAgentId, resolveTargetSqlitePath(target, params.env));
+    if (owner.confirmed && owner.agentId === folderAgentId) {
+      return true;
+    }
+    historical ??= collectHistoricalArchiveSources(params).sources;
+    if (
+      filterLegacySessionStoreTargets([target], "import", historical, new Set()).length > 0 ||
+      historical.get(canonicalMigrationFilePath(target.storePath))?.stores.length
+    ) {
+      deferred.push(target);
+      note(
+        `Did not import or recover ${target.storePath}: its database belongs to another agent. The file is unchanged.`,
+        "Doctor warnings",
+      );
+    }
+    return false;
+  });
+  return { targets: kept, deferred };
 }
 
 export function assertDoctorSessionSqliteTargetsNotAliased(

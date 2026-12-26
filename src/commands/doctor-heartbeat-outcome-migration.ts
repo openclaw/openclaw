@@ -22,11 +22,12 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
   listExistingAgentDatabaseTargets,
+  listFormerAgentDatabaseTargets,
   resolveTargetSqliteOptions,
   type ExistingAgentDatabaseTarget,
 } from "../infra/session-sqlite-migration-readers.js";
 import { prepareArtifactPreservingSqliteRead } from "../infra/sqlite-snapshot-source.js";
-import { parseAgentSessionKey } from "../routing/session-key.js";
+import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
@@ -92,7 +93,10 @@ export async function migrateHeartbeatOutcomes(
 }
 
 async function importHeartbeatOutcomes(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
-  for (const target of listExistingAgentDatabaseTargets(cfg, env)) {
+  const formerPaths = new Set(
+    listFormerAgentDatabaseTargets(cfg, env).map((target) => target.sqlitePath),
+  );
+  for (const target of listExistingAgentDatabaseTargets(cfg, env, { includeFormerOwners: true })) {
     const read = await readPendingHeartbeatOutcomes(target, env);
     if (!read.found) {
       continue;
@@ -107,6 +111,17 @@ async function importHeartbeatOutcomes(cfg: OpenClawConfig, env: NodeJS.ProcessE
           `Unknown pending heartbeat outcome for ${row.session_key}; preserve the database and inspect it before cutover.`,
         );
       }
+      const keyAgentId = parseAgentSessionKey(row.session_key)?.agentId;
+      if (
+        formerPaths.has(target.sqlitePath) &&
+        ((keyAgentId && keyAgentId !== target.agentId) || isIncognitoSessionKey(row.session_key))
+      ) {
+        note(
+          `Kept the pending heartbeat outcome for ${row.session_key} in ${target.sqlitePath}; its session cannot be changed in a former database. Keep the file.`,
+          "Doctor warnings",
+        );
+        continue;
+      }
       const scope = {
         agentId: resolveSqliteAgentId({
           scopedAgentId: parseAgentSessionKey(row.session_key)?.agentId ?? target.agentId,
@@ -117,7 +132,22 @@ async function importHeartbeatOutcomes(cfg: OpenClawConfig, env: NodeJS.ProcessE
         env,
         sessionKey: row.session_key,
       };
-      const entry = await readSessionEntryReadOnlyInWorker(scope);
+      let entry: Awaited<ReturnType<typeof readSessionEntryReadOnlyInWorker>>;
+      try {
+        entry = await readSessionEntryReadOnlyInWorker(scope);
+      } catch (error) {
+        if (
+          !(error instanceof SessionCanonicalKeyMigrationRequiredError) ||
+          !formerPaths.has(target.sqlitePath)
+        ) {
+          throw error;
+        }
+        note(
+          `Kept the pending heartbeat outcome for ${row.session_key} in ${target.sqlitePath}; its session key has not been canonicalized.`,
+          "Doctor warnings",
+        );
+        continue;
+      }
       if (!entry) {
         throw new Error(
           `Pending heartbeat outcome for ${row.session_key} has no current session. Restore its session before completing Doctor cutover.`,

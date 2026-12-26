@@ -93,6 +93,7 @@ import { settleDuplicateSessionSqliteArchives } from "./doctor-session-sqlite-re
 import {
   assertDoctorSessionSqliteTargetsNotAliased,
   createMigrationTargetInput,
+  deferFormerStoreImports,
   filterLegacySessionStoreTargets,
   prepareDoctorSessionSqliteTargets,
   resolveDoctorSessionSqliteConfig,
@@ -133,6 +134,20 @@ const retainedArchivePlans = new WeakMap<
   }
 >();
 
+function reportDeferredFormerStore(target: SessionStoreTarget, env: NodeJS.ProcessEnv) {
+  return createDoctorSessionSqliteTargetReport({
+    agentId: target.agentId,
+    issues: [
+      {
+        code: "former_store_deferred",
+        message: `${target.storePath} was not processed: its database belongs to another agent. Keep the files; see /cli/doctor/sqlite-maintenance#former-agent-stores.`,
+      },
+    ],
+    sqlitePath: resolveTargetSqlitePath(target, env),
+    storePath: target.storePath,
+  });
+}
+
 export async function runDoctorSessionSqlite(
   options: DoctorSessionSqliteOptions,
   authority?: DoctorSqliteMaintenanceAuthority,
@@ -158,7 +173,8 @@ export async function runDoctorSessionSqlite(
     knownTargets,
     repairEntryStates,
   } = await prepareDoctorSessionSqliteTargets({ ...options, cfg, env, authority });
-  let candidates = resolvedTargets;
+  const former = deferFormerStoreImports(resolvedTargets, { cfg, env, mode: options.mode });
+  let candidates = former.targets;
   if (options.mode === "import" && options.invocationPurpose === "startup") {
     const historical = collectHistoricalArchiveSources({ cfg, env });
     const settlingStores = new Set(
@@ -208,7 +224,7 @@ export async function runDoctorSessionSqlite(
     });
   }
   if (options.mode === "recover") {
-    return recoverDoctorSessionSqliteTargets({
+    const recovered = await recoverDoctorSessionSqliteTargets({
       env,
       targets,
       prepareTarget: (target) => repairEntryStates([target]),
@@ -253,6 +269,14 @@ export async function runDoctorSessionSqlite(
         return report;
       },
     });
+    if (former.deferred.length === 0) {
+      return recovered;
+    }
+    const merged = summarizeDoctorSessionSqliteReport("recover", [
+      ...recovered.targets,
+      ...former.deferred.map((target) => reportDeferredFormerStore(target, env)),
+    ]);
+    return { ...recovered, targets: merged.targets, totals: merged.totals };
   }
   let retainForRollback = false;
   if (options.mode === "import") {
@@ -507,6 +531,9 @@ export async function runDoctorSessionSqlite(
       activeRun.manifest.failureReports = failureReports;
     }
     writeSessionSqliteMigrationManifest(activeRun);
+  }
+  if (options.mode === "dry-run" || options.mode === "validate") {
+    reports.push(...former.deferred.map((target) => reportDeferredFormerStore(target, env)));
   }
   const report = summarizeDoctorSessionSqliteReport(options.mode, reports, activeRun);
   if (activeRun) {
