@@ -186,7 +186,9 @@ export class SteeredReplyFollower implements SteeredReplies {
       this.segmentStart = 0;
     }
     const text = typeof data.text === "string" ? data.text : (this.seenText ?? "") + delta;
-    if (this.seenText === undefined) {
+    if (data.delta === undefined) {
+      this.segmentStart = this.startOfWholeReply(text);
+    } else if (this.seenText === undefined) {
       const earlier = delta ? text.slice(0, -delta.length) : "";
       this.segmentStart = earlier.length;
       this.startedBeforeSteer =
@@ -199,6 +201,17 @@ export class SteeredReplyFollower implements SteeredReplies {
     }
     this.itemId = itemId;
     this.seenText = text;
+  }
+
+  /** The CLI ends with the whole reply, which repeats what was streamed or was never streamed. */
+  private startOfWholeReply(text: string): number {
+    const seen = (this.seenText ?? "").trimEnd();
+    if (this.openText().trim()) {
+      return text.startsWith(seen) ? this.segmentStart : 0;
+    }
+    const reply = text.trim();
+    const isRepeated = reply === this.lastReply || `\n\n${seen}`.endsWith(`\n\n${reply}`);
+    return isRepeated ? text.length : 0;
   }
 
   /** Speaks a finished reply at once, as the agent may say nothing more until background work ends. */

@@ -8,6 +8,7 @@ import {
   createClaudeParser,
   joinJsonlFrames,
 } from "../../../agents/cli-output.test-helpers.js";
+import { cliAssistantItemId } from "../../../agents/cli-runner/assistant-identity.js";
 import { createCliEventHandlers } from "../../../agents/cli-runner/execute-events.js";
 import {
   buildContext,
@@ -432,6 +433,38 @@ describe("steered realtime relay consults", () => {
       reply("All done");
       await playResponse();
       expect(results().slice(1)).toEqual(joined ? [["third", { result: "All done" }]] : []);
+    },
+  );
+
+  it.each([
+    { streamed: true, last: "Blue Pelican is the guest network", answer: true },
+    { streamed: false, last: "Blue Pelican is the guest network", answer: true },
+    { streamed: true, last: "Blue Pelican", answer: false },
+    { streamed: false, last: "Blue Pelican", answer: false },
+    { streamed: true, last: "Disk one is fine\n\nBlue Pelican", answer: false },
+  ])(
+    "speaks a last CLI reply in full unless it repeats an earlier one (%j)",
+    async ({ streamed, last, answer }) => {
+      voiceBound(false);
+      speaksEveryResult();
+      const push = streamCli();
+      if (last.startsWith("Disk")) {
+        push(claudeMessageStart("disk"), claudeTextDelta("Disk one is fine"), claudeMessageStop());
+      }
+      steer("second");
+      if (streamed) {
+        push(claudeMessageStart("first"), claudeTextDelta("Blue Pelican"), claudeMessageStop());
+      }
+      push(interimResult("Blue Pelican"));
+      expect(results()).toEqual([["second", { result: "Blue Pelican" }]]);
+      await playResponse();
+      steer("third");
+      emit("assistant", { text: last, itemId: cliAssistantItemId(runId) });
+      await end();
+      await playResponse();
+      expect(results().slice(1)).toEqual([
+        ["third", { result: answer ? last : "OpenClaw finished with no text." }],
+      ]);
     },
   );
 
