@@ -3,6 +3,7 @@ import {
   type AgentDatabaseReadCandidate,
 } from "../../infra/agent-database-readers.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
+import { prepareAuthProfileAuthorizationRefresh } from "./authorization-observation.js";
 import { getRuntimeAuthProfileStoreMutationRevisionAtDatabasePath } from "./mutation-lineage.js";
 import { readAuthProfileRowsReceipt } from "./persisted-rows-receipt.js";
 import { buildPersistedAuthProfileSecretsStore } from "./persisted.js";
@@ -120,6 +121,7 @@ export const runtimeAuthProfileRowsCache = {
         if (entry) {
           entry.rows = undefined;
         }
+        const applyAuthorization = prepareAuthProfileAuthorizationRefresh(databasePath);
         const rows = await reader.read();
         if (rows.store.status !== "unreadable" && rows.state.status !== "unreadable") {
           freezeJsonSnapshot(rows);
@@ -130,6 +132,14 @@ export const runtimeAuthProfileRowsCache = {
             rows,
             canonical: true,
           });
+          if (
+            applyAuthorization &&
+            rows.store.status === "readable" &&
+            getRuntimeAuthProfileStoreMutationRevisionAtDatabasePath(databasePath) === revision &&
+            readAuthProfileRowsReceipt(databasePath) === receipt
+          ) {
+            applyAuthorization(rows.store.raw);
+          }
         }
         return rows;
       },

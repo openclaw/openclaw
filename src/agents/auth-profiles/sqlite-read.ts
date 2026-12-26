@@ -44,7 +44,10 @@ import {
   type PersonalCatalogProfiles,
   type PersonalCatalogSelection,
 } from "../../state/user-model-accounts.js";
+import { prepareAuthProfileAuthorizationRefresh } from "./authorization-observation.js";
 import { captureAuthProfileFileIdentityAsync } from "./file-state.js";
+import { getRuntimeAuthProfileStoreMutationRevisionAtDatabasePath } from "./mutation-lineage.js";
+import { readAuthProfileRowsReceipt } from "./persisted-rows-receipt.js";
 import { mergePersistedAuthProfileState } from "./persisted.js";
 import { runtimeAuthProfileRowsCache } from "./runtime-persisted-rows.js";
 import { readAuthProfileRows } from "./sqlite-json.js";
@@ -556,6 +559,24 @@ export async function readAuthProfileSources(
     context.maintenanceScope?.assertAdmission();
     options.assertCurrent?.();
   };
+  const authorizationRefreshes =
+    !options.artifactPreserving && isMainThread
+      ? sources.flatMap((source) => {
+          const apply = prepareAuthProfileAuthorizationRefresh(source.databasePath);
+          return apply
+            ? [
+                {
+                  databasePath: source.databasePath,
+                  apply,
+                  revision: getRuntimeAuthProfileStoreMutationRevisionAtDatabasePath(
+                    source.databasePath,
+                  ),
+                  receipt: readAuthProfileRowsReceipt(source.databasePath),
+                },
+              ]
+            : [];
+        })
+      : [];
   const lent =
     options.artifactPreserving && sources.some((source) => source.kind === "shared-state")
       ? lendReusableSqliteSnapshot(context.admission.databasePath)
@@ -617,6 +638,17 @@ export async function readAuthProfileSources(
   assertCurrent();
   if (result && !rows) {
     throw new Error("Auth profile read completed without its rows");
+  }
+  for (const refresh of authorizationRefreshes) {
+    const row = rows?.get(refresh.databasePath);
+    if (
+      row?.store.status === "readable" &&
+      getRuntimeAuthProfileStoreMutationRevisionAtDatabasePath(refresh.databasePath) ===
+        refresh.revision &&
+      readAuthProfileRowsReceipt(refresh.databasePath) === refresh.receipt
+    ) {
+      refresh.apply(row.store.raw);
+    }
   }
   return rows;
 }

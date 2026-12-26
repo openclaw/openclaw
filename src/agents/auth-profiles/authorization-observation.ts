@@ -1,3 +1,4 @@
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
@@ -10,6 +11,10 @@ export type AuthProfileAuthorizationFact = {
   status: "absent" | "ready" | "pending" | "retired";
   expires?: number;
 };
+
+export function hasOAuthRefreshMaterial(refresh: unknown): boolean {
+  return typeof refresh === "string" && refresh.length > 0;
+}
 
 function projectAuthProfileAuthorization(
   raw: unknown,
@@ -43,7 +48,11 @@ function projectAuthProfileAuthorization(
       : isOAuthRefreshFence(marker)
         ? "retired"
         : "ready";
-    return { incarnation, status, ...(!credential.refresh ? { expires: credential.expires } : {}) };
+    return {
+      incarnation,
+      status,
+      ...(!hasOAuthRefreshMaterial(credential.refresh) ? { expires: credential.expires } : {}),
+    };
   }
   if (credential.type === "api_key" && (credential.key || credential.keyRef)) {
     return { incarnation, status: "ready" };
@@ -59,40 +68,118 @@ function projectAuthProfileAuthorization(
 }
 
 type Observation = { revision: object; fact?: AuthProfileAuthorizationFact; references: number };
-type Publication = { profiles: Map<string, Observation>; pending: number; uncertain: boolean };
+type Publication = {
+  profiles: Map<string, Observation>;
+  pending: number;
+  uncertain: boolean;
+  publicationRevision: object;
+  aliases: Set<string>;
+};
 const publications = new Map<string, Publication>();
+const publicationAliases = new Map<string, string>();
 function publication(databasePath: string): Publication {
   let owner = publications.get(databasePath);
   if (!owner) {
-    owner = { profiles: new Map(), pending: 0, uncertain: false };
+    owner = {
+      profiles: new Map(),
+      pending: 0,
+      uncertain: false,
+      publicationRevision: {},
+      aliases: new Set(),
+    };
     publications.set(databasePath, owner);
   }
   return owner;
 }
+function registerPublicationAlias(
+  databasePath: string,
+  aliasPath: string,
+  owner: Publication,
+): void {
+  if (aliasPath !== databasePath) {
+    owner.aliases.add(aliasPath);
+    publicationAliases.set(aliasPath, databasePath);
+  }
+}
 function prune(databasePath: string, owner: Publication): void {
   if (!owner.profiles.size && !owner.pending && !owner.uncertain) {
+    for (const alias of owner.aliases) {
+      if (publicationAliases.get(alias) === databasePath) {
+        publicationAliases.delete(alias);
+      }
+    }
     publications.delete(databasePath);
   }
 }
+export function prepareAuthProfileAuthorizationRefresh(
+  admittedDatabasePath: string,
+): ((raw: unknown) => void) | undefined {
+  if (publications.size === 0) {
+    return undefined;
+  }
+  const databasePath = publicationAliases.get(admittedDatabasePath) ?? admittedDatabasePath;
+  const owner = publications.get(databasePath);
+  if (
+    !owner ||
+    owner.pending ||
+    owner.uncertain ||
+    ![...owner.profiles.values()].some((observation) => observation.fact !== undefined)
+  ) {
+    return undefined;
+  }
+  const revision = owner.publicationRevision;
+  return (raw: unknown) => {
+    if (
+      publications.get(databasePath) !== owner ||
+      owner.pending ||
+      owner.uncertain ||
+      owner.publicationRevision !== revision
+    ) {
+      return;
+    }
+    let changed = false;
+    for (const [profileId, observation] of owner.profiles) {
+      if (observation.fact === undefined) {
+        continue;
+      }
+      const fact = projectAuthProfileAuthorization(raw, profileId);
+      if (!isDeepStrictEqual(observation.fact, fact)) {
+        observation.fact = fact;
+        changed = true;
+      }
+    }
+    if (changed) {
+      owner.publicationRevision = {};
+    }
+  };
+}
+
 export function publishAuthProfileAuthorization(inputPath: string, raw: unknown): void {
   const databasePath = resolvePathViaExistingAncestorSync(inputPath);
   const owner = publications.get(databasePath);
   if (!owner) {
     return;
   }
+  let changed = false;
   for (const [profileId, observation] of owner.profiles) {
     const fact = projectAuthProfileAuthorization(raw, profileId);
     if (!isDeepStrictEqual(observation.fact, fact)) {
       observation.fact = fact;
       observation.revision = {};
+      changed = true;
     }
+  }
+  if (changed) {
+    owner.publicationRevision = {};
   }
 }
 
 export function fenceAuthProfileAuthorizationWrite(inputPath: string) {
   const databasePath = resolvePathViaExistingAncestorSync(inputPath);
   const owner = publication(databasePath);
+  registerPublicationAlias(databasePath, path.resolve(inputPath), owner);
   owner.pending++;
+  owner.publicationRevision = {};
   for (const observation of owner.profiles.values()) {
     observation.revision = {};
   }
@@ -107,6 +194,7 @@ export function fenceAuthProfileAuthorizationWrite(inputPath: string) {
       publishAuthProfileAuthorization(databasePath, raw);
     }
     owner.pending--;
+    owner.publicationRevision = {};
     for (const observation of owner.profiles.values()) {
       observation.revision = {};
     }
@@ -117,6 +205,7 @@ export function fenceAuthProfileAuthorizationWrite(inputPath: string) {
 export function retainAuthProfileAuthorizationObservation(inputPath: string, profileId: string) {
   const databasePath = resolvePathViaExistingAncestorSync(inputPath);
   const owner = publication(databasePath);
+  registerPublicationAlias(databasePath, path.resolve(inputPath), owner);
   let observation = owner.profiles.get(profileId);
   if (!observation) {
     observation = { revision: {}, references: 0 };

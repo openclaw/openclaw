@@ -23,7 +23,11 @@ import {
   type AuthProfileAuthorization,
 } from "../../auth-profiles/authorization.js";
 import { hasRefreshableOAuthGrant } from "../../auth-profiles/credential-state.js";
-import { hasOAuthIdentity, isSafeToCopyOAuthIdentity } from "../../auth-profiles/oauth-identity.js";
+import {
+  hasOAuthIdentity,
+  isSafeToCopyOAuthIdentity,
+  isStrictSameAccountOAuthIdentity,
+} from "../../auth-profiles/oauth-identity.js";
 import { OAuthRefreshFailureError } from "../../auth-profiles/oauth-refresh-failure.js";
 import {
   getScopedSharedAuthStore,
@@ -562,10 +566,19 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
                       signal: credentialSignal,
                       assertRefreshAdmission: assertCurrent,
                       validateOAuthCredential: (credential) => {
+                        const credentialChanged =
+                          credential.access !== selected.access ||
+                          credential.expires !== selected.expires ||
+                          credential.refresh !== selected.refresh ||
+                          credential.accountId !== selected.accountId ||
+                          credential.email !== selected.email;
                         if (
                           credential.provider !== selected.provider ||
                           credential.authFlow !== selected.authFlow ||
                           !isSafeToCopyOAuthIdentity(selected, credential) ||
+                          (!selected.refresh &&
+                            credentialChanged &&
+                            !isStrictSameAccountOAuthIdentity(selected, credential)) ||
                           (!hasOAuthIdentity(selected) && credential.refresh !== selected.refresh)
                         ) {
                           throw new Error("Provider request credentials changed account identity.");

@@ -99,6 +99,44 @@ export function isSafeToCopyOAuthIdentity(
   return true;
 }
 
+export function isStrictSameAccountOAuthIdentity(
+  existing: OAuthIdentity,
+  incoming: OAuthIdentity,
+): boolean {
+  if (
+    existing.provider !== undefined &&
+    incoming.provider !== undefined &&
+    !isSafeToCopyOAuthRoutingScope(
+      { provider: existing.provider, enterpriseUrl: existing.enterpriseUrl },
+      { provider: incoming.provider, enterpriseUrl: incoming.enterpriseUrl },
+    )
+  ) {
+    return false;
+  }
+  const existingAccountId = normalizeOptionalString(existing.accountId);
+  const incomingAccountId = normalizeOptionalString(incoming.accountId);
+  const existingEmail = normalizeOptionalLowercaseString(existing.email);
+  const incomingEmail = normalizeOptionalLowercaseString(incoming.email);
+  const hasConflictingEmail =
+    existingEmail !== undefined && incomingEmail !== undefined && existingEmail !== incomingEmail;
+  if (hasOidcRegistration(existing) || hasOidcRegistration(incoming)) {
+    return (
+      existing.issuer === incoming.issuer &&
+      existing.clientId === incoming.clientId &&
+      existingAccountId !== undefined &&
+      existingAccountId === incomingAccountId &&
+      !hasConflictingEmail
+    );
+  }
+  if (existingAccountId !== undefined || incomingAccountId !== undefined) {
+    if (existingAccountId === undefined || existingAccountId !== incomingAccountId) {
+      return false;
+    }
+    return !hasConflictingEmail;
+  }
+  return existingEmail !== undefined && existingEmail === incomingEmail;
+}
+
 type OAuthMirrorDecision =
   | "mirror"
   | "keep"
