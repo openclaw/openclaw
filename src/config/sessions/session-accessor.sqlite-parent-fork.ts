@@ -347,7 +347,7 @@ function readForkContextEvents(
       anchorIds.map((id) => [id, entries.filter((entry) => entry.type !== "reset")] as const),
     ),
   );
-  const stalePrompts = new Set(
+  const omitted = new Set(
     snapshot.events
       .slice(0, lastBoundary ? snapshot.events.indexOf(lastBoundary) : 0)
       .filter(
@@ -359,9 +359,14 @@ function readForkContextEvents(
   );
   const ids = new Set(
     snapshot.events.flatMap((event) =>
-      isRecord(event) && typeof event.id === "string" && !stalePrompts.has(event) ? [event.id] : [],
+      isRecord(event) && typeof event.id === "string" && !omitted.has(event) ? [event.id] : [],
     ),
   );
+  for (const event of snapshot.events.filter(isIndexedSessionEntry)) {
+    if (event.type === "label" && !ids.has(event.targetId) && ids.delete(event.id)) {
+      omitted.add(event);
+    }
+  }
   const linked: TranscriptEvent[] = [];
   const storedFields = new Map<string, Record<string, unknown>>();
   let boundaryCount = 0;
@@ -381,7 +386,7 @@ function readForkContextEvents(
     for (const entry of prefixes.get(event.id) ?? []) {
       link(entry);
     }
-    if (stalePrompts.has(event)) {
+    if (omitted.has(event)) {
       continue;
     }
     const selected = relinkSelectedTranscriptEntry(
@@ -412,7 +417,7 @@ function readForkContextEvents(
         snapshot.events
           .slice(range.startIndex, range.endIndex)
           .filter(isIndexedSessionEntry)
-          .find((entry) => !stalePrompts.has(entry));
+          .find((entry) => !omitted.has(entry));
       if (!firstKept && event === lastBoundary) {
         return null;
       }

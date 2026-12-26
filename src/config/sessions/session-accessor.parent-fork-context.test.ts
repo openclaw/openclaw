@@ -334,6 +334,11 @@ it.each<{ name: string; after: Row[]; labels: Record<string, string>; unindexed?
     labels: { e2: "keep" },
   },
   {
+    name: "set after the compaction on a message the thread leaves out",
+    after: [mark("m1", "last", "e0", "old"), { ...branch("b"), parentId: "m1" }],
+    labels: {},
+  },
+  {
     name: "set and removed on deselected branches",
     after: [mark("m1", "last", "e2", "gone"), mark("m2", "last", "e2"), branch("b")],
     labels: {},
@@ -400,6 +405,11 @@ it.each<{ name: string; after: Row[]; labels: Record<string, string>; unindexed?
   const ordinary = await forkOrdinary(parent);
   expect(copied).toContain("e2");
   expect(labels(recent)).toEqual(test.labels);
+  for (const entry of recent) {
+    if (entry.type === "label") {
+      expect(copied).toContain(entry.targetId);
+    }
+  }
   const complete = readEntries(ordinary.sessionId, parent.storePath);
   expect(labels(complete)).toEqual(test.labels);
   if (test.labels.e2) {
