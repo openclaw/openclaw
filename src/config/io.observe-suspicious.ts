@@ -90,7 +90,7 @@ function comparisonSettings(value: unknown): Record<string, unknown> | null {
   return settings;
 }
 
-function retainsSettings(before: unknown, after: unknown): boolean {
+function retainsSettings(before: unknown, after: unknown, underInclude = false): boolean {
   if (Array.isArray(before)) {
     return Array.isArray(after) && before.length <= after.length && retainsListItems(before, after);
   }
@@ -107,10 +107,17 @@ function retainsSettings(before: unknown, after: unknown): boolean {
   if (!isRecord(after) || !isDeepStrictEqual(before[INCLUDE_KEY], after[INCLUDE_KEY])) {
     return false;
   }
-  return Object.keys(before).every(
-    (key) =>
-      key === INCLUDE_KEY ||
-      (Object.hasOwn(after, key) && retainsSettings(before[key], after[key])),
+  // A new sibling can override an included value, even deep in an existing
+  // object. The root backup doesn't contain that value for comparison.
+  const canOverride = underInclude || Object.hasOwn(before, INCLUDE_KEY);
+  const keys = Object.keys(before);
+  return (
+    (!canOverride || keys.length === Object.keys(after).length) &&
+    keys.every(
+      (key) =>
+        key === INCLUDE_KEY ||
+        (Object.hasOwn(after, key) && retainsSettings(before[key], after[key], canOverride)),
+    )
   );
 }
 

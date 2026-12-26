@@ -750,6 +750,36 @@ describe("last-known-good promotion after accepted writes", () => {
     },
   );
 
+  it.each([false, true])(
+    "checks nested overrides beside an unchanged include (clear model: %s)",
+    async (clear) => {
+      const { configPath, io } = acceptedWriteFixture();
+      const model = "local-fixture/chat";
+      seedConfig(path.join(path.dirname(configPath), "agents.json5"), { defaults: { model } });
+      const config = (workspace: string, clearModel = false) => ({
+        ...verboseConfig(),
+        agents: {
+          $include: "agents.json5",
+          defaults: { workspace, ...(clearModel ? { model: {} } : {}) },
+        },
+      });
+      const verbose = JSON.stringify(config("./first"), null, 10);
+      fs.writeFileSync(configPath, verbose);
+      const healthy = await promoteCurrent(io);
+      expect(resolveAgentModelPrimaryValue(healthy.config.agents?.defaults?.model)).toBe(model);
+      const compact = JSON.stringify(config("./next", clear));
+      expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(verbose) / 2);
+      fs.writeFileSync(configPath, compact);
+      const source = await io.readConfigFileSnapshot();
+      expect(source.valid).toBe(true);
+      expect(resolveAgentModelPrimaryValue(source.config.agents?.defaults?.model)).toBe(
+        clear ? undefined : model,
+      );
+      await expectPromotion(io, source, !clear);
+      await expectRaw(`${configPath}.last-good`, clear ? verbose : compact);
+    },
+  );
+
   it("keeps the raw size guard when a compact source fails validation", async () => {
     const { configPath, env, io, root } = acceptedWriteFixture();
     const config = verboseConfig();
