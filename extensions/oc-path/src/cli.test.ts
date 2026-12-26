@@ -785,6 +785,21 @@ describe("openclaw path CLI", () => {
         },
       );
     });
+    it.each([
+      ["scores.json", "id", "9007199254740993"],
+      ["events.jsonl", "+", '{"id":9007199254740993}'],
+    ])("leaves %s unchanged when an incoming ID would round", async (name, target, value) => {
+      const { filePath } = fileFixture(name);
+      const before = '{"id":1}\r\n';
+      writeFileSync(filePath, before);
+      const rt = createTestRuntime();
+      await pathSetCommand(`oc://${name}/${target}`, value, { file: filePath, json: true }, rt);
+
+      expect(rt.exitCode).toBe(1);
+      expect(JSON.parse(stdoutText(rt))).toMatchObject({ ok: false, reason: "parse-error" });
+      expect(readFileSync(filePath, "utf8")).toBe(before);
+    });
+
     it.each(["\n", "\r\n", "mixed"])(
       "preserves JSONL bytes outside a leaf and across append with %j separators",
       async (ending) => {
