@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -188,8 +188,17 @@ async function install(options: Options | ProvisionOptions, home: string, allowI
   return app;
 }
 
+const awaitingClose = new Set<ChildProcess>();
+
+function assertHelperAvailable() {
+  if (awaitingClose.size > 0) {
+    throw new MacGatewayDesktopError("cleanup");
+  }
+}
+
 function start(app: string, home: string, request: string, options: Options) {
   check(options);
+  assertHelperAvailable();
   const child = spawn(
     path.join(app, "Contents/MacOS/OpenClaw"),
     ["--gateway-desktop-host", request],
@@ -200,7 +209,7 @@ function start(app: string, home: string, request: string, options: Options) {
     },
   );
   const response = createDeferredCore<string>();
-  const closed = createDeferredCore<boolean>();
+  const shutdown = createDeferredCore<boolean>();
   const { signal } = options;
   let stopping = false;
   let finished = false;
@@ -214,11 +223,12 @@ function start(app: string, home: string, request: string, options: Options) {
       return;
     }
     finished = true;
+    awaitingClose.delete(child);
     clearTimeout(startup);
     clearTimeout(deadline);
     signal.removeEventListener("abort", stop);
     response.reject(new MacGatewayDesktopError("startup"));
-    closed.resolve(clean && !failed && (!leased || stopping));
+    shutdown.resolve(clean && !failed && (!leased || stopping));
     if (leased && !stopping) {
       void options.onStop().catch(() => {});
     }
@@ -232,12 +242,14 @@ function start(app: string, home: string, request: string, options: Options) {
     response.reject(new MacGatewayDesktopError("startup"));
     deadline = setTimeout(() => {
       failed = true;
-      deadline = setTimeout(() => finish(false), 1000);
+      awaitingClose.add(child);
+      deadline = setTimeout(() => shutdown.resolve(false), 1000);
       if (child.exitCode === null && child.signalCode === null) {
         try {
           child.kill("SIGKILL");
         } catch {
-          finish(false);
+          clearTimeout(deadline);
+          shutdown.resolve(false);
         }
       }
     }, 6000);
@@ -256,7 +268,7 @@ function start(app: string, home: string, request: string, options: Options) {
   }
   async function release() {
     stop();
-    if (!(await closed.promise)) {
+    if (!(await shutdown.promise)) {
       throw new MacGatewayDesktopError("cleanup");
     }
   }
@@ -366,6 +378,7 @@ export async function acquireMacGatewayDesktop(options: Options): Promise<MacGat
     options.onStep("console", steps.console);
     throw new MacGatewayDesktopError("console");
   }
+  assertHelperAvailable();
   const app = await prepare(options, user.homedir, options.interactive);
   const prompted = new Set<string>();
   let request = "check";

@@ -233,22 +233,37 @@ it.each([
   await expect(lease.release()).rejects.toMatchObject({ reason: "cleanup" });
   expect(options.onStop).not.toHaveBeenCalled();
 });
-it("bounds forced shutdown even without a close event", async () => {
-  const { options, children } = fixture(JSON.stringify(endpoint));
-  const lease = await acquireMacGatewayDesktop(options);
-  const child = children[0]!;
-  child.stdin.removeAllListeners("finish");
-  vi.useFakeTimers();
-  try {
-    const result = expect(lease.release()).rejects.toMatchObject({ reason: "cleanup" });
-    await vi.advanceTimersByTimeAsync(6000);
-    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
-    await vi.advanceTimersByTimeAsync(1000);
-    await result;
-  } finally {
-    vi.useRealTimers();
-  }
-});
+it.each(["refused", "threw"])(
+  "bounds forced shutdown but requires close before reuse (kill %s)",
+  async (mode) => {
+    const { options, children } = fixture(JSON.stringify(endpoint), JSON.stringify(endpoint));
+    const lease = await acquireMacGatewayDesktop(options);
+    const child = children[0]!;
+    child.stdin.removeAllListeners("finish");
+    child.kill.mockImplementation(() => {
+      if (mode === "threw") {
+        throw new Error("failed kill");
+      }
+      return false;
+    });
+    vi.useFakeTimers();
+    try {
+      const result = expect(lease.release()).rejects.toMatchObject({ reason: "cleanup" });
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+      await vi.advanceTimersByTimeAsync(1000);
+      await result;
+      child.emit("exit", 1, null);
+      await expect(acquireMacGatewayDesktop(options)).rejects.toMatchObject({ reason: "cleanup" });
+      expect(mac.spawn).toHaveBeenCalledOnce();
+    } finally {
+      child.emit("close", 1, null);
+      vi.useRealTimers();
+    }
+    const next = await acquireMacGatewayDesktop({ ...options, interactive: false });
+    await next.release();
+  },
+);
 it("allows onStop to join release without waiting on itself", async () => {
   const { options, children } = fixture(JSON.stringify(endpoint));
   const lease = await acquireMacGatewayDesktop(options);
