@@ -1,9 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { embeddedAgentLog, type AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { boundedJsonUtf8Bytes } from "openclaw/plugin-sdk/text-utility-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import { readCodexInferenceMetadata, type CodexInferenceMetadata } from "./inference-metadata.js";
+import type { CodexInferenceInputInsertion } from "./inference-request-wire.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
 
 export { CODEX_INFERENCE_GENERATION_KEY } from "./inference-metadata.js";
@@ -15,10 +16,14 @@ const MAX_RETAINED_REQUEST_BYTES = 32 * 1024 * 1024;
 const SNAPSHOT_FIELDS = ["instructions", "tools", "input", "prompt_cache_key"] as const;
 const RETAINED_FIELDS = [...SNAPSHOT_FIELDS, "inputTools"] as const;
 const JSON_NULL_START = "n".charCodeAt(0);
+const JSON_ARRAY_START = "[".charCodeAt(0);
+const JSON_SPACE = " ".charCodeAt(0);
 export type CodexInferenceStreamParams = Parameters<
   NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>
 >[0]["streamParams"];
-type PreparedPrefix = { text: string };
+type ContextPlacement = { text?: string; offset: number; digest: string; sent: boolean };
+type PlacementOwner = { placement?: ContextPlacement };
+type PreparedPrefix = PlacementOwner & { text: string };
 type CarriedBytes = Partial<Record<(typeof RETAINED_FIELDS)[number], number>>;
 type RawSnapshot = Partial<Record<"input" | "tools" | "inputTools", Buffer>>;
 type RequestProjection = {
@@ -123,7 +128,68 @@ function retainRequest(
   retained.bytes += bytes;
 }
 
-type Registration = {
+function readRawInput(body: JsonObject, projection?: RequestProjection): Buffer | undefined {
+  const raw = projection
+    ? projection.readField("input")
+    : Buffer.from(JSON.stringify(body.input ?? []));
+  return !raw ? Buffer.from("[]") : raw[0] === JSON_ARRAY_START ? raw : undefined;
+}
+
+function inputEnd(input: Buffer): number {
+  let end = input.length - 1;
+  while (end > 1 && input.readUInt8(end - 1) <= JSON_SPACE) {
+    end -= 1;
+  }
+  return end;
+}
+
+const digestInput = (input: Buffer, offset: number) =>
+  createHash("sha256").update(input.subarray(0, offset)).digest("base64url");
+
+function placeContext(
+  owner: PlacementOwner,
+  text: string,
+  readInput: () => Buffer | undefined,
+  continuation: boolean,
+): CodexInferenceInputInsertion | undefined {
+  const placed = owner.placement;
+  if (continuation && placed?.sent) {
+    if (placed.text === text) {
+      return undefined;
+    }
+    throw new Error("Codex parent-local context changed; replay the request in full");
+  }
+  if (!text) {
+    owner.placement = undefined;
+    return undefined;
+  }
+  const input = readInput();
+  if (!input) {
+    throw new Error("Codex inference request has invalid input for parent-local context");
+  }
+  const end = inputEnd(input);
+  let offset = 1;
+  if (continuation) {
+    owner.placement = { offset: 0, digest: "", ...placed, text, sent: true };
+  } else {
+    const kept =
+      placed &&
+      (placed.text ?? text) === text &&
+      placed.offset <= end &&
+      digestInput(input, placed.offset) === placed.digest;
+    offset = kept ? placed.offset : end;
+    const digest = kept ? placed.digest : digestInput(input, end);
+    owner.placement = { text, offset, digest, sent: true };
+  }
+  const item = JSON.stringify({
+    type: "message",
+    role: "developer",
+    content: [{ type: "input_text", text }],
+  });
+  return { offset, value: offset > 1 ? `,${item}` : end > 1 ? `${item},` : item };
+}
+
+type Registration = PlacementOwner & {
   generation: string;
   text: string;
   forkPrefix?: JsonObject;
@@ -158,6 +224,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       assertCurrent: () => void;
       retainPrefix?: boolean;
       forkPrefix?: JsonObject;
+      placement?: ContextPlacement;
       denyToolCalls?: boolean;
       streamParams?: CodexInferenceStreamParams;
     }) {
@@ -185,6 +252,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
           generation: randomUUID(),
           text: params.text,
           forkPrefix: params.forkPrefix,
+          placement: params.placement,
           denyToolCalls: params.denyToolCalls === true,
           streamParams: params.streamParams,
           controller,
@@ -279,6 +347,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         threadId: params.threadId,
         text: prefix.text,
         forkPrefix,
+        placement: prefix.placement && { ...prefix.placement, sent: false },
         retainPrefix: false,
         denyToolCalls: true,
         signal: params.signal,
@@ -300,6 +369,8 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       const metadata = preparedMetadata ?? readCodexInferenceMetadata(envelope);
       const child = Boolean(metadata.parentThreadId || metadata.subagentKind || metadata.subagent);
       const kind = metadata.requestKind;
+      const registration = metadata.threadId ? roots.get(metadata.threadId) : undefined;
+      const owner = (metadata.threadId && prefixes.get(metadata.threadId)) || registration;
       if (!requireAdmission && (child || kind === "compaction" || kind === "memory")) {
         return { body: envelope, assertCurrent: assertOpen, signal: undefined };
       }
@@ -309,7 +380,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       ) {
         throw new Error("Codex inference request has an unsupported native purpose");
       }
-      const registration = metadata.threadId ? roots.get(metadata.threadId) : undefined;
       const generation = metadata.generation;
       if (
         !requireAdmission &&
@@ -317,6 +387,12 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         envelope.generate === false &&
         generation == null
       ) {
+        if (owner) {
+          const input = readRawInput(envelope, projection);
+          const offset = input ? inputEnd(input) : 0;
+          const digest = input ? digestInput(input, offset) : "";
+          owner.placement = { offset, digest, sent: false };
+        }
         return { body: envelope, assertCurrent: assertOpen, signal: undefined };
       }
       if (!registration || generation !== registration.generation) {
@@ -326,20 +402,12 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       const prefix = kind === "turn" ? registration.forkPrefix : undefined;
       const body = (prefix && projection?.materialize()) || envelope;
       let preparedBody = body;
-      if (kind !== "compaction") {
-        const instructions = body.instructions;
-        if (instructions !== undefined && typeof instructions !== "string") {
-          throw new Error("Codex inference request has invalid top-level instructions");
-        }
-        if (registration.text) {
-          preparedBody = {
-            ...body,
-            instructions:
-              instructions === undefined
-                ? registration.text
-                : instructions + "\n\n" + registration.text,
-          };
-        }
+      if (
+        kind !== "compaction" &&
+        body.instructions !== undefined &&
+        typeof body.instructions !== "string"
+      ) {
+        throw new Error("Codex inference request has invalid top-level instructions");
       }
       if (kind === "turn") {
         const inputTools = Array.isArray(prefix?.input)
@@ -400,15 +468,37 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
           };
         }
       }
+      const retainedBody = preparedBody;
+      let insertion: CodexInferenceInputInsertion | undefined;
+      if (kind !== "compaction") {
+        const rawProjection = prefix ? undefined : projection;
+        insertion = placeContext(
+          owner ?? registration,
+          registration.text,
+          () => readRawInput(retainedBody, rawProjection),
+          retainedBody.previous_response_id != null,
+        );
+        if (insertion && !rawProjection?.readField("input")) {
+          const input = readRawInput(retainedBody) ?? Buffer.from("[]");
+          const { offset, value } = insertion;
+          const parts = [input.subarray(0, offset), Buffer.from(value), input.subarray(offset)];
+          preparedBody = {
+            ...retainedBody,
+            input: JSON.parse(Buffer.concat(parts).toString("utf8")),
+          };
+          insertion = undefined;
+        }
+      }
       const retainedPrefix =
         kind === "turn" && metadata.threadId ? prefixes.get(metadata.threadId) : undefined;
       return {
         body: preparedBody,
+        insertion,
         assertCurrent: registration.assertCurrent,
         signal: registration.controller.signal,
         retain: retainedPrefix
           ? (bytes: number) =>
-              retainRequest(retainedPrefix, preparedBody, bytes, prefix ? undefined : projection)
+              retainRequest(retainedPrefix, retainedBody, bytes, prefix ? undefined : projection)
           : undefined,
       };
     },

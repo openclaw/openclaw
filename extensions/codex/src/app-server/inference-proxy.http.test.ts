@@ -66,6 +66,11 @@ const child = {
     parent_thread_id: "parent",
   }),
 };
+const relayMessage = (text: string) => ({
+  type: "message",
+  role: "developer",
+  content: [{ type: "input_text", text }],
+});
 const register = (threadId: string, text = "private parent prefix") =>
   proxy.context.register({
     threadId,
@@ -345,7 +350,7 @@ describe("inference HTTP transport ownership", () => {
         });
         expect(JSON.parse((await received).toString())).toEqual({
           ...body,
-          instructions: "native instructions\n\nprivate parent prefix",
+          input: [relayMessage("private parent prefix")],
           tool_choice: "none",
         });
         await upload.closed;
@@ -414,7 +419,7 @@ describe("inference HTTP transport ownership", () => {
       if (rewrite) {
         expect(JSON.parse(zstdDecompressSync(forwarded).toString())).toEqual({
           ...body,
-          instructions: "native instructions\n\nsynthetic root context",
+          input: [...body.input, relayMessage("synthetic root context")],
         });
       } else {
         expect(forwarded).toEqual(wire);

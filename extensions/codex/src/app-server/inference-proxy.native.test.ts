@@ -518,7 +518,13 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
       transport.fetch.mockImplementation(async (args) => {
         const requestBody: unknown = await new Response(args.init.body).json();
         expect(requestBody).toMatchObject({
-          instructions: expect.stringContaining("synthetic root context"),
+          input: expect.arrayContaining([
+            {
+              type: "message",
+              role: "developer",
+              content: [{ type: "input_text", text: "synthetic root context" }],
+            },
+          ]),
         });
         if (++httpAttempts === 1) {
           return {

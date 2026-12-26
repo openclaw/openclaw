@@ -1,6 +1,7 @@
 import type { JsonObject, JsonValue } from "./protocol-json.js";
 
 type Span = { start: number; end: number };
+export type CodexInferenceInputInsertion = { offset: number; value: string };
 
 const ENVELOPE_FIELDS = [
   "model",
@@ -186,12 +187,18 @@ export function rewriteCodexInferenceRequest(
   wire: RequestWire,
   original: JsonObject,
   prepared: JsonObject,
+  insertion?: CodexInferenceInputInsertion,
 ): Buffer {
-  if (prepared === original) {
+  if (prepared === original && !insertion) {
     return bytes;
   }
   const patches: Array<Span & { value: string }> = [];
   const added: string[] = [];
+  const input = wire.fields.get("input");
+  if (input && insertion) {
+    const start = input.start + insertion.offset;
+    patches.push({ start, end: start, value: insertion.value });
+  }
   for (const [key, value] of Object.entries(prepared)) {
     if (Object.is(original[key], value)) {
       continue;
