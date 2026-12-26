@@ -10,6 +10,7 @@ import {
   type AgentHarnessAttemptParamsV2,
   type AgentHarnessAttemptResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import * as harnessRuntime from "openclaw/plugin-sdk/agent-harness-runtime";
 import { AuthStorage, ModelRegistry, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import type * as ExecApprovalsRuntime from "openclaw/plugin-sdk/exec-approvals-runtime";
 import {
@@ -450,6 +451,7 @@ describe("Muse native MSP harness", () => {
 
   it("includes bootstrap once and refreshes prompt and effort on the bound session", async () => {
     const { bindings, params, run, log } = setup(true);
+    const prepare = vi.spyOn(harnessRuntime, "prepareAgentWorkspaceContext");
     const bootstrapWorkspace = await mkdtemp(join(workspace, "bootstrap-"));
     await writeFile(join(bootstrapWorkspace, "SOUL.md"), "Speak like a patient astronomer.");
 
@@ -459,6 +461,14 @@ describe("Muse native MSP harness", () => {
       thinkLevel: "off",
     });
     expect(terminal(first).kind).toBe("ok");
+    expect(prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: "full",
+        workspaceDir: bootstrapWorkspace,
+        hostCapabilities: params.hostCapabilities,
+      }),
+    );
+    prepare.mockRestore();
     const sessionId = bindings.get(params.sessionId)?.sessionId;
     expect(sessionId).toEqual(expect.any(String));
 

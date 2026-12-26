@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { clearMemoryPluginState, registerMemoryCapability } from "../../plugins/memory-state.js";
 import * as bootstrapRuntime from "../bootstrap-files.js";
+import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 import { prepareAgentWorkspaceContext } from "./workspace-context.js";
 
 afterEach(() => {
@@ -199,3 +200,20 @@ function contextFile(file: ReturnType<typeof bootstrapFile>) {
     ...(file.personalUser ? { personalUser: file.personalUser } : {}),
   };
 }
+
+it("passes the issuing capability without exposing admission to native bootstrap callers", async () => {
+  const capabilities = {} as AgentHarnessHostCapabilities;
+  const resolve = vi.spyOn(bootstrapRuntime, "resolveBootstrapFilesForRun").mockResolvedValue([]);
+  await prepareAgentWorkspaceContext({
+    workspaceDir,
+    scope: "full",
+    hostCapabilities: capabilities,
+  });
+  expect(resolve).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      hostCapabilities: capabilities,
+      admittedRunContext: undefined,
+      preparedRunAdmission: undefined,
+    }),
+  );
+});

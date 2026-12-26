@@ -3,7 +3,7 @@ import type {
   AgentHarnessAttemptParamsV2,
   EmbeddedContextFile,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { resolveBootstrapContextForRun } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { prepareAgentWorkspaceContext } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readResolvedAttemptPath } from "./attempt-config.js";
 
@@ -30,7 +30,9 @@ export async function loadCopilotWorkspaceInstructions(params: {
     return undefined;
   }
   try {
-    const bootstrapContext = await resolveBootstrapContextForRun({
+    const bootstrapContext = await prepareAgentWorkspaceContext({
+      scope: "full",
+      hostCapabilities: attempt.hostCapabilities,
       workspaceDir,
       config: attempt.config,
       sessionKey: readNonBlankString((attempt as { sessionKey?: unknown }).sessionKey),

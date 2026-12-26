@@ -52,6 +52,8 @@ export interface InternalHookEvent {
 export type InternalHookHandler = (event: InternalHookEvent) => Promise<void> | void;
 
 export type AgentBootstrapHookContext = {
+  /** Authenticated connection, not a human identity or authorization claim. */
+  connection?: { source: string; id: string };
   workspaceDir: string;
   bootstrapFiles: WorkspaceBootstrapFile[];
   cfg?: OpenClawConfig;
