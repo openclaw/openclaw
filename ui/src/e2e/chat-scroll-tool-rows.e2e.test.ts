@@ -289,13 +289,23 @@ suite.define(() => {
             wheels.push(page.mouse.wheel(0, delta));
             await page.waitForTimeout(16);
           }
-          const moved = await Promise.race([
-            Promise.all(wheels).then(async () => (before - (await readerTop())) * Math.sign(delta)),
-            page.waitForTimeout(5000).then(() => null),
-          ]);
-          expect(moved, `Scrolling by ${delta} at ${position} of the transcript`).toBeGreaterThan(
-            300,
+          const arrived = Promise.all([
+            ...wheels,
+            page.waitForFunction(
+              ({ row, from, direction }) =>
+                (from - row.getBoundingClientRect().top) * direction > 580,
+              { row: reader, from: before, direction: Math.sign(delta) },
+              { timeout: 5000 },
+            ),
+          ]).then(
+            () => true,
+            () => false,
           );
+          const scrolled = await Promise.race([
+            arrived,
+            page.waitForTimeout(6000).then(() => false),
+          ]);
+          expect(scrolled, `Scrolling by ${delta} at ${position} of the transcript`).toBe(true);
         }
       }
     });
