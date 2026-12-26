@@ -128,7 +128,9 @@ export function runAuthModelCommand<T extends object>(
       profileId?: string;
     }>();
     const requestedProfileId = profileId?.trim() || undefined;
-    const result = await runWithLocalStateOwner<ModelsAuthSetApiKeyResult | void>({
+    const result = await runWithLocalStateOwner<
+      ModelsAuthSetApiKeyResult | AuthOrderUpdateResult | void
+    >({
       method: pasteApiKey
         ? "models.authSetApiKey"
         : listProfiles || orderGet
