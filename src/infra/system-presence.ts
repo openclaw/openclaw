@@ -1,6 +1,7 @@
 // Ephemeral connection presence and observed activity, shared by Gateway readers.
 import { randomUUID } from "node:crypto";
 import os from "node:os";
+import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -41,6 +42,11 @@ function setPresence(
   // Keys repeat in every delta's order. Keep them short and never reuse an expired row's ID.
   const existing = entries.get(key)?.presence;
   const wireKey = (existing && presenceKeys.get(existing)) ?? (++nextWireKey).toString(36);
+  if (presence.lastInputSeconds !== undefined) {
+    presence.lastInputSeconds = asSafeIntegerInRange(Math.floor(presence.lastInputSeconds), {
+      min: 0,
+    });
+  }
   presenceKeys.set(presence, wireKey);
   entries.set(key, { presence, pending });
 }
