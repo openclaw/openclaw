@@ -42,13 +42,34 @@ function joinRequest(inviteId: string, requestedAt: number): SidebarAttentionIte
   };
 }
 
-it("keeps a recurring Gateway overload new after a visit and hides a join request that was seen", async () => {
+const reefReview: SidebarAttentionItem = {
+  type: "attention",
+  category: "approvals",
+  kind: "reefReview",
+  icon: "messageSquare",
+  label: "Review a Reef message",
+  detail: "Reef",
+  signature: "review-1",
+  dismissal: null,
+  requiresAction: true,
+  severity: "warning",
+  action: { kind: "navigate", routeId: "channels" },
+};
+
+function profile() {
   let stored: Record<string, unknown> = {};
+  let held: (() => void) | null = null;
+  const state = { holdSaves: false };
   const request = vi.fn(async (method: string, params?: unknown) => {
     switch (method) {
       case "users.prefs.get":
         return { status: "ok", entries: stored };
       case "users.prefs.set":
+        if (state.holdSaves) {
+          await new Promise<void>((resolve) => {
+            held = resolve;
+          });
+        }
         stored = { ...stored, ...asNullableRecord(asNullableRecord(params)?.entries) };
         return { status: "ok" };
     }
@@ -69,25 +90,56 @@ it("keeps a recurring Gateway overload new after a visit and hides a join reques
     const owner = new SidebarInboxSeen(harness.gateway, () => undefined);
     owners.push(owner);
     await waitForFast(() => expect(owner.record).toBeTruthy());
-    return owner;
+    return { owner, reconnect: () => harness.update({ client: mockClient(request) }) };
   };
+  return {
+    state,
+    open,
+    saves: () => request.mock.calls.filter(([method]) => method === "users.prefs.set").length,
+    release: () => held?.(),
+    stored: () => stored["ui.inbox.seen"],
+  };
+}
+
+it("keeps a recurring Gateway overload new after a visit and hides requests that were seen", async () => {
+  const seenProfile = profile();
   const seenRequest = joinRequest("invite-1", 1_700_000_000);
   const newRequest = joinRequest("invite-2", 1_700_000_600);
+  const visited = [overload, seenRequest, reefReview];
 
-  const desktop = await open();
-  expect([overload, seenRequest].map((entry) => isNewInboxEntry(entry, desktop.record))).toEqual([
+  const { owner: desktop } = await seenProfile.open();
+  expect(visited.map((entry) => isNewInboxEntry(entry, desktop.record))).toEqual([
+    true,
     true,
     true,
   ]);
-  desktop.markSeen([overload, seenRequest]);
-  await waitForFast(() => expect(stored["ui.inbox.seen"]).toBeDefined());
-  expect([overload, seenRequest].map((entry) => isNewInboxEntry(entry, desktop.record))).toEqual([
+  desktop.markSeen(visited);
+  await waitForFast(() => expect(seenProfile.stored()).toBeDefined());
+  expect(visited.map((entry) => isNewInboxEntry(entry, desktop.record))).toEqual([
     true,
+    false,
     false,
   ]);
 
-  const afterReload = await open();
+  const { owner: afterReload } = await seenProfile.open();
   expect(
-    [overload, seenRequest, newRequest].map((entry) => isNewInboxEntry(entry, afterReload.record)),
-  ).toEqual([true, false, true]);
+    [...visited, newRequest].map((entry) => isNewInboxEntry(entry, afterReload.record)),
+  ).toEqual([true, false, false, true]);
+});
+
+it("drops a visit whose save was cut off by a reconnect and saves the next visit", async () => {
+  const seenProfile = profile();
+  const { owner, reconnect } = await seenProfile.open();
+  seenProfile.state.holdSaves = true;
+  owner.markSeen([reefReview]);
+  expect(isNewInboxEntry(reefReview, owner.record)).toBe(false);
+  await waitForFast(() => expect(seenProfile.saves()).toBe(1));
+
+  reconnect();
+  await waitForFast(() => expect(isNewInboxEntry(reefReview, owner.record)).toBe(true));
+  seenProfile.state.holdSaves = false;
+  owner.markSeen([reefReview]);
+  await waitForFast(() => expect(seenProfile.saves()).toBe(2));
+  expect(isNewInboxEntry(reefReview, owner.record)).toBe(false);
+  seenProfile.release();
 });

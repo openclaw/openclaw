@@ -27,7 +27,7 @@ function inboxEntrySeenId(entry: SidebarInboxEntry): string | null {
     case "mention":
       return inboxSeenId(["mention", entry.mention.id]);
     case "attention":
-      return entry.arrivedAtMs === undefined
+      return entry.action.kind === "gatewayHealth"
         ? null
         : inboxSeenId(["attention", entry.kind, entry.signature]);
     case "outbox":
@@ -62,6 +62,7 @@ export class SidebarInboxSeen {
   readonly #memory = new Set<string>();
   #client: GatewayBrowserClient | null = null;
   #profileId: string | null = null;
+  #scope: string | null = null;
   #available = false;
   #loaded = false;
   #generation = 0;
@@ -178,18 +179,20 @@ export class SidebarInboxSeen {
       return;
     }
     const profileId = snapshot.selfUser?.id ?? null;
-    if (client === this.#client && profileId === this.#profileId) {
+    const scope = profileId && JSON.stringify([this.gateway.connection.gatewayUrl, profileId]);
+    if (client === this.#client && scope === this.#scope) {
       return;
     }
-    if (profileId !== this.#profileId) {
+    this.#pending = null;
+    if (scope !== this.#scope) {
       this.#confirmed = [];
-      this.#pending = null;
       this.#raw = null;
       this.#memory.clear();
       this.#loaded = false;
       this.#record = undefined;
     }
     this.#client = client;
+    this.#scope = scope;
     this.#profileId = profileId;
     this.#available =
       profileId !== null &&
