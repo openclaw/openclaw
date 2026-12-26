@@ -913,6 +913,7 @@ export class GatewayBrowserClient {
     params?: unknown,
     options?: GatewayProtocolRequestOptions & {
       detachedCommand?: true;
+      background?: true;
       resentOnReconnect?: true;
     },
   ): Promise<T> {
@@ -927,7 +928,10 @@ export class GatewayBrowserClient {
       onSent: (requestId) => {
         const now = watchTime();
         this.#silentSendAt ??= now;
-        if ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts) {
+        if (
+          !options?.background &&
+          ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts)
+        ) {
           this.#awaitingReply.set(requestId, now);
           if (this.#awaitingReply.size === 1) {
             this.#armFirstReplyTimer();

@@ -505,6 +505,20 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await pending;
   });
 
+  it("keeps the connection when only a background request goes unanswered", async () => {
+    const client = createClient();
+    const ws = await connect(client);
+    const pending = client
+      .request("openclawId.status", {}, { background: true, timeoutMs: 30_000 })
+      .catch((error: unknown) => error);
+    for (let seq = 1; seq <= 30; seq++) {
+      await vi.advanceTimersByTimeAsync(3_000);
+      ws.emitMessage({ type: "event", event: "tick", seq });
+    }
+    expect(await pending).toMatchObject({ code: "CLIENT_TIMEOUT" });
+    expect(ws.lastClose).toBeNull();
+  });
+
   it("does not give an unanswered health probe a first-reply deadline", async () => {
     const client = createClient();
     const ws = await connect(client);
