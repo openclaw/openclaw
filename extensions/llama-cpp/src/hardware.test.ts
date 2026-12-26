@@ -85,6 +85,19 @@ it("uses the Gateway container budget instead of the physical host capacity", as
   });
 });
 
+it("only offers Vulkan for accessible AMD render nodes", async () => {
+  const directories: { readdir(path: string): Promise<string[]> } = fs;
+  vi.spyOn(directories, "readdir").mockResolvedValue(["card0", "renderD128", "renderD129"]);
+  vi.spyOn(fs, "readFile").mockImplementation(async (file) =>
+    typeof file === "string" && file.endsWith("renderD129/device/vendor") ? "0x1002\n" : "0x8086",
+  );
+  const access = vi.spyOn(fs, "access").mockRejectedValue(new Error("EACCES"));
+  expect((await detect()).hasAmdRenderNode).toBe(false);
+  access.mockResolvedValue(undefined);
+  expect((await detect()).hasAmdRenderNode).toBe(true);
+  expect(access).toHaveBeenCalledWith("/dev/dri/renderD129", fs.constants.R_OK | fs.constants.W_OK);
+});
+
 it("reports reclaimable Linux memory and separate NVIDIA device budgets", async () => {
   probes.output =
     "NVIDIA Device A, 24576, 20000, 580.65.06, 8.9\nNVIDIA Device B, 8192, 4096, 580.65.06, 7.5";

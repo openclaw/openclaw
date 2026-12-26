@@ -44,6 +44,8 @@ import {
 import {
   downloadVerifiedFile,
   ensureLlamaServerInstalled,
+  resolveServerLaunch,
+  runServerCommand,
   sha256File,
   watchVerifiedLlamaFile,
   type LlamaDownloadProgress,
@@ -52,6 +54,7 @@ import {
   buildLlamaServerPreset,
   hasManagedLlamaCppDraft,
   removeManagedLlamaCppDraft,
+  resolveCpuTensorChecks,
   withoutDirectIoDefault,
   type LlamaServerPresetOptions,
   type ManagedLlamaChatModel,
@@ -750,6 +753,7 @@ export async function prepareManagedLlamaServer(params: {
   command ??= (
     await ensureLlamaServerInstalled({
       asset,
+      localService: params.localService,
       signal: params.signal,
       onProgress: params.onProgress,
     })
@@ -766,7 +770,10 @@ export async function prepareManagedLlamaServer(params: {
     healthUrl:
       (!params.isolated ? params.localService?.healthUrl : undefined) ?? `${rootUrl}/health`,
   };
-  const configuredPreset = resolveLlamaCppPresetPath(params.localService);
+  const configuredPreset =
+    params.isolated && params.chatModel.mode === "remove"
+      ? undefined
+      : resolveLlamaCppPresetPath(params.localService);
   if (params.localService && !params.isolated) {
     const { cwd: configuredCwd, args: configuredArgs } = params.localService;
     const signal = params.signal;
@@ -866,6 +873,32 @@ export async function prepareManagedLlamaServer(params: {
             },
       initialContents,
     });
+    if (params.isolated && asset?.backend === "cpu") {
+      const preset = await fsp.readFile(presetPath, "utf8");
+      const args = params.mediaModels ? params.localService?.args : undefined;
+      for (const { setting, option, value } of resolveCpuTensorChecks(
+        preset,
+        args,
+        params.configuredChatModelIds,
+      )) {
+        try {
+          await runServerCommand(
+            command,
+            [`--${option}`, value, "--version"],
+            params.signal,
+            undefined,
+            undefined,
+            resolveServerLaunch(params),
+          );
+        } catch (error) {
+          params.signal?.throwIfAborted();
+          throw new Error(
+            `The managed CPU runtime could not verify ${setting}. Check the tensor buffer type and retry. Existing configuration is unchanged.`,
+            { cause: error },
+          );
+        }
+      }
+    }
     params.signal?.throwIfAborted();
   } catch (error) {
     if (params.isolated) {

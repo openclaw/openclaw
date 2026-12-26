@@ -38,6 +38,7 @@ import {
 } from "./embedding-config.js";
 import { detectLlamaCppHardware, formatLlamaCppMemory } from "./hardware.js";
 import {
+  findManagedLlamaServerAsset,
   resolveManagedLlamaServerPaths,
   selectLlamaServerAsset,
   type LlamaServerAsset,
@@ -47,6 +48,7 @@ import {
   UnsupportedLlamaServerHostError,
 } from "./llama-server-install.js";
 import {
+  assertCpuModelDevices,
   hasLlamaCppDraftOverride,
   hasManagedLlamaCppDraft,
   type ManagedLlamaChatModel,
@@ -350,6 +352,47 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     asset = selectLlamaServerAsset(hardware.platform, hardware.arch, { kind: "cpu" });
     runtimeNote = error instanceof Error ? error.message : String(error);
   }
+  const command = managedExisting?.localService?.command;
+  const previous = command
+    ? findManagedLlamaServerAsset(command, hardware.platform, hardware.arch)
+    : undefined;
+  const env = managedExisting?.localService?.env;
+  const gpuLayers = env?.LLAMA_ARG_N_GPU_LAYERS ?? process.env.LLAMA_ARG_N_GPU_LAYERS;
+  const offloadLimits = [
+    (env?.LLAMA_ARG_DEVICE ?? process.env.LLAMA_ARG_DEVICE) === "none" &&
+      "LLAMA_ARG_DEVICE=none keeps workers on CPU unless overridden.",
+    Number.parseInt(gpuLayers ?? "", 10) === 0 &&
+      "LLAMA_ARG_N_GPU_LAYERS=0 prevents GPU layer offload unless overridden.",
+  ].filter(Boolean);
+  if (ctx.embeddingOnly && previous?.backend === "vulkan") {
+    asset = previous;
+  } else if (!ctx.embeddingOnly && !mediaModels && asset.backend === "cpu") {
+    if (hardware.hasAmdRenderNode) {
+      const useVulkan = await ctx.prompter.confirm({
+        message: offloadLimits.length
+          ? `${offloadLimits.join(" ")} Keep ${offloadLimits.length === 1 ? "this setting" : "these settings"} and select the Vulkan runtime anyway?`
+          : "Use the verified Vulkan runtime for llama.cpp? A working AMD Vulkan driver is required. Model presets and other settings can limit or prevent GPU offload.",
+        initialValue: previous?.backend === "vulkan",
+      });
+      if (useVulkan) {
+        asset = selectLlamaServerAsset(hardware.platform, hardware.arch, { kind: "vulkan" });
+      }
+    } else if (previous?.backend === "vulkan") {
+      const useCpu = await ctx.prompter.confirm({
+        message: "The previous AMD Vulkan device is unavailable. Switch llama.cpp to CPU?",
+        initialValue: false,
+      });
+      if (!useCpu) {
+        throw new WizardCancelledError("llama.cpp setup cancelled");
+      }
+    }
+  }
+  const backendName = {
+    cpu: "the CPU",
+    metal: "Apple Metal",
+    cuda: "NVIDIA CUDA",
+    vulkan: "the AMD Vulkan runtime",
+  }[asset.backend];
   const candidates = await configuredCandidates(ctx.config);
   async function chatPlan(
     candidate: LlamaCppChatCandidate,
@@ -531,7 +574,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       candidate = { model: recipe.model, provider };
       const plan = await chatPlan(candidate, cachedPath);
       const recommendationSummary = [
-        `Runs on Gateway host ${os.hostname()} (${hardware.platform}/${hardware.arch}), using ${asset.backend === "metal" ? "Apple Metal" : asset.backend === "cuda" ? "NVIDIA CUDA" : "the CPU"}.`,
+        `Runs on Gateway host ${os.hostname()} (${hardware.platform}/${hardware.arch}), using ${backendName}.`,
         `${formatLlamaCppMemory(hardware.totalMemoryBytes)} RAM; ${formatLlamaCppMemory(hardware.availableDiskBytes ?? 0)} free disk.`,
         !hardware.sharedDisk
           ? `${formatLlamaCppMemory(hardware.availableRuntimeDiskBytes ?? 0)} free on the runtime volume.`
@@ -598,11 +641,45 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     `${ctx.embeddingOnly && runtimeNote ? `${runtimeNote}\n` : ""}Preparing managed llama.cpp server…`,
   );
   try {
-    await ensureLlamaServerInstalled({
-      asset,
-      signal: ctx.signal,
-      onProgress: (status) => progress.update(formatDownloadProgress("llama.cpp runtime", status)),
-    });
+    const installRuntime = (runtime: LlamaServerAsset, label = "llama.cpp runtime") =>
+      ensureLlamaServerInstalled({
+        asset: runtime,
+        localService: managedExisting?.localService,
+        signal: ctx.signal,
+        onProgress: (status) => progress.update(formatDownloadProgress(label, status)),
+      });
+    let draftPath: string | undefined;
+    if (plan.kind === "chat" && plan.draft?.enabled) {
+      try {
+        await installRuntime(plan.draft.asset, "llama.cpp graphics card runtime");
+        draftPath =
+          plan.draft.cachedPath ??
+          (await ensureLlamaCppModel({
+            source: plan.draft.recipe.source,
+            cacheDir,
+            download: true,
+            signal: ctx.signal,
+            onProgress: (status) =>
+              progress.update(formatDownloadProgress("matching speed-up model", status)),
+          }));
+        asset = plan.draft.asset;
+      } catch (error) {
+        ctx.signal?.throwIfAborted();
+        await installRuntime(asset);
+        await ctx.prompter.note(
+          `Could not prepare the speed-up model: ${error instanceof Error ? error.message : String(error)} ${plan.candidate.model.name} runs without it on the CPU.`,
+          "Local model speed-up unavailable",
+        );
+      }
+    } else {
+      await installRuntime(asset);
+    }
+    if (asset.backend === "cpu") {
+      assertCpuModelDevices(
+        managedExisting,
+        mediaModels ? managedExisting?.localService?.args : undefined,
+      );
+    }
     let chatModel: ManagedLlamaChatModel;
     if (plan.kind === "chat") {
       const chatModelPath =
@@ -615,34 +692,6 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
           onProgress: (status) =>
             progress.update(formatDownloadProgress(plan.candidate.model.name, status)),
         }));
-      let draftPath: string | undefined;
-      if (plan.draft?.enabled) {
-        try {
-          await ensureLlamaServerInstalled({
-            asset: plan.draft.asset,
-            signal: ctx.signal,
-            onProgress: (status) =>
-              progress.update(formatDownloadProgress("llama.cpp graphics card runtime", status)),
-          });
-          draftPath =
-            plan.draft.cachedPath ??
-            (await ensureLlamaCppModel({
-              source: plan.draft.recipe.source,
-              cacheDir,
-              download: true,
-              signal: ctx.signal,
-              onProgress: (status) =>
-                progress.update(formatDownloadProgress("matching speed-up model", status)),
-            }));
-          asset = plan.draft.asset;
-        } catch (error) {
-          ctx.signal?.throwIfAborted();
-          await ctx.prompter.note(
-            `Could not prepare the speed-up model: ${error instanceof Error ? error.message : String(error)} ${plan.candidate.model.name} runs without it on the CPU.`,
-            "Local model speed-up unavailable",
-          );
-        }
-      }
       const configuredContext = plan.candidate.model.params?.contextSize;
       chatModel = {
         mode: "configure",
@@ -677,9 +726,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
         : plan.kind === "chat"
           ? plan.candidate.provider.models.map((model) => model.id)
           : [],
-      ...(mediaModels || plan.kind === "chat"
-        ? { localService: managedExisting?.localService }
-        : {}),
+      localService: managedExisting?.localService,
       ...(mediaModels ? { mediaModels: [], modelsMax: 1 } : {}),
       embeddingModelPath,
       asset,

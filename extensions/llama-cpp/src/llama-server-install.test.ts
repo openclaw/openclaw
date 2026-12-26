@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { ExecFileOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import nodeFs from "node:fs";
 import fs from "node:fs/promises";
@@ -42,6 +43,7 @@ vi.mock("./defaults.js", async (importOriginal) => ({
 }));
 
 import {
+  findManagedLlamaServerAsset,
   LLAMA_SERVER_BUILD,
   LLAMA_SERVER_COMMIT,
   LLAMA_SERVER_RELEASE,
@@ -78,14 +80,14 @@ const expectRuntime = async (command: string, files: readonly { target: string }
 };
 
 function mockCommand(
-  run: (command: string, args: string[], options: { timeout?: number }) => string | Promise<string>,
+  run: (command: string, args: string[], options: ExecFileOptions) => string | Promise<string>,
   onExpand?: (filter: string, input: string) => Promise<void>,
 ) {
   mocks.execFile.mockImplementation(
     (
       command: string,
       args: string[],
-      options: { timeout?: number },
+      options: ExecFileOptions,
       callback: (error: unknown, stdout: string, stderr: string) => void,
     ) => {
       void Promise.resolve()
@@ -152,9 +154,8 @@ async function createDestination(): Promise<{ destination: string; root: string 
   return { destination: path.join(root, "model.gguf"), root };
 }
 
-async function createInstalledServer(): Promise<string> {
+async function createInstalledServer(asset = selectLlamaServerAsset()): Promise<string> {
   await createRoot("llama-server-installed-");
-  const asset = selectLlamaServerAsset();
   const { command } = resolveManagedLlamaServerPaths(asset);
   await fs.mkdir(path.dirname(command), { recursive: true });
   await fs.writeFile(command, "");
@@ -307,6 +308,7 @@ async function archiveFixture(
   mocks.resolveLlamaCppDataDir.mockReturnValue(destDir);
   mockDownload(bytes);
   mockCommand(() => pinnedVersion);
+  const verifiedAsset = { ...asset, sha256: digest(bytes) };
   const installDir = path.join(destDir, LLAMA_SERVER_RELEASE, "win32-x64");
   const command = path.join(installDir, asset.executable);
   return {
@@ -314,7 +316,8 @@ async function archiveFixture(
     destDir,
     command,
     installDir,
-    install: () => ensureLlamaServerInstalled({ asset: { ...asset, sha256: digest(bytes) } }),
+    asset: verifiedAsset,
+    install: () => ensureLlamaServerInstalled({ asset: verifiedAsset }),
   };
 }
 
@@ -323,6 +326,7 @@ describe("managed installer archive admission", () => {
     const { destDir, command, install } = await archiveFixture();
     const archiveName = selectLlamaServerAsset("linux", "x64").name;
     const stale = [
+      `.download-${randomUUID()}-llama-${LLAMA_SERVER_RELEASE}-bin-ubuntu-vulkan-x64.tar.gz`,
       `.download-${randomUUID()}-${archiveName}`,
       `.download-${randomUUID()}-${archiveName}.partial-${randomUUID()}`,
       `.extract-${randomUUID()}`,
@@ -860,6 +864,73 @@ describe("downloadVerifiedFile", () => {
 
 describe("ensureLlamaServerInstalled", () => {
   it.each([
+    ["cpu", false],
+    ["vulkan", false],
+    ["vulkan", true],
+  ] as const)(
+    "validates the staged %s runtime when the service cwd exists: %s",
+    async (backend, existing) => {
+      const fixture = await archiveFixture();
+      const asset = { ...fixture.asset, backend };
+      const { command, installDir } = resolveManagedLlamaServerPaths(asset);
+      const localService = { command, cwd: installDir, env: { GGML_VK_VISIBLE_DEVICES: "0" } };
+      mockCommand(async (file, args, { cwd, env }) => {
+        assert.ok(cwd);
+        await fs.access(cwd);
+        assert.equal(cwd, existing ? installDir : path.dirname(file));
+        expect(env?.GGML_VK_VISIBLE_DEVICES).toBe("0");
+        return args[0] === "--list-devices"
+          ? "Vulkan0: AMD Radeon RX 7900 (24576 MiB, 24000 MiB free)"
+          : pinnedVersion;
+      });
+
+      if (existing) {
+        await fs.mkdir(installDir, { recursive: true });
+      }
+      await expect(ensureLlamaServerInstalled({ asset, localService })).resolves.toEqual({
+        command,
+      });
+      await expectFile(command, "binary");
+      expect(localService.cwd).toBe(installDir);
+      expect(mocks.execFile.mock.calls.map(([, args]) => args[0])).toEqual(
+        backend === "vulkan" ? ["--version", "--list-devices"] : ["--version"],
+      );
+    },
+  );
+
+  it("checks the preserved service environment before switching from Vulkan to CPU", async () => {
+    const asset = selectLlamaServerAsset("linux", "x64");
+    const command = await createInstalledServer(asset);
+    const vulkan = selectLlamaServerAsset("linux", "x64", { kind: "vulkan" });
+    const cwd = path.dirname(command);
+    mockCommand((_, __, { env = process.env }) => {
+      if (env.LLAMA_ARG_DEVICE === "Vulkan0") {
+        throw new Error("invalid device: Vulkan0");
+      }
+      return pinnedVersion;
+    });
+    const probe = (device: string) =>
+      ensureLlamaServerInstalled({
+        asset,
+        localService: {
+          command: resolveManagedLlamaServerPaths(vulkan).command,
+          cwd,
+          env: { LLAMA_ARG_DEVICE: device },
+        },
+      });
+    vi.stubEnv("LLAMA_ARG_DEVICE", "none");
+    await expect(probe("Vulkan0")).rejects.toThrow("invalid device: Vulkan0");
+    vi.stubEnv("LLAMA_ARG_DEVICE", "Vulkan0");
+    await expect(probe("none")).resolves.toEqual({ command });
+    expect(mocks.execFile).toHaveBeenLastCalledWith(
+      command,
+      ["--version"],
+      expect.objectContaining({ cwd }),
+      expect.any(Function),
+    );
+  });
+
+  it.each([
     ["libssl.so.3", "OpenSSL 3", "libssl3t64"],
     ["libcrypto.so.3", "OpenSSL 3", "libssl3t64"],
     ["libgomp.so.1", "OpenMP", "libgomp1"],
@@ -1208,6 +1279,57 @@ describe("macOS runtime floor", () => {
       expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
     },
   );
+});
+
+it("keeps the Vulkan runtime separate and requires an actual device on reuse", async () => {
+  const root = await createRoot("llama-vulkan-", true);
+  const cpu = selectLlamaServerAsset("linux", "x64");
+  expect(cpu.backend).toBe("cpu");
+  const asset = selectLlamaServerAsset("linux", "x64", { kind: "vulkan" });
+  expect(asset.name).toBe(`llama-${LLAMA_SERVER_RELEASE}-bin-ubuntu-vulkan-x64.tar.gz`);
+  const { command, installDir } = resolveManagedLlamaServerPaths(asset);
+  expect(installDir).toBe(path.join(root, LLAMA_SERVER_RELEASE, "linux-x64-vulkan"));
+  expect(command).not.toBe(resolveManagedLlamaServerPaths(cpu).command);
+  expect(findManagedLlamaServerAsset(command, "linux", "x64")).toEqual(asset);
+  await fs.mkdir(installDir, { recursive: true });
+  await fs.writeFile(command, "binary");
+  let devices =
+    "Available devices:\n  Vulkan0: AMD Radeon 780M Graphics (RADV PHOENIX) (32214 MiB, 32122 MiB free)";
+  vi.stubEnv("VK_DRIVER_FILES", "radeon.json");
+  vi.stubEnv("GGML_VK_VISIBLE_DEVICES", "0");
+  mockCommand((_, args, { env = process.env }) => {
+    if (args[0] !== "--list-devices") {
+      return pinnedVersion;
+    }
+    return env.GGML_VK_VISIBLE_DEVICES === "1" ? "Available devices:\n  (none)" : devices;
+  });
+  const probe = (index: string) =>
+    ensureLlamaServerInstalled({
+      asset,
+      localService: { command, cwd: root, env: { GGML_VK_VISIBLE_DEVICES: index } },
+    });
+  await expect(probe("1")).rejects.toThrow(/Vulkan device/u);
+  vi.stubEnv("GGML_VK_VISIBLE_DEVICES", "1");
+  await expect(probe("0")).resolves.toEqual({ command });
+  expect(mocks.execFile).toHaveBeenLastCalledWith(
+    command,
+    ["--list-devices"],
+    expect.objectContaining({
+      cwd: root,
+      env: expect.objectContaining({ VK_DRIVER_FILES: "radeon.json" }),
+    }),
+    expect.any(Function),
+  );
+  for (const invalid of [
+    "Available devices:\n  (none)",
+    "Vulkan0: llvmpipe (LLVM 22.1.2) (16384 MiB, 16384 MiB free)",
+    `${devices}\n  Vulkan1: Intel Arc A770 (16384 MiB, 16000 MiB free)`,
+    `${devices}\n  Vulkan1: AMD Radeon RX 7900 (24576 MiB, 24000 MiB free)`,
+  ]) {
+    devices = invalid;
+    await expect(probe("0")).rejects.toThrow(/Vulkan device/u);
+  }
+  expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
 });
 
 describe("CUDA runtime selection", () => {

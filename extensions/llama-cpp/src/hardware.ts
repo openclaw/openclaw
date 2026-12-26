@@ -30,6 +30,7 @@ export type LlamaCppHardware = {
   availableRuntimeDiskBytes?: number;
   sharedDisk: boolean;
   accelerator: LlamaCppAccelerator;
+  hasAmdRenderNode?: boolean;
 };
 
 async function runHardwareProbe(
@@ -129,6 +130,25 @@ async function readAvailableDisk(
   }
 }
 
+async function hasAccessibleAmdRenderNode(): Promise<boolean> {
+  const entries = await fs.readdir("/dev/dri").catch(() => []);
+  for (const name of entries) {
+    if (!/^renderD\d+$/u.test(name)) {
+      continue;
+    }
+    try {
+      const vendor = await fs.readFile(`/sys/class/drm/${name}/device/vendor`, "utf8");
+      if (vendor.trim() === "0x1002") {
+        await fs.access(`/dev/dri/${name}`, fs.constants.R_OK | fs.constants.W_OK);
+        return true;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
 async function readAccelerator(
   platform: NodeJS.Platform,
   arch: string,
@@ -201,8 +221,14 @@ export async function detectLlamaCppHardware(params: {
     readAvailableDisk(resolveLlamaCppDataDir(), platform, params.signal),
     readAccelerator(platform, arch, params.signal),
   ]);
+  const hasAmdRenderNode =
+    platform === "linux" &&
+    arch === "x64" &&
+    accelerator.kind === "cpu" &&
+    (await hasAccessibleAmdRenderNode());
   params.signal?.throwIfAborted();
   return {
+    hasAmdRenderNode,
     platform,
     arch,
     totalMemoryBytes,

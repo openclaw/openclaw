@@ -9,7 +9,7 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12
 const PARTIAL_SUFFIX = new RegExp(`\\.partial-${UUID}$`, "u");
 const EXTRACT_NAME = new RegExp(`^\\.extract-${UUID}$`, "u");
 const DOWNLOAD_NAME = new RegExp(
-  `^\\.download-${UUID}-llama-b\\d+-bin-(?:(?:macos|ubuntu(?:-cuda-\\d+\\.\\d+)?)-(?:arm64|x64)\\.tar\\.gz|win-(?:cpu-(?:arm64|x64)|cuda-\\d+\\.\\d+-x64)\\.zip)(?:\\.partial-${UUID})?$`,
+  `^\\.download-${UUID}-llama-b\\d+-bin-(?:(?:ubuntu-vulkan-x64|(?:macos|ubuntu(?:-cuda-\\d+\\.\\d+)?)-(?:arm64|x64))\\.tar\\.gz|win-(?:cpu-(?:arm64|x64)|cuda-\\d+\\.\\d+-x64)\\.zip)(?:\\.partial-${UUID})?$`,
   "u",
 );
 

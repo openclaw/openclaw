@@ -52,11 +52,10 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-async function createFixture() {
+async function createFixture(asset = selectLlamaServerAsset()) {
   const root = tempDirs.make("llama-managed-recovery-");
   mocks.dataDir.mockReturnValue(path.join(root, "tools", "llama.cpp"));
   mocks.reap.mockResolvedValue([]);
-  const asset = selectLlamaServerAsset();
   const { command, presetPath } = resolveManagedLlamaServerPaths(asset);
   const modelPath = path.join(root, "chat.gguf");
   await fs.writeFile(modelPath, "GGUF");
@@ -202,6 +201,20 @@ it.each(["absolute", "relative", "equals"])("recovers %s before transport", asyn
   await embed(localService);
   expect(mocks.reap).toHaveBeenCalledOnce();
 });
+
+it.runIf(process.platform === "linux" && process.arch === "x64")(
+  "restores a missing Vulkan runtime without switching embeddings to CPU",
+  async () => {
+    const asset = selectLlamaServerAsset("linux", "x64", { kind: "vulkan" });
+    const { embed, provider } = await createFixture(asset);
+    const localService = { ...provider.localService, env: { GGML_VK_VISIBLE_DEVICES: "0" } };
+    mocks.genericCreate.mockResolvedValue({ provider: null });
+    await embed(localService);
+    expect(mocks.install).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ asset, localService }),
+    );
+  },
+);
 
 it.each([false, true])("prepares chat with an existing executable: %s", async (existing) => {
   const { command, presetPath, prepare } = await createFixture();

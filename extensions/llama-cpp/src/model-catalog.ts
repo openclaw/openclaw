@@ -11,6 +11,7 @@ import {
   resolveLlamaCppModelSource,
 } from "./defaults.js";
 import { formatLlamaCppMemory, type LlamaCppHardware } from "./hardware.js";
+import type { LlamaServerAsset } from "./llama-server-assets.js";
 
 const GIB = 1024 ** 3;
 
@@ -262,7 +263,7 @@ type LlamaCppRecommendation =
 
 export function resolveLlamaCppMemoryBudget(
   hardware: LlamaCppHardware,
-  backend: "cpu" | "metal" | "cuda",
+  backend: LlamaServerAsset["backend"],
 ): number {
   const systemBudget = Math.min(
     hardware.availableMemoryBytes,
@@ -285,12 +286,12 @@ export function resolveLlamaCppMemoryBudget(
 
 export function resolveLlamaCppModelCandidates(
   hardware: LlamaCppHardware,
-  backend: "cpu" | "metal" | "cuda",
+  backend: LlamaServerAsset["backend"],
 ): { recipes: readonly LlamaCppModelRecipe[]; memoryBudgetBytes: number } {
   const memoryBudgetBytes = resolveLlamaCppMemoryBudget(hardware, backend);
   const candidates = LLAMA_CPP_MODEL_RECIPES.filter(
     (recipe) =>
-      (!recipe.requiresAcceleration || backend !== "cpu") &&
+      (!recipe.requiresAcceleration || backend === "metal" || backend === "cuda") &&
       hardware.totalMemoryBytes >= recipe.minimumSystemMemoryBytes &&
       memoryBudgetBytes >= recipe.memoryBytes,
   );
@@ -299,7 +300,7 @@ export function resolveLlamaCppModelCandidates(
 
 export function resolveLlamaCppDiskBudget(
   hardware: LlamaCppHardware,
-  backend: "cpu" | "metal" | "cuda",
+  backend: LlamaServerAsset["backend"],
   runtimeCached = false,
 ):
   | { kind: "available"; modelDiskBudget: number; runtimeDiskBytes: number }
@@ -339,7 +340,7 @@ function formatMeasuredMemory(bytes: number): string {
 
 export function recommendLlamaCppModel(
   hardware: LlamaCppHardware,
-  backend: "cpu" | "metal" | "cuda",
+  backend: LlamaServerAsset["backend"],
   cached: { modelIds?: ReadonlySet<string>; embedding?: boolean; runtime?: boolean } = {},
 ): LlamaCppRecommendation {
   const disk = resolveLlamaCppDiskBudget(hardware, backend, cached.runtime);
@@ -363,7 +364,9 @@ export function recommendLlamaCppModel(
         ? "Metal unified memory"
         : backend === "cuda"
           ? "NVIDIA GPU memory"
-          : "CPU memory";
+          : backend === "vulkan"
+            ? "system memory"
+            : "CPU memory";
     return {
       kind: "recommended",
       recipe,
