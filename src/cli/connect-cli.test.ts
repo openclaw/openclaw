@@ -41,6 +41,7 @@ vi.mock("../config/config.js", () => ({
   captureRuntimeConfigAsyncReader: () => async () => ({}),
   mutateConfigFileWithRetry: mocks.mutateConfigFileWithRetry,
 }));
+// mock-isolation: Service inspection and install would reach the host service manager.
 vi.mock("./node-cli/daemon.js", () => ({
   findNodeServiceConfigMismatch: mocks.findNodeServiceConfigMismatch,
   runNodeDaemonInstall: mocks.runNodeDaemonInstall,

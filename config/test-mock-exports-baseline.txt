@@ -2288,7 +2288,6 @@
 ["src/cli/connect-cli.test.ts","../node-host/config.js","6c2f1a618986872d625d192518070fa786fca2a7fb8baa4e16aad7484e9b5688",1]
 ["src/cli/connect-cli.test.ts","../node-host/runner.js","8dce2730e7b5eb1f0f0d3ea2f0fb020e20faef65cbe2dd0bd75bd18a6005381a",1]
 ["src/cli/connect-cli.test.ts","../runtime.js","e2c758ddb59a4b8577c4640d02e8952b43b064ab44a92aa15864b0172e381ea0",1]
-["src/cli/connect-cli.test.ts","./node-cli/daemon.js","f938084a1fbc0c213e089821c615a66ec6981fb4f4cc2cb8ab73111f0eef7f16",1]
 ["src/cli/cron-cli/shared.test.ts","../../channels/plugins/index.js","93d394940469dfb6ba1d607e556ee5877b266cd9a46c9d570f7c61bb36984b16",1]
 ["src/cli/daemon-cli/diagnostic-readiness.test.ts","../../daemon/service.js","17f2afac5439cf69ed2a072fb4d305585bffac68e60d00d01c07bf42ee452028",1]
 ["src/cli/daemon-cli/install.definition-repair.test.ts","../../../packages/terminal-core/src/note.js","53ee4373fb64f51e2ce86e24fd7ee573ee568a4cebce20099bd7a8860cd1d1ce",1]
