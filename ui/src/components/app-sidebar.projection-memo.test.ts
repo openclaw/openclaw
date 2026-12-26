@@ -1353,6 +1353,7 @@ describe("sidebar projection memo", () => {
     { opened: [19, 0, null], collapse: false },
     { opened: [0, 19, 0], collapse: true },
     { opened: [19, 17, 5], collapse: false },
+    { opened: [19, null, 17, 5], collapse: false },
   ])(
     "keeps the off-page chat just left when live rows arrive (opened: $opened, Collapse: $collapse)",
     async ({ opened, collapse }) => {
@@ -1367,7 +1368,7 @@ describe("sidebar projection memo", () => {
         await update(
           sidebar,
           index === null
-            ? { activeRouteId: undefined }
+            ? { activeRouteId: "chat", sessionKey: "" }
             : { activeRouteId: "chat", sessionKey: keys[index]! },
         );
       }

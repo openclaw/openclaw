@@ -562,6 +562,8 @@ export class SidebarSessionProjection {
   #windowScope: SidebarWindowScope | null = null;
   /** Cached pages that grew for a visited chat, until the first live pass; else null. */
   #visitedPages: Set<string> | null = null;
+  /** The last known route of the cached list. */
+  #cachedRoute: SidebarRouteSelection | null = null;
   readonly children = new SidebarChildExpansion(() => {
     this.revision += 1;
   });
@@ -642,6 +644,7 @@ export class SidebarSessionProjection {
         }
       }
       this.#visitedPages = null;
+      this.#cachedRoute = null;
     } else if (scopeChanged) {
       this.resetMembership();
     }
@@ -789,12 +792,14 @@ export class SidebarSessionProjection {
   pageCachedSections<T extends { id: string; rows: SidebarRecentSession[] }>(
     sections: readonly T[],
     scope: SidebarWindowScope,
-    route: SidebarRouteSelection,
+    nextRoute: SidebarRouteSelection,
     /** Null leaves a section as it was saved. */
     limitOf: (section: T) => number | null,
   ): { sections: T[]; routeHidRow: boolean } {
     let routeHidRow = false;
-    const previousVisited = this.#visitedPages;
+    // The route is empty while a chat switch loads; until it settles, the rows stay as they are.
+    const route = nextRoute.activeKey === null ? (this.#cachedRoute ?? nextRoute) : nextRoute;
+    this.#cachedRoute = route;
     const visitedPages = new Set<string>();
     this.#visitedPages = visitedPages;
     this.#enterWindowScope(scope);
@@ -809,20 +814,12 @@ export class SidebarSessionProjection {
         limitSectionRows(section.rows, visibleLimit, window, requiredBy(route));
       const { rows, ...shape } = page(previousWindows.get(section.id));
       routeHidRow ||= shape.routeHidRow;
-      const visited =
-        route.activeKey === null
-          ? previousVisited?.has(section.id)
-          : rows.length > page().rows.length;
-      if (visited) {
+      if (rows.length > page().rows.length) {
         visitedPages.add(section.id);
       }
-      // A draw before the route is known, at startup or in a chat switch, changes no window.
-      const window =
-        route.activeKey === null
-          ? previousWindows.get(section.id)
-          : new Set(rows.map((row) => row.key));
-      if (window) {
-        this.#stickySections.set(section.id, window);
+      // A draw before the first route is known fixes no window.
+      if (route.activeKey !== null) {
+        this.#stickySections.set(section.id, new Set(rows.map((row) => row.key)));
       }
       return { ...section, rows, visibleRowCount: rows.length, visibleLimit };
     });

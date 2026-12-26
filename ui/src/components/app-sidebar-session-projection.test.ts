@@ -480,6 +480,13 @@ describe("pages of cached rows", () => {
     expect(cached(keys[to]!)).toEqual(visited);
   });
 
+  it("show the same rows while a chat switch has no route yet", () => {
+    const loaded = [...keys.slice(0, 14), keys[30]];
+    expect(cached(keys[30]!)).toEqual(loaded);
+    expect(cached(null)).toEqual(loaded);
+    expect(cached(keys[20]!)).toEqual([...keys.slice(0, 14), keys[20], keys[30]]);
+  });
+
   it("start again after Collapse", () => {
     visit();
     projection.resetMembership("ungrouped");
