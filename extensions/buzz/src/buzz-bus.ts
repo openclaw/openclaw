@@ -37,7 +37,10 @@ import {
 } from "./replay-dispatch.js";
 import { startBuzzRoomMembershipNotifications } from "./room-membership-notification.js";
 import { queryBuzzRoomMemberships } from "./room-membership-query.js";
-import { createBuzzRoomMembershipTracker } from "./room-membership-tracker.js";
+import {
+  BuzzRoomArchivedError,
+  createBuzzRoomMembershipTracker,
+} from "./room-membership-tracker.js";
 import { resolveBuzzSubscriptionBudget } from "./subscription-budget.js";
 import { decodeBuzzPrivateKey, resolveBuzzPublicKey } from "./types.js";
 
@@ -96,7 +99,11 @@ export interface BuzzBus {
   publicKey: string;
   directory: BuzzDirectoryState;
   refreshDirectory: () => Promise<void>;
-  isBotOwnedThread: (params: { channelId: string; threadId: string }) => Promise<boolean>;
+  isBotOwnedThread: (params: {
+    channelId: string;
+    threadId: string;
+    signal?: AbortSignal;
+  }) => Promise<boolean>;
   sendText: (params: {
     channelId: string;
     text: string;
@@ -208,6 +215,7 @@ export async function startBuzzBus(options: {
     bus: BuzzBus,
     signal: AbortSignal,
     assertCurrent: () => void,
+    onDeferredSettlement?: (settlement: Promise<void>) => void,
   ) => Promise<void>;
   onMessageError?: (error: Error) => void;
   onFatalError?: (error: Error) => void;
@@ -263,6 +271,9 @@ export async function startBuzzBus(options: {
   });
   const dispatchQueue = createBuzzReplayDispatchQueue({
     onTaskError: (error) => {
+      if (error instanceof BuzzRoomArchivedError) {
+        return;
+      }
       options.onMessageError?.(error instanceof Error ? error : new Error(String(error)));
     },
   });
@@ -391,14 +402,15 @@ export async function startBuzzBus(options: {
     publicKey,
     directory,
     refreshDirectory: async () => await directoryRelay?.refreshRooms(options.channelIds),
-    isBotOwnedThread: async ({ channelId, threadId }) => {
-      signal.throwIfAborted();
+    isBotOwnedThread: async ({ channelId, threadId, signal: roomSignal }) => {
+      const lookupSignal = roomSignal ?? signal;
+      lookupSignal.throwIfAborted();
       if (!threadRoots.has(threadId)) {
         try {
           await queryBuzzRelaySnapshot({
             relay,
             filters: [{ ids: [threadId], kinds: [...BUZZ_INBOUND_MESSAGE_KINDS], limit: 1 }],
-            signal,
+            signal: lookupSignal,
             timeoutMessage: "Timed out loading Buzz thread root",
             abortMessage: "Buzz thread root query aborted",
             failureMessage: "Buzz thread root query failed",
@@ -413,7 +425,7 @@ export async function startBuzzBus(options: {
             onTimeout: reportFatalError,
           });
         } catch (error) {
-          signal.throwIfAborted();
+          lookupSignal.throwIfAborted();
           options.onMessageError?.(
             error instanceof Error
               ? error
@@ -422,7 +434,7 @@ export async function startBuzzBus(options: {
           return false;
         }
       }
-      signal.throwIfAborted();
+      lookupSignal.throwIfAborted();
       const root = threadRoots.get(threadId);
       return root?.channelId === channelId && root.isBotOwned;
     },
@@ -497,11 +509,13 @@ export async function startBuzzBus(options: {
       relay,
       relayPublicKey,
       state: directory,
-      subscribedRoomIds: new Set(activeChannelIds),
       signal,
       onError: options.onDirectoryError,
       onFatalError: reportFatalError,
-      onRoomChanged: options.onRoomDirectoryChanged,
+      onRoomChanged: (channelId) => {
+        membershipTracker?.setArchived(channelId, directory.isRoomArchived(channelId));
+        options.onRoomDirectoryChanged?.();
+      },
     });
     startBuzzRoomMembershipNotifications({
       relay,
@@ -515,7 +529,7 @@ export async function startBuzzBus(options: {
       onFatalError: reportFatalError,
     });
     membershipTracker =
-      activeChannelIds.length > 0
+      options.channelIds.length > 0
         ? await createBuzzRoomMembershipTracker({
             relay,
             relayPublicKey,
@@ -523,12 +537,12 @@ export async function startBuzzBus(options: {
             botPublicKey: publicKey,
             since: sessionStartedAt,
             messageSince: (channelId) => options.since?.(channelId) ?? sessionStartedAt,
-            messageLimit: resolveBuzzRoomHistoryLimit(activeChannelIds.length),
+            messageLimit: resolveBuzzRoomHistoryLimit(options.channelIds.length),
             reserveDispatchCapacity: (slots) => dispatchQueue.reserveCapacity(slots),
             onHistoryError: options.onHistoryError,
             onRoomUnavailable: options.onRoomUnavailable,
-            onMessageEvent: (event, isMember, reservation) => {
-              if (signal.aborted) {
+            onMessageEvent: (event, isMember, roomSignal, reservation) => {
+              if (roomSignal.aborted) {
                 return;
               }
               if (event.pubkey === publicKey) {
@@ -539,30 +553,81 @@ export async function startBuzzBus(options: {
               if (!message || !isMember(message.channelId, event.pubkey)) {
                 return;
               }
-              const admission = (reservation ?? dispatchQueue).enqueue(async () => {
-                await replayGuard.processGuarded(event, async () => {
-                  const assertCurrent = () => {
-                    signal.throwIfAborted();
-                    if (!isMember(message.channelId, event.pubkey)) {
-                      throw new Error("Buzz sender is no longer a room member");
+              const enqueueDelivery = (
+                targetQueue: Pick<typeof dispatchQueue, "enqueue">,
+                deliveryMode: { allowInflightRetry: boolean; isReservation: boolean },
+              ) => {
+                const admission = targetQueue.enqueue(async () => {
+                  let handoffSlot: (() => void) | undefined;
+                  const dispatchSlotReleased = new Promise<void>((resolve) => {
+                    handoffSlot = resolve;
+                  });
+                  const deliver = async () => {
+                    const assertCurrent = () => {
+                      roomSignal.throwIfAborted();
+                      if (!isMember(message.channelId, event.pubkey)) {
+                        throw new Error("Buzz sender is no longer a room member");
+                      }
+                    };
+                    assertCurrent();
+                    let deferredSettlement: Promise<void> | undefined;
+                    await options.onMessage(
+                      message,
+                      bus,
+                      roomSignal,
+                      assertCurrent,
+                      (settlement) => {
+                        deferredSettlement = settlement;
+                        handoffSlot?.();
+                      },
+                    );
+                    if (deferredSettlement) {
+                      await deferredSettlement;
                     }
                   };
-                  assertCurrent();
-                  await options.onMessage(message, bus, signal, assertCurrent);
+                  const runReplay = async () => {
+                    const result = await replayGuard.processGuarded(event, deliver);
+                    if (deliveryMode.allowInflightRetry && result.kind === "inflight") {
+                      handoffSlot?.();
+                      try {
+                        await result.pending;
+                      } catch (error) {
+                        if (error instanceof BuzzRoomArchivedError && !roomSignal.aborted) {
+                          enqueueDelivery(dispatchQueue, {
+                            allowInflightRetry: true,
+                            isReservation: false,
+                          });
+                        }
+                      }
+                    }
+                  };
+                  const pendingReplay = runReplay().catch((error: unknown) => {
+                    if (error instanceof BuzzRoomArchivedError) {
+                      return;
+                    }
+                    options.onMessageError?.(
+                      error instanceof Error ? error : new Error(String(error)),
+                    );
+                  });
+                  await Promise.race([pendingReplay, dispatchSlotReleased]);
                 });
+                if (admission !== "overflow") {
+                  return;
+                }
+                if (deliveryMode.isReservation) {
+                  options.onHistoryError?.(
+                    new Error(
+                      `Buzz room ${message.channelId} returned more history than the ${BUZZ_REPLAY_DISPATCH_MAX_PENDING}-message pending limit allows`,
+                    ),
+                  );
+                  return;
+                }
+                droppedEvents.record(message.channelId, event.created_at);
+              };
+              enqueueDelivery(reservation ?? dispatchQueue, {
+                allowInflightRetry: Boolean(reservation),
+                isReservation: Boolean(reservation),
               });
-              if (admission !== "overflow") {
-                return;
-              }
-              if (reservation) {
-                options.onHistoryError?.(
-                  new Error(
-                    `Buzz room ${message.channelId} returned more history than the ${BUZZ_REPLAY_DISPATCH_MAX_PENDING}-message pending limit allows`,
-                  ),
-                );
-                return;
-              }
-              droppedEvents.record(message.channelId, event.created_at);
             },
             onFatalError: reportFatalError,
             onMembershipsChanged: (memberships) => {
@@ -570,20 +635,13 @@ export async function startBuzzBus(options: {
                 directoryRelay?.replaceProfilePublicKeys(directory.profilePublicKeys());
               }
             },
-            onRoomMetadataChanged: (channelId) => {
-              void directoryRelay?.refreshRooms([channelId]).catch((error: unknown) => {
-                if (!signal.aborted) {
-                  options.onDirectoryError?.(
-                    error instanceof Error
-                      ? error
-                      : new Error("Buzz room directory refresh failed", { cause: error }),
-                  );
-                }
-              });
-            },
+            onRoomMetadataChanged: async (channelId, roomSignal) =>
+              directoryRelay?.refreshRoom(channelId, roomSignal),
+            onDirectoryError: options.onDirectoryError,
             signal,
           })
         : undefined;
+    await membershipTracker?.start();
     directory.replaceMemberships(membershipTracker?.memberships() ?? new Map());
     directoryRelay.replaceProfilePublicKeys(directory.profilePublicKeys());
     droppedEvents.start();

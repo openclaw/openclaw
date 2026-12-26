@@ -1,6 +1,7 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 
 const REPLAY_DISPATCH_CONCURRENCY = 8;
+export const BUZZ_RECOVERY_LOOKBACK_SECONDS = 24 * 60 * 60;
 export const BUZZ_REPLAY_DISPATCH_MAX_PENDING = 1_024;
 const REPLAY_HISTORY_MAX_PER_ROOM = 100;
 

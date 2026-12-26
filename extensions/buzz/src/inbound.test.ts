@@ -254,6 +254,30 @@ it("bounds stored UTF-8 entries and rendered context independently", async () =>
   expect(firstDispatch().ctxPayload.InboundHistory).toBeUndefined();
 });
 
+it("commits a normally returning archived turn without dropping its replay claim", async () => {
+  const room = new AbortController();
+  const archived = new Error("archived");
+  const dispatch = vi.mocked(runtime.channel.inbound.dispatch);
+  const original = dispatch.getMockImplementation()!;
+  dispatch.mockImplementationOnce(async (plan) => {
+    const result = await original(plan);
+    room.abort(archived);
+    await expect(plan.delivery.deliver({ text: "late answer" }, { kind: "final" })).rejects.toBe(
+      archived,
+    );
+    await expect(plan.replyPipeline.typing.start()).rejects.toBe(archived);
+    return result.dispatched
+      ? {
+          ...result,
+          dispatchResult: { ...result.dispatchResult, commandReply: true as const },
+        }
+      : result;
+  });
+  await expect(
+    receive(trigger("question", "/new"), { signal: room.signal }),
+  ).resolves.toBeUndefined();
+});
+
 it("preserves passive arrivals while an earlier reply is in flight", async () => {
   const params = createHistoryParams();
   const finished = createDeferred<void>();
@@ -536,3 +560,140 @@ it.each([false, true])(
     expect(bodyForAgent.length).toBeLessThanOrEqual(4_000);
   },
 );
+
+it("rethrows room archive cancellation when dispatch returned without reply or side effects", async () => {
+  const abort = new AbortController();
+  const archivedError = new Error("Buzz room archived");
+  vi.mocked(runtime.channel.inbound.dispatch).mockImplementationOnce(async () => {
+    abort.abort(archivedError);
+    return {
+      admission: { kind: "dispatch" },
+      dispatched: true,
+      ctxPayload: {} as never,
+      routeSessionKey: "agent:main:buzz:group:buzz:room",
+      dispatchResult: {
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+      },
+    };
+  });
+  await expect(
+    receive(
+      { id: "event-cancelled-question", mentionedPubkeys: [BOT_PUBLIC_KEY] },
+      { signal: abort.signal },
+    ),
+  ).rejects.toBe(archivedError);
+});
+
+it("rethrows room archive cancellation when a queued reply had zero delivered receipt", async () => {
+  const abort = new AbortController();
+  const archivedError = new Error("Buzz room archived");
+  vi.mocked(runtime.channel.inbound.dispatch).mockImplementationOnce(async () => {
+    abort.abort(archivedError);
+    return {
+      admission: { kind: "dispatch" },
+      dispatched: true,
+      ctxPayload: {} as never,
+      routeSessionKey: "agent:main:buzz:group:buzz:room",
+      dispatchResult: {
+        queuedFinal: true,
+        counts: { tool: 0, block: 0, final: 1 },
+        settledReceipt: {
+          anyVisibleDelivered: false,
+          counts: { final: { delivered: 0, cancelled: 1 } },
+        },
+      } as never,
+    };
+  });
+  await expect(
+    receive(
+      { id: "event-queued-unsent-question", mentionedPubkeys: [BOT_PUBLIC_KEY] },
+      { signal: abort.signal },
+    ),
+  ).rejects.toBe(archivedError);
+});
+
+it("preserves replay claim once a turn is adopted so tool side effects never run twice", async () => {
+  const firstAbort = new AbortController();
+  const archivedError = new Error("Buzz room archived");
+  vi.mocked(runtime.channel.inbound.dispatch).mockImplementationOnce(async (plan) => {
+    expect(plan.replyOptions?.turnAdoptionLifecycle?.onDropped).toBeUndefined();
+    await plan.replyOptions?.turnAdoptionLifecycle?.onAdopted?.();
+    firstAbort.abort(archivedError);
+    return {
+      admission: { kind: "dispatch" },
+      dispatched: true,
+      ctxPayload: plan.ctxPayload,
+      routeSessionKey: "agent:main:buzz:group:buzz:room",
+      dispatchResult: {
+        queuedFinal: true,
+        counts: { tool: 0, block: 0, final: 1 },
+        settledReceipt: {
+          anyVisibleDelivered: false,
+          counts: { final: { delivered: 0, cancelled: 1 } },
+        },
+      } as never,
+    };
+  });
+  await expect(
+    receive(
+      { id: "event-adopted-unsent", mentionedPubkeys: [BOT_PUBLIC_KEY] },
+      { signal: firstAbort.signal },
+    ),
+  ).resolves.toBeUndefined();
+});
+
+it("rethrows room archive cancellation when a queued follow-up is abandoned before starting", async () => {
+  const abort = new AbortController();
+  const archivedError = new Error("Buzz room archived");
+  let triggerAbandoned: (() => void) | undefined;
+  vi.mocked(runtime.channel.inbound.dispatch).mockImplementationOnce(async (plan) => {
+    triggerAbandoned = () => {
+      abort.abort(archivedError);
+      void plan.replyOptions?.turnAdoptionLifecycle?.onAbandoned?.();
+    };
+    return {
+      admission: { kind: "dispatch" },
+      dispatched: true,
+      ctxPayload: plan.ctxPayload,
+      routeSessionKey: "agent:main:buzz:group:buzz:room",
+      dispatchResult: {
+        queuedFinal: false,
+        deferredToActiveRun: "followup",
+        counts: { tool: 0, block: 0, final: 0 },
+      } as never,
+    };
+  });
+  const pending = receive(
+    { id: "event-queued-followup-cancelled", mentionedPubkeys: [BOT_PUBLIC_KEY] },
+    { signal: abort.signal },
+  );
+  await vi.waitFor(() => expect(triggerAbandoned).toBeDefined());
+  triggerAbandoned?.();
+  await expect(pending).rejects.toBe(archivedError);
+});
+
+it("settles normally when room archive happens after a command or reply already took effect", async () => {
+  const abort = new AbortController();
+  const archivedError = new Error("Buzz room archived");
+  vi.mocked(runtime.channel.inbound.dispatch).mockImplementationOnce(async () => {
+    abort.abort(archivedError);
+    return {
+      admission: { kind: "dispatch" },
+      dispatched: true,
+      ctxPayload: {} as never,
+      routeSessionKey: "agent:main:buzz:group:buzz:room",
+      dispatchResult: {
+        queuedFinal: false,
+        commandReply: true,
+        counts: { tool: 0, block: 0, final: 0 },
+      },
+    };
+  });
+  await expect(
+    receive(
+      { id: "event-applied-command", text: "/new", mentionedPubkeys: [BOT_PUBLIC_KEY] },
+      { signal: abort.signal },
+    ),
+  ).resolves.toBeUndefined();
+});
