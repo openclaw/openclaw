@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import {
   closeSync,
   mkdirSync,
@@ -17,6 +16,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import { stopChild } from "../lib/gateway-bench-child.ts";
 import { getFreePort } from "../lib/gateway-bench-probes.ts";
 import {
   BASE_GATEWAY_BENCH_CONFIG,
@@ -37,7 +37,16 @@ const counts = process.argv.includes("--counts");
 const profile = process.argv.includes("--profile");
 const preload = fileURLToPath(new URL("./plugin-roster-preload.mjs", import.meta.url));
 const pluginId = "bench-plugin-01";
-const cleanup: Array<() => Promise<void>> = [];
+const cleanup = new AsyncDisposableStack();
+let closing: Promise<void> | undefined;
+function closeAll() {
+  return (closing ??= cleanup.disposeAsync());
+}
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    void closeAll().finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
+  });
+}
 
 async function setup(cwd: string) {
   const revision = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
@@ -49,7 +58,11 @@ async function setup(cwd: string) {
     "Build sourcePerformance at HEAD before measuring",
   );
   const root = mkdtempSync(path.join(tmpdir(), "roster-"));
+  if (!process.argv.includes("--keep") && !profile) {
+    cleanup.defer(() => rmSync(root, { recursive: true, force: true }));
+  }
   const port = await getFreePort();
+  assert(!cleanup.disposed, "Interrupted while reserving a port");
   const entry = path.resolve(cwd, "dist/entry.js");
   const trace = path.join(root, "metadata.jsonl");
   const config = path.join(root, "openclaw.json");
@@ -126,15 +139,8 @@ async function setup(cwd: string) {
   );
   const child = spawn(process.execPath, args, { cwd, env, stdio: ["ignore", log, log] });
   closeSync(log);
-  cleanup.push(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      const exit = once(child, "exit");
-      child.kill("SIGTERM");
-      await exit;
-    }
-    if (!process.argv.includes("--keep") && !profile) {
-      rmSync(root, { recursive: true, force: true });
-    }
+  cleanup.defer(async () => {
+    await stopChild(child, { teardownGraceMs: 10000 });
   });
   const ready = await waitForInitialProbe({
     port,
@@ -143,11 +149,10 @@ async function setup(cwd: string) {
     deadlineAt: performance.now() + 120000,
     isDone: () => child.exitCode !== null,
   });
+  assert(!cleanup.disposed, "Interrupted during startup");
   assert.equal(ready.status, 200);
   const client = createGatewayWsClient({ url: "ws://127.0.0.1:" + port });
-  cleanup.push(async () => {
-    client.close();
-  });
+  cleanup.defer(() => client.close());
   await client.waitOpen();
   const connected = await client.request("connect", {
     minProtocol: PROTOCOL_VERSION,
@@ -221,9 +226,12 @@ try {
     }
   }
   for (const [arm, rows] of Object.entries(results)) {
-    const events = rows.flatMap((r) => r.metadata);
-    const summary = (hit: boolean) => {
-      const samples = events.filter((event) => event.hit === hit);
+    const misses = rows.map(({ metadata }) => {
+      const cold = metadata.filter((event) => event.hit === false);
+      assert.equal(cold.length, 2, "Expected two metadata misses per reload");
+      return cold;
+    });
+    const summary = (samples: (typeof rows)[number]["metadata"]) => {
       return {
         n: samples.length,
         metadata: summarizeNumbers(samples.map((e) => e.ms)),
@@ -236,13 +244,14 @@ try {
         size,
         rounds,
         rpc: summarizeNumbers(rows.map((row) => row.ms)),
-        miss: summary(false),
-        hit: summary(true),
+        firstMiss: summary(misses.flatMap((cold) => cold.slice(0, 1))),
+        lastMiss: summary(misses.flatMap((cold) => cold.slice(-1))),
+        hit: summary(
+          rows.flatMap(({ metadata }) => metadata.filter((event) => event.hit === true)),
+        ),
       }),
     );
   }
 } finally {
-  for (const close of cleanup.toReversed()) {
-    await close();
-  }
+  await closeAll();
 }
