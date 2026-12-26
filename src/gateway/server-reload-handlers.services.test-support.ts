@@ -215,19 +215,28 @@ export function registerGatewayTargetedServiceReloadTests({
         change: "adds a chat reader",
         before: [],
         readers: [["reader", "all"]],
+        replaced: ["reader"],
         restarted: ["memory-index"],
       },
-      { change: "keeps the chat readers", before: [], readers: [], restarted: [] },
+      {
+        change: "keeps the chat readers",
+        before: [],
+        readers: [],
+        replaced: ["reader"],
+        restarted: [],
+      },
       {
         change: "adds a reader of no agents",
         before: [],
         readers: [["reader", []]],
+        replaced: ["reader"],
         restarted: [],
       },
       {
         change: "narrows every agent to an agent named all",
         before: [["reader", "all"]],
         readers: [["reader", ["all"]]],
+        replaced: ["reader"],
         restarted: ["memory-index"],
       },
       {
@@ -239,8 +248,7 @@ export function registerGatewayTargetedServiceReloadTests({
       },
     ] as const)(
       "restarts transcript-reader services only when a plugin reload changes the readers ($change)",
-      async ({ before, readers, restarted, ...rest }) => {
-        const replaced: readonly string[] = "replaced" in rest ? rest.replaced : ["reader"];
+      async ({ before, readers, replaced, restarted }) => {
         const memoryIndex = createServiceRegistration(
           {
             id: "memory-index",
