@@ -19,6 +19,7 @@ import {
 import {
   comparePackageUpdateVersions,
   expectedIntegrityForUpdate,
+  isPackageVersionDowngrade,
   readInstalledPackageVersion,
 } from "../infra/package-update-utils.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
@@ -69,6 +70,16 @@ export function createStablePluginUpdateVersionPolicy(params: {
   };
   return {
     error,
+    codeUpdate(record: PluginInstallRecord, extensionsDir?: string, currentVersion?: string) {
+      return extensionsDir &&
+        record.clawhubFamily === "code-plugin" &&
+        currentVersion &&
+        currentVersion === record.version &&
+        isExactSemverVersion(currentVersion)
+        ? (version: string) =>
+            !isPackageVersionDowngrade(currentVersion, version) && !error(version)
+        : undefined;
+    },
     beforeCommit:
       (commit: PluginInstallArtifactConsentHandler): PluginInstallArtifactConsentHandler =>
       async (artifact) => {

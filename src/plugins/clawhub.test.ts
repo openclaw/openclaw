@@ -4,6 +4,14 @@ import JSZip from "jszip";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { withExtractedArchiveRoot } from "../infra/install-flow.js";
 import { createZipCentralDirectoryArchive } from "../test-utils/zip-central-directory-fixture.js";
+import {
+  compatibleUpdateCases,
+  incompatibleApi,
+  npmDownload,
+  npmArtifact,
+  npmProvenance,
+  prepareCompatibleUpdate,
+} from "./clawhub-compatible-update.test-support.js";
 import { clawHubSecurityResponse, clawHubVersionMetadata } from "./clawhub.test-fixtures.js";
 import {
   clawHubArchiveFile,
@@ -12,7 +20,6 @@ import {
   createLoggerSpies,
   DEMO_ARCHIVE_INTEGRITY,
   DEMO_ARCHIVE_SHA256,
-  DEMO_CLAWPACK_INTEGRITY,
   DEMO_CLAWPACK_SHA256,
   DEMO_PLUGIN_ARCHIVE_ENTRIES,
   expectInstallFailure,
@@ -34,6 +41,7 @@ const mocks = vi.hoisted(() => ({
   fetchArtifact: vi.fn(),
   fetchSecurity: vi.fn(),
   fetchVersion: vi.fn(),
+  listVersions: vi.fn(),
   download: vi.fn(),
   cleanup: vi.fn(),
   latestVersion: vi.fn(),
@@ -53,6 +61,7 @@ vi.mock("../infra/clawhub-packages.js", async (importOriginal) => ({
   fetchClawHubPackageArtifact: mocks.fetchArtifact,
   fetchClawHubPackageSecurity: mocks.fetchSecurity,
   fetchClawHubPackageVersion: mocks.fetchVersion,
+  listClawHubPackageVersions: mocks.listVersions,
   resolveLatestVersionFromPackage: mocks.latestVersion,
 }));
 
@@ -95,16 +104,6 @@ async function useRealInstaller(archivePath: string) {
   mocks.installArchive.mockImplementationOnce(installPluginFromArchive);
   return path.join(path.dirname(archivePath), "extensions");
 }
-const npmArtifact = { kind: "npm-pack", format: "tgz", sha256: DEMO_CLAWPACK_SHA256 };
-const npmProvenance = { npmIntegrity: "sha512-clawpack", npmShasum: "1".repeat(40) };
-const npmDownload = {
-  archivePath: "/tmp/clawhub-demo/demo-2026.3.22.tgz",
-  integrity: DEMO_CLAWPACK_INTEGRITY,
-  sha256Hex: DEMO_CLAWPACK_SHA256,
-  artifact: "clawpack",
-  clawpackHeaderSha256: DEMO_CLAWPACK_SHA256,
-  ...npmProvenance,
-};
 const manifestFile = clawHubArchiveFile("openclaw.plugin.json", '{"id":"demo"}');
 const artifactPath = "/api/v1/packages/demo/versions/2026.3.22/artifact";
 const archiveEntryError = "ClawHub archive fallback verification rejected the downloaded archive: ";
@@ -620,6 +619,44 @@ it.each([
       success.clawhub?.clawpackSize,
     ]).toEqual([undefined, undefined, undefined, undefined]);
   }
+});
+
+it.each(compatibleUpdateCases)("compatible update fallback $name", async (scenario) => {
+  const { host = "2026.12.13", latest = incompatibleApi, installs } = scenario;
+  prepareCompatibleUpdate(scenario, {
+    mocks,
+    mockPackage,
+    mockDownload,
+    requestError,
+  });
+  const logger = createLoggerSpies();
+  const result = await installDemo({
+    mode: "update",
+    acceptCodePluginUpdate: (version) => version >= "2026.12.12",
+    logger,
+    ...scenario.options,
+  });
+  if (installs) {
+    expectInstallSuccess(result);
+    expect(downloadCall()).toMatchObject({ version: installs, artifact: "clawpack" });
+    expect(logger.warn).toHaveBeenCalledWith(
+      `Resolved clawhub:demo to demo@2026.12.15, but that version is incompatible with this OpenClaw runtime (${host}); using newest compatible demo@${installs}.`,
+    );
+  } else {
+    expectInstallFailureFields(
+      result,
+      errors.INCOMPATIBLE_PLUGIN_API,
+      `Plugin "demo" requires plugin API ${latest.pluginApiRange}, but this OpenClaw runtime exposes ${host}. Upgrade OpenClaw or choose an explicit compatible plugin version.`,
+    );
+    if (scenario.unreadable) {
+      expect(logger.warn).toHaveBeenCalledWith(
+        `Could not inspect demo@${scenario.unreadable} while looking for a compatible plugin version: 503 Service Unavailable`,
+      );
+    }
+    expect(mocks.download).toHaveBeenCalledTimes(scenario.downloadError ? 1 : 0);
+    expectUnused(mocks.installArchive);
+  }
+  expect(mocks.listVersions).toHaveBeenCalledTimes(scenario.scans ?? 2);
 });
 
 it.each([

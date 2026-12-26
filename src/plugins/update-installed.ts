@@ -519,6 +519,7 @@ async function runInstalledPluginUpdate(
           expectedIntegrity,
           clawhubSpecs,
           retainInstalled: canRetainInstalled ? { record, installPath } : undefined,
+          acceptCodePluginUpdate: stableVersion.codeUpdate(record, extensionsDir, currentVersion),
           officialNpmFallback,
           trustedSourceLinkedOfficialInstall,
           expectedReplacementPluginId: replacementPluginId,
