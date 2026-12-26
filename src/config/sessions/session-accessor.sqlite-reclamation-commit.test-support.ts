@@ -11,6 +11,7 @@ type CommitFixture = {
   gate: SharedArrayBuffer;
   progress: SharedArrayBuffer;
   holdAfterApproval?: boolean;
+  failWait?: boolean;
   outcome?: "rollback" | "exit-before-commit";
 };
 
@@ -27,9 +28,19 @@ await admitted;
 const database = openNodeSqliteDatabase(fixture.databasePath);
 database.exec("BEGIN IMMEDIATE; UPDATE proof SET value = 2");
 try {
-  waitForSqliteReclamationCommit(fixture.gate, () =>
-    port.postMessage({ type: "commit-request", operationId: 1 }),
-  );
+  const wait = Atomics.wait;
+  try {
+    waitForSqliteReclamationCommit(fixture.gate, () => {
+      port.postMessage({ type: "commit-request", operationId: 1 });
+      if (fixture.failWait) {
+        Atomics.wait = () => {
+          throw new Error("injected commit wait failure");
+        };
+      }
+    });
+  } finally {
+    Atomics.wait = wait;
+  }
   if (fixture.holdAfterApproval) {
     Atomics.wait(progress, 0, 0, 1_500);
   }
@@ -40,9 +51,18 @@ try {
     throw new Error("injected worker transaction failure");
   }
   database.exec("COMMIT");
-} catch {
+} catch (error) {
+  if (fixture.failWait) {
+    // Let the owner handle the queued message after withdrawal but before rollback.
+    Atomics.store(progress, 0, 1);
+    Atomics.notify(progress, 0);
+    Atomics.wait(progress, 0, 1, 5_000);
+  }
   if (database.isTransaction) {
     database.exec("ROLLBACK");
+  }
+  if (fixture.failWait) {
+    throw error;
   }
 } finally {
   database.close();

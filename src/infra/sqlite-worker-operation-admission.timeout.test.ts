@@ -214,3 +214,18 @@ it.each(["fake timers", "thread origin"] as const)(
     }
   },
 );
+
+it("withdraws a posted commit request if the worker wait throws", () => {
+  const { admission, admit, database, write } = writerFixture();
+  const failure = new Error("worker stopped waiting");
+  vi.spyOn(Atomics, "wait").mockImplementationOnce(() => {
+    throw failure;
+  });
+  expect(() =>
+    write(() => requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined })),
+  ).toThrow(failure);
+  expect(database.prepare("SELECT * FROM proof").all()).toEqual([]);
+  admission.service();
+  expect(admit).not.toHaveBeenCalled();
+  expect(admission.failure).toBeUndefined();
+});
