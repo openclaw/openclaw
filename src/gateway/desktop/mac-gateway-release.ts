@@ -4,6 +4,7 @@ import {
   extractErrorCode,
 } from "@openclaw/normalization-core/error-coercion";
 import { isAbortError } from "../../infra/abort-signal.js";
+import { readHostFreeMemoryBytes } from "../../infra/host-memory.js";
 import { readResponseWithLimit } from "../../infra/http-response-body.js";
 import { fetchWithSsrFGuard } from "../../infra/net/fetch-guard.js";
 import { verifyMacGatewayArchive } from "./mac-gateway-archive.js";
@@ -12,6 +13,12 @@ const feed = "https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.x
 const sparkleKey = "AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=";
 
 export class TemporaryMacDownloadError extends Error {}
+
+export class MacArchiveDeferredError extends Error {
+  constructor(readonly phase: "download" | "verify") {
+    super();
+  }
+}
 
 const temporaryCodes = new Set([
   "ECONNRESET",
@@ -74,6 +81,7 @@ export async function downloadMacGatewayRelease(
   destination: string,
   signal: AbortSignal,
   assertCurrent: () => void,
+  automatic: boolean,
 ): Promise<void> {
   const url = `https://github.com/openclaw/openclaw/releases/download/v${version}/OpenClaw-${version}.zip`;
   const guard = {
@@ -113,6 +121,15 @@ export async function downloadMacGatewayRelease(
   if (!signature || !Number.isSafeInteger(size) || size < 1 || size > 768 * 1024 * 1024) {
     throw new Error("No matching signed Mac release");
   }
+  const checkHeadroom = (phase: "download" | "verify") => {
+    if (automatic) {
+      const available = readHostFreeMemoryBytes();
+      if (available > 0 && available < size) {
+        throw new MacArchiveDeferredError(phase);
+      }
+    }
+  };
+  checkHeadroom("download");
   const archive = await fetchWithSsrFGuard({
     ...guard,
     url,
@@ -135,6 +152,7 @@ export async function downloadMacGatewayRelease(
     await archive.release();
   }
   guard.beforeRequest();
+  checkHeadroom("verify");
   const verified = await verifyMacGatewayArchive(
     { path: destination, size, publicKey: sparkleKey, signatureBase64Url: signature },
     signal,

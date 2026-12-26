@@ -8,7 +8,11 @@ import { z } from "zod";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { VERSION } from "../../version.js";
-import { downloadMacGatewayRelease, TemporaryMacDownloadError } from "./mac-gateway-release.js";
+import {
+  downloadMacGatewayRelease,
+  MacArchiveDeferredError,
+  TemporaryMacDownloadError,
+} from "./mac-gateway-release.js";
 import type { DesktopComputerLease } from "./managed-linux.js";
 
 const appName = "OpenClawGatewayDesktop.app";
@@ -152,7 +156,13 @@ async function install(options: Options | ProvisionOptions, home: string, allowI
       const copy = path.join(stage, local ? appName : member);
       const opts = { signal, timeout: 120000, env: { PATH: "/usr/bin:/bin" } };
       if (!local) {
-        await downloadMacGatewayRelease(VERSION, archive, signal, () => options.assertCurrent());
+        await downloadMacGatewayRelease(
+          VERSION,
+          archive,
+          signal,
+          () => options.assertCurrent(),
+          "setupConfirmed" in options,
+        );
       }
       await requireConsent?.();
       check(options);
@@ -319,7 +329,7 @@ type ProvisionOptions = Guard & { setupConfirmed: boolean; requireConsent: () =>
 
 export async function provisionMacGatewayDesktop(
   options: ProvisionOptions,
-): Promise<"retry" | "retryDownload" | void> {
+): Promise<"retry" | "retryDownload" | "retryVerification" | void> {
   if (!options.setupConfirmed) {
     throw new Error("Gateway desktop setup not confirmed");
   }
@@ -336,6 +346,9 @@ export async function provisionMacGatewayDesktop(
   try {
     await prepare(options, user.homedir, true);
   } catch (error) {
+    if (error instanceof MacArchiveDeferredError) {
+      return error.phase === "download" ? "retry" : "retryVerification";
+    }
     if (error instanceof MacGatewayDesktopError && error.reason === "download") {
       return "retryDownload";
     }
@@ -361,7 +374,7 @@ async function prepare(options: Options | ProvisionOptions, home: string, allowI
   check(options);
   const app = await install(options, home, allowInstall).catch((error: unknown) => {
     check(options);
-    if (error instanceof MacGatewayDesktopError) {
+    if (error instanceof MacGatewayDesktopError || error instanceof MacArchiveDeferredError) {
       throw error;
     }
     throw new MacGatewayDesktopError(

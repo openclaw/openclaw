@@ -340,18 +340,22 @@ it("refuses a different console user before installation", async () => {
 });
 const releaseUrl = `https://github.com/openclaw/openclaw/releases/download/v${VERSION}/OpenClaw-${VERSION}.zip`;
 const signature = Buffer.alloc(64).toString("base64");
-function releaseFixture(url = releaseUrl, body: string | ReadableStream<Uint8Array> = "ZIP") {
+function feedFixture(url = releaseUrl, size = 3) {
   mac.installed.clear();
-  const feed = `<item><enclosure url="${url}" length="3" type="application/octet-stream" sparkle:edSignature="${signature}"/></item>`;
+  const feed = `<item><enclosure url="${url}" length="${size}" type="application/octet-stream" sparkle:edSignature="${signature}"/></item>`;
   const release = vi.fn(async () => {});
-  mac.fetch
-    .mockResolvedValueOnce({ response: new Response(feed), release })
-    .mockResolvedValueOnce({ response: new Response(body), release });
+  mac.fetch.mockResolvedValueOnce({ response: new Response(feed), release });
+  return release;
+}
+function releaseFixture(url = releaseUrl, body: string | ReadableStream<Uint8Array> = "ZIP") {
+  const release = feedFixture(url);
+  mac.fetch.mockResolvedValueOnce({ response: new Response(body), release });
   return release;
 }
 const bundled = "/Applications/OpenClaw.app/Contents/Helpers/OpenClawGatewayDesktop.app";
 
 function maintenanceFixture() {
+  const available = vi.spyOn(memory, "readHostFreeMemoryBytes").mockReturnValue(1024 ** 3);
   const pressure = vi.spyOn(memory, "isMemoryPressureHigh").mockReturnValue(false);
   const clock = createGatewaySchedulerClock();
   const scheduler = createTestGatewayScheduler(clock.clock);
@@ -383,8 +387,38 @@ function maintenanceFixture() {
     isBusy: () => false,
     log: { warn },
   });
-  return { clock, scheduler, service, config, warn, task, pressure };
+  return { clock, scheduler, service, config, warn, task, pressure, available };
 }
+
+it.each(["fetch", "verify"])("waits for automatic archive headroom before %s", async (phase) => {
+  using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
+  const { clock, scheduler, service, available, warn } = maintenanceFixture();
+  if (phase === "fetch") {
+    available.mockReturnValue(256 * 1024 ** 2);
+    feedFixture(releaseUrl, 512 * 1024 ** 2);
+  } else {
+    available.mockReturnValueOnce(3).mockReturnValue(2);
+    releaseFixture();
+  }
+  try {
+    await clock.advanceBy(10);
+    expect(mac.fetch).toHaveBeenCalledTimes(phase === "fetch" ? 1 : 2);
+    expect(mac.verify).not.toHaveBeenCalled();
+    expect(mac.cleanup).toHaveBeenCalledOnce();
+    expect(scheduler.nextWakeAtMs).toBe(30_010);
+    available.mockReturnValue(3);
+    releaseFixture();
+    mac.verify.mockResolvedValueOnce(true);
+    await clock.advanceBy(30_000);
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(mac.rename).toHaveBeenCalledOnce();
+    expect(warn).not.toHaveBeenCalled();
+    expect(scheduler.nextWakeAtMs).toBeNull();
+  } finally {
+    await scheduler.stop();
+    await service.close();
+  }
+});
 
 it.each(["foreground", CommandLane.Background, CommandLane.RestartRecovery, "pressure"])(
   "defers Mac provisioning until idle: %s",
@@ -692,6 +726,7 @@ it.each(["ENOTEMPTY", "EEXIST", "invalid", "cancelled", "EIO"])(
 );
 
 it("provisions the serving release once after confirmed setup without launching or prompting", async () => {
+  vi.spyOn(memory, "readHostFreeMemoryBytes").mockReturnValue(0);
   const previous = "2026.12.19";
   releaseFixture();
   const oldDriver = endpoint.binaryPath.replace(VERSION, previous);
@@ -748,6 +783,7 @@ it("removes the staged archive without extracting if consent ends during verific
 });
 
 it("authenticates the exact Sparkle archive before extraction and installs only the helper", async () => {
+  vi.spyOn(memory, "readHostFreeMemoryBytes").mockReturnValue(1);
   const cleanup = releaseFixture();
   mac.verify.mockReturnValueOnce(true);
   const { options } = fixture(JSON.stringify(endpoint));
