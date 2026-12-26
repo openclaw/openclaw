@@ -14,12 +14,12 @@ import {
 
 const fixture = createManagerIndexFixture(await import("./index.js"));
 
-const registry = createEmptyPluginRegistry();
-setActivePluginRegistry(registry);
 const recallConfig = (reader: boolean, vectors = false): OpenClawConfig => {
-  registry.memoryTranscriptReaders = reader
-    ? [{ pluginId: "reader", reader: { agentIds: "all" } }]
-    : [];
+  const registry = createEmptyPluginRegistry();
+  if (reader) {
+    registry.memoryTranscriptReaders.push({ pluginId: "reader", reader: { agentIds: "all" } });
+  }
+  setActivePluginRegistry(registry);
   return fixture.createConfig({
     ...(vectors ? {} : { provider: "none" }),
     rememberAcrossConversations: true,
