@@ -469,6 +469,37 @@ it("returns the hosted video above the configured media cap", async () => {
   ).resolves.toMatchObject({ videos: [{ url: outputUrl }] });
 });
 
+it("retains the completed task ID when the output body stalls", async () => {
+  vi.useFakeTimers();
+  const cancel = vi.fn();
+  try {
+    mockSuccessfulTask(
+      [],
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("partial-video"));
+          },
+          cancel,
+        }),
+        { headers: { "content-type": "video/mp4" } },
+      ),
+    );
+    const outcome = expect(
+      generateVideo({
+        model: "aleph2",
+        inputVideos: [{ url: "https://example.com/input.mp4" }],
+      }),
+    ).rejects.toThrow(/task-1.*response body stalled/);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await outcome;
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(postJsonRequestMock).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 type FailureSetup = () => ReturnType<typeof mockSubmission>;
 const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
   "durationSeconds must be a positive duration": [{ durationSeconds: 0.4 }],
@@ -493,7 +524,7 @@ const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
     mockSubmission(Response.json({ status: "FAILED", failure: "must validate id first" })),
   "Runway video generation completed with malformed output URLs": () =>
     mockTaskResponse({ status: "SUCCEEDED", output: outputUrl }),
-  "Runway generated video download: malformed video response": () =>
+  "Runway generated video download for task task-1: malformed video response": () =>
     mockSuccessfulTask([], response("")),
 };
 it.each(Object.entries(failures))("rejects: %s", async (error, testCase) => {

@@ -81,6 +81,7 @@ export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
     authorityKind?: "run" | "source-bound";
   };
   inboundAudio?: boolean;
+  fromChatWindow?: true;
   toolAuthorityOverlay?: ReplyToolAuthorityOverlay;
   allowCollaborativeSteering?: boolean;
   personalToolParticipant?: ReplyTurnParticipantInput;

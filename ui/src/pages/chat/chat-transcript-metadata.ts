@@ -28,6 +28,7 @@ export const CHAT_TRANSCRIPT_METADATA_KEYS = [
   "abortedLastRun",
   "contextTokens",
   "sessionId",
+  "forkSource",
   "archived",
   "archivedAt",
   "archivedBy",

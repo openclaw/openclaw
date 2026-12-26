@@ -259,6 +259,9 @@ export function registerSkillsLibraryCli(skills: Command): void {
       execute(
         command,
         async (rpc) => {
+          if (opts.version !== undefined && !opts.version.trim()) {
+            throw new Error("--version must not be blank");
+          }
           if (opts.version && !opts.clawhub) {
             throw new Error("--version requires --clawhub.");
           }

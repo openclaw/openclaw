@@ -113,6 +113,23 @@ describe("trailing scheduler notice", () => {
 });
 
 describe("selectCliResumeEntries", () => {
+  const select = (
+    entries: SessionMessageEntry[],
+    requester?: string,
+    currentTurn?: { entryId?: string },
+  ) =>
+    selectCliResumeEntries(
+      entries,
+      undefined,
+      true,
+      undefined,
+      undefined,
+      new Set(entries),
+      (entry) => entry.id === requester,
+      () => undefined,
+      currentTurn,
+    ).map(({ id }) => id);
+
   it("keeps inputs no reply answered before a started turn, not later corrections", () => {
     const reply = turn("reply", "assistant").entry;
     Object.assign(reply.message, { __openclaw: { runId: "answered" } });
@@ -125,22 +142,6 @@ describe("selectCliResumeEntries", () => {
       input("spawn"),
       input("other-correction", "other-run"),
     ];
-    const select = (
-      selected: typeof entries,
-      requester?: string,
-      currentTurn?: { entryId?: string },
-    ) =>
-      selectCliResumeEntries(
-        selected,
-        undefined,
-        true,
-        undefined,
-        undefined,
-        new Set(selected),
-        (entry) => entry.id === requester,
-        () => undefined,
-        currentTurn,
-      ).map(({ id }) => id);
     expect(select(entries, "spawn", { entryId: "child-opening" })).toEqual([
       "stopped",
       "correction",
@@ -149,5 +150,15 @@ describe("selectCliResumeEntries", () => {
     const direct = entries.slice(0, 2);
     expect(select(direct, undefined, {})).toEqual(["stopped", "correction"]);
     expect(select(direct)).toEqual([]);
+  });
+
+  it("does not count a scheduled result as the reply to a stopped input", () => {
+    const result = turn("cron-result", "assistant").entry;
+    Object.assign(result.message, {
+      model: "automation-result",
+      openclawAutomation: { kind: "cron", jobId: "report", runId: "report:1" },
+    });
+    const entries = [input("screenshot"), result, input("spawn")];
+    expect(select(entries, "spawn", { entryId: "child-opening" })).toEqual(["screenshot", "spawn"]);
   });
 });
