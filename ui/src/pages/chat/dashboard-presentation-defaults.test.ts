@@ -543,6 +543,11 @@ describe("dashboard shared default in the native Dashboard menu", () => {
     h.state.sidebarLayout = openDashboardPresentation(h.state.sidebarLayout, "expanded");
     if (reason === "chat already default") {
       h.state.sidebarLayout = closeSlot(h.state.sidebarLayout, "dashboard");
+      expect(h.layoutDefault()).toMatchObject({
+        kind: "status",
+        label: t("chat.sidePanel.chatIsDefault"),
+      });
+      expect(h.layoutDefault()).not.toHaveProperty("onActivate");
     }
     if (reason === "disconnected") {
       h.state.connected = false;

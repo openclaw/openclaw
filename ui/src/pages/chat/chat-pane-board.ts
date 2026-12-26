@@ -120,13 +120,15 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     const view = sidebarDashboardPresentation(layout) ?? "chat";
     const description = t("chat.sidePanel.defaultViewDescription");
     if (this.isOpeningView(row, view)) {
-      if (view === "chat") {
+      if (view === "chat" && row.boardFace !== "chat") {
         return undefined;
       }
       return {
-        id: "dashboard-default",
+        id: view === "chat" ? "chat-default" : "dashboard-default",
         kind: "status" as const,
-        label: t("chat.sidePanel.currentViewIsDefault"),
+        label: t(
+          view === "chat" ? "chat.sidePanel.chatIsDefault" : "chat.sidePanel.currentViewIsDefault",
+        ),
         description,
       };
     }

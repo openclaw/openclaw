@@ -1754,6 +1754,8 @@ const startupEnglish = {
       restore: "Restore split",
       useViewAsDefault: "Use current view as default",
       openInChatByDefault: "Open in Chat by default",
+      sharedOpeningView: "Default for everyone",
+      chatIsDefault: "Chat is the default view",
       currentViewIsDefault: "This is the default view",
       defaultViewDescription:
         "Used when anyone opens this session. Personal layout choices still apply.",
