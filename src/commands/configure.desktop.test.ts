@@ -109,6 +109,46 @@ it("does not select an agent for Skip or Off in a multi-agent profile", async ()
   });
 });
 
+it.each([
+  { allowed: false, allow: ["read"], actions: { computer: ["screenshot"] } },
+  { allowed: false, allow: ["computer"] },
+  { allowed: false, allow: ["computer"], actions: { computer: [] } },
+  { allowed: false, allow: ["computer"], actions: { computer: ["unknown"] } },
+  { allowed: true, allow: ["computer"], actions: { computer: ["screenshot"] } },
+  {
+    allowed: true,
+    allow: ["computer"],
+    actions: { computer: ["screenshot", "left_click", "type"] },
+  },
+])(
+  "matches Gateway action policy before desktop approval: %j",
+  async ({ allowed, ...gatewayPolicy }) => {
+    const config = { tools: { gatewayPolicy } };
+    const { applyGatewayToolPolicy } = await import("../agents/gateway-tool-policy.js");
+    const { createComputerTool } = await import("../agents/tools/computer-tool.js");
+    const assemble = () => applyGatewayToolPolicy([createComputerTool({ config })], config);
+    if (gatewayPolicy.actions) {
+      expect(assemble()).toHaveLength(allowed ? 1 : 0);
+    } else {
+      expect(assemble).toThrow("tools.gatewayPolicy.actions.computer");
+    }
+    await fixture(config, async ({ attempt, read, check }) => {
+      check.mockResolvedValue();
+      const prompts = await attempt(["allow"]);
+      expect(check).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      if (allowed) {
+        expect(await read()).toMatchObject({ ...config, ...active });
+      } else {
+        expect(await read()).toEqual(config);
+        expect(prompts.note).toHaveBeenCalledWith(
+          expect.stringContaining("tool policy"),
+          expect.any(String),
+        );
+      }
+    });
+  },
+);
+
 it("checks image input for the selected agent before testing or approving the desktop", async () => {
   const config: OpenClawConfig = {
     agents: {

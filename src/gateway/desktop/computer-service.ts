@@ -6,6 +6,7 @@ import { isComputerObservationAction } from "../../agents/tools/computer-tool-sh
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AgentRunDelegatedAuthority } from "../../infra/agent-run-authority.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
 import {
   parseComputerUseCapabilityDescriptor,
@@ -16,6 +17,7 @@ import type {
   PluginRegistry,
 } from "../../plugins/registry-types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../../shared/monotonic-time.js";
 import { parseNodeWorkerComputerInput } from "../../worker/node-computer-protocol.js";
 import { computerRunOwner } from "./computer-owner.js";
 import { startComputerHostProcess, type ComputerHostProcess } from "./computer-process.js";
@@ -543,7 +545,7 @@ export function createGatewayComputerService(options: {
       }
       clearTimeout(runtime.idleTimer);
       let dispatched = false;
-      const dispatch = async () => {
+      const dispatch = async (timeoutMs?: number) => {
         if (isTakeControl) {
           if (!options.hostDesktopService) {
             throw new Error("Gateway host desktop takeover is unavailable");
@@ -559,23 +561,37 @@ export function createGatewayComputerService(options: {
           command: request.command,
           params: { ...input.params, executionId: execution.physicalId },
           signal: request.signal,
-          timeoutMs: request.timeoutMs,
+          timeoutMs,
           assertCurrent,
         });
       };
+      const admit = (timeoutSignal?: AbortSignal) => {
+        const deadline =
+          request.timeoutMs === undefined ? undefined : monotonicDeadlineAfter(request.timeoutMs);
+        return enqueueKeyedTask({
+          tails: admissions,
+          key: execution.physicalId,
+          signal: request.signal,
+          task: async () => {
+            timeoutSignal?.throwIfAborted();
+            assertCurrent();
+            await checkRuntimeConsent(runtime);
+            assertCurrent();
+            timeoutSignal?.throwIfAborted();
+            const remaining =
+              deadline === undefined ? undefined : Math.ceil(remainingMonotonicMs(deadline));
+            if (remaining !== undefined && remaining <= 0) {
+              throw new Error("Gateway computer invocation timed out");
+            }
+            return { response: dispatch(remaining) };
+          },
+        });
+      };
       const result = runtime.consentCurrent
-        ? enqueueKeyedTask({
-            tails: admissions,
-            key: execution.physicalId,
-            signal: request.signal,
-            task: async () => {
-              assertCurrent();
-              await checkRuntimeConsent(runtime);
-              assertCurrent();
-              return { response: dispatch() };
-            },
-          }).then(({ response }) => response)
-        : dispatch();
+        ? runAbortableTimeout(admit, request.timeoutMs, "Gateway computer invocation").then(
+            ({ response }) => response,
+          )
+        : dispatch(request.timeoutMs);
       execution.requests.set(request.idempotencyKey, { input: signature, result });
       try {
         return await result;

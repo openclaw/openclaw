@@ -33,6 +33,21 @@ const checkGuidance = new Map([
   ["cancelled", "The test was interrupted. Check the desktop session and retry."],
 ]);
 
+async function gatewayAllowsComputer(config: OpenClawConfig) {
+  if (!config.tools?.gatewayPolicy) {
+    return true;
+  }
+  const { applyGatewayToolPolicy, isGatewayToolAllowedWithoutAction } =
+    await import("../agents/gateway-tool-policy.js");
+  if (isGatewayToolAllowedWithoutAction("computer", config)) {
+    return false;
+  }
+  const { createComputerToolSchema } = await import("../agents/tools/computer-tool-schema.js");
+  const { COMPUTER_USE_V2_ACTION_NAMES } = await import("../plugins/computer-use-contract.js");
+  const parameters = createComputerToolSchema(COMPUTER_USE_V2_ACTION_NAMES);
+  return applyGatewayToolPolicy([{ name: "computer", parameters }], config).length > 0;
+}
+
 async function readDesktopTarget(
   configPath: string,
   config: OpenClawConfig,
@@ -269,7 +284,8 @@ export async function setupGatewayDesktop(params: {
         resolveToolProfilePolicy(policy.providerProfile),
         policy.providerProfileAlsoAllow,
       ),
-    ])
+    ]) ||
+    !(await gatewayAllowsComputer(current))
   ) {
     await prompter.note(
       "The agent’s tool policy excludes computer. Review the profile, sandbox and tool restrictions before retrying. No permissions changed.",
