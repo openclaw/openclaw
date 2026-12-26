@@ -31,6 +31,7 @@ it.each([
   "scheduled-different-profile",
   "threshold",
   "threshold-outgrown",
+  "threshold-outgrown-direct-tools",
   "overflow",
   "different-model",
   "hosted-search",
@@ -45,6 +46,8 @@ it.each([
     const pluginPlan = arm === "scheduled-personal-plugin";
     const codeMode = arm === "code-mode";
     const threshold = arm.startsWith("threshold");
+    const outgrown = arm.startsWith("threshold-outgrown");
+    const directTools = arm === "overflow" || arm === "threshold-outgrown-direct-tools";
     const flushInTurn = arm.startsWith("hosted-search");
     const cold =
       arm === "overflow" || arm === "different-model" || arm === "scheduled-different-profile";
@@ -112,7 +115,7 @@ it.each([
       if (flushInTurn) {
         config.tools!.toolsBySender = { "id:guest": { deny: ["web_search"] } };
       }
-      if (arm !== "overflow") {
+      if (!directTools) {
         delete config.tools!.toolSearch;
       }
       if (arm === "scheduled-unprofiled-write-only") {
@@ -157,7 +160,7 @@ it.each([
               { status: 429, headers: { "retry-after-ms": "10" } },
             );
           }
-          if (arm === "threshold-outgrown" && requests.length === 4) {
+          if (outgrown && requests.length === 4) {
             return Response.json(
               {
                 error: {
@@ -184,13 +187,13 @@ it.each([
                 },
               ]
             : [
-                arm === "overflow"
+                directTools
                   ? { name: "read", args: { path: "USER.md" } }
                   : { name: "tool_search", args: { query: "read file" } },
                 flushInTurn ? { name: "read", args: { path: "USER.md" } } : undefined,
                 cold || flushInTurn
                   ? undefined
-                  : arm === "threshold-outgrown"
+                  : outgrown
                     ? { name: "read", args: { path: "USER.md" } }
                     : !pluginPlan
                       ? { name: "exec", args: { command: "pwd" } }
@@ -227,7 +230,11 @@ it.each([
         model,
         operatorProfileId: "wire-operator",
         sessionUserProfileId:
-          pluginPlan || arm === "scheduled-different-profile" || threshold || arm === "overflow"
+          pluginPlan ||
+          arm === "scheduled-different-profile" ||
+          arm === "threshold" ||
+          arm === "threshold-outgrown" ||
+          arm === "overflow"
             ? "wire-session-user"
             : undefined,
         toolOverrides: arm === "hosted-search-off" ? { webSearch: false } : undefined,
@@ -347,7 +354,7 @@ it.each([
           return;
         }
         assert.isDefined(flush, "expected a first memory-flush provider request");
-        if (arm === "threshold-outgrown") {
+        if (outgrown) {
           expect(requests.slice(2).map((request) => request.tools.length)).toEqual([
             source!.tools.length,
             source!.tools.length,

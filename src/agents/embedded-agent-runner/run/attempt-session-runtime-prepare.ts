@@ -191,7 +191,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}`,
+    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}${attempt.freshMemoryFlushPrompt ? ":fresh-flush" : ""}`,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&
