@@ -99,6 +99,19 @@ Do not change the linker while other jobs are using the same `node_modules`.
 Declare dependencies in the package that imports them; root tooling and tests
 must declare their own development dependencies rather than rely on hoisting.
 
+## Configurable timeouts
+
+Users must be able to change how long OpenClaw waits without editing code or rebuilding it. This applies to new and changed production deadlines in core, the CLI, plugins, and web and native clients. A named constant alone is still a hard-coded timeout.
+
+- Reuse the setting that owns the operation. If none exists, agree on a user-facing setting before adding one. An internal parameter that no user can set does not count.
+- Resolve the timeout once: explicit per-call or command override, then the user's setting, then the built-in default. Validate units and range at the boundary. Preserve existing defaults and the documented meaning of zero or an unset value.
+- Pass the resolved budget through wrappers, retries, and transports. A fixed 10-second HTTP timeout still breaks a request configured for 60 seconds. Respect cancellation and any shorter deadline the caller already set. Distinguish stopping a wait from cancelling the work.
+- Document the setting, units, default, scope, and any unavoidable platform or protocol limit. Test the real call path with the setting omitted and with both shorter and longer values. Check explicit overrides and invalid inputs too.
+
+This rule covers deadlines that stop work or stop waiting for it. Test harness limits, animation delays, and polling intervals are not operation timeouts. Do not turn a platform timer maximum or an external protocol constraint into a user preference.
+
+Run `pnpm check:configurable-timeouts` to catch new fixed timeout options, abort signals, and cancellation timers in JavaScript and TypeScript. Review the entire call path too: the check cannot tell whether a setting reaches the user or a downstream client ignores it.
+
 ## Before You PR
 
 - Use **Node 24.24.0+ LTS** or **Node 26.15.1+** for source checkouts. Compatible Node 24.16.0+ on 24.x and 26.1.0+ also work with safe SQLite, but warn about missing security patches. Older Node releases can truncate SQLite TEXT reads; Node 22, 23, and 25 are unsupported. See [Node install guidance](docs/install/node.md).

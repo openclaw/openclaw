@@ -131,6 +131,7 @@ it.each([
   async (parentOwned, unobserved, implicitResume, handoffState) =>
     withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       const config: OpenClawConfig = {
+        gateway: { callTimeoutMs: 55_000 },
         agents: { ownership: "explicit", entries: { main: {} } },
         tools: { sessions: { visibility: "all" } },
       };
@@ -404,6 +405,9 @@ it.each([
           ]);
           expect(effect).toHaveBeenCalledOnce();
           expect(dispatch).toHaveBeenCalledTimes(2);
+          expect(dispatch).toHaveBeenLastCalledWith(
+            expect.objectContaining({ method: "agent", timeoutMs: 55_000 }),
+          );
           const child = subagentRuns.get("paused-resume");
           assert(child);
           expect(hasRetainedSessionSendForSubagent(child)).toBe(false);

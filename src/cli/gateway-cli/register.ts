@@ -43,7 +43,7 @@ const DEFAULT_GATEWAY_RPC_TIMEOUT_MS = 10_000;
 const SETUP_INFERENCE_DETECT_RPC_TIMEOUT_MS = 40_000;
 
 function gatewayCallOpts(cmd: Command): Command {
-  return addGatewayClientOptions(cmd, { timeoutMs: DEFAULT_GATEWAY_RPC_TIMEOUT_MS }).option(
+  return addGatewayClientOptions(cmd, { timeoutMs: "gateway" }).option(
     "--json",
     "Output JSON",
     false,
@@ -52,7 +52,7 @@ function gatewayCallOpts(cmd: Command): Command {
 
 async function callGatewayReadOnlyCli(method: string, opts: GatewayRpcOpts, params?: unknown) {
   return await callGatewayFromCliWithTransport(method, opts, params, {
-    defaultTimeoutMs: DEFAULT_GATEWAY_RPC_TIMEOUT_MS,
+    defaultTimeoutMs: "gateway",
     sharedStateMode: "read-only",
     ...(opts.admin ? { scopes: ["operator.admin"] } : {}),
   });
@@ -276,8 +276,7 @@ export function registerGatewayCli(program: Command) {
       .action(
         gatewayAction(async (method, opts, command) => {
           const callOpts =
-            method === "openclaw.setup.detect" &&
-            command.getOptionValueSource("timeout") === "default"
+            method === "openclaw.setup.detect" && opts.timeout === undefined
               ? { ...opts, timeout: String(SETUP_INFERENCE_DETECT_RPC_TIMEOUT_MS) }
               : opts;
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(callOpts, command);
@@ -389,13 +388,18 @@ export function registerGatewayCli(program: Command) {
             }
             const { emitReachableGatewayAuthDiagnostic, readNonObservingHealthConfig } =
               await import("../../commands/health.js");
+            const config = rpcOpts.config ?? (await readNonObservingHealthConfig());
             const handled = await emitReachableGatewayAuthDiagnostic({
               error,
-              config: rpcOpts.config ?? (await readNonObservingHealthConfig()),
+              config,
               runtime: defaultRuntime,
-              timeoutMs: parseTimeoutMsWithFallback(rpcOpts.timeout, 10_000, {
-                invalidType: "error",
-              }),
+              timeoutMs: parseTimeoutMsWithFallback(
+                rpcOpts.timeout,
+                config.gateway?.callTimeoutMs ?? DEFAULT_GATEWAY_RPC_TIMEOUT_MS,
+                {
+                  invalidType: "error",
+                },
+              ),
               ...(rpcOpts.url ? { url: rpcOpts.url } : {}),
               token: rpcOpts.token,
               password: rpcOpts.password,

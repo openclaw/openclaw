@@ -85,6 +85,7 @@ export type CronProviderRunSlot = {
 export type ConditionFiredRunSlot = "taken" | "stopped";
 
 export type ExecuteJobCoreOptions = {
+  jobTimeoutMs?: number;
   manualRun?: boolean;
   migrationPending?: boolean;
   idleAdmission?: CronIdleAdmissionSource;

@@ -511,6 +511,8 @@ export const FIELD_LABELS: Record<string, string> = {
   ...SESSION_FIELD_LABELS,
   cron: "Automations",
   "cron.enabled": "Automations Enabled",
+  "cron.jobTimeoutMs": "Default Job Timeout (ms)",
+  "cron.agentTurnTimeoutMs": "Default Agent Turn Timeout (ms)",
   "cron.defaultTools": "Automation Default Tools",
   "cron.skipMissedJobs": "Skip Missed Recurring Automations",
   "cron.labelResults": "Label Announced Automation Results",

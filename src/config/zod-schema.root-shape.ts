@@ -1,4 +1,5 @@
 import path from "node:path";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
 import { UI_PREFERENCE_DEFAULTS } from "../../packages/gateway-protocol/src/schema/ui-appearance-preferences.js";
@@ -418,6 +419,8 @@ export const OpenClawSchemaShape = {
   cron: z
     .strictObject({
       enabled: z.boolean().optional(),
+      jobTimeoutMs: z.number().int().positive().max(MAX_TIMER_TIMEOUT_MS).optional(),
+      agentTurnTimeoutMs: z.number().int().positive().max(MAX_TIMER_TIMEOUT_MS).optional(),
       defaultTools: z.array(z.string().trim().min(1)).optional(),
       skipMissedJobs: z.boolean().optional(),
       labelResults: z.boolean().optional(),

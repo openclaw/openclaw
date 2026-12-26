@@ -85,12 +85,15 @@ function resolveDefaultGatewayTarget(params: {
 
 export function resolveGatewayOptions(opts?: GatewayCallOptions) {
   const cfg = getRuntimeConfig();
-  const resolveGatewayContext = getGatewayToolCallerIdentity()?.gatewayContextResolver;
-  const context =
-    cfg.gateway?.mode === "remote" && resolveGatewayContext ? resolveGatewayContext() : undefined;
-  const localConfig =
+  const context = getGatewayToolCallerIdentity()?.gatewayContextResolver?.();
+  const hostedConfig =
     context && context.localEmbedded !== true ? context.getRuntimeConfig() : undefined;
-  const timeoutMs = resolveIntegerOption(opts?.timeoutMs, 30_000, { min: 1 });
+  const localConfig = cfg.gateway?.mode === "remote" ? hostedConfig : undefined;
+  const timeoutMs = resolveIntegerOption(
+    opts?.timeoutMs,
+    (hostedConfig ?? cfg).gateway?.callTimeoutMs ?? 30_000,
+    { min: 1 },
+  );
   const envGatewayUrl = trimToUndefined(process.env.OPENCLAW_GATEWAY_URL);
   const target: GatewayTarget = localConfig
     ? "local"
@@ -450,7 +453,7 @@ export async function resolveMessageActionAgentRuntimeIdentity(
 
 export async function callGatewayTool<T = Record<string, unknown>>(
   method: string,
-  opts: GatewayCallOptions,
+  opts: Pick<CallGatewayOptions, "timeoutMs">,
   params?: unknown,
   extra?: {
     expectFinal?: boolean;
@@ -473,7 +476,8 @@ export async function callGatewayTool<T = Record<string, unknown>>(
   if (!inProcess && readOperatorToolGatewayAuthority()) {
     throw new Error(`The Gateway that admitted this tool call is unavailable for ${method}.`);
   }
-  const gateway = resolveGatewayOptions(opts);
+  const gateway = resolveGatewayOptions({ timeoutMs: opts.timeoutMs ?? undefined });
+  const timeoutMs = opts.timeoutMs === null ? null : gateway.timeoutMs;
   const resolveGatewayContext = getGatewayToolCallerIdentity()?.gatewayContextResolver;
   const callParams = attachNodeInvokeTurnSource(method, params);
   const nodeInvoke = method === "node.invoke" ? asNullableRecord(callParams) : null;
@@ -499,7 +503,7 @@ export async function callGatewayTool<T = Record<string, unknown>>(
         {
           method,
           params: callParams,
-          timeoutMs: gateway.timeoutMs,
+          timeoutMs,
           signal: extra?.signal,
           expectFinal: extra?.expectFinal,
           ...prepareQuestionGatewayDispatch(dispatchAuthority, true),
@@ -531,7 +535,7 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     ignoreEnvUrlOverride: gateway.ignoreEnvUrlOverride,
     method,
     params: callParams,
-    timeoutMs: gateway.timeoutMs,
+    timeoutMs,
     signal: extra?.signal,
     expectFinal: extra?.expectFinal,
     onHelloOk: extra?.onHelloOk,

@@ -58,7 +58,7 @@ import {
 } from "./sessions-helpers.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 import { dispatchSessionsSendFollowup } from "./sessions-send-followup.js";
-import { sendFailure } from "./sessions-send-helpers.js";
+import { resolveSessionsSendGatewayTimeoutMs, sendFailure } from "./sessions-send-helpers.js";
 import {
   finishSessionsSendReply,
   prepareSessionsSendReplyContext,
@@ -130,6 +130,7 @@ export async function executeSessionsSend(
     sessionVisibility,
     a2aPolicy,
   } = context;
+  const gatewayTimeoutMs = resolveSessionsSendGatewayTimeoutMs(cfg);
   const readConfig = createRuntimeConfigReader(cfg);
   let requesterAgentId: string;
   try {
@@ -197,7 +198,7 @@ export async function executeSessionsSend(
           ...(explicitTargetAgentId ? { agentId: explicitTargetAgentId } : {}),
           ...(restrictToSpawned ? { spawnedBy: effectiveRequesterKey } : {}),
         },
-        timeoutMs: 10_000,
+        timeoutMs: gatewayTimeoutMs,
       });
       resolvedKey = normalizeOptionalString(resolved?.key) ?? "";
       resolvedTargetAgentId = normalizeOptionalString(resolved?.agentId);
@@ -587,6 +588,7 @@ export async function executeSessionsSend(
             (allowMissingKey && (sessionKey === "main" || sessionKey === mainKey))
               ? async (assertCurrent) => {
                   await createConfiguredAgentMainSession({
+                    cfg,
                     mode,
                     inheritedToolPolicySource: opts?.inheritedToolPolicySource,
                     callGateway: sendGatewayCall,
@@ -783,6 +785,7 @@ export async function executeSessionsSend(
           targetSession: targetSessionEntry,
           context: {
             callGateway: gatewayCall,
+            gatewayTimeoutMs,
             targetSessionKey: deliveryKey,
             targetAgentId,
             displayKey: receiptKey,

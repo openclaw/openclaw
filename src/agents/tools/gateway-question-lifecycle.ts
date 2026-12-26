@@ -6,11 +6,16 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { createAbortError } from "../../infra/abort-signal.js";
 import { QUESTION_COMPOSER_REPLACEMENT } from "../../shared/question-composer-replacement.js";
-import type { callGatewayTool } from "./gateway.js";
+import type { callGatewayTool, GatewayCallOptions } from "./gateway.js";
 
 const QUESTION_RPC_GRACE_MS = 10_000;
 
-export type GatewayQuestionCall = (...args: Parameters<typeof callGatewayTool>) => Promise<unknown>;
+export type GatewayQuestionCall = (
+  method: string,
+  options: GatewayCallOptions,
+  params?: unknown,
+  extra?: Parameters<typeof callGatewayTool>[3],
+) => Promise<unknown>;
 
 export function createQuestionPromptLifetime(signal?: AbortSignal) {
   const controller = new AbortController();

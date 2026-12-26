@@ -560,6 +560,7 @@ async function executeDetachedCronJob(
     }
     options?.onExecutionStarted?.();
     const res = await state.deps.runCommandJob({
+      timeoutMs: options?.jobTimeoutMs,
       occurrence,
       deliveryAttemptFence: options?.deliveryAttemptFence ?? null,
       job,

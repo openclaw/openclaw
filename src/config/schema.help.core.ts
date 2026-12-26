@@ -112,6 +112,10 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Resource profile: auto (default), standard, or lean. Auto selects lean below 8 GiB effective memory (the minimum of host RAM and visible cgroup-v2 memory.max limits); exactly 8 GiB selects standard. CPU count does not affect selection. Cgroup v1 limits are not detected; host RAM is used. Explicit profiles override detection. Lean starts extra workers only within a memory budget (gateway.resources.memoryBudgetMiB).",
   "gateway.port":
     "TCP port used by the gateway listener for API, web app, and channel-facing ingress paths. Use a dedicated port and avoid collisions with reverse proxies or local developer services.",
+  "gateway.callTimeoutMs":
+    "Default Gateway call timeout in milliseconds. If unset, ordinary calls wait 10 seconds and Gateway tools wait 30 seconds. An explicit call timeout takes precedence.",
+  "gateway.agentWaitTimeoutMs":
+    "Default wait in milliseconds for agent.wait (30 seconds if unset). The agent keeps running when the wait ends.",
   "gateway.mode":
     'Gateway operation mode: "local" runs channels and agent runtime on this host, while "remote" connects through remote transport. Keep "local" unless you intentionally run a split remote gateway topology.',
   "gateway.bind":

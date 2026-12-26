@@ -54,6 +54,7 @@ import {
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-access.js";
+import { resolveSessionsSendGatewayTimeoutMs } from "./sessions-send-helpers.js";
 import type { SessionsSendReplyDestination } from "./sessions-send-tool.types.js";
 
 export const callSessionsSendGateway: AgentToolGatewayRequestCaller = async <T>(
@@ -539,7 +540,7 @@ export async function startSessionsSendAgentRun(
             idempotencyKey: crypto.randomUUID(),
           }
         : sendParams,
-      timeoutMs: 10_000,
+      timeoutMs: resolveSessionsSendGatewayTimeoutMs(params.cfg),
       ...resolveSendMutationGuards({ ...params, assertSendCurrent }),
       ...(accepted
         ? {
@@ -642,6 +643,7 @@ export function isConfiguredAgentMainSessionKey(params: {
 }
 
 export async function createConfiguredAgentMainSession(params: {
+  cfg: OpenClawConfig;
   mode?: "followup" | "steer" | "notify" | "resume";
   inheritedToolPolicySource?: "sender";
   callGateway: AgentToolGatewayRequestCaller;
@@ -678,14 +680,17 @@ export async function createConfiguredAgentMainSession(params: {
           via: "internal",
           actor: { type: "agent", id: params.requesterSessionKey },
         },
-        { sessionMutationCommitGuard: params.assertCurrent },
+        {
+          sessionMutationCommitGuard: params.assertCurrent,
+          timeoutMs: params.cfg.gateway?.callTimeoutMs,
+        },
       );
     } else {
       await params.callGateway({
         method: "sessions.create",
         params: createParams,
         ...resolveSendMutationGuards({ assertSendCurrent: params.assertCurrent }),
-        timeoutMs: 10_000,
+        timeoutMs: resolveSessionsSendGatewayTimeoutMs(params.cfg),
       });
     }
   } catch (err) {

@@ -366,7 +366,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
       operatorCancellation.resolve(operatorCancellationMarker);
     },
   });
-  const jobTimeoutMs = resolveCronJobTimeoutMs(job);
+  const jobTimeoutMs = resolveCronJobTimeoutMs(job, state.deps.cronConfig);
   const cancelRun = (reason: unknown) => {
     if (!runAbortController.signal.aborted) {
       runAbortController.abort(reason);
@@ -431,6 +431,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
     const executionIdentity = opts?.executionIdentity;
     const providerRunSlot = opts?.providerRunSlot;
     const coreOptions: ExecuteJobCoreOptions = {
+      jobTimeoutMs,
       manualRun: opts?.manualRun,
       migrationPending: opts?.migrationPending,
       idleAdmission: opts?.idleAdmission,

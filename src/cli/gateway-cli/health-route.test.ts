@@ -42,10 +42,14 @@ afterEach(() => {
 
 it("keeps the explicit URL for JSON health auth diagnostics", async () => {
   const url = "ws://127.0.0.1:19084";
+  mocks.readNonObservingHealthConfig.mockResolvedValue({ gateway: { callTimeoutMs: 42_000 } });
   mocks.callGateway.mockRejectedValue(new Error("gateway auth required"));
   mocks.emitReachableGatewayAuthDiagnostic.mockResolvedValue(true);
   await runGatewayHealthJsonRoute({ rpc: { url, json: true } }, runtime);
-  expect(mocks.emitReachableGatewayAuthDiagnostic.mock.calls[0]?.[0]).toMatchObject({ url });
+  expect(mocks.emitReachableGatewayAuthDiagnostic.mock.calls[0]?.[0]).toMatchObject({
+    url,
+    timeoutMs: 42_000,
+  });
 });
 
 it("projects a local port into the routed config", async () => {
@@ -65,6 +69,7 @@ it("projects a local port into the routed config", async () => {
 it("keeps the default route free of health config and error presentation", async () => {
   mocks.callGateway.mockResolvedValue({ ok: true });
   await run();
+  expect(mocks.callGateway.mock.calls[0]?.[3]).toMatchObject({ defaultTimeoutMs: "gateway" });
   expect(runtime.writeJson).toHaveBeenCalledWith({ ok: true }, 2);
   expect(mocks.readNonObservingHealthConfig).not.toHaveBeenCalled();
   expect(mocks.loadCall).not.toHaveBeenCalled();

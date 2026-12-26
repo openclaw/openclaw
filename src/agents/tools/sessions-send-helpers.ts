@@ -5,6 +5,7 @@ import {
 } from "../../channels/plugins/index.js";
 import { resolveSessionConversationRef } from "../../channels/plugins/session-conversation.js";
 import { normalizeChatChannelId } from "../../channels/registry.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseSessionDeliveryRoute } from "../../sessions/session-key-utils.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { readLatestAssistantReply, type AgentWaitResult } from "../run-wait.js";
@@ -12,6 +13,10 @@ import { jsonResult } from "./tool-results.js";
 
 export const SESSIONS_SEND_TRUNCATION_NOTE =
   "The reply may be truncated. Ask the target for the missing section or a file containing the full reply; do not repeat the original task.";
+
+export function resolveSessionsSendGatewayTimeoutMs(config: OpenClawConfig, fallbackMs = 10_000) {
+  return config.gateway?.callTimeoutMs ?? fallbackMs;
+}
 
 export type SessionDeliveryTarget = {
   channel: string;

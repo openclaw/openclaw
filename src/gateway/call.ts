@@ -476,6 +476,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   const context = await resolveGatewayCallContext(input);
   const { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs } = resolveGatewayCallTimeout(
     input.timeoutMs,
+    context.config.gateway?.callTimeoutMs,
   );
   const urlOverrideSource = resolveGatewayUrlOverride({
     gatewayUrl: input.url,
@@ -526,7 +527,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     token,
     password,
   });
-  const opts = { ...input, ...clientOptions };
+  const opts = { ...input, ...clientOptions, timeoutMs };
   let storedAuth: DeviceAuthEntry | null | undefined = opts.preparedDeviceAuth;
   if (useStoredDeviceAuth || (preferRead && deviceIdentity && !token && !password)) {
     storedAuth ??= await loadStoredOperatorDeviceAuthToken(

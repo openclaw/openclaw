@@ -21,7 +21,7 @@ const healthDefaults = {
   url: undefined,
   token: undefined,
   password: undefined,
-  timeout: "10000",
+  timeout: undefined,
   expectFinal: false,
   json: true,
 };

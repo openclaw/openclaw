@@ -1,6 +1,7 @@
 import type { AgentWaitParams } from "../../../packages/gateway-protocol/src/index.js";
 import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agents/agent-run-terminal-outcome.js";
 import { waitForExecYieldWake } from "../../agents/bash-process-registry.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
@@ -29,9 +30,12 @@ import {
 import type { AgentJobObservation, AgentJobSession } from "./types.js";
 
 type AgentWaitContext = Pick<GatewayRequestContext, "dedupe"> &
-  Partial<Pick<GatewayRequestContext, "resolveGatewayContext">>;
+  Partial<Pick<GatewayRequestContext, "resolveGatewayContext" | "getRuntimeConfig">>;
 
-export const AGENT_WAIT_DEFAULT_TIMEOUT_MS = 30_000;
+export function defaultAgentWaitTimeoutMs(config: OpenClawConfig | undefined) {
+  return config?.gateway?.agentWaitTimeoutMs ?? 30_000;
+}
+
 const RESUMED_WAIT_SESSION_TTL_MS = 10 * 60_000;
 const resumedWaitSessions = new Map<string, { session: Readonly<AgentJobSession>; at: number }>();
 
@@ -60,9 +64,17 @@ export function prepareExactAgentTurnWait(context: AgentWaitContext, params: Age
     : prepareAgentWaitForTurn(context, params, { exactTurnSource: true });
 }
 
+function resolveWaitTimeoutMs(context: AgentWaitContext, params: AgentWaitParams) {
+  return params.timeoutMs ?? defaultAgentWaitTimeoutMs(context.getRuntimeConfig?.());
+}
+
 function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWaitParams) {
-  const timeoutMs = params.timeoutMs ?? AGENT_WAIT_DEFAULT_TIMEOUT_MS;
-  const yielded = prepareAgentWaitForTurn(context, params, { exactTurnSource: true });
+  const timeoutMs = resolveWaitTimeoutMs(context, params);
+  const yielded = prepareAgentWaitForTurn(
+    context,
+    { ...params, timeoutMs },
+    { exactTurnSource: true },
+  );
   const wait = async (readRestoredCompletion?: ReadRestoredCompletion) => {
     const startedAt = Date.now();
     const remainingMs = () => Math.max(0, timeoutMs - (Date.now() - startedAt));
@@ -192,7 +204,7 @@ export function prepareAgentWaitForTurn(
   options: { exactTurnSource?: boolean } = {},
 ) {
   const runId = options.exactTurnSource ? params.runId : params.runId.trim();
-  const timeoutMs = params.timeoutMs ?? AGENT_WAIT_DEFAULT_TIMEOUT_MS;
+  const timeoutMs = resolveWaitTimeoutMs(context, params);
   const source = resolveAgentWaitSource(context, runId);
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
   const queuedResult = () => {
