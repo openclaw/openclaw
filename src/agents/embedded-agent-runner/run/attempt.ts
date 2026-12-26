@@ -44,7 +44,10 @@ import { log } from "../logger.js";
 import { remapSkillReferencePaths } from "../sandbox-skills.js";
 import { selectCompatibleSessionFork } from "../session-fork-request.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
-import { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
+import {
+  loadEmbeddedAttemptBootstrapContext,
+  prepareEmbeddedAttemptBootstrap,
+} from "./attempt-bootstrap-prepare.js";
 import { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import { runEmbeddedAttemptExecutionPhase } from "./attempt-execution-phase.js";
 import { createEmbeddedAttemptExternalAbortController } from "./attempt-finalize.js";
@@ -283,6 +286,15 @@ async function runEmbeddedAttemptOwned(
       }
       return toolSearchCatalogExecutor(toolParams);
     };
+    const bootstrapContext = await prepare("attempt.bootstrap-context", () =>
+      loadEmbeddedAttemptBootstrapContext({
+        attempt: params,
+        modelProfile: params.runtimePlan?.modelProfile,
+        setup,
+        isRawModelRun,
+      }),
+    );
+    params = { ...params, sessionUserProfileId: bootstrapContext.personalUserProfileId };
     const flush =
       params.trigger === "memory" && !isRawModelRun
         ? prepareMemoryFlushPrefix(params, sessionAgentId)
@@ -343,10 +355,9 @@ async function runEmbeddedAttemptOwned(
     const preparedBootstrap = await prepare("attempt.bootstrap", () =>
       prepareEmbeddedAttemptBootstrap({
         attempt: params,
-        modelProfile: params.runtimePlan?.modelProfile,
         setup,
+        context: bootstrapContext,
         hasReadTool: toolsEnabled && toolsRaw.some((tool) => tool.name === "read"),
-        isRawModelRun,
       }),
     );
     let yieldDetected = false;

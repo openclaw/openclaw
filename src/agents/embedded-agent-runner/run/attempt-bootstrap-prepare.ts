@@ -28,7 +28,7 @@ import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
 import { resolveEmbeddedBootstrapWorkspace } from "./bootstrap-workspace.js";
 import type { EmbeddedRunAttemptBase, EmbeddedRunAttemptParams } from "./types.js";
 
-export async function prepareEmbeddedAttemptBootstrap(params: {
+type BootstrapPreparationParams = {
   attempt: Omit<EmbeddedRunAttemptBase, "workspaceDir" | "prompt" | "timeoutMs" | "runId"> &
     Pick<EmbeddedRunAttemptParams, "operation" | "preparedModelRuntime">;
   modelProfile: PreparedModelProfile | undefined;
@@ -38,44 +38,77 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
   > & {
     prepStages?: Pick<EmbeddedAttemptSetup["prepStages"], "mark">;
   };
-  hasReadTool: boolean;
   isRawModelRun: boolean;
-}) {
+};
+
+export async function loadEmbeddedAttemptBootstrapContext(params: BootstrapPreparationParams) {
   const { attempt } = params;
-  const {
-    workspaceDir: bootstrapWorkspaceDir,
-    executionWorkspaceDir,
-    remapContextFiles,
-  } = await resolveEmbeddedBootstrapWorkspace(attempt, params.setup);
-  const suppressAmbientContext =
-    params.isRawModelRun || attempt.operation === "settled-tool-finalization";
-  const contextInjectionMode = resolveContextInjectionMode(
-    attempt.config,
-    params.setup.sessionAgentId,
-  );
+  const workspace = await resolveEmbeddedBootstrapWorkspace(attempt, params.setup);
+  const contextInjectionMode =
+    params.isRawModelRun || attempt.operation === "settled-tool-finalization"
+      ? "never"
+      : resolveContextInjectionMode(attempt.config, params.setup.sessionAgentId);
   const bootstrapWarn = makeBootstrapWarn({
     sessionLabel: attempt.sessionKey ?? attempt.sessionId,
-    workspaceDir: bootstrapWorkspaceDir,
+    workspaceDir: workspace.workspaceDir,
     warn: (message) => log.warn(message),
   });
   const profileBudget = prepareBootstrapProfileBudget(
     params.modelProfile?.workspaceContext?.defaults,
   );
-  const resolveWorkspaceBootstrapFiles = () =>
-    resolveBootstrapFilesForRun({
+  let bootstrapFiles: WorkspaceBootstrapFile[] = [];
+  let contextFiles: EmbeddedContextFile[] = [];
+  if (contextInjectionMode !== "never") {
+    bootstrapFiles = await resolveBootstrapFilesForRun({
       profileBudget,
       bootstrapUserProfileId: attempt.sessionUserProfileId,
       config: attempt.config,
       sessionKey: attempt.sessionKey,
       sessionId: attempt.sessionId,
       chatType: attempt.chatType,
-      workspaceDir: bootstrapWorkspaceDir,
-      executionWorkspaceDir,
+      workspaceDir: workspace.workspaceDir,
+      executionWorkspaceDir: workspace.executionWorkspaceDir,
       agentId: params.setup.sessionAgentId,
       warn: bootstrapWarn,
       contextMode: attempt.bootstrapContextMode,
       runKind: attempt.bootstrapContextRunKind,
     });
+    contextFiles = buildBootstrapContextForFiles(bootstrapFiles, {
+      profileBudget,
+      config: attempt.config,
+      agentId: params.setup.sessionAgentId,
+      warn: bootstrapWarn,
+    });
+  }
+  params.setup.prepStages?.mark("bootstrap-context");
+  return {
+    ...workspace,
+    contextInjectionMode,
+    profileBudget,
+    bootstrapFiles,
+    contextFiles,
+    personalUserProfileId: contextFiles.some((file) => file.personalUser)
+      ? attempt.sessionUserProfileId
+      : undefined,
+  };
+}
+
+export async function prepareEmbeddedAttemptBootstrap(
+  params: Pick<BootstrapPreparationParams, "attempt" | "setup"> & {
+    context: Awaited<ReturnType<typeof loadEmbeddedAttemptBootstrapContext>>;
+    hasReadTool: boolean;
+  },
+) {
+  const { attempt } = params;
+  const {
+    workspaceDir: bootstrapWorkspaceDir,
+    executionWorkspaceDir,
+    remapContextFiles,
+    contextInjectionMode,
+    profileBudget,
+    bootstrapFiles: hookAdjustedBootstrapFiles,
+    contextFiles: resolvedContextFiles,
+  } = params.context;
   let completedBootstrapTurn: boolean | undefined;
   const hasCompletedBootstrapTurnForAttempt = async () =>
     (completedBootstrapTurn ??= await hasCompletedBootstrapTurn(attempt.sessionTarget));
@@ -93,54 +126,33 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
       hasBootstrapFileAccess: params.hasReadTool,
     });
   const shouldProbeContinuationSkip =
-    !suppressAmbientContext &&
-    contextInjectionMode === "continuation-skip" &&
-    (await hasCompletedBootstrapTurnForAttempt());
-  let preloadedBootstrapFiles: WorkspaceBootstrapFile[] | undefined;
+    contextInjectionMode === "continuation-skip" && (await hasCompletedBootstrapTurnForAttempt());
   let bootstrapRouting =
-    shouldProbeContinuationSkip || suppressAmbientContext || contextInjectionMode === "never"
+    shouldProbeContinuationSkip || contextInjectionMode === "never"
       ? await resolveBootstrapRouting()
       : undefined;
   if (
-    !suppressAmbientContext &&
-    contextInjectionMode !== "never" &&
-    (bootstrapRouting === undefined || bootstrapRouting.bootstrapMode === "full")
+    !bootstrapRouting ||
+    (contextInjectionMode !== "never" && bootstrapRouting.bootstrapMode === "full")
   ) {
-    preloadedBootstrapFiles = await resolveWorkspaceBootstrapFiles();
-    bootstrapRouting = await resolveBootstrapRouting(preloadedBootstrapFiles);
+    bootstrapRouting = await resolveBootstrapRouting(hookAdjustedBootstrapFiles);
   }
-  bootstrapRouting ??= await resolveBootstrapRouting(preloadedBootstrapFiles);
   const bootstrapMode = bootstrapRouting.bootstrapMode;
-  const effectiveContextInjectionMode = suppressAmbientContext ? "never" : contextInjectionMode;
   const bootstrapContextMode = attempt.bootstrapContextMode;
   const bootstrapContextRunKind = attempt.bootstrapContextRunKind ?? "default";
   const deliversCompleteWorkspaceContext = bootstrapRouting.deliversCompleteWorkspaceContext;
   const isContinuationTurn =
     bootstrapMode !== "full" &&
-    effectiveContextInjectionMode === "continuation-skip" &&
+    contextInjectionMode === "continuation-skip" &&
     (await hasCompletedBootstrapTurnForAttempt());
-  const shouldSkipBootstrapInjection =
-    effectiveContextInjectionMode === "never" || isContinuationTurn;
-  let hookAdjustedBootstrapFiles: WorkspaceBootstrapFile[] = [];
-  let resolvedContextFiles: EmbeddedContextFile[] = [];
-  if (effectiveContextInjectionMode !== "never") {
-    hookAdjustedBootstrapFiles =
-      preloadedBootstrapFiles ?? (await resolveWorkspaceBootstrapFiles());
-    resolvedContextFiles = buildBootstrapContextForFiles(hookAdjustedBootstrapFiles, {
-      profileBudget,
-      config: attempt.config,
-      agentId: params.setup.sessionAgentId,
-      warn: bootstrapWarn,
-    });
-  }
+  const shouldSkipBootstrapInjection = contextInjectionMode === "never" || isContinuationTurn;
   const shouldRecordCompletedBootstrapTurn =
     !shouldSkipBootstrapInjection &&
     bootstrapContextMode !== "lightweight" &&
     bootstrapContextRunKind !== "cron" &&
     deliversCompleteWorkspaceContext &&
     !hookAdjustedBootstrapFiles.some(isUnreadableWorkspaceBootstrapFile) &&
-    (bootstrapMode === "full" || effectiveContextInjectionMode === "continuation-skip");
-  params.setup.prepStages?.mark("bootstrap-context");
+    (bootstrapMode === "full" || contextInjectionMode === "continuation-skip");
   const injectedContextFiles = bootstrapRouting.includeBootstrapInSystemContext
     ? resolvedContextFiles
     : resolvedContextFiles.filter((file) => !/(^|[\\/])BOOTSTRAP\.md$/iu.test(file.path.trim()));
@@ -165,7 +177,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
   const workspaceNotes: string[] = [];
   if (
     params.hasReadTool &&
-    effectiveContextInjectionMode !== "never" &&
+    contextInjectionMode !== "never" &&
     params.setup.sessionWorktreePath === executionWorkspaceDir
   ) {
     workspaceNotes.push(
