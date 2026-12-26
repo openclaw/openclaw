@@ -231,12 +231,22 @@ describe("createTeamsReplyStreamController", () => {
     expect(stream.clearText).not.toHaveBeenCalled();
   });
 
-  it("holds a nested fence until the outer fence closes", () => {
-    const stream = makeStream();
-    const ctrl = makeController(stream);
-    ctrl.onPartialReply({ text: "Example:\n````md\n```js\ncode\n```\n" });
-    expect(stream.emit.mock.calls).toEqual([["Example:"]]);
-  });
+  it.each(["```", "    ````", "\t````", "> ````", "- ````"])(
+    "keeps %j inside an unfinished four-backtick example",
+    (inner) => {
+      const stream = makeStream();
+      const ctrl = makeController(stream);
+      const open = `Example:\n\`\`\`\`md\n${inner}\ncode\n`;
+      ctrl.onPartialReply({ text: open });
+      expect(stream.emit.mock.calls).toEqual([["Example:"]]);
+      const closed = open + "````\n";
+      ctrl.onPartialReply({ text: closed });
+      expect(stream.emit.mock.calls.map(([text]) => text).join("")).toBe(
+        formatMSTeamsMarkdown(closed, "code"),
+      );
+      expect(stream.clearText).not.toHaveBeenCalled();
+    },
+  );
 
   it("formats only the unstreamed rest when formatting would rewrite streamed text", async () => {
     const stream = makeStream();

@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
 import type { MarkdownTableMode, MSTeamsConfig, ReplyPayload } from "../runtime-api.js";
 import { formatMSTeamsMarkdown } from "./format.js";
 import { flattenInformativeStatus } from "./informative-status.js";
@@ -83,32 +84,28 @@ function streamablePartialLineLength(line: string): number {
   return safe;
 }
 
-const FENCE_LINE_RE = /^[\s>*+\-\d.)]*(`{3,}|~{3,})(.*)$/u;
-
 function streamableMarkdownLength(text: string): number {
-  const lineStart = text.lastIndexOf("\n") + 1;
+  const lineStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
   const end = lineStart + streamablePartialLineLength(text.slice(lineStart));
+  const preview = text.slice(0, end);
+  const openFenceLine = /`{3}|~{3}/u.test(preview)
+    ? markdownToIRWithMeta(preview, { autolink: false, linkify: false }).ir.blocks?.find(
+        (block) => block.codeClosed === false,
+      )?.sourceStartLine
+    : undefined;
+  if (openFenceLine === undefined && !preview.includes("|")) {
+    return end;
+  }
   let safeEnd = 0;
-  let openFence: string | undefined;
-  let tableStart: number | undefined;
-  for (let start = 0; start < end;) {
-    const newline = text.indexOf("\n", start);
-    const next = newline === -1 || newline >= end ? end : newline + 1;
-    const line = text.slice(start, next);
-    const fence = FENCE_LINE_RE.exec(line.replace(/\r?\n$/u, ""));
-    if (openFence !== undefined) {
-      if (fence?.[1]?.startsWith(openFence) && !fence[2]?.trim()) {
-        openFence = undefined;
-      }
-    } else if (fence?.[1]) {
-      openFence = fence[1];
-    } else {
-      tableStart = line.includes("|") ? (tableStart ?? start) : undefined;
+  let line = 0;
+  for (const match of preview.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/gu)) {
+    if (!match[0] || line === openFenceLine) {
+      break;
     }
-    if (openFence === undefined && tableStart === undefined) {
-      safeEnd = next;
+    if (!match[0].includes("|")) {
+      safeEnd = match.index + match[0].length;
     }
-    start = next;
+    line += 1;
   }
   return safeEnd;
 }
