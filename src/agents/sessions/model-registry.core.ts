@@ -528,6 +528,7 @@ export class ModelRegistry {
               catalogPluginId: options.catalogPluginId,
               authoredProviders: options.authoredProviders,
               config: this.config,
+              invalidCosts,
               isProviderAvailable: (providerId) =>
                 this.authStorage.hasAuth(normalizeProviderId(providerId)) ||
                 hasUsableCustomProviderApiKey(this.config, providerId) ||

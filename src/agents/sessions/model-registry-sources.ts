@@ -232,7 +232,7 @@ export function projectProviderRequestConfig(config: {
 export function readGeneratedPluginModelCatalogProviders(
   params: Parameters<
     typeof filterGeneratedPluginModelCatalogProviders<RegistryProviderSources[string]>
-  >[0] & { authoredProviders?: RegistryProviderSources },
+  >[0] & { authoredProviders?: RegistryProviderSources; invalidCosts?: Set<unknown> },
 ): RegistryProviderSources {
   const providers = filterGeneratedPluginModelCatalogProviders(params);
   const plugin = params.pluginMetadataSnapshot?.manifestRegistry?.plugins.find(
@@ -362,6 +362,9 @@ export function readGeneratedPluginModelCatalogProviders(
       const requestModels = new Map(requestProvider.models?.map((model) => [model.id, model]));
       describedModels.forEach((model, index) => {
         const discovered = sourceModels[index]!;
+        if (params.invalidCosts?.has(discovered)) {
+          params.invalidCosts.add(model);
+        }
         const requestModel = requestModels.get(model.id) ?? model;
         const configuredModel = findConfiguredModel(model.id);
         const effectiveApi =

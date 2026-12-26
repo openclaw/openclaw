@@ -9,7 +9,6 @@ import { DEFAULT_PROVIDER, resolveDefaultModelMaxTokens } from "../agents/defaul
 import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selection-normalize.js";
 import { buildModelAliasIndex, modelKey, type ModelRef } from "../agents/model-selection.js";
 import { modelForConfigWrite, normalizeAgentModelRefForConfig } from "../config/model-input.js";
-import { hasDefaultedMaxTokens } from "../config/model-provider-rows.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source-projection.js";
 import type { ModelApi } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -655,12 +654,7 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
 
   const existingProvider = providers[providerId];
   const existingModels = Array.isArray(existingProvider?.models)
-    ? existingProvider.models.map((model) =>
-        modelForConfigWrite(providerId, {
-          ...model,
-          ...(hasDefaultedMaxTokens(model) ? { maxTokensDefaulted: true } : {}),
-        }),
-      )
+    ? existingProvider.models.map((model) => modelForConfigWrite(providerId, model))
     : [];
   const modelIds = params.modelIds ?? [modelId];
   const modelPositions = new Map(existingModels.map((model, index) => [model.id, index]));
