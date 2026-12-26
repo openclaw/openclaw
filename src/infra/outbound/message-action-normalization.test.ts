@@ -153,6 +153,35 @@ describe("normalizeMessageActionInput", () => {
     expect(() => normalizeMessageActionInput(input)).toThrow(message);
   });
 
+  it("resolves an explicit Matrix room alias before implicit channel-info targeting", () => {
+    const normalized = normalizeMessageActionInput({
+      action: "channel-info",
+      args: { channel: "matrix", chatId: "!other:example.org" },
+      toolContext: { currentChannelId: "!current:example.org", currentChannelProvider: "matrix" },
+      targetAliasSpec: {
+        aliases: ["roomId", "chatId"],
+        deliveryTargetAliases: ["roomId", "chatId"],
+      },
+    });
+    expect(normalized).toMatchObject({
+      target: "!other:example.org",
+      channelId: "!other:example.org",
+      chatId: "!other:example.org",
+    });
+  });
+
+  it("leaves explicit Matrix room parameters untouched for targetless member-info", () => {
+    const normalized = normalizeMessageActionInput({
+      action: "member-info",
+      args: { channel: "matrix", userId: "@u:example.org", chatId: "!room:example.org" },
+      toolContext: { currentChannelId: "!current:example.org", currentChannelProvider: "matrix" },
+      targetAliasSpec: { aliases: ["roomId", "chatId"], deliveryTargetAliases: [] },
+    });
+    expect(normalized).toMatchObject({ userId: "@u:example.org", chatId: "!room:example.org" });
+    expect(normalized.target).toBeUndefined();
+    expect(normalized.channelId).toBeUndefined();
+  });
+
   it("rejects conflicting canonical and plugin delivery targets", () => {
     expect(() =>
       normalizeMessageActionInput({

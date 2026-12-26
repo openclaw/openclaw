@@ -1429,6 +1429,7 @@ export const databaseWorkerCoreTestFiles = [
   "test/cron-conversation-delivery.codex.integration.test.ts",
   "test/imessage-reply-alias.integration.test.ts",
   "test/matrix-channel-read-authority.integration.test.ts",
+  "test/matrix-metadata-room-params.integration.test.ts",
   "test/channel-verified-owner.integration.test.ts",
   "test/telegram-history-read.integration.test.ts",
   "test/telegram-ingress-restart.integration.test.ts",
