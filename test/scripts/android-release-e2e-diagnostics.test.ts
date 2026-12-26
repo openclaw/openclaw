@@ -50,7 +50,18 @@ it("does not infer visibility from reader data or expose invalid state", () => {
 });
 
 it("omits malformed and out-of-range exact marker counts", () => {
-  for (const value of [-1, 0.5, 101, Infinity, NaN, "1", true, null, [], { text: "private" }]) {
+  for (const value of [
+    -1,
+    0.5,
+    101,
+    Infinity,
+    Number.NaN,
+    "1",
+    true,
+    null,
+    [],
+    { text: "private" },
+  ]) {
     const markers = { WEAR_SECOND: value };
     expect(
       wearFacts({
