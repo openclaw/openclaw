@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
 import {
+  markWebSocketUpgradeAccepted,
   rejectWebSocketUpgrade,
   startWebSocketKeepalive,
   WebSocketServer,
@@ -35,6 +36,7 @@ export async function handleBrowserScreencastUpgrade(
   }
   socket.once("close", () => params.releaseRequester?.());
   wss.handleUpgrade(req, socket, head, (ws) => {
+    markWebSocketUpgradeAccepted(socket);
     startWebSocketKeepalive(ws, () => ws.terminate());
     ws.on("error", () => ws.terminate());
     ws.on("message", (_data, binary) => {

@@ -10,9 +10,9 @@ read_when:
 
 ## Continue an HTTP or CLI trace
 
-Send a W3C `traceparent` header with each Gateway HTTP request, including webhooks and OpenAI-compatible requests. A valid header makes the HTTP server span a child of the caller's span. Missing or malformed headers start a new trace. For WebSocket upgrades the header applies only to the handshake, not to later requests.
+To continue a W3C trace through webhooks, OpenAI-compatible requests or WebSocket handshakes, have your reverse proxy set `traceparent`. The Gateway accepts it only on ordinary HTTP connections whose direct peer matches `gateway.trustedProxies`. Forwarded addresses do not count. Other connections and missing or malformed headers start a new trace. A handshake header never applies to later RPCs.
 
-The Gateway reads the header before authentication. It can affect trace grouping and sampling, never access. If callers should not control these values, strip or replace `traceparent` at your proxy. The Gateway does not import `tracestate` or `baggage`.
+The Gateway reads this header before authentication. It can affect trace grouping and sampling, never access. Configure the proxy to strip untrusted values and supply only trace context you trust. Do not broaden [trusted proxy access](/gateway/trusted-proxy-auth) just to enable tracing. The Gateway does not import `tracestate` or `baggage`.
 
 For scripts, set `TRACEPARENT` in the environment of the `openclaw` command. The CLI sends a valid value on each Gateway RPC after connecting. It ignores malformed values. This does not trace commands that run entirely locally.
 
