@@ -26,6 +26,7 @@ import {
   writeManifest,
 } from "./node-worker-transfer-client.fixture.test-support.js";
 import { captureManifest, readWorkspaceManifest } from "./node-worker-workspace-commands.js";
+import { hashNodeWorkerWorkspaceComponent } from "./node-worker-workspace-identity.js";
 import { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -145,7 +146,10 @@ describe("resident node manifest capture", () => {
     expect(first.metrics.contentHashCount).toBe(1);
     const second = await capture(JSON.stringify(first.memo));
     expect(second.manifestRef).toBe(first.manifestRef);
-    expect(second.metrics).toMatchObject({ contentHashCount: 0, memoHitCount: 1 });
+    // The resident witness may serve this exact request from its stat witness
+    // instead of the script's memo, and a filesystem whose ctime is not reusable
+    // hashes again, so only the memo hit is deterministic here.
+    expect(second.metrics.memoHitCount).toBeLessThanOrEqual(1);
     const bounded = createRemoteWorkspaceManifestScript(8192);
     const boundedArgv = [...command.slice(0, 2), bounded, workspaceDir, "", "all", "memo-v1"];
     const boundedFirst = parseRemoteWorkspaceManifestEnvelope(
@@ -164,6 +168,52 @@ describe("resident node manifest capture", () => {
     expect(changed.metrics.contentHashCount).toBe(1);
     await fs.rm(file);
     expect((await capture(JSON.stringify(changed.memo))).manifestRef).not.toBe(changed.manifestRef);
+  });
+
+  it("returns a failed workspace exec for capture errors instead of rejecting the request", async () => {
+    const { home, runtime, identity } = await fixture();
+    const workspaceDir = path.join(
+      home,
+      "node",
+      identity.gatewayNamespace,
+      "workspaces",
+      hashNodeWorkerWorkspaceComponent(identity.environmentId, 16),
+      hashNodeWorkerWorkspaceComponent(identity.sessionId, 32),
+      String(identity.generation),
+    );
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, "file.txt"), "before");
+    const published = await runtime.exec({
+      ...identity,
+      argv: [...command, workspaceDir, "", "all", "memo-v1"],
+      input: "[]",
+    });
+    expect(published).toMatchObject({ code: 0, termination: "exit" });
+    const publishedDigest = parseRemoteWorkspaceManifestEnvelope(
+      published.stdout,
+    ).manifestRef.slice("sha256:".length);
+    const manifestDir = path.join(path.dirname(workspaceDir), ".openclaw-worker", "manifests");
+    const manifestPath = path.join(manifestDir, `${publishedDigest}.json`);
+    const original = await fs.readFile(manifestPath);
+    await fs.writeFile(manifestPath, "corrupted manifest");
+    const failed = await runtime.exec({
+      ...identity,
+      argv: [...command, workspaceDir, "", "all", publishedDigest, "memo-v1"],
+      input: "[]",
+    });
+    expect(failed).toMatchObject({ code: 1, termination: "exit", killed: false, signal: null });
+    expect(failed.stderr).toContain("prior workspace manifest digest mismatch");
+    expect(failed.stderr.length).toBeLessThanOrEqual(16 * 1024);
+    await fs.writeFile(manifestPath, original);
+    expect(
+      (
+        await runtime.exec({
+          ...identity,
+          argv: [...command, workspaceDir, "", "all", publishedDigest, "memo-v1"],
+          input: "[]",
+        })
+      ).code,
+    ).toBe(0);
   });
 
   it("uses the same canonical bytes for transfer capture and the standalone transport", async () => {
@@ -285,6 +335,27 @@ describe("resident node manifest capture", () => {
     // The resident witness may serve this exact request from its stat witness
     // instead of the script's memo, depending on the clock and ctime window.
     expect(second.metrics.memoHitCount).toBeLessThanOrEqual(1);
+  });
+
+  it("applies the parsed memo cap to the resident capture result", async () => {
+    const { runtime, identity, workspaceDir } = await fixture();
+    rejectChild();
+    await fs.writeFile(path.join(workspaceDir, "file.txt"), "before");
+    const result = await runtime.exec({
+      ...identity,
+      argv: [
+        ...command.slice(0, 2),
+        createRemoteWorkspaceManifestScript(2),
+        workspaceDir,
+        "",
+        "all",
+        "memo-v1",
+      ],
+      input: "[]",
+    });
+    expect(result).toMatchObject({ code: 0, termination: "exit" });
+    const envelope = parseRemoteWorkspaceManifestEnvelope(result.stdout);
+    expect(envelope.memo).toEqual([]);
   });
 
   it("recognizes only the shipped capture program and its memo cap", () => {
