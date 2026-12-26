@@ -30,7 +30,7 @@ openclaw mcp probe memory
 | `mcp doctor [name] [--probe] [--json]`                       | Look for setup problems, such as a missing command or a literal secret. `--probe` also connects. |
 | `mcp probe [name] [--json]`                                  | Connect and list the available tools.                                                            |
 | `mcp add <name> [flags]`                                     | Check and save a server.                                                                         |
-| `mcp set <name> <json>`                                      | Save a server from a JSON object. Values shown as redacted keep their existing secrets.          |
+| `mcp set <name> <json> [--json]`                             | Save a server from a JSON object. Values shown as redacted keep their existing secrets.          |
 | `mcp configure <name> [flags]`                               | Change some settings of a server.                                                                |
 | `mcp tools <name> [--include csv] [--exclude csv] [--clear]` | Choose which tools agents can see.                                                               |
 | `mcp login <name>`, `mcp logout <name>`                      | Sign in or out with [OAuth](/cli/mcp/transports#oauth-workflow). Logout keeps the server.        |
@@ -41,15 +41,11 @@ openclaw mcp probe memory
 work, and `add` needs `--no-probe`. Stop the Gateway to test a server. The other
 commands work.
 
-`mcp unset <name> --json` prints one object on success and exits 0:
-
-```json
-{ "ok": true, "name": "browse", "path": "/home/user/.openclaw/openclaw.json", "removed": true }
-```
-
-If the server is unknown or the config write is rejected, it prints the
-[CLI failure envelope](/cli#json-failures) and exits nonzero. Without `--json`, it
-prints a plain-text confirmation.
+`mcp set <name> <json> --json` prints `{ "ok": true, "name", "path" }` on success.
+`mcp unset <name> --json` also prints `"removed": true`. Both exit 0. If a server is
+unknown or the write or input is rejected, they print the
+[CLI failure envelope](/cli#json-failures) and exit nonzero. Without `--json`, they
+print a plain-text confirmation.
 
 #### `add` and `configure` options
 
