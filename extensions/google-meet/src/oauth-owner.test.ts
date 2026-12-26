@@ -24,6 +24,8 @@ const initial = {
   refreshToken: "synthetic-refresh",
   expiresAt: 1,
 };
+type OAuthFixture = Pick<typeof initial, "clientId" | "clientSecret" | "refreshToken"> &
+  Partial<Pick<typeof initial, "accessToken" | "expiresAt">>;
 const rotated = {
   access_token: "synthetic-next",
   refresh_token: "synthetic-next-refresh",
@@ -40,7 +42,9 @@ vi.mock("node:dns/promises", async (importOriginal) => {
 });
 let stateDir: string;
 let refuseSettlement = false;
-let current = { plugins: { entries: { "google-meet": { config: { oauth: initial } } } } };
+let current: { plugins: { entries: { "google-meet": { config: { oauth: OAuthFixture } } } } } = {
+  plugins: { entries: { "google-meet": { config: { oauth: initial } } } },
+};
 const runtime = {
   state: {
     openKeyedStoreV2: <T>(
@@ -284,3 +288,28 @@ it.each(["account", "plugin", "config"] as const)(
     expect(network).toHaveBeenCalledOnce();
   },
 );
+
+it("seeds a refresh-token-only grant without writing undefined credential fields", async () => {
+  for (const name of [
+    "OPENCLAW_GOOGLE_MEET_ACCESS_TOKEN",
+    "GOOGLE_MEET_ACCESS_TOKEN",
+    "OPENCLAW_GOOGLE_MEET_ACCESS_TOKEN_EXPIRES_AT",
+    "GOOGLE_MEET_ACCESS_TOKEN_EXPIRES_AT",
+  ]) {
+    vi.stubEnv(name, undefined);
+  }
+  current.plugins.entries["google-meet"].config.oauth = {
+    clientId: initial.clientId,
+    clientSecret: initial.clientSecret,
+    refreshToken: initial.refreshToken,
+  };
+  const network = stubFetch(async (url, init) => {
+    expect(resolveRequestUrl(url)).toBe("https://oauth2.googleapis.com/token");
+    expect(new URLSearchParams(await new Response(init?.body).text()).get("grant_type")).toBe(
+      "refresh_token",
+    );
+    return Response.json(rotated);
+  });
+  await expectToken();
+  expect(network).toHaveBeenCalledOnce();
+});
