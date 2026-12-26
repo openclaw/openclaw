@@ -34,7 +34,11 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
   let assistantReplyToId: string | undefined;
   const scheduleEvent = (evt: AgentSessionEvent, handler: () => unknown): void | Promise<void> => {
     const run = (): unknown => {
-      if (ctx.state.unsubscribed && evt.type !== "tool_execution_end") {
+      if (
+        ctx.state.unsubscribed &&
+        evt.type !== "tool_execution_end" &&
+        evt.type !== "tool_execution_start"
+      ) {
         return undefined;
       }
       if (evt.type === "agent_end" && ctx.state.approvalDelivery) {
@@ -64,6 +68,9 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
       } finally {
         if (ctx.state.pendingEventChain === task) {
           ctx.state.pendingEventChain = null;
+          if (ctx.state.unsubscribed) {
+            ctx.state.toolMetaById.clear();
+          }
         }
       }
     };
@@ -151,13 +158,16 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
       case "compaction_end":
         void scheduleEvent(evt, () => handleCompactionEnd(ctx, evt));
         return;
-      case "agent_end":
+      case "agent_end": {
         ctx.state.waitingForTerminal = true;
-        ctx.state.boundApprovalWait(ctx.params.runAbortSignal);
-        return scheduleEvent(evt, () => {
+        const terminal = scheduleEvent(evt, () => {
           ctx.state.waitingForTerminal = false;
+          ctx.state.terminalApprovalWait = undefined;
           return handleAgentEnd(ctx, evt);
         });
+        ctx.state.boundApprovalWait(ctx.params.runAbortSignal);
+        return terminal;
+      }
       default:
     }
   };

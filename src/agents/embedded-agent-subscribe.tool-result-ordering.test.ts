@@ -985,6 +985,88 @@ describe("tool result ordering", () => {
     },
   );
 
+  it.each(["queued", "started"])(
+    "preserves %s message progress facts when unsubscribe precedes completion bookkeeping",
+    async (phase) => {
+      const ordinary = createEnteredGate();
+      const h = deliveryHarness({ onToolStreamBoundary: ordinary.hold, messageChannel: "slack" });
+      const start = () =>
+        h.start("message", "progress", {
+          action: "send",
+          final: false,
+          target: "channel:source",
+          message: "Working.",
+        });
+      h.start("read", "first", { path: "notes.txt" });
+      if (phase === "started") {
+        start();
+      }
+      h.end("read", "first", { content: [] });
+      await ordinary.entered;
+      if (phase === "queued") {
+        start();
+      }
+      recordEmbeddedToolReceipt(
+        h.session.sessionManager,
+        "progress",
+        {
+          messageDelivery: {
+            status: "settled",
+            sourceReplyDelivered: true,
+            partialDelivery: false,
+            createdThreadIds: [],
+          },
+        },
+        true,
+      );
+      h.end("message", "progress", { content: [] });
+      const events = h.onAgentEvent.mock.calls.length;
+      h.subscription.unsubscribe();
+      ordinary.release();
+      await h.subscription.waitForPendingEvents();
+      expect(h.subscription.getSourceReplyDelivered()).toBe(true);
+      expect.soft(h.subscription.getSourceReplyDeliveryState()).toBe("missing");
+      expect.soft(h.subscription.getMessagingToolSentTexts()).toEqual(["Working."]);
+      expect(h.onAgentEvent).toHaveBeenCalledTimes(events);
+      expect(countActiveToolExecutions("tool-ordering")).toBe(0);
+    },
+  );
+
+  it.each(["held", "confirmed"])(
+    "shares the terminal approval deadline when the first notice is %s",
+    async (first) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { h, notice, entered } = holdApproval();
+      const second = createDeferred();
+      h.onToolResult.mockImplementationOnce(() => second.promise);
+      try {
+        for (const id of ["first", "second"]) {
+          h.start("exec", id);
+          h.end("exec", id, { details: unavailableApproval });
+        }
+        await entered.promise;
+        h.emit({ type: "agent_end", messages: [], willRetry: false });
+        const drained = vi.fn();
+        void h.subscription.waitForPendingEvents().then(drained);
+        await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS - 1);
+        expect(drained).not.toHaveBeenCalled();
+        if (first === "confirmed") {
+          notice.resolve();
+          await setImmediate();
+        }
+        await vi.advanceTimersByTimeAsync(1);
+        expect.soft(drained).toHaveBeenCalledOnce();
+        expect.soft(h.onToolResult).toHaveBeenCalledTimes(first === "confirmed" ? 2 : 1);
+        expect(h.subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
+      } finally {
+        notice.resolve();
+        second.resolve();
+        vi.useRealTimers();
+        await h.subscription.waitForPendingEvents();
+      }
+    },
+  );
+
   it("keeps an unresolved write failure alongside unconfirmed approval delivery", async () => {
     const { h, entered, notice } = holdApproval();
     h.start("write", "write-1", { path: "note.txt", content: "update" });

@@ -104,6 +104,9 @@ export function handleMessageEnd(
     ctx.state.deterministicApprovalPromptPending = false;
     ctx.state.deterministicApprovalPromptSent = false;
     ctx.state.pendingApprovalAtCutoff = false;
+    if (ctx.state.terminalApprovalWait === "expired") {
+      ctx.state.terminalApprovalWait = undefined;
+    }
     ctx.state.currentSourceMessagingToolSentTexts.length = 0;
     ctx.state.lastAssistant = undefined;
     return;

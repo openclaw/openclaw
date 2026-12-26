@@ -95,6 +95,7 @@ export function buildToolCallSummary(
   const mutation = buildToolMutationState(toolName, args, ownerKey ? { ownerKey } : undefined);
   return {
     meta,
+    ...(toolName === "message" ? { messageArgs: args } : {}),
     commandBearing: isCommandBearingToolCall(toolName, args),
     instanceReplaySafe,
     ...(ownerKey ? { ownerKey } : {}),
@@ -235,6 +236,18 @@ export function handleToolExecutionStart(
   },
 ): void | Promise<void> {
   const startToolName = normalizeToolPolicyName(evt.toolName);
+  const retainClosedMessageStart = () => {
+    if (startToolName === "message") {
+      ctx.state.toolMetaById.set(
+        evt.toolCallId,
+        buildToolCallSummary(startToolName, evt.args, undefined, false, undefined, false),
+      );
+    }
+  };
+  if (ctx.state.unsubscribed) {
+    retainClosedMessageStart();
+    return;
+  }
   ctx.state.liveEditDiffStateById.delete(evt.toolCallId);
   const isQuestionTool =
     startToolName === "ask_user" ||
@@ -287,6 +300,11 @@ export function handleToolExecutionStart(
   };
 
   const continueToolExecutionStart = (): void | Promise<void> => {
+    if (ctx.state.unsubscribed) {
+      cancelQuestionPromptReservation();
+      retainClosedMessageStart();
+      return;
+    }
     const rawToolName = evt.toolName;
     const toolName = normalizeToolPolicyName(rawToolName);
     const toolCallId = evt.toolCallId;

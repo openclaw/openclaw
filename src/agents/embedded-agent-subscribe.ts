@@ -399,6 +399,9 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     removeSourceReplyTerminalHook();
     clearAssistantStream();
     cleanupRunToolStartData(params.runId);
+    if (!state.pendingEventChain) {
+      toolMetaById.clear();
+    }
     state.liveEditDiffStateById.clear();
     if (compactionRetry) {
       const { reject } = compactionRetry;

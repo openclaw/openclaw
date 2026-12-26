@@ -33,6 +33,7 @@ import type { ToolErrorSummary } from "./tool-error-summary.js";
 
 export type ToolCallSummary = {
   meta?: string;
+  messageArgs?: unknown;
   commandBearing: boolean;
   instanceReplaySafe: boolean;
   replaySafe: boolean;
@@ -204,6 +205,7 @@ export class EmbeddedAgentSubscribeState {
     deadlineArmed?: true;
   };
   waitingForTerminal = false;
+  declare terminalApprovalWait?: Promise<void> | "expired";
   approvalDeliveryClosed = false;
   pendingApprovalAtCutoff = false;
   declare unconfirmedApproval?: "current" | "earlier";
@@ -252,17 +254,37 @@ export class EmbeddedAgentSubscribeState {
 
   boundApprovalWait(runAbortSignal?: AbortSignal) {
     const delivery = this.approvalDelivery;
-    if (!delivery || delivery.deadlineArmed || runAbortSignal?.aborted) {
+    if (!delivery || runAbortSignal?.aborted) {
       return;
     }
-    delivery.deadlineArmed = true;
+    const terminal = this.waitingForTerminal ? this.pendingEventChain : null;
+    if (terminal) {
+      if (this.terminalApprovalWait) {
+        return;
+      }
+      this.terminalApprovalWait = terminal;
+    } else if (delivery.deadlineArmed) {
+      return;
+    } else {
+      delivery.deadlineArmed = true;
+    }
     void joinWithRunLivenessDeadline({
-      joinWork: () => delivery.settled.promise,
+      joinWork: () => terminal ?? delivery.settled.promise,
       runAbortSignal,
       onTimeout: () => {
-        if (this.approvalDelivery === delivery) {
-          void this.interruptApprovalDelivery("delivery");
+        if (
+          terminal ? this.terminalApprovalWait !== terminal : this.approvalDelivery !== delivery
+        ) {
+          return;
         }
+        if (!this.approvalDelivery) {
+          this.terminalApprovalWait = undefined;
+          return;
+        }
+        if (this.waitingForTerminal) {
+          this.terminalApprovalWait = "expired";
+        }
+        void this.interruptApprovalDelivery("delivery");
       },
     });
   }

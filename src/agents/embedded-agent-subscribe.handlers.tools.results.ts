@@ -470,7 +470,11 @@ export async function emitToolResultOutput(params: {
     }
     const approvalPending = "approvalId" in approval;
     const canStartDelivery = () => {
-      if (!state.approvalDeliveryClosed && !ctx.params.runAbortSignal?.aborted) {
+      if (
+        !state.approvalDeliveryClosed &&
+        state.terminalApprovalWait !== "expired" &&
+        !ctx.params.runAbortSignal?.aborted
+      ) {
         return true;
       }
       if (approvalPending && !state.unsubscribed) {
