@@ -108,6 +108,7 @@ type InternalReplySessionOptions = {
   bindSessionCreation?: SessionEventExecution["bindSessionCreation"];
   onDatabaseRegistration?: AgentDatabaseRequestExecutionSource["onRegistryChange"];
   onSessionCreated?: (created: SessionEntryCreationCommit) => void;
+  adoptConcurrentSessionCreation?: () => Promise<void>;
 
   onRawLlmResponse?: (response: string) => void;
   onSessionPrepared?: (binding: ReplySessionBinding) => void;
