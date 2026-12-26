@@ -10,8 +10,6 @@ final class RealtimeRelayDevice: @unchecked Sendable {
     private var storedFrames: [Data] = []
     private var callbacks: [@Sendable () -> Void] = []
     private var storedStops = 0
-    private var storedPrepares = 0
-    private var storedPlays = 0
     let scheduled = RealtimeRelayTestSignal<Int>(timeoutSeconds: 5)
     let prepared = RealtimeRelayTestSignal<Void>(timeoutSeconds: 5)
     let stopped = RealtimeRelayTestSignal<Int>(timeoutSeconds: 5)
@@ -33,20 +31,7 @@ final class RealtimeRelayDevice: @unchecked Sendable {
         self.lock.withLock { self.storedStops }
     }
 
-    var prepareCount: Int {
-        self.lock.withLock { self.storedPrepares }
-    }
-
-    var playCount: Int {
-        self.lock.withLock { self.storedPlays }
-    }
-
-    func play() {
-        self.lock.withLock { self.storedPlays += 1 }
-    }
-
     func prepare(_: Double) {
-        self.lock.withLock { self.storedPrepares += 1 }
         self.prepared.send(())
         self.prepareGate?.wait()
     }
@@ -83,7 +68,6 @@ final class RealtimeRelayDevice: @unchecked Sendable {
 @MainActor
 final class RealtimeRelayProductionFixture {
     let events = AsyncStream<EventFrame>.makeStream()
-    let runEvents = AsyncStream<EventFrame>.makeStream()
     let requests = RealtimeRelayStartupRequestLog()
     let capture = TestRealtimeTalkAudioCapture()
     let device: RealtimeRelayDevice
@@ -92,7 +76,6 @@ final class RealtimeRelayProductionFixture {
     let levels = RealtimeRelayTestSignal<Double?>(timeoutSeconds: 5)
     let terminated = RealtimeRelayTestSignal<RealtimeTalkRelayTermination>(timeoutSeconds: 5)
     var session: RealtimeTalkRelaySession!
-    private(set) var statuses: [String] = []
 
     init(
         device: RealtimeRelayDevice = RealtimeRelayDevice(),
@@ -104,16 +87,11 @@ final class RealtimeRelayProductionFixture {
             sessionid: "relay-1", mode: AnyCodable("realtime"), transport: AnyCodable("gateway-relay"),
             brain: AnyCodable("agent-consult"), relaysessionid: "relay-1"))
         self.player = RealtimePCMStreamingAudioPlayer(
-            preparePlayback: device.prepare,
-            scheduleFrame: device.schedule,
-            startPlayback: device.play,
-            stopPlayback: device.stop,
-            playbackTime: { nil })
+            preparePlayback: device.prepare, scheduleFrame: device.schedule,
+            stopPlayback: device.stop, playbackTime: { nil })
         self.session = RealtimeTalkRelaySession(
             transport: RealtimeTalkRelayTransport(
-                subscribeServerEvents: { [events, runEvents, requests] _ in
-                    await requests.snapshot().isEmpty ? events.stream : runEvents.stream
-                },
+                subscribeServerEvents: { [events] _ in events.stream },
                 request: { [requests, events] method, params, _ in
                     await requests.record(method: method, params: params)
                     switch method {
@@ -128,14 +106,11 @@ final class RealtimeRelayProductionFixture {
                         return created
                     case "talk.catalog": return try realtimeRelayCatalogData(supportsBargeIn: supportsBargeIn)
                     case "talk.session.cancelOutput": return Data(#"{"ok":true,"status":"applied"}"#.utf8)
-                    case "talk.client.toolCall": return Data(#"{"runId":"run-1"}"#.utf8)
                     default: return Data(#"{"ok":true}"#.utf8)
                     }
                 }),
             options: .init(sessionKey: "main", provider: nil, model: nil, voice: nil),
-            audioCapture: self.capture,
-            pcmPlayer: self.player,
-            onStatus: { [weak self] in self?.statuses.append($0) },
+            audioCapture: self.capture, pcmPlayer: self.player, onStatus: { _ in },
             onTermination: { [terminated] in terminated.send($0) },
             onSpeakingChanged: { [speaking] in speaking.send($0)
                 onSpeaking($0)
@@ -154,7 +129,6 @@ final class RealtimeRelayProductionFixture {
     func close() {
         self.session?.stop()
         self.events.continuation.finish()
-        self.runEvents.continuation.finish()
     }
 }
 
@@ -186,55 +160,6 @@ extension RealtimeTalkRelaySessionPlaybackTests {
         #expect(!f.session._test_isOutputPlaying())
         #expect(f.device.frames == Array(repeating: Data(repeating: 1, count: 960), count: 20)
             + Array(repeating: Data(repeating: 2, count: 960), count: 20))
-    }
-}
-
-extension RealtimeTalkRelaySessionPlaybackTests {
-    enum InterruptionOutcome: CaseIterable { case ends, talkStops, userSpeaksAfterIt }
-
-    @Test(arguments: InterruptionOutcome.allCases)
-    func `reply that arrives during an interruption waits for it to end`(outcome: InterruptionOutcome) async throws {
-        let f = try RealtimeRelayProductionFixture()
-        defer { f.close() }
-        try await f.start()
-        f.player.setEngineInterrupted(true)
-        f.send(outputAudioEvent(turnId: "a", data: Data(repeating: 1, count: 960 * 15)))
-        #expect(try await f.speaking.next("reply arrival"))
-        await f.player._test_waitForBackendOperations()
-        #expect(f.device.prepareCount == 0)
-
-        if outcome == .talkStops { f.session.stop() }
-        f.player.setEngineInterrupted(false)
-        await f.player._test_waitForBackendOperations()
-        guard outcome != .talkStops else {
-            #expect(f.device.prepareCount == 0)
-            return
-        }
-        try await f.device.waitForFrames(15)
-        guard outcome == .userSpeaksAfterIt else { return }
-        f.capture.emit(RealtimeTalkAudioFrame(
-            data: Data([1, 2]),
-            timestampMs: ProcessInfo.processInfo.systemUptime * 1000 + 1000,
-            rms: 0.5))
-        _ = try await f.device.stopped.next("reply stop")
-        #expect(!f.session._test_isOutputPlaying())
-    }
-
-    @Test func `reply that begins just before an interruption starts to play after it`() async throws {
-        let f = try RealtimeRelayProductionFixture()
-        defer { f.close() }
-        try await f.start()
-        f.send(outputAudioEvent(turnId: "a", data: Data(repeating: 1, count: 960)))
-        try await f.device.waitForFrames(1)
-        f.player.setEngineInterrupted(true)
-        f.send(outputAudioEvent(turnId: "a", data: Data(repeating: 1, count: 960 * 14)))
-        try await f.device.waitForFrames(15)
-        await f.player._test_waitForBackendOperations()
-        #expect(f.device.playCount == 0)
-
-        f.player.setEngineInterrupted(false)
-        await f.player._test_waitForBackendOperations()
-        #expect(f.device.playCount == 1)
     }
 }
 
@@ -282,50 +207,24 @@ struct RealtimeTalkRelaySessionReviewTests {
 }
 
 extension RealtimeTalkRelaySessionCancellationTests {
-    @Test(arguments: [("user", false), ("barge-in", false), ("barge-in", true)])
-    func `production cancellation fences late audio through response and clear`(
-        reason: String,
-        duringToolCall: Bool) async throws
-    {
+    @Test(arguments: ["user", "barge-in"])
+    func `production cancellation fences late audio through response and clear`(reason: String) async throws {
         let f = try RealtimeRelayProductionFixture()
         defer { f.close() }
         try await f.start()
         f.send(outputAudioEvent(turnId: "a", data: Data(repeating: 1, count: 960)))
         try await f.device.waitForFrames(1)
         if reason == "barge-in" {
-            var payload: [String: Any] = [
-                "relaySessionId": "relay-1", "type": "transcript",
-                "role": "user", "text": "Question", "final": true,
-            ]
-            if duringToolCall {
-                payload = [
-                    "relaySessionId": "relay-1", "type": "toolCall",
-                    "callId": "call-1", "name": "lookup", "args": [:],
-                ]
-            }
-            await f.session._test_handleGatewayEvent(EventFrame(
-                type: "event", event: "talk.event", payload: AnyCodable(payload)))
-            if duringToolCall { try await f.requests.waitForRequestCount(3) }
-            #expect(f.statuses.last == "Thinking…")
             f.capture.emit(RealtimeTalkAudioFrame(
                 data: Data([1, 2]),
                 timestampMs: ProcessInfo.processInfo.systemUptime * 1000 + 1000,
                 rms: 0.5))
         } else { #expect(f.session.cancelOutput()) }
-        try await f.requests.waitForRequestCount(duringToolCall ? 4 : 3)
+        try await f.requests.waitForRequestCount(3)
         let cancel = try #require(await f.requests.snapshot().last)
         #expect(cancel.method == "talk.session.cancelOutput")
         #expect(cancel.params?["turnId"]?.stringValue == "a")
         #expect(cancel.params?["reason"]?.stringValue == reason)
-        if duringToolCall {
-            #expect(f.statuses.last == "Thinking…")
-            f.runEvents.continuation.yield(EventFrame(
-                type: "event",
-                event: "chat",
-                payload: AnyCodable(["runId": "run-1", "state": "aborted"])))
-            await f.session._test_waitForToolCalls()
-        }
-        #expect(reason != "barge-in" || f.statuses.last == "Listening (Realtime)")
         let task = f.session._test_outputCancellationTask()
         await task?.value
         f.send(outputAudioEvent(turnId: "a", data: Data(repeating: 3, count: 960)))

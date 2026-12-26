@@ -1307,6 +1307,7 @@ final class TalkModeManager {
     func resumeAfterBackground(wasKeptActive: Bool = false) {
         self.foregroundPushToTalkAllowed = true
         self.foregroundAudioCaptureAllowed = true
+        self.realtimeRelayCapture?.resumeIfInterrupted()
         if wasKeptActive, self.hasContinuousTalkOwner,
            self.realtimeSession != nil || self.realtimeRelaySession != nil || self.nativeSpeechActive ||
            self.continuousTranscriptProcessingGeneration == self.transcriptProcessingGeneration
@@ -2800,23 +2801,19 @@ final class TalkModeManager {
             AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType))
         GatewayDiagnostics.log("talk realtime audio: voiceProcessing=\(voiceProcessing)")
         let audioCapture = IOSRealtimeTalkAudioCapture(voiceProcessing: voiceProcessing)
-        audioCapture.activateAudioSession = { [weak self] in try self?.configureOwnedRealtimeAudioSession() }
         self.realtimeRelayCapture = audioCapture
         self.isRealtimeRelaySpeaking = false
         let pcmPlayer: RealtimePCMStreamingAudioPlayer
         if voiceProcessing {
             pcmPlayer = RealtimePCMStreamingAudioPlayer(sharedEngine: audioCapture.audioEngine)
             audioCapture.onEngineRestarted = { pcmPlayer.resumePlaybackAfterEngineRestart() }
+            audioCapture.activateAudioSession = { [weak self] in try self?.configureOwnedRealtimeAudioSession() }
+            audioCapture.onInterruptionChanged = { [weak self] in
+                guard let self, self.realtimeRelayGeneration == relayGeneration else { return }
+                self.handleRealtimeRelayInterruption(self.isRealtimeRelayInterrupted)
+            }
         } else {
             pcmPlayer = RealtimePCMStreamingAudioPlayer()
-        }
-        audioCapture.onInterruptionChanged = { [weak self] in
-            guard let self, self.realtimeRelayGeneration == relayGeneration else { return }
-            let interrupted = self.isRealtimeRelayInterrupted
-            if !voiceProcessing {
-                pcmPlayer.setEngineInterrupted(interrupted)
-            }
-            self.handleRealtimeRelayInterruption(interrupted)
         }
         return RealtimeTalkRelaySession(
             transport: .ios(gateway: gateway, route: gatewayRoute),
@@ -4364,15 +4361,21 @@ extension TalkModeManager {
 
     func handleRealtimeRelaySpeaking(_ speaking: Bool, interrupted: Bool) {
         self.isRealtimeRelaySpeaking = speaking
-        if !interrupted {
-            self.showRealtimeRelayPlayback()
+        guard !interrupted else { return }
+        self.isSpeaking = speaking
+        if speaking {
+            self.isListening = false
+            self.phase = .speaking
         }
     }
 
     func handleRealtimeRelayInterruption(_ interrupted: Bool) {
         self.showRealtimeRelayStatus(interrupted: interrupted)
-        if !interrupted {
-            self.showRealtimeRelayPlayback()
+        guard !interrupted else { return }
+        self.isSpeaking = self.isRealtimeRelaySpeaking
+        if self.isSpeaking, self.phase != .listening {
+            self.isListening = false
+            self.phase = .speaking
         }
     }
 
@@ -4385,16 +4388,6 @@ extension TalkModeManager {
         _ = self.updateRealtimeStatus(
             interrupted ? "Reconnecting" : self.realtimeRelayStatus,
             readyStatus: readyStatus)
-    }
-
-    private func showRealtimeRelayPlayback() {
-        self.isSpeaking = self.isRealtimeRelaySpeaking
-        if self.isSpeaking {
-            self.isListening = false
-            self.phase = .speaking
-        } else if self.phase == .speaking {
-            self.showRealtimeRelayStatus(interrupted: false)
-        }
     }
 
     private func handleRealtimeRelayTermination(_ termination: RealtimeTalkRelayTermination) {

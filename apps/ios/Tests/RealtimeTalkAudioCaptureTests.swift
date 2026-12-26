@@ -1,7 +1,6 @@
 import AVFAudio
 import XCTest
 @testable import OpenClaw
-@testable import OpenClawKit
 
 @MainActor
 final class RealtimeTalkAudioCaptureTests: XCTestCase {
@@ -20,6 +19,8 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
     func testEndedInterruptionRestartsCaptureUntilItIsStopped() throws {
         let capture = try self.startCaptureWithoutHardware()
         defer { capture.stop() }
+        var restarts = 0
+        capture.onEngineRestarted = { restarts += 1 }
 
         for _ in 0..<2 {
             self.postInterruption(.began)
@@ -27,11 +28,34 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
             self.postInterruption(.ended)
             XCTAssertTrue(capture.audioEngine.isRunning)
         }
+        XCTAssertEqual(restarts, 2)
 
         self.postInterruption(.began)
         capture.stop()
         self.postInterruption(.ended)
         XCTAssertFalse(capture.audioEngine.isRunning)
+    }
+
+    func testReplyPlayerIsPausedOnlyBeforeTheEngineRestartsAfterAnInterruption() throws {
+        let capture = try self.startCaptureWithoutHardware()
+        defer { capture.stop() }
+        let player = AVAudioPlayerNode()
+        capture.audioEngine.attach(player)
+        capture.audioEngine.connect(player, to: capture.audioEngine.mainMixerNode, format: nil)
+        player.play()
+        XCTAssertTrue(player.isPlaying)
+        var wasPlaying: Bool?
+        capture.onEngineRestarted = { wasPlaying = player.isPlaying }
+
+        self.postInterruption(.began)
+        capture.audioEngine.pause()
+        self.postInterruption(.ended)
+
+        XCTAssertEqual(wasPlaying, false)
+
+        player.play()
+        self.postInterruption(.ended)
+        XCTAssertTrue(player.isPlaying)
     }
 
     func testCaptureThatCannotRestartAfterAnInterruptionReportsFailure() throws {
@@ -50,45 +74,53 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
         XCTAssertEqual(failures, 1)
     }
 
-    func testReplyOnItsOwnEnginePlaysToItsEndAfterAnInterruption() async throws {
-        for arrivesDuringInterruption in [false, true] {
-            let capture = try self.startCaptureWithoutHardware()
-            defer { capture.stop() }
-            let engine = AVAudioEngine()
-            let player = RealtimePCMStreamingAudioPlayer(engine: engine, ownsEngine: true)
-            defer { _ = player.stop() }
-            capture.onInterruptionChanged = { player.setEngineInterrupted(capture.isInterrupted) }
-            let node = try XCTUnwrap(engine.attachedNodes.compactMap { $0 as? AVAudioPlayerNode }.first)
-            let reply = AsyncThrowingStream<Data, Error>.makeStream()
-            reply.continuation.yield(Data(count: 48000))
-            reply.continuation.finish()
-            let finished = expectation(description: "The reply plays to its end")
-
-            if arrivesDuringInterruption { self.postInterruption(.began) }
-            let playback = player.beginPlayback(stream: reply.stream, sampleRate: 24000)
-            Task {
-                if await playback.value.finished { finished.fulfill() }
-            }
-            if !arrivesDuringInterruption {
-                for _ in 0..<500 where !node.isPlaying {
-                    try await Task.sleep(for: .milliseconds(10))
-                }
-                self.postInterruption(.began)
-                engine.pause()
-            }
-            await player._test_waitForBackendOperations()
-            XCTAssertFalse(engine.isRunning)
-
-            capture.audioEngine.pause()
-            self.postInterruption(.ended)
-            await fulfillment(of: [finished], timeout: 5)
+    func testInterruptionWithoutReportedEndIsOverOnceCaptureCanResume() throws {
+        let capture = try self.startCaptureWithoutHardware()
+        defer { capture.stop() }
+        var activations = 0
+        var isRefused = true
+        capture.activateAudioSession = {
+            activations += 1
+            if isRefused { throw CancellationError() }
         }
+
+        capture.resumeIfInterrupted()
+        XCTAssertEqual(activations, 0)
+
+        self.postInterruption(.began)
+        capture.audioEngine.pause()
+        capture.resumeIfInterrupted()
+        XCTAssertTrue(capture.isInterrupted)
+        XCTAssertFalse(capture.audioEngine.isRunning)
+
+        isRefused = false
+        capture.resumeIfInterrupted()
+        XCTAssertFalse(capture.isInterrupted)
+        XCTAssertTrue(capture.audioEngine.isRunning)
+
+        capture.resumeIfInterrupted()
+        XCTAssertEqual(activations, 2)
+    }
+
+    func testCaptureWithoutVoiceProcessingIgnoresInterruptions() throws {
+        let capture = try self.startCaptureWithoutHardware(voiceProcessing: false)
+        defer { capture.stop() }
+        var changes = 0
+        capture.onInterruptionChanged = { changes += 1 }
+
+        self.postInterruption(.began)
+        capture.audioEngine.pause()
+        self.postInterruption(.ended)
+
+        XCTAssertFalse(capture.audioEngine.isRunning)
+        XCTAssertEqual(changes, 0)
     }
 
     private func startCaptureWithoutHardware(
+        voiceProcessing: Bool = true,
         onFailure: @escaping @MainActor (String) -> Void = { _ in }) throws -> IOSRealtimeTalkAudioCapture
     {
-        let capture = IOSRealtimeTalkAudioCapture(voiceProcessing: false)
+        let capture = IOSRealtimeTalkAudioCapture(voiceProcessing: voiceProcessing)
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
         try capture.audioEngine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4096)
         let input = capture.audioEngine.inputNode

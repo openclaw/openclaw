@@ -840,25 +840,31 @@ struct TalkModeManagerTests {
         #expect(manager._test_rapidRealtimeRestartCount() == 1)
     }
 
-    @Test func `reply that plays through an audio interruption shows Speaking until it ends`() {
+    @Test(arguments: [true, false])
+    func `reply that goes on after an audio interruption shows Speaking until its text is complete`(
+        textCompletesDuringInterruption: Bool)
+    {
         let manager = TalkModeManager(allowSimulatorCapture: true)
         manager._test_handleRealtimeRelayStatus("Thinking…")
+        manager.handleRealtimeRelaySpeaking(true, interrupted: false)
 
         manager.handleRealtimeRelayInterruption(true)
-        manager.handleRealtimeRelaySpeaking(true, interrupted: true)
-        manager._test_handleRealtimeRelayStatus("Listening (Realtime)", interrupted: true)
+        if textCompletesDuringInterruption {
+            manager._test_handleRealtimeRelayStatus("Listening (Realtime)", interrupted: true)
+        }
         #expect(manager.phase == .connecting)
         #expect(!manager.isSpeaking)
 
         manager.handleRealtimeRelayInterruption(false)
-        #expect(manager.phase == .speaking)
+        #expect(manager.phase == (textCompletesDuringInterruption ? .listening : .speaking))
+        #expect(manager.isListening == textCompletesDuringInterruption)
         #expect(manager.isSpeaking)
-        #expect(!manager.isListening)
 
+        manager._test_handleRealtimeRelayStatus("Listening (Realtime)")
         manager.handleRealtimeRelaySpeaking(false, interrupted: false)
         #expect(manager.phase == .listening)
-        #expect(!manager.isSpeaking)
         #expect(manager.isListening)
+        #expect(!manager.isSpeaking)
     }
 
     @Test(arguments: [

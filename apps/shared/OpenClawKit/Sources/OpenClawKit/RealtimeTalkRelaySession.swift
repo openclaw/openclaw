@@ -896,9 +896,7 @@ extension RealtimeTalkRelaySession {
         }
         guard shouldCancel else { return }
         self.lastBargeInAtMs = timestampMs
-        if self.cancelOutput(reason: "barge-in"), self.toolCallTasks.isEmpty {
-            self.onStatus("Listening (Realtime)")
-        }
+        self.cancelOutput(reason: "barge-in")
     }
 
     private func handleTranscriptEvent(_ payload: [String: AnyCodable]) {

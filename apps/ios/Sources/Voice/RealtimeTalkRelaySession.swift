@@ -101,15 +101,18 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
                 MainActor.assumeIsolated { self?.restartAfterConfigurationChange() }
             }
         }
-        self.interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: AVAudioSession.sharedInstance(),
-            queue: .main)
-        { [weak self] notification in
-            guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  let type = AVAudioSession.InterruptionType(rawValue: rawType)
-            else { return }
-            MainActor.assumeIsolated { self?.handleInterruption(type) }
+        // Without voice processing, replies play through a separate engine that this capture cannot resume.
+        if self.voiceProcessing {
+            self.interruptionObserver = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: AVAudioSession.sharedInstance(),
+                queue: .main)
+            { [weak self] notification in
+                guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: rawType)
+                else { return }
+                MainActor.assumeIsolated { self?.handleInterruption(type) }
+            }
         }
         self.audioEngine.prepare()
         try self.audioEngine.start()
@@ -134,7 +137,10 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     }
 
     private func restartAfterConfigurationChange() {
-        guard !self.isInterrupted else { return }
+        guard !self.isInterrupted else {
+            self.resumeIfInterrupted()
+            return
+        }
         do {
             try self.restartStoppedEngine()
         } catch {
@@ -148,13 +154,33 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
         self.isInterrupted = type == .began
         do {
             if type == .ended {
-                try self.activateAudioSession?()
-                try self.restartStoppedEngine()
+                try self.resumeCapture()
             }
             self.onInterruptionChanged?()
         } catch {
             self.onFailure?(error.localizedDescription)
         }
+    }
+
+    /// iOS does not promise to report the end of an interruption. Taking the audio back while a timer still rings
+    /// silences the timer.
+    func resumeIfInterrupted() {
+        guard self.isInterrupted,
+              !AVAudioSession.sharedInstance().isOtherAudioPlaying,
+              (try? self.resumeCapture()) != nil
+        else { return }
+        self.isInterrupted = false
+        self.onInterruptionChanged?()
+    }
+
+    private func resumeCapture() throws {
+        try self.activateAudioSession?()
+        guard !self.audioEngine.isRunning else { return }
+        // Otherwise iOS skips the audio that was left when the interruption stopped the engine.
+        for case let player as AVAudioPlayerNode in self.audioEngine.attachedNodes {
+            player.pause()
+        }
+        try self.restartStoppedEngine()
     }
 
     private func restartStoppedEngine() throws {
