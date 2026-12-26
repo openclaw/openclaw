@@ -27,12 +27,14 @@ const { values } = parseArgs({
     output: { type: "string" },
     "owner-file": { type: "string" },
     "navigation-file": { type: "string" },
+    "projection-file": { type: "string" },
     reader: { type: "string", default: "model" },
     mode: { type: "string", default: "timing" },
     iterations: { type: "string", default: "2000" },
     sessions: { type: "string", default: "16" },
     turns: { type: "string", default: "64" },
     "compacted-prefix-turns": { type: "string", default: "0" },
+    "compaction-interval": { type: "string" },
     "result-bytes": { type: "string" },
     warmups: { type: "string", default: "32" },
     "vfs-probe": { type: "string" },
@@ -42,12 +44,27 @@ const { values } = parseArgs({
 assert(values.output, "--output is required and must be a new directory");
 assert(values.mode === "timing" || values.mode === "allocation", "Invalid --mode");
 const { reader } = values;
-assert(reader === "model" || reader === "messages" || reader === "seed", "Invalid --reader");
+assert(
+  reader === "model" || reader === "unbounded" || reader === "messages" || reader === "seed",
+  "Invalid --reader",
+);
 const iterations = Number(values.iterations);
 const sessions = Number(values.sessions);
 const turns = Number(values.turns);
 const prefixTurns = Number(values["compacted-prefix-turns"]);
-if (reader !== "model" && prefixTurns > 0) {
+const interval =
+  values["compaction-interval"] === undefined ? undefined : Number(values["compaction-interval"]);
+if (interval !== undefined) {
+  assert(
+    reader === "unbounded" &&
+      prefixTurns === 0 &&
+      Number.isSafeInteger(interval) &&
+      interval > 0 &&
+      interval <= turns,
+    "Use --compaction-interval with --reader unbounded, no prefix and an interval from 1 to --turns",
+  );
+}
+if ((reader === "messages" || reader === "seed") && prefixTurns > 0) {
   assert.equal(
     Boolean(values["owner-file"]),
     Boolean(values["navigation-file"]),
@@ -89,6 +106,9 @@ const wasOwnerReplaced = registerPerfOwnerReplacement(ownerUrl.href, values["own
 const navigationUrl = new URL("./session-accessor.sqlite-model-context-navigation.ts", ownerUrl);
 const navigationFile = values["navigation-file"];
 const wasNavigationReplaced = registerPerfOwnerReplacement(navigationUrl.href, navigationFile);
+const projectionUrl = new URL("./session-model-context-read.ts", ownerUrl);
+const projectionFile = values["projection-file"];
+const wasProjectionReplaced = registerPerfOwnerReplacement(projectionUrl.href, projectionFile);
 const {
   readSessionTranscriptModelContext,
   readSessionTranscriptContextMessages,
@@ -98,6 +118,10 @@ assert(!values["owner-file"] || wasOwnerReplaced(), "Baseline owner substitution
 assert(
   !navigationFile || wasNavigationReplaced(),
   "Baseline navigation substitution was not loaded",
+);
+assert(
+  !projectionFile || wasProjectionReplaced(),
+  "Baseline projection substitution was not loaded",
 );
 const { importSqliteSessionRowsBatch } =
   await import("../../src/config/sessions/session-accessor.sqlite-import.js");
@@ -204,7 +228,7 @@ function events(sessionId: string): TranscriptEvent[] {
       result.push({ type: "message", id, parentId, timestamp, message });
       parentId = id;
     }
-    if (turn + 1 === prefixTurns) {
+    if (turn + 1 === prefixTurns || (interval !== undefined && (turn + 1) % interval === 0)) {
       const id = `entry-${result.length}`;
       result.push({
         type: "compaction",
@@ -233,6 +257,9 @@ function read(scope: (typeof scopes)[number]) {
   }
   if (reader === "seed") {
     return readSessionTranscriptContextSeed(scope, seed).messages;
+  }
+  if (reader === "unbounded") {
+    return readSessionTranscriptModelContext(scope).events;
   }
   return readSessionTranscriptModelContext(scope, undefined, limits).events;
 }
@@ -365,11 +392,13 @@ try {
         sessions,
         turns,
         prefixTurns,
+        compactionInterval: interval,
         resultBytes,
         sqliteReadSamples: probe ? sqliteReadSamples : undefined,
         limits: reader === "model" ? limits : reader === "seed" ? seed : undefined,
         ownerSha256: hash("sha256", readFileSync(sourceUrl)),
         navigationSha256: hash("sha256", readFileSync(navigationFile ?? navigationUrl)),
+        projectionSha256: hash("sha256", readFileSync(projectionFile ?? projectionUrl)),
         eventCount,
         statementCount,
         outboxWrites: outbox ? { turns: iterations, navigationQueries } : undefined,

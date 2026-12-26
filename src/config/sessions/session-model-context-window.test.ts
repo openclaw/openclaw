@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@openclaw/agent-core";
 import { expect, it } from "vitest";
+import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { projectSessionModelContext } from "./session-model-context-read.js";
 import {
@@ -61,8 +62,8 @@ it("retains the last inference model when command history and provider output le
   ]);
 });
 
-it("reserves pending recovery payload bytes before selecting the visible model suffix", () => {
-  const pendingMessage = {
+function pendingResultMessage() {
+  return {
     ...makeAgentAssistantMessage({
       provider: "openclaw",
       model: "automation-result",
@@ -71,6 +72,53 @@ it("reserves pending recovery payload bytes before selecting the visible model s
     excludeFromContext: true,
     openclawModelPlacement: "pending",
   };
+}
+
+it.each([false, true])(
+  "resolves retained compaction targets without rescanning history (placed result: %s)",
+  (placed) => {
+    const first = user(0).entry;
+    let firstIdReads = 0;
+    const prefix = {
+      ...first,
+      get id() {
+        firstIdReads += 1;
+        return first.id;
+      },
+    };
+    const marker = {
+      ...entryBase(2),
+      type: "custom" as const,
+      customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+      data: { afterEntryId: first.id, resultEntryIds: ["entry-1"] },
+    };
+    const kept = placed ? [request(1, pendingResultMessage()).entry, marker] : [user(1).entry];
+    const boundaries = Array.from({ length: 32 }, (_, index) => ({
+      ...entryBase(kept.length + 1 + index),
+      type: "compaction" as const,
+      summary: "Earlier conversation",
+      tokensBefore: 100,
+      firstKeptEntryId: placed ? marker.id : "entry-1",
+    }));
+    const entries = [prefix, ...kept, ...boundaries];
+    const { events } = projectSessionModelContext({
+      header: { type: "session", id: "retained-targets", version: 4 },
+      entries,
+      version: { generation: null, rawSeq: entries.length - 1, updatedAt: 1 },
+      readModelEntries: (requests) => new Map(requests.map(({ entry }) => [entry, entry])),
+      readModelEntrySizes: sizing([]),
+    });
+
+    expect(firstIdReads).toBeLessThan(boundaries.length);
+    expect(events[2]).toMatchObject({ type: "message", id: "entry-1", parentId: "entry-0" });
+    expect(events.slice(3)).toMatchObject(
+      boundaries.map(() => ({ type: "compaction", firstKeptEntryId: "entry-1" })),
+    );
+  },
+);
+
+it("reserves pending recovery payload bytes before selecting the visible model suffix", () => {
+  const pendingMessage = pendingResultMessage();
   const pending = request(0, pendingMessage).entry;
   const entries = [pending, assistant(1, "older").entry, user(2, "latest").entry];
   let acquired: number[] = [];
