@@ -2,7 +2,7 @@ import type {
   GatewaySessionMessageSubscription,
   GatewaySessionMessageSubscriptionOptions,
 } from "@openclaw/gateway-client/browser";
-import { remainingMonotonicMs } from "../../../src/shared/monotonic-time.ts";
+import { monotonicNow, remainingMonotonicMs } from "../../../src/shared/monotonic-time.ts";
 import { canSubscribeSessionApprovals } from "../app/session-approval-access.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import {
@@ -27,6 +27,7 @@ export class EarlyGateway {
   private active = true;
   private draining?: Promise<void>;
   private subscription: Promise<GatewaySessionMessageSubscription> | undefined;
+  private historySentAt?: number;
   private subscriptionRuntime:
     | typeof import("../lib/sessions/session-message-subscriptions.runtime.ts")
     | undefined;
@@ -138,7 +139,12 @@ export class EarlyGateway {
           })
           .acquire(this.sessionKey, {
             initialHistory: history,
-            timeoutMs: CONTROL_UI_HISTORY_TIMEOUT_MS,
+            opening: {
+              timeoutMs: CONTROL_UI_HISTORY_TIMEOUT_MS,
+              onSent: () => {
+                this.historySentAt ??= monotonicNow();
+              },
+            },
             includeApprovals: canSubscribeSessionApprovals(hello, this.client.instanceId),
           });
       })
@@ -195,7 +201,7 @@ export class EarlyGateway {
   async takeSubscription(
     key: string,
     options: GatewaySessionMessageSubscriptionOptions,
-    deadline?: number,
+    adoptHistory?: (sentAt: number) => number,
   ) {
     if (!this.active) {
       return null;
@@ -218,7 +224,12 @@ export class EarlyGateway {
       if (this.owner) {
         this.draining = this.deliverEvents();
       }
-      const subscription = await pending;
+      let deadline: number | undefined;
+      const subscription = await pending.finally(() => {
+        if (this.historySentAt !== undefined) {
+          deadline = adoptHistory?.(this.historySentAt);
+        }
+      });
       const runtime = this.subscriptionRuntime;
       if (!this.active || !runtime) {
         throw new Error("Early Gateway retired");
@@ -230,7 +241,8 @@ export class EarlyGateway {
             .acquire(this.sessionKey, {
               includeApprovals: subscription.includeApprovals,
               includeLiveToolOutput: true,
-              timeoutMs: deadline === undefined ? undefined : remainingMonotonicMs(deadline),
+              opening:
+                deadline === undefined ? undefined : { timeoutMs: remainingMonotonicMs(deadline) },
               signal: options.signal,
             });
           if (
@@ -302,6 +314,7 @@ export class EarlyGateway {
   private clearBuffer() {
     this.events = [];
     this.bytes = 0;
+    this.historySentAt = undefined;
     this.subscription = undefined;
     this.subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(this.client);
   }
@@ -311,7 +324,7 @@ export function takeEarlyGatewaySubscription(
   client: GatewayBrowserClient,
   key: string,
   options: GatewaySessionMessageSubscriptionOptions,
-  deadline?: number,
+  adoptHistory?: (sentAt: number) => number,
 ): Promise<GatewaySessionMessageSubscription | null> | undefined {
-  return boots.get(client)?.takeSubscription(key, options, deadline);
+  return boots.get(client)?.takeSubscription(key, options, adoptHistory);
 }

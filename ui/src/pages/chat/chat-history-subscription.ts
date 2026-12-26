@@ -310,11 +310,17 @@ async function synchronizeSelectedSessionMessageSubscription(
               state.connected &&
               canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser),
             initialHistory: history?.initialHistory,
-            timeoutMs: history ? initialHistoryTimeoutMs : undefined,
             signal,
           },
-          opts?.beforeHello || includeLiveToolOutput
-            ? { beforeHello: opts?.beforeHello || undefined, deadline: retryDeadline }
+          opts?.beforeHello || history || includeLiveToolOutput
+            ? {
+                beforeHello: opts?.beforeHello || undefined,
+                remainingMs: initialHistoryTimeoutMs,
+                adoptHistory: (sentAt) => {
+                  retryDeadline = sentAt + CHAT_HISTORY_RETRY_WINDOW_MS;
+                  return retryDeadline;
+                },
+              }
             : undefined,
         );
         if (history && observation && subscribed.initialHistory) {

@@ -211,7 +211,11 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
     async subscribeMessages(
       key: string,
       options: GatewaySessionMessageSubscriptionOptions = {},
-      startup?: { beforeHello?: true; deadline?: number },
+      startup?: {
+        beforeHello?: true;
+        remainingMs?: number;
+        adoptHistory?: (sentAt: number) => number;
+      },
     ): Promise<SessionMessageSubscription> {
       const scope = host.connection.capture();
       const beforeHello =
@@ -234,16 +238,21 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       const subscriptionOptions = {
         ...options,
         agentId,
-        timeoutMs: options.initialHistory
-          ? Math.min(CONTROL_UI_HISTORY_TIMEOUT_MS, options.timeoutMs ?? Infinity)
-          : options.timeoutMs,
+        opening: options.initialHistory
+          ? { timeoutMs: Math.min(CONTROL_UI_HISTORY_TIMEOUT_MS, startup?.remainingMs ?? Infinity) }
+          : undefined,
         retainFailedCleanup,
       };
       const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
       if (!isCurrent()) {
         throw new Error("Session message subscription completed on a replaced Gateway connection");
       }
-      const early = takeEarlyGatewaySubscription(client, normalizedKey, options, startup?.deadline);
+      const early = takeEarlyGatewaySubscription(
+        client,
+        normalizedKey,
+        options,
+        startup?.adoptHistory,
+      );
       const subscription =
         (early ? await early : null) ??
         (await runtime

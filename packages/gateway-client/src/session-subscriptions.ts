@@ -11,7 +11,7 @@ export type GatewaySessionMessageRequestClient = {
   request<T = unknown>(
     method: string,
     params: Record<string, unknown>,
-    options?: GatewayProtocolRequestOptions,
+    options?: GatewayProtocolRequestOptions & { background?: true },
   ): Promise<T>;
 };
 
@@ -35,7 +35,7 @@ export type GatewaySessionMessageSubscriptionOptions = {
   includeApprovals?: boolean;
   includeLiveToolOutput?: boolean;
   initialHistory?: SessionsMessagesSubscribeParams["initialHistory"];
-  timeoutMs?: number;
+  opening?: { timeoutMs: number; onSent?: () => void };
   signal?: AbortSignal;
 };
 
@@ -531,7 +531,11 @@ export class GatewaySessionMessageSubscriptionCoordinator {
   ) {
     const agentId = entry.key === "global" ? (entry.ownerAgentId ?? entry.agentId) : entry.agentId;
     const history = subscription?.historyOwner;
-    const timeoutMs = history?.timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
+    const opening = history?.opening;
+    const bounded =
+      opening &&
+      Number.isFinite(opening.timeoutMs) &&
+      (history.initialHistory || history.includeLiveToolOutput);
     return this.#client.request<
       SessionMessageSubscriptionResponse & {
         agentId?: string | null;
@@ -549,11 +553,12 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         initialHistory: history?.initialHistory,
       },
       {
-        timeoutMs:
-          Number.isFinite(timeoutMs) &&
-          (history?.initialHistory || timeoutMs < DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS)
-            ? timeoutMs
-            : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+        timeoutMs: bounded
+          ? history.initialHistory
+            ? opening.timeoutMs
+            : Math.min(opening.timeoutMs, DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS)
+          : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+        ...(bounded ? { background: true, onSent: opening.onSent } : {}),
         ...(history?.initialHistory ? { initialHistoryResponseWindow: true } : {}),
       },
     );

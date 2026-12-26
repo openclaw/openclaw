@@ -198,56 +198,112 @@ it.each([false, true])(
   },
 );
 
-it.each([false, true])(
-  "bounds and releases a lost inline upgrade after late history (approvals: %s)",
-  async (approvals) => {
+it.each(["inline", "inline with approvals", "retry succeeds", "both replies lost"])(
+  "keeps the original history deadline when the pane attaches five seconds later: %s",
+  async (scenario) => {
     const connection = await handshake();
     const { socket: ws } = connection;
-    const first = await acceptHello(
-      connection,
-      approvals ? { role: "operator", scopes: ["operator.approvals"] } : undefined,
-    );
     const start = Date.now();
     vi.spyOn(performance, "now").mockImplementation(() => Date.now() - start);
+    const send = ws.send.bind(ws);
+    let sentAt = 0;
+    vi.spyOn(ws, "send").mockImplementationOnce((frame) => {
+      sentAt = Date.now();
+      send(frame);
+    });
+    const first = await acceptHello(
+      connection,
+      scenario === "inline with approvals"
+        ? { role: "operator", scopes: ["operator.approvals"] }
+        : undefined,
+    );
+    const advanceTo = (ms: number) => vi.advanceTimersByTimeAsync(sentAt + ms - Date.now());
     const events: string[] = [];
     ws.emitMessage({ type: "event", event: "first" });
     expect(boot.adopt({ ...options, onEvent: (frame) => events.push(frame.event) })).toBe(
       boot.client,
     );
+    await advanceTo(5_000);
+    const inline = scenario.startsWith("inline");
     const state = makeChatHost({
       client: boot.client,
       sessionKey: key,
       chatMessage: "draft",
-      settings: { chatInlineCommands: true },
+      settings: { chatInlineCommands: inline },
     });
     state.inlineCommandPresentation = { readInlineToolExpansion };
+    const request = vi.spyOn(boot.client, "request");
     const pending = syncSelectedSessionMessageSubscription(state, { initialHistory: true });
-    await vi.advanceTimersByTimeAsync(44_000);
-    ws.emitMessage(
-      gatewaySuccessFrame(first.id, {
-        key,
-        initialHistory: { ok: true, payload: { messages: [] } },
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    const upgrade = JSON.parse(ws.sent[2]!);
-    expect(upgrade.params).toMatchObject({
-      subscriptionId: first.params.subscriptionId,
-      includeLiveToolOutput: true,
-    });
+    let activeId = first.params.subscriptionId;
+    for (const ms of [15_000, 30_000, 43_000]) {
+      await advanceTo(ms);
+      ws.emitMessage({ type: "event", event: "tick" });
+    }
+    if (inline) {
+      await advanceTo(44_000);
+      ws.emitMessage(
+        gatewaySuccessFrame(first.id, {
+          key,
+          initialHistory: { ok: true, payload: { messages: [] } },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const upgrade = JSON.parse(ws.sent[2]!);
+      expect(upgrade.params).toMatchObject({
+        subscriptionId: first.params.subscriptionId,
+        includeLiveToolOutput: true,
+      });
+    } else {
+      await advanceTo(45_000);
+      const cleanup = JSON.parse(ws.sent.at(-1)!);
+      expect(cleanup).toMatchObject({
+        method: "sessions.messages.unsubscribe",
+        params: { subscriptionId: first.params.subscriptionId },
+      });
+      ws.emitMessage(gatewaySuccessFrame(cleanup.id, {}));
+      await advanceTo(45_501);
+      const retry = JSON.parse(ws.sent.at(-1)!);
+      expect(retry.method).toBe("sessions.messages.subscribe");
+      expect(retry.params.initialHistory).toBeDefined();
+      expect(retry.id).not.toBe(first.id);
+      activeId = retry.params.subscriptionId;
+      expect.soft(request.mock.lastCall?.[2]?.timeoutMs).toBe(14_500);
+      if (scenario === "retry succeeds") {
+        ws.emitMessage(
+          gatewaySuccessFrame(retry.id, {
+            key,
+            initialHistory: { ok: true, payload: { messages: [] } },
+          }),
+        );
+        await expect(pending).resolves.toBe(true);
+      }
+    }
     ws.emitMessage({ type: "event", event: "second" });
-    expect(events).toEqual(["first", "second"]);
-    await vi.advanceTimersByTimeAsync(15_999);
+    expect(events).toEqual(["first", "tick", "tick", "tick", "second"]);
+    await advanceTo(59_999);
     expect(getChatHistoryLoadState(state).phase).not.toBe("failed");
     await vi.advanceTimersByTimeAsync(1);
-    expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
-    await expect(pending).resolves.toBe(false);
-    const release = JSON.parse(ws.sent.at(-1)!);
-    expect(release).toMatchObject({
-      method: "sessions.messages.unsubscribe",
-      params: { subscriptionId: first.params.subscriptionId },
-    });
-    ws.emitMessage(gatewaySuccessFrame(release.id, {}));
+    expect(ws.lastClose).toBeNull();
+    if (scenario !== "retry succeeds") {
+      expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+      await expect(pending).resolves.toBe(false);
+      const release = JSON.parse(ws.sent.at(-1)!);
+      expect(release).toMatchObject({
+        method: "sessions.messages.unsubscribe",
+        params: { subscriptionId: activeId },
+      });
+      ws.emitMessage(gatewaySuccessFrame(release.id, {}));
+    }
+    for (const ms of [61_000, 76_000, 91_000, 107_000]) {
+      await advanceTo(ms);
+      ws.emitMessage({ type: "event", event: "tick" });
+    }
+    expect(
+      ws.sent
+        .map((data) => JSON.parse(data))
+        .filter((frame) => frame.method === "sessions.messages.subscribe"),
+    ).toHaveLength(2);
+    expect(wsInstances).toHaveLength(1);
     expect(state.chatMessage).toBe("draft");
     expect(ws.lastClose).toBeNull();
   },
