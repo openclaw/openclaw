@@ -58,7 +58,7 @@ export async function ambiguousSessionRouteData(
   preferenceDerived: boolean,
   shortId: string,
 ): Promise<Extract<ChatRouteData, { kind: "ambiguous" }>> {
-  await SessionRouteChoices.preload();
+  await SessionRouteChoices.preload().catch(() => undefined);
   const resolvedRows = resolution.sessions.flatMap((row) => {
     const uuid = sessionKeyUuid(row.key);
     return uuid ? [{ row, uuid }] : [];

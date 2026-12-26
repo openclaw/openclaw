@@ -152,7 +152,7 @@ export async function loadResolvedCatalogShareRoute(
             ]
           : [];
       });
-      await SessionRouteChoices.preload();
+      await SessionRouteChoices.preload().catch(() => undefined);
       return {
         kind: "ambiguous",
         shortId: target.shortId,
