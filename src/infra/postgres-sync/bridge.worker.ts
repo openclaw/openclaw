@@ -216,7 +216,10 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         "CASE WHEN current_setting('application_name') = $2 " +
         "THEN set_config('application_name', $3, false) END AS generated_name" +
         (initial
-          ? ", set_config('lock_timeout', $4, false), set_config('statement_timeout', $5, false)"
+          ? ", set_config('lock_timeout', $4, false), set_config('statement_timeout', $5, false), " +
+            "set_config('tcp_keepalives_idle', '60', false), " +
+            "set_config('tcp_keepalives_interval', '30', false), " +
+            "set_config('tcp_keepalives_count', '4', false)"
           : ""),
       values: [
         `"${namespace.replaceAll('"', '""')}"`,

@@ -327,6 +327,20 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     ]);
   });
 
+  it("asks the server to detect a vanished Gateway within minutes over TCP", (context) => {
+    const [{ server, ...keepalives } = {}] = query(
+      open(),
+      `SELECT host(inet_server_addr()) AS server,
+      current_setting('tcp_keepalives_idle') AS idle,
+      current_setting('tcp_keepalives_interval') AS interval,
+      current_setting('tcp_keepalives_count') AS count`,
+    );
+    if (server === null) {
+      context.skip("PostgreSQL ignores TCP keepalive settings on Unix-socket connections");
+    }
+    expect(keepalives).toEqual({ idle: "60", interval: "30", count: "4" });
+  });
+
   function openTracedAgent() {
     const db = open(connection!, schema, { reuse: false });
     db.traceStore = "agent";
