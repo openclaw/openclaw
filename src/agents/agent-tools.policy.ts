@@ -501,9 +501,11 @@ export function resolveGroupToolPolicy(params: {
   const conversationId = params.conversationId?.trim() ?? "";
   const foldedId = normalizeSessionPeerId({ channel, peerKind: "group", peerId: conversationId });
   const groups = resolveChannelGroups(params.config, channel, accountId) ?? {};
-  const lookupIds = groupIds.map((id) =>
-    id === foldedId && Object.hasOwn(groups, conversationId) ? conversationId : id,
+  const spellings = Object.keys(groups).filter(
+    (id) => id.toLowerCase() === conversationId.toLowerCase(),
   );
+  const useOriginalId = spellings.length === 1 && spellings[0] === conversationId;
+  const lookupIds = groupIds.map((id) => (useOriginalId && id === foldedId ? conversationId : id));
   for (const groupId of lookupIds) {
     const toolsConfig = plugin?.groups?.resolveToolPolicy?.({
       cfg: params.config,

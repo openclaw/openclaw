@@ -2,14 +2,16 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/legacy-tool-policy.js";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
-import type { SessionConversationScope } from "../config/sessions/types.js";
+import type { SessionConversationScope, SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { normalizeConversationPeerId } from "../routing/conversation-ref.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { normalizeInputProvenance } from "../sessions/input-provenance.js";
 import {
   readSessionConversationScope,
   resolveSessionKeyConversationScope,
 } from "../sessions/session-conversation-scope.js";
+import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
@@ -404,6 +406,18 @@ function resolveConversationToolPolicy(
           conversationScope: params.conversationScope,
         }))
   );
+}
+
+export function sessionGroupConversationId(
+  sessionKey: string | undefined,
+  entry: Pick<SessionEntry, "delivery"> | undefined,
+): string | undefined {
+  const context = deliveryContextFromSession(entry);
+  return context?.channel &&
+    context.to &&
+    context.channel === resolveSessionKeyConversationScope(sessionKey)?.channel
+    ? normalizeConversationPeerId(context.channel, context.to)
+    : undefined;
 }
 
 /**

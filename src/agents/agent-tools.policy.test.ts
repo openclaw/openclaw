@@ -154,11 +154,13 @@ describe("resolveGroupToolPolicy group context validation", () => {
 
   const none = { tools: { deny: ["*"] } };
   const full = { tools: { allow: ["*"] } };
+  const mention = { requireMention: false };
   it.each([
     ["exact entry", { ABC: none }, "ABC", false],
     ["exact entry over the wildcard", { "*": none, ABC: full }, "ABC", true],
-    ["exact entry over another spelling", { ABC: full, abc: none }, "ABC", true],
-    ["another group's exact entry", { ABC: none, Abc: full }, "Abc", true],
+    ["two spellings", { ABC: full, abc: none }, "ABC", false],
+    ["mention-only entry next to a blocked spelling", { ABC: mention, abc: none }, "ABC", false],
+    ["mention-only entry under a blocked wildcard", { "*": none, ABC: mention }, "ABC", false],
     ["another group's full entry", { "*": none, ABC: full }, "Abc", false],
     ["lowercase entry", { abc: none }, "ABC", false],
     ["unknown original ID", { "*": none, ABC: full }, undefined, false],

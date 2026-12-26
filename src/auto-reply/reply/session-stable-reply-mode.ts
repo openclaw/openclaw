@@ -5,6 +5,7 @@ import {
   resolveInheritedToolPolicyForSession,
   resolveSubagentToolPolicyForSession,
 } from "../../agents/agent-tools.policy.js";
+import { sessionGroupConversationId } from "../../agents/requester-tool-policy.js";
 import {
   isSubagentEnvelopeSession,
   resolveSubagentCapabilityStore,
@@ -93,7 +94,7 @@ export function resolveStableMessageToolAvailability(params: {
         normalizeOptionalString(ctx.Provider ?? ctx.Surface) ??
         sessionDeliveryOrigin(sessionEntry)?.provider,
     }),
-    conversationId: ctx.ChatId,
+    conversationId: sessionGroupConversationId(params.sessionKey, sessionEntry) ?? ctx.ChatId,
     groupChannel:
       normalizeOptionalString(ctx.GroupChannel) ??
       normalizeOptionalString(ctx.GroupSubject) ??
