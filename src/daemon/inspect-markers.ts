@@ -91,6 +91,29 @@ export function hasGatewaySubcommandArg(programArguments: string[]): boolean {
   return classifyGatewayCommand(programArguments) === "run";
 }
 
+// The marker nearest the executed file identifies the product; parent directory
+// names (npm prefix / checkout) must not decide legacy identity. Fall back to
+// whole-line order only when the launcher token itself carries no marker.
+export function selectGatewayMarker(
+  normalizedLine: string,
+  normalizedLauncher?: string,
+): Marker | null {
+  if (normalizedLauncher) {
+    const ranked = EXTRA_MARKERS.filter((marker) => normalizedLauncher.includes(marker)).sort(
+      (a, b) => normalizedLauncher.lastIndexOf(b) - normalizedLauncher.lastIndexOf(a),
+    );
+    if (ranked[0]) {
+      return ranked[0];
+    }
+  }
+  return EXTRA_MARKERS.find((marker) => normalizedLine.includes(marker)) ?? null;
+}
+
+function resolveLauncherEntrypoint(args: string[]): string | undefined {
+  const position = resolveRuntimeScriptPosition(args).position;
+  return typeof position === "number" ? args[position] : args[0];
+}
+
 export function detectMarkerLineWithGateway(contents: string): Marker | null {
   for (const line of splitSystemdLogicalLines(contents)) {
     const trimmed = line.trim();
@@ -98,12 +121,14 @@ export function detectMarkerLineWithGateway(contents: string): Marker | null {
       continue;
     }
     const assignment = trimmed.indexOf("=");
+    let args: string[] | undefined;
     if (assignment > 0) {
       const key = normalizeLowercaseStringOrEmpty(trimmed.slice(0, assignment));
-      if (
-        key !== "execstart" ||
-        !hasGatewaySubcommandArg(parseSystemdExecStart(trimmed.slice(assignment + 1).trim()))
-      ) {
+      if (key !== "execstart") {
+        continue;
+      }
+      args = parseSystemdExecStart(trimmed.slice(assignment + 1).trim());
+      if (!hasGatewaySubcommandArg(args)) {
         continue;
       }
     }
@@ -111,11 +136,11 @@ export function detectMarkerLineWithGateway(contents: string): Marker | null {
     if (!normalized.includes("gateway")) {
       continue;
     }
-    for (const marker of EXTRA_MARKERS) {
-      if (normalized.includes(marker)) {
-        return marker;
-      }
-    }
+    const launcher = args ? resolveLauncherEntrypoint(args) : undefined;
+    return selectGatewayMarker(
+      normalized,
+      launcher ? normalizeLowercaseStringOrEmpty(launcher) : undefined,
+    );
   }
   return null;
 }
