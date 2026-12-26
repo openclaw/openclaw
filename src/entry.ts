@@ -9,7 +9,7 @@ import {
 } from "../node-runtime-recovery.mjs";
 import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
 import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
-import { hasFlag, isRootHelpInvocation } from "./cli/argv.js";
+import { hasFlag, isRootHelpInvocation, isSimpleCommandHelpInvocation } from "./cli/argv.js";
 import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { CliArgumentError } from "./cli/expected-cli-error.js";
@@ -287,7 +287,10 @@ export async function tryHandleRootHelpFastPath(argv: string[]): Promise<boolean
   ) {
     return false;
   }
-  if (!isRootHelpInvocation(argv)) {
+  if (
+    !isRootHelpInvocation(argv) &&
+    !isSimpleCommandHelpInvocation([...argv, "--help"], new Set(["help"]))
+  ) {
     return false;
   }
   try {

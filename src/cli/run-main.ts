@@ -714,7 +714,6 @@ async function runCliWithPreparedOutputMode(
   const earlyProfile = parseCliProfileArgs(originalArgv);
   let profileEnvError: string | null = null;
   if (!earlyProfile.ok || !parsedContainer.ok) {
-    // Modules that print the argument error resolve the default workspace on import.
     dropInvalidCliProfileEnv();
   } else if (
     isGatewayRunInvocationArgv(originalArgv) &&
@@ -722,7 +721,6 @@ async function runCliWithPreparedOutputMode(
     !parsedContainer.container &&
     !normalizeOptionalString(process.env.OPENCLAW_CONTAINER)
   ) {
-    // A dev reset can run on an explicit state or workspace dir despite an invalid profile name.
     const isDevReset =
       !earlyProfile.profile && resolveGatewayRunPreBootstrapOptions(originalArgv)?.reset;
     profileEnvError = isDevReset ? resolveCliProfileEnvError() : resolveGatewayProfileEnvError();

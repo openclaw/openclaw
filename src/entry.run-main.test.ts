@@ -62,6 +62,8 @@ describe("entry run-main boundary", () => {
     ["rejects", {}, ["status"], "rejected"],
     ["rejects a container command with", {}, ["--container", "demo", "status"], "rejected"],
     ["shows root help with", {}, ["--help"], "help"],
+    ["shows root help for the help command with", {}, ["help"], "help"],
+    ["shows root help for the help alias with", {}, ["help", "--help"], "help"],
     ["keeps a custom state dir with", { OPENCLAW_STATE_DIR: "/custom" }, ["status"], "runs"],
     ["keeps a custom workspace with", { OPENCLAW_WORKSPACE_DIR: "/custom" }, ["status"], "runs"],
   ])("%s an invalid OPENCLAW_PROFILE", async (_name, overrides, args, outcome) => {
