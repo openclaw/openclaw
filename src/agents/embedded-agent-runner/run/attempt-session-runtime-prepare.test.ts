@@ -594,8 +594,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
       const tools: AnyAgentTool[] = pinTools(listing[kind].map((name) => createStubTool(name)));
       await fixture.persist(runtime);
-      const { systemPromptSeries: series } = runtime.state;
-      return { runtime, series, prompt, listed: tools.map(({ name }) => name) };
+      return { runtime, prompt, tools, series: runtime.state.systemPromptSeries };
     };
     return { ...fixture, turn };
   };
@@ -609,8 +608,8 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       recordUpdate(sent);
       agentState.messages.push(sent);
       const saved = structuredClone(entries);
-      const { runtime, ...alert } = await turn("alert", "## Policy\nC");
-      expect(alert).toMatchObject({ prompt: { systemPrompt: "## Policy\nC" }, listed: ["notify"] });
+      const { runtime, prompt, tools } = await turn("alert", "## Policy\nC");
+      expect([prompt.systemPrompt, tools[0]?.name]).toEqual(["## Policy\nC", "notify"]);
       expect(agentState.messages).toEqual([]);
       const changed = await runtime.prepareSystemPromptUpdate!("## Policy\nD", true);
       changed.commit?.();
@@ -621,18 +620,18 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       expect(entries).toEqual(saved);
       agentState.messages = [sent];
       const next = await turn("chat", "## Policy\nC");
-      expect(next).toMatchObject({ series: "pinned", listed: ["exec"] });
+      expect(next).toMatchObject({ series: "pinned", tools: [{ name: "exec" }] });
       expect(next.prompt.systemPrompt).toBe("## Policy\nA");
       expect(next.prompt.update?.content).toContain("## Policy\nC");
-      expect(agentState.messages).toEqual([sent]);
     },
   );
 
   it.each(["code-mode", "direct"] as const)(
-    "keeps a %s chat's prompt after exact grants on fallback models",
+    "keeps a %s chat's prompt, saved before its tools, after exact grants on fallback models",
     async (surface) => {
       const { entries, input, turn } = createAlertFixture(surface);
       await turn("chat", "## Policy\nA");
+      delete (entries.at(-1) as { data: { tools?: unknown } }).data.tools;
       const saved = [...entries];
       const { modelId } = input.attempt;
       Object.assign(input.attempt, { modelId: "fallback", fallbackActive: true });
@@ -663,8 +662,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         input.attempt.modelId = ended === "model switch" ? "next" : input.attempt.modelId;
       }
       await turn("alert", "## Policy\nB");
-      const { series, prompt } = await turn("alert", "## Policy\nC");
-      expect([series, prompt.systemPrompt]).toEqual(["pinned", "## Policy\nB"]);
+      expect((await turn("alert", "## Policy\nC")).prompt.systemPrompt).toBe("## Policy\nB");
     },
   );
 

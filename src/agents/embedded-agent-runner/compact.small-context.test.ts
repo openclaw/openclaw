@@ -915,8 +915,8 @@ it("keeps the matching route's pinned schemas during recovery", async () => {
   await compactWithSentTools("overflow", { failOver: true, checkpoint: "routed" });
 });
 
-it.each(["code-mode", "tools", "direct:project-move", "exact-grant"])(
-  "sends an exact grant's recovery no deferred chat listing (%s)",
+it.each(["code-mode", "tools", "direct", "exact-grant"])(
+  "omits the chat's deferred tools from an exact grant's recovery (%s)",
   async (grantedOver) => {
     await compactWithSentTools("overflow", { checkpoint: "routed", grantedOver });
   },
