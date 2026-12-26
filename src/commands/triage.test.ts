@@ -6,8 +6,10 @@ import { PassThrough } from "node:stream";
 import JSZip from "jszip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createStatusWithSecretListener } from "../cli/daemon-cli/status-secret-listener.test-support.js";
 import { UpdateCommandFailure } from "../cli/update-cli/update-command-result.js";
 import { withUpdateFailureTriage } from "../cli/update-cli/update-command-triage.js";
+import * as configPaths from "../config/paths.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { resolveInstallationTarget } from "../infra/installation-target-context.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
@@ -444,6 +446,28 @@ describe("triageCommand", () => {
       expect(output).not.toContain(`--update-result ${updateResult}`);
     },
   );
+
+  it("masks secret listener arguments in every file of the bundle", async () => {
+    const { writeDiagnosticSupportExport } = await vi.importActual<
+      typeof import("../logging/diagnostic-support-export.js")
+    >("../logging/diagnostic-support-export.js");
+    vi.spyOn(configPaths, "isDefaultInstallIdentity").mockReturnValue(true);
+    mocks.gatherDaemonStatus.mockResolvedValue(createStatusWithSecretListener());
+    mocks.writeDiagnosticSupportExport.mockImplementation(writeDiagnosticSupportExport);
+    const runtime = createTriageRuntime();
+
+    await triageCommand(runtime, { json: true });
+
+    const report = runtime.writeJson.mock.calls[0]?.[0] as { bundlePath: string } | undefined;
+    const zip = await JSZip.loadAsync(await fs.readFile(report!.bundlePath));
+    const entries = await Promise.all(
+      Object.values(zip.files)
+        .filter((entry) => !entry.dir)
+        .map((entry) => entry.async("string")),
+    );
+    expect(entries.join("\n")).toContain("server --password ***");
+    expect(entries.join("\n")).not.toMatch(/fixture-(?:head|tail)/u);
+  });
 
   it("keeps separate-installation diagnostics without inspecting the host service", async () => {
     const { writeDiagnosticSupportExport } = await vi.importActual<

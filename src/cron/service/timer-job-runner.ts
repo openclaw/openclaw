@@ -1,4 +1,9 @@
 import {
+  keepsLearning,
+  learningProgress,
+  type LearningProgress,
+} from "../../agents/knowledge-scribe-scope.js";
+import {
   AGENT_RUN_RESTART_ABORT_ERROR_CODE,
   resolveAgentRunAbortLifecycleFields,
 } from "../../agents/run-termination.js";
@@ -12,6 +17,7 @@ import {
   isCronActiveJobMarkerCurrent,
 } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
+import { settleLearningReport } from "../conversation-learning.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
@@ -241,6 +247,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
   let hadPotentialSideEffects = false;
+  let reportEffect: (() => void) | undefined;
   let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
   const assertRunCurrent = async () => {
@@ -250,15 +257,19 @@ async function executeJobCoreWithTimeoutUnfinalized(
       throw new Error("Gateway restarting.");
     }
   };
-  const deliveryAttemptFence = opts?.runReceipt
-    ? createCronCompletionDeliveryFence({
-        state,
-        job,
-        handle: opts.runReceipt,
-        activeJobMarker: opts.activeJobMarker,
-        signal: runAbortController.signal,
-      })
-    : undefined;
+  const createDeliveryFence = (signal: AbortSignal) =>
+    opts?.runReceipt
+      ? createCronCompletionDeliveryFence({
+          state,
+          job,
+          handle: opts.runReceipt,
+          activeJobMarker: opts.activeJobMarker,
+          signal,
+        })
+      : undefined;
+  const deliveryAttemptFence = createDeliveryFence(runAbortController.signal);
+  const timeoutReportController = new AbortController();
+  const timeoutReportFence = createDeliveryFence(timeoutReportController.signal);
   const operatorCancellationMarker = Symbol("cron-operator-cancelled");
   const operatorCancellation = createDeferredCore<typeof operatorCancellationMarker>();
   const createInterruptionOutcome = async (
@@ -350,15 +361,19 @@ async function executeJobCoreWithTimeoutUnfinalized(
     runId: opts?.runId ?? `cron-active:${job.id}`,
     controller: runAbortController,
     activeJobMarker: opts?.activeJobMarker,
-    onCancel: () => operatorCancellation.resolve(operatorCancellationMarker),
+    onCancel: (reason) => {
+      timeoutReportController.abort(reason);
+      operatorCancellation.resolve(operatorCancellationMarker);
+    },
   });
   const jobTimeoutMs = resolveCronJobTimeoutMs(job);
-  const onIdleSourceAbort = () => {
+  const cancelRun = (reason: unknown) => {
     if (!runAbortController.signal.aborted) {
-      runAbortController.abort(opts?.idleAdmission?.signal.reason);
+      runAbortController.abort(reason);
       operatorCancellation.resolve(operatorCancellationMarker);
     }
   };
+  const onIdleSourceAbort = () => cancelRun(opts?.idleAdmission?.signal.reason);
   try {
     opts?.idleAdmission?.signal.addEventListener("abort", onIdleSourceAbort, { once: true });
     if (opts?.idleAdmission?.signal.aborted) {
@@ -425,8 +440,10 @@ async function executeJobCoreWithTimeoutUnfinalized(
       streamScheduleKey: opts?.streamScheduleKey,
       streamSourceIdentity: opts?.streamSourceIdentity,
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
+      onSessionAbort: cancelRun,
       onPotentialSideEffects: () => {
         hadPotentialSideEffects = true;
+        reportEffect?.();
       },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
@@ -458,10 +475,18 @@ async function executeJobCoreWithTimeoutUnfinalized(
       },
     };
     watchdog?.start();
-    const corePromise = executeJobCore(state, job, runAbortController.signal, coreOptions);
+    const learning: LearningProgress | undefined = keepsLearning(job) ? {} : undefined;
+    const execute = () => executeJobCore(state, job, runAbortController.signal, coreOptions);
+    const corePromise = learning ? learningProgress.run(learning, execute) : execute();
     commandSettlement = job.payload.kind === "command" ? corePromise : undefined;
     const runPromise = trackAsyncWork(async () => {
       const result = await corePromise;
+      if (learning) {
+        if (hadPotentialSideEffects) {
+          result.hadPotentialSideEffects = true;
+        }
+        settleLearningReport(result, learning);
+      }
       progress.completedCoreResult = result;
       return await deliverPrimaryWebhook(
         state,
@@ -494,6 +519,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         hadPotentialSideEffects ||= result.hadPotentialSideEffects === true;
         return {
           hadPotentialSideEffects,
+          usage: result.usage,
           sessionId: result.sessionId,
           sessionKey: result.sessionKey,
         };
@@ -505,31 +531,64 @@ async function executeJobCoreWithTimeoutUnfinalized(
     );
     try {
       const first = await Promise.race([runPromise, timeout.promise, operatorCancellation.promise]);
-      if (first === operatorCancellationMarker) {
-        const cancelled = await createInterruptionOutcome(
-          "cancelled",
-          watchdog?.activeExecution() ?? untimedExecution,
-        );
-        return {
-          ...cancelled,
-          sessionId: settledRestartSessionId(cancelled, progress.completedCoreResult),
-          remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
-          ...(executionPending ? { executionSettlement } : {}),
-          ...(hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
-        };
+      const cancelled = first === operatorCancellationMarker;
+      const completed = !cancelled && "status" in first;
+      let result = completed
+        ? first
+        : await createInterruptionOutcome(
+            cancelled ? "cancelled" : first,
+            watchdog?.activeExecution() ?? untimedExecution,
+            watchdog,
+          );
+      if (
+        !cancelled &&
+        !completed &&
+        result.status === "error" &&
+        result.deliveryState?.status === "not-delivered" &&
+        !progress.webhookDelivery?.rejected
+      ) {
+        const reportDeadline = setTimeout(() => {
+          const error = new Error("cron timeout webhook delivery deadline exceeded");
+          error.name = "TimeoutError";
+          timeoutReportController.abort(error);
+        }, 10_000);
+        try {
+          result = await deliverPrimaryWebhook(
+            state,
+            job,
+            result,
+            timeoutReportController.signal,
+            {},
+            undefined,
+            opts?.activeJobMarker,
+            timeoutReportFence,
+          );
+        } finally {
+          clearTimeout(reportDeadline);
+        }
       }
-      const result =
-        "status" in first
-          ? first
-          : {
-              ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
-              ...(executionPending ? { executionSettlement } : {}),
-            };
-      const outcome =
-        result.status === "error" && hadPotentialSideEffects
-          ? { ...result, hadPotentialSideEffects: true }
-          : result;
-      return { ...outcome, remainingTimeoutMs: watchdog?.remainingTimeoutMs() };
+      const pending = !completed && executionPending;
+      const effectReported =
+        pending &&
+        result.status === "error" &&
+        !result.hadPotentialSideEffects &&
+        !hadPotentialSideEffects
+          ? createDeferredCore()
+          : undefined;
+      reportEffect = effectReported?.resolve;
+      return {
+        ...result,
+        ...(cancelled && {
+          sessionId: settledRestartSessionId(result, progress.completedCoreResult),
+        }),
+        usage: result.usage ?? progress.completedCoreResult?.usage,
+        remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
+        ...(pending && { executionSettlement }),
+        ...(effectReported && { effectReported: effectReported.promise }),
+        ...((cancelled || result.status === "error") && hadPotentialSideEffects
+          ? { hadPotentialSideEffects: true }
+          : {}),
+      };
     } finally {
       watchdog?.dispose();
     }

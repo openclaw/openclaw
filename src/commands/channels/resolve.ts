@@ -12,7 +12,10 @@ import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/t
 import { resolveCommandConfigWithSecrets } from "../../cli/command-config-resolution.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { getChannelsCommandSecretTargetIds } from "../../cli/command-secret-targets.js";
-import { formatUnsupportedChannelActionMessage } from "../../cli/error-format.js";
+import {
+  formatChannelPluginNotInstalledMessage,
+  formatUnsupportedChannelActionMessage,
+} from "../../cli/error-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { danger } from "../../globals.js";
@@ -20,6 +23,7 @@ import { resolveMessageChannelSelection } from "../../infra/outbound/channel-sel
 import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { resolveInstallableChannelPlugin } from "../channel-setup/channel-plugin-resolution.js";
+import { parseChannelSelector } from "./channel-selector.js";
 
 type ChannelsResolveOptions = {
   agent?: string;
@@ -81,6 +85,7 @@ export async function channelsResolveCommand(opts: ChannelsResolveOptions, runti
     );
   }
 
+  parseChannelSelector(opts.channel);
   const loadedRaw = await captureRuntimeConfigAsyncReader()();
   const requestedAgent = opts.agent?.trim();
   if (opts.agent !== undefined && !requestedAgent) {
@@ -110,7 +115,7 @@ export async function channelsResolveCommand(opts: ChannelsResolveOptions, runti
     : null;
   if (explicitChannel && resolvedExplicit?.catalogEntry && !resolvedExplicit.plugin) {
     throwExpectedCliError(
-      `Channel plugin "${resolvedExplicit.catalogEntry.id}" is not installed. Run ${formatCliCommand(`openclaw channels add --channel ${resolvedExplicit.catalogEntry.id}`)} first.`,
+      formatChannelPluginNotInstalledMessage({ id: resolvedExplicit.catalogEntry.id }),
     );
   }
   const selection = explicitChannel

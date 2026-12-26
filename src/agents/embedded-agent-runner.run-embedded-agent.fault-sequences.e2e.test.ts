@@ -21,7 +21,9 @@ import { isFailoverError } from "./failover-error.js";
 import { model as modelDefinition } from "./model-catalog-fixtures.test-support.js";
 import {
   buildEmbeddedRunnerAssistant,
+  createResolvedEmbeddedRunnerModel,
   makeEmbeddedRunnerAttempt,
+  reasoningRetryCapabilities,
 } from "./test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { drainScenarioDatabase } from "./test-helpers/embedded-run-scenario.test-support.js";
 import { TOOL_FAILURE_INSTRUCTION } from "./tool-outcome-instructions.js";
@@ -68,9 +70,12 @@ let saveAuthProfileStore: typeof import("./auth-profiles/store-runtime.js").save
 let createOpenClawDatabaseMaintenanceScope: typeof import("../state/openclaw-state-db-async-lifecycle.js").createOpenClawDatabaseMaintenanceScope;
 let setRuntimeConfigSnapshot: typeof import("../config/config.js").setRuntimeConfigSnapshot;
 
+const resolveModel = vi.fn(createResolvedEmbeddedRunnerModel);
+
 beforeAll(async () => {
   vi.resetModules();
   installScriptedRunnerMocks({
+    resolveModel,
     runEmbeddedAttempt: (params) => runEmbeddedAttemptMock(params),
     backoff: {
       computeBackoff: () => 0,
@@ -92,6 +97,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   setRuntimeConfigSnapshot({});
+  resolveModel.mockReset();
   runEmbeddedAttemptMock.mockReset();
   sleepWithAbortMock.mockClear();
 });
@@ -1032,6 +1038,19 @@ it.each([
       });
 
       const config = makeProviderConfig(lastModel ? [] : ["groq/mock-2"]);
+      if (repairSettings || repairFailedTool) {
+        // Exercise recovery on a model that can send the offered minimal effort.
+        const model = config.models?.providers?.openai?.models[0];
+        assert(model);
+        Object.assign(model, reasoningRetryCapabilities());
+        resolveModel.mockImplementation((provider, modelId) => {
+          const resolved = createResolvedEmbeddedRunnerModel(provider, modelId);
+          if (provider === "openai" && modelId === model.id) {
+            Object.assign(resolved.model, reasoningRetryCapabilities());
+          }
+          return resolved;
+        });
+      }
       if (lastModel) {
         config.auth = { order: { openai: ["openai:p1", "openai:p2", "openai:p3"] } };
       }

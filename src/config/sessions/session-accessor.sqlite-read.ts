@@ -5,18 +5,13 @@ import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { runOwnedReadSnapshotSync } from "../../infra/database-engine/owned-read-snapshot.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
-  prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
-import { runSqliteReadOperationSync } from "../../infra/sqlite-schema-facts.js";
-import {
-  assertTransactionUsable,
-  runSqliteReadSnapshotSync,
-} from "../../infra/sqlite-transaction.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
   openOpenClawAgentDatabase,
@@ -51,14 +46,12 @@ import {
   readTranscriptMutationStateInTransaction,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { readTranscriptStatsFromDatabase } from "./session-accessor.sqlite-transcript-stats.js";
-import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import type {
   SessionTranscriptMatchDiagnostics,
   SessionTranscriptReadSnapshot,
 } from "./session-history-read.types.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
-import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { SessionTranscriptStorageUnavailableError } from "./session-transcript-projection-error.js";
 import { assertTranscriptEventReadBudget } from "./session-transcript-read-bytes.js";
 import {
@@ -70,8 +63,13 @@ import {
   transcriptEventJsonSql,
   transcriptEventNavigationSql,
   transcriptEventResetNavigationSql,
+  transcriptPredicateSql,
 } from "./transcript-payload.js";
 
+export {
+  createTranscriptIdentityReader,
+  readTranscriptIdentityByEventId,
+} from "./session-accessor.sqlite-projection-read.js";
 export { readTranscriptEventAtSeqInTransaction };
 
 export type SqliteTranscriptSnapshotRow = {
@@ -87,76 +85,6 @@ export type SqliteTranscriptStorageRow = SqliteTranscriptSnapshotRow & {
   createdAt: number;
 };
 
-export function createTranscriptIdentityReader(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-) {
-  const actor = readSessionActorTransactionState(database, { sessionId });
-  const db = getSessionKysely(database.db);
-  let read: ReturnType<typeof prepareRead> | undefined;
-  const prepareRead = () =>
-    prepareSqliteQuerySync<
-      string,
-      {
-        event_id: string | null;
-        parent_id: string | null;
-        seq: number | null;
-        cold: boolean | number;
-      }
-    >(database.db, (parameter) =>
-      db
-        .selectFrom(db.selectNoFrom((eb) => eb.val(sessionId).as("session_id")).as("target"))
-        .leftJoin("transcript_event_identities as identity", (join) =>
-          join.onRef("identity.session_id", "=", "target.session_id").on(
-            "identity.event_id",
-            "=",
-            parameter((eventId) => eventId),
-          ),
-        )
-        .select(["identity.event_id", "identity.parent_id", "identity.seq"])
-        .select((eb) =>
-          eb
-            .exists(
-              eb
-                .selectFrom("session_transcript_cold_archives")
-                .select("session_id")
-                .where("session_id", "=", sessionId),
-            )
-            .as("cold"),
-        ),
-    );
-  return (eventId: string) => {
-    if (actor) {
-      if (actor.transcript.coldArchive) {
-        throw new SessionTranscriptColdError(sessionId);
-      }
-      const row = actor.transcript.identities.get(eventId);
-      if (row || actor.transcript.complete) {
-        return row ? { eventId: row.event_id, parentId: row.parent_id, seq: row.seq } : undefined;
-      }
-    }
-    return runSqliteReadOperationSync(database.db, () => {
-      assertTransactionUsable(database.db);
-      const row = (read ??= prepareRead())(eventId).rows[0]!;
-      assertTransactionUsable(database.db);
-      if (row.cold) {
-        throw new SessionTranscriptColdError(sessionId);
-      }
-      return row.event_id !== null && row.seq !== null
-        ? { eventId: row.event_id, parentId: row.parent_id, seq: row.seq }
-        : undefined;
-    });
-  };
-}
-
-export function readTranscriptIdentityByEventId(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-  eventId: string,
-): { eventId: string; parentId: string | null; seq: number } | undefined {
-  return createTranscriptIdentityReader(database, sessionId)(eventId);
-}
-
 export function loadTranscriptEventsSync(scope: SessionTranscriptReadScope): TranscriptEvent[] {
   return loadTranscriptReadSnapshotSync(scope).events;
 }
@@ -167,7 +95,7 @@ export function loadTranscriptReadSnapshotSync(
 ): SessionTranscriptReadSnapshot {
   const resolved = options.resolvedScope ?? resolveSqliteTranscriptReadScope(scope);
   const read = (database: Pick<OpenClawAgentDatabase, "db" | "path">) =>
-    runSqliteReadSnapshotSync(
+    runOwnedReadSnapshotSync(
       database.db,
       () => {
         const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
@@ -199,7 +127,7 @@ export function inspectTranscriptEventsSync(scope: SessionTranscriptReadScope): 
   const resolved = resolveSqliteTranscriptReadScope(scope);
   const result = withOpenClawAgentDatabaseReadOnly(
     (database) =>
-      runSqliteReadSnapshotSync(
+      runOwnedReadSnapshotSync(
         database.db,
         () => ({
           events: readTranscriptSnapshot(database, resolved.sessionId).events,
@@ -230,7 +158,7 @@ export function validatePreparedAssistantAppendSync(
     resolved.sessionId,
     admittedUserId,
   );
-  return runSqliteReadSnapshotSync(
+  return runOwnedReadSnapshotSync(
     database.db,
     () =>
       canRebasePreparedAssistantInTransaction(
@@ -302,17 +230,38 @@ function readTranscriptEventsFromDatabase<T>(
       database.db,
       prepareTranscriptEventReadQuery(database, sessionId, options)
         .select([
-          options.projection === "reset-boundary"
+          options.projection
             ? transcriptEventResetNavigationSql(database.db).as("event_json")
             : transcriptEventJsonSql(database.db).as("event_json"),
         ])
+        .$if(options.projection === "reset-tail", (query) =>
+          query.select((eb) =>
+            eb
+              .selectFrom("session_transcript_active_events as active")
+              .select("active.active_position")
+              .whereRef("active.session_id", "=", "transcript_events.session_id")
+              .whereRef("active.event_seq", "=", "transcript_events.seq")
+              .where("active.context_eligible", "=", 1)
+              .as("context_position"),
+          ),
+        )
         .$if(options.projection === "reset-boundary", (query) =>
           query.select(selectResetPlacementFactsSql(database, sessionId).as("placement_json")),
         )
         .orderBy("seq", "asc"),
     );
     const events = (function* () {
+      let previousPosition: number | null = null;
       for (const row of rows) {
+        if (options.projection === "reset-tail") {
+          const position = row.context_position ?? null;
+          const inOrder = previousPosition === null || position === previousPosition + 1;
+          previousPosition = position;
+          if (position === null || !inOrder) {
+            yield null;
+            continue;
+          }
+        }
         const facts = row.placement_json == null ? undefined : JSON.parse(row.placement_json);
         yield facts?.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE ||
         isPendingBackgroundResultMessage(facts?.message)
@@ -525,10 +474,12 @@ export function findTranscriptEventInDatabase(
     malformed = "skip",
     diagnostics,
     afterSeq,
+    eventType,
   }: {
     malformed?: "skip" | "throw";
     diagnostics?: SessionTranscriptMatchDiagnostics;
     afterSeq?: number;
+    eventType?: string;
   } = {},
 ): { event: TranscriptEvent } | undefined {
   return readHotSessionTranscriptSnapshot(database, sessionId, "match", () => {
@@ -543,6 +494,14 @@ export function findTranscriptEventInDatabase(
       .select((eb) => eb("navigation_json", "is not", null).as("projected"));
     if (afterSeq !== undefined) {
       query = query.where("seq", ">", afterSeq);
+    }
+    if (eventType) {
+      query = query.where((eb) =>
+        eb.or([
+          eb(transcriptPredicateSql(database.db, "navigation_last_type"), "=", eventType),
+          eb(transcriptPredicateSql(database.db, "navigation_valid"), "=", 0),
+        ]),
+      );
     }
     for (const row of iterateSqliteQuerySync(database.db, query.orderBy("seq", "desc"))) {
       if (diagnostics) {

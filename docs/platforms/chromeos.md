@@ -6,15 +6,10 @@ read_when:
 title: "ChromeOS"
 ---
 
-ChromeOS runs Linux software through **Crostini**, a managed Debian container
-that Google exposes as the "Linux development environment". The Gateway runs
-inside that container exactly like any other Linux install, so the [Linux
-guide](/platforms/linux) applies in full. This page covers the ChromeOS
-specific setup and the gotchas that differ from a plain Linux host.
-
-Node is the primary, default, and recommended runtime. Bun 1.4.4+ builds with
-WAL-reset-safe `node:sqlite` can run the CLI and Gateway as an explicit opt-in,
-and Bun can also run package scripts. The installation path below uses Node.
+ChromeOS runs Linux software in **Crostini**, a Debian container that Google calls
+the "Linux development environment". The Gateway runs there like any other Linux
+install, so the [Linux guide](/platforms/linux) applies in full. This page covers
+what is different on ChromeOS.
 
 ## Enable the Linux container
 
@@ -47,42 +42,30 @@ Run every command below inside that Terminal.
    openclaw gateway status
    ```
 
-Full server guidance lives in the [Linux guide](/platforms/linux) and the
-[Gateway runbook](/gateway).
-
 ## Prefer the native install over Docker
 
-On a single user Chromebook, use the native npm install (the installer script,
-or `npm i -g openclaw@latest --allow-scripts=openclaw` on npm 12 or npm
-11.16+) rather than [Docker](/install/docker). On npm 11.15 and earlier, omit
-`--allow-scripts=openclaw`.
+On a personal Chromebook, install natively rather than with [Docker](/install/docker).
+In Docker, a CLI login such as Claude Code is lost on rebuild unless its container
+home is persisted.
 
-Docker works inside Crostini, but Docker in Crostini adds friction: if you use
-the Claude Code CLI as your model runtime, it has to be installed and logged in
-**inside a persisted container home**, which is easy to lose on a container
-rebuild. The native install keeps the CLI and its login on the Crostini
-filesystem directly, so a Docker image rebuild cannot wipe it.
+Instead of the installer script, you can use npm:
+
+```bash
+npm i -g openclaw@latest --allow-scripts=openclaw
+```
+
+On npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
 
 ## Node version
 
-The Node version available in a Crostini container may be below OpenClaw's
-minimum. OpenClaw accepts Node 24.16.0+ on 24.x or Node 26.1.0+ (24.24.0+/26.15.1+ strongly recommended for security); Node 26
-is the recommended default. The installer script detects a missing or
-unsupported Node version and provisions a supported release automatically.
-
-If you installed Node yourself before OpenClaw, upgrade it **before** installing
-OpenClaw:
-
-```bash
-node -v
-```
-
-See [Node install guidance](/install/node) for the supported versions.
+The installer script installs a supported Node version if yours is missing or too old.
+If you use npm instead, check `node -v` first and upgrade to a
+[supported version](/install/node). Node 26 is recommended.
 
 ## Provider keys and environment variables
 
-The Gateway runs as a **systemd user service**, so an `export VAR=...` in an
-interactive Terminal is not inherited by the already-installed service.
+The Gateway runs as a systemd user service, so it does not see an `export VAR=...` from
+your Terminal.
 
 Put provider keys in `~/.openclaw/.env` instead, one per line:
 
@@ -101,10 +84,8 @@ source rules.
 
 ## Crostini is not always on
 
-Do not treat Crostini as an always-on host. After a ChromeOS reboot, open the
-**Terminal** once to start the Linux environment before relying on the Gateway.
-
-Then verify the service:
+After a ChromeOS reboot, open **Terminal** once to start the Linux environment. Then
+check the service:
 
 ```bash
 openclaw gateway status

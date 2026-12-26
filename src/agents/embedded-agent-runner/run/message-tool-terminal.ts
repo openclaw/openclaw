@@ -100,6 +100,21 @@ export function installToolAuthoredSourceReplyTerminalHook(params: {
   };
 }
 
+/** A recorded structured_output is a collector's answer, even beside non-terminal sibling calls. */
+export function installSwarmCollectorTerminalHook(agent: Agent): void {
+  const previous = getInternalToolTurnCompletion(agent);
+  setInternalToolTurnCompletion(
+    agent,
+    (context) =>
+      previous?.(context) === true ||
+      context.toolResults.some(
+        (result) =>
+          result.toolName === "structured_output" &&
+          context.terminalToolCallIds.has(result.toolCallId),
+      ),
+  );
+}
+
 export function installMessageToolTerminalHook(
   params: MessageToolTerminalRoute & {
     agent: Agent;

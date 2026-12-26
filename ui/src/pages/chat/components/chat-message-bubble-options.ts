@@ -39,6 +39,7 @@ export type ActivityOperationProps = {
 };
 
 export type MessageRenderOptions = {
+  pendingDelivery?: boolean;
   skillCommands?: readonly SlashCommandDef[];
   /** Mentionable plugins whose leading `@id` renders as a pill in user messages. */
   pluginReferences?: readonly MarkdownPluginReference[];
@@ -47,6 +48,7 @@ export type MessageRenderOptions = {
   onOpenReply?: (replyToId: string) => void;
   replyNavigationId?: string | null;
   sessionKey?: string;
+  hideAttachedContext?: boolean;
   presented?: boolean;
   boardProvider?: BoardProvider;
   widgetLayout?: import("../session-message-cache.ts").ChatWidgetLayout;

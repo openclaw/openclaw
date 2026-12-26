@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -31,6 +32,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   setOpenClawIdClawOriginResolver(undefined);
   closeSession?.();
   clearOrigin();
@@ -173,6 +175,34 @@ it.each<[string | undefined, string, boolean, boolean]>([
     await expect(session.authorize(authorization)).rejects.toThrow("HTTPS address");
     expect(openUrl).not.toHaveBeenCalled();
   }
+});
+
+it("keeps Docker HTTP callbacks local to the publishing host", async () => {
+  vi.stubEnv("OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT", "127.0.0.1:29683");
+  vi.spyOn(fs, "accessSync").mockReturnValue(undefined);
+  vi.spyOn(fs, "readFileSync").mockReturnValue("eth0 00000000 010012AC 0003 0 0 0 00000000");
+  const browserOrigin = {
+    origin: "http://127.0.0.1:29683",
+    requestHost: "127.0.0.1:29683",
+    isLocalClient: false,
+    directOperatorIp: "172.18.0.1",
+  };
+  const openUrl = async (url: string) => {
+    expect(new URL(url).searchParams.get("callback_url")).toBe(
+      `${browserOrigin.origin}${PROVIDER_OAUTH_CALLBACK_PATH}?state=login-state`,
+    );
+    expect(callback("state=login-state&code=valid").res.statusCode).toBe(200);
+  };
+  const session = createSession({ browserOrigin, openUrl });
+  await expect(session.authorize(authorization)).resolves.toMatchObject({ code: "valid" });
+  expect(browserOrigin.isLocalClient).toBe(false);
+  session.close();
+  const sibling = { ...browserOrigin, directOperatorIp: "172.18.0.3" };
+  const denied = createSession({ browserOrigin: sibling, openUrl });
+  expect(denied.available).toBe(false);
+  denied.close();
+  vi.stubEnv("OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT", "29683");
+  expect(createSession({ browserOrigin, openUrl }).available).toBe(false);
 });
 
 it("requires the initiating browser cookie without consuming another browser's callback", async () => {

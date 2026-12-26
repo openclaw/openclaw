@@ -65,6 +65,7 @@ export type AgentHarnessRouteSupport = {
   routeOptionalProviderIds?: readonly string[];
   unobservedModelProvider?: string;
   acceptsNativeCommand?: boolean;
+  resolveRecordingAccount?: (config?: OpenClawConfig) => "chatgpt" | undefined;
   availability: AgentHarnessSupport;
 };
 
@@ -114,6 +115,7 @@ type AgentHarnessAttemptParamsBase = Omit<
   | "inputAttachmentMedia"
   | "supportsTurnScopedToolRestrictions"
   | "onSettledTurn"
+  | "typedInChatWindow"
 > & {
   onSettledTurn?: (
     attempt: AgentHarnessCanonicalAttemptResult,

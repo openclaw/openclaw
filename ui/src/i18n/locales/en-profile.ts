@@ -4,6 +4,22 @@ import { en } from "./en.ts";
 const identity = en.profilePage.identity;
 
 const enProfile = {
+  connection: {
+    scopeUpgrade: {
+      guidance: "Ask an admin to approve this browser in Devices.",
+      roleGuidance: "Only admins can manage access. Ask an admin for access.",
+      request: "Request admin",
+      requesting: "Requesting admin access…",
+      requestingAction: "Requesting…",
+      pending:
+        "Ask an admin to approve this browser in Devices or run {command} on the Gateway. Retry checks the same request. Cancel stops waiting.",
+      retry: "Retry",
+      cancel: "Cancel",
+      rejected: "The admin access request wasn’t approved. Select Retry to request access again.",
+      expired: "The admin access request expired. Select Retry to request access again.",
+      error: "Couldn’t request admin access. Try again. {error}",
+    },
+  },
   profilePage: {
     discord: {
       title: "Discord account",
@@ -146,6 +162,7 @@ const enProfile = {
 
 export const registerProfileEnglish = Object.assign(
   () => {
+    Object.assign(en.connection, enProfile.connection);
     Object.assign(en.profilePage, {
       discord: enProfile.profilePage.discord,
       channelAccounts: enProfile.profilePage.channelAccounts,

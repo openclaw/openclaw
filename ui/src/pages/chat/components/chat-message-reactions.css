@@ -28,6 +28,7 @@ openclaw-message-reaction-picker .trigger {
 openclaw-message-reaction-picker .trigger svg {
   width: 14px;
   height: 14px;
+  stroke-width: var(--chrome-icon-stroke);
 }
 openclaw-message-reaction-picker .trigger:hover,
 openclaw-message-reaction-picker .trigger[aria-expanded="true"] {

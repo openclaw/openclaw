@@ -200,7 +200,11 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
           throw new Error(`No API key for provider: ${model.provider}`);
         }
         const transportOptions = resolveAnthropicTransportOptions(model, options, apiKey);
-        const requestContext = prepareClaudeNoPrefillRequestContext(model, context);
+        const requestContext = prepareClaudeNoPrefillRequestContext(
+          model,
+          context,
+          transportOptions,
+        );
         const optionHeaders = resolveOpencodeSessionHeaders(model, transportOptions);
         const needsInterleavedBeta =
           (transportOptions.interleavedThinking ?? true) && !supportsClaudeAdaptiveThinking(model);

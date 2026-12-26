@@ -6,11 +6,11 @@ import {
   checkRunMessage,
   defaultOptions,
   rescheduledRunMessage,
+  ongoingPrompt,
   runPrompt,
   SCRIBE_SESSION_TARGET,
   scribeAutomationName,
   scribeById,
-  setupPrompt,
   scribeDeclarationKey,
   scribeLabel,
   scribeSetup,
@@ -20,7 +20,6 @@ import {
 import {
   hasScribeSetup,
   jobConversationKey,
-  statusFromText,
   type ScribeJob,
   type ScribeSnapshot,
 } from "./scribes-state.js";
@@ -29,12 +28,6 @@ import { storeOf } from "./store-entries.js";
 type ScribeHost = Pick<ControlUiHost, "request" | "sessions">;
 
 export class ScribeActionError extends Error {}
-
-class MissingScribeTools extends ScribeActionError {}
-
-class MemoryImportError extends ScribeActionError {
-  override name = "MemoryImportError";
-}
 
 async function conversation(host: ScribeHost, snapshot: ScribeSnapshot, agentId: string) {
   const existing = snapshot.session;
@@ -161,76 +154,10 @@ export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Pa
     agent,
     {
       schedule: { kind: "cron", expr: options.schedule, tz: setup.timezone },
-      runMessage: runPrompt(setup),
+      runMessage: ongoingPrompt(setup),
       saved: { job: {}, payload: { toolsAllow: ["skills_read", "knowledge_*"] } },
     },
   );
-}
-
-export async function importAgentMemories(host: ControlUiHost, base: Page["base"]) {
-  const { agents } = await base.invoke("stores_snapshot", { includeRecordCounts: false });
-  const failure = (id: string, reason: "importStore" | "importTools" | "importIncomplete") => {
-    const row = host.agents.rows.find((entry) => entry.id === id);
-    const agent = [row?.identity?.name, row?.name, agents.find((entry) => entry.id === id)?.name]
-      .map((name) => name?.trim())
-      .find((name) => name && name !== id);
-    return new MemoryImportError(
-      t(`knowledge.scribes.${reason}${agent ? "" : "Unnamed"}`, { agent: agent ?? "" }),
-    );
-  };
-  const unsupported = agents.find((agent) => !agent.binding);
-  if (unsupported) {
-    throw failure(unsupported.id, "importStore");
-  }
-  if (!agents.length) {
-    throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
-  }
-  const scribe = scribeById("memory")!;
-  const setup = scribeSetup("memory", "once", defaultOptions("memory"));
-  const text = setupPrompt(setup);
-  for (const { id } of agents) {
-    const incomplete = () => failure(id, "importIncomplete");
-    try {
-      const run = await startScribe(
-        host,
-        base,
-        { scribe, jobs: [], status: "available" },
-        id,
-        setup,
-        text,
-        crypto.randomUUID(),
-      );
-      if (!run?.runId) {
-        throw incomplete();
-      }
-      while (true) {
-        const result = await host.request<{
-          status: string;
-          endedAt?: number;
-          pendingError?: boolean;
-          terminalReply?: { text?: string };
-        }>("agent.wait", { runId: run.runId, timeoutMs: 15000 });
-        if (result.status === "pending" || result.pendingError) {
-          await new Promise<void>((resolve) => {
-            setTimeout(resolve, 1000);
-          });
-          continue;
-        }
-        if (result.status === "timeout" && result.endedAt === undefined) {
-          continue;
-        }
-        if (
-          result.status !== "ok" ||
-          statusFromText(result.terminalReply?.text ?? "")?.state !== "done"
-        ) {
-          throw incomplete();
-        }
-        break;
-      }
-    } catch (error) {
-      throw error instanceof MissingScribeTools ? failure(id, "importTools") : incomplete();
-    }
-  }
 }
 
 export async function startScribe(
@@ -248,7 +175,7 @@ export async function startScribe(
       scribe: snapshot.scribe.id,
     });
     if (missing.length) {
-      throw new MissingScribeTools(
+      throw new ScribeActionError(
         t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),
       );
     }

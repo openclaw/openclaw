@@ -40,6 +40,7 @@ export type PrepareEmbeddedAttemptStreamInput = {
     typeof subscribeEmbeddedAgentSession
   >[0]["getUserTranscriptContexts"];
   runtimeChannel?: string;
+  offersReminders?: boolean;
   hookAgentId: string;
   diagnosticTrace: DiagnosticTraceContext;
   nestedToolActivityState: AttemptNestedToolActivityState;

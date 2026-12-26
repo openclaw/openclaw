@@ -12,14 +12,18 @@ import {
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { getToolDefinitionSource } from "../../agent-tool-definition-adapter.js";
 import { shouldAllowProviderOwnedThinkingReplay } from "../../embedded-agent-helpers/turns.js";
+import { mayHoldPartialMeasurement } from "../../harness/context-handoff.js";
 import { modelRunOutputObservers } from "../../model-run-output-observers.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { StreamFn } from "../../runtime/index.js";
+import { SessionForkContextLimitError } from "../../session-fork-result.js";
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import type { NormalizedUsage } from "../../usage.js";
+import { settleRecreatedNotice } from "../../worktrees/recreated-notice.js";
+import { isHistoryLimitSessionKey } from "../history.js";
 import { log } from "../logger.js";
 import {
   createPromptCacheRequestObserver,
@@ -258,6 +262,7 @@ export function installEmbeddedAttemptStreamGuards(
     replayAllowedToolNames,
     transcriptPolicy,
     attempt.provider,
+    attempt.runtimePlan?.auth.forwardedAuthProfileId,
   );
   const toolCallGuard = {
     unknownToolThreshold: 10,
@@ -419,6 +424,9 @@ export function installEmbeddedAttemptStreamGuards(
         }
         emitModelDispatch();
       }
+      if (!boundaryCompaction) {
+        settleRecreatedNotice(attempt.sessionKey, attempt);
+      }
       attempt.onExecutionPhase?.({
         phase: "model_call_started",
         provider: attempt.provider,
@@ -428,6 +436,21 @@ export function installEmbeddedAttemptStreamGuards(
     },
     suppressPluginHooks: attempt.operation === "settled-tool-finalization",
   });
+  const outdatedPrefixLength = ({ messages }: Parameters<StreamFn>[1]) => {
+    const summary = session.messages.findLast(({ role }) => role === "compactionSummary");
+    const changedAt = Math.max(
+      ...[summary?.timestamp, input.prepared.sessionRuntime.state.restoredTools?.savedAt].map(
+        (time) => new Date(time ?? 0).getTime(),
+      ),
+    );
+    return messages.findLastIndex(({ timestamp }) => timestamp <= changedAt) + 1;
+  };
+  const historyKey = attempt.sandboxSessionKey ?? attempt.sessionKey;
+  const replaysWholeHistory =
+    (attempt.config?.plugins?.slots?.contextEngine ?? "legacy") === "legacy" &&
+    historyKey !== undefined &&
+    !isHistoryLimitSessionKey(historyKey) &&
+    !sessionManager.getHeader()?.inheritedThrough?.length;
   return {
     normalizeToolCallIds,
     measureRequestBoundaryCompaction: async (compact: () => Promise<void>) => {
@@ -474,13 +497,30 @@ export function installEmbeddedAttemptStreamGuards(
         input.setup.recordPrepWait?.("model-dispatch.prompt-cache", cacheStartedAt);
       }
       const adjacent = previous?.requestIndex === request.requestIndex - 1;
+      const { restoredTools } = input.prepared.sessionRuntime.state;
       const previousRequest =
         extendsRequest ??
         (adjacent && request.prefixUnchanged ? previous : undefined) ??
         (request.requestIndex === 1 &&
-        request.prefixUnchanged &&
+        (request.prefixUnchanged ||
+          (replaysWholeHistory &&
+            request.requestGapMs === undefined &&
+            restoredTools !== undefined &&
+            (context.tools ?? []).every(({ name }) => restoredTools.names.has(name)) &&
+            !context.messages.some(
+              ({ content }) =>
+                Array.isArray(content) && content.some(({ type }) => type === "image"),
+            ) &&
+            !mayHoldPartialMeasurement(
+              sessionManager.buildSessionContext().messages,
+              `${model.provider}/${model.id}`,
+            ))) &&
         request.systemPromptSeries === "pinned"
-          ? resolvePersistedRequestAnchor(context.messages, model, request.minimumAnchorIndex)
+          ? resolvePersistedRequestAnchor(
+              context.messages,
+              model,
+              request.prefixUnchanged ? request.minimumAnchorIndex : outdatedPrefixLength(context),
+            )
           : undefined);
       const accountingStartedAt = measurePrepWait ? Date.now() : undefined;
       const pressure = await contextGuards.observeRequestPressure({
@@ -488,6 +528,17 @@ export function installEmbeddedAttemptStreamGuards(
         fixedTokenPressure,
         previousRequest,
       });
+      const onContextLimit = attempt.sessionForkRequest?.onContextLimit;
+      if (onContextLimit) {
+        const window = Math.min(
+          attempt.contextTokenBudget ?? Number.POSITIVE_INFINITY,
+          model.contextWindow ?? Number.POSITIVE_INFINITY,
+        );
+        if (pressure.estimatedPromptTokens >= window) {
+          onContextLimit(request.requestIndex === 1 ? window : undefined);
+          throw new SessionForkContextLimitError();
+        }
+      }
       if (accountingStartedAt !== undefined) {
         input.setup.recordPrepWait?.("model-dispatch.context-accounting", accountingStartedAt);
       }

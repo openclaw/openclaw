@@ -98,11 +98,7 @@ function loadedLaunchAgentDefinition(label: string, job: LoadedLaunchAgentState[
   };
 }
 
-export async function resolveLaunchAgentStatePaths(env: GatewayServiceEnv) {
-  const stateDir = resolveStateDir(env);
-  if (!(await fs.lstat(stateDir).catch(ignoreMissingPath))) {
-    return {};
-  }
+async function resolveLaunchAgentEntries(env: GatewayServiceEnv, stateDir: string) {
   const label = resolveLaunchAgentLabel(env);
   const saved = await readExistingLaunchAgentPlist(resolveLaunchAgentPlistPath(env));
   const loaded = await readLoadedLaunchAgentState(env);
@@ -126,6 +122,19 @@ export async function resolveLaunchAgentStatePaths(env: GatewayServiceEnv) {
       entries.add(stateDir);
     }
   }
+  return entries;
+}
+
+export async function resolveMacosInstallationPaths(
+  env: GatewayServiceEnv,
+  preserve: "cli" | "service",
+) {
+  const stateDir = resolveStateDir(env);
+  if (!(await fs.lstat(stateDir).catch(ignoreMissingPath))) {
+    return {};
+  }
+  const entries =
+    preserve === "service" ? await resolveLaunchAgentEntries(env, stateDir) : new Set<string>();
   const preserveInstallations: string[] = [];
   const { layout, packageRoot: npmRoot } = resolveDurableLayout(env);
   if ((await readPackageName(npmRoot)) === "openclaw") {

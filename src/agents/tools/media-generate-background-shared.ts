@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import { formatErrorMessage as formatToolErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { computeBackoffSchedule, sleepWithAbort } from "@openclaw/retry";
+import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   composePreparedOnlySessionSource,
@@ -42,6 +44,7 @@ import type { AgentGeneratedAttachment } from "../generated-attachments.js";
 import {
   clearGeneratedMediaTaskActivity,
   createMediaGenerationOperation,
+  findMediaGenerationOperation,
   isMediaGenerationOperationCurrent,
   registerGeneratedMediaTaskActivity,
   updateMediaGenerationOperation,
@@ -55,7 +58,10 @@ import {
 import { tryResolveSubagentRequesterAgentId } from "../subagents/announce/subagent-announce-delivery.runtime.js";
 import { resolveAnnounceOrigin } from "../subagents/announce/subagent-announce-origin.js";
 import { resolveRequesterStoreKey } from "../subagents/announce/subagent-requester-store-key.js";
-import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
+import {
+  getGatewayToolCallerIdentity,
+  resolveGatewayToolCallerSteerEligible,
+} from "./gateway-caller-context.js";
 import {
   hasMediaGenerationCustodyObligation,
   retainBlockedMediaCompletion,
@@ -90,6 +96,7 @@ type CreateMediaGenerationTaskRunParams = {
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
   inputProvenance?: InputProvenance;
+  inboundEventKind?: InboundEventKind;
   prompt: string;
   providerId?: string;
   deliveryMode?: "review";
@@ -101,6 +108,7 @@ type RecordMediaGenerationTaskProgressParams = {
   progressSummary: string;
   provider?: string;
   model?: string;
+  usedFallback?: boolean;
 };
 
 type CompleteMediaGenerationTaskRunParams = {
@@ -200,9 +208,10 @@ async function createMediaGenerationTaskRun(
   }
   const requesterRunSessionKey = params.requesterRunSessionKey?.trim() || sessionKey;
   const runId = `tool:${params.toolName}:${crypto.randomUUID()}`;
+  const caller = getGatewayToolCallerIdentity();
   const gatewayScope = getPluginRuntimeGatewayRequestScope();
   const resolveGatewayContext = captureGatewayContextResolver(
-    getGatewayToolCallerIdentity()?.gatewayContextResolver ??
+    caller?.gatewayContextResolver ??
       gatewayScope?.resolveGatewayContext ??
       gatewayScope?.context?.resolveGatewayContext,
   );
@@ -275,6 +284,38 @@ async function createMediaGenerationTaskRun(
     const deliveryQueueContext = requesterTranscript
       ? captureOpenClawStateWorkerContext()
       : undefined;
+    const input = params.inputProvenance;
+    let requestedThreadOrigin: MediaGenerationTaskHandle["requestedThreadOrigin"] =
+      params.inboundEventKind === "user_request" && input?.kind === "external_user"
+        ? params.requesterOrigin
+        : undefined;
+    if (
+      requesterTranscript &&
+      input?.kind === "inter_session" &&
+      input.sourceTool === params.toolName &&
+      input.sourceSessionKey?.startsWith(params.toolName + ":")
+    ) {
+      requestedThreadOrigin = "private";
+      const source = findMediaGenerationOperation(
+        input.sourceSessionKey.slice(params.toolName.length + 1),
+      );
+      if (
+        source?.boundReplyOrigin &&
+        source.requesterSessionKey === sessionKey &&
+        source.requesterAgentId === params.requesterAgentId &&
+        source.requesterStorePath === requesterTranscript.storePath &&
+        matchesSessionGeneration(
+          {
+            exact: "transcript",
+            sessionId: source.requesterSessionId,
+            lifecycleRevision: source.requesterLifecycleRevision,
+          },
+          entry,
+        )
+      ) {
+        requestedThreadOrigin = source.boundReplyOrigin;
+      }
+    }
     const task = createMediaGenerationOperation({
       taskId: runId,
       status: "running",
@@ -296,6 +337,16 @@ async function createMediaGenerationTaskRun(
       requesterSessionKey: sessionKey,
       requesterAgentId: params.requesterAgentId,
       requesterOrigin,
+      steeringOrigin:
+        params.toolName === "image_generate" &&
+        input?.kind === "external_user" &&
+        caller?.sessionKey === canonicalKey &&
+        caller.agentId === agentId &&
+        caller.requesterOrigin?.sessionKey === canonicalKey &&
+        resolveGatewayToolCallerSteerEligible(caller)
+          ? caller.requesterOrigin
+          : undefined,
+      requestedThreadOrigin,
       detach,
       deliveryMode: params.deliveryMode,
       deliveryQueueContext,
@@ -338,6 +389,7 @@ function recordMediaGenerationTaskProgress(params: RecordMediaGenerationTaskProg
     progressSummary: params.progressSummary,
     ...(params.provider ? { provider: params.provider } : {}),
     ...(params.model ? { model: params.model } : {}),
+    ...(params.usedFallback ? { usedFallback: true } : {}),
   });
 }
 

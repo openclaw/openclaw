@@ -73,9 +73,10 @@ it.each([true, false])(
     vi.spyOn(pane, "updateComplete", "get").mockReturnValue(Promise.resolve(true));
     const revealMessage = vi.spyOn(pane.transcript, "revealMessage").mockReturnValue(true);
     const navigation = pane.openReplyMessage(messageId);
+    expect(pane.currentReplyNavigationId(state.sessionKey)).toBe(messageId);
+    await navigation;
     if (found) {
-      expect(pane.currentReplyNavigationId(state.sessionKey)).toBe(sourceId);
-      await vi.waitFor(() => expect(revealMessage).toHaveBeenCalledWith(sourceId));
+      expect(revealMessage).toHaveBeenCalledWith(sourceId);
       for (const [index, offset] of [2, 4].entries()) {
         expect(request).toHaveBeenNthCalledWith(
           index + 1,
@@ -91,10 +92,9 @@ it.each([true, false])(
         );
       }
     } else {
-      await vi.waitFor(() => expect(state.lastError).toBe("Couldn’t open the original message."));
+      expect(state.lastError).toBe("Couldn’t open the original message.");
       expect(revealMessage).not.toHaveBeenCalled();
     }
-    await navigation;
     expect(pane.currentReplyNavigationId(state.sessionKey)).toBeNull();
   },
 );

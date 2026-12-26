@@ -18,7 +18,7 @@ import {
   deferFailedWorktreeRemoval,
   deferWorktreeCleanup,
   retireMissingRegistryWorktree,
-  workspaceByteLimitDeferral,
+  workspaceGcProtection,
   worktreeCleanupProtection,
 } from "./registry-retirement.js";
 import {
@@ -361,9 +361,9 @@ export function createWorktreeGcRemoval(context: {
     if (hasWorktreeUnknownOutcome(initialError)) {
       throw initialError;
     }
-    const byteLimit = workspaceByteLimitDeferral(initialError);
-    if (byteLimit) {
-      progress.protect("idle", record.id, byteLimit.reason);
+    const refusal = workspaceGcProtection(initialError);
+    if (refusal) {
+      progress.protect("idle", record.id, refusal.reason, refusal.detail);
       return;
     }
     const { RejectedLocalWorkspaceResultError, UnstagedWorkspacePathError } =
@@ -493,10 +493,16 @@ export function createWorktreeGcRemoval(context: {
                 );
               }
               const retired = await withOwnerMutation(() =>
-                retireMissingRegistryWorktree(env, record, now, () => {
-                  guard.commitGuard?.();
-                  assertClaim();
-                }),
+                retireMissingRegistryWorktree(
+                  env,
+                  record,
+                  now,
+                  () => {
+                    guard.commitGuard?.();
+                    assertClaim();
+                  },
+                  "gitdir",
+                ),
               );
               if (retired.protection) {
                 progress.protect("idle", record.id, retired.protection);
@@ -574,9 +580,9 @@ export function createWorktreeGcRemoval(context: {
                 retireMissingRegistryWorktree(env, record, now, assertOwnerCurrent),
               );
             });
-            if (retired.protection) {
+            if (retired.protection && retired.protection !== "checkout-reappeared") {
               progress.protect("idle", record.id, retired.protection);
-            } else if (retired.record?.removedAt === now) {
+            } else if (!retired.protection && retired.record?.removedAt === now) {
               progress.result.orphansRetired += 1;
             }
             continue;

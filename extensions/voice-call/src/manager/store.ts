@@ -79,6 +79,18 @@ function tryCreateCallRecordStateStores(
   }
 }
 
+export function canOpenCallRecordStore(
+  storePath: string,
+  stateRuntime?: VoiceCallStateRuntime["state"],
+): boolean {
+  try {
+    createCallRecordStateStores(storePath, stateRuntime);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function buildChunkKey(eventKey: string, index: number): string {
   return `${eventKey}:chunk:${String(index).padStart(4, "0")}`;
 }

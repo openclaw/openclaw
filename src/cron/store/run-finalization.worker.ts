@@ -1,14 +1,19 @@
+import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { firstCronActiveTimeInRange } from "../active-hours.js";
-import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
   isDeferredCronAdmission,
 } from "../service/admission-deferred.js";
+import {
+  finalizeCronFailureNotifications,
+  resolveFailureAlert,
+} from "../service/failure-alerts.js";
 import {
   recomputeSingleJobForMaintenance,
   resolveCronRestartRetryAtMs,
@@ -18,7 +23,7 @@ import type { CronJobPolicyContext } from "../service/state.js";
 import { resolveCronJobTimeoutMs } from "../service/timeout-policy.js";
 import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
-import { recordCronRunInDatabase } from "./run-history.kernel.js";
+import { recordCronRunInDatabase, recordSettledCronUsageInDatabase } from "./run-history.kernel.js";
 import {
   hasCronRunDeliveryStartedInDatabase,
   resolveCompletedCronDeliveryInDatabase,
@@ -67,6 +72,7 @@ export function finalizeCronRunsInWorker(
             const receipt = completed.runReceipt;
             if (
               receipt &&
+              !policy.receiptOnly &&
               completed.executionPending &&
               findCronRunRecoveryInDatabase({
                 database: db,
@@ -174,6 +180,38 @@ export function finalizeCronRunsInWorker(
               continue;
             }
             if (policy.receiptOnly) {
+              if (
+                receipt &&
+                !completed.executionPending &&
+                completed.taskRunId &&
+                completed.usage
+              ) {
+                recordSettledCronUsageInDatabase(db, {
+                  storeKey: input.storeKey,
+                  jobId: completed.jobId,
+                  runId: completed.taskRunId,
+                  usage: completed.usage,
+                });
+              }
+              if (
+                policy.lateEffectForRevision &&
+                receipt &&
+                storedJob &&
+                !pendingReceiptId &&
+                storedJob.state.lastRunAtMs === completed.startedAt &&
+                captureCronJobConfigRevision(storedJob) === policy.lateEffectForRevision
+              ) {
+                finalizeCronFailureNotifications(state, {
+                  job: storedJob,
+                  alertConfig: resolveFailureAlert(state, storedJob, completed.delivery?.resolved),
+                  result: { ...completed, hadPotentialSideEffects: true },
+                  completionStatus: completed.completionStatus,
+                  previousAlertNotDelivered:
+                    storedJob.state.lastFailureNotificationDeliveryStatus === "not-delivered",
+                  deferredNotifications: outcome.notifications,
+                });
+                outcome.upsertedJobs.push(storedJob);
+              }
               continue;
             }
             const currentJob = completed.activeJobMarker?.jobRemoved ? undefined : storedJob;
@@ -186,7 +224,7 @@ export function finalizeCronRunsInWorker(
             if (admissionDeferred) {
               if (currentJob && ownsRunningMarker) {
                 if (
-                  !completed.request?.preserveCadence &&
+                  (!completed.request?.preserveCadence || keepsLearning(currentJob)) &&
                   currentJob.schedule.kind !== "stream" &&
                   !currentJob.state.runningScheduleChangeId
                 ) {
@@ -213,8 +251,11 @@ export function finalizeCronRunsInWorker(
                       previous && previous.attempts > 0 ? previous.sinceMs : completed.endedAt,
                     attempts,
                     retryAtMs: windowOpening ?? backoffDeadline,
-                    activeHoursEligibleAtMs: previous?.activeHoursEligibleAtMs,
                   };
+                  if (completed.request?.preserveCadence && keepsLearning(currentJob)) {
+                    currentJob.state.pacedNextRunAtMs = currentJob.state.nextRunAtMs =
+                      currentJob.state.admissionDeferred.retryAtMs;
+                  }
                   if (attempts === 5) {
                     state.deps.log.warn(
                       { jobId: currentJob.id, ...currentJob.state.admissionDeferred },

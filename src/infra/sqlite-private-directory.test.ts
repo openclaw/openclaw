@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { withEnv } from "../test-utils/env.js";
 import { isPrivateDirectoryCreationRefused } from "./private-directory-creation.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
 import * as tmpOpenClawDir from "./tmp-openclaw-dir.js";
@@ -50,6 +51,22 @@ it.each([
 
 describe.skipIf(process.platform === "win32")("private creation adapter on the native host", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it("stages snapshots outside a group-writable home only for the default cache", () => {
+    const home = tempDirs.make("sqlite-shared-home-");
+    const tmp = tempDirs.make("sqlite-private-tmp-");
+    fs.chmodSync(home, 0o2775);
+    const env = { HOME: home, OPENCLAW_STATE_DIR: path.join(home, ".openclaw") };
+    withEnv({ ...env, OPENCLAW_INTERNAL_WORKER_TMPDIR: tmp }, () => {
+      const directory = resolvePrivateSqliteSnapshotStagingRoot(env);
+      expect(path.dirname(directory)).toBe(tmp);
+      expect(fs.statSync(directory).mode & 0o777).toBe(0o700);
+      const cache = path.join(home, "cache");
+      expect(() =>
+        resolvePrivateSqliteSnapshotStagingRoot({ ...env, XDG_CACHE_HOME: cache }),
+      ).toThrow(tmpOpenClawDir.UnsafeTempDirectoryError);
+    });
+  });
 
   it("isolates installations sharing a cache and keeps each namespace stable", () => {
     const root = tempDirs.make("sqlite-install-cache-");

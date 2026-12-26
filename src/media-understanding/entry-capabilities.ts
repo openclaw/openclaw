@@ -81,25 +81,26 @@ export function mediaModelMatchRank(
 export function preferredMediaModelRank(
   entry: MediaUnderstandingModelConfig,
   preferred: string,
+  pinned = false,
 ): number {
   if (entry.type === "cli" || entry.command) {
-    return preferred === `cli:${entry.command ?? ""}` ? 5 : 0;
+    return preferred === `cli:${entry.command ?? ""}` ? 6 : 0;
   }
   const model = entry.model?.trim();
   if (!model) {
-    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 5 : 0;
+    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 6 : 0;
   }
   const configuredProvider = entry.provider?.trim() ?? "";
   if (preferred === `${configuredProvider}/${model}`) {
-    return 5;
+    return 6;
   }
   const provider = normalizeMediaExecutionProviderId(configuredProvider);
   const slash = preferred.indexOf("/");
   if (slash !== -1 && normalizeMediaExecutionProviderId(preferred.slice(0, slash)) === provider) {
     const match = mediaModelMatchRank(provider, model, preferred.slice(slash + 1));
     if (match) {
-      return 2 + match;
+      return 3 + match;
     }
   }
-  return mediaModelMatchRank(provider, model, preferred);
+  return !pinned && preferred === model ? 3 : mediaModelMatchRank(provider, model, preferred);
 }

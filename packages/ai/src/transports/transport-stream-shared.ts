@@ -380,7 +380,7 @@ export type ProviderAcceptance =
     }
   | { kind: "provider_stream_opened" };
 
-type ProviderAcceptanceObserver = (acceptance: ProviderAcceptance) => void;
+type ProviderAcceptanceObserver = (acceptance: ProviderAcceptance) => unknown;
 type ProviderAcceptanceOptions = Pick<StreamOptions, "onResponse" | "signal">;
 type ProviderStreamCancel = (reason: Error) => void | Promise<void>;
 
@@ -420,8 +420,10 @@ export function withProviderAcceptanceObserver<T extends object>(
     options,
     existing
       ? (acceptance) => {
-          observer(acceptance);
-          existing(acceptance);
+          const pending = observer(acceptance);
+          return pending instanceof Promise
+            ? pending.then(() => existing(acceptance))
+            : existing(acceptance);
         }
       : observer,
   );
@@ -461,7 +463,7 @@ function startProviderStreamCancellation(cancelStream: ProviderStreamCancel, err
 }
 
 async function awaitProviderLifecycleWithCleanup(params: {
-  run: () => Promise<void>;
+  run: () => Promise<unknown>;
   cancelStream: ProviderStreamCancel;
 }): Promise<void> {
   try {

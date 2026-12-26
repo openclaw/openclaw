@@ -60,6 +60,10 @@ import {
   captureAgentRunTerminalPersistence,
   drainAgentRunTerminalWrites,
 } from "../infra/agent-run-terminal-writes.js";
+import {
+  describeWatchdogStop,
+  readSessionStallFields,
+} from "../sessions/session-controller.watchdog-error.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -146,6 +150,20 @@ function terminalHarness(id: string) {
 }
 
 describe("durable pre-reply run failure", () => {
+  it("keeps a suppressed failure diagnostic without a live or saved chat notice", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const { h, deliver, persisted } = terminalHarness(runId);
+      deliver({ stream: "lifecycle", data: { ...event.data, suppressErrorNotice: true } });
+      await persisted();
+      expect(await reports()).toMatchObject([{ display: false, details: { runId } }]);
+      expect(h.chat().map(([, payload]) => payload)).toMatchObject([
+        { runId, state: "error", suppressErrorNotice: true },
+      ]);
+    });
+  });
+
   it.each([true, false].flatMap((direct) => [true, false].map((history) => ({ direct, history }))))(
     "preserves native timeout details through live=$direct and history=$history audiences",
     async ({ direct, history }) => {
@@ -856,6 +874,38 @@ describe("durable pre-reply run failure", () => {
             details: { runId, error: reason },
           },
         ]);
+      });
+    },
+  );
+
+  it.each(["end", "error"] as const)(
+    "shows and saves one notice when the watchdog stops a turn on lifecycle %s",
+    async (phase) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const { h, deliver, persisted } = terminalHarness(runId);
+        const stall = describeWatchdogStop([], undefined, undefined, false);
+        const notice =
+          "⚠️ This turn was interrupted because it stopped making progress. Please try again.";
+        deliver({
+          stream: "lifecycle",
+          data: {
+            ...event.data,
+            phase,
+            aborted: true,
+            stopReason: "aborted",
+            ...readSessionStallFields(stall),
+          },
+        });
+        await persisted();
+        expect(h.chat().map(([, payload]) => payload)).toMatchObject([
+          { runId, state: "aborted", errorMessage: notice },
+        ]);
+        expect(await reports()).toMatchObject([
+          { content: notice, display: true, excludeFromContext: true, details: { runId } },
+        ]);
+        expect(loadSessionEntry(target)).toMatchObject({ status: "killed" });
       });
     },
   );

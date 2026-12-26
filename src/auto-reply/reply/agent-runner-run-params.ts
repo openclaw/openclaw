@@ -7,7 +7,6 @@ import {
   modelFallbackOverrideFromAvailability,
   resolveModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
-import { resolveConfiguredModelFallbacks } from "../../agents/model-selection-resolve.js";
 import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
 import { resolveProgressCardVisibleInChat } from "../../agents/tools/progress-card-visibility.js";
 import {
@@ -57,6 +56,7 @@ export function resolveReplyScheduledToolPolicy(
 export function resolveModelSelectionFallbackPolicy(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
+  selectionContext?: "chat",
 ) {
   const automation =
     run.scheduledAutomation?.job.payload.kind === "agentTurn" ? run.scheduledAutomation : undefined;
@@ -66,6 +66,7 @@ export function resolveModelSelectionFallbackPolicy(
     sessionKey: run.sessionKey,
     selectedModel: { provider: run.provider, model: run.model },
     modelSelectionLocked: run.modelSelectionLocked,
+    selectionContext,
     ...(automation
       ? {
           hasSessionModelOverride: false,
@@ -90,20 +91,14 @@ export function resolveModelFallbackOptions(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
 ) {
-  let modelFallbackAvailability = resolveModelSelectionFallbackPolicy(run, config);
-  if (
-    modelFallbackAvailability.kind === "disabled_by_model_override" &&
-    run.modelOverrideSource === "user" &&
-    // A parent can pin a different model on a visible child. Only a direct chat
-    // turn can use the chat picker's backups for that otherwise strict pin.
+  const modelFallbackAvailability = resolveModelSelectionFallbackPolicy(
+    run,
+    config,
     !isHostGeneratedInputProvenance(run.inputProvenance) &&
-    resolveReplyRunTrigger({ followupRun: { run } }) === "user"
-  ) {
-    const models = resolveConfiguredModelFallbacks({ cfg: config, agentId: run.agentId });
-    if (models.length > 0) {
-      modelFallbackAvailability = { kind: "active", models, source: "explicit" };
-    }
-  }
+      resolveReplyRunTrigger({ followupRun: { run } }) === "user"
+      ? "chat"
+      : undefined,
+  );
   return {
     cfg: config,
     provider: run.provider,
@@ -255,6 +250,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
 }
 
 export function buildReplyRunStateParams(run: FollowupRun["run"]) {
+  const sourceDelivery = run.scheduledAutomation?.sourceDelivery;
   return {
     sessionFile: run.sessionFile,
     workspaceDir: run.workspaceDir,
@@ -271,6 +267,10 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     operatorProfileId: run.operatorProfileId,
     conversationId: run.conversationId,
     ...(run.messageThreadId !== undefined ? { messageThreadId: run.messageThreadId } : {}),
+    // Both runners can end a turn on a confirmed send. A cron delivery may have more steps.
+    ...(sourceDelivery
+      ? { messageToolFinalByDefault: sourceDelivery.messageTool.finalByDefault }
+      : {}),
     channelContext: run.channelContext,
     approvalReviewerDeviceId: run.approvalReviewerDeviceId,
     terminalReplyExpectation: resolveEffectiveRunTerminalReplyExpectation(run),
@@ -280,5 +280,6 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     sessionUserProfileId: run.sessionUserProfileId,
     gatewayUiCommandTarget: run.gatewayUiCommandTarget,
     taskSuggestionDeliveryMode: run.taskSuggestionDeliveryMode,
+    typedInChatWindow: run.typedInChatWindow,
   };
 }

@@ -539,6 +539,7 @@ export async function runWorkerEmbeddedTurn(
         });
 
         toolSurfaceRuntime = createPreparedAgentHarnessToolSurfaceRuntime({
+          subagentResultSource: "gateway",
           agentId: params.agentId,
           sessionId: params.sessionId,
           sessionKey: params.sessionKey,

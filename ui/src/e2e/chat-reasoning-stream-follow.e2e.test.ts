@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { waitForTranscriptScrollIdle } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI reasoning stream follow" });
@@ -62,6 +63,7 @@ suite.define(() => {
         await thread.hover();
         await page.mouse.wheel(0, -240);
         await expect.poll(async () => (await geometry()).distanceFromEnd).toBeGreaterThan(100);
+        await waitForTranscriptScrollIdle(thread);
         const released = await geometry();
         await streamReasoning(12);
         await expect

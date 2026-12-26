@@ -95,7 +95,7 @@ class ChatAttachmentImportTest {
   }
 
   @Test
-  fun oversizedPickerDocumentFinishesImportWithOmissionNotice() =
+  fun oversizedPickerDocumentReportsUnsupportedTypesOnlyWhenPresent() =
     runBlocking {
       val app = RuntimeEnvironment.getApplication() as NodeApp
       val prefs = SecurePrefs(app, securePrefsOverride = app.getSharedPreferences("attachment-import-test", Context.MODE_PRIVATE))
@@ -103,32 +103,62 @@ class ChatAttachmentImportTest {
       val models = ViewModelStore().apply { put("attachment-import", model) }
       val owner = ChatComposerOwner("gateway-a", "main", "main")
       val document = registerDocument(ReadCase("omitted", 144L * 1024 * 1024, 144L * 1024 * 1024))
-      try {
-        model.chatComposerState.textDrafts[owner] = "Keep this draft"
+      val text = registerDocument(ReadCase("unsupported", 8, 8), name = "note.txt", mimeType = "text/plain")
+
+      suspend fun importBatch(uris: List<Uri>) {
+        model.chatComposerState.clearAttachmentOmission(owner)
         val authorization = requireNotNull(model.chatComposerState.beginMediaAcquisition(owner))
         requireNotNull(
-          model.importChatComposerAttachments(owner, authorization, "main", 1) {
-            listOf(loadPickedMediaOrDocumentAttachment(app.contentResolver, document.uri))
+          model.importChatComposerAttachments(owner, authorization, "main", uris) { uri ->
+            loadPickedMediaOrDocumentAttachment(app.contentResolver, uri)
           },
         ).join()
+      }
 
-        assertEquals(0L, document.stream.bytesRead)
+      try {
+        model.chatComposerState.textDrafts[owner] = "Keep this draft"
+        val batches =
+          listOf(
+            listOf(document.uri) to setOf(ChatComposerAttachmentNotice.Attachment),
+            listOf(text.uri, document.uri) to setOf(ChatComposerAttachmentNotice.UnsupportedType, ChatComposerAttachmentNotice.Attachment),
+          )
+        for ((uris, expected) in batches) {
+          importBatch(uris)
+
+          assertEquals(0L, document.stream.bytesRead)
+          assertFalse(model.chatComposerState.hasPendingImport(owner))
+          assertTrue(
+            model.chatComposerState.attachments.value[owner]
+              .isNullOrEmpty(),
+          )
+          assertEquals(expected, model.chatComposerState.attachmentNotices.value[owner])
+          assertEquals("Keep this draft", model.chatComposerState.textDrafts[owner])
+          assertEquals(0L, text.stream.bytesRead)
+        }
+
+        val allowed = (1..9).map { registerDocument(ReadCase("allowed-$it", it.toLong(), it.toLong()), name = "$it.pdf") }
+        importBatch(listOf(text.uri) + allowed.map { it.uri })
+        val staged = requireNotNull(model.chatComposerState.attachments.value[owner])
+        assertEquals((1..8).map { "$it.pdf" }, staged.map { it.fileName })
+        assertEquals((1L..8L).toList() + 0L, allowed.map { it.stream.bytesRead })
+        assertEquals(0, allowed.last().stream.readCalls)
+        assertEquals(0L, text.stream.bytesRead)
+        assertEquals(setOf(ChatComposerAttachmentNotice.UnsupportedType, ChatComposerAttachmentNotice.Attachment), model.chatComposerState.attachmentNotices.value[owner])
         assertFalse(model.chatComposerState.hasPendingImport(owner))
-        assertTrue(
-          model.chatComposerState.attachments.value[owner]
-            .isNullOrEmpty(),
-        )
-        assertEquals(ChatComposerAttachmentNotice.Attachment, model.chatComposerState.attachmentNotices.value[owner])
         assertEquals("Keep this draft", model.chatComposerState.textDrafts[owner])
       } finally {
         models.clear()
       }
     }
 
-  private fun registerDocument(fixture: ReadCase): DocumentInput {
+  private fun registerDocument(
+    fixture: ReadCase,
+    name: String = "document.pdf",
+    mimeType: String = "application/pdf",
+  ): DocumentInput {
     val authority = "ai.openclaw.app.document-import-" + fixture.name
-    val uri = Uri.parse("content://$authority/document.pdf")
-    val provider = SizedDocumentProvider(fixture.declaredSize, fixture.queryFailure)
+    val uri = Uri.parse("content://$authority/$name")
+    val provider = SizedDocumentProvider(fixture.declaredSize, fixture.queryFailure, mimeType)
     provider.attachInfo(RuntimeEnvironment.getApplication(), ProviderInfo().apply { this.authority = authority })
     ShadowContentResolver.registerProviderInternal(authority, provider)
     val stream = PatternInputStream(fixture.actualSize)
@@ -183,10 +213,11 @@ private class PatternInputStream(
 private class SizedDocumentProvider(
   private val size: Long?,
   private val queryFailure: RuntimeException?,
+  private val mimeType: String,
 ) : ContentProvider() {
   override fun onCreate(): Boolean = true
 
-  override fun getType(uri: Uri): String = "application/pdf"
+  override fun getType(uri: Uri): String = mimeType
 
   override fun query(
     uri: Uri,
@@ -201,7 +232,7 @@ private class SizedDocumentProvider(
       addRow(
         columns.map { column ->
           when (column) {
-            OpenableColumns.DISPLAY_NAME -> "document.pdf"
+            OpenableColumns.DISPLAY_NAME -> uri.lastPathSegment
             OpenableColumns.SIZE -> size
             else -> null
           }

@@ -2,6 +2,37 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { GatewayResourceSnapshot } from "../lib/gateway-bench-profile.ts";
 
+export type StressRpcAttempts = { errors: number; retries: number; errorSamples: string[] };
+export type StressRpcFailure = { message: string; retried: boolean };
+const STRESS_RPC_ERROR_SAMPLES = 3;
+
+/** Retry delay for a retryable Gateway UNAVAILABLE error; undefined for any other error. */
+export function gatewayErrorRetryAfterMs(error: unknown): number | undefined {
+  if (
+    typeof error !== "object" ||
+    error === null ||
+    !("code" in error) ||
+    error.code !== "UNAVAILABLE" ||
+    !("retryable" in error) ||
+    !error.retryable
+  ) {
+    return undefined;
+  }
+  const hint = "retryAfterMs" in error ? error.retryAfterMs : undefined;
+  return typeof hint === "number" && Number.isFinite(hint) && hint > 0 ? hint : 250;
+}
+
+/** Counts one RPC attempt. Only a final failure is an error; a retried attempt is a retry. */
+export function countStressRpcAttempt(attempts: StressRpcAttempts, failure?: StressRpcFailure) {
+  if (!failure) {
+    return;
+  }
+  attempts[failure.retried ? "retries" : "errors"] += 1;
+  if (attempts.errorSamples.length < STRESS_RPC_ERROR_SAMPLES) {
+    attempts.errorSamples.push(`${failure.retried ? "retried: " : ""}${failure.message}`);
+  }
+}
+
 type RpcSummary = { count: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number };
 type HeapSpaces = Array<{ space_name: string; space_used_size: number }>;
 type Telemetry = {
@@ -33,7 +64,8 @@ type SoakResult = {
   teamStress: {
     committedWrites: number;
     prometheusScrapes: number;
-    rpcMinutes: Array<{ methods: Record<string, { errors: number }> }>;
+    // retries and errorSamples are absent in results written before they were recorded.
+    rpcMinutes: Array<{ methods: Record<string, Partial<StressRpcAttempts> & { errors: number }> }>;
   };
   memorySamples: Array<{ collectedGarbage: boolean; resources: GatewayResourceSnapshot }>;
   samples: Array<{
@@ -126,12 +158,17 @@ export function summarizeStressRun(options: RunOptions): StressRun {
       throw new Error(`Stress workload did not exercise ${method}`);
     }
   }
-  if (
-    result.teamStress.rpcMinutes.some((minute) =>
-      Object.values(minute.methods).some((method) => method.errors),
-    )
-  ) {
-    throw new Error("Stress workload contains failed RPCs");
+  const failed = result.teamStress.rpcMinutes.flatMap((minute) =>
+    Object.entries(minute.methods).flatMap(([method, attempts]) =>
+      attempts.errors
+        ? [
+            `${method} x${attempts.errors}: ${attempts.errorSamples?.join(" | ") ?? "no error text"}`,
+          ]
+        : [],
+    ),
+  );
+  if (failed.length) {
+    throw new Error(`Stress workload contains failed RPCs: ${failed.join("; ")}`);
   }
   const toolCalls = result.samples.reduce((sum, sample) => sum + sample.toolCalls, 0);
   const toolResults = result.samples.reduce((sum, sample) => sum + sample.toolResults, 0);

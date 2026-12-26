@@ -1,4 +1,8 @@
 import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
+import {
+  getSqliteDatabaseAdmissionSourceForPath,
+  hasSqliteDatabaseSchemaAdmissionForIdentity,
+} from "../../infra/sqlite-database-admission.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import type { AgentDatabaseRegistryChange } from "../../state/openclaw-agent-db-contract.js";
 import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "../../state/openclaw-agent-db-registry-listing.js";
@@ -8,10 +12,15 @@ import type { SessionStoreRegistryRead } from "./session-sqlite-target.js";
 import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 import type {
   SessionStoreTargetInventoryResult,
+  SessionStoreTargetPreparationRequest,
   SessionStoreTargetReadRequest,
   SessionStoreTargetReadResult,
 } from "./session-store-target-inventory.js";
-import type { SessionStoreTargetInventoryRequest } from "./session-store-target-routing.js";
+import {
+  captureSessionStoreTargetInventory,
+  type CapturedSessionStoreTargetInventory,
+  type SessionStoreTargetInventoryRequest,
+} from "./session-store-target-routing.js";
 import {
   sessionStoreLane,
   prepareSessionStoreCandidatesInWorker,
@@ -34,6 +43,75 @@ type StoreTargetReadOwner = {
 type PreparedInventory = DeepReadonly<
   Extract<SessionStoreTargetInventoryResult, { kind: "session-target-inventory" }>
 >;
+
+function readAdmittedPointInventory(captured: CapturedSessionStoreTargetInventory) {
+  const [agentId] = captured.agentIds;
+  const [storePath] = captured.logicalPaths;
+  if (
+    agentId &&
+    storePath &&
+    captured.agentIds.length === 1 &&
+    captured.logicalPaths.length === 1 &&
+    captured.paths.get(agentId)?.default === storePath &&
+    !captured.config.session?.store &&
+    !captured.selection &&
+    !captured.recoveryExclusions &&
+    !captured.retiredAgentIds.length &&
+    !captured.preserveSourceArtifacts &&
+    !isArtifactPreservingStateRead()
+  ) {
+    const target = resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath);
+    const admitted =
+      target.agentId === agentId && getSqliteDatabaseAdmissionSourceForPath(target.path);
+    if (
+      admitted &&
+      admitted.canonicalPath === target.path &&
+      hasSqliteDatabaseSchemaAdmissionForIdentity(admitted.identity)
+    ) {
+      return {
+        config: captured.config,
+        env: captured.env,
+        paths: captured.paths,
+        agentIds: captured.agentIds,
+        candidates: [
+          {
+            path: target.path,
+            physicalPath: admitted.canonicalPath,
+            identity: { ...admitted.identity, canonicalPath: admitted.canonicalPath },
+          },
+        ],
+      };
+    }
+  }
+  return undefined;
+}
+
+export async function prepareSessionStorePointInventory(
+  request: Extract<SessionStoreTargetPreparationRequest, { agentIds: string[] }>,
+  options: { reuseAdmittedStore?: boolean; pointRead?: true; signal?: AbortSignal },
+): Promise<Omit<SessionStoreTargetInventoryRequest, "registeredDatabases">> {
+  options.signal?.throwIfAborted();
+  if (options.reuseAdmittedStore) {
+    const admitted = readAdmittedPointInventory(
+      "inventory" in request
+        ? request
+        : captureSessionStoreTargetInventory(request.config, request.agentIds, request.env),
+    );
+    if (admitted) {
+      return admitted;
+    }
+  }
+  const { inventory } = await prepareSessionStoreCandidatesInWorker(
+    request,
+    options.pointRead,
+    options.signal,
+  );
+  if (!inventory) {
+    throw new Error("Session discovery worker did not return its prepared inventory");
+  }
+  return inventory;
+}
+
 export function prepareSessionStoreTargetInventoryRead(
   request: Omit<SessionStoreTargetInventoryRequest, "registeredDatabases">,
   unchangedBy?: Parameters<typeof prepareOpenClawAgentDatabaseRegistrySnapshotRead>[1],
