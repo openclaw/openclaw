@@ -361,7 +361,7 @@ export function pageSnapshotNavigation(
   saved: ReturnType<typeof restoreSnapshotNavigation>,
   collapsedSections: ReadonlySet<string>,
   currentLimit: (sectionId: string) => number | undefined,
-  routedRow?: SidebarRecentSession,
+  routedRows?: ReadonlySet<SidebarRecentSession>,
 ): ReturnType<typeof restoreSnapshotNavigation> {
   const sections = saved.sections.map((section) => {
     const limit = currentLimit(section.id);
@@ -373,7 +373,7 @@ export function pageSnapshotNavigation(
     ) {
       return section;
     }
-    const required = (row: SidebarRecentSession) => row.pinned || row === routedRow;
+    const required = (row: SidebarRecentSession) => row.pinned || routedRows?.has(row);
     let optionalSlots = (limit ?? section.visibleLimit) - section.rows.filter(required).length;
     const rows = section.rows.filter((row) => required(row) || optionalSlots-- > 0);
     return { ...section, rows, visibleRowCount: rows.length };

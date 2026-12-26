@@ -569,16 +569,23 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     ReturnType<typeof restoreSnapshotNavigation>
   >();
 
+  private routedSnapshotRows: {
+    page?: ReturnType<typeof restoreSnapshotNavigation>;
+    rows: ReadonlySet<SidebarRecentSession>;
+  } = { rows: new Set() };
+
   private readSnapshotNavigation(model: SidebarSnapshotModel) {
     const saved = this.snapshotNavigation.read(
       () => [model],
       () => restoreSnapshotNavigation(model),
     );
     const collapsed = this.collapsedSessionSections;
-    const roster = model.mode === "roster";
-    const limits = roster ? this.rosterVisibleSessionLimits : this.sessionData.visibleSessionLimits;
+    const limits =
+      model.mode === "roster"
+        ? this.rosterVisibleSessionLimits
+        : this.sessionData.visibleSessionLimits;
     const currentLimit = (id: string) =>
-      limits.get(roster ? id : sidebarSessionPagination(this.effectiveSessionsGrouping(), id).key);
+      limits.get(sidebarSessionPagination(this.effectiveSessionsGrouping(), id).key);
     const page = this.snapshotPage.read(
       () => [saved, collapsed, limits],
       () => pageSnapshotNavigation(saved, collapsed, currentLimit),
@@ -586,17 +593,22 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     if (page.visibleRows.length === saved.visibleRows.length) {
       return page;
     }
-    // Only a chat outside the page changes its rows; other route changes keep the same page.
+    // Only a chat outside the page changes its rows, and it stays when another chat opens.
     const route = this.sidebarRouteSelection();
     const routed = saved.visibleRows.find(
       (row) => row.key === route.activeKey || sidebarRouteBelow(row, route),
     );
-    return !routed || page.visibleRows.includes(routed)
-      ? page
-      : this.routedSnapshotPage.read(
-          () => [page, routed],
-          () => pageSnapshotNavigation(saved, collapsed, currentLimit, routed),
-        );
+    const kept = this.routedSnapshotRows.page === page ? this.routedSnapshotRows.rows : undefined;
+    if (routed && !page.visibleRows.includes(routed) && !kept?.has(routed)) {
+      this.routedSnapshotRows = { page, rows: new Set([...(kept ?? []), routed]) };
+    } else if (!kept) {
+      return page;
+    }
+    const { rows } = this.routedSnapshotRows;
+    return this.routedSnapshotPage.read(
+      () => [page, rows],
+      () => pageSnapshotNavigation(saved, collapsed, currentLimit, rows),
+    );
   }
 
   /**

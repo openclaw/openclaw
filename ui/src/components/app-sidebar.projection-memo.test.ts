@@ -1100,6 +1100,18 @@ describe("sidebar projection memo", () => {
     await update(sidebar, { sessionKey: keys[19]! });
     expect(shown()).toEqual([...keys.slice(0, 14), keys[19]]);
     expect(visibleRows()[0]).toBe(firstPage[0]);
+    const routedPage = visibleRows();
+
+    await update(sidebar, { sessionKey: keys[1]! });
+    expect(visibleRows()).toBe(routedPage);
+  });
+
+  it("redraws cached rows once for repeated requests at the same limit", async () => {
+    const { owner } = await restoreClosedSection("category:Alpha");
+    const invalidate = vi.spyOn(owner, "invalidate");
+    owner.setVisibleSessionLimit("category:Alpha", 30);
+    owner.setVisibleSessionLimit("category:Alpha", 30);
+    expect(invalidate).toHaveBeenCalledOnce();
   });
 
   it("shows the off-page parent of a nested chat once that chat is selected", async () => {
