@@ -80,6 +80,7 @@ export type McpLoopbackScopedTools = {
 
 type McpLoopbackScopeParams = {
   admittedRunContext?: AdmittedRunContext;
+  cronRequesterGrantAvailable?: true;
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   sessionEventSteerEligible?: true;
   sessionEventSteerNarrowed?: true;
@@ -363,6 +364,7 @@ async function constructMcpLoopbackTools(
   }
   const scopeOptions: Parameters<typeof resolveGatewayScopedTools>[0] = {
     ...context,
+    cronRequesterGrantAvailable: params.cronRequesterGrantAvailable,
     messageActionTurnCapability: params.messageActionTurnCapability,
     memoryAudience: params.memoryAudience,
     getCurrentUserMessages: params.getCurrentUserMessages,
