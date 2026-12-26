@@ -119,6 +119,7 @@ it.each([
   ["command", false],
   ["evaluation", true],
   ["evaluation", false],
+  ["replacement", false],
 ] as const)("keeps trigger effect evidence on %s rejection (wrote: %s)", async (stage, wrote) => {
   const store = await makeStorePath();
   const start = Date.parse("2026-08-20T12:00:00Z");
@@ -143,6 +144,10 @@ it.each([
         return { kind: "evaluated", fire: true };
       },
       runCommandJob,
+      runIsolatedAgentJob: async ({ waitForReplacement }) => {
+        await waitForReplacement?.(Promise.reject(new Error("publication rejected")));
+        return { status: "ok" };
+      },
       sendCronWebhook,
     }),
   );
@@ -150,9 +155,16 @@ it.each([
     await cron.start();
     const job = await cron.add(
       cronTestInput({
-        schedule: { kind: "every", everyMs: 3_600_000, anchorMs: start },
-        trigger: { script: "return {fire:true}" },
-        payload: { kind: "command", argv: ["true"] },
+        schedule:
+          stage === "replacement"
+            ? { kind: "at", at: new Date(start).toISOString() }
+            : { kind: "every", everyMs: 3_600_000, anchorMs: start },
+        ...(stage === "replacement"
+          ? { payload: { kind: "agentTurn" as const, message: "check" } }
+          : {
+              trigger: { script: "return {fire:true}" },
+              payload: { kind: "command" as const, argv: ["true"] },
+            }),
         delivery: { mode: "webhook", to: "https://example.invalid/primary" },
         failureAlert: false,
       }),

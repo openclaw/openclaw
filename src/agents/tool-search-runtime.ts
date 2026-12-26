@@ -702,8 +702,8 @@ export class ToolSearchRuntime {
       toolCallId,
       parentToolCallId: options?.parentToolCallId,
       replaySafe,
-      ...(native && entry.tool.name === "process"
-        ? { isPreparedRead: (args: unknown) => isReplaySafeToolCall("process", args) }
+      ...(native
+        ? { isPreparedRead: (args: unknown) => isReplaySafeToolCall(entry.tool.name, args) }
         : {}),
       input: normalizedInput,
       signal,
