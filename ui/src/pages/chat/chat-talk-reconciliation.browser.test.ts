@@ -658,6 +658,49 @@ it.each(["consult-run", "other-run", "pending", "ambiguous"])(
   },
 );
 
+it.each([390, 1280])(
+  "keeps Working mounted when Talk opens during a live preamble at %i px",
+  async (width) => {
+    await page.viewport(width, 700);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:700px;width:100%";
+    document.body.append(fixture);
+    const runId = "news-consult";
+    const paneId = "streaming-" + width;
+    const startedAt = Date.now();
+    const props = createChatProps({
+      transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+      paneId,
+      sessionKey: paneId,
+      runActive: true,
+      runId,
+      realtimeTalkActive: true,
+      realtimeTalkConsultRunId: runId,
+      stream: "I’ll check the headlines.",
+      streamStartedAt: startedAt,
+      messages: [
+        nativeMessage("user", "Fetch me all news items.", startedAt, { id: "voice:call:1" }),
+      ],
+    });
+    renderChatPropsInto(fixture, props);
+    const indicator = () => fixture!.querySelector(".chat-working-indicator");
+    await expect.poll(indicator).not.toBeNull();
+    await expect.poll(() => props.transcript.isPositionSettled).toBe(true);
+    const working = indicator();
+    props.messages = props.messages.slice();
+    renderChatPropsInto(fixture, props);
+    flush();
+    expect(indicator() === working).toBe(true);
+
+    props.toolMessages = [
+      toolResult("news", "web_search", "Latest headlines.", startedAt + 2, { runId }),
+    ];
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => fixture!.querySelector(".chat-activity-group")).not.toBeNull();
+    expect(indicator() === working).toBe(true);
+  },
+);
+
 it("keeps Working attached to the same Talk reply when a tool arrives", async () => {
   await page.viewport(440, 956);
   fixture = createComposerContainer();

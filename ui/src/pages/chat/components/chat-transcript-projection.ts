@@ -242,9 +242,11 @@ export function projectChatTranscript(
     !state.talkStatusPlacement &&
     workingIndicator &&
     realtimeConversation.presented();
+  // A live preamble would absorb Working into its temporary stream frame.
+  // Give it a stable row before the first tool update splits that frame.
   const separateStatus = state.talkStatusPlacement
     ? !state.talkStatusPlacement.attachedTo
-    : firstConsultStatus && realtimeConversation.hasEntries();
+    : firstConsultStatus && (realtimeConversation.hasEntries() || Boolean(live().part));
   const transcriptChainOptions = {
     sessionKey: props.sessionKey,
     messages: props.messages,
