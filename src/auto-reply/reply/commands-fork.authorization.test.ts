@@ -24,6 +24,7 @@ import {
   stageActivePluginRegistry,
 } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -276,6 +277,7 @@ it.each([
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const fixture = await createAdminIngressFixture(state, "role", "discord");
       using _ = { [Symbol.dispose]: () => fixture.unregister() };
+      await prepareUserProfileCatalog();
       registerSessionBindingAdapterV2({
         version: 2,
         channel: "discord",
@@ -319,6 +321,7 @@ it.each([
             id: fixture.admins[creator === "self" ? 0 : 1]!.profile.id,
           },
           ...(sandbox ? { sandbox } : {}),
+          ...(creator === "self" ? { visibility: "draft" as const } : {}),
         },
       );
       await appendTranscriptMessage(
@@ -329,7 +332,12 @@ it.each([
         roles: {
           default: "unassigned",
           definitions: {
-            unassigned: { scopes: ["operator.read"], agents: [], sessions: { others: "view" } },
+            unassigned: {
+              scopes: ["operator.read"],
+              agents: [],
+              sessions: { others: "view" },
+              sandbox: "required",
+            },
             admin: {
               scopes: [...scopes],
               agents: ["main"],
@@ -378,9 +386,9 @@ it.each([
       }
       expect(text).toMatch(/^Fork created: fork-thread\./);
       const childKey = records[0]?.targetSessionKey ?? "";
-      expect(loadSessionEntry({ agentId: "main", sessionKey: childKey, storePath })?.sandbox).toBe(
-        sandbox,
-      );
+      const child = loadSessionEntry({ agentId: "main", sessionKey: childKey, storePath });
+      expect(child?.sandbox).toBe(sandbox);
+      expect(child?.visibility).toBe(creator === "self" ? "draft" : undefined);
     }),
   );
 });

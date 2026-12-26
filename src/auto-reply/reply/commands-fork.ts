@@ -6,7 +6,6 @@ import { readChannelContextGatewayContextResolver } from "../../channels/message
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import { deliveryContextFromConversation } from "../../channels/route-projection.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { attributeDelegatedSessionCreator } from "../../config/sessions/session-entry-provenance.js";
 import {
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
@@ -324,15 +323,13 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         displayName: title ?? "Forked conversation",
         parentSessionKey: parentKey,
         fork: true,
+        ...(parent.visibility === "draft" ? { visibility: "draft" as const } : {}),
         ...(active ? { forkFrom: "last-completed" as const } : {}),
         commandSource: `${conversation.channel}:fork`,
         creation: {
           via: "channel",
           actor: operatorAuthority
-            ? attributeDelegatedSessionCreator(
-                { type: "human", source: "channel", id: params.command.senderId },
-                operatorAuthority.profileId,
-              )
+            ? { type: "human", source: "profile", id: operatorAuthority.profileId }
             : { type: "human", source: "channel", id: params.command.senderId },
           ...(operatorAuthority?.rolePolicy?.sandboxRequired
             ? { sandbox: "required" as const }
