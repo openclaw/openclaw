@@ -151,7 +151,7 @@ internal class ReverseProxyBrowserSessions(
       }
     }
     configuredOrigins.addAll(saved.keys)
-    if (isSupported()) {
+    if (prefs.mayHaveBrowserProfiles() && isSupported()) {
       for ((origin, profileName) in saved) {
         if (profileName.isEmpty()) continue
         val epoch = prefs.loadBrowserCredentialEpoch(profileName) ?: continue
@@ -447,9 +447,9 @@ internal class ReverseProxyBrowserSessions(
       } catch (_: UnsupportedOperationException) {
         return
       }
-    names
-      .filter { it.startsWith("openclaw-proxy-") && it !in retained }
-      .forEach { deleteProfile(it) }
+    val owned = names.filter { it.startsWith("openclaw-proxy-") }
+    owned.filter { it !in retained }.forEach { deleteProfile(it) }
+    if (owned.isEmpty()) prefs.recordNoBrowserProfiles()
   }
 
   private fun deleteProfile(
