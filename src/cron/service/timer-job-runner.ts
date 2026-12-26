@@ -511,10 +511,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
     const corePromise = learning ? learningProgress.run(learning, execute) : execute();
     commandSettlement = job.payload.kind === "command" ? corePromise : undefined;
     const runPromise = trackAsyncWork(async () => {
+      let rejectedEvaluation = false;
       const result = await corePromise.catch((error: unknown) => {
         if (!firedTrigger && !hadPotentialSideEffects && !replacementRejected) {
           throw error;
         }
+        rejectedEvaluation = Boolean(job.trigger && !firedTrigger);
         return cronRunFailureOutcome(error);
       });
       if (result.status === "error") {
@@ -534,6 +536,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
         settleLearningReport(result, learning);
       }
       progress.completedCoreResult = result;
+      if (rejectedEvaluation) {
+        return result;
+      }
       return await deliverPrimaryWebhook(
         state,
         job,

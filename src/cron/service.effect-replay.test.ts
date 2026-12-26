@@ -123,6 +123,7 @@ it.each([
   const store = await makeStorePath();
   const start = Date.parse("2026-08-20T12:00:00Z");
   const clock = createGatewaySchedulerClock(start);
+  const sendCronWebhook = vi.fn(async () => ({ status: "delivered" as const }));
   const runCommandJob = vi.fn(async () => {
     throw new GatewayOperatorAccessUnavailableError();
   });
@@ -142,6 +143,7 @@ it.each([
         return { kind: "evaluated", fire: true };
       },
       runCommandJob,
+      sendCronWebhook,
     }),
   );
   try {
@@ -151,10 +153,12 @@ it.each([
         schedule: { kind: "every", everyMs: 3_600_000, anchorMs: start },
         trigger: { script: "return {fire:true}" },
         payload: { kind: "command", argv: ["true"] },
+        delivery: { mode: "webhook", to: "https://example.invalid/primary" },
         failureAlert: false,
       }),
     );
     await onTimer(state);
+    expect(sendCronWebhook).toHaveBeenCalledTimes(stage === "command" ? 1 : 0);
     expect(runCommandJob).toHaveBeenCalledTimes(stage === "command" ? 1 : 0);
     expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(start + (wrote ? 3_600_000 : 30_000));
     expect(cron.getJob(job.id)?.state.triggerEvalCount ?? 0).toBe(stage === "command" ? 1 : 0);

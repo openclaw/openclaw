@@ -297,10 +297,12 @@ export function createPreparedModelRuntimeRecovery(host: {
     agentId,
     demand = "interactive",
     abortSignal,
+    waitForReplacement,
   }: {
     agentId: string;
     demand?: "interactive" | "scheduled";
     abortSignal?: AbortSignal;
+    waitForReplacement?: (pending: Promise<void>, signal?: AbortSignal) => Promise<void>;
   }): Promise<void> {
     if (abortSignal?.aborted) {
       throw createAbortError("Prepared reply dispatch admission aborted", {
@@ -316,12 +318,16 @@ export function createPreparedModelRuntimeRecovery(host: {
       return;
     }
     const assertLifetime = host.captureLifetime();
+    const waitForPublication = (promise: Promise<void>) => {
+      const pending = racePromiseWithAbortSignal(promise, abortSignal);
+      return waitForReplacement ? waitForReplacement(pending, abortSignal) : pending;
+    };
     if (recovery.pending) {
       assertPreparedModelRuntimeAdmissionCanWait();
       if (demand === "scheduled") {
         recovery.scheduledAttempted = true;
       }
-      await racePromiseWithAbortSignal(recovery.pending, abortSignal);
+      await waitForPublication(recovery.pending);
       assertLifetime();
       return;
     }
@@ -332,12 +338,17 @@ export function createPreparedModelRuntimeRecovery(host: {
       if (demand === "scheduled" && joinsRecovery) {
         recovery.scheduledAttempted = true;
       }
-      await racePromiseWithAbortSignal(replacement.promise, abortSignal);
+      await waitForPublication(replacement.promise);
       assertLifetime();
       if (joinsRecovery) {
         return;
       }
-      return await ensureGatewayPreparedModelRuntimeReady({ agentId, demand, abortSignal });
+      return await ensureGatewayPreparedModelRuntimeReady({
+        agentId,
+        demand,
+        abortSignal,
+        waitForReplacement,
+      });
     }
     if (
       !owner.needsRefresh ||

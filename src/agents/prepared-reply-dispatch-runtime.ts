@@ -165,16 +165,16 @@ export class PreparedReplyDispatchPublicationOwner {
       } else if (pendingOwner?.pending) {
         assertPreparedModelRuntimeAdmissionCanWait(pendingOwner);
       }
+      if (!demandPrepared) {
+        await this.host.ensureReady(params);
+        demandPrepared = true;
+        continue;
+      }
       if (replacement && params.waitForReplacement) {
         await params.waitForReplacement(
           racePromiseWithAbortSignal(replacement, abortSignal),
           abortSignal,
         );
-        continue;
-      }
-      if (!demandPrepared) {
-        await this.host.ensureReady(params);
-        demandPrepared = true;
         continue;
       }
       const pending = replacement ?? pendingOwner?.pending;
