@@ -155,6 +155,8 @@ export function startGatewayPageActivation(
     wasVisible = visible();
     if (!previous && wasVisible) {
       schedule(false);
+    } else if (previous && !wasVisible) {
+      gateway.snapshot.client?.checkInboundSilence();
     }
   };
   const onPageShow = (event: PageTransitionEvent) => {

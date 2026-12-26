@@ -33,6 +33,7 @@ import {
   trackSessionControllerSourceWork,
 } from "../../sessions/session-controller.mailbox.js";
 import { getRpcSource, registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import { onSessionRunStopped } from "../../sessions/session-run-stopped.js";
 import type { OperatorScope } from "../operator-scopes.js";
 import { gatewayRequest } from "../request-frame.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
@@ -263,6 +264,8 @@ it.each([
       });
       await gate.entered;
     }
+    const stops: unknown[] = [];
+    const unsubscribe = onSessionRunStopped((event) => stops.push(event));
     try {
       await fixture.stop();
       expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
@@ -270,10 +273,12 @@ it.each([
         { ok: true, abortedRunId: "active", status: "aborted" },
       ]);
       expect([fixture.active, fixture.queued].map(aborted)).toEqual([true, false]);
+      expect(stops).toMatchObject([{ runIds: ["active"], wholeChat: true, keptQueued: true }]);
       expect(getRpcSource("queued")).toBe(fixture.queued);
       expect(ownFollowup.settled).not.toHaveBeenCalled();
       expect(readQueue()?.items).toEqual([ownFollowup.run]);
     } finally {
+      unsubscribe();
       gate?.release();
       admission?.release();
       await preparation;

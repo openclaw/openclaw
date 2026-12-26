@@ -198,11 +198,11 @@ A scan with live checks writes config, even without `--set-default` and even wit
 
 ```bash
 openclaw models aliases list [--json] [--plain]
-openclaw models aliases add <alias> <model-or-alias>
-openclaw models aliases remove <alias>
+openclaw models aliases add <alias> <model-or-alias> [--json]
+openclaw models aliases remove <alias> [--json]
 ```
 
-Aliases are stored as `agents.defaults.models.<key>.alias`. Each model has one alias; adding another replaces it. Aliases do not restrict or allow models.
+Each model has one alias at `agents.defaults.models.<key>.alias`. Adding another replaces it. Aliases do not control model access.
 
 ## Fallbacks
 
@@ -336,6 +336,8 @@ openclaw models auth paste-api-key --provider openrouter --profile-id openrouter
 # 3. Prove it with one real request through that provider.
 openclaw agent --agent <agentId> --model openrouter/<model> -m "Reply with exactly: KEY-OK"
 ```
+
+`--agent work` without `--profile-id` saves the key for the `work` agent only. If that agent can still use [another account](/concepts/multi-agent), the command shows how to put the new key first.
 
 To use an environment key instead, stop the Gateway and remove the saved profile with
 `openclaw models auth logout <profileId> --yes`.

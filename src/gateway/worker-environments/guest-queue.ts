@@ -1,8 +1,7 @@
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
-import type { ChatRef } from "../../sessions/chat-ref.js";
-import type { GatewaySessionAccessAuthority } from "../session-access-authority.js";
+import type { GatewaySessionCreatorAccess } from "../session-access-authority.js";
 import {
   guestTicketPageSize,
   type GuestTicketCommand,
@@ -15,31 +14,19 @@ import type { WorkerEnvironmentStore } from "./store.js";
 
 class GuestWorkerAccessRevokedError extends Error {}
 
-export type GuestWorkerRequest = Omit<GuestWorkerJob, "chatDigest"> &
-  Pick<GatewaySessionAccessAuthority["target"], "sessionId" | "lifecycleRevision"> & {
-    chat: ChatRef;
-  };
+export type GuestWorkerRequest = Pick<GuestWorkerJob, "operationId" | "intentDigest"> & {
+  authority: GatewaySessionCreatorAccess | undefined;
+};
 
-function bindJob({
-  operationId,
-  principalId,
-  chat,
-  sessionId,
-  lifecycleRevision,
-  intentDigest,
-}: GuestWorkerRequest): GuestWorkerJob {
-  if (
-    !principalId.trim() ||
-    principalId.length > 256 ||
-    !chat.agentId.trim() ||
-    !chat.storePath.trim() ||
-    !chat.sessionKey.trim() ||
-    !sessionId?.trim() ||
-    !/^[a-f0-9]{64}$/.test(intentDigest)
-  ) {
-    throw new Error("Invalid guest worker identity or intent");
+function bindJob({ operationId, intentDigest, authority }: GuestWorkerRequest) {
+  if (!authority) {
+    throw new Error("Guest worker requests require the authenticated session creator");
   }
-  const { agentId, storePath, sessionKey } = chat;
+  if (!/^[a-f0-9]{64}$/.test(intentDigest)) {
+    throw new Error("Invalid guest worker intent");
+  }
+  const { profileId: principalId, storePath } = authority.creator;
+  const { agentId, sessionKey, sessionId, lifecycleRevision } = authority.target;
   const chatDigest = sha256StableValue({
     agentId,
     storePath,
@@ -47,7 +34,10 @@ function bindJob({
     sessionId,
     lifecycleRevision: lifecycleRevision ?? null,
   }).digest;
-  return { operationId, principalId, intentDigest, chatDigest };
+  return {
+    job: { operationId, principalId, intentDigest, chatDigest },
+    assertCurrent: authority.assertCurrent,
+  };
 }
 
 export type GuestWorkerRoute = {
@@ -94,10 +84,11 @@ export function createGuestWorkerQueue({
       throw new Error("Guest worker admission is paused");
     }
   };
-  const admission = (job: GuestWorkerJob) => {
+  const admission = (job: GuestWorkerJob, assertCreatorCurrent?: () => void) => {
     let admitted = false;
     return () => {
       active();
+      assertCreatorCurrent?.();
       if (!admitted) {
         if (!route.isCurrent(job)) {
           throw new GuestWorkerAccessRevokedError("Guest worker request is no longer authorized");
@@ -127,8 +118,11 @@ export function createGuestWorkerQueue({
     return { ticket, changed };
   }
   const cancel = (job: GuestWorkerJob) => changeRequest({ kind: "cancel", job }, active);
-  async function commitRequest(command: RequestChange) {
-    return (await changeRequest(command, admission(command.job), true)).ticket;
+  async function commitRequest(kind: RequestChange["kind"], request: GuestWorkerRequest) {
+    const { job, assertCurrent } = bindJob(request);
+    const command =
+      kind === "submit" ? { kind, job, queueSeconds: limits.queueSeconds } : { kind, job };
+    return (await changeRequest(command, admission(job, assertCurrent), true)).ticket;
   }
   let pass: Promise<void> | undefined;
   let wakeAfterSnapshot = false;
@@ -369,12 +363,22 @@ export function createGuestWorkerQueue({
     throwCollectedErrors(errors, "Guest worker reconciliation failed");
   }
   return {
-    async submit(job: GuestWorkerRequest) {
-      const request = bindJob(job);
-      return commitRequest({ kind: "submit", job: request, queueSeconds: limits.queueSeconds });
+    submit(request: GuestWorkerRequest) {
+      return commitRequest("submit", request);
     },
-    async cancel(job: GuestWorkerRequest) {
-      return commitRequest({ kind: "cancel", job: bindJob(job) });
+    async status(request: GuestWorkerRequest) {
+      const { job, assertCurrent } = bindJob(request);
+      active();
+      const ticket = await store.readGuestTicket(job);
+      assertCurrent();
+      active();
+      if (ticket && !route.isCurrent(ticket)) {
+        throw new GuestWorkerAccessRevokedError("Guest worker request is no longer authorized");
+      }
+      return ticket;
+    },
+    cancel(request: GuestWorkerRequest) {
+      return commitRequest("cancel", request);
     },
     reconcile() {
       pass ??= Promise.resolve().then(drain);

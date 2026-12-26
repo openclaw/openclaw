@@ -46,7 +46,7 @@ These variables are supported. Other `OPENCLAW_*` variables are internal and may
 
 **Precedence:** `OPENCLAW_HOME` > `$HOME` > `USERPROFILE` > Termux `PREFIX` home on Android > the OS home directory. `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, and `OPENCLAW_GIT_DIR` still win over it.
 
-Service commands treat a changed home as isolated state, so they do not manage the account's Gateway service. For a second service, use the normal home and a named profile.
+Service commands treat a changed home as isolated state, so they do not manage the account's Gateway service. For a second service, use the normal home and a named profile. The node service is different: `openclaw node install` saves `OPENCLAW_HOME` for it. If your shell uses a different state directory than the installed node, reinstalling stops without changing the service, because the node would lose its pairing. To switch anyway, run `openclaw node uninstall`, then `openclaw node install`. Pair a node from that shell first if it has none. If the Gateway uses Cloudflare Access, also set its variables in that shell before you uninstall.
 
 **Example** (macOS LaunchDaemon):
 
