@@ -313,6 +313,26 @@ suite.define(() => {
     const scrollBox = await bounds(page.locator(".new-session-page__scroll"));
     expect(menuBox.y).toBeGreaterThanOrEqual(scrollBox.y);
     expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(scrollBox.y + scrollBox.height);
+    await expect
+      .poll(() =>
+        slashMenu.evaluate((menu) => {
+          const { top, bottom } = menu.getBoundingClientRect();
+          let hasVisibleOption = false;
+          for (const option of menu.querySelectorAll('[role="option"]')) {
+            const row = option.getBoundingClientRect();
+            if (!row.height || row.top < top || row.bottom > bottom) {
+              continue;
+            }
+            hasVisibleOption = true;
+            const hit = document.elementFromPoint(row.x + row.width / 2, row.y + row.height / 2);
+            if (!option.contains(hit)) {
+              return false;
+            }
+          }
+          return hasVisibleOption;
+        }),
+      )
+      .toBe(true);
     await message.fill("fix the flaky test");
     expect(new URL(page.url()).pathname).toBe("/new");
     expect(
