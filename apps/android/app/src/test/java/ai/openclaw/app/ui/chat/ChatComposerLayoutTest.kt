@@ -5401,7 +5401,7 @@ class ChatComposerLayoutTest {
       val readWarning = nativeString("Could not read the file name to determine its type. Select the file again.")
       val unsupported = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
 
-      val other = nativeString("Other attachments could not be added.")
+      val other = nativeString("Other files could not be added. Check file size limits and try adding them one at a time.")
 
       fun expectWarning(
         message: String,
@@ -5443,8 +5443,10 @@ class ChatComposerLayoutTest {
       expectWarning(readWarning)
       share(unnamed, blank, text)
       expectWarning("$unsupported $readWarning")
-      share(oversized, blank)
-      expectWarning("$readWarning $other")
+      for (unreadable in listOf(blank, pdf)) {
+        share(oversized, unreadable)
+        expectWarning("$readWarning $other")
+      }
       share(text, oversized, pdf)
       expectWarning("$unsupported $readWarning $other")
       share(text, oversized)
@@ -5490,7 +5492,7 @@ class ChatComposerLayoutTest {
         .isNullOrEmpty(),
     )
     val unsupported = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
-    composeRule.onNodeWithText("$unsupported " + nativeString("Other attachments could not be added.")).assertIsDisplayed()
+    composeRule.onNodeWithText("$unsupported " + nativeString("Other files could not be added. Check file size limits and try adding them one at a time.")).assertIsDisplayed()
   }
 
   @Test
@@ -5542,7 +5544,7 @@ class ChatComposerLayoutTest {
       }
       val warning =
         nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.") +
-          " " + nativeString("Other attachments could not be added.")
+          " " + nativeString("Other files could not be added. Check file size limits and try adding them one at a time.")
       composeRule.waitUntil {
         composeRule.runOnIdle { model.chatComposerState.attachmentNotices.value[owner] == setOf(ChatComposerAttachmentNotice.UnsupportedType, ChatComposerAttachmentNotice.Attachment) }
       }

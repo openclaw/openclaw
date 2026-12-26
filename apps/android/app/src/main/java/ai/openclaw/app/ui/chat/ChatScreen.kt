@@ -3866,7 +3866,7 @@ private fun attachmentOmissionGuidance(reasons: Set<ChatComposerAttachmentNotice
       if (ChatComposerAttachmentNotice.Attachment in reasons || ChatComposerAttachmentNotice.Image in reasons) {
         add(
           when {
-            isNotEmpty() -> nativeText("Other attachments could not be added.")
+            isNotEmpty() -> nativeText("Other files could not be added. Check file size limits and try adding them one at a time.")
             ChatComposerAttachmentNotice.Attachment in reasons -> nativeText("Could not stage an attachment for sending.")
             else -> nativeText("Some shared images were omitted or could not be added.")
           },
