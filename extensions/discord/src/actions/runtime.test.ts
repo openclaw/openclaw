@@ -1292,6 +1292,35 @@ describe("handleDiscordAction messaging", () => {
     },
   );
 
+  it("ignores legacy embeds when Components v2 are present", async () => {
+    const delivery = {
+      messageId: "discord-message-123",
+      channelId: "123",
+      receipt: { primaryPlatformMessageId: "discord-message-123" },
+    };
+    sendDiscordComponentMessage.mockResolvedValueOnce(delivery);
+
+    const result = await handleMessagingAction("sendMessage", {
+      to: "channel:123",
+      content: "hello",
+      components: { blocks: [{ type: "text", text: "Pick one" }] },
+      embeds: [{ title: "Ignored embed" }],
+    });
+
+    expect(result.details).toEqual({ ok: true, result: delivery, components: true });
+    expect(sendDiscordComponentMessage).toHaveBeenCalledTimes(1);
+    const call = mockCall(sendDiscordComponentMessage, "sendDiscordComponentMessage");
+    expect(call[0]).toBe("channel:123");
+    expect(call[1]).toMatchObject({
+      text: "hello",
+      blocks: [{ type: "text", text: "Pick one" }],
+    });
+    expect(
+      mockObjectArg(sendDiscordComponentMessage, "sendDiscordComponentMessage", 0, 2),
+    ).not.toHaveProperty("embeds");
+    expect(sendMessageDiscord).not.toHaveBeenCalled();
+  });
+
   it.each([
     { label: "forum message", parentType: ChannelType.GuildForum, components: false },
     { label: "media component media", parentType: ChannelType.GuildMedia, components: true },
