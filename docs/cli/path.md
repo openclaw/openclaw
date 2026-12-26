@@ -167,6 +167,11 @@ expanded.
 `set` writes one target and leaves the rest of the file unchanged, including comments and line endings.
 A rejected write changes nothing. Use `--dry-run` first when the result matters.
 
+For JSON, JSONC, and JSONL, `set` rejects a number if rounding it to an integer would change its value.
+If the field accepts a string, quote the digits in JSON. To replace a numeric field, use
+`openclaw path set 'oc://scores.json/id' '"9007199254740993"' --value-json`.
+If the field requires a number, use an editor that preserves the exact digits.
+
 | Kind       | Changing a value                                                                                                          | Inserting                                                                                                            |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Markdown   | Always writes a string. Works for frontmatter values and `- key: value` items, not whole sections. Items cannot be blank. | Sections, items, and frontmatter keys. Keys use ASCII letters, digits, `_`, and `-`, and start with a letter or `_`. |

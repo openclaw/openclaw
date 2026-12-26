@@ -785,6 +785,27 @@ describe("openclaw path CLI", () => {
         },
       );
     });
+    it("explains how to preserve an ID after a precision refusal", async () => {
+      const { filePath } = fileFixture("scores.json");
+      writeFileSync(filePath, '{"id":1}\n');
+      const address = "oc://scores.json/id";
+      const rt = createTestRuntime();
+      await pathSetCommand(address, "9007199254740993", { file: filePath, json: true }, rt);
+      const { detail } = JSON.parse(stdoutText(rt));
+      expect(detail).toContain("--value-json");
+      expect(detail).toContain("editor");
+
+      const retry = createTestRuntime();
+      await pathSetCommand(
+        address,
+        '"9007199254740993"',
+        { file: filePath, valueJson: true, json: true },
+        retry,
+      );
+      expect(retry.exitCode, stderrText(retry)).toBe(0);
+      expect(JSON.parse(readFileSync(filePath, "utf8"))).toEqual({ id: "9007199254740993" });
+    });
+
     it.each([
       ["scores.json", "id", "9007199254740993"],
       ["events.jsonl", "+", '{"id":9007199254740993}'],

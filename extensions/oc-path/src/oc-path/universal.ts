@@ -593,7 +593,7 @@ function checkJsonInteger(value: number, source: string | undefined) {
   if (source === undefined || integerDigits(source) !== integerDigits(String(value))) {
     throw new OcPathEditError(
       "parse-error",
-      "cannot write this JSON integer without losing precision",
+      "cannot write this JSON integer without losing precision. If the field accepts strings, quote the digits as a JSON string (use --value-json for a numeric leaf). For a required number, use an editor that preserves the exact digits.",
     );
   }
 }
