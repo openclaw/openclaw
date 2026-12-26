@@ -5,6 +5,42 @@ import Testing
 
 @MainActor
 struct ChatModelPickerPhoneTests {
+    @Test func `saved model name follows the open chat before refresh`() throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "agent:main:first",
+            transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        model.modelCatalogCacheScopeOverride = UUID().uuidString
+        let key = try #require(model.modelCatalogCacheKey)
+        defer {
+            model.detachTransport()
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        let choices = [
+            OpenClawChatModelChoice(modelID: "shared", name: "Atlas", provider: "one", contextWindow: nil),
+            OpenClawChatModelChoice(modelID: "shared", name: "Nova", provider: "two", contextWindow: nil),
+        ]
+        ChatModelCatalogCache.store(choices, key: key)
+        var first = OpenClawChatSessionEntry(key: "agent:main:first")
+        first.model = "shared"
+        first.modelProvider = "one"
+        var second = OpenClawChatSessionEntry(key: "agent:main:second")
+        second.model = "shared"
+        second.modelProvider = "two"
+        model.sessions = [first, second]
+
+        model.load()
+        #expect(!model.isWaitingForComposerModelName)
+        #expect(model.composerInlineModelLabel == "Atlas")
+
+        model.switchSession(to: second.key)
+        #expect(!model.isWaitingForComposerModelName)
+        #expect(model.composerInlineModelLabel == "Nova")
+        #expect(!model.canSelectModel(choices[0].selectionID))
+
+        model.switchSession(to: "agent:main:unknown")
+        #expect(model.isWaitingForComposerModelName)
+    }
+
     @Test func `omitting a provisional model name keeps cached names and settled fallbacks`() async throws {
         let transport = LocalFixtureChatTransport(fixture: .appScreenshots)
         let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)

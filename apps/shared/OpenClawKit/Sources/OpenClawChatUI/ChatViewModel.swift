@@ -1185,6 +1185,9 @@ extension OpenClawChatViewModel {
             session: context.session,
             task: captureTask)
         self.pauseOutboxBranchScope(context.session)
+        #if os(iOS)
+        self.restoreCachedModelChoicesIfNeeded()
+        #endif
         if paintCachedTranscript {
             paintFromCacheIfNeeded(session: context.session, transcriptAlreadyRead: transcriptAlreadyRead)
         }
@@ -1236,6 +1239,9 @@ extension OpenClawChatViewModel {
             }
             return
         }
+        #if os(iOS)
+        let models = self.presentationModelCatalogRead(session: context.session)
+        #endif
         _ = await branchRefresh
         guard self.isCurrentBootstrap(context) else { return }
         await pollHealthIfNeeded(
@@ -1252,7 +1258,11 @@ extension OpenClawChatViewModel {
             context.session,
             fallbackEntry: activationEntry)
         guard self.isCurrentBootstrap(context) else { return }
+        #if os(iOS)
+        await models.value
+        #else
         await self.presentationModelCatalogRead(session: context.session).value
+        #endif
         guard self.isCurrentBootstrap(context) else { return }
         // An optional progress fetch may already have reported a required Gateway update.
         if self.errorText != OpenClawChatTransportUpgradeMessage.progressCardAgentScope {

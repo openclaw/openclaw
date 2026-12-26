@@ -71,16 +71,24 @@ extension OpenClawChatViewModel {
             requestID: self.nextModelCatalogRequestID)
     }
 
+    func restoreCachedModelChoicesIfNeeded() {
+        guard self.modelChoices.isEmpty, !self.hasReceivedModelCatalog,
+              let key = self.modelCatalogCacheKey, let cached = ChatModelCatalogCache.load(key)
+        else { return }
+        self.modelChoices = cached
+    }
+
     private func fetchModels(session: SessionSnapshot, requestID: UInt64) async {
         let target = self.currentModelPatchTarget()
         let settingsRevision = self.settingsPatchRevisionsByTarget[target, default: 0]
-        // Show the last list this server sent at once; the answer below replaces it if it changed.
         let cacheKey = self.modelCatalogCacheKey
         self.loadModelFavoritesIfNeeded()
-        if self.modelChoices.isEmpty, let cacheKey, let cached = ChatModelCatalogCache.load(cacheKey) {
-            self.modelChoices = cached
-            self.syncSelectedModel()
-            self.syncThinkingLevelOptions()
+        if self.modelChoices.isEmpty {
+            self.restoreCachedModelChoicesIfNeeded()
+            if !self.modelChoices.isEmpty {
+                self.syncSelectedModel()
+                self.syncThinkingLevelOptions()
+            }
         }
         do {
             let catalog = try await transport.loadModelCatalog(
@@ -449,6 +457,15 @@ extension OpenClawChatViewModel {
     /// The model ref the chip names: the pick, or the default it stands for.
     private var composerInlineResolvedModelID: String? {
         let selectionID = self.modelSelectionID
+        #if os(iOS)
+        if selectionID == Self.defaultModelSelectionID, !self.hasReceivedModelCatalog,
+           self.modelSelectionPolicy?.restricted != true,
+           let session = self.currentSessionEntry(),
+           let choice = self.modelChoice(modelID: session.model, provider: session.modelProvider)
+        {
+            return choice.selectionID
+        }
+        #endif
         let defaults = self.modelPickerDefault
         return if selectionID == Self.defaultModelSelectionID {
             self.normalizedModelSelectionID(defaults.model, provider: defaults.provider)
