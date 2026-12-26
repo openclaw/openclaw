@@ -20,7 +20,7 @@ const FULL = "Your Knowledge vault as of";
 // Only a large store takes the short read. Old saves of one deleted record make a store large.
 const addOldSaves = (f: Fixture) => {
   const db = new DatabaseSync(path.join(path.dirname(f.root), "state.sqlite"));
-  db.exec(`INSERT OR IGNORE INTO history
+  db.exec(`INSERT OR IGNORE INTO history (sequence, scope, id, provenance, at, path, revision, hash, raw)
     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
     SELECT -i, 'private', 'deleted', 'synthetic', '2026-01-01T00:00:00.000Z', 'notes/deleted.md', 1, '', '' FROM n`);
   db.close();
