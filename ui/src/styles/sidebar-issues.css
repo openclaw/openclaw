@@ -756,9 +756,7 @@ footer.sidebar-issues-panel__mentions-note {
 [data-inbox-new]::before {
   position: absolute;
   z-index: 1;
-  inset-block-start: calc(
-    var(--sidebar-issues-row-inset) + var(--sidebar-issues-marker-size) / 2 - 3.5px
-  );
+  inset-block-start: 20.5px;
   inset-inline-start: 1px;
   width: 7px;
   height: 7px;

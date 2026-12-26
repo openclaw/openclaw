@@ -248,7 +248,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
         <Loading>
           <Panel
             entries={attention.read()}
-            isNew={(entry) => !!visit() && context.sidebarAttention.isNew(entry, visit())}
+            isNew={(entry) => visit() !== null && context.sidebarAttention.isNew(entry, visit())}
             onClose={() => closePanel(true)}
             onDismiss={(dismissal) => context.sidebarAttention.dismiss(dismissal)}
             onNavigate={(route, options) => {
