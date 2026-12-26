@@ -1,3 +1,5 @@
+import { rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
@@ -9,7 +11,9 @@ import * as descendants from "../agents/subagents/cancel-descendants.js";
 import * as agentExecution from "../auto-reply/reply/agent-runner-execution.js";
 import { getFollowupQueueDepth } from "../auto-reply/reply/queue/enqueue.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
 import type * as TranscriptLease from "../config/sessions/transcript-lease.js";
 import { waitForAbortSignal } from "../infra/abort-signal.js";
@@ -971,6 +975,104 @@ it("stops a worker, a woken turn and an automation running with a lowered person
     },
   );
 });
+
+it.skipIf(process.platform === "win32").for([
+  { moment: "right after the command finished", queued: false },
+  { moment: "while the result waits in a busy chat", queued: true },
+])(
+  "says that a waiting command result was held back when its requester loses access $moment",
+  async ({ queued }, { signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (fixture) => {
+        const replies = holdReplies(fixture);
+        const reply = fixture.providerReplies.reply!;
+        const bodies: string[] = [];
+        fixture.providerReplies.reply = (body, response) => {
+          bodies.push(body);
+          if (body.includes("Start the command") && !body.includes("function_call_output")) {
+            writeToolCall(response, "exec", {
+              command: "until [ -e access-lost ]; do sleep 0.05; done; echo OUTPUT_'OF'_CAROL",
+              background: true,
+            });
+          } else {
+            reply(body, response);
+          }
+        };
+        const { key: sessionKey, sessionId } = await fixture.invited.request<{
+          key: string;
+          sessionId: string;
+        }>("sessions.create", { agentId: "main" }, { signal });
+        const { runId } = await fixture.invited.request<{ runId: string }>(
+          "chat.send",
+          { sessionKey, message: "Start the command.", idempotencyKey: "start-command" },
+          { signal },
+        );
+        await vi.waitFor(
+          async () =>
+            expect(
+              await fixture.invited.request("agent.wait", { runId, timeoutMs: 1_000 }),
+            ).toMatchObject({ status: "ok" }),
+          { timeout: 30_000 },
+        );
+        const [command] = listRunningSessions();
+        assert.isDefined(command?.cwd);
+        await startHeld(fixture, signal, "sender", sessionKey, "hold-busy-chat");
+        await until(() => replies.held("hold-busy-chat"), "the chat to be busy");
+        const release = path.join(command.cwd, "access-lost");
+        const results = async () =>
+          (
+            await listSessionPendingInputs({
+              agentId: "main",
+              sessionKey,
+              sessionId,
+              storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+            })
+          ).items.map(({ state, endCause }) => ({ state, endCause }));
+        try {
+          writeFileSync(release, "");
+          if (queued) {
+            await until(() => getFollowupQueueDepth(sessionKey) === 1, "the result to wait");
+          } else {
+            await vi.waitFor(
+              async () =>
+                expect(await results()).toEqual([{ state: "queued", endCause: undefined }]),
+              { timeout: 10_000, interval: 10 },
+            );
+          }
+          await fixture.sender.request(
+            "users.setRole",
+            { profileId: fixture.carol.id, role: "guest" },
+            { signal },
+          );
+          await vi.waitFor(
+            async () =>
+              expect(await results()).toEqual([{ state: "cancelled", endCause: "revoked" }]),
+            { timeout: 10_000 },
+          );
+        } finally {
+          rmSync(release, { force: true });
+          replies.release("hold-busy-chat");
+        }
+        const history = JSON.stringify(
+          await fixture.sender.request("chat.history", { sessionKey }, { signal }),
+        );
+        expect(history).toContain('"sourceTool":"exec"');
+        expect(history).not.toContain("OUTPUT_OF_CAROL");
+        expect(bodies.join("\n")).not.toContain("OUTPUT_OF_CAROL");
+      },
+      {
+        carolRole: "administrator",
+        invitedScopes: ["operator.admin"],
+        tools: {
+          profile: "minimal",
+          alsoAllow: ["exec", "process"],
+          exec: { host: "gateway", security: "full", ask: "off" },
+        },
+      },
+    );
+  },
+);
 
 const assistantTexts = (events: unknown[]) =>
   events.flatMap((event) => {
