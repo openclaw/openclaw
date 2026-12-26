@@ -577,7 +577,12 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       if (historyOwner && response?.initialHistory) {
         historyOwner.historyResult ??= response.initialHistory;
       }
-      return { key: entry.key, approvalReplay: response?.approvalReplay };
+      return {
+        key: entry.key,
+        ...(response && "approvalReplay" in response
+          ? { approvalReplay: response.approvalReplay }
+          : {}),
+      };
     };
     const request = entry.wireRequest ? entry.wireRequest.then(send, send) : send();
     const tracked = request.finally(() => {
