@@ -416,6 +416,12 @@ export class RealtimeTalkSession {
     }
   }
 
+  markConsultsStopped(sessionKey: string): void {
+    if (!this.closed && sessionKey === this.sessionKey) {
+      this.transport?.markConsultsStopped?.();
+    }
+  }
+
   getVoiceSessionId(): string | undefined {
     return this.closed ? undefined : this.voiceSessionId;
   }

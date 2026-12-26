@@ -50,7 +50,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private readonly completedToolCallIds = new Set<string>();
   private readonly offerExchange = new RealtimeTalkWebRtcOfferExchange();
   private readonly camera: RealtimeTalkCameraOwner;
-  private readonly consultAbortControllers = new Set<AbortController>();
+  private readonly consultAbortControllers = new Map<string, AbortController>();
+  private readonly stoppedConsultCallIds = new Set<string>();
   private readonly consultDetachController = new AbortController();
   private readonly controlAbortController = new AbortController();
   private starting = false;
@@ -223,13 +224,14 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.audio?.remove();
       this.audio = null;
       if (disposition === "abort") {
-        for (const controller of this.consultAbortControllers) {
+        for (const controller of this.consultAbortControllers.values()) {
           controller.abort();
         }
       } else {
         this.consultDetachController.abort();
       }
       this.consultAbortControllers.clear();
+      this.stoppedConsultCallIds.clear();
       this.completedToolCallIds.clear();
       this.responseOutcomes.reset();
       this.responseState = "idle";
@@ -509,7 +511,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       return;
     }
     const abortController = new AbortController();
-    this.consultAbortControllers.add(abortController);
+    this.consultAbortControllers.set(callId, abortController);
     try {
       await submitRealtimeTalkConsult({
         ctx: this.ctx,
@@ -517,10 +519,14 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         args,
         signal: abortController.signal,
         detachSignal: this.consultDetachController.signal,
-        submit: (toolCallId, result) => this.submitToolResult(toolCallId, result),
+        isStopped: () => this.stoppedConsultCallIds.has(callId),
+        submit: (toolCallId, result, options) => this.submitToolResult(toolCallId, result, options),
       });
     } finally {
-      this.consultAbortControllers.delete(abortController);
+      if (this.consultAbortControllers.get(callId) === abortController) {
+        this.consultAbortControllers.delete(callId);
+        this.stoppedConsultCallIds.delete(callId);
+      }
     }
   }
 
@@ -555,7 +561,17 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
   }
 
-  private submitToolResult(callId: string, result: unknown): void {
+  markConsultsStopped(): void {
+    for (const callId of this.consultAbortControllers.keys()) {
+      this.stoppedConsultCallIds.add(callId);
+    }
+  }
+
+  private submitToolResult(
+    callId: string,
+    result: unknown,
+    options?: { suppressResponse: true },
+  ): void {
     if (this.closed) {
       return;
     }
@@ -567,7 +583,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         output: JSON.stringify(result),
       },
     });
-    this.requestResponseCreate();
+    if (!options?.suppressResponse) {
+      this.requestResponseCreate();
+    }
   }
 
   private requestResponseCreate(): void {

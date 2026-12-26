@@ -114,6 +114,21 @@ describe("handleAbortChat", () => {
     expect(host.chatReplyTarget).toBeNull();
   });
 
+  it("marks the Talk call's pending lookups as stopped before the abort reaches the Gateway", async () => {
+    const order: string[] = [];
+    const request = vi.fn(async (method: string) => {
+      order.push(method);
+      return { status: "aborted" };
+    });
+    const markConsultsStopped = vi.fn((sessionKey: string) => order.push(`talk:${sessionKey}`));
+    const host = makeAbortHost({
+      client: createTestGatewayClient(request),
+      realtimeTalk: { snapshot: { realtimeTalkSession: { markConsultsStopped } } },
+    });
+    await handleAbortChat(host, { preserveDraft: true, scope: "session" });
+    expect(order).toEqual(["talk:agent:main", "sessions.abort"]);
+  });
+
   it("refreshes an exact Stop when no active run remains", async () => {
     const request = vi.fn(async () => ({ ok: true, aborted: false, runIds: [] }));
     const refreshCurrentChat = vi.fn(async () => {});

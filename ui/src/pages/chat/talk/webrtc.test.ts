@@ -13,6 +13,7 @@ import {
   type SentRealtimeEvent,
   stubMicrophone,
   startWebRtcTransport,
+  toolOutput,
   userMessage,
 } from "./webrtc.test-support.ts";
 
@@ -479,6 +480,47 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
     await waitForFast(() => expect(listeners.size).toBe(0));
     expect(request).not.toHaveBeenCalledWith("chat.abort", expect.anything());
   });
+
+  it.each([
+    { stoppedInChat: true, spoken: false },
+    { stoppedInChat: false, spoken: true },
+  ])(
+    "records an aborted consult with a spoken reply=$spoken when stopped in chat=$stoppedInChat",
+    async ({ stoppedInChat, spoken }) => {
+      const listeners = new Set<(event: { event: string; payload?: unknown }) => void>();
+      const request = createControlRequest();
+      const { transport, peer, sent } = await startWebRtcTransport({
+        addEventListener(listener: (event: { event: string; payload?: unknown }) => void) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        request,
+      });
+      dispatchConsultToolCall(peer);
+      await waitForFast(() => expect(listeners.size).toBe(1));
+      const responsesBeforeAbort = sent("response.create").length;
+
+      if (stoppedInChat) {
+        transport.markConsultsStopped();
+      }
+      for (const listener of listeners) {
+        listener({ event: "chat", payload: { runId: "run-1", state: "aborted" } });
+      }
+
+      await waitForFast(() =>
+        expect(sent("conversation.item.create")).toContainEqual(
+          toolOutput("call-1", {
+            status: "cancelled",
+            message: stoppedInChat
+              ? "The person stopped this request in the chat. Do not restart it."
+              : "Cancelled the active OpenClaw run.",
+          }),
+        ),
+      );
+      expect(sent("response.create")).toHaveLength(responsesBeforeAbort + (spoken ? 1 : 0));
+      transport.stop();
+    },
+  );
 
   it.each([false, true])(
     "schedules spoken control acknowledgements with active response=%s",

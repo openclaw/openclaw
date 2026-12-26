@@ -162,6 +162,11 @@ type ChatAbortHost = ChatAbortRunState &
     autoRetryRunId?: string;
     cancelScheduledRetry?: () => void;
     sessions?: Partial<Pick<SessionCapability, "deletionState">>;
+    realtimeTalk?: {
+      readonly snapshot: {
+        realtimeTalkSession: { markConsultsStopped(sessionKey: string): void } | null;
+      };
+    };
   };
 
 function setChatError(state: ChatAbortRunState, error: string | null) {
@@ -431,6 +436,7 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
     host.pendingAbort = pendingAbort;
     return;
   }
+  host.realtimeTalk?.snapshot.realtimeTalkSession?.markConsultsStopped(host.sessionKey);
   await abortChatRun(host, undefined, opts?.scope);
 }
 
