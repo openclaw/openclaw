@@ -15,10 +15,14 @@ import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js"
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
-import { referenceIds } from "./merge.js";
+import { assertLifecycleTarget, lifecycleRecord } from "./lifecycle.js";
+import { mergeRedirects, referenceIds } from "./merge.js";
+import type { LoadedRecord } from "./model.js";
 import {
   SavePage,
   ClaimInput,
+  correctionTarget,
+  missingClaimFields,
   RelationshipInput,
   type Receipt,
   type WriteInput,
@@ -155,7 +159,16 @@ function recordedRememberPlan(
 
 const CLAIM_GROUP_INPUT_MIB = 32;
 
-type BatchPublication = { intent: string; conversationWindow?: Plan["conversationWindow"] };
+type BatchPublication = {
+  intent: string;
+  conversationWindow?: Plan["conversationWindow"];
+  corrections?: {
+    target: { correctionRef: string; requestId: string; reason: string };
+    quote: string;
+    by: string;
+    byHash?: string;
+  }[];
+};
 
 function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["memoryImportRows"] {
   if (plan.actor !== "agent" || plan.agentId !== agent) {
@@ -197,6 +210,15 @@ function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["mem
     rows.push(row);
   }
   return rows;
+}
+
+export class InvalidBatchRecords extends Error {
+  constructor(
+    readonly keys: string[],
+    issues: string[],
+  ) {
+    super(`Batch validation failed for ${keys.join(", ") || "corrections"}: ${issues.join(", ")}`);
+  }
 }
 
 export class StorageIngestion extends StorageLifecycle {
@@ -520,7 +542,13 @@ export class StorageIngestion extends StorageLifecycle {
       }
       return { id: keys.get(item.key)!, key: item.key, input: write, kind: item.kind };
     });
-    const prepared = await this.prepareGroup(drafts, access, actor, remember?.excerpt);
+    const prepared = await this.prepareGroup(
+      drafts,
+      access,
+      actor,
+      remember?.excerpt,
+      publication?.corrections?.map((entry) => ({ ...entry, by: String(resolve(entry.by)) })),
+    );
     const records = [prepared.record, ...(prepared.additional ?? []).map((part) => part.after)];
     if (
       input.source &&
@@ -529,7 +557,7 @@ export class StorageIngestion extends StorageLifecycle {
       throw new Error("Source hash must match retained evidence on a batch record.");
     }
     prepared.batch = {
-      items: records.map((r, n) => ({
+      items: records.slice(0, input.items.length).map((r, n) => ({
         key: input.items[n]!.key,
         id: r.id,
         path: r.path,
@@ -551,6 +579,7 @@ export class StorageIngestion extends StorageLifecycle {
     access: VaultAccess,
     actor: string,
     excerpt?: { path: string; text: string },
+    corrections: BatchPublication["corrections"] = [],
   ): Promise<Prepared> {
     return this.real.run(access, async (vault) => {
       const snapshot = new PublicationFiles(this.config.root).snapshot(scopeKey(access.scope));
@@ -588,36 +617,131 @@ export class StorageIngestion extends StorageLifecycle {
       if (new Set(records.map((record) => record.path)).size !== records.length) {
         throw new Error("Batch record path collision.");
       }
-      const preview = await vault.scan({ records, artifacts });
-      const active = this.store.withDatabase(
-        (db) =>
-          new Set(
-            eligible(preview, withdrawnIds(db, this.retrievalBinding(access)), false).map(
-              (r) => r.id,
-            ),
-          ),
-      );
-      for (const [i, record] of records.entries()) {
-        if (!record.valid) {
-          throw new Error(
-            "Batch validation failed for " +
-              drafts[i]!.key +
-              ": " +
-              preview.issues
-                .filter((issue) => issue.path === record.path)
-                .map((issue) => issue.code)
-                .join(", "),
+      const activeIds = (scan: typeof data) => {
+        const withdrawn = this.store.withDatabase((db) =>
+          withdrawnIds(db, this.retrievalBinding(access)),
+        );
+        return new Set(eligible(scan, withdrawn, false).map((r) => r.id));
+      };
+      const remaining = corrections.length ? activeIds(data) : new Set<string>();
+      const problems: string[] = [];
+      const redirects = corrections.length
+        ? mergeRedirects(data.records)
+        : new Map<string, string>();
+      const changes = corrections.flatMap(({ target: reference, quote, by, byHash }) => {
+        let target: ReturnType<typeof correctionTarget>;
+        try {
+          target = correctionTarget(reference.correctionRef, reference.requestId, reference.reason);
+        } catch (error) {
+          problems.push(error instanceof Error ? error.message : "Invalid correction reference.");
+          return [];
+        }
+        let before: LoadedRecord;
+        try {
+          before = assertLifecycleTarget(data.records, target, true);
+        } catch {
+          problems.push("Lifecycle conflict. Read the current claim and retry.");
+          return [];
+        }
+        if (before.kind !== "claim" || !remaining.delete(before.id)) {
+          problems.push("Each correction must target a distinct current claim.");
+          return [];
+        }
+        const replacement = (byHash ? data.records : records).find((r) => r.id === by);
+        if (replacement?.kind !== "claim" || (byHash && replacement.hash !== byHash)) {
+          problems.push("The saved outcome changed. Read it again before correcting.");
+          return [];
+        }
+        if (
+          target.expectedVaultId !== this.config.vaultId ||
+          target.expectedOntologyFingerprint !== data.ontology?.fingerprint ||
+          replacement.metadata.assertion_origin === "user_belief" ||
+          replacement.metadata.claim_kind === "belief"
+        ) {
+          problems.push(
+            "A correction needs a confirmed source and current references from this store.",
+          );
+          return [];
+        }
+        if (!quote.trim() || before.body.trim() !== quote.trim()) {
+          problems.push("The quote does not match the full old claim. Check its correctionRef.");
+        }
+        if (
+          before.metadata.subject_hint !== undefined &&
+          before.metadata.subject_hint !== replacement.metadata.subject_hint
+        ) {
+          problems.push(
+            "The replacement changes the saved subject. Check the target or save a separate lesson.",
           );
         }
-        if (referenceIds(record.metadata).some((id) => !active.has(id))) {
-          throw new Error("Batch reference unavailable or inactive in this scope.");
+        const previous = (before.metadata.entities ?? []).map((id) => redirects.get(id) ?? id);
+        const next = (replacement.metadata.entities ?? []).map((id) => redirects.get(id) ?? id);
+        const oldKind = before.metadata.claim_kind;
+        const newKind = replacement.metadata.claim_kind;
+        const fulfilled = oldKind === "commitment" && (newKind === "fact" || newKind === "event");
+        if (
+          (previous.length && next.length && !previous.some((id) => next.includes(id))) ||
+          (oldKind !== newKind && !fulfilled)
+        ) {
+          problems.push("The claims appear unrelated. Check the subject and claim kind.");
         }
+        for (const [field, label] of [
+          ["entities", "subject"],
+          ["dependencies", "dependency"],
+        ] as const) {
+          const links =
+            field === "entities"
+              ? next
+              : (replacement.metadata.dependencies ?? []).map((id) => redirects.get(id) ?? id);
+          if (
+            (before.metadata[field] ?? []).some((id) => !links.includes(redirects.get(id) ?? id))
+          ) {
+            problems.push(`The replacement is missing ${label} links from the old claim.`);
+          }
+        }
+        const missing = missingClaimFields(before.metadata, replacement.metadata, true);
+        if (fulfilled) {
+          missing.delete("owner");
+          missing.delete("due_at");
+        }
+        if (missing.size) {
+          problems.push(`Missing replacement fields: ${[...missing].join(", ")}.`);
+        }
+        return { before, after: lifecycleRecord(before, "superseded", target, actor, by) };
+      });
+      const preview = await vault.scan({
+        records: changes.length ? [...records, ...changes.map((c) => c.after)] : records,
+        artifacts,
+      });
+      const active = activeIds(preview);
+      if (corrections.some(({ by }) => !active.has(by))) {
+        problems.push("A correction must leave its replacement current.");
+      }
+      const invalid = new Map<string, string>();
+      for (const [i, record] of records.entries()) {
+        if (!record.valid) {
+          invalid.set(record.path, drafts[i]!.key);
+        } else if (referenceIds(record.metadata).some((id) => !active.has(id))) {
+          invalid.set(record.path, drafts[i]!.key);
+          problems.push("Batch reference unavailable or inactive in this scope.");
+        }
+      }
+      if (invalid.size || problems.length) {
+        for (const { path: file, code, message } of preview.issues) {
+          if (invalid.has(file)) {
+            problems.push(code === "invalid-temporal" ? `${code}: ${message}` : code);
+          }
+        }
+        throw new InvalidBatchRecords([...invalid.values()], problems);
       }
       return {
         ...parts[0]!,
         artifacts,
         requiredDescriptors,
-        additional: parts.slice(1).map((p) => ({ before: p.previous, after: p.record })),
+        additional: [
+          ...parts.slice(1).map((p) => ({ before: p.previous, after: p.record })),
+          ...changes,
+        ],
       };
     });
   }

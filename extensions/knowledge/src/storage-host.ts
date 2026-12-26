@@ -274,6 +274,7 @@ export function serve(
       const access: Access = {
         scope: message.scope,
         agentId: message.agentId,
+        allowConversationRetirement: message.allowConversationRetirement,
         activity: message.activity ? { ...message.activity, operation: message.op } : undefined,
         assertCurrent() {
           Atomics.store(signal, 0, 0);

@@ -4,7 +4,14 @@ import { expect } from "vitest";
 import { HASH_PREFIX_CHARS } from "./hash-fence.js";
 import plugin from "./index.js";
 import type { Evidence } from "./model.js";
-import { sessionActions, storeFixture, toolContext, useTestTempDirs } from "./test-support.js";
+import { KnowledgeStorage } from "./storage.js";
+import {
+  accessFor,
+  sessionActions,
+  storeFixture,
+  toolContext,
+  useTestTempDirs,
+} from "./test-support.js";
 
 export const sourcedEvent = { claim_kind: "event", assertion_origin: "source" };
 export type ClaimRevision = { id: string; revision: number; hash: string };
@@ -46,12 +53,19 @@ export function createToolResultsFixture() {
     });
     plugin.register(f.api);
     const context = { ...toolContext(f.api).tool, memoryFlush };
+    const invocationContext = () => ({
+      ...context,
+      toolBindings: {
+        knowledge_retirement_allowed: () => true,
+        ...context.toolBindings,
+      },
+    });
     const call = async (
       name: string,
       input: Record<string, unknown> = {},
       toolCallId: string = randomUUID(),
     ) => {
-      const tool = factories.get(name)?.(context);
+      const tool = factories.get(name)?.(invocationContext());
       if (!tool || Array.isArray(tool)) {
         throw new Error("Expected registered tool " + name);
       }
@@ -101,7 +115,25 @@ export function createToolResultsFixture() {
         replacement: { kind: "claim", ...sourcedEvent, ...replacement },
       });
     const registeredTools = () =>
-      [...factories.values()].flatMap((factory) => factory(context) ?? []);
+      [...factories.values()].flatMap((factory) => factory(invocationContext()) ?? []);
+    const interruptConversation = async (
+      input: Parameters<KnowledgeStorage["finishConversation"]>[0],
+    ) => {
+      const access = accessFor({ source: "tool", api: f.api, tool: context }, true);
+      const storage = new KnowledgeStorage(f.config, undefined, (stage) => {
+        if (stage === "after-accept") {
+          throw new Error("interrupted conversation publication");
+        }
+      });
+      await expect(storage.finishConversation(input, access, input.through)).rejects.toThrow(
+        "interrupted conversation publication",
+      );
+      const pending = storage
+        .history(access, { limit: 1 })
+        .mutations.find((receipt) => receipt.state === "accepted");
+      expect(pending).toBeDefined();
+      return pending!.requestId;
+    };
     return {
       actions,
       attach,
@@ -114,6 +146,7 @@ export function createToolResultsFixture() {
       write,
       correctEvent,
       registeredTools,
+      interruptConversation,
     };
   };
 }

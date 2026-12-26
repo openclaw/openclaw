@@ -1,11 +1,16 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
+import { isGatewayToolAllowedWithoutAction } from "./gateway-tool-policy.js";
 import {
   conversationReadActivity,
   learningProgress,
   scribeStatusLine,
 } from "./knowledge-scribe-scope.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { hasExactUserMessageExcerpt, isQuotableUserMessage } from "./tools/user-message-excerpt.js";
 
 type ConversationWindow = {
   updatedAt: number | undefined;
@@ -18,7 +23,11 @@ type ConversationWindow = {
   exhausted?: boolean;
   released?: boolean;
   hasMessages?: boolean;
+  sources?: { user: boolean; text: string }[];
 };
+
+const saveOnlyRetirement =
+  "Nothing was published by this attempt. Retry knowledge_finish_conversation for this same window without replaces to save supported new lessons and the checkpoint. Leave existing claims unchanged and report skipped retirement; this save-only path does not require a failed Scribe status.";
 
 function validActivity(updatedAt: number | undefined): updatedAt is number {
   return updatedAt !== undefined && Number.isSafeInteger(updatedAt) && updatedAt >= 0;
@@ -288,6 +297,7 @@ export class ConversationScribeWork {
         window.through = undefined;
         window.nextOffset = undefined;
         window.hasMessages = false;
+        window.sources = [];
       }
       if (reset || !Array.isArray(data.messages)) {
         return;
@@ -341,9 +351,27 @@ export class ConversationScribeWork {
         window.state = "empty";
       }
       for (const message of data.messages) {
-        const stamp = asOptionalRecord(message)?.timestamp;
+        const row = asOptionalRecord(message);
+        const stamp = row?.timestamp;
         if (typeof stamp === "number" && Number.isSafeInteger(stamp)) {
           window.through = Math.max(stamp, window.through ?? 0);
+          if (
+            stamp > (window.cursor?.through ?? -1) &&
+            (row?.role === "user" || row?.role === "assistant")
+          ) {
+            const text = extractTextFromChatContent(row.content, { normalizeText: (s) => s });
+            if (text) {
+              window.sources?.push({
+                user:
+                  row.role === "user" &&
+                  isQuotableUserMessage(
+                    { ...row, role: "user", content: text, timestamp: stamp },
+                    "conversation-history",
+                  ),
+                text,
+              });
+            }
+          }
         }
       }
     } else if (
@@ -359,6 +387,7 @@ export class ConversationScribeWork {
       if (window?.state === "pending" && window.complete && data.through === window.through) {
         delete window.released;
         window.state = "published";
+        window.sources = undefined;
         if (window.updatedAt !== this.listed.get(data.sessionKey)) {
           this.invalidatePlan();
         }
@@ -507,7 +536,11 @@ export class ConversationScribeWork {
     );
   }
 
-  publicationWindow(key: string, through: number): number | "covered" | undefined {
+  publicationWindow(
+    key: string,
+    through: number,
+    corrections: string[] = [],
+  ): number | "covered" | undefined {
     const window = this.windows.get(key);
     if (
       (window?.state === "covered" || window?.state === "published") &&
@@ -526,6 +559,24 @@ export class ConversationScribeWork {
       throw new Error(
         "No complete read of this planned source matches the proposed checkpoint. Nothing was published.",
       );
+    }
+    if (corrections.length) {
+      const messages = window.sources ?? [];
+      for (const excerpt of corrections) {
+        if (!messages.some(({ text }) => hasExactUserMessageExcerpt(text, excerpt))) {
+          throw new Error(
+            "A correction needs an exact quote from the new messages. Nothing was published.",
+          );
+        }
+      }
+      for (const excerpt of corrections) {
+        if (!messages.some(({ user, text }) => user && hasExactUserMessageExcerpt(text, excerpt))) {
+          throw new Error(
+            "Claim retirement requires an exact quote from a new user-written message, including an imported user message. " +
+              saveOnlyRetirement,
+          );
+        }
+      }
     }
     return window.updatedAt;
   }
@@ -684,7 +735,9 @@ export class ConversationScribeWork {
 
 export function createConversationScribeToolBindings(
   getWork: () => ConversationScribeWork | undefined,
+  config?: OpenClawConfig,
 ) {
+  const gatewayRetirementAllowed = isGatewayToolAllowedWithoutAction("knowledge_supersede", config);
   return {
     knowledge_conversation_recover_boundary: (key: string, offset: number) =>
       getWork()?.recoverBoundary(key, offset),
@@ -715,7 +768,36 @@ export function createConversationScribeToolBindings(
     },
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
-    knowledge_finish_conversation: (key: string, through: number) =>
-      getWork()?.publicationWindow(key, through),
+    knowledge_finish_conversation: (key: string, through: number, corrections?: string[]) => {
+      const observed = getWork()?.publicationWindow(key, through, corrections);
+      if (corrections?.length && observed !== "covered") {
+        const assertAllowed = getGatewayToolCallerIdentity()?.assertToolAllowed;
+        if (!assertAllowed) {
+          throw new Error(
+            "Claim retirement requires the run's admitted tool permissions. Nothing was published.",
+          );
+        }
+        try {
+          assertAllowed("knowledge_supersede");
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            error.message !==
+              "knowledge_supersede is not allowed by this conversation's tool policy"
+          ) {
+            throw error;
+          }
+          throw new Error(
+            "knowledge_supersede is not allowed by this conversation's tool policy. " +
+              saveOnlyRetirement,
+            { cause: error },
+          );
+        }
+        if (!gatewayRetirementAllowed) {
+          throw new Error("Gateway tool policy denies knowledge_supersede. " + saveOnlyRetirement);
+        }
+      }
+      return observed;
+    },
   };
 }

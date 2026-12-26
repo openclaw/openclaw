@@ -536,6 +536,7 @@ src/infra/sql-query-compiler.ts
 src/memory/memory-artifact-identity.ts
 src/memory/memory-artifact-path.ts
 src/process/supervisor/cleanup-budget.ts
+src/sessions/chat-ref.ts
 src/sessions/communication-admission.ts
 src/sessions/communication-policy.ts
 src/config/sessions/session-actor-command.ts
@@ -2198,6 +2199,7 @@ src/sessions/session-diff.runtime.ts
 src/sessions/session-git-checkout.ts
 src/sessions/session-key-utils.ts
 src/sessions/session-row-changes.ts
+src/sessions/session-self-snooze.ts
 src/sessions/session-state-events.ambient-read.ts
 src/sessions/session-state-events.prune.ts
 src/sessions/session-state-notice-text.ts
@@ -2967,6 +2969,7 @@ src/agents/sandbox-widget-scroll-bridge.ts
 src/agents/sessions/session-manager-append-codec.ts
 src/agents/sessions/tools/tool-contracts.ts
 src/agents/tools/chat-history-text.ts
+src/agents/tools/user-message-excerpt.ts
 src/agents/usage.ts
 src/auto-reply/reply/history.ts
 src/boards/board-capabilities.ts

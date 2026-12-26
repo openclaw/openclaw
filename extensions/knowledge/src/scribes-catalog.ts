@@ -470,6 +470,11 @@ const EARLIER_WORDINGS: readonly RunWording[] = [
   },
 ];
 
+const SAVE_ONLY_RECOVERY =
+  "A retirement denial that explicitly says this attempt published nothing and offers a save-only retry is recoverable: follow that action without replaces, leave existing claims unchanged and report skipped retirement. Complete the window only after its ordinary publication succeeds. Other failures still stop the run.";
+const CONVERSATION_RECOVERY =
+  "Follow recovery actions documented by the conversation skill or returned by its tools, including accepted-request recovery, partial saves and save-only retirement retries. Never bypass authority, store or evidence refusals. Complete a window only after its required publication succeeds. Stop if no recovery applies or recovery fails.";
+
 const RUN_WORDINGS: readonly RunWording[] = [
   ...EARLIER_WORDINGS,
   {
@@ -549,6 +554,7 @@ export function runPrompt(
     "",
     FAILED,
     ...(wording.rules?.[scribe.id] ? ["", wording.rules[scribe.id]!] : []),
+    ...(scribe.id === "conversations" && version === undefined ? [CONVERSATION_RECOVERY] : []),
   ].join("\n");
 }
 
@@ -578,6 +584,7 @@ export function setupPrompt(setup: ScribeSetup) {
     "",
     FAILED,
     ...(CURRENT_WORDING.rules?.[scribe.id] ? ["", CURRENT_WORDING.rules[scribe.id]!] : []),
+    ...(scribe.id === "conversations" ? [CONVERSATION_RECOVERY] : []),
   ].join("\n");
 }
 
@@ -674,8 +681,18 @@ export function checkRunMessage(
     schedule !== undefined &&
     (schedule.kind !== "cron" || (schedule.expr !== undefined && !scheduled));
   const amounts = !(id === "claim-consolidation" && custom);
+  const keepCaughtUp = id === "conversations" && isLearningPrompt(message);
+  const historical =
+    id === "conversations" && message.endsWith("\n" + SAVE_ONLY_RECOVERY)
+      ? message.slice(0, -SAVE_ONLY_RECOVERY.length - 1)
+      : message;
   const generate = (options: ScribeOptions[ScribeId], wording?: RunWording) =>
-    runPrompt({ scribe: id, mode: "ongoing", options, timezone: "UTC" }, wording, amounts);
+    runPrompt(
+      { scribe: id, mode: "ongoing", options, timezone: "UTC" },
+      wording,
+      amounts,
+      keepCaughtUp,
+    );
   for (const options of choices) {
     if (id === "conversations" && "since" in options && options.since === "all") {
       const current = ongoingPrompt({ scribe: id, mode: "ongoing", options, timezone: "UTC" });
@@ -684,9 +701,9 @@ export function checkRunMessage(
       }
       if (
         message === generate(options) ||
-        EARLIER_WORDINGS.some((wording) => message === generate(options, wording))
+        RUN_WORDINGS.some((wording) => historical === generate(options, wording))
       ) {
-        return offerLearning
+        return offerLearning && !keepCaughtUp
           ? { state: "differs", current, options }
           : { state: "current", options };
       }
@@ -694,7 +711,7 @@ export function checkRunMessage(
     if (message === generate(options)) {
       return { state: "current", options };
     }
-    if (EARLIER_WORDINGS.some((wording) => message === generate(options, wording))) {
+    if (RUN_WORDINGS.some((wording) => historical === generate(options, wording))) {
       return { state: "outdated", current: generate(options), options };
     }
   }
@@ -710,7 +727,10 @@ export function checkRunMessage(
       ? EARLIER_WORDINGS.at(-1)!
       : CURRENT_WORDING,
   );
-  const replaced = EARLIER_WORDINGS.some((wording) =>
+  if (id === "conversations") {
+    current[3] = [current[3], CONVERSATION_RECOVERY].filter(Boolean).join("\n");
+  }
+  const replaced = RUN_WORDINGS.some((wording) =>
     wordingParts(id, wording).some(
       (text, part) =>
         text !== "" &&

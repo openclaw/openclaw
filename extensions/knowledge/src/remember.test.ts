@@ -117,6 +117,47 @@ it("offers untouched chats before interrupted selections including refills", asy
   expect((await take(0)).pending).toEqual(["agent:main:c"]);
 });
 
+it("keeps independent lessons when a date fails and checkpoints only after repair", async () => {
+  const f = await fixture();
+  const sessionKey = "agent:main:planning";
+  const through = 1_800_000_000_000;
+  const excerpt = "Check the labels by March 21, 2027. Always use grams.";
+  const task = { kind: "fact" as const, text: "Check the labels.", due_at: "2027-03-21", excerpt };
+  const preference = { kind: "preference" as const, text: "Always use grams.", excerpt };
+  const window = (kind: "fact" | "commitment") => ({
+    sessionKey,
+    through,
+    lessons: [{ ...task, kind }, preference],
+  });
+  await expect(
+    f.stopAt("after-accept").finishConversation(window("fact"), accessFor(f.owner, true), through),
+  ).rejects.toThrow("interrupted");
+  let blocked = "";
+  try {
+    await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt: through }] }, f.owner);
+  } catch (error) {
+    blocked = error instanceof Error ? error.message : String(error);
+  }
+  const requestId = /\b[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\b/.exec(blocked)?.[0];
+  expect(requestId).toBeDefined();
+  expect(
+    (await f.service.mutation({ requestId: requestId!, includeFiles: false }, f.owner)).receipt
+      ?.state,
+  ).toBe("accepted");
+  expect((await f.resume(requestId!)).state).toBe("published");
+  const claims = await f.service.records_detail({ kind: "claim" }, f.owner);
+  expect(claims.total).toBe(1);
+  expect((await f.record(claims.records[0]!.id)).record?.body).toBe(preference.text);
+  const plan = await f.service.plan_conversations(
+    { sources: [{ sessionKey, updatedAt: through }] },
+    f.owner,
+  );
+  expect(plan.pending).toEqual([sessionKey]);
+  const repaired = await f.service.finish_conversation(window("commitment"), f.owner);
+  expect(repaired.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0"]);
+  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(2);
+});
+
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
   const f = await fixture();
   const first = "We chose glass because it is legible underwater.";
@@ -190,7 +231,13 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
       .finishConversation(input, accessFor(f.owner, true), updatedAt),
   ).rejects.toThrow("interrupted");
   await f.remember([concurrent], { excerpt: concurrent.text });
-  const result = await f.service.finish_conversation(input, f.owner);
+  await expect(
+    f.stopAt("after-accept").finishConversation(input, accessFor(f.owner, true), updatedAt),
+  ).rejects.toThrow("interrupted");
+  const result = await f.service.finish_conversation(
+    { ...input, lessons: input.lessons.map((lesson) => ({ ...lesson, replaces: [] })) },
+    f.owner,
+  );
   expect(f.retainedChunks()).toBe(0);
   const coveredWindow = {
     sessionKey: input.sessionKey,

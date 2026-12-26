@@ -23,6 +23,7 @@ export type Partition = Exclude<Scope, { visibility: "sample" }>;
 export type Principal = { agentId: string; scope: Partition };
 export type VaultAccess = Principal & {
   assertCurrent: () => void;
+  allowConversationRetirement?: boolean;
   signal?: AbortSignal;
   onWorkerCheck?: () => void;
   activity?: import("./session-activity.js").ActivityOrigin;

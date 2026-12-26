@@ -431,13 +431,52 @@ export function correctionRequest(
     return input;
   }
   const { correctionRef, requestId: request, reason, replacement, ...fields } = input;
+  if (
+    !correctionRef ||
+    Object.keys(fields).length ||
+    !Check(CorrectToolInput.properties.replacement, replacement)
+  ) {
+    throw new Error(invalidCorrectionRef);
+  }
+  return { ...correctionTarget(correctionRef, request, reason), replacement };
+}
+
+const invalidCorrectionRef =
+  "Copy one active hit’s correctionRef unchanged, without id or expected fields, or supply the explicit fields from one verified record.";
+const CorrectionTarget = Type.Omit(CorrectToolInput, ["replacement"]);
+
+export function missingClaimFields(
+  before: Partial<Envelope>,
+  after: Partial<Envelope>,
+  quoted = false,
+) {
+  const missing = new Set<string>();
+  for (const [key, value] of Object.entries(before)) {
+    if (
+      key !== "occurred_at" &&
+      Object.hasOwn(Envelope.properties, key) &&
+      Object.hasOwn(ClaimInput.properties, key) &&
+      !Object.hasOwn(after, key) &&
+      (!Array.isArray(value) || value.length > 0)
+    ) {
+      missing.add(key);
+    }
+  }
+  if (quoted) {
+    for (const key of ["source_page", "source_event", "attribution_confidence", "continuity"]) {
+      missing.delete(key);
+    }
+  }
+  return missing;
+}
+
+export function correctionTarget(ref: string, request: string, reason: string) {
   const [recordId, revision, expectedHash, expectedVaultId, expectedOntologyFingerprint, extra] =
-    correctionRef?.split(":") ?? [];
+    ref.split(":");
   const expectedRevision = Number(revision);
   const value = {
     requestId: request,
     reason,
-    replacement,
     id: recordId,
     expectedRevision,
     expectedHash,
@@ -445,15 +484,12 @@ export function correctionRequest(
     expectedOntologyFingerprint,
   };
   if (
-    Object.keys(fields).length ||
     extra !== undefined ||
     !Number.isSafeInteger(expectedRevision) ||
     String(expectedRevision) !== revision ||
-    !Check(CorrectToolInput, value)
+    !Check(CorrectionTarget, value)
   ) {
-    throw new Error(
-      "Copy one active hit’s correctionRef unchanged, without id or expected fields, or supply the explicit fields from one verified record.",
-    );
+    throw new Error(invalidCorrectionRef);
   }
   return value;
 }

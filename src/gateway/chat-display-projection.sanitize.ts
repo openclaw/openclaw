@@ -9,12 +9,14 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { prepareAgentRunReplyText } from "../agents/agent-run-terminal-reply.js";
 import { decodeRequesterOrigin } from "../agents/requester-origin.js";
+import { isQuotableUserMessage } from "../agents/tools/user-message-excerpt.js";
 import { normalizeContextUsage, normalizeUsage } from "../agents/usage.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { buildInboundMediaUriFromPath } from "../media/inbound-media-path.js";
 import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { STATE_CONTENTION_DIAGNOSTIC } from "../sessions/session-run-error-presentation.js";
+import { isUserMessage } from "../sessions/user-turn-transcript.message.js";
 import {
   isSilentAssistantTranscriptMessage,
   parseAssistantTextSignature,
@@ -440,6 +442,15 @@ export function sanitizeChatHistoryMessage(
       "chatInputRecovery" in openClawMeta ||
       "media" in openClawMeta)
   ) {
+    if (
+      openClawMeta.mirrorOrigin &&
+      typeof openClawMeta.upstreamUserText === "string" &&
+      isUserMessage(message) &&
+      !message.provenance &&
+      isQuotableUserMessage(message)
+    ) {
+      entry.provenance = { kind: "external_user" };
+    }
     const projectedMeta = { ...openClawMeta };
     delete projectedMeta.upstreamUserText;
     delete projectedMeta.modelPromptProjection;

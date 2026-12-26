@@ -211,6 +211,10 @@ export function createKnowledgeService(
       }
       const access = {
         ...opened.access,
+        allowConversationRetirement:
+          context.source !== "tool" ||
+          (typeof context.tool.toolBindings?.knowledge_retirement_allowed === "function" &&
+            context.tool.toolBindings.knowledge_retirement_allowed() === true),
         signal: context.source === "tool" ? context.signal : undefined,
         ...(context.source === "tool" &&
         context.tool.sessionKey &&
@@ -431,8 +435,16 @@ export function createKnowledgeService(
           throw chatOnly();
         }
         const window = context.tool.toolBindings?.knowledge_finish_conversation;
+        const corrections = input.lessons.flatMap((lesson) =>
+          lesson.replaces?.length ? [lesson.excerpt] : [],
+        );
         const observed: unknown =
-          typeof window === "function" ? window(input.sessionKey, input.through) : undefined;
+          typeof window === "function"
+            ? window(input.sessionKey, input.through, corrections)
+            : undefined;
+        if (corrections.length && observed === undefined) {
+          throw new Error("Corrections require a complete read of this conversation.");
+        }
         return {
           ...(await agentChange("finishConversation")(
             {

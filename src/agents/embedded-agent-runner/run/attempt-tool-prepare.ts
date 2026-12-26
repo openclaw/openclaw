@@ -454,7 +454,10 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           ...attempt.toolBindings,
           knowledge_remember: knowledgeRememberCallKey,
           ...(attempt.toolBindings?.knowledge_scribe === "conversations" && completionCheck
-            ? createConversationScribeToolBindings(() => completionCheck.conversationScribe)
+            ? createConversationScribeToolBindings(
+                () => completionCheck.conversationScribe,
+                toolConfig,
+              )
             : {}),
         },
         exec: {

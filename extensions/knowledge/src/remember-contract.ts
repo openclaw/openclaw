@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { text, id, Envelope, Evidence } from "./model.js";
-import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
+import { ClaimInput, CorrectionRef, requestId, Receipt } from "./mutation-contract.js";
 
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
 export const REMEMBER_ATTRIBUTION_MAX_CHARS = 1000;
@@ -169,23 +169,40 @@ export const ConversationPlan = Type.Object(
 
 export type ConversationPlan = Static<typeof ConversationPlan>;
 
+const replaces = Type.Array(
+  Type.Object(
+    { correctionRef: CorrectionRef, quote: Type.String({ minLength: 1 }) },
+    { additionalProperties: false },
+  ),
+  {
+    description: "Copy the old claim’s correctionRef and full text.",
+    uniqueItems: true,
+  },
+);
+
 export const FinishConversationInput = Type.Object(
   {
     sessionKey: Type.String({
       minLength: 1,
       maxLength: 512,
       pattern: "^\\S+$",
-      description: "Exact key from the current in-scope history result.",
+      description: "Exact key from sessions_history.",
     }),
     through: Type.Integer({
       minimum: 0,
       maximum: 8_640_000_000_000_000,
-      description:
-        "Newest processed message timestamp in milliseconds. On refresh, use the saved timestamp verified in history.",
+      description: "Last processed message time in ms.",
     }),
     lessons: Type.Array(
       Type.Object(
-        { ...RememberItem.properties, excerpt: RememberInput.properties.excerpt },
+        {
+          ...RememberItem.properties,
+          excerpt: Type.String({
+            ...RememberInput.properties.excerpt,
+            description: excerptGuidance,
+          }),
+          replaces: Type.Optional(replaces),
+        },
         { additionalProperties: false },
       ),
       { maxItems: 24 },
@@ -195,20 +212,19 @@ export const FinishConversationInput = Type.Object(
 );
 export type FinishConversationInput = Static<typeof FinishConversationInput>;
 
-const refreshInstruction =
-  "If previousCursors has recoverBoundary: true and a complete read finds only the saved boundary message, refresh listing activity with knowledge_finish_conversation (same sessionKey, saved through, lessons: []). Do not relearn it.";
+const refreshInstruction = "For recoverBoundary alone, reuse sessionKey, through and lessons: [].";
 
 export const conversationTools = {
   plan_conversations: {
     kind: "query",
-    description: `Plan this Scribe's in-scope page with each selected source's exact sessionKey and updatedAt. Read pending sources and learn only from newer messages. ${refreshInstruction} Covered windows need no work; requestId identifies the original receipt. Planning grants no history access and advances no checkpoint.`,
+    description: `List sessionKey and updatedAt. Process pending chats with knowledge_finish_conversation. ${refreshInstruction}`,
     input: ConversationPlanInput,
     output: ConversationPlan,
     tool: { name: "knowledge_plan_conversations", label: "Plan conversation learning" },
   },
   finish_conversation: {
     kind: "action",
-    description: `Publish a fully read window's new excerpt-backed lessons and checkpoint together. Use an empty array if there are no new lessons. ${refreshInstruction} Never call for empty, missing, incomplete or failed history. A recovered receipt (alreadyPublished) adds no lessons. Count a new checkpoint write only when checkpointReceipt is present.`,
+    description: `Save cited lessons and checkpoint after a full nonempty read. ${refreshInstruction} Count only new receipts.`,
     input: FinishConversationInput,
     output: Type.Object(
       {

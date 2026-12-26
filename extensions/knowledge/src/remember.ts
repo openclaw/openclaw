@@ -8,7 +8,7 @@ import {
 } from "./claim-occurrence.js";
 import { inspectEvidence } from "./evidence-files.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
-import type { ClaimInput, Receipt } from "./mutation-contract.js";
+import { missingClaimFields, type ClaimInput, type Receipt } from "./mutation-contract.js";
 import {
   citationKey,
   occurrenceEvidence,
@@ -32,6 +32,7 @@ export type ClaimPayload = Omit<
   ClaimInput,
   "requestId" | "expectedVaultId" | "expectedOntologyFingerprint"
 >;
+type ClaimFields = Omit<ClaimPayload, "attribution" | "evidence">;
 
 const normalize = (value: string) =>
   value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
@@ -265,17 +266,25 @@ export function planRemember(
     items: readonly (RememberItem & { excerpt?: string })[];
     attribution: string;
     excerpt?: string;
+    resolved?: readonly (ClaimFields | undefined)[];
+    hints?: readonly (string | undefined)[];
   },
   withdrawn: Set<string>,
 ): PlannedItem[] {
   const claims = active.filter((r) => r.kind === "claim" && r.lifecycle === "active");
   const planned: PlannedItem[] = [];
   const keys: Array<string | undefined> = [];
-  for (const item of input.items) {
+  for (const [index, item] of input.items.entries()) {
     const resolution = resolveRememberSubject(data, item, withdrawn);
-    const entities = resolution.subjectId ? [resolution.subjectId] : [];
+    const resolved = input.resolved?.[index];
+    const hint = resolved?.subject_hint ?? input.hints?.[index];
+    const entities = resolved
+      ? (resolved.entities ?? [])
+      : resolution.subjectId
+        ? [resolution.subjectId]
+        : [];
     const text = normalize(item.text);
-    const assertion = itemAssertionKey(item);
+    const assertion = resolved ? assertionKey(resolved) : itemAssertionKey(item);
     const partialDate = isOccurrencePeriod(item.occurred_at);
     const excerpt = item.excerpt ?? input.excerpt;
     let current: LoadedRecord | undefined;
@@ -284,7 +293,16 @@ export function planRemember(
       partialDate && excerpt !== undefined ? occurrenceExcerptDigest(excerpt) : undefined;
     let correction: LoadedRecord | null | undefined;
     for (const r of claims) {
-      if (!matchesClaim(r, item.kind, text, entities)) {
+      if (
+        !matchesClaim(r, item.kind, text, entities) ||
+        (hint !== undefined &&
+          (r.metadata.subject_hint !== undefined ||
+            (input.hints !== undefined && item.about !== undefined)) &&
+          r.metadata.subject_hint !== hint) ||
+        (resolved &&
+          (!sameSet(r.metadata.dependencies ?? [], resolved.dependencies ?? []) ||
+            missingClaimFields(resolved, r.metadata, true).size > 0))
+      ) {
         continue;
       }
       const stored = readClaimOccurrence(r.metadata);
@@ -331,7 +349,20 @@ export function planRemember(
     const existing = current ?? correction ?? otherAttribution;
     const passage =
       partialDate && !submittedDigest && excerpt !== undefined ? { excerpt } : submittedDigest;
-    const key = JSON.stringify([item.kind, text, entities, assertion, passage]),
+    const dependencies = resolved?.dependencies?.length
+      ? resolved.dependencies.toSorted()
+      : undefined;
+    const required = resolved ? [...missingClaimFields(resolved, {}, true)].toSorted() : undefined;
+    const key = JSON.stringify([
+        item.kind,
+        text,
+        resolved ? entities.toSorted() : entities,
+        assertion,
+        passage,
+        dependencies,
+        required,
+        hint,
+      ]),
       earlier = keys.indexOf(key);
     keys.push(existing || (partialDate && passage === undefined) ? undefined : key);
     planned.push({
@@ -358,13 +389,15 @@ export function claimPayload(
   evidence: Evidence,
   attribution: string,
 ): ClaimPayload {
+  return { ...claimFields(item, plan), attribution, evidence: [evidence] };
+}
+
+export function claimFields(item: RememberItem, plan: PlannedItem): ClaimFields {
   return {
     title: claimTitle(item.text),
     body: item.text,
     claim_kind: item.kind,
     assertion_origin: item.origin ?? "source",
-    attribution,
-    evidence: [evidence],
     ...(plan.subjectId ? { entities: [plan.subjectId] } : {}),
     ...(item.about ? { subject_hint: item.about.trim() } : {}),
     ...(item.occurred_at ? { occurred_at: item.occurred_at } : {}),
