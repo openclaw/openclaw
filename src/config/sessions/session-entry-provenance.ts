@@ -192,9 +192,9 @@ export type SessionCreatedVia = NonNullable<SessionRow["createdVia"]>;
 
 export type SessionCreatorSource = {
   sessionKey: string;
-  sessionId?: string;
-  requesterSenderIsOwner?: boolean;
-  spawnDepth?: number;
+  sessionId: string;
+  requesterSenderIsOwner: boolean;
+  spawnDepth: number;
 };
 
 export function resolveSessionLimitSource(
