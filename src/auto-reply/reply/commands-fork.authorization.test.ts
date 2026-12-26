@@ -257,7 +257,14 @@ it.each([
   ["forks for a sandboxed writer", ["operator.write"], "write", "other", "required"],
   ["refuses a read-only role", ["operator.read"], "write", "other", undefined],
   ["refuses a writer who can only view this chat", ["operator.write"], "view", "other", undefined],
-  ["forks for the chat's owner", ["operator.write"], "none", "self", undefined],
+  [
+    "refuses a session-only writer on someone else's chat",
+    ["operator.sessions.write"],
+    "write",
+    "other",
+    undefined,
+  ],
+  ["forks for the chat's owner", ["operator.sessions.write"], "none", "self", undefined],
 ] as const)("linked Discord operator /fork %s", async (label, scopes, others, creator, sandbox) => {
   const records: SessionBindingRecord[] = [];
   await withTestChannelRegistry(createDiscordForkPlugin(), () =>

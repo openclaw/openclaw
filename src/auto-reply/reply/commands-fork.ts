@@ -27,7 +27,6 @@ import {
   extractFirstTextBlock,
   isSilentAssistantTranscriptMessage,
 } from "../../shared/chat-message-content.js";
-import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
@@ -91,12 +90,6 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
       return commandReply("Usage: /fork [title] — use a single-line title.");
     }
     const operatorAuthority = params.opts?.operatorAuthority;
-    if (
-      operatorAuthority &&
-      !operatorScopeSatisfied("operator.sessions.write", operatorAuthority.scopes)
-    ) {
-      return commandReply(operatorRefusalText("role-denies", "fork this conversation"));
-    }
     const assertCommandAuthorized = params.command.assertAuthorizedCurrent;
     let open = true;
     let childKey: string | undefined;
@@ -236,12 +229,23 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
           throw new Error("Session sharing could not be checked; send a new request");
         }
         const [
+          { authorizeOperatorScopesForMethod },
           { resolveSessionMutationAuthorizationAsync },
           { createSyntheticPluginRuntimeClient },
         ] = await Promise.all([
+          import("../../gateway/method-scopes.js"),
           import("../../gateway/session-sharing-authorization-async.js"),
           import("../../gateway/server-plugin-runtime-client.js"),
         ]);
+        const createParams = { key: forkKey, agentId, parentSessionKey: parentKey, fork: true };
+        const scope = authorizeOperatorScopesForMethod(
+          "sessions.create",
+          operatorAuthority.scopes,
+          createParams,
+        );
+        if (!scope.allowed) {
+          return commandReply(operatorRefusalText("role-denies", "fork this conversation"));
+        }
         const access = await resolveSessionMutationAuthorizationAsync({
           context: gateway,
           client: createSyntheticPluginRuntimeClient({
@@ -253,7 +257,8 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
             scopes: [...operatorAuthority.scopes],
           }),
           method: "sessions.create",
-          requestParams: { key: forkKey, agentId, parentSessionKey: parentKey, fork: true },
+          requestParams: createParams,
+          ...(scope.sessionScope ? { sessionScope: scope.sessionScope } : {}),
           assertInvocationCurrent: assertCurrent,
         });
         sharing = access.authorization ?? undefined;
