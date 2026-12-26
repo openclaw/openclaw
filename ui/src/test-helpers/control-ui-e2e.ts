@@ -2014,7 +2014,8 @@ function installControlUiMockGateway(
       super();
       this.url = String(url);
       this.record = { url: this.url, socket: this };
-      if (MockWebSocket.latest?.readyState !== MockWebSocket.OPEN) {
+      const { latest } = MockWebSocket;
+      if (latest?.readyState !== MockWebSocket.OPEN || latest.url !== this.url) {
         MockWebSocket.latest = this;
       }
       sockets.push(this.record);
