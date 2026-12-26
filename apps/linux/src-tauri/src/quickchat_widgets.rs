@@ -821,21 +821,18 @@ mod tests {
         }
 
         async fn child_visible(app: &AppHandle, label: &str, hide: bool) -> bool {
-            let visible = Arc::new(AtomicBool::new(false));
-            let observed = visible.clone();
-            with_gtk_widget(
-                &app.get_webview(label).expect("native child"),
-                move |widget| {
+            let (reply, result) = tokio::sync::oneshot::channel();
+            app.get_webview(label)
+                .expect("native child")
+                .with_webview(move |platform| {
+                    let widget = platform.inner();
                     if hide {
                         widget.hide();
                     }
-                    observed.store(widget.is_visible(), Ordering::SeqCst);
-                    Ok(())
-                },
-            )
-            .await
-            .unwrap();
-            visible.load(Ordering::SeqCst)
+                    let _ = reply.send(widget.is_visible());
+                })
+                .expect("inspect native child");
+            result.await.expect("native child visibility")
         }
 
         async fn exercise(app: AppHandle) {
@@ -947,10 +944,8 @@ mod tests {
                         .unwrap();
                 } else {
                     if phase == "before-show" {
-                        // Poll the real sync once per native stage. UI barriers complete child
-                        // creation and GTK layout without polling the future into its show stage.
-                        assert!(futures_util::poll!(sync.as_mut()).is_pending());
-                        on_main_thread(&app, || Ok(())).await.unwrap();
+                        // Complete child creation and leave the future suspended before
+                        // it queues the authorized show on the UI thread.
                         assert!(futures_util::poll!(sync.as_mut()).is_pending());
                         on_main_thread(&app, || Ok(())).await.unwrap();
                         assert!(!child_visible(&app, &label, true).await);
