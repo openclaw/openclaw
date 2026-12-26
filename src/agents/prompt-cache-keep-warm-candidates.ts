@@ -145,6 +145,7 @@ class HeldIdleCompactions {
     idle: PromptCacheIdleCompaction,
     pending: NonNullable<PromptCacheIdleCompaction["pendingAppend"]>,
   ) {
+    idle.applicationAttempted = true;
     idle.pendingAppend = pending;
     const key = promptCacheKeepWarmCandidateKey(idle.source.agentId, idle.source.sessionKey);
     const appends = this.#appends.get(key) ?? new Set<PromptCacheIdleCompaction>();

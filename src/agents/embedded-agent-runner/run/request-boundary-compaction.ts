@@ -262,7 +262,7 @@ export function createRequestBoundaryCompaction(params: {
         }
         log.info(active ? "Early compaction summary applied" : "Idle compaction applied", {
           precomputed: true,
-          sessionKey: params.postCompaction?.sessionKey,
+          ...(sessionKey ? { sessionKeyHash: redactIdentifier(sessionKey) } : {}),
           tokensBefore: compacted.result.tokensBefore,
           tokensAfter: compacted.tokensAfter,
           summaryAgeMs: Date.now() - idle.endedAt,
@@ -484,7 +484,7 @@ export function createRequestBoundaryCompaction(params: {
             const reason = historyGuard.shouldCompact
               ? "history guard requires compaction"
               : "the history or route changed";
-            log.debug(`Discarded the idle summary for ${sessionKey}: ${reason}`);
+            log.debug(`Discarded the idle summary for ${redactIdentifier(sessionKey)}: ${reason}`);
           }
         } else if (
           promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle
@@ -497,7 +497,6 @@ export function createRequestBoundaryCompaction(params: {
           ) {
             await runBoundaryMemoryCheckpoint();
           }
-          idle.applicationAttempted = true;
           heldSummaryTried = true;
           const unapplied = await compact(undefined, {
             precomputed: idle,
@@ -508,6 +507,10 @@ export function createRequestBoundaryCompaction(params: {
             log.info(
               `Prepared summary not applied for ${redactIdentifier(sessionKey)}: ${unapplied.message}`,
             );
+          }
+          if (unapplied && !idle.applicationAttempted) {
+            discard();
+            return;
           }
           await reconcile();
         }
