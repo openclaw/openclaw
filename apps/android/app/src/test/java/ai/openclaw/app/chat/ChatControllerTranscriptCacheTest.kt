@@ -14,6 +14,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -184,48 +186,88 @@ class ChatControllerTranscriptCacheTest {
     }
 
   @Test
-  fun reminderSetBeforeAColdStartIsClearedWhenTheLiveListArrives() =
+  fun reminderIsClearedOnlyByAnOpeningThatFollowsIt() =
     runTest {
-      val cache = FakeTranscriptCache()
-      cache.sessions = listOf(ChatSessionEntry(key = "main", updatedAtMs = 5, displayName = "Main"))
-      val live = CompletableDeferred<Unit>()
-      val patches = mutableListOf<String?>()
-      val controller =
-        createCachedController(cache) { method, paramsJson ->
-          when (method) {
-            "chat.history" -> {
-              live.await()
-              """{"sessionId":"session-main","messages":[]}"""
-            }
+      val saved = listOf(ChatSessionEntry(key = "main", updatedAtMs = 5, displayName = "Main"))
+      val hour = 3_600_000L
+      val patch = """{"key":"main","agentId":"main","unread":false}"""
+      val cases =
+        listOf(
+          ReminderCase("before the opening", saved, markedAgo = 180_000, cleared = true),
+          ReminderCase("after the opening", saved, markedAgo = 60_000, cleared = false),
+          ReminderCase("before, Gateway clock ahead", saved, markedAgo = 180_000, gatewayAhead = hour, cleared = true),
+          ReminderCase("after, Gateway clock behind", saved, markedAgo = 60_000, gatewayAhead = -hour, cleared = false),
+          ReminderCase("before, history first", saved, markedAgo = 180_000, historyFirst = true, cleared = true),
+          ReminderCase("after, history first", saved, markedAgo = 60_000, historyFirst = true, cleared = false),
+          ReminderCase("before, already on the chat page", saved, markedAgo = 180_000, pageShownFirst = true, cleared = true),
+          ReminderCase("after, already on the chat page", saved, markedAgo = 60_000, pageShownFirst = true, cleared = false),
+          ReminderCase("after, nothing saved", emptyList(), markedAgo = 60_000, cleared = false),
+        )
+      for (case in cases) {
+        val cache = FakeTranscriptCache()
+        cache.sessions = case.saved
+        val history = CompletableDeferred<Unit>()
+        val list = CompletableDeferred<Unit>()
+        val patches = mutableListOf<String?>()
+        val gatewayNow = System.currentTimeMillis() + case.gatewayAhead
+        val row = """{"key":"main","unread":true,"markedUnreadAt":${gatewayNow - case.markedAgo}}"""
+        val controller =
+          createCachedController(cache) { method, paramsJson ->
+            when (method) {
+              "chat.history" -> {
+                history.await()
+                """{"sessionId":"session-main","messages":[],"sessionInfo":$row}"""
+              }
 
-            "sessions.list" -> {
-              live.await()
-              """{"sessions":[{"key":"main","unread":true,"markedUnreadAt":100}]}"""
-            }
+              "sessions.list" -> {
+                list.await()
+                """{"ts":$gatewayNow,"sessions":[$row]}"""
+              }
 
-            "sessions.patch" -> {
-              patches += paramsJson
-              "{}"
-            }
+              "sessions.patch" -> {
+                patches += paramsJson
+                "{}"
+              }
 
-            else -> {
-              emptyChatGatewayResponse(method)
+              else -> {
+                emptyChatGatewayResponse(method)
+              }
             }
           }
+        if (case.pageShownFirst) {
+          controller.setChatVisible(true)
+          controller.load("another")
+          runCurrent()
+          ShadowSystemClock.advanceBy(Duration.ofMinutes(2))
         }
+        controller.load("main")
+        runCurrent()
+        assertEquals(case.name, case.saved.map { it.key }, controller.sessions.value.map { it.key })
+        if (!case.pageShownFirst) controller.setChatVisible(true)
+        runCurrent()
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(2))
 
-      controller.load("main")
-      runCurrent()
-      assertEquals(listOf("main"), controller.sessions.value.map { it.key })
-      controller.setChatVisible(true)
-      runCurrent()
-      assertEquals(emptyList<String?>(), patches)
+        for (reply in if (case.historyFirst) listOf(history, list) else listOf(list, history)) {
+          reply.complete(Unit)
+          advanceUntilIdle()
+        }
+        assertEquals(case.name, if (case.cleared) listOf<String?>(patch) else emptyList(), patches)
 
-      live.complete(Unit)
-      advanceUntilIdle()
-
-      assertEquals(listOf<String?>("""{"key":"main","agentId":"main","unread":false}"""), patches)
+        controller.switchSession("main")
+        advanceUntilIdle()
+        assertEquals("${case.name}, opened again", listOf<String?>(patch), patches)
+      }
     }
+
+  private class ReminderCase(
+    val name: String,
+    val saved: List<ChatSessionEntry>,
+    val markedAgo: Long,
+    val gatewayAhead: Long = 0,
+    val historyFirst: Boolean = false,
+    val pageShownFirst: Boolean = false,
+    val cleared: Boolean,
+  )
 
   @Test
   fun fullHistoryClearsOmittedRunUsageIndependentlyOfTranscriptRows() =

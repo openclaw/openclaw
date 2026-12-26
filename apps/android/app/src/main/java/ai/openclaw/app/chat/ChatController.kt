@@ -41,6 +41,7 @@ import ai.openclaw.app.parseGatewayModelCatalog
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -977,6 +978,7 @@ class ChatController internal constructor(
   // server-confirmed read (unread=false) arrives, so fresh activity on the open
   // session re-acknowledges without patch loops (lastReadAt is stamped server-side).
   private var unreadActivationObserved = false
+  private var unreadVisitShownAt: Long? = null
   private var unreadActivationMarkedUnreadAt: Long? = null
   private var unreadPatchRequested = false
 
@@ -3211,6 +3213,7 @@ class ChatController internal constructor(
         }
         if (key == _sessionKey.value && owner == _sessionOwnerAgentId.value) {
           unreadActivationObserved = false
+          unreadVisitShownAt = null
           null
         } else {
           beginHistoryLoad(key, ownerAgentId = owner, refreshSessions = false)
@@ -3244,12 +3247,16 @@ class ChatController internal constructor(
 
   private fun resetUnreadActivation() {
     unreadActivationObserved = false
+    unreadVisitShownAt = null
     unreadActivationMarkedUnreadAt = null
     unreadPatchRequested = false
   }
 
   private fun acknowledgeSelectedSession() {
     _sessions.value.firstOrNull { it.key == _sessionKey.value }?.let(::acknowledgeUnreadIfNeeded)
+    synchronized(gatewayScopeApplyLock) {
+      if (chatVisible && !unreadActivationObserved && unreadVisitShownAt == null) unreadVisitShownAt = SystemClock.elapsedRealtime()
+    }
   }
 
   private fun beginHistoryLoad(
@@ -5334,6 +5341,7 @@ class ChatController internal constructor(
         }
       }
     }
+    acknowledgeSelectedSession()
   }
 
   // Write-through uses the scope captured before the live request. Re-resolving here could put
@@ -9265,9 +9273,12 @@ class ChatController internal constructor(
     synchronized(gatewayScopeApplyLock) {
       if (entry.key != _sessionKey.value || entry.unread == null) return
       if (!unreadActivationObserved) {
+        val shownFor = unreadVisitShownAt?.let { SystemClock.elapsedRealtime() - it }
+        val gatewayNow = gatewayClockSample?.takeIf { it.first == currentCacheScope() }?.let { System.currentTimeMillis() - it.second }
+        if (shownFor != null && entry.markedUnreadAt != null && gatewayNow == null) return
         unreadActivationObserved = true
         if (entry.markedUnreadAt != unreadActivationMarkedUnreadAt) unreadPatchRequested = false
-        unreadActivationMarkedUnreadAt = entry.markedUnreadAt
+        unreadActivationMarkedUnreadAt = entry.markedUnreadAt?.takeIf { shownFor == null || gatewayNow == null || gatewayNow - it > shownFor }
       }
       if (entry.unread == false) {
         unreadActivationMarkedUnreadAt = null
