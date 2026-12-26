@@ -1181,6 +1181,111 @@ it.skipIf(process.platform === "win32").for([
   );
 });
 
+it.skipIf(process.platform === "win32")(
+  "withholds only the result of the person who lost access before an automatic reset was checked",
+  { timeout: 120_000 },
+  async ({ signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (fixture) => {
+        const bodies: string[] = [];
+        fixture.providerReplies.reply = (body, response) => {
+          bodies.push(body);
+          const { input } = JSON.parse(body) as { input: unknown[] };
+          const who = /Start the command of ([A-Z]+)/.exec(JSON.stringify(input.at(-1)))?.[1];
+          if (who && !body.includes("Generate a concise session title")) {
+            writeToolCall(response, "exec", {
+              command: `until [ -e finish ]; do sleep 0.05; done; echo OUTPUT_'OF'_${who}`,
+              background: true,
+            });
+          } else {
+            writeOpenAiResponsesText(response, { text: "Done.", messageId: "m", responseId: "r" });
+          }
+        };
+        const { key: sessionKey } = await fixture.sender.request<{ key: string }>(
+          "sessions.create",
+          { agentId: "main" },
+          { signal },
+        );
+        const ask = async (who: "sender" | "invited", message: string) => {
+          const { runId } = await fixture[who].request<{ runId: string }>(
+            "chat.send",
+            { sessionKey, message, idempotencyKey: message },
+            { signal },
+          );
+          await vi.waitFor(
+            async () =>
+              expect(
+                await fixture[who].request("agent.wait", { runId, timeoutMs: 1_000 }),
+              ).toMatchObject({ status: "ok" }),
+            { timeout: 30_000 },
+          );
+        };
+        await ask("invited", "Start the command of CAROL.");
+        await ask("sender", "Start the command of ALICE.");
+        const commands = listRunningSessions();
+        expect(commands).toHaveLength(2);
+        const [command] = commands;
+        assert.isDefined(command?.cwd);
+        const finish = path.join(command.cwd, "finish");
+        const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+        const past = Date.now() - 48 * 60 * 60_000;
+        await patchSessionEntryCore(
+          { agentId: "main", sessionKey, storePath },
+          () => ({ sessionStartedAt: past, lastInteractionAt: past }),
+          { skipMaintenance: true },
+        );
+        await ask("sender", "Good morning.");
+        const { entry } = await loadSessionEntryAsync(sessionKey);
+        assert.isDefined(entry);
+        const results = async () =>
+          (
+            await listSessionPendingInputs({
+              agentId: "main",
+              sessionKey,
+              sessionId: entry.sessionId,
+              storePath,
+            })
+          ).items.map(({ state, endCause }) => ({ state, endCause }));
+        try {
+          writeFileSync(finish, "");
+          await vi.waitFor(async () => expect(await results()).toHaveLength(2), {
+            timeout: 10_000,
+            interval: 10,
+          });
+          await fixture.sender.request(
+            "users.setRole",
+            { profileId: fixture.carol.id, role: "guest" },
+            { signal },
+          );
+          await vi.waitFor(() => expect(bodies.join("\n")).toContain("OUTPUT_OF_ALICE"), {
+            timeout: 30_000,
+          });
+          await vi.waitFor(
+            async () =>
+              expect(await results()).toEqual([{ state: "cancelled", endCause: "revoked" }]),
+            { timeout: 10_000 },
+          );
+          await ask("sender", "What happened?");
+          expect(bodies.join("\n")).not.toContain("OUTPUT_OF_CAROL");
+        } finally {
+          rmSync(finish, { force: true });
+        }
+      },
+      {
+        carolRole: "administrator",
+        invitedScopes: ["operator.admin"],
+        session: { reset: { mode: "idle", idleMinutes: 60 } },
+        tools: {
+          profile: "minimal",
+          alsoAllow: ["exec", "process"],
+          exec: { host: "gateway", security: "full", ask: "off" },
+        },
+      },
+    );
+  },
+);
+
 const assistantTexts = (events: unknown[]) =>
   events.flatMap((event) => {
     const message = (event as { message?: { role?: string; content?: unknown } }).message;

@@ -12,6 +12,7 @@ import { seedSubagentRunForReadTest } from "../agents/subagents/registry/subagen
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
+import { createSessionEventReplyDelivery } from "../auto-reply/reply/session-event-delivery.js";
 import * as handoff from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetOperatorAuthority,
@@ -893,9 +894,13 @@ describe("a running command's result", () => {
     gateway: gatewayWithRole("member", { scopes, agents: "*", sessions: { others: "none" } }),
   });
 
+  const group = { channel: "discord", to: "channel:group" };
   const runModel = { provider: "test-provider", model: "run-override" };
 
-  async function runningExec(stateDir: string, options: { requester: boolean }) {
+  async function runningExec(
+    stateDir: string,
+    options: { requester: boolean; publicReply?: true },
+  ) {
     const config = role(["operator.write"]);
     setRuntimeConfigSnapshot(config);
     const requester = ensureProfileForEmail("running-exec@example.test");
@@ -915,7 +920,12 @@ describe("a running command's result", () => {
       exited: true,
       exitCode: 0,
       notifySessionTarget: await withGatewayToolCallerIdentity(
-        { agentId, sessionKey, sessionEventDelivery: false, sessionEventModel: runModel },
+        {
+          agentId,
+          sessionKey,
+          sessionEventDelivery: options.publicReply ? undefined : false,
+          sessionEventModel: runModel,
+        },
         () =>
           handoff.captureSessionEventTargetForHost(agentId, sessionKey, {
             operatorAuthority: options.requester ? exec.sourceAuthority : undefined,
@@ -930,10 +940,10 @@ describe("a running command's result", () => {
     });
     return {
       target: exec.target,
-      loseAccess: () => {
-        const readOnly = role(["operator.read"]);
-        exec.setConfig(readOnly);
-        setRuntimeConfigSnapshot(readOnly);
+      requester,
+      setRole: (scopes: Parameters<typeof role>[0]) => {
+        exec.setConfig(role(scopes));
+        setRuntimeConfigSnapshot(role(scopes));
       },
       finish: () =>
         wakesDuring(() =>
@@ -947,7 +957,7 @@ describe("a running command's result", () => {
   it("is held back when its requester lost access before an automatic reset was checked", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const exec = await runningExec(stateDir, { requester: true });
-      exec.loseAccess();
+      exec.setRole(["operator.read"]);
       expect(await exec.finish()).toEqual([]);
       const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
       expect(row).toMatchObject({ state: "cancelled", endCause: "revoked" });
@@ -964,11 +974,47 @@ describe("a running command's result", () => {
       const target = wake?.target;
       assert.isDefined(target);
       expect(target.toolsAllow).toEqual(exactToolGrant(["read"]));
-      expect(target.deliver).toBe(false);
       expect(readSessionEventTargetRuntimePolicySessionKey(target)).toBe(
         "agent:main:sandboxed-policy",
       );
       expect(readSessionEventTargetProducingRunModel(target)).toEqual(runModel);
+    }),
+  );
+
+  it("runs with the lower rights its requester has now after an automatic reset", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const exec = await runningExec(stateDir, { requester: true });
+      exec.setRole(["operator.sessions.write"]);
+      const [wake] = await exec.finish();
+      assert.isDefined(wake?.target);
+      expect(readSessionEventTargetOperatorAuthority(wake.target)).toMatchObject({
+        profileId: exec.requester.id,
+        scopes: ["operator.sessions.write"],
+      });
+    }));
+
+  it.each([
+    { name: "keeps a private reply out of the group", publicReply: undefined, route: undefined },
+    { name: "still answers the group", publicReply: true as const, route: group },
+  ])("$name after an automatic reset", ({ publicReply, route }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const exec = await runningExec(stateDir, { requester: true, publicReply });
+      const [wake] = await exec.finish();
+      assert.isDefined(wake?.target);
+      const { agentId, sessionKey } = exec.target;
+      const delivery = createSessionEventReplyDelivery({
+        options: { agentId, sessionKey, source: "exec" },
+        agentId,
+        sessionKey,
+        signal: new AbortController().signal,
+        target: () => wake.target,
+        route: () => group,
+        prepareCurrent: async () => {},
+        assertCurrent() {},
+        assertEffectCurrent() {},
+        sourceReplyDelivered: () => false,
+      });
+      expect(delivery.channelRoute).toEqual(route);
     }),
   );
 });
