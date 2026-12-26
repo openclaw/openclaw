@@ -65,7 +65,6 @@ export type ReplyBackendQueueMessageOptions = {
   onNativeInputCommitted?: (identity: NativeSteerInputIdentity) => void;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
-  typedInChatWindow?: true;
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
 };
 

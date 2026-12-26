@@ -568,6 +568,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
 
   return {
     runtimeChannel,
+    offersReminders,
     runtimeInfo: runtimePrompt.runtimeInfo,
     systemPromptReport,
     projectMemoryBudget,

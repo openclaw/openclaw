@@ -702,7 +702,7 @@ function prepareStream(
     },
     supportsUserReplyPromotion,
     taskSuggestionDeliveryMode: attempt.taskSuggestionDeliveryMode,
-    typedInChatWindow: attempt.typedInChatWindow,
+    ...(input.offersReminders ? { typedInChatWindow: true as const } : {}),
     recoverStalledModelCall: recoverStalledModelCall
       ? () => {
           if (stalledModelRecoveryAccepted) {

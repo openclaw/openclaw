@@ -1267,7 +1267,9 @@ describe("embedded session prompt delivery", () => {
         additionalToolNames,
         attemptOverrides: { messageChannel: "webchat", ...attemptOverrides },
       });
-      return (prepared.runtimeContextFragments ?? []).map((fragment) => fragment.text);
+      const texts = (prepared.runtimeContextFragments ?? []).map((fragment) => fragment.text);
+      expect(prepared.offersReminders).toBe(texts.includes(REMINDER_OFFERS_ON));
+      return texts;
     };
     const typed = { typedInChatWindow: true as const };
     expect(await turnText(typed)).toContain(REMINDER_OFFERS_ON);
