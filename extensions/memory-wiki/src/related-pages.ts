@@ -1,8 +1,8 @@
-import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
-  normalizeWikiFilename,
-  normalizeWikiLinkTarget,
+  wikiLiteralAliases,
+  wikiPathKeys,
+  normalizeWikiAlias,
   slugifyWikiSegment,
   wikiLinkLookupKeys,
   type WikiPageSummary,
@@ -52,9 +52,8 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   const positionsByLinkTarget = new Map<string, number[]>();
   const positionsByTitleSlug = new Map<string, number[]>();
   const positionsByAlias = new Map<string, number[]>();
-  const filenames = new Set(
-    allPages.map((page) => path.posix.basename(normalizeWikiFilename(page.relativePath))),
-  );
+  const filenames = new Set(allPages.flatMap((page) => wikiPathKeys(page.relativePath)));
+  const literalAliases = new Set(allPages.flatMap(wikiLiteralAliases));
   candidatePages.forEach((candidate, position) => {
     if (candidate.id) {
       pagesById.set(candidate.id, candidate);
@@ -72,8 +71,12 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
         pushPosition(positionsByLinkTarget, keys.path, position);
       }
       if (keys.alias && !filenames.has(keys.path)) {
-        pushPosition(positionsByAlias, normalizeLowercaseStringOrEmpty(keys.alias), position);
-        pushPosition(positionsByTitleSlug, slugifyWikiSegment(keys.alias), position);
+        const alias = normalizeLowercaseStringOrEmpty(keys.alias);
+        if (literalAliases.has(alias)) {
+          pushPosition(positionsByAlias, alias, position);
+        } else {
+          pushPosition(positionsByTitleSlug, slugifyWikiSegment(keys.alias), position);
+        }
       }
     }
   });
@@ -114,15 +117,13 @@ export function selectRelatedPages(
     }),
   );
   const { positionsByLinkTarget, positionsByAlias, positionsByTitleSlug } = index;
-  const title = normalizeWikiLinkTarget(page.title, false);
+  const title = normalizeWikiAlias(page.title);
   const backlinks = uniquePages(
     collectCandidatePositions([
       positionsBySourceId.get(page.id ?? ""),
-      positionsByLinkTarget.get(normalizeWikiFilename(page.relativePath)),
-      positionsByLinkTarget.get(path.posix.basename(normalizeWikiFilename(page.relativePath))),
-      positionsByAlias.get(normalizeLowercaseStringOrEmpty(title)),
+      ...wikiPathKeys(page.relativePath).map((key) => positionsByLinkTarget.get(key)),
+      ...wikiLiteralAliases(page).map((alias) => positionsByAlias.get(alias)),
       title ? positionsByTitleSlug.get(slugifyWikiSegment(title)) : undefined,
-      page.id ? positionsByAlias.get(normalizeLowercaseStringOrEmpty(page.id)) : undefined,
     ]).flatMap((position) => {
       const candidate = candidatePages[position]!;
       return candidate.relativePath === page.relativePath ? [] : [candidate];

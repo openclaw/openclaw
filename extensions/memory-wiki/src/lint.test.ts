@@ -163,6 +163,7 @@ describe("lintMemoryWikiVault", () => {
 
   it.each([
     ["[[Plan]]", "Plan!"],
+    ["[[/Plan?rev=1]]", "Plan!"],
     ["[[Plan.md #Intro]]", "Plan MD"],
   ])("prefers the exact file over a title alias for %s", async (link, title) => {
     const { config, page, read } = await createLintVault();
@@ -180,6 +181,59 @@ describe("lintMemoryWikiVault", () => {
     await lintMemoryWikiVault(config);
     expect(await read("entities/Plan.md")).toContain("Indexer");
     expect(await read("entities/task.md")).not.toContain("Indexer");
+  });
+
+  it("accepts imported source suffixes and single names with outer slashes", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("sources/imported-note.md", {
+      pageType: "source",
+      id: "source.imported",
+      sourcePath: "inbox/docs/plan.md",
+      title: "alpha",
+    });
+    await page(
+      "entities/indexer.md",
+      { pageType: "entity", id: "entity.indexer", title: "Indexer" },
+      "# Indexer\n\n[[docs/plan]] [[docs/plan.md]] [[alpha/]]\n",
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(result, "entities/indexer.md")).not.toContain("broken-wikilink");
+    expect(await read("sources/imported-note.md")).toContain("Indexer");
+  });
+
+  it("checks the case of the Markdown extension", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/Plan.md", { pageType: "entity", id: "entity.plan", title: "Schedule" });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[Plan](../entities/Plan.MD)\n",
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(result, "sources/indexer.md")).toContain("broken-wikilink");
+    expect(await read("entities/Plan.md")).not.toContain("Indexer");
+  });
+
+  it.each([
+    { title: "C++", aliases: [] },
+    { title: "CPP", aliases: ["C++"] },
+  ])("prefers a literal match on $title over another page's slug", async ({ title, aliases }) => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/cpp-language.md", {
+      pageType: "entity",
+      id: "entity.cpp",
+      title,
+      aliases,
+    });
+    await page("entities/c-language.md", { pageType: "entity", id: "entity.c", title: "C" });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[C++]]\n",
+    );
+    await lintMemoryWikiVault(config);
+    expect(await read("entities/cpp-language.md")).toContain("Indexer");
+    expect(await read("entities/c-language.md")).not.toContain("Indexer");
   });
 
   it("preserves decoded punctuation in a Markdown filename", async () => {
@@ -225,6 +279,8 @@ describe("lintMemoryWikiVault", () => {
 
   it.each([
     ["Alpha Database", "ALPHA_DATABASE", true],
+    ["/alpha", "/alpha", true],
+    ["/alpha", "alpha/", true],
     ["Quarterly Plan", "./Quarterly Plan", true],
     ["Release #1", "release-1", false],
     ["Alpha Database", "Alpha-Database.md", false],

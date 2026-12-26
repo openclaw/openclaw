@@ -102,35 +102,48 @@ function capWikiValueWithHash(raw: string, maxBytes: number, fallback: string): 
   return `${truncated || fallback}-${suffix}`;
 }
 
-export function normalizeWikiLinkTarget(value: string, stripQuery = true): string {
-  const withoutFragment = value.trim().replace(/\\/g, "/").split("#")[0] ?? "";
-  const target = stripQuery ? (withoutFragment.split("?")[0] ?? "") : withoutFragment;
-  return normalizeWikiFilename(target);
+export function normalizeWikiAlias(value: string): string {
+  return normalizeWikiFilename(value.split("#")[0] ?? "").replace(/\.md$/i, "");
+}
+
+export function wikiLiteralAliases(page: WikiPageSummary) {
+  return [normalizeWikiAlias(page.title), page.id, ...(page.aliases ?? []).map(normalizeWikiAlias)]
+    .map((value) => normalizeLowercaseStringOrEmpty(value))
+    .filter(Boolean);
 }
 
 export function normalizeWikiFilename(target: string) {
   return target
     .trim()
     .replace(/\\/g, "/")
-    .replace(/\.md$/i, "")
     .replace(/^\.\/+/, "")
     .replace(/^\/+/, "")
     .replace(/\/+$/, "")
     .trim();
 }
 
+export function wikiPathKeys(raw: string) {
+  const filename = normalizeWikiFilename(raw);
+  const stem = filename.replace(/\.md$/i, "");
+  const keys = [filename, path.posix.basename(filename)];
+  if (stem && stem !== filename && !/\.md$/i.test(stem)) {
+    keys.push(stem, path.posix.basename(stem));
+  }
+  return keys;
+}
+
 export function wikiLinkLookupKeys(raw: string, resolvedMarkdown: boolean) {
   if (resolvedMarkdown) {
     return { path: normalizeWikiFilename(raw), alias: "" };
   }
-  const withoutFragment = (raw.trim().replace(/\\/g, "/").split("#")[0] ?? "")
-    .trim()
-    .replace(/^\.\/+/, "");
-  const withoutQuery = (withoutFragment.split("?")[0] ?? "").trim();
-  const explicit = withoutQuery.includes("/") || /\.md$/i.test(withoutQuery);
+  const target = (raw.trim().replace(/\\/g, "/").split("#")[0] ?? "").trim().replace(/^\.\/+/, "");
+  const pathPart = (target.split("?")[0] ?? "").trim();
+  const filename = normalizeWikiFilename(pathPart);
+  const hasQuery = target.includes("?");
+  const explicit = (hasQuery ? pathPart : filename).includes("/") || /\.md$/i.test(filename);
   return {
-    path: explicit || !withoutFragment.includes("?") ? normalizeWikiLinkTarget(raw) : "",
-    alias: explicit ? "" : normalizeWikiLinkTarget(raw, false),
+    path: explicit || !hasQuery ? filename : "",
+    alias: explicit ? "" : normalizeWikiFilename(target),
   };
 }
 

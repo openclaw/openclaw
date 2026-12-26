@@ -19,7 +19,9 @@ import {
   decodeWikiPageUtf8,
   isUnmanagedRawSourceSummary,
   normalizeWikiFilename,
-  normalizeWikiLinkTarget,
+  wikiLiteralAliases,
+  wikiPathKeys,
+  normalizeWikiAlias,
   parseWikiMarkdown,
   renderWikiMarkdown,
   slugifyWikiSegment,
@@ -70,23 +72,22 @@ type WikiLinkTargetIndex = {
 };
 
 function addPathTarget(index: WikiLinkTargetIndex, raw: string | undefined) {
-  const normalized = raw ? normalizeWikiFilename(raw) : "";
-  if (!normalized) {
-    return;
+  if (raw) {
+    for (const key of wikiPathKeys(raw)) {
+      index.pathTargets.add(key);
+    }
   }
-  index.pathTargets.add(normalized);
-  index.pathTargets.add(path.posix.basename(normalized));
 }
 
 function addSlugAliasTarget(index: WikiLinkTargetIndex, raw: string | undefined) {
-  const normalized = raw ? normalizeWikiLinkTarget(raw, false) : "";
+  const normalized = raw ? normalizeWikiAlias(raw) : "";
   if (normalized) {
     index.aliasTargets.add(slugifyWikiSegment(normalized));
   }
 }
 
 function addPathSuffixTargets(index: WikiLinkTargetIndex, raw: string | undefined) {
-  const normalized = raw ? normalizeWikiLinkTarget(raw) : "";
+  const normalized = raw ? normalizeWikiFilename(raw.split(/[?#]/)[0] ?? "") : "";
   if (!normalized) {
     return;
   }
@@ -105,9 +106,8 @@ function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex
   };
   for (const page of pages) {
     addPathTarget(index, page.relativePath);
-    const title = normalizeLowercaseStringOrEmpty(normalizeWikiLinkTarget(page.title, false));
-    if (title) {
-      index.aliasTargets.add(title);
+    for (const alias of wikiLiteralAliases(page)) {
+      index.aliasTargets.add(alias);
     }
     addSlugAliasTarget(index, page.title);
     addPathSuffixTargets(index, page.sourcePath);
