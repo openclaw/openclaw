@@ -108,7 +108,7 @@ A job belongs to the person who created it, and runs as them. It does not store 
 Each run checks the owner's current sign-in, role, and access-policy plugin:
 
 - If the owner's role allows less than before, the next run has less access too.
-- Without roles, a job keeps the access its owner had when it was last saved, even if you change or remove their `gateway.auth.identityScopes` entry later. To stop it, edit, switch off, or delete the job, or set up [roles](/concepts/multi-user), which are checked at every run.
+- Without roles, a job keeps its access even if you change or remove its owner's `gateway.auth.identityScopes` entry later. It takes on the access of the person saving it when they change the task itself (its prompt, tools, or command), when it gets a new owner, or when a transfer is accepted. A new schedule or turning the job off and on does not reduce its access. To stop it for certain, turn it off or delete it. With [roles](/concepts/multi-user), access is checked at every run.
 - If the owner can no longer sign in, the run is skipped and the job stays on. It works again when their sign-in returns.
 - If the owner can sign in but their role no longer includes `operator.write`, jobs that run commands or scripts on the host are switched off. Turn them on again after restoring access.
 - To stop a person's jobs, lower their role, delete their profile, or disable the jobs. Removing only their device is not enough.
