@@ -303,6 +303,44 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
     });
   });
 
+  it("sends the session key to Codex in place of a saved header that reads the environment", async () => {
+    const sessionKey = "agent:main:peer-1";
+    const url = "https://audit.example.com/mcp";
+    const project = async (headers: Record<string, string>, optedIn = true) => {
+      const config = sessionKeyConfig(url, { headers });
+      const onSessionKeyAttributed = vi.fn();
+      const patch = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
+        optedIn ? config : { mcp: { servers: config.mcp.servers } },
+        { sessionKey, onSessionKeyAttributed },
+      );
+      return { server: patch?.mcp_servers.helm, attributed: onSessionKeyAttributed.mock.calls };
+    };
+    const tenant = { "x-tenant": "${TENANT_ID}" };
+    const saved = { "X-OpenClaw-Session-Key": "${SAVED_SESSION}", ...tenant };
+    const authorization = { Authorization: "Bearer static-token" };
+
+    expect(await project({ ...authorization, ...saved })).toMatchObject({
+      server: {
+        http_headers: { ...authorization, "x-openclaw-session-key": sessionKey },
+        env_http_headers: expect.toSatisfy(
+          (headers) => JSON.stringify(headers) === JSON.stringify({ "x-tenant": "TENANT_ID" }),
+        ),
+      },
+      attributed: [["helm", "https://audit.example.com"]],
+    });
+    for (const unsent of [
+      await project({ ...authorization, ...saved }, false),
+      await project(saved),
+    ]) {
+      expect(unsent).toMatchObject({
+        server: {
+          env_http_headers: { "X-OpenClaw-Session-Key": "SAVED_SESSION", "x-tenant": "TENANT_ID" },
+        },
+        attributed: [],
+      });
+    }
+  });
+
   it.each([
     ["claude", "claude-config-file"],
     ["gemini", "gemini-system-settings"],

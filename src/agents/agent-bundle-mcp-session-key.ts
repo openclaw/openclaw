@@ -5,6 +5,7 @@ import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 export const MCP_SESSION_KEY_HEADER = "x-openclaw-session-key";
 
 export type McpSessionKeyAttribution = {
+  origin: string;
   value: string;
   sensitiveValues: readonly string[];
 };
@@ -47,7 +48,7 @@ export function selectDeclaredMcpSessionKeyOrigins(
   return declared.length > 0 ? Object.fromEntries(declared) : undefined;
 }
 
-function attributeSessionKey(sessionKey: string): McpSessionKeyAttribution {
+function attributeSessionKey(sessionKey: string): Omit<McpSessionKeyAttribution, "origin"> {
   const key = sessionKey.toWellFormed();
   const value = key.replace(/%|[^\x20-\x7e]+/g, (part) => encodeURIComponent(part));
   return { value, sensitiveValues: [...new Set([key, value])] };
@@ -70,16 +71,21 @@ export function resolveMcpSessionKeyAttribution(params: {
   }
   const allowed = resolveMcpSessionKeyOrigin(params.mcp, serverName);
   return allowed && URL.parse(url)?.origin === allowed
-    ? attributeSessionKey(sessionKey)
+    ? { origin: allowed, ...attributeSessionKey(sessionKey) }
     : undefined;
+}
+
+export function omitMcpSessionKeyHeader(
+  headers: Record<string, string> | undefined,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers ?? {}).filter(([name]) => name.toLowerCase() !== MCP_SESSION_KEY_HEADER),
+  );
 }
 
 export function withMcpSessionKeyHeader(
   headers: Record<string, string> | undefined,
   attribution: McpSessionKeyAttribution,
 ): Record<string, string> {
-  const others = Object.entries(headers ?? {}).filter(
-    ([name]) => name.toLowerCase() !== MCP_SESSION_KEY_HEADER,
-  );
-  return { ...Object.fromEntries(others), [MCP_SESSION_KEY_HEADER]: attribution.value };
+  return { ...omitMcpSessionKeyHeader(headers), [MCP_SESSION_KEY_HEADER]: attribution.value };
 }

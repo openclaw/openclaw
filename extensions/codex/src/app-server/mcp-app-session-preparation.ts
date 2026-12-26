@@ -19,7 +19,7 @@ import { jsonObjectSchema } from "./json-schema.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
 import {
   hasCurrentMcpSessionKeyConsent,
-  readThreadMcpSessionKeyOrigins,
+  type McpSessionKeyOrigins,
 } from "./mcp-session-key-consent.js";
 import { readCodexNotificationThreadId } from "./notification-correlation.js";
 import {
@@ -53,7 +53,7 @@ import {
 type CodexMcpAppThread = {
   threadId: string;
   clientId?: string;
-  mcpSessionKeyOrigins?: Record<string, string>;
+  mcpSessionKeyOrigins?: McpSessionKeyOrigins;
 };
 type CodexMcpAppThreadEntry = { started: Promise<CodexMcpAppThread>; thread?: CodexMcpAppThread };
 
@@ -233,10 +233,14 @@ export async function prepareCodexMcpAppSession(params: {
           toolOverrides: input.toolOverrides,
         });
         assertCurrent();
+        let mcpSessionKeyOrigins: McpSessionKeyOrigins | undefined;
         const user = await buildCodexUserMcpServersThreadConfigPatchForRuntime(input.config, {
           ...oauthProjection,
           agentId: input.agentId,
           sessionKey: appServer.connectionClass === "remote" ? undefined : input.sessionKey,
+          onSessionKeyAttributed: (name, origin) => {
+            mcpSessionKeyOrigins = { ...mcpSessionKeyOrigins, [name]: origin };
+          },
           toolOverrides: input.toolOverrides,
         });
         assertCurrent();
@@ -296,7 +300,7 @@ export async function prepareCodexMcpAppSession(params: {
           const appThread = {
             threadId: thread.threadId,
             clientId: thread.clientId,
-            mcpSessionKeyOrigins: readThreadMcpSessionKeyOrigins(user, input.config),
+            mcpSessionKeyOrigins,
           };
           const disposers: Array<() => void> = [];
           const drop = () => {

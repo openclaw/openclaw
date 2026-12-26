@@ -67,6 +67,11 @@ export async function materializeStaticMcpToolsForHarnessRun(
   return materialize(params);
 }
 
+export async function releaseHarnessMcpAppViews(runtimeConfigFingerprint: string): Promise<void> {
+  const { releaseMcpAppViewsForRuntime } = await import("../agents/mcp-ui-resource.js");
+  releaseMcpAppViewsForRuntime(runtimeConfigFingerprint);
+}
+
 export async function captureFinalCodexCronCreatorToolAllowlist(
   target: CronCreatorToolAllowlistEntry[],
   captureRef: CronToolsAllowCaptureRef,

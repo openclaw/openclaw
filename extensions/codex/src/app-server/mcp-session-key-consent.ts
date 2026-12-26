@@ -1,9 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { isJsonObject, type JsonValue } from "./protocol.js";
 
-const MCP_SESSION_KEY_HEADER = "x-openclaw-session-key";
-
+/** Origins that a native thread sends its session key to, by MCP server name. */
 export type McpSessionKeyOrigins = Record<string, string>;
 
 function currentOrigin(config: OpenClawConfig | undefined, name: string): string | undefined {
@@ -15,23 +13,8 @@ function currentOrigin(config: OpenClawConfig | undefined, name: string): string
   return URL.parse(servers[name]!.url ?? "")?.origin === origin ? origin : undefined;
 }
 
-/** Origins that a native thread sends its session key to, by MCP server name. */
-export function readThreadMcpSessionKeyOrigins(
-  threadConfig: { mcp_servers?: JsonValue } | undefined,
-  config: OpenClawConfig | undefined,
-): McpSessionKeyOrigins | undefined {
-  const servers = isJsonObject(threadConfig?.mcp_servers) ? threadConfig.mcp_servers : {};
-  const attributed = Object.keys(config?.mcp?.sessionKeyOrigins ?? {}).flatMap((name) => {
-    const server = Object.hasOwn(servers, name) ? servers[name] : undefined;
-    const origin = currentOrigin(config, name);
-    return origin &&
-      isJsonObject(server) &&
-      isJsonObject(server.http_headers) &&
-      Object.hasOwn(server.http_headers, MCP_SESSION_KEY_HEADER)
-      ? [[name, origin] as const]
-      : [];
-  });
-  return attributed.length > 0 ? Object.fromEntries(attributed) : undefined;
+export function nativeMcpRuntimeFingerprint(clientId: string, threadId: string): string {
+  return `${clientId}:${threadId}`;
 }
 
 /** False once the operator withdrew or moved an opt-in that a thread still carries. */

@@ -25,6 +25,7 @@ import { jsonObjectSchema, jsonValueSchema } from "./json-schema.js";
 import { listCodexMcpServerStatuses } from "./mcp-server-status.js";
 import {
   assertLiveMcpSessionKeyConsent,
+  nativeMcpRuntimeFingerprint,
   type McpSessionKeyOrigins,
 } from "./mcp-session-key-consent.js";
 import {
@@ -205,7 +206,7 @@ export function createNativeMcpRuntime(params: {
     sessionId: params.attempt.sessionId,
     sessionKey: params.attempt.sessionKey,
     workspaceDir: params.attempt.workspaceDir,
-    configFingerprint: `${params.client.getInstanceId()}:${params.threadId}`,
+    configFingerprint: nativeMcpRuntimeFingerprint(params.client.getInstanceId(), params.threadId),
     mcpAppsEnabled: true,
     ...(params.appRequester ? { appRequester: params.appRequester } : {}),
     assertOwnerCurrent: assertRuntimeCurrent,
