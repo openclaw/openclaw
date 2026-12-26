@@ -68,12 +68,13 @@ it("binds both release callers to the admitted GitHub-hosted watcher", () => {
     const secrets = { BOAT_API_KEY: "key", BOAT_RUNNER_APP_PRIVATE_KEY: "private" };
     expect(Object.keys(caller.secrets)).toEqual(Object.keys(secrets));
     for (const [ref, profile, version, sha, hosted] of [
-      ["release/2026.12.24", "beta", "2026.12.24-beta.1", "a", true],
-      ["refs/heads/release/2026.12.24", "beta", "2026.12.24-beta.1", "a", true],
-      ["release/2026.12.21", "beta", "2026.12.24-beta.1", "a", false],
-      ["release/2026.12.24", "stable", "2026.12.24-beta.1", "a", false],
-      ["release/2026.12.24", "beta", "2026.12.24-beta.2", "a", false],
-      ["release/2026.12.24", "beta", "2026.12.24-beta.1", "b", false],
+      ["release/2026.12.24", "beta", "2026.12.24-beta.2", "a", true],
+      ["refs/heads/release/2026.12.24", "beta", "2026.12.24-beta.2", "a", true],
+      ["release/2026.12.21", "beta", "2026.12.24-beta.2", "a", false],
+      ["release/2026.12.24", "stable", "2026.12.24-beta.2", "a", false],
+      ["release/2026.12.24", "beta", "2026.12.24-beta.1", "a", false],
+      ["release/2026.12.24", "beta", "2026.12.24-beta.3", "a", false],
+      ["release/2026.12.24", "beta", "2026.12.24-beta.2", "b", false],
     ] as const) {
       const selected = runInNewContext(selector.slice(3, -2), {
         github: {

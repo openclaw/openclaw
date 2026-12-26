@@ -212,7 +212,7 @@ jobs:
       hosted_watchers: >-
         ${{ github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-ci/') &&
         (inputs.target_context_ref == 'release/2026.12.24' || inputs.target_context_ref == 'refs/heads/release/2026.12.24') && inputs.release_profile == 'beta' &&
-        steps.resolve.outputs.sha == github.sha && steps.release_inputs.outputs.target_version == '2026.12.24-beta.1' }}
+        steps.resolve.outputs.sha == github.sha && steps.release_inputs.outputs.target_version == '2026.12.24-beta.2' }}
       coverage_policy: ${{ steps.release_inputs.outputs.coverage_policy }}
       ci_release_scope: ${{ steps.release_inputs.outputs.ci_release_scope }}
       skip_package_telegram_e2e: ${{ steps.release_inputs.outputs.skip_package_telegram_e2e }}
