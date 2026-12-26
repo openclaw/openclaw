@@ -463,9 +463,13 @@ describe("SQLite report payload selection", () => {
     const selectReport = vi.fn(() => ({ ...statusReport("next"), details: { runId: "new" } }));
     await expectReport({ ...custom(selectReport), customRunId: "new" });
     expect(selectReport).toHaveBeenCalledExactlyOnceWith(undefined);
-    expect(db.prepare("SELECT count(*) AS count FROM transcript_report_runs").get()).toEqual({
-      count: 0,
-    });
+    expect(
+      db
+        .prepare(
+          "SELECT (SELECT count(*) FROM transcript_report_runs) + (SELECT count(*) FROM transcript_report_run_coverage) AS count",
+        )
+        .get(),
+    ).toEqual({ count: 0 });
   });
 
   it("records saved report run IDs when a new run ID is first checked", async () => {
@@ -488,6 +492,19 @@ describe("SQLite report payload selection", () => {
     expect(db.prepare("SELECT seq, run_id FROM transcript_report_runs ORDER BY seq").all()).toEqual(
       [{ seq: 2, run_id: "saved" }],
     );
+    expect(db.prepare("SELECT seq FROM transcript_report_run_coverage").all()).toEqual([
+      { seq: 2 },
+    ]);
+    db.prepare("DELETE FROM transcript_events WHERE session_id = ? AND seq = 2").run(
+      scope.sessionId,
+    );
+    expect(
+      db
+        .prepare(
+          "SELECT (SELECT count(*) FROM transcript_report_runs) + (SELECT count(*) FROM transcript_report_run_coverage) AS count",
+        )
+        .get(),
+    ).toEqual({ count: 0 });
   });
 
   it("keeps an opaque message link as the yield parent without replaying compressed history", async () => {

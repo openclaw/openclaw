@@ -71,6 +71,7 @@ async function previousDatabase(filename: string, version?: 42 | 43) {
       DROP TABLE trajectory_archive_runs;
       DROP TABLE trajectory_archive_state;
       DROP TABLE session_transcript_cold_cleanup_marks;
+      DROP TABLE transcript_report_run_coverage;
       DROP TABLE transcript_report_runs;
       PRAGMA user_version = ${version};
       UPDATE schema_meta SET schema_version = ${version} WHERE meta_key = 'primary';

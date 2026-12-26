@@ -304,15 +304,16 @@ export async function generatePostgresSchemas(
           (table) => table.name !== "session_transcript_cold_cleanup_marks",
         );
       }
+      const reportRunTables = new Set(["transcript_report_runs", "transcript_report_run_coverage"]);
       for (const item of data.objects) {
-        if (item.table === "transcript_report_runs") {
+        if (reportRunTables.has(item.table)) {
           item.sql = null;
           item.category = "SQLite-only table";
           item.reason =
             "SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.";
         }
       }
-      data.tables = data.tables.filter((table) => table.name !== "transcript_report_runs");
+      data.tables = data.tables.filter((table) => !reportRunTables.has(table.name));
       translatePostgresTriggers(data);
       v48CacheIndexes = projectAgentCache(data);
       const sources = data.tables.find((table) => table.name === "memory_index_sources");

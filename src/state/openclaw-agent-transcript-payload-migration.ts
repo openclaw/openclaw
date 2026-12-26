@@ -16,6 +16,7 @@ const KNOWN_CHILDREN = new Set([
   "transcript_event_identities",
   "session_transcript_active_events",
   "transcript_report_runs",
+  "transcript_report_run_coverage",
 ]);
 
 function assertTranscriptRebuildInputs(database: DatabaseSync): void {

@@ -491,32 +491,32 @@
       "name": "session_transcript_fts_rows_after_delete",
       "table": "session_transcript_fts_rows",
       "range": [
-        34999,
-        35182
+        35227,
+        35410
       ]
     },
     {
       "name": "standing_intents_fts_after_delete",
       "table": "standing_intents",
       "range": [
-        32129,
-        32376
+        32357,
+        32604
       ]
     },
     {
       "name": "standing_intents_fts_after_insert",
       "table": "standing_intents",
       "range": [
-        31912,
-        32127
+        32140,
+        32355
       ]
     },
     {
       "name": "standing_intents_fts_after_update",
       "table": "standing_intents",
       "range": [
-        32378,
-        32754
+        32606,
+        32982
       ]
     }
   ],

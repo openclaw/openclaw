@@ -384,10 +384,9 @@ export function readIndexedTranscriptReport(
   }
   const runId = selection.customRunId;
   const generation = runId === undefined ? undefined : runs?.generation;
-  const coverage = generation
+  const indexedThrough = generation
     ? readTranscriptReportRunCoverage(database, sessionId, generation)
     : undefined;
-  const indexedThrough = coverage?.indexedThrough;
   const candidates = (
     filter: (
       query: ReturnType<typeof selectCustomReportCandidates>,
@@ -406,7 +405,7 @@ export function readIndexedTranscriptReport(
       ? (function* () {
           yield* record
             ? recordCustomReportEntries(tail, runs.readRunId, (recorded) =>
-                record({ generation, replace: coverage?.replace === true, runs: recorded }),
+                record({ generation, replace: indexedThrough === undefined, ...recorded }),
               )
             : readCustomReportEntries(tail);
           if (indexedThrough !== undefined) {
@@ -415,7 +414,7 @@ export function readIndexedTranscriptReport(
                 query.where(
                   "identity.seq",
                   "in",
-                  selectTranscriptReportRunSequences(database, sessionId, generation, runId),
+                  selectTranscriptReportRunSequences(database, sessionId, runId),
                 ),
               ),
             );
@@ -540,33 +539,34 @@ function readPayloadFacts(row: ReportPayloadRow) {
 function* recordCustomReportEntries(
   rows: Iterable<ReportPayloadRow>,
   readRunId: (seq: number) => string | undefined,
-  finish: (runs: TranscriptReportRunIndex["runs"]) => void,
+  finish: (recorded: Pick<TranscriptReportRunIndex, "through" | "runs">) => void,
 ) {
+  let through: number | undefined;
   let runs: TranscriptReportRunIndex["runs"] | undefined = [];
   for (const row of rows) {
+    through ??= row.seq;
     const { event, facts } = readPayloadFacts(row);
     if (facts.kind !== "canonical" || facts.entry.type !== "custom_message") {
-      runs?.push({ seq: row.seq, runId: null });
       continue;
     }
     let customRunId = readCustomReportRunId(event);
     if (event === undefined && runs) {
       try {
         customRunId = readRunId(row.seq);
-        runs.push({ seq: row.seq, runId: customRunId ?? null });
       } catch (error) {
         if (!isUnreadableTranscriptError(error)) {
           throw error;
         }
         runs = undefined;
       }
-    } else {
-      runs?.push({ seq: row.seq, runId: customRunId ?? null });
+    }
+    if (customRunId !== undefined) {
+      runs?.push({ seq: row.seq, runId: customRunId });
     }
     yield { seq: row.seq, customType: facts.entry.customType, customRunId };
   }
   if (runs) {
-    finish(runs);
+    finish({ through, runs });
   }
 }
 

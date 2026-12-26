@@ -613,7 +613,7 @@ it.each([
     expect(
       readRow(
         db,
-        "SELECT count(*) AS count FROM sqlite_schema WHERE name = 'transcript_report_runs'",
+        "SELECT count(*) AS count FROM sqlite_schema WHERE name LIKE 'transcript_report_run%'",
       ),
     ).toEqual({ count: 0 });
     await withAgentDatabaseMaintenanceLease({ env }, async () => {
@@ -627,9 +627,12 @@ it.each([
       );
     });
     expectVersion(db, OPENCLAW_AGENT_SCHEMA_VERSION);
-    expect(readRow(db, "SELECT count(*) AS count FROM transcript_report_runs")).toEqual({
-      count: 0,
-    });
+    expect(
+      readRow(
+        db,
+        "SELECT (SELECT count(*) FROM transcript_report_runs) + (SELECT count(*) FROM transcript_report_run_coverage) AS count",
+      ),
+    ).toEqual({ count: 0 });
   });
 });
 
@@ -673,6 +676,7 @@ it.each([undefined, "quick"] as const)(
                   "PRAGMA integrity_check('schema_meta');",
                   "PRAGMA integrity_check('trajectory_archive_runs');",
                   "PRAGMA integrity_check('trajectory_archive_state');",
+                  "PRAGMA integrity_check('transcript_report_run_coverage');",
                   "PRAGMA integrity_check('transcript_report_runs');",
                 ]
               : [],

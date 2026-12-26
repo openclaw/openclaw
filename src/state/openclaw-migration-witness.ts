@@ -59,6 +59,7 @@ const ADDITIVE_AGENT_TABLES = new Map([
   ["trajectory_archive_state", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
   ["session_transcript_cold_cleanup_marks", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
   ["transcript_report_runs", AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION],
+  ["transcript_report_run_coverage", AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION],
 ]);
 const FIRST_USE_AGENT_TABLES = new Set(["session_transcript_cold_cleanup_marks"]);
 

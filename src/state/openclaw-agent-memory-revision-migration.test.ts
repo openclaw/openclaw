@@ -26,6 +26,7 @@ const scope = [
   "trajectory_archive_runs",
   "trajectory_archive_state",
   "transcript_events",
+  "transcript_report_run_coverage",
   "transcript_report_runs",
 ];
 

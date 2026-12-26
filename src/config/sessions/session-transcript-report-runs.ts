@@ -14,47 +14,41 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 export type TranscriptReportRunIndex = {
   generation: string;
   replace: boolean;
-  runs: { seq: number; runId: string | null }[];
+  through: number | undefined;
+  runs: { seq: number; runId: string }[];
 };
 
 const INSERT_BATCH_SIZE = 256;
 const reportRunsKysely = (database: Pick<OpenClawAgentDatabase, "db">) =>
-  getNodeSqliteKysely<Pick<DB, "transcript_report_runs">>(database.db);
+  getNodeSqliteKysely<Pick<DB, "transcript_report_runs" | "transcript_report_run_coverage">>(
+    database.db,
+  );
 
 export function readTranscriptReportRunCoverage(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   generation: string,
-): { indexedThrough: number | undefined; replace: boolean } {
-  const last = executeSqliteQueryTakeFirstSync(
+): number | undefined {
+  const coverage = executeSqliteQueryTakeFirstSync(
     database.db,
     reportRunsKysely(database)
-      .selectFrom("transcript_report_runs")
+      .selectFrom("transcript_report_run_coverage")
       .select(["seq", "generation"])
-      .where("session_id", "=", sessionId)
-      .orderBy("seq", "desc")
-      .limit(1),
+      .where("session_id", "=", sessionId),
   );
-  if (!last) {
-    return { indexedThrough: undefined, replace: false };
-  }
-  return last.generation === generation
-    ? { indexedThrough: last.seq, replace: false }
-    : { indexedThrough: undefined, replace: true };
+  return coverage?.generation === generation ? coverage.seq : undefined;
 }
 
 export function selectTranscriptReportRunSequences(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
-  generation: string,
   runId: string,
 ) {
   return reportRunsKysely(database)
     .selectFrom("transcript_report_runs")
     .select("seq")
     .where("session_id", "=", sessionId)
-    .where("run_id", "=", runId)
-    .where("generation", "=", generation);
+    .where("run_id", "=", runId);
 }
 
 export function writeTranscriptReportRunsInTransaction(
@@ -70,29 +64,47 @@ export function writeTranscriptReportRunsInTransaction(
     if (index.replace) {
       executeSqliteQuerySync(
         database.db,
+        db.deleteFrom("transcript_report_run_coverage").where("session_id", "=", sessionId),
+      );
+      executeSqliteQuerySync(
+        database.db,
         db.deleteFrom("transcript_report_runs").where("session_id", "=", sessionId),
       );
     }
-    for (let offset = 0; offset < index.runs.length; offset += INSERT_BATCH_SIZE) {
+    if (index.through === undefined) {
+      return;
+    }
+    const runs = index.runs.toSorted((left, right) => left.seq - right.seq);
+    for (let offset = 0; offset < runs.length; offset += INSERT_BATCH_SIZE) {
       executeSqliteQuerySync(
         database.db,
         db
           .insertInto("transcript_report_runs")
           .values(
-            index.runs.slice(offset, offset + INSERT_BATCH_SIZE).map(({ seq, runId }) => ({
+            runs.slice(offset, offset + INSERT_BATCH_SIZE).map(({ seq, runId }) => ({
               session_id: sessionId,
               seq,
-              generation: index.generation,
               run_id: runId,
             })),
           )
           .onConflict((conflict) =>
-            conflict.columns(["session_id", "seq"]).doUpdateSet((eb) => ({
-              generation: eb.ref("excluded.generation"),
-              run_id: eb.ref("excluded.run_id"),
-            })),
+            conflict
+              .columns(["session_id", "seq"])
+              .doUpdateSet((eb) => ({ run_id: eb.ref("excluded.run_id") })),
           ),
       );
     }
+    executeSqliteQuerySync(
+      database.db,
+      db
+        .insertInto("transcript_report_run_coverage")
+        .values({ session_id: sessionId, seq: index.through, generation: index.generation })
+        .onConflict((conflict) =>
+          conflict.column("session_id").doUpdateSet((eb) => ({
+            seq: eb.ref("excluded.seq"),
+            generation: eb.ref("excluded.generation"),
+          })),
+        ),
+    );
   });
 }

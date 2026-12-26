@@ -72,7 +72,7 @@ import {
 } from "../../state/openclaw-agent-tool-usage-schema.js";
 import { withoutAgentPostgresTrajectoryArchive } from "../../state/openclaw-agent-trajectory-archive-schema.js";
 import { withLegacyAgentPostgresTrajectoryStorage } from "../../state/openclaw-agent-trajectory-storage-migration.js";
-import { TRANSCRIPT_REPORT_RUNS_TABLE } from "../../state/openclaw-agent-transcript-report-runs-schema.js";
+import { TRANSCRIPT_REPORT_RUN_TABLES } from "../../state/openclaw-agent-transcript-report-runs-schema.js";
 import { withLegacyAgentPostgresWriteLayout } from "../../state/openclaw-agent-write-layout-migration.js";
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
@@ -407,7 +407,7 @@ export async function loadAgentPortDescriptor(
         tables: [
           ...AGENT_PORT_PROJECTION_TABLES,
           SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE,
-          TRANSCRIPT_REPORT_RUNS_TABLE,
+          ...TRANSCRIPT_REPORT_RUN_TABLES,
           ...metadata.sqliteTables.map((table) => table.name),
           ...AGENT_PORT_PROJECTION_TABLES.flatMap((name) =>
             [

@@ -661,15 +661,20 @@ CREATE INDEX IF NOT EXISTS idx_agent_transcript_event_sequence
 CREATE TABLE IF NOT EXISTS transcript_report_runs (
   session_id TEXT NOT NULL,
   seq INTEGER NOT NULL,
-  generation TEXT NOT NULL,
-  run_id TEXT,
+  run_id TEXT NOT NULL,
   PRIMARY KEY (session_id, seq),
   FOREIGN KEY (session_id, seq) REFERENCES transcript_events(session_id, seq) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS idx_agent_transcript_report_runs
-  ON transcript_report_runs(session_id, run_id)
-  WHERE run_id IS NOT NULL;
+  ON transcript_report_runs(session_id, run_id);
+
+CREATE TABLE IF NOT EXISTS transcript_report_run_coverage (
+  session_id TEXT NOT NULL PRIMARY KEY,
+  seq INTEGER NOT NULL,
+  generation TEXT NOT NULL,
+  FOREIGN KEY (session_id, seq) REFERENCES transcript_events(session_id, seq) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS context_engine_turn_outbox (
   enqueue_sequence INTEGER PRIMARY KEY,
