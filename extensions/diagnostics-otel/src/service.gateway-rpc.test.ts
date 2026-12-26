@@ -125,6 +125,14 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   const child = spanNamed(spans, "openclaw.run")!;
   expect(child.parentSpanContext?.spanId).toBe(server?.spanContext().spanId);
   expect(child.attributes["openclaw.parent_missing"]).toBeUndefined();
+  const probe = createDiagnosticTraceContext();
+  start?.(probe, "GET", "http")(200);
+  expect(resolve?.(probe)).toBeDefined();
+  for (let i = 0; i < 1025; i++) {
+    start?.(createDiagnosticTraceContext(), "GET", "http")(200);
+  }
+  expect(resolve?.(probe)).toBeUndefined();
+  expect(resolve?.(run.trace)?.spanId).toBe(child.spanContext().spanId);
 });
 
 test("marks only unresolved local parents, not intentional roots", async () => {
@@ -134,14 +142,16 @@ test("marks only unresolved local parents, not intentional roots", async () => {
   const unrelated = sdk.provider.getTracer("test").startSpan("unrelated");
   onTestFinished(() => unrelated.end());
   await context.with(trace.setSpan(context.active(), unrelated), async () => {
-    emitDiagnosticEventWithTrustedTraceContext({
-      type: "exec.process.completed",
-      target: "host",
-      mode: "child",
-      commandLength: 12,
-      ...completed,
-      trace: createDiagnosticTraceContext(),
-    });
+    for (const execTrace of [undefined, createDiagnosticTraceContext()]) {
+      emitDiagnosticEventWithTrustedTraceContext({
+        type: "exec.process.completed",
+        target: "host",
+        mode: "child",
+        commandLength: 12,
+        ...completed,
+        trace: execTrace,
+      });
+    }
     for (const runTrace of [
       root,
       createChildDiagnosticTraceContext(createDiagnosticTraceContext()),
@@ -153,9 +163,12 @@ test("marks only unresolved local parents, not intentional roots", async () => {
     await waitForDiagnosticEventsDrained();
   });
   const runs = sdk.exporter.getFinishedSpans().filter((span) => span.name === "openclaw.run");
-  const exec = spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.exec")!;
-  expect(exec.parentSpanContext).toBeUndefined();
-  expect(exec.attributes["openclaw.parent_missing"]).toBeUndefined();
+  const execs = sdk.exporter.getFinishedSpans().filter((span) => span.name === "openclaw.exec");
+  expect(execs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
+  expect(execs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
+    undefined,
+    undefined,
+  ]);
   expect(runs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
   expect(runs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([undefined, true]);
 });

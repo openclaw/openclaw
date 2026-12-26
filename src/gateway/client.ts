@@ -26,10 +26,6 @@ import {
   loadOrCreateDeviceIdentityAsync,
 } from "../infra/device-identity-async.js";
 import {
-  formatDiagnosticTraceparent,
-  parseDiagnosticTraceparent,
-} from "../infra/diagnostic-trace-context.js";
-import {
   publicKeyRawBase64UrlFromEd25519Pem as publicKeyRawBase64UrlFromPem,
   signEd25519Payload as signDevicePayload,
 } from "../infra/ed25519-signature.js";
@@ -44,6 +40,7 @@ import { registerSecretValueForRedaction } from "../logging/secret-redaction-reg
 import { type DeviceAuthEntry, normalizeDeviceAuthRole } from "../shared/device-auth.js";
 import { resolveGatewayClientPlatformIdentity } from "../shared/gateway-client-platform.js";
 import { VERSION } from "../version.js";
+import { cliGatewayTraceOptions } from "./cli-trace.js";
 import type { GatewaySshRoute } from "./connection-details.js";
 
 export {
@@ -231,19 +228,11 @@ export class GatewayClient {
         }
       };
     }
-    const traceparent =
-      baseOptions.mode === GATEWAY_CLIENT_MODES.CLI
-        ? formatDiagnosticTraceparent(
-            parseDiagnosticTraceparent((baseOptions.env ?? process.env).TRACEPARENT),
-          )
-        : undefined;
     return new BaseGatewayClient({
       ...baseOptions,
-      traceRequest:
-        baseOptions.traceRequest ??
-        (traceparent
-          ? (method) => (method === "connect" ? undefined : { traceparent, end() {} })
-          : undefined),
+      ...(!baseOptions.traceRequest && baseOptions.mode === GATEWAY_CLIENT_MODES.CLI
+        ? cliGatewayTraceOptions(baseOptions.env)
+        : {}),
       ...((baseOptions.role ?? "operator") === "operator" &&
         !baseOptions.onEvent &&
         !baseOptions.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS) && {
