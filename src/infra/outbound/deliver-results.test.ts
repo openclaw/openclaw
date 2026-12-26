@@ -221,6 +221,29 @@ it.each([
 );
 
 it.each([
+  ["user:123", "456", true],
+  ["user:124", "456", false],
+  ["user:123", "457", false],
+  ["channel:456", "456", false],
+] as const)("checks the Discord DM lookup for %s delivered to %s", async (to, id, confirmed) => {
+  const destination = { channel: "discord" as const, to };
+  const outcome = await sentOutcome(
+    {
+      channel: "discord",
+      messageId: "789",
+      target: { kind: "channel", id },
+      meta: { discordDmUserId: "123", discordDmChannelId: "456" },
+      receipt: createMessageReceiptFromOutboundResults({
+        results: [{ messageId: "789", channelId: id }],
+      }),
+    },
+    destination,
+  );
+  const batch = { results: outcome.results, payloadCount: 1, payloadOutcomes: [outcome] };
+  expect(Boolean(resolveConfirmedDeliveryEvidence(batch, destination))).toBe(confirmed);
+});
+
+it.each([
   {
     to: "987654:topic:71",
     target: "555555",
