@@ -14,6 +14,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 
@@ -191,7 +192,10 @@ def pick_current_model(entries: List[Dict[str, Any]]) -> Tuple[Optional[str], Op
 def usd(value: Optional[float]) -> str:
     if value is None:
         return "—"
-    return f"${value:,.2f}"
+    rounded = f"{value:,.2f}"
+    if value and rounded in ("0.00", "-0.00"):
+        rounded = format(Decimal(f"{value:.3g}"), "f")
+    return f"${rounded}"
 
 
 def latest_day_cost(entries: List[Dict[str, Any]], model: str) -> Tuple[Optional[str], Optional[float]]:
