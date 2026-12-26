@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import {
-  calculateMulawRms,
-  type RealtimeVoiceBridgeSession,
-  type RealtimeVoiceSessionHarness,
+import type {
+  RealtimeVoiceBridgeSession,
+  RealtimeVoiceSessionHarness,
 } from "openclaw/plugin-sdk/realtime-voice";
 import type { InternalRealtimeVoiceProviderCapabilities } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
@@ -13,6 +12,7 @@ import {
   createOutboundGreetingController,
   createRealtimeCallAudioController,
   createRealtimeCallActivityController,
+  isAudible,
   REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS,
   REALTIME_DISCONNECT_HANGUP_GRACE_MS,
   REALTIME_HOST_SPEECH_TIMEOUT_MS,
@@ -23,7 +23,6 @@ import type { StreamFrameAdapter } from "./stream-frame-adapter.js";
 
 const MAX_REALTIME_WS_BUFFERED_BYTES = 1024 * 1024;
 const HOST_SPEECH_QUIET_MS = 1_500;
-const isAudible = (audio: Buffer) => calculateMulawRms(audio) >= 0.035;
 
 export function createRealtimeCallPlayback(params: {
   ws: WebSocket;
@@ -65,10 +64,15 @@ export function createRealtimeCallPlayback(params: {
     getOutputAudioTargetMs: () => params.getSession()?.bridge.outputAudioTargetMs,
     onPlaybackReset: () => {
       pendingMarkAcks.clear();
+      audioController.resetQuietOpening();
       hostSpeech.onPlaybackReset();
     },
     onAudioSent: (audio) => {
-      if (isAudible(audio)) {
+      const audible = isAudible(audio);
+      if (params.getSession()?.bridge.outputAudioMode === "continuous") {
+        audioController.noteContinuousOutput(audible);
+      }
+      if (audible) {
         outboundGreeting.claim();
         hostSpeech.noteAudibleOutput();
         activity.noteSpeech();
@@ -296,6 +300,32 @@ export function createRealtimeCallPlayback(params: {
     isOpen: () => !params.isClosed() && ws.readyState === WebSocket.OPEN,
     isBlocked: () => outboundGreeting.isBlocked() && !hostSpeech.isActive(),
     isOpening: () => Boolean(initialGreetingInstructions) && !outboundGreeting.isBlocked(),
+    // A short idle deadline must not hang up or replace an answer waiting
+    // for the greeting to finish. Restart the clock when the gate opens.
+    onOpeningGateChange: (): void => activity.noteSpeech(),
+    replayCallerAudio: (frames) => {
+      const session = params.getSession();
+      if (!session) {
+        return;
+      }
+      // Timer delivery runs outside the websocket's input error handler.
+      try {
+        for (const frame of frames) {
+          session.sendAudio(frame);
+        }
+        if (session.bridge.pacesInputAudio) {
+          activity.notePacedReplay(frames);
+        }
+      } catch (error) {
+        console.error(
+          "[voice-call] Failed to deliver held caller audio:",
+          formatErrorMessage(error),
+        );
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.close(1011, "Caller audio delivery failed");
+        }
+      }
+    },
     pendingMarkAcks,
     providerCallId: callSid,
   });
@@ -303,7 +333,10 @@ export function createRealtimeCallPlayback(params: {
     params.idleHangupMs ?? (callRecord.direction === "outbound" ? 30_000 : undefined);
   const activity = createRealtimeCallActivityController({
     idleHangupMs,
-    isPaused: () => outboundGreeting.isBlocked() || hostSpeech.isActive(),
+    isPaused: (): boolean =>
+      outboundGreeting.isBlocked() ||
+      hostSpeech.isActive() ||
+      audioController.waitsForOpeningQuiet(),
     checkIn: {
       state: params.idleState,
       canSpeak: () =>

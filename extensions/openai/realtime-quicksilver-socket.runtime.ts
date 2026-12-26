@@ -22,11 +22,9 @@ import {
   type QuicksilverSocketMediaOptions,
   type QuicksilverSocketMessage,
 } from "./realtime-quicksilver-socket.shared.js";
-import { isOpenAIGptLiveApiModel } from "./realtime-quicksilver.js";
 
 export class OpenAIQuicksilverSocketRuntime {
   private readonly audio: OpenAIQuicksilverAudioAdapter;
-  private readonly paceInputAudio: boolean;
   private readonly pending = new OpenAIQuicksilverPendingAudio();
   private output: ReturnType<typeof createRealtimeVoiceAudioPortSender> | undefined;
   private readonly clock = new OpenAIQuicksilverAudioClock(() => {
@@ -51,14 +49,6 @@ export class OpenAIQuicksilverSocketRuntime {
     private readonly dispose: () => void,
     private readonly bufferedAmount: () => number,
   ) {
-    this.paceInputAudio =
-      media.paced &&
-      !(
-        isOpenAIGptLiveApiModel(media.model) &&
-        media.audioFormat?.encoding === "g711_ulaw" &&
-        media.audioFormat.sampleRateHz === 8_000 &&
-        media.audioFormat.channels === 1
-      );
     this.audio = new OpenAIQuicksilverAudioAdapter({
       audioFormat: media.audioFormat,
       onAudio: (audio) => this.enqueue({ type: "audio", audio }),
@@ -107,7 +97,7 @@ export class OpenAIQuicksilverSocketRuntime {
           const pcm = this.audio.decodeInput(
             Buffer.from(command.audio.buffer, command.audio.byteOffset, command.audio.byteLength),
           );
-          if (this.paceInputAudio || !this.started) {
+          if (this.media.paced || !this.started) {
             this.pending.append(pcm);
           } else {
             this.sendPcm(pcm);
@@ -122,7 +112,7 @@ export class OpenAIQuicksilverSocketRuntime {
       return;
     }
     this.started = true;
-    if (this.paceInputAudio) {
+    if (this.media.paced) {
       this.clock.start();
     } else if (this.pending.length) {
       this.sendPcm(this.pending.take());

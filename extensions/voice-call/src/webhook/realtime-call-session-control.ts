@@ -15,8 +15,15 @@ const OUTBOUND_GREETING_FALLBACK_MS = 3_000;
 export const REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS = 30_000;
 export const REALTIME_DISCONNECT_HANGUP_GRACE_MS = 2_000;
 export const REALTIME_HOST_SPEECH_TIMEOUT_MS = 45_000;
-const ASSISTANT_SPEECH_RMS_THRESHOLD = 0.035;
+export const isAudible = (audio: Buffer) => audio.length > 0 && calculateMulawRms(audio) >= 0.035;
 const ASSISTANT_ECHO_TAIL_MS = 400;
+// Continuous audio has no turn receipt. Wait for quiet after carrier speech,
+// but bound the mute even if the bridge sends only silence.
+const GREETING_QUIET_OUTPUT_MS = 1_500;
+const GREETING_AUDIBLE_START_TIMEOUT_MS = 5_000;
+// One byte per 8 kHz mu-law sample. Keep at most the last quiet window.
+const MULAW_BYTES_PER_MS = 8;
+const GREETING_HELD_CALLER_AUDIO_MAX_BYTES = MULAW_BYTES_PER_MS * GREETING_QUIET_OUTPUT_MS;
 
 export type RealtimeCallControlResult = {
   success: boolean;
@@ -146,11 +153,11 @@ export function createOutboundGreetingController(params: {
       if (closed || !readySession || !isBlocked() || machineDetected || acknowledged) {
         return;
       }
-      if (calculateMulawRms(audio) >= ASSISTANT_SPEECH_RMS_THRESHOLD) {
-        speechMs += audio.length / 8;
+      if (isAudible(audio)) {
+        speechMs += audio.length / MULAW_BYTES_PER_MS;
         silenceMs = 0;
       } else {
-        silenceMs += audio.length / 8;
+        silenceMs += audio.length / MULAW_BYTES_PER_MS;
         if (silenceMs >= 240) {
           speechMs = 0;
         }
@@ -248,6 +255,9 @@ export function createRealtimeCallActivityController(params: {
   let closed = false;
   let started = false;
   let consultsInFlight = 0;
+  // A paced bridge accepts the whole opening buffer synchronously, but plays
+  // one frame at a time. Following input queues behind it until the gap drains.
+  let replay: { queuedUntil: number; speechUntil: number } | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let mediaTimer: ReturnType<typeof setTimeout> | undefined;
   const clearIdle = () => {
@@ -312,7 +322,11 @@ export function createRealtimeCallActivityController(params: {
     }
     idleTimer =
       typeof delivery !== "object"
-        ? setTimeout(handleIdle, params.idleHangupMs).unref()
+        ? setTimeout(
+            handleIdle,
+            params.idleHangupMs +
+              (replay ? Math.max(0, replay.speechUntil - performance.now()) : 0),
+          ).unref()
         : setTimeout(
             params.onIdle,
             delivery.audible
@@ -358,6 +372,36 @@ export function createRealtimeCallActivityController(params: {
       }, REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS);
       mediaTimer.unref();
     },
+    notePacedReplay(frames: Buffer[]) {
+      const bytes = frames.reduce((sum, frame) => sum + frame.length, 0);
+      const queuedUntil = performance.now() + bytes / MULAW_BYTES_PER_MS;
+      replay = { queuedUntil, speechUntil: frames.some(isAudible) ? queuedUntil : 0 };
+      resetIdle();
+    },
+    resetPacedReplay() {
+      // A continuity reset discards input, but isn't speech. Keep the armed deadline.
+      replay = undefined;
+    },
+    noteInputAudio(bytes: number, audible: boolean) {
+      if (replay) {
+        const now = performance.now();
+        if (replay.queuedUntil <= now) {
+          replay = undefined;
+        } else {
+          // Silence occupies the queue, but must never renew the idle timer.
+          replay.queuedUntil = Math.min(
+            now + GREETING_QUIET_OUTPUT_MS,
+            replay.queuedUntil + bytes / MULAW_BYTES_PER_MS,
+          );
+          if (audible) {
+            replay.speechUntil = replay.queuedUntil;
+          }
+        }
+      }
+      if (audible) {
+        resetIdle();
+      }
+    },
     noteCallerSpeech(this: void) {
       if (params.checkIn) {
         params.checkIn.state.callerPresent = true;
@@ -382,13 +426,58 @@ export function createRealtimeCallAudioController(params: {
   isOpen: () => boolean;
   isBlocked?: () => boolean;
   isOpening?: () => boolean;
+  replayCallerAudio?: (frames: Buffer[]) => void;
+  onOpeningGateChange?: () => void;
   pendingMarkAcks: Map<string, () => void>;
   providerCallId: string;
 }) {
   let callerSpeechDetected = false;
   let greetingPending = true;
   let greetingResponseDone = false;
+  let greetingQuietTimer: ReturnType<typeof setTimeout> | undefined;
+  let greetingAudible = false;
+  let heldCallerAudio: Buffer[] = [];
+  let heldCallerAudioBytes = 0;
+  let loggedHeldCallerSpeechDrop = false;
+
+  const takeHeldCallerAudio = () => {
+    const held = heldCallerAudio;
+    heldCallerAudio = [];
+    heldCallerAudioBytes = 0;
+    return held;
+  };
+
+  const finishQuietOpening = () => {
+    // A long pause can already have speech queued behind it. Keep the gate
+    // armed until that speech reaches the carrier or playback resets.
+    if (params.audioPacer.hasPendingAudio(isAudible)) {
+      return;
+    }
+    // Retire the opening before replay re-enters the normal input gate. A caller
+    // who has finished answering may never send another frame to wake it up.
+    greetingQuietTimer = undefined;
+    greetingPending = false;
+    const held = takeHeldCallerAudio();
+    params.onOpeningGateChange?.();
+    if (!params.isOpen() || !params.isOpening?.()) {
+      return;
+    }
+    const reason = greetingAudible ? "quiet output" : "no audible output";
+    console.log(
+      `[voice-call] realtime opening greeting finished (${reason}) callId=${params.callId} providerCallId=${params.providerCallId}`,
+    );
+    if (held.length > 0) {
+      console.log(
+        `[voice-call] realtime replaying caller audio held during the opening callId=${params.callId} providerCallId=${params.providerCallId} frames=${held.length}`,
+      );
+      params.replayCallerAudio?.(held);
+    }
+  };
+
   const isGreetingPlaying = (): boolean => {
+    if (greetingQuietTimer) {
+      return true;
+    }
     const playing = params.harness.talk.outputAudioActive || params.audioPacer.hasPlaybackAudio(0);
     if (greetingResponseDone && !playing) {
       greetingPending = false;
@@ -479,6 +568,69 @@ export function createRealtimeCallAudioController(params: {
     finishGreeting: () => {
       if (params.isOpening?.()) {
         greetingResponseDone = true;
+      }
+    },
+    // The pacer reports sent audio, not model output queued ahead of the call.
+    noteContinuousOutput(audible: boolean) {
+      if (!greetingPending || !params.isOpening?.() || (!audible && greetingQuietTimer)) {
+        return;
+      }
+      if (audible) {
+        // Anything held before this frame overlaps the greeting, including a
+        // pause in the middle of a sentence. Report only the first speech loss.
+        if (heldCallerAudioBytes > 0) {
+          const held = takeHeldCallerAudio();
+          if (!loggedHeldCallerSpeechDrop && held.some(isAudible)) {
+            loggedHeldCallerSpeechDrop = true;
+            const reason = greetingAudible ? "opening resumed" : "opening started";
+            console.log(
+              `[voice-call] realtime dropped held caller audio (${reason}) callId=${params.callId} providerCallId=${params.providerCallId}`,
+            );
+          }
+        }
+        greetingAudible = true;
+      }
+      clearTimeout(greetingQuietTimer);
+      greetingQuietTimer = setTimeout(
+        finishQuietOpening,
+        audible ? GREETING_QUIET_OUTPUT_MS : GREETING_AUDIBLE_START_TIMEOUT_MS,
+      ).unref();
+      // Audible frames already reset the idle clock in the playback handler.
+      if (!audible) {
+        params.onOpeningGateChange?.();
+      }
+    },
+    waitsForOpeningQuiet: () => Boolean(greetingQuietTimer),
+    holdCallerAudio(audio: Buffer) {
+      if (!greetingQuietTimer || !audio.length) {
+        return;
+      }
+      // An oversized carrier frame must not pin its original backing buffer.
+      const frame = Buffer.from(audio.subarray(-GREETING_HELD_CALLER_AUDIO_MAX_BYTES));
+      heldCallerAudio.push(frame);
+      heldCallerAudioBytes += frame.length;
+      let first = heldCallerAudio[0];
+      while (first && heldCallerAudioBytes > GREETING_HELD_CALLER_AUDIO_MAX_BYTES) {
+        const excess = heldCallerAudioBytes - GREETING_HELD_CALLER_AUDIO_MAX_BYTES;
+        if (excess < first.length) {
+          heldCallerAudio[0] = first.subarray(excess);
+          heldCallerAudioBytes -= excess;
+        } else {
+          heldCallerAudio.shift();
+          heldCallerAudioBytes -= first.length;
+          first = heldCallerAudio[0];
+        }
+      }
+    },
+    // A playback reset includes host interruption, continuity loss and close.
+    // An AMD acknowledgement before the opening has no timer to retire.
+    resetQuietOpening() {
+      if (greetingQuietTimer) {
+        clearTimeout(greetingQuietTimer);
+        greetingQuietTimer = undefined;
+        greetingPending = false;
+        takeHeldCallerAudio();
+        params.onOpeningGateChange?.();
       }
     },
     noteCallerSpeech: () => {
