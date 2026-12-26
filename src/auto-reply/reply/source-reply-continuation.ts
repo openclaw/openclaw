@@ -122,7 +122,7 @@ export function prepareSourceReplyContinuation(
     const reply: YieldedSourceReply = {
       finals: [],
       send: async () => {
-        if (passedOn || signal.aborted) {
+        if (passedOn || answered || signal.aborted) {
           return false;
         }
         await deliverAnswer({ kind: "completed" });
@@ -154,6 +154,7 @@ export function prepareSourceReplyContinuation(
               error: "The command did not resume the chat.",
               notice:
                 "The awaited command ended without an answer. Check its result before retrying.",
+              noticeIsPeerSafe: true,
             },
       );
     };

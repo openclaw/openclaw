@@ -79,6 +79,42 @@ it.each(["answers", "yields again", "is lost", "is shared"] as const)(
   },
 );
 
+it("keeps the request open when the first wake answers nothing", async () => {
+  const source = Object.assign(vi.fn(), { ownsCompletion: () => true, onYielded: vi.fn() });
+  const start = (id: string) => {
+    const command = createProcessSessionFixture({ id, backgrounded: true });
+    command.notifySessionTarget = { sessionId: "origin", generation: "origin", sessionKey };
+    command.startedByRunId = "quiet-run";
+    addSession(command);
+    return command;
+  };
+  const commands = [start("quiet-first"), start("quiet-second")];
+  for (const command of commands) {
+    await markProcessAwaitedByYield(command, "quiet-run");
+  }
+  const followupRun = createMockFollowupRun({
+    originatingChannel: "a2a",
+    queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy: "allow", deliver: source },
+  });
+  await prepareSourceReplyContinuation({ followupRun, sessionKey }, "quiet-run")?.settle(yielded);
+  const finish = (command: (typeof commands)[number], text?: string) => {
+    command.yieldedSourceReplies?.forEach(({ finals }) => finals.push(...(text ? [{ text }] : [])));
+    markExitNoticeAdopted(command);
+    settleNotifyOnExit(command);
+    deleteSession(command.id);
+  };
+
+  finish(commands[0]!);
+  await new Promise(setImmediate);
+  expect(source).not.toHaveBeenCalled();
+  const [waiting] = commands[1]!.yieldedSourceReplies!;
+  finish(commands[1]!, "both results");
+  await vi.waitFor(() => expect(source).toHaveBeenCalledOnce());
+  expect(source.mock.calls[0]![0]).toMatchObject({ payloads: [{ text: "both results" }] });
+  // A later wake that still holds the request has nothing left to hand it.
+  await expect(waiting!.send()).resolves.toBe(false);
+});
+
 it("gives a later request only the answer of its own command", async () => {
   const reply = () => Object.assign(vi.fn(), { ownsCompletion: () => true, onYielded: vi.fn() });
   const start = (id: string, runId: string) => {
@@ -162,6 +198,46 @@ it.each(["stores", "rejects"] as const)(
     expect(onDelivered).toHaveBeenCalledTimes(store === "stores" ? 1 : 0);
   },
 );
+
+it("records the delivery of one task when another task's write is refused", async () => {
+  const onDelivered = vi.fn();
+  const source = (send: () => Promise<boolean>) => ({
+    finals: [] as { text: string }[],
+    deliver: vi.fn(),
+    send,
+  });
+  const sources = new Set([
+    source(async () => true),
+    source(async () => {
+      throw new Error("store is full");
+    }),
+  ]);
+  const delivery = createSessionEventReplyDelivery({
+    options: {
+      agentId: "main",
+      sessionKey,
+      source: "exec",
+      readYieldedSourceReplies: () => sources,
+    },
+    agentId: "main",
+    sessionKey,
+    signal: new AbortController().signal,
+    target: () => undefined,
+    route: () => undefined,
+    prepareCurrent: async () => {},
+    assertCurrent: () => {},
+    assertEffectCurrent: () => {},
+    sourceReplyDelivered: () => false,
+    onDelivered,
+  });
+  await delivery.deliver({ text: "answer" }, "final");
+  vi.mocked(settleReplyPendingFinalDelivery).mockClear();
+  await delivery.confirmSources();
+  expect(delivery.deliveryError).toBe("store is full");
+  expect(delivery.delivered).toBe(true);
+  expect(settleReplyPendingFinalDelivery).toHaveBeenCalledOnce();
+  expect(onDelivered).toHaveBeenCalledOnce();
+});
 
 it("settles the wake when the delivery record cannot be written", async () => {
   const onDelivered = vi.fn();

@@ -114,7 +114,9 @@ export async function dispatchA2aInbound(params: {
 
   const settle = async (payloads: readonly ReplyPayload[], completion: RunCompletion) => {
     if (completion.kind !== "completed") {
-      const notice = completion.kind === "failed" ? completion.notice : undefined;
+      // Other notices can carry host diagnostics, which a peer must not read.
+      const notice =
+        completion.kind === "failed" && completion.noticeIsPeerSafe ? completion.notice : undefined;
       await params.store.fail(params.taskId, notice ?? `Agent run ${completion.kind}`);
       return true;
     }

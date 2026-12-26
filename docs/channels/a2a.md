@@ -143,7 +143,7 @@ Add a peer URL when OpenClaw should send messages to another A2A agent. Set `out
 
 Address outbound messages to `a2a:hermes`. OpenClaw sends `SendMessage` directly to the configured URL and keeps one conversation context per peer. A peer without a configured `url` cannot receive outbound messages.
 
-Peers receive only the agent's final replies, not status notices or error details. A failed run marks its task `TASK_STATE_FAILED` with the reason `Agent run failed`.
+Peers receive only the agent's final replies, not status notices or error details. A failed run marks its task `TASK_STATE_FAILED` with the reason `Agent run failed`. When a background command that the task waits for ends without an answer, the reason says so.
 
 ## Configuration reference
 

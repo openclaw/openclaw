@@ -397,7 +397,10 @@ export function waitForExecYieldWake(
     wake.resolve(adopted);
   };
   const settled = (adopted: boolean) => {
-    if (adopted || --pending === 0) {
+    // A wake that read its result but left the waiting request without a reply does not
+    // end the wait while other awaited commands can still answer it.
+    const answered = adopted && (sourceReply?.finals.length ?? 1) > 0;
+    if (--pending === 0 || answered) {
       finish(adopted);
     }
   };

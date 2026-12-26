@@ -114,9 +114,11 @@ export function createSessionEventReplyDelivery(params: {
       );
       const failed = results.find((result) => result.status === "rejected");
       state.delivered ||= results.some((result) => result.status === "fulfilled" && result.value);
+      // One task's refused write is its own failure; another task may hold the answer.
       if (failed) {
         state.deliveryError = formatErrorMessage(failed.reason);
-      } else if (state.delivered) {
+      }
+      if (state.delivered) {
         for (const payload of new Set(replies.flatMap((reply) => reply.finals))) {
           try {
             await settleReplyPendingFinalDelivery(payload, "delivered", ["unknown"]);
