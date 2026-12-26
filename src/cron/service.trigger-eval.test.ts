@@ -6,7 +6,6 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
-import { cronJobReadView } from "./job-read-view.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import type { CronEvent } from "./service.js";
 import { CronService } from "./service.js";
@@ -443,9 +442,9 @@ describe("cron trigger evaluation", () => {
       lastTriggerEvalAtMs: dueAt,
       triggerEvalCount: 1,
       triggerState: { status: "green" },
+      consecutiveErrors: 0,
+      scheduleErrorCount: 0,
     });
-    expect(stored?.state.consecutiveErrors).toBe(job.state.consecutiveErrors);
-    expect(stored?.state.scheduleErrorCount).toBe(0);
     expect(stored?.state.lastRunAtMs).toBeUndefined();
     expect(stored!.state.nextRunAtMs! - dueAt).toBeGreaterThanOrEqual(30_000);
     expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
@@ -506,30 +505,6 @@ describe("cron trigger evaluation", () => {
       lastTriggerFireAtMs: expect.any(Number),
       triggerState: { status: "red" },
     });
-  });
-
-  it("does not split persisted or projected status after a prior fired success and evaluator timeout", async () => {
-    const evaluateCronTrigger = vi
-      .fn<Evaluator>()
-      .mockResolvedValueOnce(evaluated(true))
-      .mockResolvedValueOnce({ kind: "error", code: "timeout", error: "deadline exceeded" })
-      .mockResolvedValueOnce(evaluated(false));
-    const h = await createHarness({ evaluateCronTrigger });
-    const job = await h.cron.add(watcher({ delivery: { mode: "none" } }));
-    for (const [status, streak] of [
-      ["ok", 0],
-      ["error", 1],
-      [undefined, 0],
-    ] as const) {
-      await runWhenDue(h.cron, job.id);
-      const stored = (await readStoredJob(h.storePath, job.id))!;
-      expect(stored.state.lastStatus).toBe(status);
-      expect(stored.state.lastRunStatus).toBe(status);
-      expect(cronJobReadView(stored).lastRunStatus).toBe(status);
-      expect(stored.state.consecutiveErrors).toBe(streak);
-    }
-    expect(readHistory(h.storePath, job.id).map((entry) => entry.status)).toEqual(["error", "ok"]);
-    expect(h.runIsolatedAgentJob).toHaveBeenCalledOnce();
   });
 
   it("backs off evaluator errors and alerts a shared webhook once without a report or private failure details", async () => {

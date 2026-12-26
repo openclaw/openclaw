@@ -801,7 +801,7 @@ function recordUnresolvedFailure(
   const incident = (job.state.failureAlertIncident ??= { scope });
   if (scope === "run") {
     incident.scope = "run";
-    delete incident.countBeforeTrigger;
+    incident.countBeforeTrigger = job.trigger ? job.state.consecutiveErrors : undefined;
   }
   return incident;
 }
@@ -866,8 +866,8 @@ function recordErrorStreak(
   scope: FailureAlertIncident["scope"],
 ): number {
   const count = job.state.consecutiveErrors ?? 0;
-  if (scope === "trigger" && incident.scope === "run") {
-    incident.countBeforeTrigger = Math.min(incident.countBeforeTrigger ?? count, count - 1);
+  if (scope === "trigger" && incident.countBeforeTrigger !== undefined) {
+    incident.countBeforeTrigger = Math.min(incident.countBeforeTrigger, count - 1);
   }
   const [notified = "", streak = ""] = (incident.signature ?? "").split("~");
   const [streakCause, streakStart] = streak.split("@");
@@ -1167,25 +1167,18 @@ export function resolveFailureIncident(job: CronJob): void {
   job.state.lastFailureAlertAtMs = undefined;
 }
 
-/** A healthy trigger check ends trigger failures and keeps an unresolved job failure. */
+/**
+ * A healthy trigger check ends trigger failures and keeps an unresolved job failure.
+ * A count saved before `countBeforeTrigger` existed cannot be split, so it clears once.
+ */
 export function resolveTriggerFailures(job: CronJob): void {
   const incident = job.state.failureAlertIncident;
+  job.state.consecutiveErrors = Math.min(
+    job.state.consecutiveErrors ?? 0,
+    incident?.countBeforeTrigger ?? 0,
+  );
   if (incident?.scope === "trigger") {
     resolveFailureIncident(job);
-    job.state.consecutiveErrors = 0;
-    if (job.state.lastStatus === "error") {
-      delete job.state.lastStatus;
-      delete job.state.lastRunStatus;
-      delete job.state.lastError;
-      delete job.state.lastErrorReason;
-    }
-    return;
-  }
-  if (incident?.countBeforeTrigger !== undefined) {
-    job.state.consecutiveErrors = Math.min(
-      job.state.consecutiveErrors ?? 0,
-      incident.countBeforeTrigger,
-    );
   }
 }
 

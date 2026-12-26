@@ -547,17 +547,29 @@ it("does not add up trigger timeouts across quiet ticks after a payload failure"
   }
 });
 
-it("keeps a later skipped run as the last status after the trigger recovers", () => {
+it("keeps an interrupted run visible after the trigger recovers", () => {
   const { job, finish, tick } = triggerOutcomeFixture();
   finish(evalTimeout);
-  finish({
-    status: "skipped",
-    error: "outside active hours",
-    triggerEval: { fired: true, stateChanged: false },
-  });
+  finish(restartFailure());
   tick(false);
-  expect(job.state).toMatchObject({ lastStatus: "skipped", lastRunStatus: "skipped" });
+  expect(job.state).toMatchObject({
+    lastStatus: "error",
+    lastRunStatus: "error",
+    lastError: "cron: job interrupted by gateway restart",
+    consecutiveErrors: 0,
+  });
   expect(job.state.failureAlertIncident).toBeUndefined();
+});
+
+it("clears a count saved by an earlier release on the first quiet check", () => {
+  const { job, finish, tick } = triggerOutcomeFixture();
+  job.state.consecutiveErrors = 5;
+  job.state.failureAlertIncident = { scope: "run" };
+  tick(false);
+  expect.soft(job.state.consecutiveErrors).toBe(0);
+  finish(evalTimeout);
+  expect.soft(job.state.consecutiveErrors).toBe(1);
+  expect(job.state.nextRunAtMs! - job.state.lastRunAtMs! - job.state.lastDurationMs!).toBe(30_000);
 });
 
 it("recovers a live trigger failure without notification detail on the next quiet tick", () => {
@@ -589,7 +601,6 @@ it("clears owner-unavailable failures on a quiet check before the next timeout",
   tick(false);
   expect.soft(job.state.consecutiveErrors).toBe(0);
   expect.soft(job.state.failureAlertIncident).toBeUndefined();
-  expect.soft(job.state.lastStatus).toBeUndefined();
   finish(evalTimeout);
   expect.soft(job.state.consecutiveErrors).toBe(1);
   expect(job.state.nextRunAtMs! - job.state.lastRunAtMs! - job.state.lastDurationMs!).toBe(30_000);
@@ -615,10 +626,6 @@ it("only a current quiet evaluation recovers a trigger-only incident", () => {
   expect(job.state.consecutiveErrors).toBe(0);
   expect(job.state.failureAlertIncident).toBeUndefined();
   expect(job.state.lastFailureAlertAtMs).toBeUndefined();
-  expect(job.state.lastStatus).toBeUndefined();
-  expect(job.state.lastRunStatus).toBeUndefined();
-  expect(job.state.lastError).toBeUndefined();
-  expect(job.state.lastErrorReason).toBeUndefined();
   expect(job.state.lastRunAtMs).toBe(previous.lastRunAtMs);
   finish(evalTimeout);
   expect(job.state.consecutiveErrors).toBe(1);
@@ -675,6 +682,7 @@ it("clears the failure streak and incident when a fired payload succeeds", () =>
 it("neither increments nor forgives prior failures on a restart interruption", () => {
   const { job, finish, tick, deferredNotifications } = triggerOutcomeFixture();
   job.state.consecutiveErrors = 2;
+  job.state.failureAlertIncident = { scope: "run", countBeforeTrigger: 2 };
   finish(restartFailure());
   expect(job.state.consecutiveErrors).toBe(2);
   tick(false);
@@ -685,7 +693,7 @@ it("neither increments nor forgives prior failures on a restart interruption", (
     consecutiveErrors: 2,
   });
   expect(job.enabled).toBe(true);
-  expect(job.state.failureAlertIncident).toBeUndefined();
+  expect(job.state.failureAlertIncident).toEqual({ scope: "run", countBeforeTrigger: 2 });
   expect(deferredNotifications).toEqual([]);
 });
 

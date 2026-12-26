@@ -1106,6 +1106,7 @@ describe("cron failure incident startup recovery", () => {
     "reconciles a quiet startup check after a %s failure (status: %s) without historical notifications",
     async (source, status) => {
       const { state, job, clock, sendCronFailureAlert } = createFixture();
+      job.trigger = { script: "return { fire: false }" };
       await applyJobResultAndDrainNotifications(state, job, {
         status: "error",
         error: "plugin refresh failed",
@@ -1141,6 +1142,7 @@ describe("cron failure incident startup recovery", () => {
     "does not replay a failed evaluation as a quiet tick (prior payload failure: %s)",
     async (priorPayloadFailure) => {
       const { state, job, clock } = createFixture();
+      job.trigger = { script: "return { fire: false }" };
       if (priorPayloadFailure) {
         await applyJobResultAndDrainNotifications(state, job, {
           status: "error",
