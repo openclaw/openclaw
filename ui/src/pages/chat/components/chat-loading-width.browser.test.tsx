@@ -81,7 +81,10 @@ it.each([
     flush();
     const expectVisibleSkeleton = () => {
       expect(
-        requireElement(view.container, ".skeleton").checkVisibility({ visibilityProperty: true }),
+        requireElement(view.container, ".skeleton").checkVisibility({
+          visibilityProperty: true,
+          opacityProperty: true,
+        }),
       ).toBe(true);
     };
     expectVisibleSkeleton();
@@ -97,7 +100,9 @@ it.each([
     const column = requireElement(view.container, ".chat-thread-inner--virtual");
     expect(getComputedStyle(column).visibility).toBe("hidden");
     const skeleton = requireElement(view.container, ".chat-thread-inner--virtual .skeleton");
-    expect(skeleton.checkVisibility({ visibilityProperty: true })).toBe(true);
+    expect(skeleton.checkVisibility({ visibilityProperty: true, opacityProperty: true })).toBe(
+      true,
+    );
     const viewport = requireElement(view.container, ".chat-thread").getBoundingClientRect();
     const rect = skeleton.getBoundingClientRect();
     expect(rect.bottom).toBeGreaterThan(viewport.top);

@@ -352,7 +352,7 @@ it("shows a placeholder while restoring a saved reader offset", async () => {
   expect(getComputedStyle(extent).visibility).toBe("hidden");
   const skeleton = extent.querySelector<HTMLElement>(".skeleton")!;
   expect(skeleton).not.toBeNull();
-  expect(skeleton.checkVisibility({ visibilityProperty: true })).toBe(true);
+  expect(skeleton.checkVisibility({ visibilityProperty: true, opacityProperty: true })).toBe(true);
   const viewport = thread.getBoundingClientRect();
   const rect = skeleton.getBoundingClientRect();
   expect(rect.bottom).toBeGreaterThan(viewport.top);
@@ -389,7 +389,7 @@ it("paints a saved reader only after its measured range and offset commit togeth
     frame = requestAnimationFrame(sample);
   });
   onTestFinished(() => cancelAnimationFrame(frame));
-  await mountTranscript(400);
+  await mountEndFollowFixture(400);
   await frames;
   expect(
     visible.every(({ top, height }) => top === 400 && height === 1300),
