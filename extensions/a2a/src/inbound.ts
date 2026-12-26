@@ -14,7 +14,7 @@ type RunCompletion = Exclude<QueuedReplyBatch["completion"], { kind: "progress" 
 type ActiveA2aRun = {
   finals: ReplyPayload[];
   completion?: RunCompletion;
-  steered: Array<(completion: RunCompletion) => Promise<void>>;
+  steered: Array<(completion: RunCompletion) => Promise<boolean>>;
 };
 const activeRuns = new Map<string, ActiveA2aRun>();
 
@@ -130,6 +130,9 @@ export async function dispatchA2aInbound(params: {
     const open =
       params.store.get(params.taskId, params.peerName)?.status.state === "TASK_STATE_WORKING";
     const task = await params.store.complete(params.taskId, text);
+    if (!text && payloads.length) {
+      return false;
+    }
     return !open || task?.status.state === "TASK_STATE_COMPLETED";
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
@@ -139,7 +142,10 @@ export async function dispatchA2aInbound(params: {
       activeRuns.delete(route.sessionKey);
     }
     run.completion = completion;
-    await Promise.all(run.steered.map((settleSteered) => settleSteered(completion)));
+    const steered = await Promise.all(
+      run.steered.map((settleSteered) => settleSteered(completion)),
+    );
+    return steered.some(Boolean);
   };
   const deliverQueuedReply: NonNullable<GetReplyOptions["onQueuedFollowupReplyBatch"]> = async (
     batch,
@@ -147,8 +153,8 @@ export async function dispatchA2aInbound(params: {
     if (batch.completion.kind !== "progress") {
       run.finals.push(...batch.payloads);
       const stored = await settle(batch.payloads, batch.completion);
-      await finishRun(batch.completion);
-      if (!stored) {
+      const steeredStored = await finishRun(batch.completion);
+      if (!stored && !steeredStored) {
         throw new Error("The A2A task did not store the answer.");
       }
     }
@@ -236,9 +242,8 @@ export async function dispatchA2aInbound(params: {
       );
     } else if (dispatch.dispatchResult.deferredToActiveRun === "steer" && activeRun) {
       const from = activeRun.finals.length;
-      const settleSteered = async (completion: RunCompletion) => {
-        await settle(activeRun.finals.slice(from), completion);
-      };
+      const settleSteered = async (completion: RunCompletion) =>
+        settle(activeRun.finals.slice(from), completion);
       if (activeRun.completion) {
         await settleSteered(activeRun.completion);
       } else {

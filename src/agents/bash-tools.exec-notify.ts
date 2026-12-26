@@ -662,6 +662,7 @@ async function notifyOnExit(
                 session.yieldedSourceReplies?.forEach((reply) => sourceReplies.add(reply));
                 return sourceReplies;
               },
+              peekYieldedSourceReplies: () => new Set(session.yieldedSourceReplies ?? []),
             },
           };
           const release = holdRequester();

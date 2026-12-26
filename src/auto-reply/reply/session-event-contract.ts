@@ -143,6 +143,7 @@ export type SessionEventOptions = {
   sourceRunId?: string;
   execResultStored?: boolean;
   readYieldedSourceReplies?: () => ReadonlySet<YieldedSourceReply>;
+  peekYieldedSourceReplies?: () => ReadonlySet<YieldedSourceReply>;
   completedToolCall?: InputProvenance["completedToolCall"];
   mcpTask?: true;
   handoffLane?: ReplyRunLane;

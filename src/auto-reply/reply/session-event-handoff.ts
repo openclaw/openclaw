@@ -643,7 +643,12 @@ export function enqueueSessionEventForHost(
         if (!handedOff || !sources().length) {
           return fallback(batch);
         }
-        await Promise.all(sources().map(async (reply) => reply.deliver(batch)));
+        const results = await Promise.allSettled(
+          sources().map(async (reply) => reply.deliver(batch)),
+        );
+        if (results.every((result) => result.status === "rejected")) {
+          throw results[0]?.status === "rejected" ? results[0].reason : undefined;
+        }
       },
       {
         ownsCompletion: (channel: string | undefined) =>
