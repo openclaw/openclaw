@@ -677,6 +677,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       config: params.config,
       contextEngineActive: Boolean(activeContextEngine),
       expectedSessionRuntimeOwnership: params.expectedSessionRuntimeOwnership,
+      beforeClear: readCompleteHistory,
       projectedTurnTokens: estimateCodexAppServerProjectedTurnTokens({
         prompt: turnState.codexTurnPromptText,
         developerInstructions: buildRenderedCodexDeveloperInstructions(),
@@ -687,7 +688,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     if (mutable.startupBinding?.threadId) {
       return;
     }
-    await readCompleteHistory();
     inactiveThreadBootstrapBindingForcedFreshStart = hadInactiveThreadBootstrapBinding;
     staleBindingContinuityForcedFreshStart =
       precomputedStaleBindingContinuityProjectionApplied &&
