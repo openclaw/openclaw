@@ -61,6 +61,7 @@ import {
 } from "../../sessions/session-controller.message-join-observation.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { readTransferredRequesterProfile } from "../requester-profile.js";
 import { MessageInjectionPolicyMismatchError } from "./message-injection-authority.js";
@@ -339,10 +340,19 @@ export function prepareReplyToolAuthority(
   const channelOwner = getCommandOwnerAuthority(run.run);
   const inputChannel = readReplyInputChannel(run.run);
   const snapshot = captureReplyToolAuthorityInput(run);
+  const internalSource =
+    snapshot.run.inputProvenance?.kind === "internal_system"
+      ? snapshot.run.inputProvenance.sourceTool
+      : undefined;
+  const conversationId = snapshot.run.conversationId?.trim();
+  const channelConversationId = isInternalMessageChannel(
+    snapshot.run.messageProvider ?? snapshot.originatingChannel,
+  )
+    ? undefined
+    : conversationId;
   const rawInternalEventExecution: unknown =
-    snapshot.run.inputProvenance?.kind === "internal_system" &&
-    isRequesterWakeEventSource(snapshot.run.inputProvenance.sourceTool) &&
-    !snapshot.run.conversationId?.trim() &&
+    isRequesterWakeEventSource(internalSource) &&
+    (!conversationId || channelConversationId) &&
     "internalEventExecution" in run.run
       ? Reflect.get(run.run, "internalEventExecution")
       : undefined;
@@ -352,8 +362,14 @@ export function prepareReplyToolAuthority(
   const wakeRequesterOrigin = decodedWakeOrigin?.conversationId?.trim()
     ? decodedWakeOrigin
     : undefined;
+  // A completion restores its requester's conversation so the turn resolves that conversation's
+  // policy. The restored ID never makes the turn open to that conversation's participants.
+  const restoredConversation =
+    channelConversationId !== undefined &&
+    (wakeRequesterOrigin !== undefined || internalSource === "exec" || internalSource === "node");
   const wakeSteerEligible =
     wakeRequesterOrigin &&
+    (!conversationId || conversationId === wakeRequesterOrigin.conversationId?.trim()) &&
     isRecord(rawInternalEventExecution) &&
     rawInternalEventExecution.requesterSteerEligible === true
       ? (true as const)
@@ -379,6 +395,7 @@ export function prepareReplyToolAuthority(
       requesterPrincipalKey,
       preserveIncumbentAuthority,
       Boolean(wakeRequesterOrigin),
+      restoredConversation,
     );
   const env = { ...process.env };
   const sessionKey = snapshot.run.runtimePolicySessionKey ?? snapshot.run.sessionKey;

@@ -130,6 +130,13 @@ it.each([
     denied: "exec",
   },
   { name: "after the parent is renamed", parentId: "2463", rename: "renamed", denied: "write" },
+  {
+    name: "after the parent is renamed while disconnected",
+    parentId: "2464",
+    rename: "renamed",
+    reconnect: true,
+    denied: "write",
+  },
 ])("applies an unresolved parent name entry to a thread's later turns: $name", async (row) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const channels = {
@@ -175,11 +182,11 @@ it.each([
       clearDiscordChannelInfoCacheForTest();
     }
     if (row.rename) {
-      await createInternalTestClient().dispatchGatewayEvent(GatewayDispatchEvents.ChannelUpdate, {
-        id: row.parentId,
-        type: ChannelType.GuildText,
-        name: row.rename,
-      });
+      const parent = { id: row.parentId, type: ChannelType.GuildText, name: row.rename };
+      await createInternalTestClient().dispatchGatewayEvent(
+        row.reconnect ? GatewayDispatchEvents.GuildCreate : GatewayDispatchEvents.ChannelUpdate,
+        row.reconnect ? { id: "145", channels: [parent] } : parent,
+      );
     }
     expect(
       resolveDiscordGroupToolPolicy({

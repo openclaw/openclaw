@@ -32,7 +32,7 @@ import { testing } from "./session-controller.test-support.js";
 afterEach(() => testing.resetSessionControllerForTest());
 
 type Case = {
-  wake?: "exec" | "cron";
+  wake?: "exec" | "node" | "cron";
   sourceTool?: "subagent_announce" | "sessions_send";
   sender?: string;
   senderIsOwner?: boolean;
@@ -50,7 +50,11 @@ type Case = {
   settleCwd?: "workspace" | "other";
   ordinary?: true;
   unattested?: true;
+  restoredSender?: true;
+  ordinaryTurn?: true;
 };
+
+const restoredChat: Case = { wake: "exec", sameChat: true, restoredSender: true };
 
 const webchatBob: Case = {
   wake: "exec",
@@ -100,6 +104,33 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
     "exec wake with conflicting conversationId keeps followup",
     "deferred",
     { wake: "exec", runConversationId: "other-chat" },
+  ],
+  // A completion restores its requester's chat ID and sender (#177510).
+  ["requester guides an exec wake with their chat restored", "accepted", restoredChat],
+  [
+    "unattested requester with their chat restored keeps a followup",
+    "deferred",
+    { ...restoredChat, unattested: true },
+  ],
+  [
+    "collaborator cannot guide an exec wake with the requester's chat restored",
+    "deferred",
+    { ...restoredChat, sender: "bob", collaborative: true },
+  ],
+  [
+    "collaborator cannot guide a restored exec completion without wake custody",
+    "deferred",
+    { ...restoredChat, sender: "bob", collaborative: true, omitOrigin: true },
+  ],
+  [
+    "collaborator cannot guide a restored node completion",
+    "deferred",
+    { ...restoredChat, wake: "node", sender: "bob", collaborative: true, omitOrigin: true },
+  ],
+  [
+    "collaborator keeps steering an ordinary turn in the same chat",
+    "accepted",
+    { ordinaryTurn: true, sender: "bob", collaborative: true, sameChat: true, ordinary: true },
   ],
   ["requester on another surface keeps a followup", "deferred", { ingress: "discord" }],
   ["requester in another topic keeps a followup", "deferred", { thread: 99 }],
@@ -172,13 +203,15 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
       permissionMode: undefined,
       config: cfg,
       traceAuthorized: false,
-      senderId: undefined,
+      senderId: c.restoredSender || c.ordinaryTurn ? "alice" : undefined,
       messageProvider: provider,
-      inputProvenance: {
-        kind: isWake ? "internal_system" : "inter_session",
-        ...(isWake ? {} : { sourceSessionKey: "agent:main:subagent:child" }),
-        sourceTool: c.wake ?? c.sourceTool ?? "subagent_settle",
-      },
+      inputProvenance: c.ordinaryTurn
+        ? undefined
+        : {
+            kind: isWake ? "internal_system" : "inter_session",
+            ...(isWake ? {} : { sourceSessionKey: "agent:main:subagent:child" }),
+            sourceTool: c.wake ?? c.sourceTool ?? "subagent_settle",
+          },
       requesterOrigin: isWake && !c.sameChat && !c.incumbentOrigin ? undefined : aliceOrigin,
       ...(isWake && origin
         ? {
