@@ -36,8 +36,8 @@ struct AppleOnDeviceModel: OpenClawOnDeviceModel {
         SystemLanguageModel.default.supportedLanguages.contains { $0.languageCode == language.languageCode }
     }
 
-    /// Asked twice. One kind sorts plain messages and follow-ups best, but misses “write a note and send it”.
-    /// The list finds each request, and reads a longer message alone because the earlier exchange hides some.
+    /// One kind sorts plain messages and follow-ups best, but misses “write a note and send it”. The list finds each
+    /// request. A longer message is also listed alone: the earlier exchange explains some requests and hides others.
     func canAnswer(_ prompt: OpenClawOnDevicePrompt) async throws -> Bool {
         let message = "Message: \"\(prompt.question)\""
         var inChat = message
@@ -49,8 +49,11 @@ struct AppleOnDeviceModel: OpenClawOnDeviceModel {
             inChat = "Earlier: \(earlier.joined(separator: " / ")) \(message)"
         }
         guard try await !self.sort(inChat, as: MessageKind.self).needsAgent else { return false }
-        let kinds = try await self.sort(prompt.question.count > 120 ? message : inChat, as: MessageKinds.self).kinds
-        return !kinds.isEmpty && !kinds.contains(where: \.needsAgent)
+        for text in prompt.question.count > 120 && inChat != message ? [inChat, message] : [inChat] {
+            let kinds = try await self.sort(text, as: MessageKinds.self).kinds
+            guard !kinds.isEmpty, !kinds.contains(where: \.needsAgent) else { return false }
+        }
+        return true
     }
 
     private func sort<Kind: Generable & Sendable>(_ text: String, as _: Kind.Type) async throws -> Kind {

@@ -512,6 +512,22 @@ struct ChatOnDeviceAnswersTests {
         #expect(shown([above[0], late]) == ["m1", "m2", "Is it local?", "Yes"])
     }
 
+    @Test(arguments: [1, 57])
+    func `only a chat saved from its first message counts as read whole`(firstSeq: Int) async throws {
+        let scripted = ScriptedOnDeviceModel([.say("Yes")])
+        let chat = try await Chat(scripted)
+        chat.model.messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data("""
+        [{"role": "user", "content": "Hi", "timestamp": 1, "__openclaw": {"id": "a", "seq": \(firstSeq)}},
+         {"role": "assistant", "content": "Hello", "timestamp": 2, "__openclaw": {"id": "b", "seq": \(firstSeq + 1)}}]
+        """.utf8))
+        let question = try await chat.queue("Is it local?")
+        chat.model.answerOnDevice(question)
+        try await chat.settled()
+
+        #expect(scripted.prompts.map(\.readWholeChat) == [firstSeq == 1])
+        #expect(chat.model.onDeviceTurns.map(\.readWholeChat) == [firstSeq == 1])
+    }
+
     @Test func `an answer that cannot be saved leaves the message queued and says so`() async throws {
         let chat = try await Chat(ScriptedOnDeviceModel([.say("Yes")]))
         let question = try await chat.queue("Is it local?")
