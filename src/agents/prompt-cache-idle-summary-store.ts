@@ -54,7 +54,9 @@ function storedIdleSummary(
 
 /** Saves a held summary on its session row, so a Gateway restart keeps it. */
 export function persistIdleSummary(idle: PromptCacheIdleCompaction): Promise<void> {
-  return idle.row ? write(idle.row, { idleSummary: storedIdleSummary(idle) }) : Promise.resolve();
+  return idle.row && !idle.notesDue
+    ? write(idle.row, { idleSummary: storedIdleSummary(idle) })
+    : Promise.resolve();
 }
 
 /** Removes a summary no longer held from its session row. */

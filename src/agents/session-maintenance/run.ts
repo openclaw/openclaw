@@ -407,13 +407,14 @@ export function scheduleSessionMaintenance(
                               const memory = await loadAgentRunnerMemoryRuntime();
                               followupRun.run.timeoutMs = budget.remainingMs();
                               assertTurnCurrent();
-                              await memory.runMemoryFlushIfNeeded({
+                              const earlySummaryReady =
+                                request.earlySummaryReady === (entry.compactionCount ?? 0);
+                              const { outcome } = await memory.runMemoryFlushIfNeeded({
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",
                                 compactionPending: request.compactionPending,
-                                earlySummaryReady:
-                                  request.earlySummaryReady === (entry.compactionCount ?? 0),
+                                earlySummaryReady,
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,
@@ -426,6 +427,18 @@ export function scheduleSessionMaintenance(
                                 abortSignal: operationSignal,
                               });
                               assertTurnCurrent();
+                              if (earlySummaryReady && outcome !== "failed") {
+                                const { settleEarlySummaryNotes } =
+                                  await import("../prompt-cache-keep-warm.js");
+                                await settleEarlySummaryNotes(
+                                  {
+                                    agentId: sourceTarget.agentId ?? followupRun.run.agentId,
+                                    sessionKey,
+                                    storePath: prepared.storePath,
+                                  },
+                                  operationSignal,
+                                );
+                              }
                             });
                           } finally {
                             admission.release();

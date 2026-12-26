@@ -2972,6 +2972,20 @@ describe("idle summary held by keep-warm", () => {
     expect(checkpoint).not.toHaveBeenCalled();
   });
 
+  it("saves the notes that an early summary still needs before it applies it", async () => {
+    let compactionsAtCheckpoint: number | undefined;
+    const checkpoint = vi.fn(async () => {
+      compactionsAtCheckpoint = compactionEntries(f.manager).length;
+      return "flushed";
+    });
+    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
+    expectDefined(heldFor(f.manager), "held summary").notesDue = true;
+    await f.submit("what is the codeword?");
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(compactionsAtCheckpoint).toBe(0);
+    expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
+  });
+
   it("keeps the summary and refuses another write when failure reconciliation cannot read history", async () => {
     const f = await idleSession();
     const held = heldFor(f.manager);

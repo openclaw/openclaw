@@ -338,7 +338,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       outcome,
       hooksHandled ? { hooksHandled: true } : {},
     );
-    return outcome;
+    return { ...outcome, idle: entry["__openclaw"]?.idle === true };
   }
 
   private emitCompletedCompaction(

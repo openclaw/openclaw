@@ -355,7 +355,6 @@ export function createRequestBoundaryCompaction(params: {
       return memoryCheckpoint;
     };
     const manager = params.session.sessionManager;
-    const atTrigger = conservativeInputTokens >= softTriggerTokens;
     const settleEarlySummary = async () => {
       const early = idleKey ? promptCacheKeepWarmState.early.get(idleKey) : undefined;
       if (early && early.route.provider === model.provider && early.route.model === model.id) {
@@ -441,7 +440,7 @@ export function createRequestBoundaryCompaction(params: {
             );
             assertActive();
             if (recovered) {
-              await finishCompaction(recovered, idle, active || atTrigger);
+              await finishCompaction(recovered, idle, !recovered.idle);
             }
           }
           await readSourceAndCheckRequest(true);
@@ -489,6 +488,7 @@ export function createRequestBoundaryCompaction(params: {
         ) {
           if (
             active ||
+            idle.notesDue ||
             getMemoryProviderRuntime() ||
             idle.result.tokensBefore < IDLE_COMPACTION_MIN_PROMPT_TOKENS
           ) {

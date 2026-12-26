@@ -39,6 +39,7 @@ let measured = 1_000;
 let plugins: "memory" | undefined;
 let retention: "short" | "none" = "short";
 let summaries: "hold" | "write" | "fail" = "hold";
+let holdNotes = false;
 
 const write = (response: ServerResponse, text: string, promptTokens: number) => {
   const send = (type: string, data: object = {}) =>
@@ -135,7 +136,12 @@ const chat = createChatFixture("background-compaction", {
     }
     if (body.includes(NOTES_REQUEST)) {
       requests.push("notes");
-      write(response, "NO_REPLY", 1_000);
+      const finish = () => write(response, "NO_REPLY", 1_000);
+      if (holdNotes) {
+        held.push(finish);
+      } else {
+        finish();
+      }
       return undefined;
     }
     requests.push("answer");
@@ -174,6 +180,7 @@ beforeEach(async () => {
   promptCacheKeepWarmState.providerBackoffUntil.clear();
   promptCacheKeepWarmState.held.clear();
   summaries = "hold";
+  holdNotes = false;
   plugins = undefined;
   retention = "short";
   requests.length = 0;
@@ -392,6 +399,42 @@ it("saves notes after the reply so the request at the trigger waits for nothing"
   expect(requests).toEqual(["answer"]);
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("keeps a summary over a restart only after its notes are saved", async () => {
+  await start("memory");
+  const key = "agent:main:notes-before-restart";
+  summaries = "write";
+  holdNotes = true;
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
+  await settled();
+  expect(requests).toEqual(["answer", "summary", "notes"]);
+  expect(stored(key)?.idleSummary).toBeUndefined();
+  holdNotes = false;
+  held.shift()?.();
+  await waitForSessionMaintenance(key);
+  expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
+  expect(stored(key)?.idleSummary).toBeDefined();
+}, 180_000);
+
+it("saves notes that a restart stopped before it replaces the history", async () => {
+  await start("memory");
+  const key = "agent:main:notes-stopped";
+  summaries = "write";
+  holdNotes = true;
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
+  await settled();
+  holdNotes = false;
+  await chat.restart();
+  promptCacheKeepWarmState.held.clear();
+  expect(stored(key)?.idleSummary).toBeUndefined();
+  requests.length = 0;
+  await send(key, "Asked after the restart", ABOVE_EARLY_MARK);
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  expect(requests.toSorted()).toEqual(["answer", "notes", "summary"]);
+  expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
 }, 180_000);
 
 it("keeps the normal notes timing when no early summary can be written", async () => {

@@ -1488,6 +1488,7 @@ async function writeEarlySummary(
     source,
     route: model,
     ...summary,
+    notesDue: true,
     row: {
       agentId: candidate.agentId,
       sessionKey: candidate.sessionKey,
@@ -1506,7 +1507,6 @@ async function writeEarlySummary(
   if (state.held.get(key, target) !== idle) {
     return false;
   }
-  await persistIdleSummary(idle);
   log.info("Early compaction summary ready", {
     sessionKey: candidate.sessionKey,
     provider: series.route.provider,
@@ -1606,6 +1606,19 @@ export async function startEarlySummary(
   };
   state.early.set(key, early);
   return ready(done);
+}
+
+/** Stores the early summary once the notes of the history it replaces are saved. */
+export async function settleEarlySummaryNotes(
+  candidate: Omit<Candidate, "dueAtMs">,
+  signal: AbortSignal,
+): Promise<void> {
+  const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
+  const idle = session && state.held.get(session.key, session.target);
+  if (idle?.notesDue) {
+    delete idle.notesDue;
+    await persistIdleSummary(idle);
+  }
 }
 
 export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<number> {
