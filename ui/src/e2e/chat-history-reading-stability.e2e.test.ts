@@ -253,6 +253,59 @@ suite.define(() => {
     }
   });
 
+  it("keeps the first question in place when a prepared page beats the mobile viewport", async () => {
+    await suite.withPage(
+      { viewport: { width: 400, height: 900 }, isMobile: true, hasTouch: true },
+      async ({ page }) => {
+        const history = (first: number, count: number, hasMore: boolean) => ({
+          messages: Array.from({ length: count }, (_, index) => {
+            const seq = first + index;
+            const text =
+              seq === 62
+                ? Array.from(
+                    { length: 120 },
+                    (_section, line) =>
+                      `Section ${line}: Follow the north trail along the ridge until you reach the next marker.`,
+                  ).join("\n\n")
+                : seq % 2
+                  ? `Question ${seq}?`
+                  : `Answer ${seq}.`;
+            return { ...message(seq), content: [{ type: "text", text }] };
+          }),
+          hasMore,
+          ...(hasMore ? { olderCursor: "older-mobile" } : {}),
+          totalMessages: 62,
+          sessionId: "reading-session",
+        });
+        const gateway = await installMockGateway(page, {
+          sessionKey: "agent:main:main",
+          sessions: [{ key: "agent:main:main", sessionId: "reading-session" }],
+          methodResponses: {
+            "chat.startup": history(55, 8, true),
+            "chat.history": history(1, 54, false),
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+        await thread.getByText(/^Section 119:/).waitFor();
+        await expect.poll(() => thread.evaluate((el) => el.scrollTop)).toBeGreaterThan(2_000);
+        await thread.hover();
+        await page.mouse.wheel(0, -230);
+        await gateway.waitForRequest("chat.history", { match: { cursor: "older-mobile" } });
+        await page.mouse.wheel(0, -1_000_000);
+        const first = thread.getByText("Question 55?", { exact: true });
+        await expect
+          .poll(() =>
+            first.evaluate((el) => el.closest<HTMLElement>(".chat-virtual-row")?.dataset.index),
+          )
+          .toBe("54");
+        const line = await first.boundingBox();
+        expect(line!.y).toBeLessThan((await thread.boundingBox())!.y + 200);
+        expect(await gateway.getRequests("chat.history")).toHaveLength(1);
+      },
+    );
+  });
+
   it.each([
     { engine: "chromium", width: 390 },
     { engine: "webkit", width: 390 },
@@ -283,9 +336,10 @@ suite.define(() => {
           totalMessages: LOADED,
           sessionId: "reading-session",
         });
-        await installMockGateway(page, {
+        const gateway = await installMockGateway(page, {
           sessionKey: "agent:main:main",
           sessions: [{ key: "agent:main:main", sessionId: "reading-session" }],
+          deferredRequests: [{ method: "chat.history", match: { cursor: "older-reading" } }],
           methodResponses: {
             "chat.startup": history(161, 30, true),
             "chat.history": history(1, 160, false),
@@ -308,12 +362,23 @@ suite.define(() => {
             }),
           )
           .toBe(true);
+        const firstLine = thread.getByText("Question 161?", { exact: true });
         if (engine === "webkit") {
           await thread.press("Home");
         } else {
           await thread.hover();
+          expect(await gateway.getRequests("chat.history")).toEqual([]);
+          await page.mouse.wheel(0, -230);
+          await gateway.waitForRequest("chat.history", { match: { cursor: "older-reading" } });
+          expect(await thread.evaluate((element) => element.scrollTop)).toBeGreaterThan(1_200);
           await page.mouse.wheel(0, -(await thread.evaluate((element) => element.scrollHeight)));
         }
+        await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
+        await firstLine.waitFor();
+        const firstLineBefore = (await firstLine.boundingBox())!;
+        await gateway.resolveDeferred("chat.history", undefined, {
+          match: { cursor: "older-reading" },
+        });
         await expect
           .poll(() =>
             thread.evaluate((element) => {
@@ -339,6 +404,15 @@ suite.define(() => {
             }),
           )
           .toEqual({ messageCount: LOADED, prefixCommitted: true, readingRunwayReady: true });
+        expect(await gateway.getRequests("chat.history")).toHaveLength(1);
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          await new Promise(requestAnimationFrame);
+          await new Promise(requestAnimationFrame);
+        });
+        expect(
+          Math.abs((await firstLine.boundingBox())!.y - firstLineBefore.y),
+        ).toBeLessThanOrEqual(MAX_READING_SHIFT_PX);
         const frames = await thread.evaluate(async (element, maxShift) => {
           const pane = element.closest(".chat-pane-cache__pane--active") as HTMLElement & {
             state: { chatMessages: unknown[] };

@@ -957,7 +957,8 @@ it.each([
     if (readerInput) {
       pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: "Home" }));
     }
-    expect(request).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(Number(readerInput));
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
     thread.scrollTop = 0;
     const event = new Event("scroll");
     Object.defineProperty(event, "target", { value: thread });
@@ -969,7 +970,7 @@ it.each([
   },
 );
 
-it("prefetches older history from upward intent well before the top edge", async () => {
+it("keeps offset-only scrolling on the normal history edge", async () => {
   const { pane, state, request } = historyPane();
   state.handleChatScroll = vi.fn();
   const thread = appendChatThread(pane, { scrollHeight: 4_000, clientHeight: 600 });
@@ -980,6 +981,116 @@ it("prefetches older history from upward intent well before the top edge", async
   scroll(1_200);
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
   expectOlderRequest(request, state.sessionKey);
+});
+
+it.each([true, false])(
+  "shares the first upward read at the edge (already resolved: %s)",
+  async (ready) => {
+    const older = createDeferred<ChatHistoryResult>();
+    const { pane, state, request, thread } = historyPane(older.promise);
+    state.handleChatScroll = vi.fn();
+    const scroll = scrollTo(pane, thread);
+    thread.scrollTop = 1_400;
+    const wheel = () =>
+      pane.handleTranscriptHistoryIntent(new WheelEvent("wheel", { deltaY: -0.75 }));
+    wheel();
+    scroll(1_400);
+    expectOlderRequest(request, state.sessionKey);
+    if (ready) {
+      older.resolve(historyPage());
+      await pane.stagedOlder.load;
+    }
+    wheel();
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
+    expect(pane.history.loadingOlder).toBe(false);
+    scroll(1_200);
+    if (!ready) {
+      older.resolve(historyPage());
+    }
+    await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
+    expect(request).toHaveBeenCalledOnce();
+  },
+);
+
+it("does not insert on reversal and discards a pending read when the history is replaced", async () => {
+  const older = createDeferred<ChatHistoryResult>();
+  const { pane, state, request, thread } = historyPane(older.promise, historyPage());
+  state.handleChatScroll = vi.fn();
+  thread.scrollTop = 1_300;
+  pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: "PageUp" }));
+  expectOlderRequest(request, state.sessionKey);
+  scrollTo(pane, thread)(1_400);
+  expect(pane.historyReaderIntent).toBe(false);
+  const pending = pane.stagedOlder.load;
+  resetChatHistoryProjection(state);
+  state.chatMessages = [nativeHistoryMessage(3), nativeHistoryMessage(4)];
+  state.chatHistoryPagination = pagination(4, 2);
+  older.resolve(historyPage([0]));
+  await pending;
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
+  await pane.loadOlderMessages();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]);
+});
+
+it("pages at the top with a retained highlight after the pointer is released", async () => {
+  const { pane, state, thread, request } = historyPane();
+  thread.scrollTop = 0;
+  const selection = document.getSelection()!;
+  document.body.append(thread);
+  try {
+    thread.textContent = "Selected text";
+    selection.selectAllChildren(thread);
+    pane.handleTranscriptHistoryIntent(new WheelEvent("wheel", { deltaY: -230 }));
+    await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
+    expect(request).toHaveBeenCalledOnce();
+  } finally {
+    selection.removeAllRanges();
+    thread.remove();
+  }
+});
+
+it("stops failed preparation at this cursor but still reads at the edge", async () => {
+  const { pane, state, thread, request } = historyPane();
+  request
+    .mockReset()
+    .mockRejectedValueOnce(new Error("Permission denied"))
+    .mockResolvedValueOnce(historyPage());
+  const wheel = () => pane.handleTranscriptHistoryIntent(new WheelEvent("wheel", { deltaY: -230 }));
+  thread.scrollTop = 1600;
+  wheel();
+  await pane.stagedOlder.load;
+  wheel();
+  await pane.stagedOlder.load;
+  expect(request).toHaveBeenCalledOnce();
+  expect(pane.history.olderError).toBeNull();
+  thread.scrollTop = 0;
+  wheel();
+  await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("does not prepare history while selecting text or while the pane is hidden", () => {
+  const { pane, thread, request } = historyPane();
+  thread.scrollTop = 1_300;
+  pane.handleTranscriptHistoryIntent(
+    new KeyboardEvent("keydown", { key: "ArrowUp", shiftKey: true }),
+  );
+  const wheel = new WheelEvent("wheel", { deltaY: -230 });
+  const selection = document.getSelection()!;
+  document.body.append(thread);
+  try {
+    thread.textContent = "Selected text";
+    selection.selectAllChildren(thread);
+    pane.handleTranscriptHistoryIntent(new WheelEvent("wheel", { deltaY: -230, buttons: 1 }));
+    selection.removeAllRanges();
+    pane.visuallyPresented = false;
+    pane.handleTranscriptHistoryIntent(wheel);
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    selection.removeAllRanges();
+    thread.remove();
+  }
 });
 
 it("loads when a layout correction, not the reader, lands a Home press at the edge", async () => {
@@ -993,10 +1104,12 @@ it("loads when a layout correction, not the reader, lands a Home press at the ed
   const scroll = scrollTo(pane, thread);
   pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: "Home" }));
   scroll(1_250);
-  expect(request).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledOnce();
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
   vi.spyOn(pane.transcript, "isMaintenanceScroll", "get").mockReturnValue(true);
   scroll(0);
-  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
+  expect(request).toHaveBeenCalledOnce();
 });
 
 it("reuses a staged page after an incremental refresh", async () => {
@@ -1113,17 +1226,17 @@ it("keeps prefetch failures silent and retries reactively", async () => {
 });
 
 it("withdraws reader intent on a viewport reset", () => {
-  const request = vi.fn();
-  const { pane, state } = testPane(request);
-  state.chatHistoryPagination = pagination(4, 2);
+  const { pane, state, request } = historyPane();
   const thread = appendChatThread(pane, { scrollHeight: 4_000, clientHeight: 600 });
   thread.scrollTop = 2_000;
   pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: "Home" }));
   expect(pane.historyReaderIntent).toBe(true);
+  expect(request).toHaveBeenCalledOnce();
   pane.resetOlderMessagesViewport();
   thread.scrollTop = 0;
   pane.evaluateHistoryEdge();
-  expect(request).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledOnce();
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
 });
 
 it("deduplicates projected catalog transcript records by catalog message id", () => {
