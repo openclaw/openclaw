@@ -746,6 +746,41 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "checks relative commands, PATH entries, and TLS paths through symlinked and spaced cwds",
+  async () => {
+    const app = path.join(workspaceDir, "release", "app");
+    const certs = path.join(workspaceDir, "release", "certs");
+    const cwd = path.join(workspaceDir, "current");
+    const spacedCwd = path.join(workspaceDir, "spaced", "app ");
+    const bin = path.join("..", "bin");
+    for (const dir of [app, certs, spacedCwd]) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+    await fs.symlink(app, cwd);
+    await writeExecutable(path.join(app, bin, "docs-mcp"));
+    await writeExecutable(path.join(workspaceDir, "spaced", "bin", "docs-mcp"));
+    await fs.writeFile(path.join(certs, "client.crt"), "cert", "utf8");
+    await fs.writeFile(path.join(certs, "client.key"), "key", "utf8");
+    await writeMcpServers({
+      direct: { command: path.join(bin, "docs-mcp"), cwd },
+      httpTls: {
+        url: "https://example.invalid/mcp",
+        clientCert: "current/../certs/client.crt",
+        clientKey: "current/../certs/client.key",
+      },
+      lookup: { command: "docs-mcp", cwd, env: { PATH: bin } },
+      spaced: { command: path.join(bin, "docs-mcp"), cwd: spacedCwd },
+      spacedLookup: { command: "docs-mcp", cwd: spacedCwd, env: { PATH: bin } },
+    });
+
+    const names = ["direct", "httpTls", "lookup", "spaced", "spacedLookup"];
+    expect((await readJson("doctor")).servers).toEqual(
+      names.map((name) => ({ name, ok: true, issues: [] })),
+    );
+  },
+);
+
 it("resolves relative configured PATH entries from the MCP stdio cwd", async () => {
   const appDir = path.join(workspaceDir, "app");
   const binDir = path.join(appDir, "node_modules", ".bin");
