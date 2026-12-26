@@ -149,8 +149,30 @@ function snippetOffsets(text: string, normalized: string) {
         ends[offset + i] = index + i + 1;
       }
     } else {
-      starts.fill(index, offset, next);
-      ends.fill(index + segment.length, offset, next);
+      const sources = new Map<string, { start: number; end: number }[]>();
+      let sourceEnd = index + segment.length;
+      for (const char of Array.from(segment).toReversed()) {
+        const start = sourceEnd - char.length;
+        for (const part of char.toLowerCase().normalize("NFD")) {
+          const positions = sources.get(part) ?? [];
+          positions.push({ start, end: sourceEnd });
+          sources.set(part, positions);
+        }
+        sourceEnd = start;
+      }
+      let cursor = offset;
+      for (const char of canonical) {
+        let first = index + segment.length;
+        let end = index;
+        for (const part of char.normalize("NFD")) {
+          const source = sources.get(part)?.pop();
+          first = Math.min(first, source?.start ?? index);
+          end = Math.max(end, source?.end ?? index + segment.length);
+        }
+        starts.fill(first, cursor, cursor + char.length);
+        ends.fill(end, cursor, cursor + char.length);
+        cursor += char.length;
+      }
     }
     offset = next;
   }
@@ -171,8 +193,19 @@ function findSnippetRange(text: string, phrase: string, tokens: string[], limit:
       if (needsMapping) {
         offsets ??= snippetOffsets(text, normalized);
       }
-      const first = offsets?.starts[index] ?? index;
-      const end = offsets?.ends[index + term.length - 1] ?? index + term.length;
+      let first = index;
+      let end = index + term.length;
+      if (offsets) {
+        first = text.length;
+        end = 0;
+        for (let i = index; i < index + term.length; i++) {
+          first = Math.min(first, offsets.starts[i] ?? index);
+          end = Math.max(end, offsets.ends[i] ?? index + term.length);
+          if (end - first > limit) {
+            break;
+          }
+        }
+      }
       if (first >= minStart && end - first <= limit) {
         return { term, index, first, end };
       }

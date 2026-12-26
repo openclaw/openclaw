@@ -405,6 +405,20 @@ describe("searchMemoryWiki", () => {
     expect((await search("alpha beta gamma"))[0]?.snippet).toBe(prefix);
   });
 
+  it.each(["\u0315\u0332", "\u0332\u0315"])(
+    "keeps the first pair before marks %s",
+    async (marks) => {
+      const { search, writeNote } = await createQueryVault();
+      const prefix = `alpha ${"x".repeat(690)}beta`;
+      await writeNote(
+        "entities/status.md",
+        "Report",
+        `${prefix}${marks} ${"x".repeat(800)} beta gamma cafe\u0301`,
+      );
+      expect((await search("alpha beta gamma"))[0]?.snippet).toBe(prefix);
+    },
+  );
+
   it("counts decomposed characters against the original preview length", async () => {
     const { search, writeNote } = await createQueryVault();
     const line = `alpha cafe\u0301 ${"x".repeat(684)} beta ${"x".repeat(710)} alpha and beta`;
