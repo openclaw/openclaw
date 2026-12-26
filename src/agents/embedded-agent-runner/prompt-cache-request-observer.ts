@@ -40,6 +40,7 @@ export type PromptCacheRequestObservation = {
   previousCacheWrite?: number;
   previousReusable?: number;
   requestGapMs?: number;
+  baselineGapMs?: number;
   providerPrefix?: string;
   systemPromptSeries?: SystemPromptSeriesStatus;
   dropCause?: string;
@@ -157,6 +158,7 @@ export function createPromptCacheRequestObserver(
         previousCacheWrite: request.previousCacheWrite || undefined,
         previousReusable: cacheBreak?.previousReusable,
         requestGapMs: request.requestGapMs,
+        baselineGapMs: request.baselineGapMs,
         providerPrefix,
         systemPromptSeries: request.systemPromptSeries,
         dropCause,

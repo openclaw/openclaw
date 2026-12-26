@@ -71,10 +71,13 @@ type PromptCacheTracker = {
   lastProviderPrompt?: ProviderPromptState["lastAttempt"];
   requestCacheKeyPresent?: boolean;
   requestedAt: number;
+  lastMeasuredRequestedAt?: number;
   pendingChanges: PromptCacheChange[] | null;
   unmeasuredChanges?: PromptCacheChange[] | null;
   toolPinChanged?: boolean;
   systemPromptRebuilt?: boolean;
+  declaredToolsChange?: boolean;
+  declaredSystemPromptChange?: boolean;
 };
 
 const promptFactSources = new WeakMap<PromptCacheSnapshot, string>();
@@ -337,14 +340,17 @@ export function beginPromptCacheObservation(
   }
   const immediate = (previous && diffSnapshots(previous.snapshot, snapshot)) || [];
   const declaredRewrite = Boolean(previous?.declaredRewrites?.size);
+  // A non-null pendingChanges means the previous request never settled
+  // (aborted attempt, replaced observer): carry it like an unmeasured
+  // request so an intervening undeclared change is not lost.
+  const carriedChanges = previous
+    ? [...(previous.unmeasuredChanges ?? []), ...(previous.pendingChanges ?? [])]
+    : [];
   const changes = previous
     ? [
-        ...(previous.unmeasuredChanges?.filter(
+        ...carriedChanges.filter(
           (change) => !declaredRewrite || change.code !== "historyRewrite",
-        ) ?? []),
-        ...(previous.pendingChanges?.filter(
-          (change) => change.code === "aggregateToolResultTruncation",
-        ) ?? []),
+        ),
         ...immediate,
       ]
     : [];
@@ -365,6 +371,28 @@ export function beginPromptCacheObservation(
     changes.push(violation);
   }
   const pendingChanges = [...new Map(changes.map((change) => [change.code, change])).values()];
+  const declaredOnly = (
+    codes: readonly string[],
+    declaredNow: boolean | undefined,
+    carriedDeclared: boolean | undefined,
+  ): boolean => {
+    const immediateChange = immediate.some((change) => codes.includes(change.code));
+    const carriedChange = carriedChanges.some((change) => codes.includes(change.code));
+    if (immediateChange) {
+      return Boolean(declaredNow) && (!carriedChange || Boolean(carriedDeclared));
+    }
+    return carriedChange && Boolean(carriedDeclared);
+  };
+  const declaredToolsChange = declaredOnly(
+    ["tools"],
+    previous?.toolPinChanged,
+    previous?.declaredToolsChange,
+  );
+  const declaredSystemPromptChange = declaredOnly(
+    ["systemPrompt", "systemPromptSuffix"],
+    previous?.systemPromptRebuilt,
+    previous?.declaredSystemPromptChange,
+  );
   const prefixUnchanged =
     previous !== undefined &&
     divergence < 0 &&
@@ -383,6 +411,9 @@ export function beginPromptCacheObservation(
     lastCacheReadSnapshot: previous?.lastCacheReadSnapshot,
     lastProviderPrompt: previous?.lastProviderPrompt,
     requestedAt,
+    lastMeasuredRequestedAt: previous?.lastMeasuredRequestedAt,
+    declaredToolsChange,
+    declaredSystemPromptChange,
     pendingChanges: pendingChanges.length > 0 ? pendingChanges : null,
   };
   trackers.delete(key);
@@ -431,6 +462,11 @@ export function beginPromptCacheObservation(
     previousCacheRead: previous?.lastCacheRead ?? null,
     previousCacheWrite: previous?.lastCacheWrite,
     requestGapMs: previous ? Math.max(0, requestedAt - previous.requestedAt) : undefined,
+    baselineGapMs:
+      previous?.lastMeasuredRequestedAt !== undefined &&
+      previous.snapshot !== previous.lastCacheReadSnapshot
+        ? Math.max(0, requestedAt - previous.lastMeasuredRequestedAt)
+        : undefined,
   };
 }
 
@@ -535,6 +571,26 @@ function describeDropFacts(
   });
 }
 
+function markDeclaredDropChanges(
+  changes: PromptCacheChange[] | null,
+  declaredToolsChange: boolean | undefined,
+  declaredSystemPromptChange: boolean | undefined,
+): PromptCacheChange[] | null {
+  if (!changes || (!declaredToolsChange && !declaredSystemPromptChange)) {
+    return changes;
+  }
+  return changes.map((change) => {
+    const mark =
+      change.code === "tools" && declaredToolsChange
+        ? " (declared repin)"
+        : (change.code === "systemPrompt" || change.code === "systemPromptSuffix") &&
+            declaredSystemPromptChange
+          ? " (declared rebuild)"
+          : "";
+    return mark ? { ...change, detail: `${change.detail}${mark}` } : change;
+  });
+}
+
 export function completePromptCacheObservation(
   params: PromptCacheIdentity & {
     usage?: NormalizedUsage;
@@ -581,6 +637,11 @@ export function completePromptCacheObservation(
       : reusable;
   tracker.lastCacheReadSnapshot = tracker.snapshot;
   tracker.lastProviderPrompt = params.providerPrompt;
+  tracker.lastMeasuredRequestedAt = tracker.requestedAt;
+  const declaredToolsChange = tracker.declaredToolsChange;
+  const declaredSystemPromptChange = tracker.declaredSystemPromptChange;
+  tracker.declaredToolsChange = undefined;
+  tracker.declaredSystemPromptChange = undefined;
 
   if (previousReusable == null || previousReusable <= 0) {
     return null;
@@ -599,7 +660,11 @@ export function completePromptCacheObservation(
         previousCacheRead,
         previousReusable,
         cacheRead,
-        changes: describeDropFacts(changes, previousSnapshot, tracker.snapshot),
+        changes: markDeclaredDropChanges(
+          describeDropFacts(changes, previousSnapshot, tracker.snapshot),
+          declaredToolsChange,
+          declaredSystemPromptChange,
+        ),
         ...(previousProviderPrompt?.wire || params.providerPrompt?.wire
           ? {
               requests: {
