@@ -7,8 +7,18 @@ import {
 import type { SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { resolveMatrixOutboundSessionRoute } from "./session-route.js";
+import {
+  registerSessionBindingAdapter,
+  testing,
+} from "./test-support/monitor-route-test-support.js";
+
+const syncedJoinedMemberCount = vi.hoisted(() => vi.fn((_roomId: string): number | null => null));
+vi.mock("./matrix/client/shared.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./matrix/client/shared.js")>()),
+  findStartedSharedMatrixClient: () => ({ getSyncedJoinedMemberCount: syncedJoinedMemberCount }),
+}));
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterAll(async () => {
@@ -197,14 +207,78 @@ describe("resolveMatrixOutboundSessionRoute", () => {
     expect(route.sessionKey).toBe(`agent:main:matrix:channel:!ops:example.org:thread:${threadId}`);
   });
 
-  it("claims a room version 12 room id (no :server suffix) as canonical when DMs are room-scoped", async () => {
+  afterEach(() => testing.resetSessionBindingAdaptersForTests());
+
+  it.each([
+    { name: "room-scoped DMs", matrix: perRoomDmMatrixConfig, members: 2, exact: true },
+    { name: "user-scoped DMs, 3 members", matrix: {}, members: 3, exact: true },
+    { name: "user-scoped DMs, 2 members", matrix: {}, members: 2, exact: false },
+    {
+      name: "user-scoped DMs, 3 members, bound",
+      matrix: {},
+      members: 3,
+      exact: false,
+      bound: true,
+    },
+    {
+      name: "threadReplies off, thread id, 3 members",
+      matrix: { threadReplies: "off" as const },
+      members: 3,
+      exact: false,
+      threadId: "$root",
+    },
+    {
+      name: "threadReplies off, no thread id, 3 members",
+      matrix: { threadReplies: "off" as const },
+      members: 3,
+      exact: true,
+    },
+    {
+      name: "threadReplies inbound, thread id, 3 members",
+      matrix: { threadReplies: "inbound" as const },
+      members: 3,
+      exact: true,
+      threadId: "$root",
+    },
+    {
+      name: "threadReplies always, thread id, 3 members",
+      matrix: { threadReplies: "always" as const },
+      members: 3,
+      exact: true,
+      threadId: "$root",
+    },
+    {
+      name: "threadReplies always, no thread id, 3 members",
+      matrix: { threadReplies: "always" as const },
+      members: 3,
+      exact: false,
+    },
+  ])("sets room id exactness for $name", async ({ matrix, members, exact, bound, threadId }) => {
+    const roomId = "!UIZ0YzC99dC1AyEM6mGl0_XNP8u8xeCCt_Zk8Uhkp70";
+    syncedJoinedMemberCount.mockImplementation((id) => (id === roomId ? members : null));
+    if (bound) {
+      registerSessionBindingAdapter({
+        channel: "matrix",
+        accountId: "default",
+        listBySession: () => [],
+        resolveByConversation: (conversation) => ({
+          bindingId: "b1",
+          targetSessionKey: "agent:main:work",
+          targetKind: "session",
+          conversation,
+          status: "active",
+          boundAt: 0,
+        }),
+      });
+    }
     const route = await resolveMatrixOutboundSessionRoute({
-      cfg: { channels: { matrix: perRoomDmMatrixConfig } },
+      cfg: { channels: { matrix } },
       agentId: "main",
-      target: "room:!UIZ0YzC99dC1AyEM6mGl0_XNP8u8xeCCt_Zk8Uhkp70",
+      target: `room:${roomId}`,
+      threadId,
     });
 
-    expect(route?.recipientSessionExact).toBe(true);
+    expect(route?.recipientSessionExact).toBe(exact);
   });
 
   it("resolves per-room DM metadata from the base key when currentSessionKey has a thread suffix", async () => {

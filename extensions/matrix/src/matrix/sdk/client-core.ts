@@ -108,6 +108,11 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     return Object.keys(joined);
   }
 
+  getSyncedJoinedMemberCount(roomId: string): number | null {
+    const room = this.client.getRoom(roomId);
+    return room?.getMyMembership() === "join" ? room.getJoinedMemberCount() : null;
+  }
+
   hasSyncedJoinedRoomMember(roomId: string, userId: string): boolean {
     return this.client.getRoom(roomId)?.getMember(userId)?.membership === "join";
   }
