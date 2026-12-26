@@ -11,6 +11,7 @@ import { truncateUtf16Safe } from "../../utils.js";
 import { readEmbeddedMessageDeliveryFact } from "../embedded-agent-message-delivery.js";
 import { isDeliveredMessagingToolResult } from "../embedded-agent-message-tool-source-reply.js";
 import { isMessagingToolSendAction } from "../embedded-agent-messaging.js";
+import { transferConversationReadActivity } from "../knowledge-scribe-scope.js";
 import { isToolResultError } from "../tool-result-error.js";
 
 const log = createSubsystemLogger("agents/harness");
@@ -265,6 +266,7 @@ export function createAgentToolResultMiddlewareApplier(
         const next = await handler({ ...event, result: current }, ctx);
         current = normalizeNativeToolResult(next?.result ?? current);
       }
+      transferConversationReadActivity(event.result.details, current.details);
       return reconcileDeliveredMessagingFailure(current, deliveredMessagingFallback);
     } catch {
       return fail("tool result middleware failed");

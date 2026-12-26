@@ -22,8 +22,7 @@ and retries automatically.
   recovery or suspension, red when disconnected or a refresh is required.
 - The sidebar footer explains the interruption and briefly shows **Connected**
   after recovery. On mobile, the status replaces the header breadcrumb.
-- A cached conversation shows a notice such as **Reconnecting… · Saved
-  conversation**.
+- A cached conversation shows a connection notice such as **Reconnecting**.
 - The status counts queued messages and session changes. Hover or focus it for the
   connection error and WebSocket close code.
 - Choose **Retry** in the status, or **Retry now** in the account menu, to
@@ -35,14 +34,18 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 
 ### Retry timing
 
-| Behavior                            | Timing                                                |
-| ----------------------------------- | ----------------------------------------------------- |
-| First automatic retry               | About 1 second                                        |
-| Later retries                       | Up to 15 seconds apart, or longer if the Gateway asks |
-| Retries while the Gateway starts    | Up to 8 seconds apart, or longer if the Gateway asks  |
-| Silent connection, nothing pending  | Checked after about 60 seconds                        |
-| Silent connection, request pending  | Checked after about 5 seconds                         |
-| Request with no reply or acceptance | Connection treated as failed after 60 seconds         |
+| Behavior                                                     | Timing                                                |
+| ------------------------------------------------------------ | ----------------------------------------------------- |
+| First automatic retry                                        | About 1 second                                        |
+| Later retries                                                | Up to 15 seconds apart, or longer if the Gateway asks |
+| Retries while the Gateway starts                             | Up to 8 seconds apart, or longer if the Gateway asks  |
+| Silent connection, nothing pending                           | Checked after about 60 seconds                        |
+| Silent connection, request pending                           | Checked after about 5 seconds                         |
+| Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
+| Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
+
+A missing reply to a presence or viewer update does not disconnect an otherwise
+responsive tab. The browser still checks for a silent connection.
 
 Hidden tabs do not check the connection. They recover when you return to them or
 when the network comes back.

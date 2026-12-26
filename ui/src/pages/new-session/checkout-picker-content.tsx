@@ -11,11 +11,11 @@ import {
 import "../../components/tooltip.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { MiddleTruncated, splitEnd } from "../../components/solid/middle-truncated.tsx";
 import { Popover } from "../../components/solid/popover.tsx";
 import { isComposingKeyboardEvent } from "../../lib/ime.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
-import { HoverMarquee } from "../../lib/solid/hover-marquee.tsx";
 import { SessionMenuItem } from "./cloud-target-view.tsx";
 import { isWorktreeNameValid } from "./create-params.ts";
 import type { DraftRepositoryRead } from "./draft-repository-state.ts";
@@ -234,11 +234,7 @@ function WorktreeFields(props: {
                           }),
                         ]}
                       >
-                        <HoverMarquee
-                          content={branch().name}
-                          class="session-menu__text"
-                          options={{ host: () => button, delay: 250, speed: 80 }}
-                        />
+                        <MiddleTruncated {...splitEnd(branch().name)} />
                       </button>
                     );
                   }}

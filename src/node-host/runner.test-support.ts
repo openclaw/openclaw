@@ -203,7 +203,11 @@ vi.mock("./runtime.js", async (importOriginal) => {
         return await actual.prepareNodeHostRuntime(...args);
       }
       return {
-        manifest: { caps: [], commands: [], pathEnv: process.env.PATH ?? "" },
+        manifest: {
+          caps: [],
+          commands: [...mocks.nodeHostCommands],
+          pathEnv: process.env.PATH ?? "",
+        },
         workerHostingEnabled: mocks.fakeRuntimeWorkerHosting,
         preparedWorkspacesEnabled: false,
         nativeInferenceEnabled: false,

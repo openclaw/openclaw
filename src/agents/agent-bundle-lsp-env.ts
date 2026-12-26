@@ -86,7 +86,7 @@ export function resolveLspServerEnv(
 ): Record<string, string> {
   return sanitizeHostExecEnv({
     baseEnv: resolveLspBaseEnv(parentEnv),
-    overrides: serverEnv ?? null,
+    configuredOverrides: serverEnv,
   });
 }
 

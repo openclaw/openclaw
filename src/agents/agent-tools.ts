@@ -35,6 +35,7 @@ export function createOpenClawCodingTools(options?: PluginCodingToolsOptions): A
   return createOpenClawCodingToolsInternal({
     ...options,
     unverifiedExecutionPolicy: true,
+    onReadAudio: undefined,
     readDelegationConfig: undefined,
     sessionEventSteerEligible: undefined,
     sessionEventSteerNarrowed: undefined,

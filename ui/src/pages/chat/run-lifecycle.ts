@@ -17,6 +17,7 @@ import {
   accumulatedStreamText,
   type ChatQueueItem,
   type ChatReplyTarget,
+  type ChatRunError,
 } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
@@ -71,18 +72,6 @@ export type ChatHistoryRunObservation = {
   runId: string;
   sessionId: string;
   isCurrent: () => boolean;
-};
-
-export type ChatRunError = {
-  kind?:
-    | "auth_refresh"
-    | "state_contention"
-    | "stop"
-    | "chatgpt_business_usage_limit"
-    | "chatgpt_consumer_usage_limit";
-  summary: string;
-  provider?: string;
-  runId?: string;
 };
 
 export function chatFailureRunId(
@@ -221,7 +210,6 @@ export function adoptStartedChatRun(
 
 type ChatRunErrorHost = {
   chatRunError?: ChatRunError | null;
-  chatDismissedRunErrorId?: string | null;
 };
 
 export function setChatRunError(
@@ -230,27 +218,22 @@ export function setChatRunError(
   runId?: string,
   kind?: ChatRunError["kind"],
   provider?: string,
+  failureCause?: ChatRunError["failureCause"],
 ) {
   chatRunPresentation(state).batch(() => {
     setChatRunOwner(state, runId);
-    if (runId && runId === state.chatDismissedRunErrorId) {
-      return;
-    }
     state.chatRunError = {
       ...(kind ? { kind } : {}),
       ...(provider ? { provider } : {}),
+      ...(failureCause ? { failureCause } : {}),
       summary: redactToolDetail(plainTextProviderRejection(summary.trim())),
       ...(runId ? { runId } : {}),
     };
   });
 }
 
-export function dismissChatRunError(state: ChatRunErrorHost) {
-  state.chatDismissedRunErrorId = state.chatRunError?.runId ?? null;
-  state.chatRunError = null;
-}
-
 type SessionRunHost = {
+  chatPendingInputs?: import("./chat-pending-inputs.types.ts").ChatPendingInputView;
   chatRunId?: string | null;
   sessionKey: string;
   sessionsResult?: SessionsListResult | null;
@@ -260,12 +243,21 @@ function hasSessionRun(host: SessionRunHost, includeSubagents: boolean): boolean
   if (host.chatRunId) {
     return true;
   }
-  const key = normalizeDefaultMainSessionAliasForUi(host.sessionKey);
+  const { sessionKey, chatPendingInputs } = host;
+  const key = normalizeDefaultMainSessionAliasForUi(sessionKey);
+  const parked =
+    chatPendingInputs?.sessionKey === sessionKey ? chatPendingInputs.queuedInputs : undefined;
   return Boolean(
     key &&
     host.sessionsResult?.sessions.some(
       (session) =>
-        (isSessionRunStateActive(session) ||
+        ((isSessionRunStateActive(session) &&
+          !(
+            session.activeRunIds?.length &&
+            session.activeRunIds.every((id) =>
+              parked?.some((input) => input.waitingFor && input.runId === id),
+            )
+          )) ||
           (includeSubagents && session.hasActiveSubagentRun === true)) &&
         normalizeDefaultMainSessionAliasForUi(session.key) === key,
     ),

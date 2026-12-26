@@ -249,6 +249,7 @@ export function createChatComposerContext(
     showAbortableUi &&
     !props.suggestionComposer &&
     props.canSteerNow !== false &&
+    !props.steersPastQuestion &&
     props.followUpMode !== undefined &&
     props.followUpMode !== "interrupt"
       ? props.followUpMode === "steer"

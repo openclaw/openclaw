@@ -95,7 +95,7 @@ export function createSessionEventReplyDelivery(params: {
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();
-      if (kind === "final" && payload.text) {
+      if (kind === "final" && payload.text && (!payload.isStatusNotice || payload.isError)) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
       const route = state.channelRoute;
@@ -135,7 +135,6 @@ export function createSessionEventReplyDelivery(params: {
         const stale = resolveStaleCronDeliveryError({
           job,
           runStartedAt,
-          cfgWithAgentDefaults: getSessionEventRuntimeConfig(),
         });
         if (stale) {
           state.deliveryError = stale;

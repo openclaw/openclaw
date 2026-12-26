@@ -245,6 +245,7 @@ describe("cron failure alert outcome write-back", () => {
         });
         state.deps.admitScheduledOccurrence = async () => ({
           childParent: { sandbox: "required", assertCurrent() {} },
+          async admitRequester() {},
           mint,
           release() {},
         });

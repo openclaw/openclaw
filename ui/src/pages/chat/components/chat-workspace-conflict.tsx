@@ -1,4 +1,4 @@
-import { For, Show, createMemo } from "solid-js";
+import { For, lazy } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -8,16 +8,30 @@ import {
   workspaceConflictPathForDisplay,
   type WorkspaceResultConflict,
 } from "../workspace-conflict.ts";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
-export function RemainingConflictPaths(props: { count: number }) {
+const WorkspaceConflictPaths = lazy(() => import("./chat-workspace-conflict-actions.tsx"), {
+  export: "WorkspaceConflictPaths",
+});
+
+function PendingConflictPaths(props: { conflict: WorkspaceResultConflict }) {
+  const rows = () => {
+    const { paths, remaining } = visibleWorkspaceConflictPaths(props.conflict);
+    return remaining > 0 ? [...paths, "…"] : paths;
+  };
   return (
-    <Show when={props.count > 0}>
-      <div class="chat-workspace-conflict-more">
-        {t("chat.workspaceConflict.morePaths", { count: String(props.count) })}
-      </div>
-    </Show>
+    <ul class="chat-workspace-conflict-paths">
+      <For each={rows()}>
+        {(entryPath) => (
+          <li>
+            <code>{workspaceConflictPathForDisplay(entryPath)}</code>
+            <span class="chat-workspace-conflict-path-actions" />
+          </li>
+        )}
+      </For>
+    </ul>
   );
 }
 
@@ -28,7 +42,6 @@ export function WorkspaceConflictTranscriptMessage(props: {
   ref?: (element: HTMLDivElement) => void;
 }) {
   const count = () => workspaceConflictCount(props.conflict);
-  const visible = createMemo(() => visibleWorkspaceConflictPaths(props.conflict));
   return (
     <div
       ref={props.ref}
@@ -51,20 +64,12 @@ export function WorkspaceConflictTranscriptMessage(props: {
           </strong>
         </div>
         <p>{t("chat.workspaceConflict.eventDescription")}</p>
-        <ul class="chat-workspace-conflict-paths">
-          <For each={visible().paths}>
-            {(entryPath) => (
-              <li>
-                <code>{workspaceConflictPathForDisplay(entryPath)}</code>
-              </li>
-            )}
-          </For>
-        </ul>
-        <RemainingConflictPaths count={visible().remaining} />
-        <div class="chat-workspace-conflict-ref">
-          <span>{t("chat.workspaceConflict.stagedResult")}</span>
-          <code>{props.conflict.stagedResultRef}</code>
-        </div>
+        <ChatLazyBoundary
+          fallback={<PendingConflictPaths conflict={props.conflict} />}
+          errorContent={<PendingConflictPaths conflict={props.conflict} />}
+        >
+          <WorkspaceConflictPaths conflict={props.conflict} />
+        </ChatLazyBoundary>
       </div>
     </div>
   );
