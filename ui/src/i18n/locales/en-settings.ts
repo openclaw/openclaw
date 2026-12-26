@@ -2568,7 +2568,7 @@ const enSettings = {
       importDetails:
         "Each agent uses its own model to import saved memories. Your original notes stay in place.",
       privateChats:
-        "Knowledge can’t search old chats by meaning or recall other private chats automatically.",
+        "Knowledge can’t search chats by meaning, find chats idle for over 30 days, or recall other private chats automatically.",
       restart:
         "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
       notes:
