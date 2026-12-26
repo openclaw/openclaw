@@ -59,12 +59,24 @@ describe("createCapturedChatSession on a chat with a board", () => {
   it("reports failure so the /new text is restored when the chat changes during the reset", async () => {
     clearChatHistory.mockImplementationOnce(async (host: { sessionKey: string }) => {
       host.sessionKey = "agent:main:other-chat";
-      return "uncertain";
+      return "completed";
     });
     const { state, run } = resetBoardChat("Write a checklist for moving house");
 
     await expect(run).resolves.toBe(false);
     expect(state.handleChatDraftChange).not.toHaveBeenCalled();
+    expect(state.handleSendChat).not.toHaveBeenCalled();
+  });
+
+  it("keeps the /new text in the composer unsent when the reset outcome is uncertain", async () => {
+    clearChatHistory.mockResolvedValueOnce("uncertain");
+    const { state, run } = resetBoardChat("Write a checklist for moving house");
+
+    await expect(run).resolves.toBe(true);
+    expect(state.handleChatDraftChange).toHaveBeenCalledWith(
+      "Write a checklist for moving house",
+      [],
+    );
     expect(state.handleSendChat).not.toHaveBeenCalled();
   });
 });
