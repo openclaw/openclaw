@@ -4,7 +4,6 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
 import { LruCache } from "../infra/lru-cache.js";
-import { isWorkspaceSkillReadPath } from "../skills/workspace-skill-read-path.js";
 import { readCodeModeSkill, type CodeModeSkill } from "./code-mode-skills.js";
 import type { SkillInstructionResult } from "./skill-instruction-result.js";
 import { getTextLexicalIndex, prepareTextLexicalDocument } from "./tool-search-index.js";
@@ -339,15 +338,11 @@ export async function searchInstalledSkills(
   };
 }
 
-const WORKSPACE_SKILL_LOCATION_PREFIX = "workspace-skill://workspace/";
-
 export function hasFileReadableSkillCompanions(skill: InstalledSkill): boolean {
   return (
-    skill.companionFileReadable !== false &&
+    skill.companionFileReadable === true &&
     !skill.locationNote &&
-    (isWorkspaceSkillReadPath(skill.location) ||
-      skill.location.startsWith("/") ||
-      /^[a-z]:[\\/]/iu.test(skill.location))
+    (skill.location.startsWith("/") || /^[a-z]:[\\/]/iu.test(skill.location))
   );
 }
 
@@ -358,12 +353,6 @@ function resolveSkillCompanionReadPath(
   const segments = relativePath.split("/").filter((part) => part && part !== ".");
   if (!hasFileReadableSkillCompanions(skill) || segments.length === 0) {
     return undefined;
-  }
-  if (isWorkspaceSkillReadPath(skill.location)) {
-    const slash = skill.location.lastIndexOf("/");
-    return slash >= WORKSPACE_SKILL_LOCATION_PREFIX.length
-      ? `${skill.location.slice(0, slash + 1)}${segments.map(encodeURIComponent).join("/")}`
-      : undefined;
   }
   const syntax = skill.location.startsWith("/") ? path.posix : path.win32;
   return syntax.join(syntax.dirname(skill.location), ...segments);

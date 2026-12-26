@@ -354,13 +354,13 @@ it("keeps restricted placements instruction-only for companion requests", async 
     catalogs.push(prepareInstalledSkillCatalog({ snapshot: remoteSnapshot, workspaceDir: dir }));
   }
   const expectedReadPaths = [
-    "workspace-skill://workspace/guide/companion.md",
+    undefined,
     undefined,
     path.join(dir, "companion.md"),
-    path.join(dir, "companion.md"),
     undefined,
     undefined,
-    "workspace-skill://workspace/guide/companion.md",
+    undefined,
+    undefined,
   ];
   for (const [index, catalog] of catalogs.entries()) {
     const tools = createInstalledSkillTools(catalog);
@@ -580,16 +580,18 @@ it("scopes companion-read prompt guidance and refusals to supported placements a
     await sandboxed.complete('return await skills.read("efr-demo", "notes.md");'),
   ).toMatchObject({ status: "failed", error: expect.stringMatching(neutralRefusal) });
 
-  const nodePrompt = nodeOnly.render();
-  expect(nodePrompt).toContain("await skills.read(name)");
-  expect(nodePrompt).not.toContain("skills.read(name, relativePath)");
-  expect(nodePrompt).not.toContain("use `read`");
-  expect(
-    await nodeOnly.complete('return await skills.read("remote-guide", "notes.md");'),
-  ).toMatchObject({ status: "failed", error: expect.stringMatching(neutralRefusal) });
+  for (const nodeHarness of [nodeOnly, setup([nodeSkill], createSandboxTestContext())]) {
+    const nodePrompt = nodeHarness.render();
+    expect(nodePrompt).toContain("await skills.read(name)");
+    expect(nodePrompt).not.toContain("skills.read(name, relativePath)");
+    expect(nodePrompt).not.toContain("use `read`");
+    expect(
+      await nodeHarness.complete('return await skills.read("remote-guide", "notes.md");'),
+    ).toMatchObject({ status: "failed", error: expect.stringMatching(neutralRefusal) });
+  }
 });
 
-it("keeps untagged remote-workspace skills neutral in Code Mode prompt and refusals", async () => {
+it("keeps remote-workspace skills neutral in Code Mode prompt and refusals", async () => {
   const dir = tempDirs.make("code-mode-remote-workspace-");
   const localFile = path.join(dir, "SKILL.md");
   await fs.writeFile(localFile, "Gateway instructions");
@@ -684,16 +686,19 @@ it("keeps untagged remote-workspace skills neutral in Code Mode prompt and refus
     },
   ]);
   const workspacePrompt = workspaceHosted.render();
+  expect(workspacePrompt).toContain("await skills.read(name)");
   expect(workspacePrompt).not.toContain("skills.read(name, relativePath)");
-  expect(workspacePrompt).toContain("use `read` with paths resolved from the skill's `location`");
-  expect(
-    await workspaceHosted.complete('return await skills.read("guide", "companion.md");'),
-  ).toMatchObject({
+  expect(workspacePrompt).not.toContain("use `read`");
+  const workspaceResult = await workspaceHosted.complete(
+    'return await skills.read("guide", "companion.md");',
+  );
+  expect(workspaceResult).toMatchObject({
     status: "failed",
-    error: expect.stringContaining(
-      'read({"path":"workspace-skill://workspace/guide/companion.md"})',
-    ),
+    error: expect.stringMatching(neutralRefusal),
   });
+  expect(workspaceResult.status === "failed" ? workspaceResult.error : "").not.toContain(
+    "workspace-skill://",
+  );
 
   const gatewayCatalog = prepareInstalledSkillCatalog({
     snapshot: gatewaySnapshot,
