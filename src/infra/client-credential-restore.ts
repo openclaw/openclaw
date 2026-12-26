@@ -184,7 +184,6 @@ function prepareMatchedReceipt(options: {
   sharedPath: string;
   originalSharedPath: string;
   originalStateRoot: string;
-  restoredSharedPath: string;
   originalSharedFile?: ClientCredentialFileIdentity;
   postgresStoreId?: string;
   postgresExportDirectory?: string;
@@ -252,7 +251,7 @@ function prepareMatchedReceipt(options: {
             .prepare("SELECT created_at FROM schema_meta WHERE meta_key='primary'")
             .get()?.created_at;
           source.engine = "sqlite";
-          source.identity = `${options.restoredSharedPath}:${String(createdAt)}`;
+          source.identity = `${original.path}:${String(createdAt)}`;
         }
       }
       // A fresh binding has no migration source. Its verified shared/local capture
@@ -273,9 +272,6 @@ function prepareMatchedReceipt(options: {
         (source.engine !== "sqlite" || source.identity !== `${original.path}:${String(createdAt)}`)
       ) {
         throw new Error("Restored client credentials have a different shared database identity.");
-      }
-      if (source) {
-        source.identity = `${options.restoredSharedPath}:${String(createdAt)}`;
       }
     }
   }
@@ -303,8 +299,11 @@ function publishRestoredReceipt(
   if (!owner) {
     throw new Error("Restored local credentials are missing.");
   }
+  const prefix = `${receipt.sharedFile?.path}:`;
   if (receipt.source?.kind === "independent") {
     receipt.source.identity = `${restored.dev}:${restored.ino}`;
+  } else if (receipt.source?.engine === "sqlite" && receipt.source.identity.startsWith(prefix)) {
+    receipt.source.identity = `${restored.path}:${receipt.source.identity.slice(prefix.length)}`;
   }
   receipt.sharedFile = restored;
   runSqliteImmediateTransactionSync(owner.database, () =>
@@ -322,7 +321,6 @@ export function rebindRehearsalClientCredentials(options: ClientCredentialRehear
     originalSharedPath: options.sourceSharedFile.path,
     originalStateRoot: options.sourceStateRoot,
     originalSharedFile: options.sourceSharedFile,
-    restoredSharedPath: options.sharedPath,
     postgresStoreId: options.postgresStoreId,
     postgresExportDirectory: options.postgresExportDirectory,
     projectPostgresToSqlite: Boolean(options.postgresExportDirectory),
@@ -361,7 +359,6 @@ export function prepareRestoredClientCredentials(options: {
     sharedPath,
     originalSharedPath: manifest.paths?.sharedDatabaseSourcePath ?? shared.sourcePath,
     originalStateRoot: manifest.paths?.stateDir ?? state.sourcePath,
-    restoredSharedPath: sharedPath,
     // A companion preserves its exact live namespace; ordinary backups carry an export.
     ...(manifest.profile === "local-companion"
       ? {
@@ -399,7 +396,6 @@ export function prepareUpdateClientCredentialRestore(options: {
     sharedPath: shared.snapshotPath,
     originalSharedPath: sharedPath,
     originalStateRoot: path.dirname(path.dirname(localPath)),
-    restoredSharedPath: sharedPath,
     postgresStoreId: shared.storeId,
     postgresExportDirectory: shared.exportDirectory,
   });
