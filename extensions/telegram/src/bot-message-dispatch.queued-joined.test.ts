@@ -37,6 +37,7 @@ function setup() {
         sourceReplyDeliveryMode?: "message_tool_only";
       };
       cfg?: Parameters<typeof dispatchWithContext>[0]["cfg"];
+      lifecycle?: Lifecycle;
     } = {},
   ) => {
     let accepted: Lifecycle | undefined;
@@ -56,7 +57,7 @@ function setup() {
       bot,
       context: createContext(context),
       cfg: options.cfg,
-      turnAdoptionLifecycle: lifecycle(),
+      turnAdoptionLifecycle: options.lifecycle ?? lifecycle(),
     });
     if (!accepted) {
       throw new Error("dispatch did not receive the turn lifecycle");
@@ -92,8 +93,46 @@ describeTelegramDispatch("queued and joined signs", () => {
     expect(remove.mock.calls[0]?.[1]).toBe(1001);
 
     const third = await defer("followup");
-    expect(send).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     await third.onSettled?.();
+  });
+
+  it("sends the next notice only after the old one is deleted", async () => {
+    const { send, remove, defer } = setup();
+    let finishRemoval = (_removed: true) => {};
+    remove.mockImplementationOnce(
+      () =>
+        new Promise<true>((resolve) => {
+          finishRemoval = resolve;
+        }),
+    );
+    const first = await defer("followup");
+    await first.onAdopted();
+    await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+
+    const second = await defer("followup");
+    expect(send).toHaveBeenCalledOnce();
+    finishRemoval(true);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    await second.onAdopted();
+    await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(2));
+  });
+
+  it.each([
+    ["starts later", (accepted: Lifecycle) => accepted.onAdopted()],
+    ["is dropped for good", (accepted: Lifecycle) => accepted.onSettled?.()],
+  ])("keeps the notice after a failed start until the message %s", async (_case, finish) => {
+    const { remove, defer } = setup();
+    const onAdopted = vi.fn().mockRejectedValueOnce(new Error("spool write failed"));
+    const accepted = await defer("followup", {}, { lifecycle: { ...lifecycle(), onAdopted } });
+    await expect(accepted.onAdopted()).rejects.toThrow("spool write failed");
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(remove).not.toHaveBeenCalled();
+
+    await finish(accepted);
+    await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
   });
 
   it("shows no notice for a message that already started", async () => {
@@ -119,11 +158,15 @@ describeTelegramDispatch("queued and joined signs", () => {
   });
 
   it("starts the queued turn even when the notice cannot be deleted", async () => {
-    const { remove, defer } = setup();
+    const { send, remove, defer } = setup();
     remove.mockRejectedValue(new Error("Bad Request: message can't be deleted"));
     const accepted = await defer("followup");
     await expect(accepted.onAdopted()).resolves.toBeUndefined();
     await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+
+    const next = await defer("followup");
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    await next.onAdopted();
   });
 
   it("marks a joined message with one reaction and no notice", async () => {

@@ -30,7 +30,18 @@ export function holdTelegramQueuedNotice(params: {
     if (notice.waiting > 0) {
       return;
     }
-    queuedNotices.delete(key);
-    void notice.messageIds.then((sent) => Promise.all(sent.map(remove))).catch(logFailure);
+    const removal = notice.messageIds.then(async (sent) => {
+      if (notice.waiting > 0) {
+        return sent;
+      }
+      await Promise.all(sent.map(remove)).catch(logFailure);
+      return [];
+    });
+    notice.messageIds = removal;
+    void removal.then(() => {
+      if (notice.messageIds === removal) {
+        queuedNotices.delete(key);
+      }
+    });
   };
 }

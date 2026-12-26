@@ -308,8 +308,8 @@ function createTelegramDispatchReplyOptions(
           ...turn.turnAdoptionLifecycle,
           admission: turn.turnAdoptionLifecycle.admission ?? "exclusive",
           onAdopted: async () => {
-            endQueueWait();
             await turn.turnAdoptionLifecycle?.onAdopted();
+            endQueueWait();
           },
           onSettled: async () => {
             endQueueWait();
