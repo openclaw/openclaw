@@ -253,9 +253,15 @@ struct ChatConnectionStrip: ViewModifier {
     /// Until the chat has connected once, the app is still making its first connection.
     @State private var hasConnected = false
 
+    private struct Update: Equatable {
+        let strip: ObjectIdentifier
+        let input: ChatConnectionStatus.Input?
+    }
+
     func body(content: Content) -> some View {
         let input = self.scenePhase != .background || self.input.state == .connected ? self.input : nil
-        return content.onChange(of: input, initial: true) { _, input in
+        let update = Update(strip: ObjectIdentifier(self.strip), input: input)
+        return content.onChange(of: update, initial: true) { _, _ in
             if input?.state == .connected { self.hasConnected = true }
             guard let input, let status = ChatConnectionStatus.resolve(input) else {
                 self.strip.clear(ChatConnectionStatus.stripID)
