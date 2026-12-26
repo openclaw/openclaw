@@ -394,8 +394,26 @@ export function RouterOutlet(props: RouterOutletProps): SolidJSX.Element {
       return;
     }
     scopeRefreshing = true;
-    void router
-      .navigate(target.routeId, context, { history: "none", revalidate: true }, target.location)
+    void Promise.resolve()
+      .then(() => {
+        const next = router.getState();
+        const latest = next.pendingMatches[0] ?? next.matches[0];
+        if (
+          disposed ||
+          scopeRouter !== router ||
+          scopeOwner !== scope ||
+          scopeGeneration !== currentGeneration ||
+          latest?.abortController !== target.abortController
+        ) {
+          return undefined;
+        }
+        return router.navigate(
+          latest.routeId,
+          context,
+          { history: "none", revalidate: true },
+          latest.location,
+        );
+      })
       .finally(() => {
         if (
           !disposed &&

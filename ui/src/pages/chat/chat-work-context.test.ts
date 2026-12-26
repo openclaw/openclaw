@@ -74,6 +74,13 @@ it.each([
   },
 );
 
+it("names only the page beside an incognito chat", () => {
+  const context = contextFixture();
+  const sessionKey = "agent:worker:dashboard:incognito-notes";
+  publishChatWorkContext(context, {}, { sessionKey, agentId: "worker", file, workspace });
+  expect(buildHomeWorkContext(context, "chat", sessionKey, "worker")).toEqual({ page: "chat" });
+});
+
 it("bounds escaped untrusted fields while keeping valid JSON reference data", () => {
   const text = formatChatWorkContext({
     page: "chat",

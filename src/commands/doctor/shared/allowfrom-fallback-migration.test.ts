@@ -124,6 +124,31 @@ it.each([["work-dm", "*"], ["*"]])(
   },
 );
 
+it("replaces an unusable boolean in groupAllowFrom", () => {
+  const result = maybeRepairGroupAllowFromFallback({
+    channels: { signal: { allowFrom: channelDm, groupAllowFrom: false } },
+  } as never);
+  expect(result.config.channels?.signal?.groupAllowFrom).toEqual(channelDm);
+});
+
+it.each(["111,222", 222])("keeps %j in groupAllowFrom, also for an account", (groupAllowFrom) => {
+  expectUnchanged({
+    telegram: {
+      allowFrom: channelDm,
+      groupAllowFrom,
+      accounts: { work: { allowFrom: accountDm } },
+    },
+  } as never);
+});
+
+it.each(["telegram", "signal"])("fills blank text in groupAllowFrom for %s", (channel) => {
+  const channels = { [channel]: { allowFrom: channelDm, groupAllowFrom: " " } } as never;
+  expect(maybeRepairGroupAllowFromFallback({ channels }).config.channels?.[channel]).toEqual({
+    allowFrom: channelDm,
+    groupAllowFrom: channelDm,
+  });
+});
+
 it.each(["account", "channel", "defaults"] as const)("preserves disabled %s policy", (scope) => {
   expectUnchanged({
     ...(scope === "defaults" ? { defaults: { groupPolicy: "disabled" } } : {}),
