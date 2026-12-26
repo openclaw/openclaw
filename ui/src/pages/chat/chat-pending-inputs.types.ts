@@ -40,6 +40,8 @@ export type ChatPendingInputView = {
   queuedInputs: Array<
     ChatPendingInputsPage["items"][number] & Pick<ChatPendingInputsPage, "waitingFor">
   >;
+  queuedInputPageOrder: string[];
+  readonly pageOrderedQueuedInputs: ChatPendingInputView["queuedInputs"];
   receiptRunIds: string[];
   queuedCount: number;
   queueBefore?: number;

@@ -194,7 +194,7 @@ export function createChatViewFrame(
         ...pendingInputs.page.items.filter(
           (input) => !input.queued && !isPendingInputDismissHidden(pendingInputs, input.id),
         ),
-        ...pendingInputs.queuedInputs,
+        ...pendingInputs.pageOrderedQueuedInputs,
       ]
     : undefined;
   const commentSourceBubbles = () => props.transcript.messageElements?.elements.values();
