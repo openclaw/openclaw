@@ -225,6 +225,28 @@ describe("prompt cache request observer", () => {
     expect(changes.find((change) => change.code === "tools")?.detail).not.toContain("declared");
   });
 
+  it("strips a declared suffix mark when an undeclared prefix change follows", async () => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
+    const sessionId = scopedKey("declared-suffix-then-undeclared-prefix");
+    const observer = createObserver(sessionId);
+    const prompt = (prefix: string, modelName: string) =>
+      `${prefix}${SYSTEM_PROMPT_CACHE_BOUNDARY}## Runtime\nmodel: ${modelName}\n`;
+    await requestContext(observer, prompt("stable prefix", "a"));
+    observer.onModelUsage({ cacheRead: 9_000 });
+    declarePromptSystemPromptRebuild({ sessionId });
+    await requestContext(observer, prompt("stable prefix", "b"));
+    observer.onModelUsage(undefined);
+    await requestContext(observer, prompt("changed prefix", "b"));
+    observer.onModelUsage({ cacheRead: 2_000 });
+    const changes = observer.getObservation()?.changes ?? [];
+    expect(changes.find((change) => change.code === "systemPromptSuffix")?.detail).not.toContain(
+      "declared",
+    );
+    expect(changes.find((change) => change.code === "systemPrompt")?.detail).not.toContain(
+      "declared",
+    );
+  });
+
   it.each([
     ["system", { instructions: "provider rewritten system" }, "provider-input-change:system"],
     ["tools", { tools: [{ type: "function", name: "changed" }] }],

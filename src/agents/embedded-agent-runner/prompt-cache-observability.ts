@@ -399,9 +399,17 @@ export function beginPromptCacheObservation(
             declaredSystemPromptChange
           ? " (declared rebuild)"
           : "";
-    return mark && !change.detail.endsWith(mark)
-      ? { ...change, detail: `${change.detail}${mark}` }
-      : change;
+    if (mark) {
+      return change.detail.endsWith(mark)
+        ? change
+        : { ...change, detail: `${change.detail}${mark}` };
+    }
+    const staleMark = change.detail.endsWith(" (declared rebuild)")
+      ? " (declared rebuild)"
+      : change.detail.endsWith(" (declared repin)")
+        ? " (declared repin)"
+        : "";
+    return staleMark ? { ...change, detail: change.detail.slice(0, -staleMark.length) } : change;
   });
   const prefixUnchanged =
     previous !== undefined &&
