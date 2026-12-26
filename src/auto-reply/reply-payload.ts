@@ -8,7 +8,7 @@ import type { FailoverReason } from "../agents/failover/signal.js";
 import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
 import type { ReplyToMode } from "../config/types.base.js";
 import type { AgentAssistantSourceReceipt } from "../infra/agent-events.types.js";
-import { hasReplyPayloadContent } from "../interactive/payload.js";
+import { hasReplyPayloadContent, type MessagePresentationBlock } from "../interactive/payload.js";
 import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ReplyPayload, ReplyPayloadTtsSupplement } from "../shared/reply-payload.types.js";
@@ -291,6 +291,8 @@ export type ReplyPayloadMetadata = {
   replyToIdExplicit?: boolean;
   replyTargetSuppressed?: true;
   replyDelivery?: ReplyDeliveryContext;
+  /** Host-owned "From ..." card block that a card replaced by a message_sending hook must keep. */
+  crossContextOriginBlock?: MessagePresentationBlock;
   replyDeliverySource?: {
     channel: string;
     accountId?: string;

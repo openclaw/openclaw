@@ -1,5 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
 import { getGroupThreadDispatchContext } from "../../auto-reply/group-thread-context.js";
-import { copyReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+} from "../../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import {
   markReplyDispatchBeforeDeliverDeadlineOwned,
@@ -14,6 +18,12 @@ import {
   resolveInboundReplyHookTarget,
   toPluginMessageContext,
 } from "../../hooks/message-hook-mappers.js";
+import {
+  hasMessagePresentationBlocks,
+  normalizeMessagePresentation,
+  renderMessagePresentationFallbackText,
+  type MessagePresentation,
+} from "../../interactive/payload.js";
 import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { normalizeEmptyPayloadForDelivery } from "./deliver-payload-normalize.js";
@@ -130,6 +140,31 @@ export function buildProjectedInboundMessageSendingBeforeDeliver(
   });
 }
 
+/**
+ * Splits off the host's "From ..." block so a hook sees and replaces only the rest of the card.
+ * Only an exact copy of that block is split off; anything else in the card stays editable.
+ */
+function splitCrossContextOrigin(payload: ReplyPayload): {
+  editable?: MessagePresentation;
+  originBlocks: MessagePresentation["blocks"];
+  originIndex: number;
+} {
+  const { presentation } = payload;
+  const originBlock = getReplyPayloadMetadata(payload)?.crossContextOriginBlock;
+  const originBlocks = originBlock ? [originBlock] : [];
+  const originIndex =
+    presentation?.blocks.findIndex((block) => isDeepStrictEqual(block, originBlock)) ?? -1;
+  if (!presentation || originIndex === -1) {
+    return { editable: presentation, originBlocks, originIndex: 0 };
+  }
+  const blocks = presentation.blocks.toSpliced(originIndex, 1);
+  return {
+    editable: presentation.title || blocks.length > 0 ? { ...presentation, blocks } : undefined,
+    originBlocks,
+    originIndex,
+  };
+}
+
 export async function applyMessageSendingHook(params: {
   hookRunner: ReturnType<typeof getGlobalHookRunner>;
   enabled: boolean;
@@ -152,10 +187,12 @@ export async function applyMessageSendingHook(params: {
   }
   try {
     const group = getGroupThreadDispatchContext();
+    const { editable, originBlocks, originIndex } = splitCrossContextOrigin(params.payload);
     const sendingResult = await params.hookRunner!.runMessageSending(
       {
         to: params.to,
         content: params.payloadSummary.hookContent ?? params.payloadSummary.text,
+        ...(editable ? { presentation: editable } : {}),
         replyToId: params.replyToId ?? undefined,
         threadId: params.threadId ?? undefined,
         metadata: {
@@ -186,14 +223,46 @@ export async function applyMessageSendingHook(params: {
             : undefined,
       };
     }
-    if (sendingResult?.content == null) {
+    const replacement = editable && sendingResult?.presentation;
+    if (sendingResult?.content == null && !replacement) {
       return unchanged();
     }
     const spokenOnly = params.payloadSummary.hookContent && !params.payloadSummary.text;
     const payload = copyReplyPayloadMetadata(params.payload, {
       ...params.payload,
-      [spokenOnly ? "spokenText" : "text"]: sendingResult.content,
+      ...(sendingResult?.content == null
+        ? {}
+        : { [spokenOnly ? "spokenText" : "text"]: sendingResult.content }),
     });
+    if (replacement) {
+      const presentation = {
+        ...replacement,
+        blocks: replacement.blocks.toSpliced(originIndex, 0, ...originBlocks),
+      };
+      // Fallback text repeats the old card, so it changes with it unless the hook set the text itself.
+      const staleFallback =
+        payload.presentationTextMode === "fallback" &&
+        sendingResult?.content == null &&
+        !isDeepStrictEqual(replacement, normalizeMessagePresentation(editable));
+      delete payload.presentation;
+      delete payload.presentationTextMode;
+      if (staleFallback) {
+        delete payload.text;
+      }
+      // The origin marker alone is not a message: add it only when something is left to send.
+      if (
+        hasMessagePresentationBlocks(replacement) ||
+        (originBlocks.length > 0 && normalizeEmptyPayloadForDelivery(payload))
+      ) {
+        payload.presentation = presentation;
+        if (params.payload.presentationTextMode) {
+          payload.presentationTextMode = params.payload.presentationTextMode;
+        }
+        if (staleFallback) {
+          payload.text = renderMessagePresentationFallbackText({ presentation });
+        }
+      }
+    }
     return {
       cancelled: false,
       changed: true,

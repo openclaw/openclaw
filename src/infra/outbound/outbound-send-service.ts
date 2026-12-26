@@ -4,7 +4,11 @@ import {
   type EmbeddedMessageDeliveryFact,
 } from "../../agents/embedded-agent-message-delivery.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
-import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
@@ -16,6 +20,7 @@ import {
   normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
   renderMessagePresentationFallbackText,
+  type MessagePresentationBlock,
 } from "../../interactive/payload.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
@@ -78,6 +83,7 @@ type SendActionParams = {
   to: string;
   message: string;
   payload?: ReplyPayload;
+  crossContextOriginBlock?: MessagePresentationBlock;
   mediaUrl?: string;
   mediaUrls?: string[];
   buffer?: string;
@@ -193,6 +199,11 @@ export async function executeSendAction(params: SendActionParams): Promise<{
         ? defaultPayload
         : null);
   const corePayload = unmarkedCorePayload && markAgentControls(unmarkedCorePayload);
+  if (corePayload && params.crossContextOriginBlock) {
+    setReplyPayloadMetadata(corePayload, {
+      crossContextOriginBlock: params.crossContextOriginBlock,
+    });
+  }
   const producerSession = buildOutboundSessionContext({
     cfg: params.ctx.cfg,
     agentId: params.ctx.agentId,
