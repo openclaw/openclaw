@@ -74,10 +74,22 @@ sidebarTitle: "Setup"
     `--custom-base-url` and `--custom-model-id` are optional. The defaults are the
     local host and an installed model with tool support and at least 16K of context.
 
-    - Without `--custom-model-id`, setup downloads `gemma4` if no installed model
-      qualifies. If the installed models cannot chat, setup stops instead. Pull a
-      chat model or sign in, then retry.
-    - If the model you name is missing, setup downloads it.
+    - Without `--custom-model-id`, ordinary setup downloads `gemma4` only when
+      no installed model qualifies and the host does not already list it. If
+      the download fails, setup falls back to an installed chat model. It stops
+      when no chat model can be selected, such as on a signed-out host with
+      only cloud models. Pull a chat model or sign in, then retry.
+    - With `--reset`, setup validates the model choice first; failed validation
+      stops before resetting or downloading. Automatic selection needs a
+      non-empty installed inventory, and a model whose chat capability is still
+      unknown at that point can be accepted, so chat capability may only be
+      confirmed after the reset. A named local model must already be installed
+      and able to chat; pulling a different model does not help. A named Cloud
+      model can pass with an empty inventory once sign-in and model inspection
+      confirm it can chat. Ordinary setup runs after the reset and can still
+      download a model.
+    - If the local model you name is missing, ordinary setup attempts to
+      download it.
     - If a download fails without `--reset`, setup prefers installed fallback models meeting
       the 4,000-token chat minimum. Unknown context windows use the usual default. If none
       qualify, setup keeps the first chat model and warns you to pull a larger one before
