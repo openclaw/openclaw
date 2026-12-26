@@ -67,6 +67,7 @@ type WhatsAppLiveConnection = {
   heartbeat: TimerHandle | null;
   watchdogTimer: TimerHandle | null;
   lastInboundAt: number | null;
+  lastAppActivityAt: number | null;
   lastTransportActivityAt: number;
   handledMessages: number;
   unregisterUnhandled: (() => void) | null;
@@ -96,6 +97,7 @@ type WhatsAppConnectionSnapshot = {
   connectionId: string;
   startedAt: number;
   lastInboundAt: number | null;
+  lastAppActivityAt: number | null;
   lastTransportActivityAt: number;
   handledMessages: number;
   reconnectAttempts: number;
@@ -396,6 +398,9 @@ export class WhatsAppConnectionController {
       sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
       isNonRetryableStatus?: (statusCode: unknown) => boolean;
       socketTiming?: WhatsAppSocketTimingOptions;
+      presencePingPresence?: "available" | "unavailable";
+      presencePingIntervalMs?: number;
+      onPresencePingSuccess?: () => void;
     },
   ) {
     this.accountId = params.accountId;
@@ -486,6 +491,14 @@ export class WhatsAppConnectionController {
     this.current.lastTransportActivityAt = timestamp;
   }
 
+  noteAppLayerActivity(timestamp = Date.now()): void {
+    if (!this.current) {
+      return;
+    }
+    this.current.lastAppActivityAt = timestamp;
+    this.current.lastTransportActivityAt = timestamp;
+  }
+
   getCurrentSnapshot(
     connection: WhatsAppLiveConnection | null = this.current,
   ): WhatsAppConnectionSnapshot | null {
@@ -496,6 +509,7 @@ export class WhatsAppConnectionController {
       connectionId: connection.connectionId,
       startedAt: connection.startedAt,
       lastInboundAt: connection.lastInboundAt,
+      lastAppActivityAt: connection.lastAppActivityAt,
       lastTransportActivityAt: connection.lastTransportActivityAt,
       handledMessages: connection.handledMessages,
       reconnectAttempts: this.reconnectAttempts,
@@ -546,6 +560,16 @@ export class WhatsAppConnectionController {
       sock = await createWaSocket(false, this.params.verbose, {
         authDir: this.authDir,
         ...this.socketTiming,
+        ...(this.params.presencePingPresence
+          ? {
+              presencePingPresence: this.params.presencePingPresence,
+              presencePingIntervalMs: this.params.presencePingIntervalMs,
+              onPresencePingSuccess: () => {
+                this.noteAppLayerActivity();
+                this.params.onPresencePingSuccess?.();
+              },
+            }
+          : {}),
         ...(params.getMessage ? { getMessage: params.getMessage } : {}),
         ...(params.cachedGroupMetadata ? { cachedGroupMetadata: params.cachedGroupMetadata } : {}),
       });
@@ -569,6 +593,7 @@ export class WhatsAppConnectionController {
         heartbeat: null,
         watchdogTimer: null,
         lastInboundAt: null,
+        lastAppActivityAt: null,
         lastTransportActivityAt: Date.now(),
         handledMessages: 0,
         unregisterUnhandled: null,
@@ -924,7 +949,10 @@ export class WhatsAppConnectionController {
     connection.watchdogTimer = setInterval(() => {
       const now = Date.now();
       const transportStaleForMs = now - connection.lastTransportActivityAt;
-      const appBaselineAt = connection.lastInboundAt ?? connection.startedAt;
+      const appBaselineAt = Math.max(
+        connection.lastInboundAt ?? connection.startedAt,
+        connection.lastAppActivityAt ?? 0,
+      );
       const appSilentForMs = now - appBaselineAt;
       const appSilenceTimeoutMs = connection.openedAfterRecentInbound
         ? this.params.messageTimeoutMs
