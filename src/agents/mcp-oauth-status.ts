@@ -91,7 +91,11 @@ export function projectMcpOAuthCredentialsStatus(
     };
   }
   if (store.lastAuthorizationUrl && store.codeVerifier && store.redirectUrl) {
-    return { state: "pending-authorization" };
+    return {
+      state: isMcpOAuthStoreBoundToClient(store, client)
+        ? "pending-authorization"
+        : "requires-authorization",
+    };
   }
   return { state: "unauthenticated" };
 }

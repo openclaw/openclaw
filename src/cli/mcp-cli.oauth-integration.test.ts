@@ -469,6 +469,45 @@ it("signs in and refreshes a protected MCP tool only in the session that enabled
   });
 });
 
+it("asks for a new sign-in when the client ID changes while consent is pending", async () => {
+  await withTempHome("openclaw-mcp-pending-client-", async () => {
+    const fixture = await startOAuthFixture();
+    const { issuer } = fixture;
+    const client = { clientId, issuer, redirectUrl: `${issuer}/occupied` };
+    const url = `${issuer}/mcp`;
+    const { storeKey } = operatorMcpOAuthIdentity("fixture", url);
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    const { run, set } = createCli();
+    const status = async () => {
+      await run("status", "--json");
+      return writeJson.mock.lastCall?.[0];
+    };
+    const reported = (state: string) => ({
+      servers: [{ name: "fixture", authStatus: { state, hasTokens: false } }],
+    });
+    const consentFor = (id: string) =>
+      expect.stringMatching(new RegExp(`^${issuer}/authorize\\?.*client_id=${id}(?:&|$)`));
+    try {
+      await set(oauthServer(url, client));
+      await run("login", "fixture");
+      expect(log).toHaveBeenCalledWith(consentFor(clientId));
+      expect(await status()).toMatchObject(reported("pending-authorization"));
+      const pending = await readMcpOAuthStore(storeKey);
+
+      await set(oauthServer(url, { ...client, clientId: "replacement-app" }));
+      seedMcpOAuthStoreForTest(storeKey, pending);
+      expect(await status()).toMatchObject(reported("requires-authorization"));
+
+      await run("login", "fixture");
+      expect(log).toHaveBeenCalledWith(consentFor("replacement-app"));
+      expect(await status()).toMatchObject(reported("pending-authorization"));
+    } finally {
+      await fixture.close();
+    }
+  });
+});
+
 const missingSecret = `Set the missing environment variable ${secretRef.id}`;
 
 async function withSavedRegisteredSignIn(
