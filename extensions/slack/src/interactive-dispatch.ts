@@ -1,5 +1,6 @@
 import {
   createChannelInteractiveDispatcher,
+  dispatchPluginInteractiveHandler,
   type PluginConversationBinding,
   type PluginConversationBindingRequestParams,
   type PluginConversationBindingRequestResult,
@@ -94,6 +95,11 @@ const dispatchSlackInteractive = createChannelInteractiveDispatcher<
   channel: "slack",
   interactiveKey: "interaction",
 });
+
+export async function hasSlackPluginInteractiveHandler(data: string): Promise<boolean> {
+  const probe = { channel: "slack", data, invoke: () => ({ handled: false }) };
+  return (await dispatchPluginInteractiveHandler(probe)).matched;
+}
 
 export async function dispatchSlackPluginInteractiveHandler(params: {
   data: string;

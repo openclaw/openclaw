@@ -27,6 +27,7 @@ import {
 import { isSlackExecApprovalAuthorizedSender } from "../../exec-approvals.js";
 import {
   dispatchSlackPluginInteractiveHandler,
+  hasSlackPluginInteractiveHandler,
   type SlackInteractiveHandlerContext,
 } from "../../interactive-dispatch.js";
 import { decodeSlackQuestionAction, resolveSlackQuestionAction } from "../../question-actions.js";
@@ -127,20 +128,16 @@ function removeSlackApprovalControls(blocks: unknown[]): (Block | KnownBlock)[] 
 
 type SlackBlockActionAuthorization = Awaited<ReturnType<typeof authorizeSlackSystemEventSender>>;
 
-function isConversationTypeUnresolved(auth: SlackBlockActionAuthorization): boolean {
-  return !auth.allowed && auth.reason === "ambiguous-channel-type";
+const UNVERIFIED_REASONS = new Set(["ambiguous-channel-type", "channel-metadata-unavailable"]);
+
+function isConversationUnverified(auth: SlackBlockActionAuthorization): boolean {
+  return !auth.allowed && UNVERIFIED_REASONS.has(auth.reason);
 }
 
-async function respondSlackBlockActionRefused(
-  respond: SlackBlockActionRespond | undefined,
-  auth: SlackBlockActionAuthorization,
-): Promise<void> {
-  await respondEphemeral(
-    respond,
-    isConversationTypeUnresolved(auth)
-      ? "Couldn't verify this conversation right now. Try again."
-      : "You are not authorized to use this control.",
-  );
+function refusalText(auth: SlackBlockActionAuthorization): string {
+  return isConversationUnverified(auth)
+    ? "Couldn't verify this conversation right now. Try again."
+    : "You are not authorized to use this control.";
 }
 
 async function authorizeSlackBlockAction(
@@ -511,7 +508,7 @@ export function registerSlackBlockActionHandler(params: {
       }
       const auth = await authorizeSlackBlockAction(actionContext);
       if (!auth.allowed) {
-        await respondSlackBlockActionRefused(respond, auth);
+        await respondEphemeral(respond, refusalText(auth));
         return;
       }
       await resolveSlackQuestionAction({
@@ -562,11 +559,15 @@ export function registerSlackBlockActionHandler(params: {
       agentText === undefined ? senderAuthentication : undefined,
     );
     if (!auth.allowed) {
-      if (agentText !== undefined && !isConversationTypeUnresolved(auth)) {
+      const awaitsPlugin =
+        isConversationUnverified(auth) &&
+        !isSlackReplyActionId(parsed.actionId) &&
+        (await hasSlackPluginInteractiveHandler(pluginInteractionData ?? ""));
+      if (agentText !== undefined && !awaitsPlugin) {
         await runAgentTap(auth, agentText);
         return;
       }
-      await respondSlackBlockActionRefused(respond, auth);
+      await respondEphemeral(respond, refusalText(auth));
       return;
     }
     const hasPrivateResponse =

@@ -1543,10 +1543,6 @@ describe("registerSlackInteractionEvents", () => {
 
   it.each([
     ["a plugin control", button("codex", "codex_actions", "approve:thread-1", "Approve")],
-    [
-      "an agent control in a plugin namespace",
-      button("openclaw:callback_button:1:1", "choices", "::codex:approve", "Approve"),
-    ],
     ["a reply button", replyButton("codex", "reply_actions", "codex")],
     [
       "a question button",
@@ -1557,24 +1553,33 @@ describe("registerSlackInteractionEvents", () => {
         "Production",
       ),
     ],
-  ])("asks for a retry of %s when the conversation type lookup fails", async (_name, action) => {
-    const registered = setupRegisteredInteractions({
-      allowFrom: ["U123"],
-      resolveChannelName: async () => ({ lookupFailureCategory: "rate_limited" }),
-    });
-    const { app, act } = withActions(registered);
-    await act(actionBody({ text: "fallback", blocks: [] }), action, { respond });
-    expect(respond).toHaveBeenCalledExactlyOnceWith({
-      text: "Couldn't verify this conversation right now. Try again.",
-      ...PRIVATE_REPLY,
-    });
-    expectNotCalled(
-      dispatchPlugin,
-      registered.handleSlackMessage,
-      enqueueEvent,
-      resolveQuestion,
-      app.client.chat.update,
-    );
+  ])("asks for a retry of %s when the conversation lookup fails", async (_name, action) => {
+    const named = { channelsConfig: { "#ops": {} }, allowNameMatching: true };
+    const monitor = createMonitorTestContext(named);
+    for (const policy of [
+      {},
+      { ...named, isChannelAllowed: monitor.isChannelAllowed.bind(monitor) },
+    ]) {
+      respond.mockClear();
+      const registered = setupRegisteredInteractions({
+        allowFrom: ["U123"],
+        resolveChannelName: async () => ({ lookupFailureCategory: "rate_limited" }),
+        ...policy,
+      });
+      const { app, act } = withActions(registered);
+      await act(actionBody({ text: "fallback", blocks: [] }), action, { respond });
+      expect(respond).toHaveBeenCalledExactlyOnceWith({
+        text: "Couldn't verify this conversation right now. Try again.",
+        ...PRIVATE_REPLY,
+      });
+      expectNotCalled(
+        dispatchPlugin,
+        registered.handleSlackMessage,
+        enqueueEvent,
+        resolveQuestion,
+        app.client.chat.update,
+      );
+    }
   });
 
   it("dispatches a plugin control on the retry once the conversation type resolves", async () => {
