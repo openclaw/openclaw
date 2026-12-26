@@ -165,7 +165,9 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
           ctx.state.terminalApprovalWait = undefined;
           return handleAgentEnd(ctx, evt);
         });
-        ctx.state.boundApprovalWait(ctx.params.runAbortSignal);
+        if (ctx.state.approvalDelivery) {
+          ctx.state.boundApprovalWait(ctx.params.runAbortSignal);
+        }
         return terminal;
       }
       default:
