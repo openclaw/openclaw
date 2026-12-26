@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
+import * as sessionFork from "../agents/session-fork-run.js";
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
@@ -164,6 +165,7 @@ beforeEach(async () => {
   held.length = 0;
 }, 120_000);
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const finish of held.splice(0)) {
     finish();
   }
@@ -223,6 +225,21 @@ it("keeps the provider available when messages arrive while the summary starts",
     expect(stored(key)?.idleSummary).toBeDefined();
   }
 }, 300_000);
+
+it("writes the summary after the next reply when the first one failed before it was sent", async () => {
+  await start();
+  const key = "agent:main:unsent";
+  vi.spyOn(sessionFork, "runSessionFork").mockImplementationOnce((_params, settle) =>
+    settle({ ok: false, error: new Error("Session transcript changed"), cancelled: false }),
+  );
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(sessionFork.runSessionFork).toHaveBeenCalled());
+  await settled();
+  expect(requests).toEqual(["answer"]);
+  expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+  await send(key, "Next question", ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
+}, 180_000);
 
 it("waits for the running summary instead of writing a second one", async () => {
   await start();

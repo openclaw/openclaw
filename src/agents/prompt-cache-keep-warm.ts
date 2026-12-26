@@ -700,6 +700,8 @@ type SlotOutcome =
       ok: false;
       error: unknown;
       cancelled: boolean;
+      /** The provider was contacted, so its other requests pause after the failure. */
+      sent?: boolean;
       /**
        * The full source refused the summary: the session's requests use a view of another
        * model's history, or the history window leaves out messages its cut would replace.
@@ -740,7 +742,7 @@ function guardWarmRequest(expiresAt: number, kind: "keep-warm" | "idle summary")
       // A provider can return the same text. Require the local admission error
       // and positive evidence that the runner entered before the first call.
       const retired = entered && !started && outcome.error instanceof InactiveAdmittedRunError;
-      return expired || retired ? { ...outcome, cancelled: true } : outcome;
+      return { ...outcome, cancelled: outcome.cancelled || expired || retired, sent: started };
     },
   };
 }
@@ -1229,7 +1231,9 @@ async function processCandidate(
       return undefined;
     }
     if (!outcome.cancelled) {
-      state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);
+      if (outcome.sent) {
+        state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);
+      }
       log.warn(
         `Prompt cache keep-warm failed for ${candidate.sessionKey}: ${formatErrorMessage(outcome.error)}`,
       );
@@ -1436,8 +1440,10 @@ async function writeEarlySummary(
     signal,
   });
   if (!outcome.ok) {
-    if (!outcome.cancelled && !isPromptCachePrewarmRefusal(outcome.error)) {
-      state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);
+    if (!outcome.cancelled) {
+      if (outcome.sent) {
+        state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);
+      }
       log.warn(
         `Early compaction summary failed for ${candidate.sessionKey}: ${formatErrorMessage(outcome.error)}`,
       );
