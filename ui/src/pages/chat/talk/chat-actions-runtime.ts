@@ -2,6 +2,7 @@ import type { TalkConfigResult, TalkVoiceChangeEvent } from "@openclaw/gateway-p
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { loadSettings, patchSettings } from "../../../app/settings.ts";
 import { t } from "../../../i18n/index.ts";
+import { readChatThreadMessageIdentity } from "../../../lib/chat/history-message-identity.ts";
 import { formatUiError, formatUiExternalText } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
 import { talkProgressRunId } from "../chat-assistant-reply.ts";
@@ -41,6 +42,11 @@ function talkCaptionAnchor(
     const id = persistedMessageEntryId(messages[index]);
     if (id) {
       return id;
+    }
+    // A pending typed turn is already on screen. Leave later speech at the
+    // end instead of placing it after the message above that turn.
+    if (readChatThreadMessageIdentity(messages[index])?.role === "user") {
+      return undefined;
     }
   }
   return end ? undefined : null;
