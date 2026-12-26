@@ -30,11 +30,73 @@ function linePushText(text: string, firstLiteral = text.length, lastLiteral = 0)
   return text.slice(start, end);
 }
 
+function chunkRenderedParagraphs(segment: LineTextSegment, limit: number) {
+  const groups: Array<{ start: number; end: number }> = [];
+  const literals: Array<{ start: number; end: number }> = [];
+  let paragraphStart = 0;
+  let offset = 0;
+  const packParagraph = (end: number) => {
+    if (end <= paragraphStart) {
+      return;
+    }
+    const previous = groups.at(-1);
+    if (previous && end - previous.start <= limit) {
+      previous.end = end;
+    } else {
+      groups.push({ start: paragraphStart, end });
+    }
+  };
+  for (const part of segment.parts ?? [{ text: segment.text }]) {
+    if (part.literal) {
+      literals.push({ start: offset, end: offset + part.text.length });
+    } else {
+      for (const match of part.text.matchAll(/\n[\t ]*\n+/gu)) {
+        const end = offset + match.index;
+        packParagraph(end);
+        paragraphStart = end + match[0].length;
+      }
+    }
+    offset += part.text.length;
+  }
+  packParagraph(offset);
+
+  let literalIndex = 0;
+  return groups.flatMap((group) => {
+    const paragraph = segment.text.slice(group.start, group.end);
+    return chunkTextRanges(paragraph, { limit, mode: "preferred" }).map(({ start, end }) => {
+      const text = paragraph.slice(start, end);
+      const lo = group.start + start;
+      const hi = group.start + end;
+      let first = text.length;
+      let last = 0;
+      while (literalIndex < literals.length) {
+        const span = literals[literalIndex]!;
+        if (span.start >= hi) {
+          break;
+        }
+        if (span.end > lo) {
+          first = Math.min(first, Math.max(0, span.start - lo));
+          last = Math.min(text.length, span.end - lo);
+        }
+        if (span.end > hi) {
+          break;
+        }
+        literalIndex++;
+      }
+      return { text, pushText: linePushText(text, first, last) };
+    });
+  });
+}
+
 export function chunkLineText(
   segment: LineTextSegment,
   limit: number,
   chunkMarkdown: (text: string, limit: number) => string[],
+  mode: "length" | "newline" = "length",
 ): Array<{ text: string; pushText: string }> {
+  if (mode === "newline") {
+    return chunkRenderedParagraphs(segment, limit);
+  }
   if (!segment.parts) {
     return chunkMarkdown(segment.text, limit).map((text) => ({
       text,

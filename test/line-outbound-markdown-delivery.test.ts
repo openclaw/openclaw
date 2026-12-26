@@ -141,3 +141,13 @@ it("preserves ordinary inline-code spaces at a three-character cut", async () =>
     ],
   ]);
 });
+
+it("keeps a code-led paragraph separate after wrapping oversized prose", async () => {
+  expect(await deliverToLoopback("x".repeat(5001) + "\n\n`a  b`", "newline")).toEqual([
+    [
+      { type: "text", text: "x".repeat(5000) },
+      { type: "text", text: "x" },
+      { type: "text", text: "a  b" },
+    ],
+  ]);
+});
