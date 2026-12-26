@@ -3,6 +3,9 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import { applyJobPatch } from "../cron/service/jobs.js";
+import type { CronJobPatch } from "../cron/types.js";
 import {
   consumeCronCreatorAuthorityGrant,
   mintCronCreatorAuthorityGrant,
@@ -149,7 +152,7 @@ it.each(["add", "update"] as const)(
 );
 
 it.each(["add", "update", "conversion"] as const)(
-  "refuses native app selections before a script %s",
+  "refuses native app selections without saving a script %s",
   async (scenario) => {
     const action = scenario === "add" ? "add" : "update";
     setRuntimeConfigSnapshot({});
@@ -157,37 +160,46 @@ it.each(["add", "update", "conversion"] as const)(
     const runId = "script-native-selection";
     const { scope, caller, run } = admittedFixture(runId, "local");
     const native = "mcp__codex_apps__gmail_get_profile";
-    const job = {
+    const job = makeCronJob({
+      id: "script",
       enabled: false,
       name: "Script read",
-      sessionTarget: "isolated",
-      schedule: { kind: "every", everyMs: 60_000 },
       payload:
         scenario === "conversion"
           ? { kind: "agentTurn", message: "Read profile", toolsAllow: [native] }
           : { kind: "script", script: "return {};", toolsAllow: ["read"] },
-    };
+    });
     await run(async () => {
+      const save = vi.fn();
       const gateway = vi
         .spyOn(gatewayModule, "callGatewayTool")
-        .mockImplementation(async (method) =>
-          method === "cron.get"
-            ? {
-                ...job,
-                id: "script",
-                owner: { sessionKey: caller.sessionKey },
-                configRevision: "sha256:test",
-              }
-            : { ok: true },
-        );
+        .mockImplementation(async (method, _options, params) => {
+          if (method === "cron.get") {
+            return {
+              ...job,
+              owner: { sessionKey: caller.sessionKey },
+              configRevision: "sha256:test",
+            };
+          }
+          if (method === "cron.update") {
+            applyJobPatch(structuredClone(job), (params as { patch: CronJobPatch }).patch);
+          }
+          save();
+          return { ok: true };
+        });
       onTestFinished(() => gateway.mockRestore());
       const resolveCreatorToolAuthority = runWithCronCreatorAuthorityCapabilityResolver({
         capability: scope,
         runId,
-        resolve: async (options) => ({
-          tools: options?.requestedTools?.includes(native) ? ["read", native] : ["read"],
-          provenance: { version: 1, source: "final-executable-surface" },
-        }),
+        resolve: async (options) => {
+          if (scenario === "conversion") {
+            throw new Error("creator discovery unavailable");
+          }
+          return {
+            tools: options?.requestedTools?.includes(native) ? ["read", native] : ["read"],
+            provenance: { version: 1, source: "final-executable-surface" },
+          };
+        },
         run: () => bindActiveCronCreatorAuthorityResolver(runId),
       });
       const tool = createCronTool({
@@ -211,7 +223,13 @@ it.each(["add", "update", "conversion"] as const)(
       await expect(
         tool.execute("script", { action, id: "script", toolsAllowMode: "exact", ...input }),
       ).rejects.toThrow(/script.*agent turn/i);
-      expect(gateway.mock.calls.map(([method]) => method)).not.toContain(`cron.${action}`);
+      expect(save).not.toHaveBeenCalled();
+      const methods = gateway.mock.calls.map(([method]) => method);
+      if (scenario === "conversion") {
+        expect(methods).toEqual(["cron.update"]);
+      } else {
+        expect(methods).not.toContain(`cron.${action}`);
+      }
     });
   },
 );

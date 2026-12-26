@@ -16,14 +16,8 @@ export function resolveCronToolDefaults(params: {
   mode?: CronToolDefaultsMode;
 }): readonly string[] | null | undefined {
   const { toolsAllow, defaultTools, mode } = params;
-  const selected =
-    mode === "exact" || !toolsAllow?.length || !defaultTools?.length
-      ? toolsAllow
-      : [...new Set([...toolsAllow, ...defaultTools])];
-  if (hasCronNativeAppSelector(selected) && selected?.some((tool) => tool.includes("*"))) {
-    throw new Error(
-      'Native app reads cannot be combined with wildcard tools. Set toolsAllowMode to "exact" and list only the required tools. No automation changes were saved.',
-    );
+  if (mode === "exact" || !toolsAllow?.length || !defaultTools?.length) {
+    return toolsAllow;
   }
-  return selected;
+  return [...new Set([...toolsAllow, ...defaultTools])];
 }

@@ -21,3 +21,14 @@ it("preserves exact, empty, omitted, and cleared selections for the native owner
   );
   expect(resolveCronToolDefaults({ toolsAllow })).toBe(toolsAllow);
 });
+
+it("leaves validation of native tool selections to the approving host", () => {
+  const native = "mcp__codex_apps__calendar_list";
+  const toolsAllow = [native, "*"];
+  expect(resolveCronToolDefaults({ toolsAllow, defaultTools: ["read"], mode: "exact" })).toBe(
+    toolsAllow,
+  );
+  expect(resolveCronToolDefaults({ toolsAllow: [native], defaultTools: ["*"] })).toEqual(
+    toolsAllow,
+  );
+});

@@ -288,7 +288,13 @@ export function applyCronToolDefaults(
     Array.isArray(toolsAllow) &&
     toolsAllow.every((entry) => typeof entry === "string")
   ) {
-    payload.toolsAllow = resolveCronToolDefaults({ toolsAllow, defaultTools, mode });
+    const selected = resolveCronToolDefaults({ toolsAllow, defaultTools, mode });
+    if (hasCronNativeAppSelector(selected) && selected?.some((tool) => tool.includes("*"))) {
+      throw new Error(
+        'Native app reads cannot be combined with wildcard tools. Set toolsAllowMode to "exact" and list only the required tools. No automation changes were saved.',
+      );
+    }
+    payload.toolsAllow = selected;
   }
 }
 
@@ -490,16 +496,9 @@ export function planCronJobUpdatePatch(params: {
       !Array.isArray(existingPayloadRecord?.toolsAllow) ||
       (existingPayloadRecord.toolsAllow.includes("*") &&
         (payloadKind === "script" || startsToolTrigger)));
-  const inheritsScriptTools =
-    startsToolPayload &&
-    payloadKind === "script" &&
-    explicitToolsAllow === "absent" &&
-    hasCronNativeAppSelector(existingPayloadRecord?.toolsAllow) &&
-    explicitFiniteToolsNeedResolution(existingPayloadRecord, params.creatorToolAllowlist);
   const needsResolvedAuthority =
     explicitToolsAllow === "resolved" ||
     reusesDefaultAuthority ||
-    inheritsScriptTools ||
     explicitFiniteToolsNeedResolution(payload, params.creatorToolAllowlist);
   if (needsResolvedAuthority && params.creatorAuthorityComplete === false) {
     return { kind: "needs-creator-authority" };

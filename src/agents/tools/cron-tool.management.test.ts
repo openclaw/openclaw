@@ -75,6 +75,19 @@ async function withAdminTool(
   );
 }
 
+it("leaves an inherited native read to script validation without a creator lookup", async () => {
+  const patch = { payload: { kind: "script", script: "return {};" } };
+  await withAdminTool(
+    "channel-owner",
+    { kind: "agentTurn", message: "List", toolsAllow: ["mcp__codex_apps__calendar_list"] },
+    async (tool, calls) => {
+      await tool.execute("update", { action: "update", jobId, job: patch });
+      expect(calls).toEqual([["cron.update", { id: jobId, patch }]]);
+    },
+    { owner: { sessionKey: "agent:main:control-ui" } },
+  );
+});
+
 it("keeps ordinary inherited script tools without rediscovering creator authority", async () => {
   await withAdminTool(
     "channel-owner",
