@@ -477,7 +477,9 @@ extension OpenClawChatViewModel {
                     durationSeconds: tile.durationSeconds)
             }
         self.optimisticSendMessageID = messageID
-        let outboxBacklog = self.outboxStatesByMessageID.values.contains { !$0.isFailed }
+        let mode = draft.queueMode?.rawValue ?? self.currentSessionEntry()?.effectiveQueueMode
+        let outboxBacklog = mode != "steer" && mode != "interrupt" &&
+            self.outboxStatesByMessageID.values.contains { !$0.isFailed }
         self.optimisticSendWaitsForReply = outbox != nil &&
             (!healthOK || outboxBacklog || self.sendWaitsForReply(runID: draft.sendID, queueMode: draft.queueMode))
         appendMessage(OpenClawChatMessage(

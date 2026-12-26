@@ -421,8 +421,16 @@ extension OpenClawChatViewModel {
                 return .unavailable
             }
             let result = await outbox.confirmCancellation(id: commandID, attemptVersion: command.attemptVersion)
-            if result == .unavailable, self.sessionKey == origin {
-                self.errorText = String(localized: "Deleted. It will disappear when the chat refreshes.")
+            if result == .unavailable {
+                // The Gateway's cancelled receipt lets the outbox's confirmation read retire the row.
+                self.scheduleOutboxConfirmation(
+                    targets: [Self.deliveryTarget(for: command): [commandID]],
+                    routeLease: route)
+                if self.sessionKey == origin {
+                    self
+                        .errorText =
+                        String(localized: "Deleted. It won’t be sent, but the app couldn’t update its queue yet.")
+                }
             }
             return result
         }

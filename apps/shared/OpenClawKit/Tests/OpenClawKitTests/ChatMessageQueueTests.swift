@@ -151,6 +151,36 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.held.map(\.id) == [message.id])
     }
 
+    @Test func `a history page that no longer lists a held input lets it go`() throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: TestChatTransport(historyResponses: [], sessionsResponses: []))
+        defer { model.detachTransport() }
+        let message = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "Check the logs")],
+            timestamp: 1,
+            idempotencyKey: "b:user")
+        model.appendMessage(message)
+        model.outboxStatesByMessageID = [message.id: .confirming]
+        model.outboxMessageIDsByCommandID["b"] = message.id
+        model.outboxCommandIDsByMessageID[message.id] = "b"
+        func apply(_ json: String) throws {
+            let payload = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(json.utf8))
+            _ = model.applyHistoryPayload(
+                payload,
+                for: model.beginHistoryRequest(),
+                preservingOptimisticLocalMessages: true,
+                decodedMessages: [])
+        }
+        try apply(#"{"sessionKey":"main","messages":[],"pendingInputs":{"items":[{"runId":"b","state":"queued"}]}}"#)
+        #expect(model.gatewayHeldInputRunIDs == ["b"])
+        try apply(#"{"sessionKey":"main","messages":[]}"#)
+        #expect(model.gatewayHeldInputRunIDs == ["b"])
+        try apply(#"{"sessionKey":"main","messages":[],"pendingInputs":{"items":[]}}"#)
+        #expect(model.gatewayHeldInputRunIDs.isEmpty)
+        #expect(!model.canWithdrawQueuedMessage(message.id))
+    }
+
     @Test func `a send still uploading waits until its chat request starts`() {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }
@@ -327,7 +357,11 @@ struct ChatMessageQueueViewModelTests {
         try await finishOutboxFlush(model, at: gate)
     }
 
-    @Test func `a send behind messages still leaving the outbox waits from the tap`() async throws {
+    @Test(arguments: [nil, OpenClawChatQueueMode.steer])
+    func `a send behind messages still leaving the outbox waits from the tap unless it steers`(
+        mode: OpenClawChatQueueMode?) async throws
+    {
+        let waits = mode == nil
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
@@ -351,11 +385,11 @@ struct ChatMessageQueueViewModelTests {
         await gate.waitUntilStarted()
 
         model.input = "One more thing"
-        let send = try #require(model.send())
+        let send = try #require(model.send(queueMode: mode))
         let next = try #require(model.messages.first { $0.content.first?.text == "One more thing" })
-        #expect(model.messageQueue.held.map(\.id).contains(next.id))
+        #expect(model.messageQueue.held.map(\.id).contains(next.id) == waits)
         await send.value
-        #expect(model.messageQueue.held.map(\.id).contains(next.id))
+        #expect(model.messageQueue.held.map(\.id).contains(next.id) == waits)
         try await finishOutboxFlush(model, at: gate)
     }
 
