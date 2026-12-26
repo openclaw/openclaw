@@ -109,7 +109,7 @@ export function insertOlderSessionTranscriptTextInTransaction(
       if (
         last !== undefined &&
         last !== null &&
-        (ceiling === undefined || Number(last) + messageIds.length < Number(ceiling.id))
+        (ceiling === undefined || Number(last) + messageIds.length < ceiling.id)
       ) {
         firstId = Number(last) + 1;
         executeSqliteQuerySync(
