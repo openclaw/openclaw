@@ -557,6 +557,7 @@ it("delivers turns another model answered to a reused host-seeded thread", async
 it.each([
   { setup: "default", hostSeed: false, why: "for new tools" },
   { setup: "host-seeded", hostSeed: true, why: "for new tools" },
+  { setup: "default", hostSeed: false, why: "when full" },
   { setup: "host-seeded", hostSeed: true, why: "when full" },
 ])("skips compacted rows until a $setup thread is replaced $why", async ({ hostSeed, why }) => {
   const { params, previous } = hostSeedParams();
