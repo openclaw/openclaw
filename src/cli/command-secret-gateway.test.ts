@@ -18,6 +18,7 @@ import {
   readTalkTestProviderApiKey as readTalkProviderApiKey,
   TALK_TEST_PROVIDER_API_KEY_PATH,
 } from "../test-utils/talk-test-provider.js";
+import { readCommandSecretFailure } from "./command-secret-failure.js";
 import { resolveCommandSecretRefsViaGateway } from "./command-secret-gateway.js";
 
 const callGateway = vi.hoisted(() => vi.fn());
@@ -415,19 +416,23 @@ it("does not retry old gateways without forced active path support", async () =>
     new Error("secrets.resolve invalid request: invalid secrets.resolve params"),
   );
 
-  await expect(
-    resolveWeb(
-      "firecrawl",
-      "webSearch",
-      envKey,
-      { search: { provider: "exa" } },
-      {
-        commandName: "infer web search",
-        allowedPaths: new Set([firecrawlSearchPath]),
-        forcedActivePaths: new Set([firecrawlSearchPath]),
-      },
-    ),
-  ).rejects.toThrow(/does not support command-scoped secret resolution/i);
+  const resolution = resolveWeb(
+    "firecrawl",
+    "webSearch",
+    envKey,
+    { search: { provider: "exa" } },
+    {
+      commandName: "infer web search",
+      allowedPaths: new Set([firecrawlSearchPath]),
+      forcedActivePaths: new Set([firecrawlSearchPath]),
+    },
+  );
+  await expect(resolution).rejects.toThrow(/does not support command-scoped secret resolution/i);
+  expect(readCommandSecretFailure(await resolution.catch((error: unknown) => error))).toMatchObject(
+    {
+      reason: expect.stringContaining("the running Gateway doesn't support"),
+    },
+  );
   expect(callGateway).toHaveBeenCalledTimes(1);
 });
 
@@ -447,6 +452,19 @@ it.each([undefined, true] as const)(
       );
       await expect(resolution).rejects.toThrow(/local resolution also failed/i);
     }
+    const failure = await resolution.catch((error: unknown) => error);
+    // Plugin SDK callers of this resolver keep receiving a plain Error.
+    expect(failure).toMatchObject({ name: "Error", constructor: Error });
+    expect(Object.keys(failure as Error)).toEqual([]);
+    expect(readCommandSecretFailure(failure)).toEqual({
+      paths: [TALK_TEST_PROVIDER_API_KEY_PATH],
+      gateway: localGatewayAbsent ? undefined : "failed",
+      reason: `Couldn't resolve ${TALK_TEST_PROVIDER_API_KEY_PATH}${
+        localGatewayAbsent
+          ? ". Make"
+          : ", and the request to the Gateway failed. Check the Gateway connection or make"
+      } the environment variable, file, or other secret source available where you run this command, then try again.`,
+    });
     await expect(resolution).rejects.toThrow(/check the configured secret sources.*retry/i);
     await expect(resolution).rejects.not.toThrow(envKey);
     expect(callGateway).toHaveBeenCalledTimes(localGatewayAbsent ? 0 : 1);

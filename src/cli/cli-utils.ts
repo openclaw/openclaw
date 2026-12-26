@@ -1,8 +1,10 @@
 import type { Command } from "commander";
+import { readCommandSecretFailure } from "./command-secret-failure.js";
 import {
   formatCliOperatorError,
   isExpectedCliError,
   ReportedCliCommandError,
+  shouldShowDebugDetails,
 } from "./failure-output.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
 export { formatErrorMessage } from "../infra/errors.js";
@@ -52,7 +54,13 @@ export async function runCommandWithRuntime(
       if (onError) {
         onError(err);
       } else {
-        runtime.error(formatCliOperatorError(err));
+        const secretFailure = shouldShowDebugDetails() ? undefined : readCommandSecretFailure(err);
+        // A failed Gateway request already names the path and the fix for that failure.
+        runtime.error(
+          secretFailure && secretFailure.gateway !== "failed"
+            ? secretFailure.reason
+            : formatCliOperatorError(err),
+        );
         if (!jsonOutput) {
           runtime.exit(1);
         }
