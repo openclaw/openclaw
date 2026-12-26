@@ -35,14 +35,14 @@ export const AGENT_WAIT_DEFAULT_TIMEOUT_MS = 30_000;
 const RESUMED_WAIT_SESSION_TTL_MS = 10 * 60_000;
 const resumedWaitSessions = new Map<string, { session: Readonly<AgentJobSession>; at: number }>();
 
-function keepResumedWaitSession(runId: string, session: Readonly<AgentJobSession> | undefined) {
+function keepEndedYieldSession(runId: string) {
   const at = Date.now();
   for (const [key, entry] of resumedWaitSessions) {
     if (at - entry.at > RESUMED_WAIT_SESSION_TTL_MS) {
       resumedWaitSessions.delete(key);
     }
   }
-  const kept = session ?? resumedWaitSessions.get(runId)?.session;
+  const kept = getAgentJobSession(runId) ?? resumedWaitSessions.get(runId)?.session;
   if (kept) {
     resumedWaitSessions.set(runId, { session: kept, at });
   }
@@ -67,7 +67,8 @@ function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWai
     const startedAt = Date.now();
     const remainingMs = () => Math.max(0, timeoutMs - (Date.now() - startedAt));
     let runId = params.runId;
-    let session = keepResumedWaitSession(params.runId, yielded.session);
+    const ended = keepEndedYieldSession(params.runId);
+    let session = yielded.session ?? ended;
     let checkedAfterEnd = false;
     let finished = false;
     try {
@@ -79,7 +80,7 @@ function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWai
         if (resumed === "timeout") {
           return { session, result: { runId, status: "timeout" as const } };
         }
-        if (!resumed && session && !getAgentJobSession(runId)) {
+        if (!resumed && ended && !getAgentJobSession(runId)) {
           finished = true;
           return { session, result: { runId, status: "ok" as const, yielded: true } };
         }
@@ -108,7 +109,7 @@ function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWai
       if (finished) {
         resumedWaitSessions.delete(params.runId);
       } else {
-        keepResumedWaitSession(params.runId, session);
+        keepEndedYieldSession(params.runId);
       }
     }
   };
