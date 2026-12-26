@@ -148,6 +148,7 @@ test.each([
   async ({ path, count }) => {
     const caps = ["roster-message-bodies-optional", "session-row-deltas"];
     const { ws } = await harness.openClient({ caps });
+    onTestFinished(() => closeSessionRowSocket(ws));
     const projection = expectDefined(getSessionRowProjection(kernel.gatewayRequestContext), "rows");
     const orphaned = path === "orphan sweep";
     const runs: { sessionKey: string; runId: string }[] = [];
@@ -183,10 +184,7 @@ test.each([
     await flushPendingSessionsChangedEvents(kernel.gatewayRequestContext);
     await drainSessionEventPublications(projection);
     const disposeDom = installRosterDom();
-    onTestFinished(async () => {
-      disposeDom();
-      await closeSessionRowSocket(ws);
-    });
+    onTestFinished(disposeDom);
     const { createGatewayHarness, createTestSessionCapability } =
       await import("../../ui/src/lib/sessions/session-capability.test-support.ts");
     const { createTestGatewayClient } = await import("../../ui/src/test-helpers/gateway-client.ts");
