@@ -14,6 +14,7 @@ import {
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
+import { retainGatewayOperatorInvocation } from "../gateway/operator-run-invocation.js";
 import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
@@ -384,12 +385,23 @@ export function captureExecRequesterSource(target: SessionEventTarget | undefine
   );
 }
 
+type Requester = ReturnType<typeof readSessionEventTargetOperatorAuthority>;
+
+/** Returns nothing once the permission has ended. */
+function holdRequester(requester: Requester) {
+  try {
+    return requester?.retain?.();
+  } catch {
+    return undefined;
+  }
+}
+
 export async function captureOwedRequesterTarget(
   to: ChatRef,
   source: unknown,
   context: GatewayRequestContext | undefined,
   assertCurrent: () => void,
-  requester?: ReturnType<typeof readSessionEventTargetOperatorAuthority>,
+  requester?: Requester,
 ): Promise<{ target: SessionEventTarget; release: () => void }> {
   if (!context) {
     throw new GatewayOperatorAccessUnavailableError();
@@ -401,16 +413,35 @@ export async function captureOwedRequesterTarget(
   const restore = scheduled
     ? restoreScheduledAutomationOperator
     : restoreGatewayQueuedOperatorRecovery;
-  const admitted = await restore({
+  const releaseHeld = holdRequester(requester);
+  const checked = await restore({
     agentId: to.agentId,
     context,
-    source,
-    liveAuthority: requester?.retain ? undefined : requester,
+    source: releaseHeld ? { kind: "unavailable", reason: "no-source" } : source,
+    liveAuthority: releaseHeld || !requester?.retain ? requester : undefined,
     assertCurrent,
+  }).catch((error: unknown) => {
+    releaseHeld?.();
+    throw error;
   });
+  let admitted = {
+    ...checked,
+    release: () => {
+      releaseHeld?.();
+      checked.release();
+    },
+  };
   let assertAuthorized = () => {};
   let target: SessionEventTarget;
   try {
+    if (releaseHeld) {
+      const held = retainGatewayOperatorInvocation(admitted, {
+        signal: requester?.signal,
+        assertCurrent() {},
+        assertFenceCurrent: () => requester?.retain?.()(),
+      });
+      admitted = { ...admitted, ...held };
+    }
     target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
       operatorAuthority: admitted.authority,
       assertCurrent: () => {
@@ -615,13 +646,6 @@ async function notifyOnExit(
           }
           const { operatorSource: savedSource } = session;
           const authority = readSessionEventTargetOperatorAuthority(target);
-          const holdRequester = () => {
-            try {
-              return authority?.retain?.();
-            } catch {
-              return undefined;
-            }
-          };
           const neverHadSource = !authority?.retain && isMissingOwedExecRequester(operatorSource);
           const findGateway = () =>
             resolveGatewayContext() ?? getGatewayContextResolver(target)?.();
@@ -645,9 +669,8 @@ async function notifyOnExit(
             admit: savedSource
               ? () => admitRequester(savedSource, () => target.assertCurrent?.())
               : async (share) => {
-                  const release = holdRequester();
-                  if (!authority || release || neverHadSource) {
-                    return { target, release };
+                  if (!authority || neverHadSource) {
+                    return { target };
                   }
                   const requester = await share(authority, () =>
                     admitRequester(operatorSource, undefined, authority),
@@ -656,7 +679,7 @@ async function notifyOnExit(
                 },
             options: eventOptions,
           };
-          const release = holdRequester();
+          const release = holdRequester(authority);
           session.exitNoticeStored = stored;
           beginNotifyOnExit(session);
           const settle = () => {

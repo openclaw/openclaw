@@ -11,6 +11,7 @@ import * as descendants from "../agents/subagents/cancel-descendants.js";
 import { dispatchInboundMessageWithDispatcher } from "../auto-reply/dispatch.js";
 import * as agentExecution from "../auto-reply/reply/agent-runner-execution.js";
 import { getFollowupQueueDepth } from "../auto-reply/reply/queue/enqueue.js";
+import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import {
   createHostIngressFixture,
@@ -57,6 +58,7 @@ import {
   type Fixture,
 } from "./server.participation-access-loss.test-support.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
+import { disconnectGatewayClient } from "./test-helpers.e2e.js";
 
 const { noticeGate, gated, settles } = vi.hoisted(() => {
   const gate = {
@@ -1590,3 +1592,129 @@ it.skipIf(process.platform === "win32").for([
     },
   );
 });
+
+it.skipIf(process.platform === "win32").for([
+  { name: "arrives once", edit: undefined, turns: ["primary"] },
+  { name: "is held back once read-only", edit: "read-only", cause: "revoked" },
+  { name: "runs with a model still allowed", edit: "model", turns: ["fallback"] },
+  { name: "is held back after a late role edit", edit: "waiting", cause: "policy-refused" },
+])(
+  "a command result of a signed-in person who went offline $name",
+  { timeout: 120_000 },
+  async ({ edit, turns = [], cause }, { signal }) => {
+    const fallbackModelId = "still-allowed";
+    await withInvitedGuestGateway(
+      signal,
+      async (fixture) => {
+        const requests: Array<{ model: string; body: string }> = [];
+        const replies = holdReplies(fixture);
+        const reply = fixture.providerReplies.reply!;
+        fixture.providerReplies.reply = (body, response) => {
+          const { input, model } = JSON.parse(body) as { input: unknown[]; model: string };
+          requests.push({ model, body });
+          if (
+            JSON.stringify(input.at(-1)).includes("Start the command") &&
+            !body.includes("Generate a concise session title")
+          ) {
+            writeToolCall(response, "exec", {
+              command: "until [ -e finish ]; do sleep 0.05; done; echo OUTPUT_'OF'_CAROL",
+              background: true,
+            });
+          } else {
+            reply(body.includes("OUTPUT_OF_CAROL") ? "" : body, response);
+          }
+        };
+        const { key: sessionKey, sessionId } = await fixture.invited.request<{
+          key: string;
+          sessionId: string;
+        }>("sessions.create", { agentId: "main" }, { signal });
+        const message = "Start the command.";
+        const { runId } = await fixture.invited.request<{ runId: string }>(
+          "chat.send",
+          { sessionKey, message, idempotencyKey: message },
+          { signal },
+        );
+        await vi.waitFor(
+          async () =>
+            expect(
+              await fixture.invited.request("agent.wait", { runId, timeoutMs: 1_000 }),
+            ).toMatchObject({ status: "ok" }),
+          { timeout: 30_000 },
+        );
+        const [command] = listRunningSessions();
+        assert.isDefined(command?.cwd);
+        await disconnectGatewayClient(fixture.invited);
+
+        const editRole = async (creator: object) => {
+          const { hash } = await fixture.sender.request<{ hash: string }>("config.get", {});
+          await fixture.sender.request("config.patch", {
+            baseHash: hash,
+            raw: JSON.stringify({ gateway: { roles: { definitions: { creator } } } }),
+            replacePaths: ["gateway.roles.definitions.creator.scopes"],
+          });
+        };
+        const readOnly = { scopes: ["operator.read"] };
+        using enqueued = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
+        if (edit === "model") {
+          await editRole({
+            modelPolicy: { allow: [`${fixture.model.providerId}/${fallbackModelId}`] },
+          });
+        } else if (edit === "read-only") {
+          await editRole(readOnly);
+        } else if (edit === "waiting") {
+          await startHeld(fixture, signal, "sender", sessionKey, "hold-chat");
+          await vi.waitFor(() => expect(replies.held("hold-chat")).toBe(true), {
+            timeout: 20_000,
+          });
+        }
+        writeFileSync(path.join(command.cwd, "finish"), "");
+        if (edit === "waiting") {
+          await vi.waitFor(() => expect(enqueued).toHaveBeenCalledOnce(), { timeout: 20_000 });
+          await editRole(readOnly);
+          replies.release("hold-chat");
+        }
+        const results = async () =>
+          (
+            await listSessionPendingInputs({
+              agentId: "main",
+              sessionKey,
+              sessionId,
+              storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+            })
+          ).items.map(({ state, endCause }) => ({ state, endCause }));
+        await vi.waitFor(
+          async () => {
+            expect(listRunningSessions()).toEqual([]);
+            expect(enqueued.mock.calls.length + (await results()).length).toBeGreaterThan(0);
+            expect((await results()).filter(({ state }) => state !== "cancelled")).toEqual([]);
+            await Promise.all(enqueued.mock.results.map(({ value }) => value.settled));
+          },
+          { timeout: 30_000 },
+        );
+        expect({
+          turns: requests
+            .filter(
+              ({ body }) =>
+                body.includes("OUTPUT_OF_CAROL") &&
+                !body.includes("Generate a concise session title"),
+            )
+            .map(({ model }) => (model === fallbackModelId ? "fallback" : "primary")),
+          results: await results(),
+        }).toEqual({
+          turns,
+          results: cause ? [{ state: "cancelled", endCause: cause }] : [],
+        });
+      },
+      {
+        carolRole: "creator",
+        fallbackModelId,
+        invitedScopes: ["operator.read", "operator.write"],
+        tools: {
+          profile: "minimal",
+          alsoAllow: ["exec", "process"],
+          exec: { host: "gateway", security: "full", ask: "off" },
+        },
+      },
+    );
+  },
+);
