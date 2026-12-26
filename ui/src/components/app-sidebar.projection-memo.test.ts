@@ -1125,6 +1125,14 @@ describe("sidebar projection memo", () => {
     }
   });
 
+  it("keeps the cached page size when the route settles on an off-page chat after a first draw", async () => {
+    const { sidebar, keys, shown } = await restoreClosedSection("category:Alpha");
+    expect(shown()).toEqual(keys.slice(0, 15));
+
+    await update(sidebar, { activeRouteId: "chat", sessionKey: keys[19]! });
+    expect(shown()).toEqual([...keys.slice(0, 14), keys[19]]);
+  });
+
   it.each([19, 0])(
     "keeps a visited off-page chat and its neighbors when live rows arrive (then open: %s)",
     async (selected) => {

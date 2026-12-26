@@ -595,10 +595,16 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     const routed = saved.visibleRows.find(
       (row) => row.key === route.activeKey || sidebarRouteBelow(row, route),
     );
-    const previous =
-      this.displayedSnapshotPage?.page === page ? this.displayedSnapshotPage.displayed : undefined;
+    if (this.displayedSnapshotPage?.page !== page) {
+      this.displayedSnapshotPage = undefined;
+    }
+    const previous = this.displayedSnapshotPage?.displayed;
+    if (!routed) {
+      // Startup draws once before the route is known; that draw must not widen the page.
+      return previous ?? page;
+    }
     let displayed = previous ?? page;
-    if (routed && !displayed.visibleRows.includes(routed)) {
+    if (!displayed.visibleRows.includes(routed)) {
       const required = new Set([...(previous?.visibleRows ?? []), routed]);
       displayed = pageSnapshotNavigation(saved, collapsed, currentLimit, required);
     }
