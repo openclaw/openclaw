@@ -12,6 +12,7 @@ import {
   waitForControlUiGatewayReconnecting,
 } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { FAKE_MEDIA_LAUNCH_OPTIONS } from "./browser-talk-start-stop.fixtures.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { connectChatGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import {
@@ -29,9 +30,7 @@ let releasePath: string;
 const suite = createControlUiE2eSuite({
   name: "Control UI composer dictation recovery",
   startServerBeforeBrowser: true,
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
   resources: {
     async run(signal) {
       gateway = await connectChatGateway(instance, signal);
