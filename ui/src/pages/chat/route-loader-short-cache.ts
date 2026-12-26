@@ -19,6 +19,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { peekPrewarmedChatSnapshot } from "./chat-snapshot-prewarm.ts";
 import type { SessionRouteContext as ApplicationContext } from "./route-loader-context.ts";
+import type { ChatSessionSnapshot } from "./session-message-cache.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 
 export function sessionKeyUuid(sessionKey: string): string | null {
@@ -26,21 +27,39 @@ export function sessionKeyUuid(sessionKey: string): string | null {
   return uuid ? uuid.toLowerCase().replaceAll("-", "") : null;
 }
 
-export async function findSnapshotSessionReference(
-  context: ApplicationContext,
-  target: Extract<SessionPathTarget, { kind: "short" }>,
-): Promise<{ key: string; agentId: string } | undefined> {
+function fullSessionId(target: Extract<SessionPathTarget, { kind: "short" }>): string | null {
   const reference =
     target.shortId.length === 32
       ? target.shortId
-      : (parseAgentSessionKey(target.literalSessionKey)?.rest ?? target.shortId);
-  const uuid = reference.toLowerCase().replaceAll("-", "");
+      : (parseAgentSessionKey(target.literalSessionKey)?.rest ?? "");
+  const id = reference.toLowerCase().replaceAll("-", "");
+  return /^[0-9a-f]{32}$/u.test(id) ? id : null;
+}
+
+export function linkNamesSession(
+  target: Extract<SessionPathTarget, { kind: "short" }>,
+  sessionKey: string,
+): boolean {
+  const id = fullSessionId(target);
+  return id !== null && sessionKeyUuid(sessionKey) === id;
+}
+
+export async function findSnapshotSessionReference(
+  context: ApplicationContext,
+  target: Extract<SessionPathTarget, { kind: "short" }>,
+): Promise<
+  { key: string; agentId: string; cacheKey: string; snapshot: ChatSessionSnapshot } | undefined
+> {
+  const reference = fullSessionId(target) ?? target.shortId;
   const entry = peekPrewarmedChatSnapshot();
-  if (!/^[0-9a-f]{32}$/u.test(uuid) || !entry) {
+  if (!entry) {
     return undefined;
   }
   const key = entry.cacheKey.slice(entry.cacheKey.indexOf("\u0000") + 1);
-  if (sessionKeyUuid(key) !== uuid || parseAgentSessionKey(key)?.agentId !== target.agentId) {
+  if (
+    !sessionKeyUuid(key)?.startsWith(reference) ||
+    parseAgentSessionKey(key)?.agentId !== target.agentId
+  ) {
     return undefined;
   }
   const scopeKey = () =>
@@ -62,7 +81,7 @@ export async function findSnapshotSessionReference(
   return admitted &&
     scopeKey() === entry.cacheKey &&
     context.gateway.connectionRevision === revision
-    ? { key, agentId: target.agentId }
+    ? { key, agentId: target.agentId, cacheKey: entry.cacheKey, snapshot: admitted }
     : undefined;
 }
 

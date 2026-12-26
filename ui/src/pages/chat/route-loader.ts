@@ -37,6 +37,7 @@ import {
   findCachedShortSession,
   findLocalSessionReference,
   findSnapshotSessionReference,
+  linkNamesSession,
 } from "./route-loader-short-cache.ts";
 import {
   resolveShortSessionReference,
@@ -462,6 +463,15 @@ export async function loadChatRoute(
   if (!localRow && !preferenceDerived && !revalidation) {
     const snapshot = await findSnapshotSessionReference(context, target);
     signal.throwIfAborted();
+    if (snapshot && !linkNamesSession(target, snapshot.key)) {
+      return {
+        kind: "preview",
+        sessionKey: snapshot.key,
+        cacheKey: snapshot.cacheKey,
+        snapshot: snapshot.snapshot,
+        face,
+      };
+    }
     if (snapshot) {
       return {
         kind: "session",
@@ -579,7 +589,13 @@ export async function loadSessionPage(
     location,
     face,
     signal,
-    cause === "revalidate" && data?.kind === "session" ? data : undefined,
+    cause !== "revalidate"
+      ? undefined
+      : data?.kind === "session"
+        ? data
+        : data?.kind === "preview"
+          ? {}
+          : undefined,
   );
   if ("kind" in result && result.kind === "session") {
     const creation = context.chatSubmissions.creationFor(result.sessionKey);
@@ -607,6 +623,10 @@ export async function verifyChatSessionRoute(
     return;
   }
   if (verifySession && data?.kind === "unavailable-home") {
+    await revalidate();
+    return;
+  }
+  if (data?.kind === "preview") {
     await revalidate();
     return;
   }

@@ -312,7 +312,7 @@ export class ShellNavigationOwner {
           return;
         }
       }
-      if (!pendingDiffers) {
+      if (!pendingDiffers && !routeState.committedPreview) {
         const committedSessionDeleted =
           committedSessionKey !== undefined &&
           routeContext.sessions.deletionState(committedSessionKey);

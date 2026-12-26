@@ -40,7 +40,11 @@ export async function loadFocusDashboard(
   };
   try {
     const { loadChatRoute } = await import("../pages/chat/route-loader.ts");
-    const result = await loadChatRoute(context, target.route, "dashboard", signal);
+    const loaded = await loadChatRoute(context, target.route, "dashboard", signal);
+    const result =
+      !isRouteNotFound(loaded) && loaded.kind === "preview"
+        ? await loadChatRoute(context, target.route, "dashboard", signal, {})
+        : loaded;
     if (signal.aborted) {
       return { kind: "loading" };
     }
@@ -50,6 +54,9 @@ export async function loadFocusDashboard(
       result.kind === "unavailable-home"
     ) {
       return { kind: "not-found" };
+    }
+    if (result.kind === "preview") {
+      return { kind: "loading" };
     }
     if (result.kind === "route-error") {
       return { kind: "error", message: result.message };
