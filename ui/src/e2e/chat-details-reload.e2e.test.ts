@@ -21,6 +21,107 @@ import { sessionsListResponse } from "./session-management.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Details progress warm reload" });
 suite.define(() => {
+  it("marks the saved progress card offline after a Gateway disconnect", async () => {
+    await suite.withPage(
+      { viewport: { width: 1600, height: 900 }, locale: "en-US", reducedMotion: "reduce" },
+      async ({ page }) => {
+        const fixture = createControlUiTeamScaleFixture({
+          baseUrl: suite.server.baseUrl,
+          transcriptMessages: 15,
+          paneChromeFacts: true,
+          detailsSessionFacts: true,
+          detailsSubagentActivity: 1,
+          liveRun: true,
+        });
+        const sessionKey = fixture.selectedSessionKey;
+        const selected = fixture.scenario.sessions!.find((row) => row.key === sessionKey)!;
+        Object.assign(selected, {
+          startedAt: Date.now() - 1_000,
+          status: "running",
+          hasActiveRun: true,
+        });
+        await page.addInitScript(
+          ({ key, settings }) => {
+            for (const [name, value] of Object.entries(settings.sidebarPrefs)) {
+              localStorage.setItem(name, value);
+            }
+            localStorage.setItem(key, JSON.stringify(settings));
+          },
+          {
+            key: controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+            settings: {
+              sessionKey,
+              sidebarPrefs: fixture.paneChromeSettings,
+              sidebarSessionLayouts: {
+                [sessionKey]: dashboardLayout("side-panel-column", "dashboard", false),
+              },
+            },
+          },
+        );
+        const gateway = await installMockGateway(page, fixture.scenario, {
+          requestHandlers: {
+            "cron.list": (params) => fixture.listCronJobs(isRecord(params) ? params : {}),
+          },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const details = await openChatDetails(page);
+        const progress = details.locator('[data-progress-card-placement="details"]');
+        await progress.getByText("Synthetic project verification is in progress.").waitFor();
+        await expect
+          .poll(() => progress.locator(".session-run-spinner").count())
+          .toBeGreaterThan(0);
+        await page.waitForFunction((targetKey) => {
+          const pane = document.querySelector(".chat-pane-cache__pane--active");
+          const cache = pane && Reflect.get(pane, "state")?.chatMessagesBySession;
+          return Boolean(
+            cache &&
+            [...cache].find(([key]) => key.endsWith(`\u0000${targetKey}`))?.[1].snapshot?.details
+              ?.progress,
+          );
+        }, sessionKey);
+        await gateway.setOnline(false);
+        await page.waitForFunction(
+          () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
+        );
+        const frame = await takeControlUiScreenshotFrame(page, details, [progress], {
+          animations: "disabled",
+        });
+        await writeFile(path.join(suite.artifactDir, "offline-progress.png"), frame.png);
+        await expect.poll(() => progress.textContent()).toContain("Not connected to the Gateway");
+        expect(await progress.locator(".session-run-spinner").count()).toBe(0);
+        expect(await progress.textContent()).toContain("Validate cold-load rendering");
+        await gateway.setOnline(true);
+        await page.waitForFunction(
+          () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
+        );
+        await expect
+          .poll(() => progress.locator(".session-run-spinner").count())
+          .toBeGreaterThan(0);
+        await page.evaluate(() => {
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "hidden",
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        try {
+          await gateway.setOnline(false);
+          await page.waitForFunction(
+            () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
+          );
+          expect(await progress.textContent()).not.toContain("Not connected to the Gateway");
+          expect(await progress.locator(".session-run-spinner").count()).toBeGreaterThan(0);
+        } finally {
+          await gateway.setOnline(true);
+          await page.evaluate(() => {
+            Reflect.deleteProperty(document, "visibilityState");
+            document.dispatchEvent(new Event("visibilitychange"));
+          });
+        }
+      },
+    );
+  });
+
   it("discovers a running process before opening Details without mounting another reader", async () => {
     await suite.withPage({ viewport: { width: 1120, height: 900 } }, async ({ page }) => {
       const sessionKey = "agent:main:details-process-discovery";

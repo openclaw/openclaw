@@ -62,7 +62,13 @@ export function ChatDetailsProgress(props: Props) {
     props.props?.connected &&
     !props.props.progressCardInitialLoading &&
     (hasLoadedDetailsSubagents(props.props) || props.props.subagentSessionsUnavailable);
-  const presentation = () => (!liveReady() && cached()) || live();
+  const presentation = () => {
+    const value = (!liveReady() && cached()) || live();
+    const phase = props.props?.gatewayPhase;
+    return value && (phase === "reconnecting" || phase === "offline")
+      ? { ...value, runtime: { ...value.runtime, connected: false } }
+      : value;
+  };
   const receipt = createMemo(() => {
     const progress = props.desktop && liveReady() ? live() : undefined;
     const write = progress && props.props?.onDetailsSnapshot;
