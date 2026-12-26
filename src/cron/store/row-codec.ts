@@ -196,15 +196,16 @@ export function readJobWithSavedLogin(
         ? { ...config, ownerTransferPending }
         : config,
   }));
-  const operatorScript = isRecord(stored.payload) && stored.payload.kind === "operatorScript";
-  return (job && {
-    ...job,
-    ...(operatorScript ? { requiresOperatorSource: true } : {}),
-    ...(stored.streamSandbox ? { streamSandbox: stored.streamSandbox } : {}),
-  }) as CronStoredJob | null;
+  const { payload, streamSandbox } = stored;
+  const requiresOperatorSource = isRecord(payload) && payload.kind === "operatorScript";
+  const markers = { ...(requiresOperatorSource && { requiresOperatorSource }), ...(streamSandbox ? { streamSandbox } : {}) };
+  return job && { ...job, ...markers };
 }
 
-export function resolveRowGrantDefinitionRevision(row: CronJobRow, job: CronStoredJob): string {
+export function resolveRowGrantDefinitionRevision(
+  row: Parameters<typeof readJobWithSavedLogin>[0],
+  job: CronStoredJob,
+): string {
   return readJobWithSavedLogin(row)
     ? hashStoredGrantDefinition(JSON.parse(row.job_json))
     : resolveCronJobGrantDefinitionRevision(job);
