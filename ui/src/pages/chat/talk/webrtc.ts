@@ -1,13 +1,12 @@
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
-import { VOICE_TRANSCRIPT_QUEUE_POLICY } from "../../../../../src/talk/voice-transcript.js";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { RealtimeTalkMediaStreamMeter } from "./audio.ts";
 import { RealtimeTalkCameraOwner } from "./camera-owner.ts";
+import { boundRealtimeConversationText } from "./conversation-text.ts";
 import {
   type RealtimeTalkWebRtcSdpSessionResult,
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
@@ -38,13 +37,24 @@ import {
 
 const MAX_REALTIME_TOOL_ARGUMENT_BYTES = 256_000;
 const MAX_COMPLETED_TOOL_CALL_IDS = 1_024;
-const MAX_DELEGATION_DELIVERIES = 1_024;
+const MAX_TRACKED_REALTIME_TURNS = 1_024;
 const utf8Encoder = new TextEncoder();
 
+type RetiredAssistantTurn = { delegationItemId?: string; saved: boolean };
 type DelegationDelivery = {
   delivery?: RealtimeTalkConsultDelivery;
-  retired?: { turnId?: string; saved: boolean };
+  retired?: RetiredAssistantTurn;
 } | null;
+
+function rememberTurn<T>(entries: Map<string, T>, id: string, value: T): void {
+  entries.set(id, value);
+  if (entries.size > MAX_TRACKED_REALTIME_TURNS) {
+    for (const oldest of entries.keys()) {
+      entries.delete(oldest);
+      break;
+    }
+  }
+}
 
 function readConsultDelivery(
   delivery: Record<string, unknown> | undefined,
@@ -67,6 +77,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private responseState: "idle" | "requested" | "active" = "idle";
   private responseCreatePending = false;
   private readonly delegationDeliveries = new Map<string, DelegationDelivery>();
+  private readonly retiredAssistantTurns = new Map<string, RetiredAssistantTurn>();
   private stopDelegationEvents?: () => void;
   private pendingDelegationDeliveryId?: string;
   private interruptedReadback = false;
@@ -275,6 +286,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.stopDelegationEvents?.();
       this.stopDelegationEvents = undefined;
       this.delegationDeliveries.clear();
+      this.retiredAssistantTurns.clear();
       this.pendingDelegationDeliveryId = undefined;
       this.interruptedReadback = false;
       this.assistantTurn = undefined;
@@ -376,6 +388,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       }
       case "turn.created":
         if (event.turn?.role === "assistant" && event.turn.id) {
+          if (this.retiredAssistantTurns.has(event.turn.id)) {
+            return;
+          }
           if (this.assistantTurn?.id && this.assistantTurn.id !== event.turn.id) {
             this.finishAssistantTurn();
             if (this.closed) {
@@ -396,13 +411,11 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           // A matching turn can finish without a transcript. Close its live
           // caption just as for an explicit empty snapshot.
           const transcript = event.turn?.transcript;
-          const text = typeof transcript === "string" ? transcript : active ? "" : undefined;
-          if (
-            role === "assistant" &&
-            turnId &&
-            turnId !== active?.id &&
-            this.finishRetiredReadback(turnId, text)
-          ) {
+          let text = typeof transcript === "string" ? transcript : active ? "" : undefined;
+          if (role === "assistant" && text) {
+            text = boundRealtimeConversationText(text);
+          }
+          if (role === "assistant" && turnId && this.finishRetiredAssistantTurn(turnId, text)) {
             return;
           }
           const pending = role === "assistant" && !active && this.pendingDelegationDeliveryId;
@@ -572,11 +585,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       if (textMode) {
         this.observeAssistantTurn(final ? itemId : undefined);
         const active = this.assistantTurn;
-        if (!final && active?.delegationId) {
-          active.streamed = truncateUtf16Safe(
-            (active.streamed ?? "") + text,
-            VOICE_TRANSCRIPT_QUEUE_POLICY.maxEntryChars,
-          );
+        if (!final && active) {
+          active.streamed = boundRealtimeConversationText((active.streamed ?? "") + text);
         }
       }
       const delegationId =
@@ -652,7 +662,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     if (typeof event.itemId === "string" && event.itemId && delivery) {
       const previous = this.delegationDeliveries.get(event.itemId);
       if (previous === undefined) {
-        this.setDelegationDelivery(event.itemId, { delivery });
+        rememberTurn(this.delegationDeliveries, event.itemId, { delivery });
       } else if (previous && !previous.delivery) {
         previous.delivery = delivery;
         if (previous.retired?.saved) {
@@ -679,47 +689,53 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   }
 
   private finishAssistantTurn(text?: string, turnId = this.assistantTurn?.id): void {
-    // An interruption can retire a readback before turn.done. Settle the
-    // words we heard while the original delegation still owns this turn.
-    const completed = text?.trim() ? text : (this.assistantTurn?.streamed ?? text);
+    // A new turn can start before turn.done. Settle the words we heard
+    // only when the old turn was identified or owned by a delegation.
+    const active = this.assistantTurn;
+    const buffered = active?.id || active?.delegationId ? active.streamed : undefined;
+    const completed = text?.trim() ? text : (buffered ?? text);
     this.emitTranscript("assistant", completed, true, turnId, "snapshot");
-    const id = this.assistantTurn?.delegationId;
-    if (id) {
-      this.setDelegationDelivery(id, {
-        delivery: this.delegationDeliveries.get(id)?.delivery,
-        retired: { turnId, saved: Boolean(completed?.trim()) },
+    const delegationItemId = this.assistantTurn?.delegationId;
+    const retired = { delegationItemId, saved: Boolean(completed?.trim()) };
+    if (turnId) {
+      rememberTurn(this.retiredAssistantTurns, turnId, retired);
+    }
+    if (delegationItemId) {
+      rememberTurn(this.delegationDeliveries, delegationItemId, {
+        delivery: this.delegationDeliveries.get(delegationItemId)?.delivery,
+        retired,
       });
     }
     this.assistantTurn = undefined;
   }
 
-  private finishRetiredReadback(turnId: string, text?: string): boolean {
-    for (const [delegationItemId, item] of this.delegationDeliveries) {
-      if (item?.retired?.turnId !== turnId) {
-        continue;
-      }
-      // The interruption already saved what was spoken. Only a turn that
-      // streamed no words can still need a write, under its own delegation.
-      if (!item.retired.saved && text?.trim()) {
-        item.retired.saved = true;
-        this.ctx.callbacks.onTranscript?.({
-          role: "assistant",
-          text,
-          final: true,
-          textMode: "standalone",
-          delegationItemId,
-          consultDelivery: item.delivery,
-        });
-      }
-      return true;
+  private finishRetiredAssistantTurn(turnId: string, text?: string): boolean {
+    const turn = this.retiredAssistantTurns.get(turnId);
+    if (!turn) {
+      return false;
     }
-    return false;
+    // Only a turn that streamed no words can still need a write.
+    if (!turn.saved && text?.trim()) {
+      turn.saved = true;
+      const { delegationItemId } = turn;
+      this.ctx.callbacks.onTranscript?.({
+        role: "assistant",
+        text,
+        final: true,
+        textMode: "standalone",
+        delegationItemId,
+        consultDelivery: delegationItemId
+          ? this.delegationDeliveries.get(delegationItemId)?.delivery
+          : undefined,
+      });
+    }
+    return true;
   }
 
   private replacePendingDelegationDelivery(nextId?: string): void {
     const pending = this.pendingDelegationDeliveryId;
     if (pending && pending !== nextId) {
-      this.setDelegationDelivery(pending, null);
+      rememberTurn(this.delegationDeliveries, pending, null);
     }
     this.pendingDelegationDeliveryId = nextId;
     // User speech interrupts any readback. A new delegation alone can
@@ -728,16 +744,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       // Named late finals are resolved by the retired turn ID.
       this.interruptedReadback = !this.assistantTurn.id;
       this.finishAssistantTurn();
-    }
-  }
-
-  private setDelegationDelivery(delegationId: string, delivery: DelegationDelivery): void {
-    this.delegationDeliveries.set(delegationId, delivery);
-    if (this.delegationDeliveries.size > MAX_DELEGATION_DELIVERIES) {
-      for (const oldest of this.delegationDeliveries.keys()) {
-        this.delegationDeliveries.delete(oldest);
-        break;
-      }
     }
   }
 

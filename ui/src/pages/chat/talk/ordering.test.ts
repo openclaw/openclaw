@@ -558,6 +558,69 @@ describe("browser Talk provider item ordering", () => {
     },
   );
 
+  it.each(["user", "assistant"])(
+    "keeps the visible tail when interrupted by the next %s turn",
+    async (role) => {
+      const readback = role === "user";
+      const call = readback
+        ? (await startHoursReadback()).call
+        : await start(undefined, "gpt-live-test");
+      emit(call.peer, { type: "turn.created", turn: { id: "long", role: "assistant" } });
+      for (const text of ["a".repeat(8_000), " 🚀", " Sunday."]) {
+        emit(call.peer, { type: "output_transcript.added", item: { text } });
+      }
+      const live = call.texts()[0];
+      expect(live).toContain("\n…\n");
+      expect(live).toMatch(/🚀 Sunday\.$/);
+      emit(call.peer, { type: "turn.created", turn: { id: "next", role } });
+      await call.session.stop();
+      expect(call.saved()).toEqual([live]);
+      expect(call.texts()).toEqual([live]);
+    },
+  );
+
+  it.each(["", "  ", undefined])(
+    "saves a named acknowledgement with a blank final (%j)",
+    async (transcript) => {
+      const call = await start(undefined, "gpt-live-test");
+      const turn = { id: "ack", role: "assistant" };
+      emit(call.peer, { type: "turn.created", turn });
+      emit(call.peer, { type: "output_transcript.added", item: { text: "Let me check." } });
+      emit(call.peer, { type: "turn.done", turn: { ...turn, transcript } });
+      await call.session.stop();
+      expect(call.saved()).toEqual(["Let me check."]);
+      expect(call.entryStates()).toMatchObject([{ text: "Let me check.", isStreaming: false }]);
+    },
+  );
+
+  it("closes a spoken acknowledgement before the next named readback", async () => {
+    const call = await start(undefined, "gpt-live-test");
+    const ack = { id: "ack", role: "assistant" };
+    const forecast = { id: "forecast", role: "assistant" };
+    emit(call.peer, { type: "turn.created", turn: ack });
+    emit(call.peer, { type: "output_transcript.added", item: { text: "Let me " } });
+    emit(call.peer, { type: "output_transcript.added", item: { text: "check" } });
+    const firstId = call.entryStates()[0]?.id;
+    emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
+    emit(call.peer, { type: "turn.created", turn: forecast });
+    emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+    expect(call.entryStates()).toMatchObject([
+      { id: firstId, text: "Let me check", isStreaming: false },
+      { text: "Sunny", isStreaming: true },
+    ]);
+    const late = { type: "turn.done", turn: { ...ack, transcript: "Let me check." } };
+    emit(call.peer, late);
+    emit(call.peer, { type: "output_transcript.added", item: { text: " today." } });
+    expect(call.texts()).toEqual(["Let me check", "Sunny today."]);
+    emit(call.peer, { type: "turn.done", turn: { ...forecast, transcript: "Sunny today." } });
+    emit(call.peer, late);
+    await call.session.stop();
+    expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+      ["Let me check", undefined],
+      ["Sunny today.", "weather"],
+    ]);
+  });
+
   it("settles a retired readback only once without disturbing the next turn", async () => {
     const { call, itemId } = await startHoursReadback();
     const speak = (id: string, text: string) => {
@@ -591,6 +654,21 @@ describe("browser Talk provider item ordering", () => {
       ["Two.", undefined],
       ["Clear.", "travel"],
     ]);
+  });
+
+  it("saves the visible tail of a late final that supplied the first words", async () => {
+    const { call } = await startHoursReadback();
+    const turn = { id: "hours", role: "assistant" };
+    emit(call.peer, { type: "turn.created", turn });
+    emit(call.peer, { type: "turn.created", turn: { id: "forecast", role: "assistant" } });
+    emit(call.peer, {
+      type: "turn.done",
+      turn: { ...turn, transcript: "a".repeat(8_000) + " Sunday." },
+    });
+    await call.session.stop();
+    expect(call.texts()[0]).toMatch(/Sunday\.$/);
+    expect(String(call.saved()[0]).slice(-7)).toBe("Sunday.");
+    expect(call.saved()).toEqual(call.texts());
   });
 
   it("saves the first words of a retired readback through its original delivery", async () => {
