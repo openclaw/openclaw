@@ -556,11 +556,15 @@ describe("telegram doctor", () => {
     },
   );
 
-  it.each([[["@publicgroup", "@testuser"]], ["@publicgroup"]])(
-    "keeps and names a username that is a group: %j",
-    async (allowFrom) => {
+  it.each([
+    [["@publicgroup", "@testuser"], "-1001234567890"],
+    ["@publicgroup", "-1001234567890"],
+    ["@publicgroup", null],
+  ])(
+    "keeps and names a username that is not a person: %j resolves to %s",
+    async (allowFrom, id) => {
       lookupTelegramChatIdMock.mockImplementation(async ({ chatId }) =>
-        chatId === "@publicgroup" ? "-1001234567890" : "111",
+        chatId === "@publicgroup" ? id : "111",
       );
       const { config, warnings } = await repairConfig(
         telegramConfig({ botToken: "123:abc", allowFrom }) as unknown as OpenClawConfig,

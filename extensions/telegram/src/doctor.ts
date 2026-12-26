@@ -511,9 +511,9 @@ async function maybeRepairTelegramAllowFromUsernames(
       if (normalized !== "*" && !isNumericTelegramSenderUserId(normalized)) {
         const id = isTelegramGroupReference(entry) ? null : await resolveUserId(normalized);
         const resolved = id && isNumericTelegramSenderUserId(id) ? id : null;
-        if (id && !resolved) {
+        if (!resolved && !isTelegramGroupReference(entry)) {
           warnings.push(
-            `- ${sanitizeForLog(pathLabel)}: left ${sanitizeForLog(String(entry))} unchanged; it is a group or channel, not a person. Use a numeric user ID.`,
+            `- ${sanitizeForLog(pathLabel)}: left ${sanitizeForLog(String(entry))} unchanged; Telegram didn't match it to a person. Use a numeric user ID.`,
           );
         }
         output = resolved || (normalizeOptionalString(String(entry)) ?? "");
