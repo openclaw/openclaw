@@ -170,6 +170,10 @@ export function bindsClaudeThinkingPrefix(ref: ClaudeModelRef): boolean {
   return id !== undefined && !CLAUDE_UNBOUND_THINKING.test(id);
 }
 
+export function usesClaudeRequestContract(ref: ClaudeModelRef): boolean {
+  return resolveClaudeContractId(ref) !== undefined;
+}
+
 export function usesClaude5RequestContract(ref: ClaudeModelRef): boolean {
   const id = resolveClaudeContractId(ref);
   return id !== undefined && !CLAUDE_BEFORE_5_CONTRACT.test(id);

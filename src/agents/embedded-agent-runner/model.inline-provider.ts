@@ -4,6 +4,7 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { MODEL_APIS } from "../../config/model-config-vocabulary.js";
 import { resolveMergedModelProviderModels } from "../../config/model-provider-config.js";
 import {
+  authoredModelDefinition,
   hasDefaultedReasoning,
   projectModelThinkingDefaults,
 } from "../../config/model-provider-rows.js";
@@ -33,6 +34,7 @@ export type InlineModelEntry = Omit<ModelDefinitionConfig, "api" | "contextWindo
   baseUrl?: string;
   headers?: Record<string, string>;
   reasoningSource?: "default";
+  maxTokensSource?: ProviderRuntimeModel["maxTokensSource"];
 };
 
 export type InlineProviderConfig = {
@@ -154,6 +156,10 @@ export function buildInlineProviderModels(
               ...configuredRow,
               ...(hasDefaultedReasoning(model) ? { reasoningSource: "default" as const } : {}),
               ...(maxTokens !== undefined ? { maxTokens } : {}),
+              ...(authoredModelDefinition(model).maxTokens !== undefined ||
+              entry.maxTokens !== undefined
+                ? { maxTokensSource: "configured" as const }
+                : {}),
               ...(normalizeProviderId(trimmed) === "omlx" && input === undefined
                 ? {}
                 : {

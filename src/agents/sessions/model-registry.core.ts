@@ -416,7 +416,10 @@ export class ModelRegistry {
             ...model,
             api: model.api ?? saved?.api ?? configured.api,
             baseUrl: model.baseUrl ?? saved?.baseUrl ?? configured.baseUrl,
-            maxTokensSource: "configured",
+            maxTokensSource: sourceFields.get(JSON.stringify([providerId, model.id.trim()]))
+              ?.maxTokensOmitted
+              ? undefined
+              : "configured",
             headers: sanitizeModelHeaders(model.headers),
           };
         }),

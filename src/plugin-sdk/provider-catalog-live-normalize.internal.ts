@@ -12,6 +12,7 @@ import {
   modelTransportRoutesMatch,
   modelTransportRoutesPhysicallyMatch,
 } from "../agents/model-compat-catalog.js";
+import { authoredModelDefinition, recordModelDefaults } from "../config/model-provider-rows.js";
 import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import { asBoolean } from "../utils/boolean.js";
 import { readParsedField } from "../utils/string-readers.js";
@@ -706,10 +707,11 @@ function buildOpenAICompatibleLiveModel(
             };
           })()
         : exact;
+    const sourced = recordModelDefaults(authoredModelDefinition(exact), classified);
     if (metadataPolicy !== "configured") {
-      return classified;
+      return sourced;
     }
-    configured = classified;
+    configured = sourced;
   }
   if (
     !exact &&
@@ -808,11 +810,14 @@ function buildOpenAICompatibleLiveModel(
       (metadataPolicy === "account" ? Math.min(maxTokens, contextWindow) : maxTokens),
   };
   if (configured) {
-    return { ...configured, ...discovered };
+    return recordModelDefaults(authoredModelDefinition(configured), {
+      ...configured,
+      ...discovered,
+    });
   }
 
   const { inference: _exactInference, ...exactWithoutInference } = exact ?? {};
-  return {
+  const result = {
     ...exactWithoutInference,
     ...(reasoning && defaults
       ? { compat: defaults.compat, thinkingLevelMap: defaults.thinkingLevelMap }
@@ -833,6 +838,10 @@ function buildOpenAICompatibleLiveModel(
       : {}),
     ...(template?.thinkingLevelMap ? { thinkingLevelMap: template.thinkingLevelMap } : {}),
   };
+  return recordModelDefaults(
+    { ...record, id, maxTokens: readLiveModelMaxTokens(record) ?? fallback.maxTokens },
+    result,
+  );
 }
 
 export function buildOpenAICompatibleLiveModels(
@@ -891,13 +900,16 @@ export function buildOpenAICompatibleLiveModels(
     const routeAllowsAudio = (model.api ?? fallback.api) !== "anthropic-messages";
     const currentInput = Array.isArray(model.input) ? model.input : undefined;
     if (!decision && model.inference?.audioInput !== false) {
-      reconciled.set(id, {
-        ...model,
-        ...(currentInput !== undefined
-          ? { input: applyAudioInputModality(currentInput, false, true) }
-          : {}),
-        inference: { ...model.inference, chat: true, audioInput: false },
-      });
+      reconciled.set(
+        id,
+        recordModelDefaults(authoredModelDefinition(model), {
+          ...model,
+          ...(currentInput !== undefined
+            ? { input: applyAudioInputModality(currentInput, false, true) }
+            : {}),
+          inference: { ...model.inference, chat: true, audioInput: false },
+        }),
+      );
     } else if (
       decision &&
       routeAllowsAudio &&
@@ -908,11 +920,14 @@ export function buildOpenAICompatibleLiveModels(
         clearDenial: true,
       });
       const { inference: _existingInference, ...modelWithoutInference } = model;
-      reconciled.set(id, {
-        ...modelWithoutInference,
-        input: applyAudioInputModality(currentInput ?? ["text"], true),
-        ...(nextInference ? { inference: nextInference } : {}),
-      });
+      reconciled.set(
+        id,
+        recordModelDefaults(authoredModelDefinition(model), {
+          ...modelWithoutInference,
+          input: applyAudioInputModality(currentInput ?? ["text"], true),
+          ...(nextInference ? { inference: nextInference } : {}),
+        }),
+      );
     } else {
       reconciled.set(id, model);
     }
