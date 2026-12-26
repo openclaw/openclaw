@@ -210,7 +210,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         if (props.cards.some((card) => card.configKeys.length > 0 || card.profiles.length > 0)) {
           return "saved";
         }
-        if (props.initialConfigPending) {
+        if (props.initialConfigPending && props.cards.length === 0) {
           return previous ?? "pending";
         }
       }

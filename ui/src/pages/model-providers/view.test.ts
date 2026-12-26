@@ -32,6 +32,25 @@ function selectSegment(group: Element, value: string) {
 }
 
 describe("renderModelProviders", () => {
+  it("places the catalog before an unconfigured provider without waiting for config", () => {
+    const initial = props({
+      cards: [card({ apiKey: undefined, availableModelCount: 0, unknownModelCount: 1 })],
+      configuredModels: [{ provider: "openai", id: "example", name: "Example" }],
+      defaultModels: { primary: "", fallbacks: [], utilityModel: null },
+      thinkingOverridden: false,
+      fastModeOverridden: false,
+      renderCatalog: () => document.createElement("section"),
+      initialConfigPending: true,
+    });
+    const container = mount(initial);
+    const providers = container.querySelector("#settings-model-providers");
+    const catalog = providers?.previousElementSibling;
+    expect(catalog?.localName).toBe("section");
+    mount({ ...initial, initialConfigPending: false }, container);
+    expect(container.querySelector("#settings-model-providers")).toBe(providers);
+    expect(providers?.previousElementSibling).toBe(catalog);
+  });
+
   it("keeps installed model choices visible while the empty catalog waits for config", () => {
     const initial = props({
       cards: [],
