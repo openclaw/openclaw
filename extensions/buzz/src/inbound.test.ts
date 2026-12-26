@@ -655,6 +655,36 @@ it("rethrows room archive cancellation after turn adoption and uses a fresh Mess
   expect(calls[1]?.[0].ctxPayload.ReplyToId).toBe("event-adopted-unsent");
 });
 
+it("rethrows room archive cancellation when a queued follow-up is abandoned before starting", async () => {
+  const abort = new AbortController();
+  const archivedError = new Error("Buzz room archived");
+  let triggerAbandoned: (() => void) | undefined;
+  vi.mocked(runtime.channel.inbound.dispatch).mockImplementationOnce(async (plan) => {
+    triggerAbandoned = () => {
+      abort.abort(archivedError);
+      void plan.replyOptions?.turnAdoptionLifecycle?.onAbandoned?.();
+    };
+    return {
+      admission: { kind: "dispatch" },
+      dispatched: true,
+      ctxPayload: plan.ctxPayload,
+      routeSessionKey: "agent:main:buzz:group:buzz:room",
+      dispatchResult: {
+        queuedFinal: false,
+        deferredToActiveRun: "followup",
+        counts: { tool: 0, block: 0, final: 0 },
+      } as never,
+    };
+  });
+  const pending = receive(
+    { id: "event-queued-followup-cancelled", mentionedPubkeys: [BOT_PUBLIC_KEY] },
+    { signal: abort.signal },
+  );
+  await vi.waitFor(() => expect(triggerAbandoned).toBeDefined());
+  triggerAbandoned?.();
+  await expect(pending).rejects.toBe(archivedError);
+});
+
 it("settles normally when room archive happens after a command or reply already took effect", async () => {
   const abort = new AbortController();
   const archivedError = new Error("Buzz room archived");

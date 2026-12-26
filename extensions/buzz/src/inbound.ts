@@ -98,6 +98,10 @@ export async function handleBuzzInbound(params: {
     requireMentionInBotThreads: groupConfig?.requireMentionInBotThreads,
     requireMention,
   });
+  const recoveryKey = `${account.accountId}:${message.id}`;
+  const recoveryAttempt = buzzArchiveRecoveryAttempts.get(recoveryKey) ?? 0;
+  const dispatchMessageId =
+    recoveryAttempt > 0 ? `${message.id}:buzz-retry:${recoveryAttempt}` : message.id;
   const access = await runtime.channel.inbound.ingress.resolveStable({
     channelId: "buzz",
     accountId: account.accountId,
@@ -112,7 +116,7 @@ export async function handleBuzzInbound(params: {
       agentId: route.agentId,
       sessionKey: route.sessionKey,
       nativeChannelId: channelId,
-      messageId: message.id,
+      messageId: dispatchMessageId,
       inboundEventKind: "user_request",
     },
     mentionFacts: { canDetectMention: true, wasMentioned },
@@ -210,10 +214,6 @@ export async function handleBuzzInbound(params: {
     timestamp: new Date(message.createdAt * 1000),
     body: textForAgent,
   });
-  const recoveryKey = `${account.accountId}:${message.id}`;
-  const recoveryAttempt = buzzArchiveRecoveryAttempts.get(recoveryKey) ?? 0;
-  const dispatchMessageId =
-    recoveryAttempt > 0 ? `${message.id}:buzz-retry:${recoveryAttempt}` : message.id;
   const ctxPayload = params.buildContext({
     channelIngress: access,
     channel: "buzz",
@@ -265,6 +265,16 @@ export async function handleBuzzInbound(params: {
   };
 
   let turnAdopted = false;
+  let deferredOutcome: "settled" | "abandoned" | "dropped" | undefined;
+  let resolveDeferredOutcome: ((outcome: "settled" | "abandoned" | "dropped") => void) | undefined;
+  const deferredSettlement = new Promise<"settled" | "abandoned" | "dropped">((resolve) => {
+    resolveDeferredOutcome = (outcome) => {
+      if (deferredOutcome === undefined) {
+        deferredOutcome = outcome;
+        resolve(outcome);
+      }
+    };
+  });
   const result = await runtime.channel.inbound.dispatch({
     cfg,
     channel: "buzz",
@@ -306,6 +316,15 @@ export async function handleBuzzInbound(params: {
         abortSignal: signal,
         onAdopted: () => {
           turnAdopted = true;
+        },
+        onAbandoned: () => {
+          resolveDeferredOutcome?.("abandoned");
+        },
+        onDropped: () => {
+          resolveDeferredOutcome?.("dropped");
+        },
+        onSettled: () => {
+          resolveDeferredOutcome?.("settled");
         },
       },
     },
@@ -365,6 +384,24 @@ export async function handleBuzzInbound(params: {
               (dispatchResult.counts.block ?? 0) > 0 ||
               (dispatchResult.counts.tool ?? 0) > 0)),
         );
+    if (dispatchResult?.deferredToActiveRun === "followup") {
+      const outcome = await (signal.aborted
+        ? Promise.resolve(deferredOutcome ?? "abandoned")
+        : new Promise<"settled" | "abandoned" | "dropped">((resolve) => {
+            const onAbort = () => resolve(deferredOutcome ?? "abandoned");
+            signal.addEventListener("abort", onAbort, { once: true });
+            void deferredSettlement.then((settled) => {
+              signal.removeEventListener("abort", onAbort);
+              resolve(settled);
+            });
+          }));
+      if (outcome !== "settled" && signal.aborted) {
+        if (turnAdopted && !hasControlCommand) {
+          recordBuzzArchiveRecoveryAttempt(recoveryKey, recoveryAttempt + 1);
+        }
+        signal.throwIfAborted();
+      }
+    }
     const hasEffect = Boolean(
       (hasControlCommand && turnAdopted) ||
       deliveredVisible ||
@@ -372,7 +409,8 @@ export async function handleBuzzInbound(params: {
       dispatchResult?.observedReplyDelivery ||
       dispatchResult?.noVisibleReplyFallbackDelivered ||
       dispatchResult?.deliberateSilentTerminalReply ||
-      dispatchResult?.deferredToActiveRun ||
+      dispatchResult?.deferredToActiveRun === "steer" ||
+      (dispatchResult?.deferredToActiveRun === "followup" && deferredOutcome === "settled") ||
       (dispatchResult?.sessionMetadataChanges?.length ?? 0) > 0,
     );
     if (signal.aborted && !hasEffect) {
