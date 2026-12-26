@@ -7,6 +7,7 @@ import {
   type ErrorShape,
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { createCausedAbortError } from "../../agents/run-termination.js";
 import { WORKTREE_CREATE_LEASE_WAIT_MS } from "../../agents/worktrees/allocation.js";
 import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
@@ -341,7 +342,10 @@ export function prepareSessionWorkspace(params: {
           error,
           "Workspace preparation failed; check the repository and retry.",
         );
-        requestRpcSourceCancellation(admission.activeRunAbort.entry, preparationFailure);
+        requestRpcSourceCancellation(
+          admission.activeRunAbort.entry,
+          createCausedAbortError("workspace-preparation"),
+        );
       }
       const failure = preparationFailure ?? error;
       promptReady.reject(failure);
