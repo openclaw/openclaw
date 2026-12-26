@@ -166,6 +166,7 @@ export type SessionEntryLifecycleMutationResult = {
   capped: number;
   archivedTranscriptDirectories: string[];
   afterCount: number;
+  maintenanceError?: Error;
   artifactCleanupError?: unknown;
 };
 

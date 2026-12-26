@@ -125,6 +125,13 @@ function renderAppliedResult(
       }
     }
     if (partialError) {
+      const incomplete = partialError.summary;
+      if (incomplete) {
+        runtime.log(terminalText`Session store: ${incomplete.storePath}`);
+        runtime.log(
+          `Maintenance incomplete. Entries: ${incomplete.beforeCount} -> ${incomplete.afterCount}`,
+        );
+      }
       runtime.error(terminalText`[error] ${partialError.message}`);
     }
   }

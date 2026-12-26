@@ -491,6 +491,14 @@ other eligible files. SQLite archive pruning stops after a deletion
 error to retain its database recovery copy. If usage stays above the target,
 check filesystem permissions and retry after resolving the deletion failure.
 
+Cleanup exits nonzero on failure. If cleanup fails during finalization, `--json`
+returns completed stores in `stores` and the cause in `partialError.message`.
+Check for `partialError.summary` before reading `pruned` and `capped`. When
+available, it gives confirmed counts for the incomplete store without an `applied`
+flag. Some errors, including a failed artifact sweep, can leave that summary
+unavailable even after changes commit. An early failure can exit without a
+cleanup report. A successful run with nothing to remove still reports `applied: true`.
+
 `openclaw sessions cleanup --all-agents --dry-run --json`:
 
 ```json
