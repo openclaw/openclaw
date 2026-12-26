@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
@@ -195,6 +196,20 @@ async function say(sessionKey: string, message: string) {
   };
   return result;
 }
+const settledStatus = async (runId: string) => {
+  const deadline = Date.now() + TURN_TIMEOUT_MS;
+  while (true) {
+    const { status } = await chat.client.request<{ status: string }>(
+      "agent.wait",
+      { runId, timeoutMs: 30_000 },
+      { timeoutMs: 35_000 },
+    );
+    if (status === "ok" || status === "error" || Date.now() > deadline) {
+      return status;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+};
 const reply = async (sessionKey: string) => {
   const history = await chat.client.request<{
     messages: Array<{ role?: string; content?: unknown }>;
@@ -381,14 +396,29 @@ describeLive("background compaction with a real model", () => {
     await fill(key, NEAR_TRIGGER);
     await ready(key);
     const lines = Math.ceil((TRIGGER - size(key)) / 24) + 60;
-    const both = await Promise.all([
-      say(key, `The night guard is called Oswin. Answer only with OK.\n${inventory(lines)}`),
-      say(
-        key,
-        `The red ladder stands behind the oak panels. Answer only with OK.\n${inventory(60)}`,
+    const from = sent.length;
+    const texts = [
+      `The night guard is called Oswin. Answer only with OK.\n${inventory(lines)}`,
+      `The red ladder stands behind the oak panels. Answer only with OK.\n${inventory(60)}`,
+    ];
+    const runs = await Promise.all(
+      texts.map((message) =>
+        chat.client.request<{ runId: string }>("chat.send", {
+          sessionKey: key,
+          message,
+          deliver: false,
+          idempotencyKey: randomUUID(),
+        }),
       ),
-    ]);
-    report("quick", { both });
+    );
+    const statuses = await Promise.all(runs.map(({ runId }) => settledStatus(runId)));
+    report("quick", {
+      statuses,
+      size: size(key),
+      compactions: compactions(key),
+      requests: sent.slice(from).map(({ kind, status }) => ({ kind, status })),
+    });
+    expect(statuses).toEqual(["ok", "ok"]);
     const swap = await say(
       key,
       "What is the catalogue number of the blue map, who is the night guard, and where is the red ladder? Answer in one line.",
