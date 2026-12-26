@@ -61,13 +61,10 @@ vi.mock("../gateway/plugin-activation-runtime-config.js", async (importOriginal)
     await importOriginal<typeof import("../gateway/plugin-activation-runtime-config.js")>();
   return {
     ...actual,
-    resolveGatewayStartupPluginActivationConfig: vi.fn(
-      (params: { runtimeConfig: unknown }) =>
-        params.runtimeConfig as ReturnType<
-          typeof actual.resolveGatewayStartupPluginActivationConfig
-        >,
-    ),
-  } as typeof actual;
+    resolveGatewayStartupPluginActivationConfig: vi.fn<
+      typeof actual.resolveGatewayStartupPluginActivationConfig
+    >(async ({ runtimeConfig }) => runtimeConfig),
+  };
 });
 
 const channelsMock = vi.mocked(resolveReadOnlyChannelPluginsForConfig);

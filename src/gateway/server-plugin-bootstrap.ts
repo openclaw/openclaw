@@ -1,5 +1,5 @@
 import { performance } from "node:perf_hooks";
-import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
+import { applyPluginAutoEnableAsync } from "../config/plugin-auto-enable.js";
 import type { PluginLogger } from "../plugins/logger-types.js";
 import {
   getPluginCache,
@@ -35,6 +35,7 @@ export type GatewayPluginReloadRuntime = {
 export async function prepareGatewayPluginLoad(
   params: Omit<Parameters<typeof loadGatewayPlugins>[0], "autoEnabledReasons"> & {
     log: Required<PluginLogger>;
+    assertCurrent?: () => void;
   },
 ) {
   return withPluginCache(
@@ -43,9 +44,9 @@ export async function prepareGatewayPluginLoad(
       : getPluginCache(),
     async () => {
       const started = performance.now();
-      const { log, ...loadParams } = params;
+      const { log, assertCurrent, ...loadParams } = params;
       const activationSourceConfig = params.activationSourceConfig ?? params.cfg;
-      const autoEnabled = applyPluginAutoEnable({
+      const autoEnabled = await applyPluginAutoEnableAsync({
         config: activationSourceConfig,
         env: params.env ?? process.env,
         ...(params.pluginLookUpTable?.manifestRegistry
@@ -53,7 +54,9 @@ export async function prepareGatewayPluginLoad(
           : {}),
         discovery: params.pluginLookUpTable?.discovery,
         ambientEnvTriggers: params.ambientEnvTriggers,
+        assertCurrent,
       });
+      assertCurrent?.();
       const autoEnableMs = performance.now() - started;
       const resolvedConfig =
         activationSourceConfig === params.cfg

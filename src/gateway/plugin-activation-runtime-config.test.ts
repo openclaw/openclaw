@@ -1,21 +1,22 @@
 import { expect, it, vi } from "vitest";
-import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
+import { applyPluginAutoEnableAsync } from "../config/plugin-auto-enable.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
   resolveGatewayStartupPluginActivationConfig,
   resolveGatewayReloadPluginActivationCandidate,
 } from "./plugin-activation-runtime-config.js";
 
 // mock-isolation: Test config assembly with a controlled auto-enable result, without plugin discovery.
-vi.mock("../config/plugin-auto-enable.js", () => ({ applyPluginAutoEnable: vi.fn() }));
+vi.mock("../config/plugin-auto-enable.js", () => ({ applyPluginAutoEnableAsync: vi.fn() }));
 
-const applyPluginAutoEnableMock = vi.mocked(applyPluginAutoEnable);
+const applyPluginAutoEnableMock = vi.mocked(applyPluginAutoEnableAsync);
 const autoEnable = (config: OpenClawConfig) =>
-  applyPluginAutoEnableMock.mockReturnValue({ config, changes: [], autoEnabledReasons: {} });
+  applyPluginAutoEnableMock.mockResolvedValue({ config, changes: [], autoEnabledReasons: {} });
 
 it.each([true, false])(
   "merges source enablement (%s) without replacing runtime config",
-  (enabled) => {
+  async (enabled) => {
     const runtimeConfig: OpenClawConfig = {
       channels: { telegram: { enabled: !enabled, botToken: "runtime-token" } },
       plugins: {
@@ -29,25 +30,27 @@ it.each([true, false])(
     const sourceConfig: OpenClawConfig = {
       plugins: { allow: ["keep"], entries: { keep: { enabled: true } } },
     };
-    const activation = {
-      manifestRegistry: { plugins: [] } as never,
-      discovery: { candidates: [] } as never,
-      ambientEnvTriggers: "suppress" as const,
-    };
+    const metadataSnapshot = createPluginMetadataSnapshotFixture();
     autoEnable({
       channels: { telegram: { enabled, botToken: "stale-source-token" } },
       plugins: { allow: ["keep"], entries: { keep: { enabled }, added: { enabled: true } } },
     });
 
-    const result = resolveGatewayStartupPluginActivationConfig({
+    const result = await resolveGatewayStartupPluginActivationConfig({
       runtimeConfig,
       activationSourceConfig: sourceConfig,
       env: {},
-      ...activation,
+      metadataSnapshot,
+      ambientEnvTriggers: "suppress",
     });
 
     expect(applyPluginAutoEnableMock).toHaveBeenCalledWith(
-      expect.objectContaining({ config: sourceConfig, ...activation }),
+      expect.objectContaining({
+        config: sourceConfig,
+        manifestRegistry: metadataSnapshot.manifestRegistry,
+        discovery: metadataSnapshot.discovery,
+        ambientEnvTriggers: "suppress",
+      }),
     );
     expect(result).toEqual({
       channels: { telegram: { enabled, botToken: "runtime-token" } },
@@ -63,7 +66,7 @@ it.each([true, false])(
   },
 );
 
-it("retains implicit provider and channel activation on a logging-only reload", () => {
+it("retains implicit provider and channel activation on a logging-only reload", async () => {
   const sourceConfig: OpenClawConfig = { logging: { level: "debug" } };
   const autoEnabledConfig: OpenClawConfig = {
     ...sourceConfig,
@@ -75,7 +78,7 @@ it("retains implicit provider and channel activation on a logging-only reload", 
   };
   autoEnable(autoEnabledConfig);
 
-  const result = resolveGatewayReloadPluginActivationCandidate({ sourceConfig, env: {} });
+  const result = await resolveGatewayReloadPluginActivationCandidate({ sourceConfig, env: {} });
 
   expect(applyPluginAutoEnableMock).toHaveBeenCalledWith(
     expect.objectContaining({ config: sourceConfig }),

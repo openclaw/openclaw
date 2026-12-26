@@ -60,9 +60,11 @@ vi.mock("../channels/plugins/package-state-probes.js", async (importOriginal) =>
 });
 
 const setupRegistryMock = vi.hoisted(() => ({
-  resolvePluginSetupRegistryAsync: vi.fn(async (_params: { pluginIds?: readonly string[] }) => {}),
+  resolvePluginSetupRegistryAsync: vi.fn(async (_params: { pluginIds?: readonly string[] }) => ({
+    autoEnableProbes: [],
+  })),
   resolvePluginSetupAutoEnableReasons: vi.fn(
-    (params: { config?: OpenClawConfig; pluginIds?: readonly string[] }) => {
+    (params: { config?: OpenClawConfig; pluginIds?: readonly string[]; prepared?: unknown }) => {
       const pluginIds = new Set(params.pluginIds ?? []);
       const browserEntry = params.config?.plugins?.entries?.browser;
       const hasBrowserEntry =
@@ -81,22 +83,53 @@ vi.mock("../plugins/setup-registry.js", () => ({
   resolvePluginSetupRegistryAsync: setupRegistryMock.resolvePluginSetupRegistryAsync,
 }));
 
-it("prepares the selected setup probes before applying auto-enable policy", async () => {
-  const prepared = createDeferred();
+it("prepares only probes still needed after manifest matching, before applying policy", async () => {
+  const registry = { autoEnableProbes: [] };
+  const prepared = createDeferred<typeof registry>();
   setupRegistryMock.resolvePluginSetupRegistryAsync.mockReturnValueOnce(prepared.promise);
   setupRegistryMock.resolvePluginSetupAutoEnableReasons.mockClear();
   const operation = applyPluginAutoEnableAsync({
-    config: { plugins: { entries: { browser: {} } } },
-    manifestRegistry: makeRegistry([{ id: "browser", channels: [] }]),
+    config: {
+      plugins: { entries: { browser: {}, lookup: { config: { webFetch: {} } } } },
+    },
+    manifestRegistry: makeRegistry([
+      { id: "browser", channels: [] },
+      { id: "lookup", channels: [], contracts: { webFetchProviders: ["lookup"] } },
+    ]),
     env: makeIsolatedEnv(),
   });
   expect(setupRegistryMock.resolvePluginSetupRegistryAsync).toHaveBeenCalledWith(
     expect.objectContaining({ pluginIds: ["browser"] }),
   );
   expect(setupRegistryMock.resolvePluginSetupAutoEnableReasons).not.toHaveBeenCalled();
-  prepared.resolve();
-  await operation;
-  expect(setupRegistryMock.resolvePluginSetupAutoEnableReasons).toHaveBeenCalled();
+  prepared.resolve(registry);
+  const result = await operation;
+  expect(setupRegistryMock.resolvePluginSetupAutoEnableReasons).toHaveBeenCalledWith(
+    expect.objectContaining({ pluginIds: ["browser"] }),
+  );
+  expect(setupRegistryMock.resolvePluginSetupAutoEnableReasons.mock.calls[0]?.[0].prepared).toBe(
+    registry,
+  );
+  expect(result.config.plugins?.entries?.lookup?.enabled).toBe(true);
+  expect(result.config.plugins?.entries?.browser?.enabled).toBe(true);
+});
+
+it("discards pending setup if discovery changes before the probes run", async () => {
+  const registry = { autoEnableProbes: [] };
+  const prepared = createDeferred<typeof registry>();
+  setupRegistryMock.resolvePluginSetupRegistryAsync.mockReturnValueOnce(prepared.promise);
+  setupRegistryMock.resolvePluginSetupAutoEnableReasons.mockClear();
+  const discovery: PluginDiscoveryResult = { candidates: [], diagnostics: [] };
+  const operation = applyPluginAutoEnableAsync({
+    config: { plugins: { entries: { browser: {} } } },
+    manifestRegistry: makeRegistry([{ id: "browser", channels: [] }]),
+    discovery,
+    env: makeIsolatedEnv(),
+  });
+  discovery.candidates = [];
+  prepared.resolve(registry);
+  await expect(operation).rejects.toThrow("inventory changed during setup");
+  expect(setupRegistryMock.resolvePluginSetupAutoEnableReasons).not.toHaveBeenCalled();
 });
 
 const env = makeIsolatedEnv();
@@ -539,7 +572,8 @@ describe("applyPluginAutoEnable core", () => {
     expect(second.config).toEqual(first.config);
   });
 
-  it("reuses same-turn auto-enable results for identical fanout inputs", async () => {
+  it("reuses same-turn auto-enable results across sync and async fanout", async () => {
+    const prepare = setupRegistryMock.resolvePluginSetupRegistryAsync.mockClear();
     setupRegistryMock.resolvePluginSetupAutoEnableReasons.mockClear();
     const manifestRegistry = makeRegistry([{ id: "browser", channels: [] }]);
     const config = pluginConfig("browser", { config: {} });
@@ -549,14 +583,19 @@ describe("applyPluginAutoEnable core", () => {
     const second = applyPluginAutoEnable(params);
 
     expect(second).toBe(first);
+    expect(await applyPluginAutoEnableAsync(params)).toBe(first);
+    expect(prepare).not.toHaveBeenCalled();
     expect(setupRegistryMock.resolvePluginSetupAutoEnableReasons).toHaveBeenCalledTimes(1);
 
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
-    const third = applyPluginAutoEnable(params);
+    const third = await applyPluginAutoEnableAsync(params);
 
     expect(third).not.toBe(first);
+    expect(await applyPluginAutoEnableAsync(params)).toBe(third);
+    expect(applyPluginAutoEnable(params)).toBe(third);
+    expect(prepare).toHaveBeenCalledOnce();
     expect(third).toEqual(first);
     expect(setupRegistryMock.resolvePluginSetupAutoEnableReasons).toHaveBeenCalledTimes(2);
   });

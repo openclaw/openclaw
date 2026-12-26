@@ -7,6 +7,7 @@ import {
   capturePluginGenerationArtifact,
   type PluginGenerationArtifact,
 } from "./plugin-generation-artifact.js";
+import { acquirePluginSource } from "./plugin-instance-error.js";
 import type {
   PluginModuleLoaderOwner,
   PluginModuleLoaderRecovery,
@@ -65,7 +66,7 @@ export function resolveBundledPluginStateOperationCapture(params: OperationCaptu
   return selectBundledPluginStateOperationCapture(
     params,
     directory,
-    fs.readdirSync(directory, { withFileTypes: true }),
+    acquirePluginSource(() => fs.readdirSync(directory, { withFileTypes: true })),
   );
 }
 

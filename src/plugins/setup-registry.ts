@@ -39,7 +39,7 @@ import {
 } from "./plugin-runtime-artifact-selection.js";
 import {
   getPluginSetupModuleLoader,
-  preparePluginSetupModuleLoader,
+  PluginSetupModuleBatch,
   PluginSetupPreparationRequiredError,
   withPluginSetupPreparation,
 } from "./plugin-setup-module.js";
@@ -652,7 +652,7 @@ export const resolvePluginSetupCliBackend = withPluginSetupCache(function (param
 export const resolvePluginSetupRegistryAsync = withPluginSetupCache(async function (
   params: PluginSetupRegistryParams & { assertCurrent?: () => void; signal?: AbortSignal } = {},
 ): Promise<PluginSetupRegistry> {
-  return await withPluginSetupPreparation(params, async ({ assertCurrent }) => {
+  return await withPluginSetupPreparation(params, async ({ cache, assertCurrent }) => {
     const selectedIds = params.pluginIds ? new Set(normalizeStringEntries(params.pluginIds)) : null;
     const records =
       selectedIds?.size === 0
@@ -660,19 +660,17 @@ export const resolvePluginSetupRegistryAsync = withPluginSetupCache(async functi
         : (params.manifestRegistry?.plugins ?? loadSetupManifestRecords(params)).filter(
             (record) => !selectedIds || selectedIds.has(record.id),
           );
+    await using batch = new PluginSetupModuleBatch(cache, assertCurrent);
     for (const record of records) {
       if (record.setup?.requiresRuntime === false) {
         continue;
       }
       const artifact = resolveLoadableSetupRuntimeSource(record);
       if (artifact) {
-        await preparePluginSetupModuleLoader(record, artifact.source, artifact.rootDir, {
-          assertCurrent,
-          signal: params.signal,
-        });
+        await batch.prepare(record, artifact.source, artifact.rootDir);
       }
     }
-    assertCurrent();
+    batch.publish();
     return resolvePluginSetupRegistry({
       ...params,
       manifestRegistry: { ...params.manifestRegistry, plugins: records, diagnostics: [] },
@@ -708,13 +706,16 @@ export const runPluginSetupConfigMigrations = withPluginSetupCache(async functio
 
 export const resolvePluginSetupAutoEnableReasons = withPluginSetupCache(function (
   params: PluginSetupConfigParams &
-    Pick<PluginSetupRegistryParams, "pluginIds" | "manifestRegistry">,
+    Pick<PluginSetupRegistryParams, "pluginIds" | "manifestRegistry"> & {
+      prepared?: PluginSetupRegistry;
+    },
 ): SetupAutoEnableReason[] {
   const env = params.env ?? process.env;
   const reasons: SetupAutoEnableReason[] = [];
   const seen = new Set<string>();
 
-  for (const entry of resolvePluginSetupRegistry(params).autoEnableProbes) {
+  const registry = params.prepared ?? resolvePluginSetupRegistry(params);
+  for (const entry of registry.autoEnableProbes) {
     const raw = entry.probe({
       config: params.config,
       env,

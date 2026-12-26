@@ -820,7 +820,7 @@ describe("startGatewayConfigReloader", () => {
     },
   );
 
-  it.each(["queue", "snapshot"] as const)(
+  it.each(["queue", "snapshot", "activation"] as const)(
     "rejects a plugin invoker closed while awaiting %s without blocking later reloads",
     async (boundary) => {
       const config: OpenClawConfig = { gateway: { reload: { mode: "off" } } };
@@ -841,8 +841,18 @@ describe("startGatewayConfigReloader", () => {
         }
         return snapshotOf(config, "same");
       });
+      const probe = vi.fn();
+      let applying = false;
       const harness = await createReadyReloader(readSnapshot, {
         initialConfig: config,
+        prepareConfigCandidate: async ({ runtimeConfig, sourceConfig, assertCurrent }) => {
+          if (boundary === "activation" && applying && waiting) {
+            await pause();
+            assertCurrent();
+            probe();
+          }
+          return { runtimeConfig, compareConfig: sourceConfig };
+        },
         onHotReload: async (plan, nextConfig, ownership) => {
           if (boundary === "queue" && waiting) {
             await pause();
@@ -851,6 +861,7 @@ describe("startGatewayConfigReloader", () => {
           return { status: "applied", runtime };
         },
       });
+      applying = true;
       const request = { config, pluginIds: ["notes"], reason: "reload" as const };
       const first =
         boundary === "queue" ? harness.reloader.applyPluginLifecycleChange(request) : undefined;
@@ -878,6 +889,7 @@ describe("startGatewayConfigReloader", () => {
           await expect(first).resolves.toBe(runtime);
         }
         expect(readSnapshot).toHaveBeenCalledOnce();
+        expect(probe).not.toHaveBeenCalled();
         expect(harness.onHotReload).toHaveBeenCalledTimes(boundary === "queue" ? 1 : 0);
         await expect(harness.reloader.applyPluginLifecycleChange(request)).resolves.toBe(runtime);
         expect(harness.onRestart).not.toHaveBeenCalled();

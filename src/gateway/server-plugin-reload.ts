@@ -290,15 +290,16 @@ export async function reloadGatewayPlugins(
           metadata: PluginMetadataSnapshot,
           pluginLifecycle: typeof params.pluginLifecycle,
         ) =>
-          withPluginCache(cache, () => {
-            const activationConfig = resolveGatewayStartupPluginActivationConfig({
+          withPluginCache(cache, async () => {
+            const activationConfig = await resolveGatewayStartupPluginActivationConfig({
               runtimeConfig: params.nextConfig,
               activationSourceConfig: params.sourceConfig,
               env: params.env,
-              manifestRegistry: metadata.manifestRegistry,
-              discovery: metadata.discovery,
+              metadataSnapshot: metadata,
               ambientEnvTriggers,
+              assertCurrent,
             });
+            await checkpoint();
             const lookup = loadPluginLookUpTable({
               config: activationConfig,
               workspaceDir: pluginWorkspaceDir,
@@ -312,6 +313,7 @@ export async function reloadGatewayPlugins(
               activationConfig,
               loadParams: {
                 ...sharedLoadParams,
+                assertCurrent,
                 cfg: params.nextConfig,
                 activationSourceConfig: params.sourceConfig,
                 pluginLookUpTable: lookup,
@@ -325,7 +327,10 @@ export async function reloadGatewayPlugins(
               },
             };
           });
-        let { activationConfig, loadParams } = planMetadata(nextMetadata, params.pluginLifecycle);
+        let { activationConfig, loadParams } = await planMetadata(
+          nextMetadata,
+          params.pluginLifecycle,
+        );
         const planReplacement = async () => {
           const preflight = await withPluginCache(cache, () =>
             preparePlugins({ ...loadParams, loadModules: false }),
@@ -366,7 +371,7 @@ export async function reloadGatewayPlugins(
                 replacePluginIds.delete(id);
               }
               nextMetadata = retained;
-              ({ activationConfig, loadParams } = planMetadata(nextMetadata, {
+              ({ activationConfig, loadParams } = await planMetadata(nextMetadata, {
                 ...request,
                 pluginIds: [...requestedIds],
               }));

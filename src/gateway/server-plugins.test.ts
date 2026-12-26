@@ -47,8 +47,8 @@ const loadPluginLookUpTable = vi.hoisted(() =>
     },
   })),
 );
-const applyPluginAutoEnable = vi.hoisted(() =>
-  vi.fn(({ config }) => ({ config, changes: [], autoEnabledReasons: {} })),
+const applyPluginAutoEnableAsync = vi.hoisted(() =>
+  vi.fn(async ({ config }) => ({ config, changes: [], autoEnabledReasons: {} })),
 );
 const normalizeProviderModelIdWithRuntime = vi.hoisted(() => vi.fn(() => undefined));
 const pluginRuntimeLoaderLogger = vi.hoisted(() => ({
@@ -81,8 +81,9 @@ vi.mock("../plugins/plugin-lookup-table.js", () => ({
   loadPluginLookUpTable,
 }));
 
-vi.mock("../config/plugin-auto-enable.js", () => ({
-  applyPluginAutoEnable,
+vi.mock("../config/plugin-auto-enable.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/plugin-auto-enable.js")>()),
+  applyPluginAutoEnableAsync,
 }));
 
 vi.mock("../agents/provider-model-normalization.runtime.js", () => ({
@@ -407,9 +408,9 @@ beforeEach(() => {
       pluginIds: ["discord", "telegram"],
     },
   });
-  applyPluginAutoEnable
+  applyPluginAutoEnableAsync
     .mockReset()
-    .mockImplementation(({ config }) => ({ config, changes: [], autoEnabledReasons: {} }));
+    .mockImplementation(async ({ config }) => ({ config, changes: [], autoEnabledReasons: {} }));
   normalizeProviderModelIdWithRuntime.mockReset().mockReturnValue(undefined);
   dispatchReplyFromConfig.mockClear();
   pluginRuntimeLoaderLogger.info.mockClear();

@@ -350,6 +350,7 @@ export function startGatewayConfigReloader(
     let nextPluginInstallRecords = observedInstallRecords ?? currentPluginInstallRecords;
     const target = await prepareConfigReloadTarget({
       opts,
+      assertCurrent,
       sourceSnapshot,
       candidate,
       deferred: !pluginLifecycle || activationIds ? deferred : undefined,
@@ -558,7 +559,7 @@ export function startGatewayConfigReloader(
     if (followUp.mode === "none") {
       return acceptSourceOnly(`config reload skipped by writer intent (${followUp.reason})`);
     }
-    const plan = await buildPlan(pluginLifecycle);
+    const plan = await buildPlan(pluginLifecycle, assertCurrent);
     await checkpoint();
     if (nextSettings.mode === "off" && !pluginLifecycle) {
       return acceptSourceOnly("config reload disabled (gateway.reload.mode=off)");
@@ -1227,6 +1228,7 @@ export function startGatewayConfigReloader(
           runtimeConfig: opts.initialConfig,
           sourceConfig: initialSourceConfig,
           previousSourceConfig: initialSourceConfig,
+          assertCurrent: assertSourceLive,
         })
       : undefined;
     const initialPluginInstallRecords =

@@ -1,4 +1,4 @@
-import { appendFileSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import workerThreads from "node:worker_threads";
@@ -9,6 +9,45 @@ if (!output) {
   throw new Error("Plugin boot preload requires its isolated output directory");
 }
 workerThreads.setEnvironmentData(key, output);
+
+const counterKey = key + ".entries";
+const directory = new URL(import.meta.url).searchParams.get("directory");
+const census =
+  workerThreads.getEnvironmentData(counterKey) ??
+  (directory ? { directory, entries: new Int32Array(new SharedArrayBuffer(8)) } : undefined);
+const mainFileChecks = { total: 0, largestBatch: 0 };
+if (census && workerThreads.isMainThread) {
+  const prefix = census.directory + path.sep;
+  let batch = 0;
+  fs.lstatSync = new Proxy(fs.lstatSync, {
+    apply(target, receiver, args) {
+      if (typeof args[0] === "string" && args[0].startsWith(prefix)) {
+        if (batch === 0) {
+          setImmediate(() => {
+            batch = 0;
+          }).unref();
+        }
+        batch++;
+        mainFileChecks.total++;
+        mainFileChecks.largestBatch = Math.max(mainFileChecks.largestBatch, batch);
+      }
+      return Reflect.apply(target, receiver, args);
+    },
+  });
+}
+if (census) {
+  workerThreads.setEnvironmentData(counterKey, census);
+  const index = workerThreads.isMainThread ? 0 : 1;
+  fs.readdirSync = new Proxy(fs.readdirSync, {
+    apply(target, receiver, args) {
+      const entries = Reflect.apply(target, receiver, args);
+      if (args[0] === census.directory) {
+        Atomics.add(census.entries, index, entries.length);
+      }
+      return entries;
+    },
+  });
+}
 const events = path.join(output, `workers-${process.pid}-${workerThreads.threadId}.jsonl`);
 const record = (event) =>
   appendFileSync(
@@ -37,6 +76,11 @@ if (workerThreads.isMainThread) {
   const snapshot = () => ({
     pid: process.pid,
     atNs: String(process.hrtime.bigint()),
+    mainFileChecks: census && mainFileChecks,
+    directoryEntries: census && {
+      main: Atomics.load(census.entries, 0),
+      workers: Atomics.load(census.entries, 1),
+    },
     processCpuMicros: process.cpuUsage(),
     mainThreadCpuMicros: process.threadCpuUsage(),
     memoryBytes: process.memoryUsage(),

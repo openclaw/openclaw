@@ -1,27 +1,43 @@
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { PluginDiscoveryResult } from "../plugins/discovery.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import { resolvePluginSetupAutoEnableReasons } from "../plugins/setup-registry.js";
 import {
-  resolveConfiguredPluginAutoEnableCandidates,
+  planConfiguredPluginAutoEnable,
   resolvePluginAutoEnableReadiness,
   resolvePluginAutoEnableManifestRegistry,
 } from "./plugin-auto-enable.shared.js";
 import type { PluginAutoEnableCandidate } from "./plugin-auto-enable.types.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
+type AutoEnablePlan = {
+  candidates: PluginAutoEnableCandidate[];
+  manifestRegistry?: PluginManifestRegistry;
+  setup?: Parameters<typeof resolvePluginSetupAutoEnableReasons>[0];
+};
+
 export function detectPluginAutoEnableCandidates(
-  params: Parameters<typeof detectPluginAutoEnableCandidatesWithRegistry>[0],
+  params: Parameters<typeof planPluginAutoEnableCandidates>[0],
 ): PluginAutoEnableCandidate[] {
-  return detectPluginAutoEnableCandidatesWithRegistry(params).candidates;
+  return finishPluginAutoEnableDetection(planPluginAutoEnableCandidates(params));
 }
 
-export function detectPluginAutoEnableCandidatesWithRegistry(params: {
+export function finishPluginAutoEnableDetection({ candidates, setup }: AutoEnablePlan) {
+  if (setup) {
+    for (const { pluginId, reason } of resolvePluginSetupAutoEnableReasons(setup)) {
+      candidates.push({ pluginId, kind: "setup-auto-enable", reason });
+    }
+  }
+  return candidates;
+}
+
+export function planPluginAutoEnableCandidates(params: {
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   manifestRegistry?: PluginManifestRegistry;
   discovery?: PluginDiscoveryResult;
   ambientEnvTriggers?: AmbientEnvTriggerPolicy;
-}): { candidates: PluginAutoEnableCandidate[]; manifestRegistry?: PluginManifestRegistry } {
+}): AutoEnablePlan {
   const env = params.env ?? process.env;
   const config = params.config ?? {};
   const readiness = resolvePluginAutoEnableReadiness(
@@ -39,7 +55,7 @@ export function detectPluginAutoEnableCandidatesWithRegistry(params: {
     manifestRegistry: params.manifestRegistry,
   });
   return {
-    candidates: resolveConfiguredPluginAutoEnableCandidates({
+    ...planConfiguredPluginAutoEnable({
       config,
       env,
       registry,

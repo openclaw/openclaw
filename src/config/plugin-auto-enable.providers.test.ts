@@ -57,8 +57,8 @@ it.each<[string, OpenClawConfig]>([
     "Google auth",
     { auth: { profiles: { "google:default": { provider: "google", mode: "api_key" } } } },
   ],
-])("keeps bundled default activation implicit on reload after %s", (_label, sourceConfig) => {
-  const candidate = resolveGatewayReloadPluginActivationCandidate({ sourceConfig, env });
+])("keeps bundled default activation implicit on reload after %s", async (_label, sourceConfig) => {
+  const candidate = await resolveGatewayReloadPluginActivationCandidate({ sourceConfig, env });
   expect(candidate.plugins).toBeUndefined();
 });
 

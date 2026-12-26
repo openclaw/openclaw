@@ -205,6 +205,26 @@ function isNativeArtifact(
   );
 }
 
+const capturedFileId = (identity: string) => identity.split(":", 2).join(":");
+
+function indexPendingNativeHashes(namespace: PluginNativeNamespaceFact) {
+  const index = new Map<string, Set<string>>();
+  for (const [name, member] of Object.entries(namespace.members)) {
+    if (member.sizeBytes === undefined || member.contentHash) {
+      continue;
+    }
+    for (const key of [member.source, capturedFileId(member.capturedIdentity)]) {
+      const names = index.get(key);
+      if (names) {
+        names.add(name);
+      } else {
+        index.set(key, new Set([name]));
+      }
+    }
+  }
+  return index;
+}
+
 export function createPluginNativeAdmission(
   rootDir: string,
   directory: string,
@@ -224,6 +244,7 @@ export function createPluginNativeAdmission(
     owner && !state.artifactPreservingReadOnly ? getPluginSourceAdmissionPublisher() : undefined;
   const prepared = recovery?.receipt ?? state.receipts.get(key);
   const selected = new Map<string, PluginNativeNamespaceFact>();
+  const pendingHashes = new Map<PluginNativeNamespaceFact, Map<string, Set<string>>>();
   const priorNamespaces = new Set<PluginNativeNamespaceFact>();
   const files = new Map<string, PluginNativeArtifactFact>();
   const targets = new Map<string, string>();
@@ -427,6 +448,13 @@ export function createPluginNativeAdmission(
       fileReferenceTargets.delete(target);
     }
     const { capturedIdentity } = linked;
+    const previous = namespace.members[relative]!.capturedIdentity;
+    if (
+      previous !== capturedIdentity &&
+      capturedFileId(previous) !== capturedFileId(capturedIdentity)
+    ) {
+      pendingHashes.delete(namespace);
+    }
     fact.sourceIdentity = refreshPluginNativeMemberIdentity(namespace, relative, capturedIdentity);
     fact.capturedIdentity = capturedIdentity;
     pendingTargets.add(target);
@@ -671,19 +699,32 @@ export function createPluginNativeAdmission(
           ) {
             current = Object.assign(writablePluginNativeMember(namespace, relative)!, content);
           }
+          const captured = capturedFileId(current.capturedIdentity);
           for (const other of namespaces()) {
-            for (const name of Object.keys(other.members)) {
-              const sibling = other.members[name]!;
-              if (sibling.sizeBytes !== content.sizeBytes || sibling.contentHash) {
+            let index = pendingHashes.get(other);
+            if (!index) {
+              index = indexPendingNativeHashes(other);
+              pendingHashes.set(other, index);
+            }
+            for (const aliasKey of [current.source, captured]) {
+              const names = index.get(aliasKey);
+              if (!names) {
                 continue;
               }
-              if (
-                (sibling.source === current.source &&
-                  sibling.sourceIdentity === current.sourceIdentity) ||
-                sibling.capturedIdentity.split(":").slice(0, 2).join(":") ===
-                  current.capturedIdentity.split(":").slice(0, 2).join(":")
-              ) {
-                Object.assign(writablePluginNativeMember(other, name)!, content);
+              for (const name of names) {
+                const sibling = other.members[name]!;
+                if (
+                  !sibling.contentHash &&
+                  sibling.sizeBytes === content.sizeBytes &&
+                  ((sibling.source === current.source &&
+                    sibling.sourceIdentity === current.sourceIdentity) ||
+                    capturedFileId(sibling.capturedIdentity) === captured)
+                ) {
+                  Object.assign(writablePluginNativeMember(other, name)!, content);
+                }
+                if (other.members[name]!.contentHash) {
+                  names.delete(name);
+                }
               }
             }
           }
@@ -697,6 +738,7 @@ export function createPluginNativeAdmission(
       for (const namespace of namespaces()) {
         finishPluginNativeNamespace(namespace);
       }
+      pendingHashes.clear();
       finalReceipt = receipt;
       if (hostRoot) {
         linkHost(hostRoot);
