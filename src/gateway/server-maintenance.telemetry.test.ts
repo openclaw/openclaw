@@ -57,6 +57,9 @@ vi.mock("../agents/worktrees/service.js", () => ({
   },
 }));
 
+// mock-isolation: Saved output is listed in a worker; its maintenance test covers that.
+vi.mock("../infra/saved-output-cleanup.js", () => ({ cleanSavedOutput: async () => {} }));
+
 // mock-isolation: The archive lifecycle suite covers real session stores.
 vi.mock("../config/sessions/targets-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/sessions/targets-runtime.js")>()),

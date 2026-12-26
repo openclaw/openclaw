@@ -179,7 +179,12 @@ export function createTelegramCallbackRouter({
         return;
       }
       const { threadSpec, storeAllowFrom } = gate.context;
-      const cancelledQueuedCount = cancelPending({ chatId, threadSpec, senderId });
+      const cancelledQueuedCount = cancelPending({
+        chatId,
+        threadSpec,
+        senderId,
+        stopUpdateId: ctx.update?.update_id,
+      });
       stop = () =>
         processMessageWithReplyChain({
           ctx: buildSyntheticContext(ctx, msg),
@@ -215,7 +220,7 @@ export function createTelegramCallbackRouter({
     };
     const skipUpdate = shouldSkipUpdate(ctx);
     const data = (callback.data ?? "").trim();
-    const isStopTap = data === TELEGRAM_STOP_CALLBACK_DATA;
+    const isStopTap = callback.data === TELEGRAM_STOP_CALLBACK_DATA;
     const typedQuestionCallback = parseTelegramQuestionCallbackData(data);
     const earlyAnswerPromise = getTelegramCallbackQueryAnswerPromise(ctx);
     if (earlyAnswerPromise) {

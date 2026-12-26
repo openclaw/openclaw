@@ -3576,7 +3576,6 @@
 ["src/config/sessions/session-accessor.sqlite-mutation-worker.runtime.test.ts","../../state/openclaw-agent-db-lifecycle.js","a553208f4b52c912992e61b4b216bb5edda3034b91a8d8c1f9e0d63932f7d5a2",1]
 ["src/config/sessions/session-accessor.sqlite-mutation-worker.runtime.test.ts","../../state/openclaw-agent-db-readonly-open.js","1dcd6f3d516daab4b5e2de75b27941386a59a48758e353a3563557d8806c5e0b",1]
 ["src/config/sessions/session-accessor.sqlite-mutation-worker.runtime.test.ts","../../state/openclaw-agent-db-validation-cache.js","6ca7edabdb7f0fe342207fbcba3e790196effc377b10742809629a41ea51fa72",1]
-["src/config/sessions/session-accessor.sqlite-mutation-worker.runtime.test.ts","../../state/openclaw-agent-db.js","3ce0112d1591d58bbfae5a622c114ad1559f31c563fb543171552d2eac6e7256",1]
 ["src/config/sessions/session-accessor.sqlite-worker-request.lifetime.test.ts","../../infra/node-sqlite.js","0ebae6899949128a7aeb381847b1a07141d7cfc5d69bbeb168e11b2f3a771ff3",1]
 ["src/config/sessions/session-accessor.sqlite-worker-request.lifetime.test.ts","../../infra/sqlite-busy-timeout.js","6978110230873184ecdc21e721b71407a9742e8468b704f5ef922e362907679b",1]
 ["src/config/sessions/session-accessor.sqlite-worker-request.lifetime.test.ts","../../infra/sqlite-error-diagnostics.js","22e9b6cc8ee5599f9adaa79fc6085c95330f71773205081f095acd8ffd2570a3",1]
