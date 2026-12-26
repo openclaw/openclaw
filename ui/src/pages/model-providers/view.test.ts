@@ -32,6 +32,26 @@ function selectSegment(group: Element, value: string) {
 }
 
 describe("renderModelProviders", () => {
+  it("keeps installed model choices visible while the empty catalog waits for config", () => {
+    const initial = props({
+      cards: [],
+      configuredModels: [{ provider: "acp-opencode", id: "cedar", name: "Cedar", available: true }],
+      defaultModels: { primary: "", fallbacks: [], utilityModel: null },
+      thinkingOverridden: false,
+      fastModeOverridden: false,
+      renderCatalog: () => document.createElement("section"),
+      initialConfigPending: true,
+    });
+    const container = mount(initial);
+    const behavior = container.querySelector("#settings-model-behavior");
+    expect(behavior).not.toBeNull();
+    expect(container.querySelector(".model-providers__loading")).not.toBeNull();
+
+    mount({ ...initial, initialConfigPending: false }, container);
+    expect(container.querySelector(".model-providers__loading")).toBeNull();
+    expect(container.querySelector("#settings-model-behavior")).toBe(behavior);
+  });
+
   it("keeps the focused catalog search when a configured provider appears", () => {
     const initial = props({ cards: [], providerQuery: "openai" });
     const container = mount(initial);

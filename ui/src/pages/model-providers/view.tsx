@@ -238,7 +238,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.configuredModels.some(available) ||
     providerSetUp() ||
     props.decisionModels.length > 0;
-  const defaultsBelow = () => needsProvider() && !savedDefaults();
+  const defaultsFirst = () => placement() === "connected" || savedDefaults();
   const defaults = () => (
     <div id={MODEL_SETTINGS_TARGET_IDS.behavior}>
       <DefaultModels
@@ -320,7 +320,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       {props.renderCatalog && (placement() === "new" || placement() === "pending")
         ? undefined
         : props.modelPull}
-      <Show when={hasDefaults() && defaultsBelow()}>{defaults()}</Show>
+      <Show when={hasDefaults() && !defaultsFirst()}>{defaults()}</Show>
     </>
   );
   return (
@@ -333,9 +333,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
             {t("modelProviders.readiness.signedInNoModels")}
           </InlineAlert>
         </Show>
-        <Show when={hasDefaults() && (placement() === "connected" || savedDefaults())}>
-          {defaults()}
-        </Show>
+        <Show when={hasDefaults() && defaultsFirst()}>{defaults()}</Show>
         <Show when={placement() !== undefined} fallback={loading()}>
           {props.renderCatalog ? props.installedAgents : undefined}
           {props.renderCatalog && placement() === "new" ? props.modelPull : undefined}
