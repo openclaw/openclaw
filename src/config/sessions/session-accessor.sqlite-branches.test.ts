@@ -467,76 +467,65 @@ describe("SQLite session branches", () => {
     );
   });
 
-  it("finishes a branch scan after its viewer times out", async () => {
+  async function startHeldBranchRead(phase: "queued" | "running") {
     const { scope } = await createSession();
     const read = transcriptWorker.runSessionBranchSummaryWorkerRequest;
     const entered = createTestCheckpoint();
     const release = createDeferredCore();
     const reads = vi
       .spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest")
-      .mockImplementationOnce(async (request) => {
+      .mockImplementationOnce(async (...args) => {
+        const snapshot = phase === "running" ? await read(...args) : undefined;
         entered.resolve();
         await release.promise;
-        return read(request);
+        return snapshot ?? (await read(...args));
       });
-    const controller = new AbortController();
-    const timedOut = listSessionBranches({ ...scope, signal: controller.signal });
-    await entered.waitBefore(timedOut, "Branch scan did not start");
-    controller.abort();
-    await expect(timedOut).resolves.toEqual({ status: "failed" });
+    const viewer = new AbortController();
+    const first = listSessionBranches({ ...scope, signal: viewer.signal });
+    await entered.waitBefore(first, "Branch scan did not start");
+    const list = () => listSessionBranches({ ...scope, signal: new AbortController().signal });
+    const append = () =>
+      appendTranscriptMessage(scope, {
+        eventId: "during-scan",
+        message: { role: "user", content: "During the scan" },
+      });
+    return { append, first, list, reads, release, viewer };
+  }
 
-    const signal = new AbortController().signal;
-    const retry = listSessionBranches({ ...scope, signal });
+  it.each([
+    ["serves a retry from a running scan", "running", 1],
+    ["cancels a queued scan", "queued", 2],
+  ] as const)("%s after its viewer times out", async (_name, phase, expectedReads) => {
+    const { first, list, reads, release, viewer } = await startHeldBranchRead(phase);
+    viewer.abort();
+    await expect(first).resolves.toEqual({ status: "failed" });
     release.resolve();
-    const branches = requireBranches(await retry);
-    expect(reads).toHaveBeenCalledOnce();
-
-    const active = branches.find((branch) => branch.active);
-    assert(active);
-    await appendTranscriptMessage(scope, {
-      eventId: "after-timeout",
-      parentId: active.leafEntryId,
-      message: { role: "user", content: "After the timeout" },
-    });
-    expectActiveBranch(
-      await listSessionBranches({ ...scope, signal }),
-      "after-timeout",
-      "After the timeout",
-    );
-    expect(reads.mock.lastCall?.[0].previous?.branches).toEqual(branches);
+    const [scan] = await Promise.allSettled([reads.mock.results[0]!.value]);
+    expect(scan.status).toBe(phase === "running" ? "fulfilled" : "rejected");
+    requireBranches(await list());
+    expect(reads).toHaveBeenCalledTimes(expectedReads);
   });
 
-  it("reads only the new tail when a write lands during a branch scan", async () => {
-    const { scope } = await createSession();
-    const read = transcriptWorker.runSessionBranchSummaryWorkerRequest;
-    const entered = createTestCheckpoint();
-    const release = createDeferredCore();
-    const reads = vi
-      .spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest")
-      .mockImplementationOnce(async (request) => {
-        const snapshot = await read(request);
-        entered.resolve();
-        await release.promise;
-        return snapshot;
-      });
-    const first = listSessionBranches({ ...scope, signal: new AbortController().signal });
-    await entered.waitBefore(first, "Branch scan did not start");
-    await appendTranscriptMessage(scope, {
-      eventId: "during-scan",
-      message: { role: "user", content: "During the scan" },
-    });
-    const controller = new AbortController();
-    const abandoned = listSessionBranches({ ...scope, signal: controller.signal });
-    const second = listSessionBranches({ ...scope, signal: new AbortController().signal });
-    controller.abort();
-    await expect(abandoned).resolves.toEqual({ status: "failed" });
-    expect(reads).toHaveBeenCalledOnce();
-
+  it("reads only the new tail when a write lands during an abandoned scan", async () => {
+    const { append, first, list, reads, release, viewer } = await startHeldBranchRead("running");
+    viewer.abort();
+    await first;
+    await append();
+    const retry = list();
     release.resolve();
-    const branches = requireBranches(await first);
-    expectActiveBranch(await second, "during-scan", "During the scan");
+    expectActiveBranch(await retry, "during-scan", "During the scan");
     expect(reads).toHaveBeenCalledTimes(2);
-    expect(reads.mock.lastCall?.[0].previous?.branches).toEqual(branches);
+    expect(reads.mock.lastCall?.[0].previous).toBeDefined();
+  });
+
+  it("does not hold a newer read behind a scan that still has its viewer", async () => {
+    const { append, first, list, reads, release } = await startHeldBranchRead("running");
+    await append();
+    expectActiveBranch(await list(), "during-scan", "During the scan");
+    release.resolve();
+    requireBranches(await first);
+    expectActiveBranch(await list(), "during-scan", "During the scan");
+    expect(reads).toHaveBeenCalledTimes(2);
   });
 
   it("cancels queued cold branch reads and reuses summaries after restoration", async ({
