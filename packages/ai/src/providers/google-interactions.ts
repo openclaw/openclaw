@@ -18,10 +18,12 @@ import {
   coalesceSseReadEvents,
   decodeSseFrames,
   failTransportStream,
+  iterateModelStream,
   iterateSseEvents,
   notifyProviderHttpResponse,
   notifyProviderStreamOpened,
   parseTerminalToolCallArguments,
+  throwIfModelStreamAborted,
   transportAbortError,
 } from "../transports/transport-stream-shared.js";
 import { readProviderErrorSnippet, streamFragmentError } from "../transports/transport-utils.js";
@@ -486,6 +488,7 @@ export const streamGoogleInteractions: StreamFunction<
         options,
         cancelStream: () => reader?.cancel(),
       });
+      throwIfModelStreamAborted(options?.signal);
       stream.push({ type: "start", partial: output });
       let currentBlock: TextContent | ThinkingContent | ToolCall | null = null;
       let currentBlockIndex = -1;
@@ -634,7 +637,11 @@ export const streamGoogleInteractions: StreamFunction<
         isGoogleInteractionsSseTextDelta,
         mergeGoogleInteractionsSseTextDeltas,
       );
-      for await (const record of iterateSseEvents(reader.read.bind(reader), events)) {
+      for await (const record of iterateModelStream(
+        iterateSseEvents(reader.read.bind(reader), events),
+        options?.signal,
+      )) {
+        throwIfModelStreamAborted(options?.signal);
         if (!record) {
           continue;
         }
@@ -807,6 +814,8 @@ export const streamGoogleInteractions: StreamFunction<
           }
         }
       }
+
+      throwIfModelStreamAborted(options?.signal);
 
       endCurrentBlock();
 

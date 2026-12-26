@@ -1651,4 +1651,31 @@ describe("google-interactions provider", () => {
       expect(request).toHaveProperty("generation_config.thinking_level", expected);
     },
   );
+
+  it("stops processing buffered SSE events and omits text_end when aborted on start", async () => {
+    const controller = new AbortController();
+    const sse = [
+      `data: ${JSON.stringify({ event_type: "step.delta", delta: { type: "text", text: "hello" } })}\n\n`,
+      `data: ${JSON.stringify({ event_type: "step.delta", delta: { type: "text", text: " world" } })}\n\n`,
+      completedSse(),
+    ].join("");
+    mockSse(sse);
+
+    const stream = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "test-api-key",
+      signal: controller.signal,
+    });
+    const events: AssistantMessageEvent[] = [];
+    for await (const event of stream) {
+      events.push(event);
+      if (event.type === "start") {
+        controller.abort();
+      }
+    }
+    const result = await stream.result();
+
+    expect(result.stopReason).toBe("aborted");
+    expect(result.content).toEqual([]);
+    expect(events.map((event) => event.type)).toEqual(["start", "error"]);
+  });
 });

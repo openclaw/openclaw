@@ -167,4 +167,62 @@ describe("agentLoop streaming updates", () => {
       });
     }
   });
+
+  it("suppresses already-queued text_delta events after abort while finalizing the aborted message", async () => {
+    const controller = new AbortController();
+    const streamFn: StreamFn = () => {
+      const stream = createAssistantMessageEventStream();
+      const partial = makeAssistantMessage([{ type: "text", text: "Hello" }]);
+      const aborted: AssistantMessage = {
+        ...makeAssistantMessage([{ type: "text", text: "Hello" }]),
+        stopReason: "aborted",
+        errorMessage: "Request was aborted",
+      };
+      stream.push({ type: "start", partial: makeAssistantMessage([]) });
+      stream.push({ type: "text_start", contentIndex: 0, partial });
+      stream.push({ type: "text_delta", contentIndex: 0, delta: "Hello", partial });
+      stream.push({ type: "text_delta", contentIndex: 0, delta: " world", partial });
+      stream.push({ type: "error", reason: "aborted", error: aborted });
+      return stream;
+    };
+
+    const lateDeltas: string[] = [];
+    const events: AgentEvent[] = [];
+    const messages = await runAgentLoop(
+      [user("hello")],
+      { systemPrompt: "", messages: [] },
+      config,
+      (event) => {
+        events.push(event);
+        if (
+          event.type === "message_update" &&
+          event.assistantMessageEvent.type === "text_delta" &&
+          controller.signal.aborted
+        ) {
+          lateDeltas.push(event.assistantMessageEvent.delta);
+        }
+        if (event.type === "message_update" && event.assistantMessageEvent.type === "text_start") {
+          controller.abort();
+        }
+      },
+      controller.signal,
+      streamFn,
+    );
+
+    expect(lateDeltas).toEqual([]);
+    const assistant = messages.find((message) => message.role === "assistant");
+    expect(assistant).toMatchObject({
+      role: "assistant",
+      stopReason: "aborted",
+      content: [{ type: "text", text: "Hello" }],
+    });
+    expect(
+      events.some(
+        (event) =>
+          event.type === "message_end" &&
+          event.message.role === "assistant" &&
+          event.message.stopReason === "aborted",
+      ),
+    ).toBe(true);
+  });
 });

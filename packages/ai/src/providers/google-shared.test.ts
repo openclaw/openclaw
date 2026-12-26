@@ -1091,3 +1091,113 @@ it("fits Google SDK encoded audio history below 20 MB and refuses oversized curr
   expect(copiedResult.stopReason).toBe("stop");
   expect(generateContentStream.mock.calls.at(-1)?.[0]).toMatchObject({ contents: sent.contents });
 });
+
+it("closes the Google stream iterator without emitting start or text when aborted while opening", async () => {
+  const controller = new AbortController();
+  const returnMock = vi.fn(async () => ({ done: true as const, value: undefined }));
+  const nextMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      done: false as const,
+      value: response(finished([textPart("should not appear")])),
+    })
+    .mockResolvedValue({ done: true as const, value: undefined });
+
+  const { events, result } = await runFixture([], {
+    options: { signal: controller.signal },
+    generateContentStream: async () => {
+      controller.abort();
+      return {
+        [Symbol.asyncIterator]() {
+          return { next: nextMock, return: returnMock };
+        },
+      };
+    },
+  });
+
+  expect(result.stopReason).toBe("aborted");
+  expect(result.content).toEqual([]);
+  expect(events.map((event) => event.type)).toEqual(["error"]);
+  expect(nextMock).not.toHaveBeenCalled();
+  expect(returnMock).toHaveBeenCalledTimes(1);
+});
+
+it("stops processing buffered Google chunks and omits text_end when aborted on start", async () => {
+  const controller = new AbortController();
+  let closed = false;
+  googleSdk.generateContentStream.mockImplementation(async () => ({
+    async *[Symbol.asyncIterator]() {
+      try {
+        yield response(candidate([textPart("hello")]));
+        yield response(finished([textPart(" world")]));
+      } finally {
+        closed = true;
+      }
+    },
+  }));
+
+  const stream = streamGoogle(
+    model,
+    { messages: [] },
+    {
+      apiKey: "test-key",
+      signal: controller.signal,
+    },
+  );
+  const events: AssistantMessageEvent[] = [];
+  for await (const event of stream) {
+    events.push(event);
+    if (event.type === "start") {
+      controller.abort();
+    }
+  }
+  const result = await stream.result();
+
+  expect(result.stopReason).toBe("aborted");
+  expect(result.content).toEqual([]);
+  expect(events.map((event) => event.type)).toEqual(["start", "error"]);
+  expect(closed).toBe(true);
+});
+
+it("stops emitting text_end and drops subsequent buffered chunks when aborted mid-stream", async () => {
+  const controller = new AbortController();
+  let pulled = 0;
+  let closed = false;
+  googleSdk.generateContentStream.mockImplementation(async () => ({
+    async *[Symbol.asyncIterator]() {
+      try {
+        pulled++;
+        yield response(candidate([textPart("hello")]));
+        pulled++;
+        yield response(candidate([textPart(" world")]));
+        pulled++;
+        yield response(finished([textPart(" bye")]));
+      } finally {
+        closed = true;
+      }
+    },
+  }));
+
+  const stream = streamGoogle(
+    model,
+    { messages: [] },
+    {
+      apiKey: "test-key",
+      signal: controller.signal,
+    },
+  );
+  const events: AssistantMessageEvent[] = [];
+  for await (const event of stream) {
+    events.push(event);
+    if (event.type === "text_start") {
+      controller.abort();
+    }
+  }
+  const result = await stream.result();
+
+  expect(result.stopReason).toBe("aborted");
+  expect(result.content).toEqual([textOutput("hello")]);
+  expect(events.some((event) => event.type === "text_end")).toBe(false);
+  expect(pulled).toBeLessThan(3);
+  expect(closed).toBe(true);
+});
