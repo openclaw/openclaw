@@ -187,7 +187,10 @@ export function createDiscordNativeCommand(
             values[definition.name] = value;
           }
         }
-        commandArgs = Object.keys(values).length > 0 ? { values } : undefined;
+        commandArgs =
+          Object.keys(values).length > 0
+            ? { values }
+            : parseCommandArgs(commandDefinition, interaction.options.getString("input") ?? "");
       } else if (command.acceptsArgs) {
         commandArgs = parseCommandArgs(
           commandDefinition,

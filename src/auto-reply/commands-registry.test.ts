@@ -486,7 +486,7 @@ describe("commands registry args", () => {
     expect(args.values).toEqual({ action: "set", path: "foo", value: "bar baz" });
   });
   it.each([
-    ["approve", { id: "plugin:42", decision: "allow-once" }, "/approve plugin:42 allow-once"],
+    ["approve", { id: "plugin:42", decision: "allow-once" }, "/approve allow-once plugin:42"],
     ["context", { view: "detail" }, "/context detail"],
     ["context", undefined, "/context"],
   ] as const)("builds the typed /%s command from its picker fields", (name, values, expected) => {

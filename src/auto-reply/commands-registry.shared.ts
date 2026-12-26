@@ -248,6 +248,8 @@ export function buildBuiltinChatCommands(
           choices: ["allow-once", "allow-always", "deny"],
         }),
       ],
+      argsParsing: "none",
+      formatArgs: COMMAND_ARG_FORMATTERS.approve,
     }),
     defineBuiltinCommand(
       "context",
