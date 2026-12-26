@@ -391,7 +391,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     expect(JSON.stringify(batch)).not.toMatch(/private_123|session_inbox/);
   });
 
-  it("omits table labels for compound commands and rejected batches", () => {
+  it("keeps tables on failed single statements but not compound or rejected batches", () => {
     const db = open(connection!, schema, { store: "agent" });
     exec(
       db,
@@ -406,6 +406,12 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       ); SELECT * FROM session_nodes; SELECT * FROM session_pending_inputs`,
       );
       expect(() => exec(db, "SELECT * FROM session_nodes; SELECT * FROM")).toThrow(/syntax error/);
+      for (const sql of [
+        "INSERT INTO session_pending_inputs VALUES (1 / 0);",
+        "INSERT INTO session_pending_inputs VALUES (1 / (length(';') - 1))",
+      ]) {
+        expect(() => exec(db, sql)).toThrow(/division by zero/);
+      }
     });
     expect(
       batch.statements.map(({ operation, outcome, collection }) => [
@@ -418,6 +424,8 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       ["SELECT", "ok", undefined],
       ["SELECT", "ok", undefined],
       ["SELECT", "error", undefined],
+      ["INSERT", "error", "session_pending_inputs"],
+      ["INSERT", "error", "session_pending_inputs"],
     ]);
   });
 

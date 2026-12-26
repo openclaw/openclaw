@@ -29,7 +29,7 @@ export type PostgresErrorData = {
   constraint?: string;
   column?: string;
 };
-export type PostgresStatementTargets = (string | undefined)[];
+export type PostgresStatementTargets = string | (string | undefined)[];
 
 export type BridgeCommand =
   | { operation: "connect"; schema: string }
@@ -88,7 +88,7 @@ export function preparePostgresQuery(sql: string): {
   let statement = 0;
   let parenDepth = 0;
   let command: string | undefined;
-  let targets: PostgresStatementTargets | undefined;
+  let targets: (string | undefined)[] | undefined;
   let previousToken: string | undefined;
   let mutation: PostgresResult["mutation"];
   let ctes: Set<string> | undefined;
@@ -263,7 +263,12 @@ export function preparePostgresQuery(sql: string): {
       }
     }
   }
-  return { sql: result, mutation, targets: compound ? undefined : targets };
+  const statementCount = statement + (statementStart ? 0 : 1);
+  return {
+    sql: result,
+    mutation,
+    targets: compound ? undefined : statementCount > 1 ? targets : targets?.[0],
+  };
 }
 
 export function validatePostgresBindings(parameters: readonly unknown[]): void {
