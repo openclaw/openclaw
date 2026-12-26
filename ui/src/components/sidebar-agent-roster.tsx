@@ -57,6 +57,7 @@ function cachedRosterCards(host: RosterHost) {
 export function SidebarAgentRoster(props: {
   host: RosterHost;
   active: boolean;
+  roster: RosterHost["sessionData"]["rosterSnapshot"];
   sections: SidebarVisibleSections["sections"];
 }) {
   const context = useApplication();
@@ -65,7 +66,7 @@ export function SidebarAgentRoster(props: {
   const host = createParkedProjection(() => hostProjection().read(), presented);
   const agents = projectOwner(context.agents, (owner) => owner);
   const isDeleting = (id: string) => agents.read().isDeleting(id);
-  const snapshot = createParkedProjection(() => host().sessionData.rosterSnapshot, presented);
+  const snapshot = createParkedProjection(() => props.roster, presented);
   const cached = createMemo(() => cachedRosterCards(host()));
   const cards = createParkedProjection(() => {
     if (cached()) {

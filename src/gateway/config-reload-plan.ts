@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { artifactKey, PLUGIN_INSTALL_TIMESTAMP_KEYS } from "../plugins/installs.js";
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
 import { listOfficialExternalChannelEnvVars } from "../plugins/official-external-plugin-catalog.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plugins/runtime.js";
 import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "../routing/account-id.js";
 import { isPlainObject } from "../utils.js";
@@ -37,6 +38,7 @@ export type GatewayReloadPlan = {
     drainSignal?: AbortSignal;
     expectedSourceDigests?: Readonly<Record<string, string>>;
     reloadGroups?: readonly (readonly string[])[];
+    metadata?: PluginMetadataSnapshot;
   };
   restartChannels: Set<ChannelKind>;
   restartServices?: Set<string>;

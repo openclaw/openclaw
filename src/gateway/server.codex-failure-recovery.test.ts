@@ -219,6 +219,7 @@ module.exports = {
     const wakeCompleted = createDeferred<string>();
     let mainWakeArmed = false;
     const finalRuns = new Set<string>();
+    const firstPrimaryReceived = createDeferred();
     const siblingReceived = createDeferred<ProviderRequest>();
     const releaseSibling = createDeferred();
     const server = http.createServer((req, res) => {
@@ -254,6 +255,7 @@ module.exports = {
           return;
         }
         primaryRequests.push(request);
+        firstPrimaryReceived.resolve();
         if (failFirst && primaryRequests.length === 1) {
           res.writeHead(400, { "content-type": "application/json" }).end(
             JSON.stringify({
@@ -474,6 +476,8 @@ module.exports = {
       idleThread = await ready(idle.runId);
     }
     const first = await start("Remember HISTORY_ALPHA.", "first");
+    // Start the settlement budget after cold native startup reaches the controlled provider.
+    await withinTest(firstPrimaryReceived.promise, signal);
     const settled = await wait(first.runId);
     expect(settled).toMatchObject({ status: failFirst ? "error" : "ok" });
     if (failFirst) {
