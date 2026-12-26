@@ -132,7 +132,10 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
                 onConnected: {},
                 onDisconnected: { _ in },
                 onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
-            let reply = await TalkRealtimeWebRTCSession.replyForEmptyFinal(gateway: gateway, runId: "queued-run")
+            let reply = await TalkRealtimeWebRTCSession.replyForEmptyFinal(
+                gateway: gateway,
+                runId: "queued-run",
+                observedReply: TalkRealtimeWebRTCSession.ObservedConsultReply())
             await gateway.disconnect()
 
             XCTAssertEqual(reply, spoken)
@@ -141,6 +144,16 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
             let params = try XCTUnwrap(JSONSerialization.jsonObject(with: wait) as? [String: Any])["params"]
             XCTAssertEqual((params as? [String: Any])?["runId"] as? String, "queued-run")
         }
+    }
+
+    func testEmptyFinalKeepsAReplyAgentWaitAlreadyReturned() async {
+        let observed = TalkRealtimeWebRTCSession.ObservedConsultReply()
+        await observed.record("The violet badger is ready.")
+        let reply = await TalkRealtimeWebRTCSession.replyForEmptyFinal(
+            gateway: GatewayNodeSession(),
+            runId: "queued-run",
+            observedReply: observed)
+        XCTAssertEqual(reply, "The violet badger is ready.")
     }
 
     func testStopPreservesTheLateAcknowledgedRun() async throws {
