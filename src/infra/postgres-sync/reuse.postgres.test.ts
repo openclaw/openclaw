@@ -327,6 +327,12 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     ]);
   });
 
+  function openTracedAgent() {
+    const db = open(connection!, schema, { reuse: false });
+    db.traceStore = "agent";
+    return db;
+  }
+
   function traced<T>(operation: () => T) {
     const batch: PostgresStatementBatch = { statements: [], dropped: 0 };
     const result = withSqliteReaderOwner({ ownerKind: "main", operation: "select" }, () => {
@@ -343,7 +349,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
   }
 
   it("keeps bindings and read snapshots unchanged with statement tracing", () => {
-    const db = open(connection!, schema, { store: "agent" });
+    const db = openTracedAgent();
     exec(db, "CREATE TEMP TABLE session_Key_contract (id integer)");
     const reads = () =>
       transaction(
@@ -369,7 +375,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
   });
 
   it("reports only known statement targets in a legacy store namespace", () => {
-    const db = open(connection!, schema, { store: "agent" });
+    const db = openTracedAgent();
     exec(
       db,
       "CREATE TEMP TABLE session_nodes (id integer); CREATE TEMP TABLE private_123 (id integer)",
@@ -422,7 +428,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
   });
 
   it("keeps tables on failed single statements but not compound or rejected batches", () => {
-    const db = open(connection!, schema, { store: "agent" });
+    const db = openTracedAgent();
     exec(
       db,
       "CREATE TEMP TABLE session_nodes (id integer); CREATE TEMP TABLE session_pending_inputs (id integer); CREATE TEMP TABLE session_nodesé (id integer)",
@@ -482,7 +488,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
   });
 
   it("keeps operations but omits uncertain tables for escaped values and aliases", () => {
-    const db = open(connection!, schema, { store: "agent" });
+    const db = openTracedAgent();
     exec(db, "CREATE TEMP TABLE session_nodes (id integer); SET standard_conforming_strings = off");
     const { batch } = traced(() => {
       expect(() =>
@@ -513,7 +519,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
   });
 
   it("retains the table on the last sampled statement of a partially dropped batch", () => {
-    const db = open(connection!, schema, { store: "agent" });
+    const db = openTracedAgent();
     exec(db, "CREATE TEMP TABLE session_nodes (id integer)");
     const { batch } = traced(() => {
       exec(db, "SELECT 1;".repeat(1023));
@@ -603,7 +609,10 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
         [namespace("unknown"), "other", "test_agent"],
         ["public", "other", "openclaw"],
       ] as const) {
-        const db = open(dsn.href, target, index === 0 ? options : { ...options, store: family });
+        const db = open(dsn.href, target, options);
+        if (index !== 0) {
+          db.traceStore = family;
+        }
         expect(pid(db)).toBe(backend);
         const { result, batch } = traced(() => name(db));
         expect(result).toBe(expected(family, prefix));

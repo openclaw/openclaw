@@ -59,6 +59,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   isOpen = true;
   isTransaction = false;
   mutationRevision = 0;
+  traceStore?: string;
   readonly advisoryLockKey: bigint;
   private bridge?: PostgresBridge;
   private idleCheckout?: "reconnect" | "validate";
@@ -71,7 +72,6 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private readonly mainThread = threadId === 0;
   private readonly reuseKey?: string;
   private readonly admissionReadOnly: boolean;
-  private readonly store?: string;
   private maintenance = false;
 
   constructor(
@@ -83,13 +83,11 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       lockTimeoutMs?: number;
       statementTimeoutMs?: number;
       reuse?: boolean;
-      store?: string;
       readOnly?: boolean;
     },
   ) {
     assertEngineStoreExecutionAllowed();
     this.admissionReadOnly = options?.readOnly === true;
-    this.store = options?.store;
     Object.defineProperty(this, Symbol.for("openclaw.postgres-sync-connection"), { value: true });
     this.advisoryLockKey = createHash("sha256").update(storeId).digest().readBigInt64BE();
     this.bridgeParameters = { url, schema, storeId, ...options };
@@ -233,7 +231,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (postgres && request.operation === "query") {
       request.trace = {
         ...postgres.trace,
-        store: this.store,
+        store: this.traceStore,
         remaining: MAX_TRACED_STATEMENTS_PER_REQUEST - postgres.batch.statements.length,
       };
     }
