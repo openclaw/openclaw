@@ -45,6 +45,7 @@ export type FileAttachmentOutcome =
   | { kind: "unsupported-format"; mime?: string; localPath?: string }
   | { kind: "policy-rejected"; mime?: string }
   | { kind: "read-failure" }
+  | { kind: "too-large"; limitBytes?: number }
   | { kind: "url-sources-disabled" }
   | { kind: "claimed-elsewhere" };
 
@@ -89,8 +90,22 @@ const SKIPPED_FILE_OUTCOME_KINDS = new Set<FileAttachmentOutcome["kind"]>([
   "unsupported-format",
   "policy-rejected",
   "read-failure",
+  "too-large",
   "url-sources-disabled",
 ]);
+
+function formatInlineByteLimit(limitBytes: number | undefined): string {
+  if (!limitBytes || limitBytes <= 0) {
+    return "";
+  }
+  if (limitBytes >= 1024 * 1024 && limitBytes % (1024 * 1024) === 0) {
+    return ` (inline limit ${limitBytes / (1024 * 1024)} MiB)`;
+  }
+  if (limitBytes >= 1024 && limitBytes % 1024 === 0) {
+    return ` (inline limit ${limitBytes / 1024} KiB)`;
+  }
+  return ` (inline limit ${limitBytes} bytes)`;
+}
 
 export function isSkippedFileOutcome(outcome: FileAttachmentOutcome): boolean {
   return SKIPPED_FILE_OUTCOME_KINDS.has(outcome.kind);
@@ -140,6 +155,8 @@ export function renderFileAttachmentOutcome(
     }
     case "read-failure":
       return "[Attachment could not be read]";
+    case "too-large":
+      return `[Attachment too large for inline extraction${formatInlineByteLimit(outcome.limitBytes)}]`;
     case "url-sources-disabled":
       return "[Attachment skipped: URL file sources are disabled]";
     case "claimed-elsewhere":

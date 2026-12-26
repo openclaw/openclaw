@@ -139,4 +139,67 @@ describe("renderInboundDocumentContext", () => {
     expect(context.images).toEqual([]);
     expect(params.ctx).toEqual(original);
   });
+
+  it("classifies a file over maxBytes as too-large instead of a read failure", async () => {
+    const workspaceDir = tempDirs.make("openclaw-document-context-");
+    const mediaPath = path.join(workspaceDir, "oversized.pdf");
+    await fs.writeFile(mediaPath, Buffer.alloc(2 * 1024 * 1024, 0x20));
+
+    const oversized = await renderInboundDocumentContext({
+      ctx: {
+        Body: "see attached",
+        media: [{ path: mediaPath, contentType: "application/pdf" }],
+      },
+      cfg: {
+        gateway: { http: { endpoints: { responses: { files: { maxBytes: 1024 * 1024 } } } } },
+      },
+      workspaceDir,
+    });
+    expect(oversized.text).toContain(
+      "[Attachment too large for inline extraction (inline limit 1 MiB)]",
+    );
+    expect(oversized.text).not.toContain("[Attachment could not be read]");
+
+    const subMib = await renderInboundDocumentContext({
+      ctx: {
+        Body: "see attached",
+        media: [{ path: mediaPath, contentType: "application/pdf" }],
+      },
+      cfg: {
+        gateway: { http: { endpoints: { responses: { files: { maxBytes: 512 * 1024 } } } } },
+      },
+      workspaceDir,
+    });
+    expect(subMib.text).toContain(
+      "[Attachment too large for inline extraction (inline limit 512 KiB)]",
+    );
+
+    const nonRoundCapPath = path.join(workspaceDir, "over-decimal-cap.pdf");
+    await fs.writeFile(nonRoundCapPath, Buffer.alloc(5_020_000, 0x20));
+    const nonRoundCap = await renderInboundDocumentContext({
+      ctx: {
+        Body: "see attached",
+        media: [{ path: nonRoundCapPath, contentType: "application/pdf" }],
+      },
+      cfg: {
+        gateway: { http: { endpoints: { responses: { files: { maxBytes: 5_000_000 } } } } },
+      },
+      workspaceDir,
+    });
+    expect(nonRoundCap.text).toContain(
+      "[Attachment too large for inline extraction (inline limit 5000000 bytes)]",
+    );
+    expect(nonRoundCap.text).not.toContain("4.8 MiB");
+    expect(nonRoundCap.text).not.toContain("[Attachment could not be read]");
+
+    const missing = await renderInboundDocumentContext({
+      ctx: {
+        Body: "see attached",
+        media: [{ path: path.join(workspaceDir, "missing.pdf"), contentType: "application/pdf" }],
+      },
+      cfg: {},
+      workspaceDir,
+    });
+    expect(missing.text).toContain("[Attachment could not be read]");
+  });
 });
