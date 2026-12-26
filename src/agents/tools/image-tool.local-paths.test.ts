@@ -55,6 +55,21 @@ it("prefers the exact image name and never guesses between two alternatives", as
   expect(describeImage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ buffer: exact }));
 });
 
+it("reports the directory path and cause for both screenshot spellings", async () => {
+  const { local, inspect, describeImage } = fixture();
+  const directory = local(stored);
+  await fs.mkdir(directory);
+  for (const file of [stored, requested]) {
+    await expect(inspect(file)).rejects.toMatchObject({
+      name: "LocalMediaAccessError",
+      code: "not-file",
+      message: `Local media path is not a file: ${directory}`,
+      cause: { name: "FsSafeError", code: "not-file" },
+    });
+  }
+  expect(describeImage).not.toHaveBeenCalled();
+});
+
 it("keeps the original missing path without rewriting parents or file URLs", async () => {
   const { local, inspect, describeImage } = fixture();
   await fs.mkdir(local("Batch 9.51.03\u202fPM"));

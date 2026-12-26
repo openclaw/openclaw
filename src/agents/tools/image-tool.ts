@@ -498,16 +498,25 @@ export function createImageTool(options?: {
               ) {
                 throw error;
               }
+              const sourceReadCap = imageWebMedia.resolveWebMediaSourceReadCap(maxBytes);
               const selected = await selectReadPathVariant(
                 resolvedImage,
                 error,
                 async (candidate) => {
                   signal?.throwIfAborted();
-                  await using probe = await openLocalMediaFile(candidate, mediaLocalRoots, {
-                    inboundRoots: mediaInboundRoots,
-                    maxBytes: imageWebMedia.resolveWebMediaSourceReadCap(maxBytes),
-                  });
-                  return probe.stat;
+                  try {
+                    await using probe = await openLocalMediaFile(candidate, mediaLocalRoots, {
+                      inboundRoots: mediaInboundRoots,
+                      maxBytes: sourceReadCap,
+                    });
+                    return probe.stat;
+                  } catch (probeError) {
+                    return imageWebMedia.rethrowLocalMediaReadError(
+                      probeError,
+                      candidate,
+                      sourceReadCap,
+                    );
+                  }
                 },
                 isMissingPathError,
               );
