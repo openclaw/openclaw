@@ -535,8 +535,11 @@ function coerceYamlValue(value: string, current: unknown): unknown {
 }
 
 function parseYamlInput(value: string): unknown {
-  const parsed = tryParseJson(value);
-  return parsed === undefined ? value : parsed;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
 }
 
 function coerceJsoncLeaf(valueText: string, existing: JsoncValue): JsoncValue | null {
@@ -545,7 +548,9 @@ function coerceJsoncLeaf(valueText: string, existing: JsoncValue): JsoncValue | 
     return { kind: "string", value: valueText, ...lineExt };
   }
   if (existing.kind === "number") {
-    const n = valueText.trim() === "" ? Number.NaN : Number(valueText);
+    const input = valueText.trim();
+    const n = input === "" ? Number.NaN : Number(input);
+    checkJsonInteger(n, input);
     return Number.isFinite(n) ? { kind: "number", value: n, ...lineExt } : null;
   }
   if (existing.kind === "boolean") {
@@ -563,10 +568,48 @@ function coerceJsoncLeaf(valueText: string, existing: JsoncValue): JsoncValue | 
   return null;
 }
 
+function integerDigits(source: string): string | undefined {
+  if (/^0[xbo]/i.test(source)) {
+    return BigInt(source).toString();
+  }
+  const sign = source.startsWith("-") ? "-" : "";
+  const [mantissa = "", exponent = "0"] = source.replace(/^[+-]/, "").split(/[eE]/);
+  const [whole = "", fraction = ""] = mantissa.split(".");
+  const digits = (whole + fraction).replace(/^0+/, "");
+  if (!digits) {
+    return "0";
+  }
+  const point = digits.length - fraction.length + Number(exponent);
+  if (point <= 0 || /[1-9]/.test(digits.slice(point))) {
+    return undefined;
+  }
+  return sign + digits.slice(0, point).padEnd(point, "0");
+}
+
+function checkJsonInteger(value: number, source: string | undefined) {
+  if (!Number.isInteger(value) || (Number.isSafeInteger(value) && !/[.eE]/.test(source ?? ""))) {
+    return;
+  }
+  if (source === undefined || integerDigits(source) !== integerDigits(String(value))) {
+    throw new OcPathEditError(
+      "parse-error",
+      "cannot write this JSON integer without losing precision. If the field accepts strings, quote the digits as a JSON string (use --value-json for a numeric leaf). For a required number, use an editor that preserves the exact digits.",
+    );
+  }
+}
+
 function tryParseJson(value: string): unknown {
   try {
-    return JSON.parse(value);
-  } catch {
+    return JSON.parse(value, (_key, parsed: unknown, context?: { source?: string }) => {
+      if (typeof parsed === "number") {
+        checkJsonInteger(parsed, context?.source);
+      }
+      return parsed;
+    });
+  } catch (error) {
+    if (error instanceof OcPathEditError) {
+      throw error;
+    }
     return undefined;
   }
 }

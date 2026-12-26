@@ -785,6 +785,42 @@ describe("openclaw path CLI", () => {
         },
       );
     });
+    it("explains how to preserve an ID after a precision refusal", async () => {
+      const { filePath } = fileFixture("scores.json");
+      writeFileSync(filePath, '{"id":1}\n');
+      const address = "oc://scores.json/id";
+      const rt = createTestRuntime();
+      await pathSetCommand(address, "9007199254740993", { file: filePath, json: true }, rt);
+      const { detail } = JSON.parse(stdoutText(rt));
+      expect(detail).toContain("--value-json");
+      expect(detail).toContain("editor");
+
+      const retry = createTestRuntime();
+      await pathSetCommand(
+        address,
+        '"9007199254740993"',
+        { file: filePath, valueJson: true, json: true },
+        retry,
+      );
+      expect(retry.exitCode, stderrText(retry)).toBe(0);
+      expect(JSON.parse(readFileSync(filePath, "utf8"))).toEqual({ id: "9007199254740993" });
+    });
+
+    it.each([
+      ["scores.json", "id", "9007199254740993"],
+      ["events.jsonl", "+", '{"id":9007199254740993}'],
+    ])("leaves %s unchanged when an incoming ID would round", async (name, target, value) => {
+      const { filePath } = fileFixture(name);
+      const before = '{"id":1}\r\n';
+      writeFileSync(filePath, before);
+      const rt = createTestRuntime();
+      await pathSetCommand(`oc://${name}/${target}`, value, { file: filePath, json: true }, rt);
+
+      expect(rt.exitCode).toBe(1);
+      expect(JSON.parse(stdoutText(rt))).toMatchObject({ ok: false, reason: "parse-error" });
+      expect(readFileSync(filePath, "utf8")).toBe(before);
+    });
+
     it.each(["\n", "\r\n", "mixed"])(
       "preserves JSONL bytes outside a leaf and across append with %j separators",
       async (ending) => {

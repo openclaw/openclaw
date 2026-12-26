@@ -117,8 +117,47 @@ describe("setOcPath", () => {
   });
 
   it.each([
+    [parseJsonc('{"id":1}'), "oc://config/id", "9007199254740993"],
+    [parseJsonc('{"id":1}'), "oc://config/id", "-9007199254740993"],
+    [parseJsonc('{"id":1}'), "oc://config/id", "1000000000000000128"],
+    [parseJsonc('{"id":1}'), "oc://config/id", "9007199254740993.0"],
+    [parseJsonc('{"id":1}'), "oc://config/id", "1e-999"],
+    [parseJsonl(""), "oc://log/+", '{"id":9007199254740991.000000000000000000001}'],
+    [parseJsonl(""), "oc://log/+", '{"id":9.007199254740993e15}'],
+    [parseJsonl(""), "oc://log/+", '{"id":9007199254740992.000000000000000000001}'],
+    [parseJsonc('{"id":1}'), "oc://config/+event", '{"ids":[9007199254740993]}'],
+    [parseJsonl('{"id":1}\n'), "oc://log/L1/id", "9007199254740993"],
+    [parseJsonl('{"id":1}\n'), "oc://log/L1", '{"id":9007199254740993}'],
+    [parseJsonl(""), "oc://log/+", '{"id":9007199254740993}'],
+  ])("refuses a rounded integer at %s %s", (ast, uri, value) => {
+    expectEditError(ast, uri, value, "parse-error");
+  });
+
+  it("accepts integer digits that survive JSON serialization", () => {
+    const ast = parseJsonc('{"id":1}');
+    expect(edit(ast, "oc://config/id", "1000000000000000100").raw).toContain("1000000000000000100");
+  });
+
+  it("checks integer literals in JSON replacements without changing strings", () => {
+    const ast = parseJsonc('{"id":1}');
+    const options = { valueJson: true };
+    expect(() => edit(ast, "oc://config/id", "9007199254740993", options)).toThrow(
+      expect.objectContaining({ reason: "parse-error" }),
+    );
+    expect(JSON.parse(edit(ast, "oc://config/id", '"9007199254740993"', options).raw)).toEqual({
+      id: "9007199254740993",
+    });
+  });
+
+  it.each([
+    { value: "9007199254740992", expected: 9007199254740992 },
+    { value: "9.007199254740992e15", expected: 9007199254740992 },
+    { value: "0x20000000000000", expected: 9007199254740992 },
+    { value: "1e21", expected: 1e21 },
     { value: "0", expected: 0 },
     { value: "1e2", expected: 100 },
+    { value: "-0.0e-1", expected: 0 },
+    { value: "1.25", expected: 1.25 },
     { value: "0x10", expected: 16 },
     { value: "1.", expected: 1 },
     { value: " 2 ", expected: 2 },
