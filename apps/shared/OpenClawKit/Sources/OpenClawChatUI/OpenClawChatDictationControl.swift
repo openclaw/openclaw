@@ -62,9 +62,14 @@ public struct OpenClawChatDictationControl {
 }
 
 extension OpenClawChatViewModel {
+    func isCurrentDictationError(_ message: String?) -> Bool {
+        guard let prior = self.lastDictationError, prior.message == message else { return false }
+        return prior.session == self.currentSessionSnapshot()
+    }
+
     func beginDictation() -> SessionSnapshot {
         let session = self.currentSessionSnapshot()
-        if let prior = self.lastDictationError, prior.session == session, self.errorText == prior.message {
+        if self.isCurrentDictationError(self.errorText) {
             self.errorText = nil
         }
         self.lastDictationError = nil
@@ -96,8 +101,7 @@ struct ChatDictationDelivery {
         let session: OpenClawChatViewModel.SessionSnapshot
         let revision: UInt64
         let text: String
-        let attachmentIDs: [UUID]
-        let preparingIDs: [UUID]
+        let attachmentIDs: Set<UUID>
         let reply: OpenClawChatReplyTarget?
         let mentions: [ChatMentionPick]
 
@@ -105,8 +109,9 @@ struct ChatDictationDelivery {
             self.session = model.currentSessionSnapshot()
             self.revision = model.composerRevision(for: model.sessionKey)
             self.text = model.input
-            self.attachmentIDs = model.composerAttachments.map(\.id)
-            self.preparingIDs = model.composerPreparingAttachments.map(\.id)
+            // Staging moves a tile between collections without changing its identity.
+            self.attachmentIDs = Set(model.composerAttachments.map(\.id))
+                .union(model.composerPreparingAttachments.map(\.id))
             self.reply = model.replyTarget
             self.mentions = model.composerMentionPicks
         }
@@ -150,6 +155,6 @@ struct ChatDictationDelivery {
     mutating func consume(for model: OpenClawChatViewModel) -> Bool {
         defer { self = Self() }
         guard case let .ready(draft) = self.state else { return false }
-        return draft == Draft(model) && model.canSend
+        return model.isCurrentSession(draft.session) && draft == Draft(model) && model.canSend
     }
 }

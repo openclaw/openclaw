@@ -245,6 +245,19 @@ struct ChatDictationRelayTests {
         }
     }
 
+    @Test func `streaming finalization timeout hides the provider and discards earlier speech`() throws {
+        var relay = ChatDictationRelay(id: "a")
+        _ = try relay.receive(self.event(self.final))
+        relay.close()
+        let failure = try self.event(#"""
+        {"transcriptionSessionId":"a","type":"error",
+         "message":"Transcription provider test timed out while finalizing dictation."}
+        """#)
+        #expect(throws: ChatDictationRelay.Failure.timeout) { try relay.receive(failure) }
+        #expect(relay.ended)
+        #expect(try relay.receive(self.event(self.completed)) == nil)
+    }
+
     @Test func `file limit errors recommend a shorter recording without showing provider details`() throws {
         let message = "Transcription audio exceeds the configured 44000 byte limit"
         #expect(ChatDictationRelay.Failure.relayError("Error: " + message) == .tooLong)
@@ -267,15 +280,18 @@ struct ChatDictationRelayTests {
         let session = model.currentSessionSnapshot()
         model.setDictationError(error, for: session)
         #expect(model.errorText == error.localizedDescription)
+        #expect(model.isCurrentDictationError(error.localizedDescription))
         #expect(model.beginDictation() == session)
         #expect(model.errorText == nil)
         model.setDictationError(error, for: session)
         model.errorText = "Chat disconnected"
+        #expect(!model.isCurrentDictationError(model.errorText))
         _ = model.beginDictation()
         #expect(model.errorText == "Chat disconnected")
         model.setDictationError(error, for: session)
         model.switchSession(to: "other")
         model.errorText = error.localizedDescription
+        #expect(!model.isCurrentDictationError(model.errorText))
         _ = model.beginDictation()
         #expect(model.errorText == error.localizedDescription)
     }
@@ -451,6 +467,38 @@ struct ChatDictationRelayTests {
             if edit == "after completion" { #expect(model.input == "Hello Later.") }
             if edit == "attachment" { #expect(model.attachments.count == 1) }
         }
+    }
+
+    @Test(arguments: ["ready", "late", "failed", "removed", "replaced", "detached"])
+    @MainActor func `dictation send follows only the original attachment tile`(outcome: String) async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        let session = model.currentSessionSnapshot()
+        let tile = try #require(model.beginAttachmentPreparation(fileName: "photo.jpg", mimeType: "image/jpeg"))
+        var delivery = ChatDictationDelivery()
+        _ = delivery.request(send: true, in: model)
+        if outcome == "late" { delivery.complete("Hello", for: session, in: model) }
+        switch outcome {
+        case "failed":
+            model.reportAttachmentFailure("Unreadable", preparation: tile)
+        case "removed", "replaced":
+            model.removeAttachment(tile)
+            if outcome == "replaced" {
+                _ = model.beginAttachmentPreparation(fileName: "photo.jpg", mimeType: "image/jpeg")
+            }
+        default:
+            let jpeg = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).jpegData(
+                withCompressionQuality: 0.8) { _ in }
+            await model.addProcessedCameraImage(jpeg, fileName: "photo.jpg", for: session, preparation: tile)
+            #expect(model.composerAttachments.map(\.id) == [tile])
+            #expect(model.composerPreparingAttachments.isEmpty)
+        }
+        if outcome != "late" { delivery.complete("Hello", for: session, in: model) }
+        if outcome == "detached" { model.detachTransport() }
+        let send = delivery.consume(for: model)
+        #expect(send == (outcome == "ready" || outcome == "late"))
+        let duplicate = delivery.consume(for: model)
+        #expect(!duplicate)
     }
 
     @Test @MainActor func `empty busy and switched dictation never send old drafts`() {

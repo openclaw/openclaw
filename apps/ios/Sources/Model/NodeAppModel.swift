@@ -4100,6 +4100,10 @@ extension NodeAppModel {
                GatewayChatDictation.isMicrophoneGrantOnly(from: activeConfig, to: nextConfig)
             {
                 self.activeGatewayConnectConfig = nextConfig
+                // Wake the connected node's registration loop without retiring the operator route.
+                if self.gatewayConnected {
+                    self.apply(.attemptStarted, to: .node, route: (self.gatewayRouteGeneration, effectiveStableID))
+                }
                 return
             }
         }

@@ -131,7 +131,7 @@ final class GatewayChatDictation {
 
     private func startAudio() throws {
         let audio = AVAudioSession.sharedInstance()
-        try audio.setCategory(.record, mode: .measurement)
+        try audio.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
         try audio.setActive(true)
         self.activated = true
         try self.capture.start(

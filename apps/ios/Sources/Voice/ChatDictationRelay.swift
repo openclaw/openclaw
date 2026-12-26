@@ -45,6 +45,11 @@ struct ChatDictationRelay {
         case microphone, unavailable, refused, tooLong, empty, timeout
 
         static func relayError(_ message: String?) -> Self {
+            if let message, message.hasPrefix("Transcription provider "),
+               message.hasSuffix(" timed out while finalizing dictation.")
+            {
+                return .timeout
+            }
             // The file relay reports the same unstructured limit error via RPC and talk.event.
             guard message?.range(
                 of: #"Transcription audio exceeds the configured [0-9]+ byte limit"#,

@@ -1636,7 +1636,7 @@ extension OpenClawChatView {
                     ChatNoticeCard(
                         systemImage: presentation.systemImage,
                         title: presentation.title,
-                        message: presentation.message,
+                        message: self.viewModel.isCurrentDictationError(error) ? error : presentation.message,
                         actionTitle: "Refresh",
                         action: { self.viewModel.refresh() })
                         .padding(.horizontal, 24)
