@@ -292,8 +292,12 @@ export function resolveToolBlockId(
   return resolveToolUseId(block) ?? resolveMessageToolUseId(message);
 }
 
-export function readPendingSendStatus(message: unknown): {
+export function readPendingSendStatus(
+  message: unknown,
+  presentation?: "footer",
+): {
   awaitingInjection?: true;
+  reconciling?: true;
   error?: string;
   id: string;
   state:
@@ -325,6 +329,7 @@ export function readPendingSendStatus(message: unknown): {
     id,
     state,
     ...(metadata.awaitingInjection === true ? { awaitingInjection: true } : {}),
+    ...(presentation === "footer" && metadata.reconciling === true ? { reconciling: true } : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
 }

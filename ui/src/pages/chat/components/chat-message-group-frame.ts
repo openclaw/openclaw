@@ -1,4 +1,3 @@
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
@@ -45,7 +44,7 @@ export function userMessageDelivery(
   activeRunId?: string,
 ) {
   const pendingSteer = lookup?.(message);
-  const pendingSend = readPendingSendStatus(message);
+  const pendingSend = readPendingSendStatus(message, "footer");
   const sending = pendingSend?.state === "submitting" || pendingSend?.state === "sending";
   const pendingDelivery = Boolean(
     pendingSteer ||
@@ -187,10 +186,11 @@ export function prepareMessageGroupFrame(
     : group.messages;
   const preparedMessages = actionOwners.map((item) => prepareGroupMessage(group, item, opts));
   const lastMessageIndex = group.messages.length - 1;
-  const footerActionDetails = preparedMessages.at(-1)?.actions ?? null;
-  const footerActionMessageKey = actionOwners.at(-1)?.key;
-  const pendingSteer = preparedMessages.at(-1)?.pendingSteer;
-  const steering = preparedMessages.at(-1)?.steering;
+  const last = preparedMessages.at(-1);
+  const footerActionDetails = last?.actions ?? null;
+  const footerActionMessageKey = last?.item.key;
+  const pendingSteer = last?.pendingSteer;
+  const steering = last?.steering;
   const hasUserFooterActions =
     normalizedRole === "user" &&
     ((opts.onRewind && !opts.rewindDisabled) || hasMessageActionButtons(footerActionDetails, opts));
@@ -200,7 +200,6 @@ export function prepareMessageGroupFrame(
       : isPeerGroup && group.sender
         ? resolveIdentityHue(group.sender)
         : null;
-  const last = preparedMessages.at(-1);
   const pendingSend = last?.pendingSend ?? null;
   const waitingForPlacement =
     opts.queuedMessageAction?.id === pendingSend?.id &&
@@ -242,7 +241,7 @@ export function prepareMessageGroupFrame(
     turnDurationMs,
     footerTimestamp:
       normalizedRole === "user"
-        ? (preparedMessages.at(-1)?.source.normalizedMessage.timestamp ?? group.timestamp)
+        ? (last?.source.normalizedMessage.timestamp ?? group.timestamp)
         : group.timestamp,
     ownsRunFrame,
     isTurnBlock,
@@ -259,12 +258,7 @@ export function prepareMessageGroupFrame(
     hasUserFooterActions,
     pendingSteer,
     steering,
-    sendStatus: sendStatus && {
-      ...sendStatus,
-      reconciling:
-        asNullableRecord(asNullableRecord(last?.item.message)?.["__openclaw"])?.reconciling ===
-        true,
-    },
+    sendStatus,
     inlineUserAvatar,
     hasAvatar,
     className: [

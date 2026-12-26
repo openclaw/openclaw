@@ -24,7 +24,7 @@ export type ChatSendStatusActions = {
   };
 };
 
-type SendStatus = (ReturnType<typeof readPendingSendStatus> & { reconciling?: boolean }) | null;
+type SendStatus = ReturnType<typeof readPendingSendStatus>;
 
 function SendStatusAction(props: {
   kind: "retry" | "discard";
@@ -87,24 +87,15 @@ export function ChatSendStatus(props: {
     if (restoring()) {
       return t("connection.restoring");
     }
-    switch (state) {
-      case "failed":
-        return t("chat.queue.notSent");
-      case "held":
-        return t("chat.queue.states.needsReview");
-      case "waiting-model":
-      case "submitting":
-      case "waiting-idle":
-      case "sending":
-        return t("chat.queue.states.waitingToSend");
-      case "waiting-reconnect":
-        return t(
-          reconnecting()
-            ? "chat.queue.states.waitingForReconnect"
-            : "chat.queue.states.waitingToSend",
-        );
+    if (state === "failed") {
+      return t("chat.queue.notSent");
     }
-    return state satisfies never;
+    if (state === "held") {
+      return t("chat.queue.states.needsReview");
+    }
+    return t(
+      reconnecting() ? "chat.queue.states.waitingForReconnect" : "chat.queue.states.waitingToSend",
+    );
   };
   return (
     <Show when={(slow() || needsReview() || reconnecting()) && props.status}>
