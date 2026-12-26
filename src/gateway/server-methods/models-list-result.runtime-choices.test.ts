@@ -806,3 +806,114 @@ it.each([
     );
   },
 );
+
+it("advertises the selected native route's thinking levels on the default row", async () => {
+  await withModelsListState(
+    async (state) => {
+      const provider = "acp-antigravity";
+      const nativeRuntime = "acp-antigravity";
+      const cfg = pickerConfig(state.workspaceDir, `${provider}/model`, nativeRuntime, []);
+      const logical = modelEntry(provider, {
+        reasoning: true,
+        compat: { supportedReasoningEfforts: ["low", "medium", "high", "xhigh"] },
+      });
+      const native: ModelCatalogEntry = {
+        ...logical,
+        nativeRuntime,
+        compat: { thinkingLevels: ["low", "medium", "high", "xhigh"] },
+      };
+      const { params } = preparePicker(
+        cfg,
+        { entries: [logical], routeVariants: [logical, native] },
+        { pluginRegistry: registryFor(nativeRuntime) },
+        provider,
+      );
+      const row = (await prepareModelsListResult(params))
+        .read()
+        .models.find((entry) => entry.id === "model");
+      expect(row).toMatchObject({ agentRuntime: { id: nativeRuntime } });
+      expect(row?.thinkingLevels?.map(({ id }) => id)).toEqual(["low", "medium", "high", "xhigh"]);
+    },
+    { agentEnv: "main" },
+  );
+});
+
+it("keeps configured thinking-map exclusions on the selected native route", async () => {
+  await withModelsListState(
+    async (state) => {
+      const provider = "acp-antigravity";
+      const nativeRuntime = "acp-antigravity";
+      const cfg = pickerConfig(state.workspaceDir, `${provider}/model`, nativeRuntime, []);
+      cfg.models = {
+        providers: {
+          [provider]: {
+            baseUrl: "https://antigravity.invalid/v1",
+            api: "openai-completions",
+            models: [modelDefinition("model", { thinkingLevelMap: { high: null } })],
+          },
+        },
+      };
+      const logical = modelEntry(provider, {
+        reasoning: true,
+        compat: { supportedReasoningEfforts: ["low", "medium", "high", "xhigh"] },
+      });
+      const native: ModelCatalogEntry = {
+        ...logical,
+        nativeRuntime,
+        compat: {
+          thinkingLevels: ["low", "medium", "high", "xhigh"],
+          defaultThinkingLevel: "high",
+        },
+      };
+      const { params } = preparePicker(
+        cfg,
+        { entries: [logical], routeVariants: [logical, native] },
+        { pluginRegistry: registryFor(nativeRuntime) },
+        provider,
+      );
+      const row = (await prepareModelsListResult(params))
+        .read()
+        .models.find((entry) => entry.id === "model");
+      expect(row).toMatchObject({ agentRuntime: { id: nativeRuntime } });
+      const levels = row?.thinkingLevels?.map(({ id }) => id);
+      expect(levels).toEqual(["low", "medium", "xhigh"]);
+      expect(row?.thinkingDefault).not.toBe("high");
+    },
+    { agentEnv: "main" },
+  );
+});
+
+it("keeps the projected endpoint's effort settings for unmanaged OpenClaw API variants", async () => {
+  await withModelsListState(
+    async (state) => {
+      const provider = "picker-fixture";
+      const cfg = pickerConfig(state.workspaceDir, `${provider}/model`, "openclaw", []);
+      const configured = modelEntry(provider, {
+        reasoning: true,
+        api: "openai-completions",
+        baseUrl: "https://configured.invalid/v1",
+        compat: { thinkingLevels: ["low"] },
+      });
+      const sibling: ModelCatalogEntry = {
+        ...configured,
+        baseUrl: "https://sibling.invalid/v1",
+        compat: { thinkingLevels: ["high"] },
+      };
+      const { params } = preparePicker(
+        cfg,
+        { entries: [configured], routeVariants: [sibling, configured] },
+        { pluginRegistry: createEmptyPluginRegistry() },
+        provider,
+      );
+      const row = (await prepareModelsListResult(params))
+        .read()
+        .models.find((entry) => entry.id === "model");
+      expect(row).toMatchObject({ agentRuntime: { id: "openclaw" } });
+      const levels = row?.thinkingLevels?.map(({ id }) => id);
+      expect(levels).toContain("low");
+      expect(levels).not.toContain("high");
+      expect(row?.thinkingDefault).toBe("low");
+    },
+    { agentEnv: "main" },
+  );
+});
