@@ -113,14 +113,20 @@ it.each([
 });
 
 it.each([
-  ["<think>hidden</thi", "nk>\nAnswer"],
-  ["<thi", "nk>hidden</think>\nAnswer"],
-])("keeps a live answer after a held reasoning tag %s", async (first, second) => {
-  const { text, events } = streamFixture();
-  await text([first, second]);
-  const answer = events.find((event) => event.type === "text_delta");
-  expect(answer?.delta.trim()).toBe("Answer");
-  expect(answer).not.toHaveProperty("buffered");
+  { model: makeCompletionsModel(), syntax: "<think>hidden</think>" },
+  { model: makeCompletionsModel({ id: "gemma-4" }), syntax: "<think>hidden</think>" },
+  {
+    model: createDeepSeekCompletionsModel(),
+    syntax: "<|DSML|tool_use_error>body</|DSML|tool_use_error>",
+  },
+])("keeps new answers live across split $model.id markup", async ({ model, syntax }) => {
+  for (let split = 1; split < syntax.length; split++) {
+    const { text, events } = streamFixture(model);
+    await text([syntax.slice(0, split), syntax.slice(split) + " Answer"]);
+    const answer = events.find((event) => event.type === "text_delta");
+    expect(answer?.delta, String(split)).toBe(" Answer");
+    expect(answer, String(split)).not.toHaveProperty("buffered");
+  }
 });
 
 it("marks text released only by the final parser flush as buffered", async () => {

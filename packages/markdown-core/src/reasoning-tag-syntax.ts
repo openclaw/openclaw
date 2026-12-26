@@ -1,5 +1,5 @@
 export type ReasoningTagTextDelta =
-  | { kind: "text"; text: string; buffered?: true }
+  | { kind: "text"; text: string; bufferedPrefixLength?: number }
   | { kind: "thinking"; text: string };
 
 export const REASONING_TAG_NAMES = [
@@ -239,10 +239,15 @@ export function reduceReasoningText(
       return;
     }
     const previous = output.at(-1);
+    const held =
+      offset === undefined ? 0 : Math.min(value.length, (options.bufferedBefore ?? 0) - offset);
     if (previous?.kind === kind) {
+      if (previous.kind === "text" && held > 0) {
+        previous.bufferedPrefixLength = (previous.bufferedPrefixLength ?? 0) + held;
+      }
       previous.text += value;
-    } else if (kind === "text" && offset !== undefined && offset < (options.bufferedBefore ?? 0)) {
-      output.push({ kind, text: value, buffered: true });
+    } else if (kind === "text" && held > 0) {
+      output.push({ kind, text: value, bufferedPrefixLength: held });
     } else {
       output.push({ kind, text: value });
     }

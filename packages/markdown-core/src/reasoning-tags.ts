@@ -62,7 +62,7 @@ function advancePendingTagProbe(probe: PendingTagProbe, text: string): void {
 export interface ReasoningTagTextPartitioner {
   markStrict(): void;
   push(chunk: string): ReasoningTagTextDelta[];
-  pushVisible(chunk: string): ReasoningTagTextDelta[];
+  pushVisible(chunk: string, bufferedPrefixLength?: number): ReasoningTagTextDelta[];
   flush(options?: { recoverUnclosed?: boolean }): ReasoningTagTextDelta[];
   hasPending(): boolean;
   hasPendingSyntax(): boolean;
@@ -118,6 +118,10 @@ export function createReasoningTagTextPartitioner(settings?: {
     for (const addition of additions) {
       const previous = target.at(-1);
       if (previous?.kind === addition.kind) {
+        if (previous.kind === "text" && addition.kind === "text" && addition.bufferedPrefixLength) {
+          previous.bufferedPrefixLength =
+            (previous.bufferedPrefixLength ?? 0) + addition.bufferedPrefixLength;
+        }
         previous.text += addition.text;
       } else {
         target.push({ ...addition });
@@ -127,7 +131,13 @@ export function createReasoningTagTextPartitioner(settings?: {
 
   const mergeVisible = (output: ReasoningTagTextDelta[], text: string) => {
     merge(output, [
-      { kind: "text", text, ...(emitted < bufferedBefore ? { buffered: true } : {}) },
+      {
+        kind: "text",
+        text,
+        ...(emitted < bufferedBefore
+          ? { bufferedPrefixLength: Math.min(text.length, bufferedBefore - emitted) }
+          : {}),
+      },
     ]);
   };
 
@@ -370,10 +380,16 @@ export function createReasoningTagTextPartitioner(settings?: {
     }
   };
 
-  const consume = (appended: string, strict: boolean, final: boolean, recoverUnclosed = true) => {
+  const consume = (
+    appended: string,
+    strict: boolean,
+    final: boolean,
+    recoverUnclosed = true,
+    bufferedPrefixLength = 0,
+  ) => {
     strictMode ||= strict;
     const previousEndedBlankBlock = endedBlankBlock;
-    bufferedBefore = settings?.markBufferedText ? source.length : 0;
+    bufferedBefore = settings?.markBufferedText ? source.length + bufferedPrefixLength : 0;
     source += appended;
     if (appended) {
       endedBlankBlock =
@@ -555,8 +571,8 @@ export function createReasoningTagTextPartitioner(settings?: {
     push(chunk) {
       return consume(chunk, true, false);
     },
-    pushVisible(chunk) {
-      return consume(chunk, false, false);
+    pushVisible(chunk, bufferedPrefixLength) {
+      return consume(chunk, false, false, true, bufferedPrefixLength);
     },
     flush(options) {
       return consume("", strictMode, true, options?.recoverUnclosed);

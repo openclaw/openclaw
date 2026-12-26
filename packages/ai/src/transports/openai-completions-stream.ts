@@ -355,22 +355,43 @@ export async function processCompletionsStream(
       partial: output,
     });
   };
-  const appendRecoveredParts = (recoveredParts: readonly TextToolCallRecoveryPart[]) => {
+  const appendRecoveredParts = (
+    recoveredParts: readonly TextToolCallRecoveryPart[],
+    bufferedPrefixLength = 0,
+  ) => {
+    let held = bufferedPrefixLength;
     for (const recoveredPart of recoveredParts) {
       if (recoveredPart.kind === "toolCall") {
         appendRecoveredToolCall(recoveredPart);
+        held = 0;
         continue;
       }
-      const parts = deepSeekTextFilter?.push(recoveredPart.text) ?? [recoveredPart.text];
-      for (const part of parts) {
-        appendVisibleTextDelta(part);
+      const parts = deepSeekTextFilter?.push(
+        recoveredPart.text,
+        Math.min(held, recoveredPart.text.length),
+      ) ?? [recoveredPart.text];
+      const bufferedParts = deepSeekTextFilter?.bufferedPartCount ?? (held > 0 ? 1 : 0);
+      for (const [index, part] of parts.entries()) {
+        if (index < bufferedParts) {
+          replayBufferedOutput(() => appendVisibleTextDelta(part));
+        } else {
+          appendVisibleTextDelta(part);
+        }
       }
+      held = Math.max(0, held - recoveredPart.text.length);
     }
   };
-  const appendPartitionedVisibleDelta = (delta: { kind: "text" | "thinking"; text: string }) => {
+  const appendPartitionedVisibleDelta = (delta: {
+    kind: "text" | "thinking";
+    text: string;
+    bufferedPrefixLength?: number;
+  }) => {
     if (delta.kind === "text") {
+      const held =
+        (deepSeekToolCallRecoverer?.pendingLength() ?? 0) + (delta.bufferedPrefixLength ?? 0);
       appendRecoveredParts(
         deepSeekToolCallRecoverer?.push(delta.text) ?? [{ kind: "text", text: delta.text }],
+        held,
       );
     } else if (delta.text) {
       recordSuppressedReasoning(output);
@@ -573,18 +594,14 @@ export async function processCompletionsStream(
       }
       for (const [contentDeltaIndex, contentDelta] of contentDeltas.entries()) {
         if (contentDelta.kind === "text") {
-          const held =
-            gemmaToolCallRecoverer?.hasPending() ||
-            deepSeekToolCallRecoverer?.hasPending() ||
-            deepSeekTextFilter?.hasPending();
+          const bufferedPrefixLength = gemmaToolCallRecoverer?.pendingLength();
           const parts = gemmaToolCallRecoverer?.push(contentDelta.text) ?? [contentDelta];
           for (const part of parts) {
-            for (const routedDelta of reasoningTagTextPartitioner.pushVisible(part.text)) {
-              if (held || (routedDelta.kind === "text" && routedDelta.buffered)) {
-                replayBufferedOutput(() => appendPartitionedVisibleDelta(routedDelta));
-              } else {
-                appendPartitionedVisibleDelta(routedDelta);
-              }
+            for (const routedDelta of reasoningTagTextPartitioner.pushVisible(
+              part.text,
+              bufferedPrefixLength,
+            )) {
+              appendPartitionedVisibleDelta(routedDelta);
             }
           }
         } else {
