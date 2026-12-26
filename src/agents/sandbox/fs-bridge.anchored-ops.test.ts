@@ -107,22 +107,29 @@ describe("sandbox fs bridge anchored ops", () => {
   });
 
   it("rejects copyFile sources that changed after authorization", async () => {
-    const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "from.txt" });
+    await fs.symlink("from.txt", path.join(workspaceDir, "alias.txt"));
+    const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "alias.txt" });
     expect(expectedPolicyPath).toBe("/workspace/from.txt");
     await expect(
       bridge.copyFile!({
-        sourcePath: "from.txt",
+        sourcePath: "alias.txt",
         destinationPath: "to.txt",
         expectedPolicyPath: "/workspace/other.txt",
       }),
     ).rejects.toThrow("changed after authorization");
+    mockedExecDockerRaw.mockClear();
     await expect(
       bridge.copyFile!({
-        sourcePath: "from.txt",
+        sourcePath: "alias.txt",
         destinationPath: "to.txt",
         expectedPolicyPath,
       }),
     ).resolves.toBeUndefined();
+    const copyCall = findCallByDockerArg(1, "copy");
+    expect(copyCall).toBeDefined();
+    expect(getDockerArg(copyCall![0], 2)).toBe("/workspace");
+    expect(getDockerArg(copyCall![0], 3)).toBe("");
+    expect(getDockerArg(copyCall![0], 4)).toBe("from.txt");
   });
 
   it("rejects growth after opening the descriptor", async () => {

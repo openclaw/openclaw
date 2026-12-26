@@ -182,16 +182,16 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       params.expectedPolicyPath !== undefined
         ? this.resolveResolvedPath({ filePath: params.expectedPolicyPath })
         : source;
+    const sourcePinned =
+      params.expectedPolicyPath !== undefined
+        ? this.pathGuard.resolvePinnedEntry(copySource, "copy files")
+        : await this.pathGuard.resolveAnchoredPinnedEntry(source, "copy files", params.signal);
     await this.runCheckedCommand({
       ...buildPinnedMutationPlan({
         kind: "copy",
         sourceTarget: copySource,
         destinationTarget: destination,
-        source: await this.pathGuard.resolveAnchoredPinnedEntry(
-          copySource,
-          "copy files",
-          params.signal,
-        ),
+        source: sourcePinned,
         destination: await this.resolveMutationPin(
           destination,
           params.pinnedPath,

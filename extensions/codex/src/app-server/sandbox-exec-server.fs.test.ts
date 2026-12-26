@@ -237,6 +237,36 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     );
   });
 
+  it("preserves the requested source entry kind for recursive copy", async () => {
+    const mkdirp = vi.fn(async () => undefined);
+    const readFile = vi.fn(async () => {
+      throw new Error("EISDIR: illegal operation on a directory, read");
+    });
+    const stat = vi.fn(async (params?: { expectedPolicyPath?: string }) =>
+      params?.expectedPolicyPath !== undefined
+        ? { type: "directory" as const, size: 1, mtimeMs: 1 }
+        : { type: "other" as const, size: 1, mtimeMs: 1 },
+    );
+    const socket = await connect({
+      mkdirp,
+      readFile,
+      stat,
+      resolveReadPolicyPath: async () => "/workspace/public/drafts",
+    });
+    await expect(
+      copy(socket, "public/drafts-link", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("EISDIR");
+    expect(stat).toHaveBeenCalledWith({ filePath: "/workspace/public/drafts-link" });
+    expect(mkdirp).not.toHaveBeenCalled();
+  });
+
   it("honors Codex fs sandbox protected metadata carveouts", async () => {
     const remove = vi.fn(async () => undefined);
     const writeFile = vi.fn(async () => undefined);

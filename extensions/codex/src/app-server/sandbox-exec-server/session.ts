@@ -591,10 +591,7 @@ export class CodexSandboxExecSession {
       params.fsSandboxPolicy,
       params.sourcePath,
     );
-    const sourceStat = await fsBridge.stat({
-      filePath: params.sourcePath,
-      ...readPolicy,
-    });
+    const sourceStat = await fsBridge.stat({ filePath: params.sourcePath });
     if (!sourceStat) {
       throw new JsonRpcProtocolError(JSON_RPC_NOT_FOUND, "file not found");
     }
