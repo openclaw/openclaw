@@ -220,6 +220,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -238,6 +239,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -916,7 +918,16 @@ internal fun ChatScreen(
     inputDrafts[composerOwner] = merged
   }
 
+  val keyboardController = LocalSoftwareKeyboardController.current
+  var composerFocused by remember { mutableStateOf(false) }
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
+    val delivered =
+      pendingSendAdmissionIds.any { id ->
+        viewModel.chatOutboxItems.value.none { it.id == id && !it.status.isPending }
+      }
+    if (delivered && composerFocused && inputDrafts[composerOwner].isEmpty() && composerState.attachments.value[composerOwner].isNullOrEmpty()) {
+      keyboardController?.hide()
+    }
     pendingSendAdmissionIds.forEach { admissionId ->
       viewModel.acknowledgeChatComposerSendAdmission(composerOwner, admissionId)
     }
@@ -1222,6 +1233,7 @@ internal fun ChatScreen(
         sendCheckpointFull = false
         inputDrafts[composerOwner] = it
       },
+      onEditorFocusChanged = { composerFocused = it },
       attachments = attachments,
       thinkingLevel = effortPreview ?: thinkingLevel,
       thinkingOptions = thinkingLevelSelection.options,
@@ -3480,6 +3492,7 @@ private fun ChatComposer(
   progressCardPaused: Boolean,
   readValue: () -> String,
   onValueChange: (String) -> Unit,
+  onEditorFocusChanged: (Boolean) -> Unit,
   attachments: List<PendingAttachment>,
   thinkingLevel: String,
   thinkingOptions: List<ChatThinkingLevelOption>,
@@ -3669,6 +3682,7 @@ private fun ChatComposer(
                   Modifier
                     .fillMaxWidth()
                     .semantics(mergeDescendants = true) {}
+                    .onFocusChanged { onEditorFocusChanged(it.isFocused) }
                     .onPreInterceptKeyBeforeSoftKeyboard { event ->
                       inputEnabled &&
                         hardwareEnterHandler.handle(

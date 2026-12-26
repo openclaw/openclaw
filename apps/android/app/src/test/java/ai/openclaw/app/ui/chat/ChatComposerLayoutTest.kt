@@ -43,6 +43,7 @@ import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestRejected
@@ -123,7 +124,9 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -2368,10 +2371,91 @@ class ChatComposerLayoutTest {
     }
   }
 
+  @Test
+  fun acceptedSendHidesKeyboardWhileRejectedSendKeepsItForEditing() {
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
+    )
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
+    val hides = AtomicInteger()
+    val keyboard =
+      object : SoftwareKeyboardController {
+        override fun show() = Unit
+
+        override fun hide() {
+          hides.incrementAndGet()
+        }
+      }
+    val viewModel = showChat(keyboardController = keyboard)
+    val owner = viewModel.captureChatShareOwner()
+    val editor = composeRule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("chat-composer-surface")))
+    val rejected = "Fix this rejected draft"
+    composeRule.runOnIdle {
+      viewModel.chatComposerState.textDrafts[owner] = rejected
+      val request = requireNotNull(viewModel.chatComposerState.beginSend(owner).request)
+      viewModel.chatComposerState.completeSend(request, accepted = false)
+    }
+    composeRule.waitForIdle()
+    editor.assertTextEquals(rejected)
+    composeRule.runOnIdle {
+      assertFalse(owner in viewModel.chatComposerState.sendStates.value)
+      assertEquals("A rejected send keeps the keyboard for editing", 0, hides.get())
+    }
+
+    val sendJob = AtomicReference<Job?>(null)
+
+    fun sendWhile(
+      text: String,
+      failure: Throwable? = null,
+      beforeSettlement: () -> Unit = {},
+    ) {
+      val gate = CompletableDeferred<Unit>()
+      withChatSendRequests(onSendJob = sendJob::set, responseGate = gate, sendFailure = failure) { sent ->
+        editor.performClick().performTextReplacement(text)
+        composeRule.onNodeWithContentDescription(nativeString("Send")).assertIsEnabled().performClick()
+        composeRule.waitUntil { composeRule.runOnIdle { sent.isNotEmpty() } }
+        beforeSettlement()
+        gate.complete(Unit)
+        awaitChatSendSettlement(viewModel, owner, sendJob, sent)
+      }
+    }
+
+    sendWhile("Rejected by the Gateway", failure = GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "Synthetic rejection")))
+    editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+    composeRule.runOnIdle { assertEquals("A definitive send failure keeps the keyboard", 0, hides.get()) }
+
+    val cancelled = GatewayErrorDetails(null, false, null, reason = "chat-input-cancelled", endCause = "user-stop")
+    sendWhile("Stopped by the Gateway", failure = GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "cancelled", cancelled)))
+    composeRule.runOnIdle { assertEquals("A send the Gateway stopped keeps the keyboard", 0, hides.get()) }
+
+    sendWhile("Start the next draft") { editor.performTextInput("\n") }
+    composeRule.runOnIdle { assertEquals("A newline starting the next draft keeps the keyboard", 0, hides.get()) }
+
+    composeRule.runOnIdle { controllerFlow<List<ChatQuestionPrompt>>("_questions").value = listOf(otherAnswerPrompt()) }
+    val otherAnswer = composeRule.onNode(hasSetTextAction() and hasText(nativeString("Other answer")))
+    sendWhile("Answer the card next") { otherAnswer.performScrollTo().performClick().performTextInput("Synthetic answer") }
+    composeRule.runOnIdle { assertEquals("Another focused field keeps the keyboard", 0, hides.get()) }
+    composeRule.runOnIdle { controllerFlow<List<ChatQuestionPrompt>>("_questions").value = emptyList() }
+
+    sendWhile("Send and read the reply")
+    editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+    composeRule.runOnIdle { assertEquals("An accepted send hides the keyboard", 1, hides.get()) }
+  }
+
+  private fun otherAnswerPrompt(): ChatQuestionPrompt =
+    ChatQuestionPrompt(
+      Json.decodeFromString<QuestionRecord>(
+        """{"id":"keyboard-other-answer","sessionKey":"${controller.sessionKey.value}","agentId":"main","runId":"keyboard-run",
+          "createdAtMs":1,"expiresAtMs":9223372036854775807,"status":"pending",
+          "questions":[{"questionId":"note","header":"Note","question":"Add a note","options":[],"isOther":true}]}""",
+      ),
+    )
+
   private fun withChatSendRequests(
     onSendJob: (Job) -> Unit = {},
     responseGate: CompletableDeferred<Unit>? = null,
     onAbort: (JsonObject) -> Unit = {},
+    sendFailure: Throwable? = null,
     assertions: (ConcurrentLinkedQueue<JsonObject>) -> Unit,
   ) {
     val sent = ConcurrentLinkedQueue<JsonObject>()
@@ -2386,6 +2470,7 @@ class ChatComposerLayoutTest {
         onSendJob(currentCoroutineContext().job)
         sent.add(payload)
         responseGate?.await()
+        sendFailure?.let { throw it }
         buildJsonObject {
           put("runId", payload.getValue("idempotencyKey"))
           put("status", JsonPrimitive("started"))
@@ -7492,6 +7577,7 @@ class ChatComposerLayoutTest {
     restorationTester: StateRestorationTester? = null,
     scene: AndroidScreenshotScene = AndroidScreenshotScene.Chat,
     savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    keyboardController: SoftwareKeyboardController? = null,
   ): MainViewModel {
     val viewModel = MainViewModel(app, prefs, savedStateHandle)
     viewModelStore.put("chat", viewModel)
@@ -7525,6 +7611,7 @@ class ChatComposerLayoutTest {
         CompositionLocalProvider(
           LocalLayoutDirection provides layoutDirection(),
           LocalChatImageDecodeDispatcher provides imageDecodeDispatcher,
+          *listOfNotNull(keyboardController?.let { LocalSoftwareKeyboardController provides it }).toTypedArray(),
         ) {
           ClawDesignTheme {
             renderedCanvasColor = ClawTheme.colors.canvas
