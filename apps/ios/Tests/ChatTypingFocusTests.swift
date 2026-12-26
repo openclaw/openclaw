@@ -133,6 +133,130 @@ private struct ChatTypingRenderedComposer: View {
 /// XCTest keeps key-window checks outside Swift Testing's concurrent suites.
 @MainActor
 final class ChatTypingFocusTests: XCTestCase {
+    func testVoiceNoteRecordingDisablesAndUnfocusesDraftEditor() async throws {
+        @MainActor
+        final class FakeCapture: VoiceNoteAudioCapture {
+            func requestPermission() async -> Bool {
+                true
+            }
+
+            func start(url: URL) throws {
+                try Data("voice-note".utf8).write(to: url)
+            }
+
+            func stop() -> TimeInterval {
+                2.0
+            }
+
+            func cancel() {}
+            func setFailureHandler(_: @escaping @MainActor () -> Void) {}
+        }
+
+        let scene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive },
+            "The typing test requires an active app scene; an offscreen host cannot establish keyboard focus.")
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let key = OpenClawVoiceNoteHoldPreferences.enabledKey
+        let hadPrevious = UserDefaults.standard.object(forKey: key) != nil
+        let previousValue = UserDefaults.standard.bool(forKey: key)
+        defer {
+            if hadPrevious {
+                UserDefaults.standard.set(previousValue, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+
+        for holdMicEnabled in [false, true] {
+            UserDefaults.standard.set(holdMicEnabled, forKey: key)
+            let recorder = OpenClawVoiceNoteRecorder(capture: FakeCapture())
+            let appModel = NodeAppModel(voiceNoteRecorder: recorder)
+            appModel.enterScreenshotFixtureMode()
+            let owner = appModel.chatPresentation
+            defer {
+                recorder.cancel()
+                owner.viewModel?.detachTransport()
+            }
+            owner.sync(appModel: appModel)
+            let model = try XCTUnwrap(owner.viewModel)
+
+            let gatewayController = GatewayConnectionController(appModel: appModel, startDiscovery: false)
+            let controller = UIHostingController(rootView: ChatTypingRenderedOwner()
+                .environment(AppAppearanceModel())
+                .environment(appModel)
+                .environment(appModel.voiceWake)
+                .environment(gatewayController))
+            let window = UIWindow(windowScene: scene)
+            window.frame = scene.screen.bounds
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            defer {
+                window.endEditing(true)
+                window.isHidden = true
+                window.rootViewController = nil
+                previousKeyWindow?.makeKeyAndVisible()
+            }
+            let waitUntil: (@MainActor () -> Bool) async -> Bool = { condition in
+                let deadline = Date(timeIntervalSinceNow: 5)
+                while !condition(), deadline.timeIntervalSinceNow > 0 {
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                }
+                return condition()
+            }
+            let flushMainQueue: () async -> Void = {
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.main.async { continuation.resume() }
+                }
+            }
+
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            let composerAppeared = await waitUntil { Self.composer(in: controller.view) != nil }
+            XCTAssertTrue(composerAppeared)
+            await flushMainQueue()
+
+            let editor = try XCTUnwrap(Self.composer(in: controller.view))
+            XCTAssertTrue(editor.becomeFirstResponder())
+            XCTAssertTrue(editor.isFirstResponder)
+            editor.insertText("Keep this draft")
+            XCTAssertEqual(model.input, "Keep this draft")
+
+            let started = await recorder.start()
+            XCTAssertTrue(started)
+            if holdMicEnabled {
+                let locked = await waitUntil {
+                    guard let current = Self.composer(in: controller.view) else { return false }
+                    return !current.isFirstResponder && !current.isEditable && !current.isSelectable
+                }
+                XCTAssertTrue(locked)
+                let hiddenEditor = try XCTUnwrap(Self.composer(in: controller.view))
+                XCTAssertFalse(hiddenEditor.isFirstResponder)
+                XCTAssertFalse(hiddenEditor.isEditable)
+                XCTAssertFalse(hiddenEditor.isSelectable)
+                XCTAssertEqual(
+                    hiddenEditor.delegate?.textView?(
+                        hiddenEditor,
+                        shouldChangeTextIn: NSRange(location: 0, length: 0),
+                        replacementText: "X"),
+                    false)
+            } else {
+                let unmounted = await waitUntil { Self.composers(in: controller.view).isEmpty }
+                XCTAssertTrue(unmounted)
+                XCTAssertFalse(editor.isFirstResponder)
+            }
+            XCTAssertEqual(model.input, "Keep this draft")
+
+            recorder.cancel()
+            let unlocked = await waitUntil {
+                guard let current = Self.composer(in: controller.view) else { return false }
+                return current.isEditable && current.isSelectable
+            }
+            XCTAssertTrue(unlocked)
+            XCTAssertEqual(model.input, "Keep this draft")
+        }
+    }
+
     func testLongAgentPlaceholderFitsOneLineAtCompactWidth() {
         let size = CGSize(width: 130, height: 300)
         func height(_ text: String) -> CGFloat {

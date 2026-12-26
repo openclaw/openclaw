@@ -89,7 +89,7 @@ struct ChatSafeAreaBar<Bar: View>: ViewModifier {
 
 extension OpenClawChatComposer {
     func focusDraft() {
-        guard self.isComposerEnabled, self.interactionEnabled else { return }
+        guard self.isComposerEnabled, self.interactionEnabled, self.presentedVoiceNote == nil else { return }
         self.isFocused = true
     }
 }

@@ -1004,6 +1004,93 @@ extension OpenClawSnapshotUITests {
         }
     }
 
+    func testHoldMicForVoiceNote() throws {
+        self.continueAfterFailure = false
+        XCUIApplication().resetAuthorizationStatus(for: .microphone)
+        let holdArgs = [
+            "--openclaw-empty-chat-fixture",
+            "--openclaw-hold-initial-chat-run",
+            "--openclaw-voice-note-fixture",
+            "-openclaw.chat.holdMicForVoiceNote",
+            "YES",
+        ]
+        self.launchApp(for: Self.chatScreenshotTarget, appearance: "light", additionalArguments: holdArgs)
+        var app = try XCTUnwrap(self.app)
+        var mic = app.buttons["chat-dictation-control"]
+        var send = app.buttons["Send voice note"]
+        var cancel = app.buttons["Cancel voice note"]
+        var stop = app.buttons["Stop response"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 8))
+        XCTAssertEqual(mic.label, "Hold to Record Voice Note")
+
+        // First-use tap grants Microphone without Speech Recognition, opens hands-free recording,
+        // and keeps the note available after background interruption.
+        mic.tap()
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        let allow = alert.buttons["Allow"].firstMatch
+        XCTAssertTrue(allow.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        allow.tap()
+        self.waitForHittable(true, of: send)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        self.waitForHittable(true, of: send)
+        XCTAssertTrue(app.staticTexts["Voice note"].exists)
+        XCTAssertFalse(stop.exists)
+        self.attachScreenshot(named: "hold-voice-note-interrupted")
+        cancel.tap()
+        XCTAssertTrue(mic.waitForExistence(timeout: 8))
+        XCTAssertFalse(stop.exists)
+
+        // Holding and sliding left past 90pt (red "Release to cancel") discards without sending.
+        let start = mic.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(
+            forDuration: 1.0,
+            thenDragTo: start.withOffset(CGVector(dx: -115, dy: 0)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0.8)
+        XCTAssertTrue(mic.waitForExistence(timeout: 5))
+        XCTAssertFalse(send.exists)
+        XCTAssertFalse(stop.exists)
+
+        // Holding with an existing draft stops into the review row instead of auto-sending,
+        // and explicit Send leaves the draft intact.
+        let input = app.textViews["chat-message-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText("Keep this draft")
+        mic.press(forDuration: 1.4)
+        self.waitForHittable(true, of: send)
+        XCTAssertTrue(app.staticTexts["Voice note"].exists)
+        XCTAssertFalse(stop.exists)
+        self.attachScreenshot(named: "hold-voice-note-draft-review")
+        send.tap()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 8))
+        let notePredicate = NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "Voice note", ".m4a")
+        XCTAssertTrue(app.descendants(matching: .any).matching(notePredicate).firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(stop.waitForExistence(timeout: 8))
+        self.waitForEnabled(stop)
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(input.value as? String, "Keep this draft")
+
+        // Holding on an empty connected chat (even starting with keyboard open) auto-sends on release.
+        self.launchApp(for: Self.chatScreenshotTarget, appearance: "light", additionalArguments: holdArgs)
+        app = try XCTUnwrap(self.app)
+        let emptyInput = app.textViews["chat-message-input"]
+        XCTAssertTrue(emptyInput.waitForExistence(timeout: 8))
+        emptyInput.tap()
+        mic = app.buttons["chat-dictation-control"]
+        stop = app.buttons["Stop response"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 8))
+        mic.press(forDuration: 1.4)
+        XCTAssertTrue(app.descendants(matching: .any).matching(notePredicate).firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(stop.waitForExistence(timeout: 8))
+        self.attachScreenshot(named: "hold-voice-note-auto-sent")
+        self.waitForEnabled(stop)
+        stop.tap()
+    }
+
     func testVoiceRenditionsStayVisibleBesideConsultAnswers() throws {
         self.launchApp(
             for: ScreenshotTarget(
