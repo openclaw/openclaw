@@ -193,8 +193,12 @@ and `--runtime-path`. To stop using it, reinstall with `OPENCLAW_WRAPPER` set to
 variable afterwards so a later Gateway install in the same window doesn't clear its wrapper too.
 
 A service installed with `OPENCLAW_CONFIG_PATH` keeps that config file when you reinstall it from a
-shell without the variable. Set it to another path to switch files, or to an empty value to use
-the default config: `OPENCLAW_CONFIG_PATH= openclaw node install --force`.
+shell without the variable. Set it to another path to switch files. To use the default config
+again, reinstall with it set to an empty value: `OPENCLAW_CONFIG_PATH= openclaw node install --force`.
+In PowerShell, set `$env:OPENCLAW_CONFIG_PATH = " "` first; in Command Prompt,
+`set "OPENCLAW_CONFIG_PATH= "`. Remove the variable afterwards. If you set `OPENCLAW_CONFIG_PATH`
+in an environment file the service reads, such as `node.systemd.env` in the state directory, change
+or remove it in that file instead.
 
 If an older node service starts through a file that is missing or can't be identified, the
 reinstall stops without changing the service. Set `OPENCLAW_WRAPPER` to the wrapper or to an

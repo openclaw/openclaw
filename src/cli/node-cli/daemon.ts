@@ -209,14 +209,14 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
           opts.runtime !== undefined || opts.runtimePath !== undefined,
         )
       : {};
-  const retainsConfigPath =
-    process.env.OPENCLAW_CONFIG_PATH === undefined &&
-    existingManagedCommand?.environment?.OPENCLAW_CONFIG_PATH !== undefined;
+  const installedInlineConfigPath =
+    (existingManagedCommand?.environmentValueSources?.OPENCLAW_CONFIG_PATH ?? "inline") === "inline"
+      ? existingManagedCommand?.environment?.OPENCLAW_CONFIG_PATH
+      : undefined;
   const installEnv: NodeJS.ProcessEnv = {
     ...process.env,
     OPENCLAW_HOME: process.env.OPENCLAW_HOME,
-    OPENCLAW_CONFIG_PATH:
-      process.env.OPENCLAW_CONFIG_PATH ?? existingManagedCommand?.environment?.OPENCLAW_CONFIG_PATH,
+    OPENCLAW_CONFIG_PATH: process.env.OPENCLAW_CONFIG_PATH ?? installedInlineConfigPath,
     OPENCLAW_WRAPPER:
       process.env.OPENCLAW_WRAPPER ??
       existingManagedCommand?.environment?.OPENCLAW_WRAPPER ??
@@ -436,8 +436,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   }
   const installedCaSource =
     existingManagedCommand?.environmentValueSources?.NODE_EXTRA_CA_CERTS ?? "inline";
-  const installedConfigPathSource =
-    existingManagedCommand?.environmentValueSources?.OPENCLAW_CONFIG_PATH ?? "inline";
   const updateSelectors =
     process.platform === "win32" ? [] : formatNodeStateSelectors(environment, shellState);
   const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
@@ -493,9 +491,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               environment.NODE_EXTRA_CA_CERTS ===
                 existingManagedCommand?.environment?.NODE_EXTRA_CA_CERTS
                 ? { NODE_EXTRA_CA_CERTS: installedCaSource }
-                : {}),
-              ...(retainsConfigPath && installedConfigPathSource !== "inline"
-                ? { OPENCLAW_CONFIG_PATH: installedConfigPathSource }
                 : {}),
               OPENCLAW_GATEWAY_TOKEN: "file",
               OPENCLAW_GATEWAY_PASSWORD: "file", // pragma: allowlist secret
