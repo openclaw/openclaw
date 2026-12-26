@@ -131,6 +131,19 @@ describe("doctor open-policy allowFrom repair", () => {
     },
   );
 
+  it.each([
+    [["maintainer"], true],
+    [undefined, false],
+  ])("mentions Discord roles that allowlist would admit: %s", (dmAllowRoles, mentioned) => {
+    const work = { dmPolicy: "open", allowFrom: ["111"], dmAllowRoles } as const;
+    const config = { channels: { discord: { accounts: { work } } } } as OpenClawConfig;
+
+    const text = maybeRepairOpenPolicyAllowFrom(config).warnings?.join("\n") ?? "";
+
+    expect(text).toContain('channels.discord.accounts.work.dmPolicy to "allowlist"');
+    expect(text.includes("channels.discord.accounts.work.dmAllowRoles")).toBe(mentioned);
+  });
+
   it.each([{ allowFrom: [] }, {}])("still opens an empty or missing list", (list) => {
     const first = maybeRepairOpenPolicyAllowFrom({
       channels: { telegram: { dmPolicy: "open", ...list } },

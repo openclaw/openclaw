@@ -77,7 +77,10 @@ export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
           parent && channelName === "telegram"
             ? ' While channels.telegram.allowFrom names senders, an account\'s own "*" is ignored; that list then has to be ["*"] too, which also affects other accounts.'
             : "";
-        const text = `- ${prefix}.${policyKey} is "open", but its effective allowFrom list has no "*", so only matching senders can DM. Doctor left this unchanged. To let everyone DM, add "*" to that list (accounts can inherit it from channels.${channelName}); this may also widen group access.${rootNote} To admit only senders that list matches, set ${prefix}.${policyKey} to "allowlist".`;
+        const rolesNote = account.dmAllowRoles
+          ? ` Linked users with a role in ${prefix}.dmAllowRoles can then DM too.`
+          : "";
+        const text = `- ${prefix}.${policyKey} is "open", but its effective allowFrom list has no plain "*", so only senders matching that list can DM. Doctor left this unchanged. To let everyone DM, add "*" to that list (accounts can inherit it from channels.${channelName}); this may also widen group access.${rootNote} To keep that limit, set ${prefix}.${policyKey} to "allowlist".${rolesNote}`;
         const dm = { ...asNullableRecord(parent?.dm), ...asNullableRecord(account.dm) };
         const disabled = [channelConfig, account, dm].some((scope) => scope.enabled === false);
         warnings.push(...(disabled ? [] : [sanitizeForLog(text)]));
