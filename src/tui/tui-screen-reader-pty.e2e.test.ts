@@ -150,6 +150,13 @@ it(
       expect(optionRows.length).toBeGreaterThan(1);
       expect(optionRows.filter((row) => /You:|Assistant:|System:|kitties/.test(row))).toEqual([]);
       await fixture.run.write("\x1b", { delay: false });
+      await waitForSynchronizedFrameRows(
+        fixture.run,
+        (frame) =>
+          !frame.some((row) => row.includes("Fixture 2")) &&
+          frame.some((row) => row.trimEnd() === "$"),
+        20_000,
+      );
       await fixture.run.write("/exit\r", { delay: false });
       expect((await fixture.run.waitForExit()).exitCode).toBe(0);
     } finally {
