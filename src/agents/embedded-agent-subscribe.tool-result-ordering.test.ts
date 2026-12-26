@@ -676,6 +676,133 @@ describe("tool result ordering", () => {
     },
   );
 
+  const pendingApproval = {
+    status: "approval-pending",
+    approvalId: "12345678-1234-4234-a234-123456789012",
+    approvalSlug: "12345678",
+    host: "gateway",
+    command: "echo fixture",
+  };
+  const unavailableApproval = { status: "approval-unavailable", reason: "no-approval-route" };
+
+  function holdApproval() {
+    const onToolStreamBoundary = vi.fn();
+    const h = deliveryHarness({ onToolStreamBoundary });
+    const entered = createDeferred();
+    const notice = createDeferred();
+    h.onToolResult.mockImplementationOnce(() => {
+      entered.resolve();
+      return notice.promise;
+    });
+    return { h, entered, notice, onToolStreamBoundary };
+  }
+
+  it("keeps an unresolved write failure alongside unconfirmed approval delivery", async () => {
+    const { h, entered, notice } = holdApproval();
+    h.start("write", "write-1", { path: "note.txt", content: "update" });
+    h.end("write", "write-1", { error: "disk full" }, true);
+    h.start("exec", "approval");
+    h.end("exec", "approval", { details: pendingApproval });
+    try {
+      await entered.promise;
+      expect(h.subscription.getLastToolError()).toMatchObject({
+        toolName: "write",
+        mutatingAction: true,
+      });
+      h.subscription.unsubscribe();
+      const lastToolError = h.subscription.getLastToolError();
+      expect(lastToolError).toMatchObject({
+        toolName: "write",
+        mutatingAction: true,
+        approvalDeliveryUnconfirmed: true,
+      });
+      const payloads = buildEmbeddedRunPayloads({
+        assistantTexts: [],
+        lastAssistant: undefined,
+        sessionKey: "agent:main:ordering",
+        lastToolError,
+      });
+      expect(payloads[0]?.text).toMatch(/Write failed.*delivery is unconfirmed/s);
+    } finally {
+      notice.resolve();
+      await h.subscription.waitForPendingEvents();
+    }
+  });
+
+  it("does not claim an in-flight delivery or start one for an unprocessed notice", async () => {
+    const h = deliveryHarness();
+    h.start("exec", "queued");
+    h.end("exec", "queued", { details: pendingApproval });
+    h.subscription.unsubscribe();
+    await h.subscription.waitForPendingEvents();
+    expect(h.onToolResult).not.toHaveBeenCalled();
+    expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(false);
+    expect(h.subscription.getLastToolError()).toBeUndefined();
+  });
+
+  it("keeps a confirmed nested prompt when another notice outlives the subscription", async () => {
+    const { h, entered, notice } = holdApproval();
+    const nested = (details: typeof pendingApproval | typeof unavailableApproval) =>
+      h.subscription.runToolLifecycle({
+        toolName: "exec",
+        toolCallId: details.status,
+        parentToolCallId: "outer",
+        args: {},
+        execute: async () => ({ content: [], details }),
+      });
+    const held = nested(unavailableApproval);
+    try {
+      await entered.promise;
+      await nested(pendingApproval);
+      expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(true);
+      h.subscription.unsubscribe();
+      notice.reject(new Error("late rejection"));
+      await held;
+      expect(h.subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
+      expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(true);
+    } finally {
+      notice.resolve();
+      await held;
+    }
+  });
+
+  it.each(["resolve", "reject"])(
+    "closes a held notice and its queued events on unsubscribe (%s)",
+    async (outcome) => {
+      const { h, entered, notice, onToolStreamBoundary } = holdApproval();
+      const details = outcome === "resolve" ? pendingApproval : unavailableApproval;
+      h.start("exec", "held");
+      h.end("exec", "held", { details });
+      await entered.promise;
+      h.start("exec", "queued");
+      h.end("exec", "queued", { details });
+      const drained = vi.fn();
+      const drain = h.finish("queued text").then(drained);
+      const events = h.onAgentEvent.mock.calls.length;
+      h.subscription.unsubscribe();
+      const atClose = h.subscription.getLastToolError();
+      try {
+        await setImmediate();
+        expect.soft(drained).toHaveBeenCalledOnce();
+        expect.soft(atClose?.errorCode).toBe("approval_delivery_unconfirmed");
+      } finally {
+        if (outcome === "resolve") {
+          notice.resolve();
+        } else {
+          notice.reject(new Error("late rejection"));
+        }
+        await drain;
+      }
+      expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(false);
+      expect(h.subscription.getLastToolError()).toEqual(atClose);
+      expect(h.onToolResult).toHaveBeenCalledOnce();
+      expect(h.onAgentEvent).toHaveBeenCalledTimes(events);
+      expect(onToolStreamBoundary).not.toHaveBeenCalled();
+      expect(h.subscription.assistantTexts).toEqual([]);
+      expect(h.onBlockReply).not.toHaveBeenCalled();
+    },
+  );
+
   it("suppresses live and terminal-only assistant blocks after an approval prompt", async () => {
     const h = deliveryHarness();
     const { onToolResult, onBlockReply, onPartialReply, onAgentEvent } = h;

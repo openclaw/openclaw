@@ -42,7 +42,10 @@ import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.h
 import { isAssistantMessage } from "./embedded-agent-utils.js";
 import { classifySpecificProviderAccessFailure } from "./failover/provider-access-failure.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
-import { summarizeToolValidationError } from "./tool-error-summary.js";
+import {
+  summarizeToolValidationError,
+  UNCONFIRMED_APPROVAL_DELIVERY,
+} from "./tool-error-summary.js";
 
 type SessionCompactionStartEvent = Extract<AgentSessionEvent, { type: "compaction_start" }>;
 type SessionCompactionEndEvent = Extract<AgentSessionEvent, { type: "compaction_end" }>;
@@ -432,6 +435,9 @@ export function handleAgentEnd(
   }
 
   const emitLifecycleTerminal = () => {
+    if (ctx.state.unsubscribed) {
+      return;
+    }
     finalizeToolActivity(ctx);
     const terminalStopReason =
       ctx.params.resolveTerminalStopReason?.() ??
@@ -439,9 +445,11 @@ export function handleAgentEnd(
       (!isError && isAssistantMessage(lastAssistant) ? lastAssistant.stopReason : undefined);
     const terminalAborted = ctx.state.terminalAborted ?? ctx.params.isTerminalAborted?.();
     const toolErrorSummary =
-      terminalAborted === true && ctx.state.lastToolError
-        ? summarizeToolValidationError(ctx.state.lastToolError)
-        : undefined;
+      ctx.state.approvalDelivery === "unconfirmed"
+        ? UNCONFIRMED_APPROVAL_DELIVERY.error
+        : terminalAborted === true && ctx.state.lastToolError
+          ? summarizeToolValidationError(ctx.state.lastToolError)
+          : undefined;
     const data = {
       phase:
         ctx.params.terminalLifecyclePhase === "finishing" ? "finishing" : isError ? "error" : "end",
@@ -512,6 +520,11 @@ export function handleAgentEnd(
     }
     emitLifecycleTerminal();
   };
+
+  if (ctx.state.approvalDelivery === "unconfirmed") {
+    finalizeAgentEnd();
+    return emitLifecycleTerminalOnce();
+  }
 
   const applyBeforeTerminalDecision = (decision: BeforeTerminalDeliveryDecision) => {
     if (decision?.suppressTerminalDelivery === true) {

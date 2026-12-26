@@ -1,10 +1,20 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import { onAgentEventForRun } from "../../../infra/agent-events.js";
 import { AgentRunTerminalOutcomeError } from "../../agent-run-terminal-error.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
+import type {
+  AgentSessionEvent,
+  AgentSessionEventListener,
+} from "../../sessions/agent-session-types.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { recordEmbeddedToolReceipt } from "../tool-send-receipts.js";
+import { RUN_LIVENESS_JOIN_TIMEOUT_MS } from "./abortable.js";
 import { useContextEngineAttemptHarness } from "./attempt-context-engine.test-support.js";
+import { createDefaultEmbeddedSession } from "./attempt-spawn-workspace.test-support.js";
+import { buildEmbeddedRunPayloads } from "./payloads.js";
 const { hoisted, runAttempt } = useContextEngineAttemptHarness("agent:main:triage:cleanup");
 
 it.each(["projection", "construction"])("joins cleanup after %s fails", async (stage) => {
@@ -120,6 +130,226 @@ it("preserves a run-budget timeout when abort blocks prompt submission", async (
 
   expect(result.terminal).toMatchObject({ kind: "timeout" });
 });
+
+const approvalCases = [
+  ["abort", "aborted"],
+  ["abort before end", "aborted"],
+  ["deadline", "failed"],
+  ["budget deadline", "timeout"],
+  ["budget grace", "timeout"],
+] as const;
+
+function approvalSession(mode: (typeof approvalCases)[number][0]) {
+  const listeners = new Set<AgentSessionEventListener>();
+  const aborted = createDeferred();
+  const emit = (event: AgentSessionEvent) => {
+    for (const receive of listeners) {
+      receive(event);
+    }
+  };
+  const session = createDefaultEmbeddedSession({
+    prompt: async ({ sessionManager }) => {
+      const sibling = { toolName: "message", toolCallId: "settled-reply" };
+      const tool = { toolName: "exec", toolCallId: "approval-1" };
+      const unavailable = mode === "budget deadline";
+      const details = unavailable
+        ? { status: "approval-unavailable", reason: "no-approval-route" }
+        : {
+            status: "approval-pending",
+            host: "gateway",
+            command: "echo fixture",
+            approvalId: "12345678-1234-4234-a234-123456789012",
+            approvalSlug: "12345678",
+          };
+      if (mode === "abort before end") {
+        emit({
+          type: "tool_execution_start",
+          ...sibling,
+          args: { action: "send", message: "settled", final: true },
+        });
+      }
+      emit({ type: "tool_execution_start", ...tool, args: {} });
+      emit({ type: "tool_execution_end", ...tool, isError: unavailable, result: { details } });
+      if (mode === "deadline") {
+        throw new Error("Prompt failed before agent_end");
+      }
+      if (mode === "abort before end") {
+        const messageDelivery = {
+          status: "settled",
+          sourceReplyDelivered: true,
+          partialDelivery: false,
+          createdThreadIds: [],
+        };
+        recordEmbeddedToolReceipt(sessionManager, sibling.toolCallId, { messageDelivery }, true);
+        emit({ type: "tool_execution_end", ...sibling, isError: false, result: { content: [] } });
+        await aborted.promise;
+      } else if (mode !== "budget grace") {
+        const message = makeAgentAssistantMessage({
+          content: [{ type: "text", text: "queued answer" }],
+        });
+        emit({ type: "message_start", message });
+        for (let index = 0; index < 128; index++) {
+          emit({
+            type: "message_update",
+            message,
+            assistantMessageEvent: {
+              type: "text_delta",
+              contentIndex: 0,
+              delta: "x",
+              partial: message,
+            },
+          });
+        }
+        emit({ type: "message_end", message });
+      }
+      for (const receive of listeners) {
+        await receive({ type: "agent_end", messages: [], willRetry: false });
+      }
+    },
+  });
+  session.abort = async () => aborted.resolve();
+  session.subscribe = (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  return session;
+}
+
+it.each(approvalCases)(
+  "settles approval delivery at the attempt boundary: %s",
+  async (mode, terminal) => {
+    const { subscribeEmbeddedAgentSession } = await vi.importActual<
+      typeof import("../../embedded-agent-subscribe.js")
+    >("../../embedded-agent-subscribe.js");
+    let subscription!: ReturnType<typeof subscribeEmbeddedAgentSession>;
+    hoisted.subscribeEmbeddedAgentSessionMock.mockImplementation((params) => {
+      subscription = subscribeEmbeddedAgentSession(params);
+      return subscription;
+    });
+    const runId = "approval-boundary";
+    const controller = new AbortController();
+    const delivery = createDeferred();
+    const entered = createDeferred();
+    const atStreamSettlement = vi.fn();
+    const onBlockReply = vi.fn();
+    const lifecycle: Record<string, unknown>[] = [];
+    onTestFinished(
+      onAgentEventForRun(runId, ({ stream, data }) => {
+        if (stream === "lifecycle" && data.phase !== "model") {
+          lifecycle.push(data);
+        }
+      }),
+    );
+    const budget = 10_000;
+    const grace = mode === "budget grace";
+    const timed = terminal !== "aborted";
+    if (timed) {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    }
+    const attempt = runAttempt({
+      createSession: () => approvalSession(mode),
+      attemptOverrides: {
+        runId,
+        abortSignal: controller.signal,
+        deferTerminalLifecycle: timed,
+        timeoutMs: mode === "deadline" ? 2 * RUN_LIVENESS_JOIN_TIMEOUT_MS : budget,
+        onToolResult: (payload) => {
+          if (payload.channelData?.execApproval || payload.channelData?.execApprovalUnavailable) {
+            entered.resolve();
+            return delivery.promise;
+          }
+          return undefined;
+        },
+        onBlockReply,
+        blockReplyBreak: "message_end",
+        onBlockReplyFlush: async (event) => {
+          if (mode === "deadline" && event?.reason === "pre_compaction") {
+            atStreamSettlement(subscription.getLastToolError()?.errorCode);
+            delivery.resolve();
+            await subscription.waitForPendingEvents();
+          }
+        },
+      },
+    });
+    try {
+      await awaitGateBeforeSettlement(entered.promise, attempt, "Missing approval delivery");
+      expect(lifecycle).toEqual([]);
+      if (timed) {
+        await vi.advanceTimersByTimeAsync(
+          (mode === "deadline" ? 0 : budget) + RUN_LIVENESS_JOIN_TIMEOUT_MS - 1,
+        );
+        expect(subscription.getLastToolError()).toBeUndefined();
+        expect(lifecycle).toEqual([]);
+        if (grace) {
+          delivery.resolve();
+        } else {
+          await vi.advanceTimersByTimeAsync(1);
+        }
+      } else {
+        controller.abort();
+        expect(subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
+      }
+      vi.useRealTimers();
+      const result = await attempt;
+      expect(result.terminal.kind).toBe(terminal);
+      expect(onBlockReply).not.toHaveBeenCalled();
+      if (mode === "deadline") {
+        expect(atStreamSettlement).toHaveBeenCalledExactlyOnceWith("approval_delivery_unconfirmed");
+      }
+      if (mode === "abort before end") {
+        expect(result.sourceReplyDelivered).toBe(true);
+      }
+      expect(result.didSendDeterministicApprovalPrompt).toBe(grace);
+      if (grace) {
+        expect(result.lastToolError).toBeUndefined();
+      } else {
+        expect(result.lastToolError).toMatchObject({
+          toolName: "exec",
+          executionStarted: false,
+          errorCode: "approval_delivery_unconfirmed",
+        });
+        const payloads = buildEmbeddedRunPayloads({
+          sessionKey: "agent:main:triage:cleanup",
+          assistantTexts: result.assistantTexts,
+          lastAssistant: result.lastAssistant,
+          sourceReplyDeliveryState: result.sourceReplyDeliveryState,
+          lastToolError: result.lastToolError,
+        });
+        expect(payloads).toEqual(
+          mode === "abort before end"
+            ? []
+            : [
+                expect.objectContaining({
+                  text: expect.stringContaining("delivery is unconfirmed"),
+                }),
+              ],
+        );
+      }
+      if (mode !== "deadline") {
+        expect(lifecycle).toEqual([
+          expect.objectContaining({ phase: timed ? "finishing" : "end", aborted: true }),
+        ]);
+        expect(lifecycle[0]?.toolErrorSummary).toEqual(
+          grace ? undefined : expect.stringContaining("delivery is unconfirmed"),
+        );
+      }
+      if (mode === "budget deadline") {
+        delivery.reject(new Error("late rejection"));
+      } else {
+        delivery.resolve();
+      }
+      await subscription.waitForPendingEvents();
+      expect(lifecycle).toHaveLength(mode === "deadline" ? 0 : 1);
+      expect(subscription.didSendDeterministicApprovalPrompt()).toBe(grace);
+      expect(subscription.getLastToolError()).toEqual(result.lastToolError);
+    } finally {
+      vi.useRealTimers();
+      delivery.resolve();
+      controller.abort();
+      await attempt;
+    }
+  },
+);
 
 it("classifies timeout during pending LSP acquisition through the full attempt", async () => {
   const bundle = await import("../../agent-bundle-lsp-runtime.js");

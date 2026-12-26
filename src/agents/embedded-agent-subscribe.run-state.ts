@@ -6,6 +6,7 @@ import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-direct
 import type { ReasoningLevel } from "../auto-reply/thinking.js";
 import type { AgentItemEventData } from "../infra/agent-activity-events.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
+import type { Deferred } from "../shared/deferred.js";
 import type { AcceptedSessionSpawn } from "./accepted-session-spawn.js";
 import type { LiveEditDiffProgressState } from "./embedded-agent-live-edit-diff.js";
 import type {
@@ -195,6 +196,11 @@ export class EmbeddedAgentSubscribeState {
   declare terminalAborted?: boolean;
   hadDeterministicSideEffect?: boolean = false;
   pendingEventChain: Promise<void> | null = null;
+  declare approvalDelivery?: { inFlight: number; stopWaiting: Deferred } | "closed" | "unconfirmed";
+
+  get approvalDeliveryClosed() {
+    return typeof this.approvalDelivery === "string";
+  }
 
   messagingToolSentTexts: string[] = [];
   currentSourceMessagingToolSentTexts: Array<{ text: string; normalized: string }> = [];

@@ -15,6 +15,7 @@ import type {
 import type { ExecApprovalDecision } from "../infra/exec-approvals.js";
 import { parseJsonMessageParam } from "../infra/outbound/message-action-params.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
 import type { ApplyPatchSummary } from "./apply-patch.js";
@@ -458,29 +459,46 @@ export async function emitToolResultOutput(params: {
   const { ctx, toolName, rawToolName, meta, isToolError, result, sanitizedResult } = params;
   const details = readRecordField(asOptionalObjectRecord(result)?.details);
   const hasStructuredMedia = readRecordField(details?.media) !== undefined;
-  const approvalPending = readExecApprovalPendingDetails(result);
-  const approvalUnavailable =
-    !isToolError && approvalPending ? null : readExecApprovalUnavailableDetails(result);
-  if (!isToolError && (approvalPending || approvalUnavailable)) {
-    if (!ctx.params.onToolResult) {
+  const approval = isToolError
+    ? null
+    : (readExecApprovalPendingDetails(result) ?? readExecApprovalUnavailableDetails(result));
+  if (approval) {
+    const { state } = ctx;
+    if (!ctx.params.onToolResult || state.approvalDeliveryClosed) {
       return;
     }
+    const approvalPending = "approvalId" in approval;
     if (approvalPending) {
-      ctx.state.deterministicApprovalPromptPending = true;
+      state.deterministicApprovalPromptPending = true;
     }
     try {
       const replies = await execApprovalReplyModuleLoader.load();
-      if (approvalPending) {
-        await ctx.params.onToolResult(
-          replies.buildTypedExecApprovalPendingReplyPayload(approvalPending),
-        );
-        ctx.state.deterministicApprovalPromptSent = true;
-      } else if (approvalUnavailable) {
-        await ctx.params.onToolResult?.(
-          replies.buildExecApprovalUnavailableReplyPayload(approvalUnavailable),
-        );
+      const delivery = state.approvalDelivery ?? { inFlight: 0, stopWaiting: createDeferredCore() };
+      if (typeof delivery === "string") {
+        return;
+      }
+      const payload = approvalPending
+        ? replies.buildTypedExecApprovalPendingReplyPayload(approval)
+        : replies.buildExecApprovalUnavailableReplyPayload(approval);
+      state.approvalDelivery = delivery;
+      delivery.inFlight += 1;
+      try {
+        const sent = ctx.params.onToolResult(payload);
+        if (sent) {
+          await Promise.race([sent, delivery.stopWaiting.promise]);
+        }
+        if (approvalPending && state.approvalDelivery === delivery) {
+          state.deterministicApprovalPromptSent = true;
+        }
+      } finally {
+        if (state.approvalDelivery === delivery && --delivery.inFlight === 0) {
+          state.approvalDelivery = undefined;
+        }
       }
     } catch (error) {
+      if (state.approvalDeliveryClosed) {
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       ctx.log.warn(`failed to deliver exec approval prompt: ${message}`);
       const approvalMeta = meta ? `${meta} · approval prompt delivery` : "approval prompt delivery";
@@ -493,10 +511,10 @@ export async function emitToolResultOutput(params: {
           failure: { error: `Approval prompt delivery failed: ${message}` },
         },
       );
-      ctx.state.lastToolError = terminal.lastToolError;
+      state.lastToolError = terminal.lastToolError;
     } finally {
-      if (approvalPending) {
-        ctx.state.deterministicApprovalPromptPending = false;
+      if (approvalPending && !state.approvalDeliveryClosed) {
+        state.deterministicApprovalPromptPending = false;
       }
     }
     return;

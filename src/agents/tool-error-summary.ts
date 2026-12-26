@@ -24,10 +24,19 @@ export type ToolErrorSummary = {
   timedOut?: boolean;
   middlewareError?: boolean;
   mutatingAction?: boolean;
+  approvalDeliveryUnconfirmed?: true;
   terminalDiagnostic?:
     | ProcessTerminalDiagnostic
     | { kind: "timeout"; timeoutMs: number; partialResults?: number };
 };
+
+export const UNCONFIRMED_APPROVAL_DELIVERY = {
+  toolName: "exec",
+  executionStarted: false,
+  mutatingAction: false,
+  errorCode: "approval_delivery_unconfirmed",
+  error: "Approval message delivery is unconfirmed. The message may still arrive.",
+} as const satisfies ToolErrorSummary;
 
 const EXEC_LIKE_TOOL_NAMES = new Set(["exec", "bash", "node_exec", "gateway_exec", "sandbox_exec"]);
 

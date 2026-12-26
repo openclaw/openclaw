@@ -650,6 +650,9 @@ export async function prepareToolExecutionEnd(
         sanitizedResult,
       });
     }
+    if (ctx.state.unsubscribed || ctx.state.approvalDelivery === "unconfirmed") {
+      return;
+    }
     await Promise.resolve(ctx.params.onToolStreamBoundary?.()).catch((error: unknown) => {
       ctx.log.debug(`embedded run tool stream boundary callback failed: ${String(error)}`);
     });

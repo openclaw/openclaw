@@ -28,12 +28,26 @@ import {
 } from "./embedded-agent-widget-preview.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
 
+function isMessageEvent(evt: AgentSessionEvent) {
+  return (
+    evt.type === "message_start" || evt.type === "message_update" || evt.type === "message_end"
+  );
+}
+
 export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscribeContext) {
   const widgetInputs = createWidgetInputPreviewCapture();
   let assistantSource: AgentAssistantSourceReceipt | undefined;
   let assistantReplyToId: string | undefined;
   const scheduleEvent = (evt: AgentSessionEvent, handler: () => unknown): void | Promise<void> => {
     const run = () => {
+      if (
+        ctx.state.unsubscribed ||
+        (ctx.state.approvalDelivery === "unconfirmed" &&
+          isMessageEvent(evt) &&
+          evt.message.role === "assistant")
+      ) {
+        return undefined;
+      }
       try {
         if (evt.type !== "message_update") {
           ctx.flushAssistantStream();
@@ -67,6 +81,9 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
   };
 
   return (evt: AgentSessionEvent) => {
+    if (ctx.state.unsubscribed) {
+      return;
+    }
     const widgetPreview =
       evt.type === "message_update" &&
       evt.message.role === "assistant" &&
@@ -79,9 +96,7 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
       widgetInputs.clear();
     }
     if (
-      (evt.type === "message_start" ||
-        evt.type === "message_update" ||
-        evt.type === "message_end") &&
+      isMessageEvent(evt) &&
       evt.message.role === "assistant" &&
       !isSubscribeTranscriptOnlyOpenClawAssistantMessage(evt.message)
     ) {

@@ -10,6 +10,7 @@ import {
   isExecLikeToolName,
   summarizeToolValidationError,
   type ToolErrorSummary,
+  UNCONFIRMED_APPROVAL_DELIVERY,
 } from "../../tool-error-summary.js";
 
 function formatWarningToolLabel(
@@ -34,6 +35,9 @@ function buildFailureWarning(params: {
   const includeDetails = params.verboseLevel === "full";
   const toolName = params.lastToolError.dispatchedToolName ?? params.lastToolError.toolName;
   const { errorCode, meta } = params.lastToolError;
+  if (errorCode === UNCONFIRMED_APPROVAL_DELIVERY.errorCode) {
+    return `⚠️ ${UNCONFIRMED_APPROVAL_DELIVERY.error}`;
+  }
   if (isSkillReadRecoveryMessage(params.lastToolError.error)) {
     return `⚠️ ${params.lastToolError.error}`;
   }
@@ -119,12 +123,16 @@ export function createToolFailureWarningPayload(params: {
   if (params.runStopReason === "restart") {
     return setReplyPayloadMetadata({ text: "Gateway restarting…" }, { hostNotice: true });
   }
-  const text = buildFailureWarning({
+  const warning = buildFailureWarning({
     lastToolError: params.lastToolError,
     hasUserFacingReply: params.hasUserFacingReply || hasMeaningfulAutomationResult(params.runId),
     verboseLevel: params.verboseLevel,
     useMarkdown: params.useMarkdown,
   });
+  const text =
+    warning && params.lastToolError.approvalDeliveryUnconfirmed
+      ? [warning, UNCONFIRMED_APPROVAL_DELIVERY.error].join("\n")
+      : warning;
   return text
     ? setReplyPayloadMetadata(
         { text, isError: true },

@@ -32,6 +32,7 @@ import {
 import { sessionManagerReadTranscriptStart } from "./sessions/session-manager-current-turn.js";
 import { setSessionModelUsageSink } from "./sessions/session-model-usage.js";
 import { ToolActivityPresentation } from "./tool-activity-presentation.js";
+import { type ToolErrorSummary, UNCONFIRMED_APPROVAL_DELIVERY } from "./tool-error-summary.js";
 
 const embeddedLog = createSubsystemLogger("agent/embedded");
 
@@ -376,11 +377,33 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
   const sessionUnsubscribe = params.session.subscribe(createEmbeddedAgentSessionEventHandler(ctx));
   setSessionModelUsageSink(params.session.sessionManager, recordAuxiliaryUsage);
 
+  const interruptApprovalDelivery = () => {
+    const delivery = state.approvalDelivery;
+    if (typeof delivery === "string") {
+      return undefined;
+    }
+    state.deterministicApprovalPromptPending = false;
+    state.approvalDelivery = delivery ? "unconfirmed" : "closed";
+    delivery?.stopWaiting.resolve();
+    return delivery ? (state.pendingEventChain ?? undefined) : undefined;
+  };
+
+  const getLastToolError = (): ToolErrorSummary | undefined => {
+    const error = state.lastToolError;
+    if (state.approvalDelivery === "unconfirmed") {
+      return error
+        ? { ...error, approvalDeliveryUnconfirmed: true }
+        : { ...UNCONFIRMED_APPROVAL_DELIVERY };
+    }
+    return error ? { ...error } : undefined;
+  };
+
   const unsubscribe = () => {
     if (state.unsubscribed) {
       return;
     }
     state.unsubscribed = true;
+    void interruptApprovalDelivery();
     removeSourceReplyTerminalHook();
     clearAssistantStream();
     cleanupRunToolStartData(params.runId);
@@ -435,13 +458,14 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     getReplayState: () => ({ ...state.replayState }),
     didSendViaMessagingTool,
     didSendDeterministicApprovalPrompt: () => state.deterministicApprovalPromptSent,
-    getLastToolError: () => (state.lastToolError ? { ...state.lastToolError } : undefined),
+    getLastToolError,
     getUsageTotals,
     getLastAssistantUsage,
     getCompactionCount: () => compactionCount,
     getLastCompactionTokensAfter: () => state.lastCompactionTokensAfter,
     getAssistantTurnCount: () => state.assistantTurnCount,
     waitForPendingEvents: replyDelivery.waitForPendingEvents,
+    ...(params.onToolResult && { interruptApprovalDelivery }),
     flushPartialAssistantText,
     getItemLifecycle: () => ({
       startedCount: state.itemStartedCount,
