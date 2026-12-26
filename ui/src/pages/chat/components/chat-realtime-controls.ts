@@ -7,7 +7,7 @@ import {
   talkProgressRunId,
 } from "../chat-assistant-reply.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
-import { resolveTalkRowAnchor, savedMessageAnchors } from "../chat-talk-anchors.ts";
+import { resolveTalkRowAnchor, savedMessageIndex } from "../chat-talk-anchors.ts";
 import { displayChatHistory } from "../chat-thread-facts.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { isTalkConsultRun, transcriptRunId } from "../chat-thread-run-identity.ts";
@@ -102,7 +102,7 @@ function visibleTalkAnchor(
   anchor: string,
   displayedTails?: ReadonlyMap<string, string>,
 ) {
-  const visible = savedMessageAnchors(messages);
+  const visible = savedMessageIndex(messages).anchors;
   const start = visible.get(anchor);
   const tail = start && displayedTails?.get(start);
   return tail ? visible.get(tail) : start === undefined ? anchor : start;
@@ -111,6 +111,7 @@ function visibleTalkAnchor(
 function resolveTalkTurns(
   entries: readonly RealtimeTalkConversationEntry[],
   messages: readonly unknown[],
+  savedCaptions?: ReadonlyMap<string, number>,
   liveAnswerRunId?: () => string | undefined,
 ) {
   const replaced = new Set<string>();
@@ -118,12 +119,19 @@ function resolveTalkTurns(
 
   const turns = entries.filter(hasCaptionText).map((entry) => {
     const id = entry.transcriptId;
-    const replacement = id && savedMessageAnchors(messages).has(id) ? id : undefined;
+    const history = id ? savedMessageIndex(messages) : undefined;
+    const replacement = id && history?.anchors.has(id) ? id : undefined;
     if (replacement) {
       replaced.add(replacement);
     }
 
     const reply = entry.findConsultReply?.(messages, liveAnswerRunId?.());
+    const savedId = replacement ?? (reply?.hasSpeech ? reply.id : undefined);
+    const savedSeq = savedId && !entry.isStreaming ? history?.sequences.get(savedId) : undefined;
+    const previous = id && !entry.isStreaming ? savedCaptions?.get(id) : undefined;
+    // A missing row inside the current window may still need its live fallback.
+    const retired =
+      previous !== undefined && history && history.firstSeq !== null && previous < history.firstSeq;
     if (reply && !replacement) {
       // An interruption recorded against the same history must follow this answer too.
       moved = { from: entry.afterMessageId, to: reply.id };
@@ -132,7 +140,8 @@ function resolveTalkTurns(
     }
     return {
       entry: moved ? { ...entry, afterMessageId: moved.to } : entry,
-      replacement: replacement ?? reply?.id,
+      savedSeq: savedSeq ?? (retired ? previous : undefined),
+      replacement: replacement ?? reply?.id ?? (retired ? id : undefined),
     };
   });
   return { turns, replaced };
@@ -143,6 +152,7 @@ function resolveTalkTurns(
 export function placeTalkCaptions(
   props: Pick<ChatThreadProps, "messages" | "sessionKey" | "readRealtimeTalkConversation">,
   state: ChatThreadState,
+  savedCaptions?: Map<string, number>,
 ) {
   const { messages } = props;
   const captions = props.readRealtimeTalkConversation?.() ?? [];
@@ -154,7 +164,7 @@ export function placeTalkCaptions(
     anchors.set(id, after);
   };
   if (state.talkCaptionAnchors?.size || ended) {
-    const saved = savedMessageAnchors(messages);
+    const saved = savedMessageIndex(messages).anchors;
     for (const id of state.talkCaptionAnchors?.keys() ?? []) {
       if (!saved.has(id)) {
         state.talkCaptionAnchors?.delete(id);
@@ -166,8 +176,14 @@ export function placeTalkCaptions(
       }
     }
   }
-  const turns = captions.length ? resolveTalkTurns(captions, messages).turns : [];
-  for (const { entry } of turns) {
+  // A history refresh can drop the oldest saved rows while the call still
+  // holds their captions. Remember only confirmed saves still in this call.
+  const turns = captions.length ? resolveTalkTurns(captions, messages, savedCaptions).turns : [];
+  savedCaptions?.clear();
+  for (const { entry, savedSeq } of turns) {
+    if (entry.transcriptId && savedSeq !== undefined) {
+      savedCaptions?.set(entry.transcriptId, savedSeq);
+    }
     if (entry.transcriptId && !entry.findConsultReply && entry.afterMessageId !== undefined) {
       remember(entry.transcriptId, entry.afterMessageId);
     }
@@ -244,18 +260,21 @@ function hasCaptionText(entry: RealtimeTalkConversationEntry) {
 export function pendingTalkAnchors(
   props: Pick<ChatThreadProps, "messages" | "readRealtimeTalkConversation">,
   displayedTails?: ReadonlyMap<string, string>,
+  savedCaptions?: ReadonlyMap<string, number>,
 ) {
   return createMemo(
     () =>
-      resolveTalkTurns(props.readRealtimeTalkConversation?.() ?? [], props.messages).turns.flatMap(
-        ({ entry, replacement }) => {
-          const anchor =
-            !replacement &&
-            entry.afterMessageId &&
-            visibleTalkAnchor(props.messages, entry.afterMessageId, displayedTails);
-          return anchor ? [anchor] : [];
-        },
-      ),
+      resolveTalkTurns(
+        props.readRealtimeTalkConversation?.() ?? [],
+        props.messages,
+        savedCaptions,
+      ).turns.flatMap(({ entry, replacement }) => {
+        const anchor =
+          !replacement &&
+          entry.afterMessageId &&
+          visibleTalkAnchor(props.messages, entry.afterMessageId, displayedTails);
+        return anchor ? [anchor] : [];
+      }),
     { equals: transcriptArraysEqual },
   )();
 }
@@ -272,6 +291,7 @@ export function projectRealtimeTalkConversation(
   },
   liveAnswerRunId?: () => string | undefined,
   history?: ReturnType<typeof placeTalkCaptions>,
+  savedCaptions?: ReadonlyMap<string, number>,
 ) {
   const displayedTails = history?.displayedTails;
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
@@ -293,7 +313,7 @@ export function projectRealtimeTalkConversation(
           reply?.id &&
           hasCaptionText(entry) &&
           !reply.hasSpeech &&
-          !(entry.transcriptId && savedMessageAnchors(messages).has(entry.transcriptId))
+          !(entry.transcriptId && savedMessageIndex(messages).anchors.has(entry.transcriptId))
         ) {
           speech.set(reply.id, entry);
         }
@@ -303,7 +323,7 @@ export function projectRealtimeTalkConversation(
   };
   const captions = createParkedProjection(() => {
     const entries = props.readRealtimeTalkConversation?.() ?? [];
-    return resolveTalkTurns(entries, props.messages, liveAnswerRunId);
+    return resolveTalkTurns(entries, props.messages, savedCaptions, liveAnswerRunId);
   }, presented);
   const hasEntries = createMemo(() => captions().turns.some((turn) => !turn.replacement));
   return {

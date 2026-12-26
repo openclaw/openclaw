@@ -125,10 +125,13 @@ export function projectChatTranscript(
       ? activeSession.yieldWaitReasons
       : undefined;
   // Speech updates affect saved rows only when the order or answer placement changes.
-  const talkHistory = createMemo(() => placeTalkCaptions(props, state), {
-    equals: (left, right) =>
-      left.messages === right.messages && left.displayedTails === right.displayedTails,
-  })();
+  const talkHistory = createMemo(
+    () => placeTalkCaptions(props, state, transcript.savedTalkCaptions),
+    {
+      equals: (left, right) =>
+        left.messages === right.messages && left.displayedTails === right.displayedTails,
+    },
+  )();
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
@@ -139,7 +142,11 @@ export function projectChatTranscript(
     locale,
     messages: talkHistory.messages,
     messagesInDisplayOrder: talkHistory.displayedTails !== undefined,
-    breakAfterMessageIds: pendingTalkAnchors(props, talkHistory.displayedTails),
+    breakAfterMessageIds: pendingTalkAnchors(
+      props,
+      talkHistory.displayedTails,
+      transcript.savedTalkCaptions,
+    ),
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
@@ -201,6 +208,7 @@ export function projectChatTranscript(
     }),
     liveAnswerRunId,
     talkHistory,
+    transcript.savedTalkCaptions,
   );
   const chatItems = snapshot.items;
   const activeInputRunId =

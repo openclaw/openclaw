@@ -61,6 +61,7 @@ export type TranscriptMessageTarget =
 
 export type ChatTranscriptSession = {
   readonly layout: Pick<TranscriptLayoutOwner, "viewportResizePending" | "configureRows" | "ready">;
+  readonly savedTalkCaptions: Map<string, number>;
   readonly entryAnimations: ChatMessageEntryAnimations;
   readonly messageElements: TranscriptMessageElements;
   readonly contentElement: HTMLDivElement | null;

@@ -1,16 +1,30 @@
+import { readSessionMessageSequence } from "@openclaw/gateway-client/browser";
 import { isChatHistoryEntryVisible } from "./chat-thread-facts.ts";
 import { persistedMessageEntryId } from "./chat-thread-items.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
 
-const historyAnchors = createTranscriptMemo<Map<string, string | null>>();
+const historyAnchors = createTranscriptMemo<{
+  anchors: Map<string, string | null>;
+  sequences: Map<string, number>;
+  firstSeq: number | null;
+}>();
 
-export function savedMessageAnchors(messages: readonly unknown[]) {
+export function savedMessageIndex(messages: readonly unknown[]) {
   return historyAnchors(messages, [], () => {
     // Keep the saved ID for reconciliation, but place live speech at the
     // preceding visible entry when Chat filters that ID out of history.
     const anchors = new Map<string, string | null>();
+    const sequences = new Map<string, number>();
+    let firstSeq: number | null = null;
     let previous: string | null = null;
     for (const [index, id] of messages.map(persistedMessageEntryId).entries()) {
+      const seq = readSessionMessageSequence(messages[index]);
+      if (seq !== null) {
+        firstSeq = Math.min(firstSeq ?? seq, seq);
+        if (id) {
+          sequences.set(id, seq);
+        }
+      }
       if (id) {
         if (isChatHistoryEntryVisible(messages[index])) {
           previous = id;
@@ -18,7 +32,7 @@ export function savedMessageAnchors(messages: readonly unknown[]) {
         anchors.set(id, previous);
       }
     }
-    return anchors;
+    return { anchors, sequences, firstSeq };
   });
 }
 
@@ -33,7 +47,7 @@ export function resolveTalkRowAnchor(
     return anchor;
   }
   let previous: string | null = null;
-  for (const id of savedMessageAnchors(messages).keys()) {
+  for (const id of savedMessageIndex(messages).anchors.keys()) {
     if (id === anchor) {
       return previous;
     }

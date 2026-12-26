@@ -103,6 +103,103 @@ it("reconciles persisted voice while preserving the live tail", async () => {
   );
 });
 
+it.each([390, 1280])(
+  "keeps saved speech retired when a history window slides at %i px",
+  async (width) => {
+    await page.viewport(width, 844);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:844px;width:100%";
+    document.body.append(fixture);
+    const paneId = `talk-window-${width}`;
+    const transcript = createChatTranscript(() => paneId, { canFollowEnd: () => true });
+    const saved = [
+      "Hi there",
+      "Hi! How can I help?",
+      "Any local news?",
+      "I’ll check the headlines.",
+    ].map((content, index) =>
+      nativeMessage(index % 2 ? "assistant" : "user", content, index + 1, {
+        seq: index + 1,
+        id: `voice:call:${index + 1}`,
+      }),
+    );
+    const earlier = nativeMessage("assistant", "The library is open.", 5, {
+      seq: 5,
+      id: "library",
+      runId: "library-run",
+      spokenResponse: "Books are available.",
+    });
+    const latest = nativeMessage("assistant", "The trail reopens on Sunday.", 7, {
+      seq: 7,
+      id: "trail",
+      runId: "trail-run",
+      spokenResponse: "You can hike again this Sunday.",
+    });
+    const linked = updateRealtimeTalkConversation(createRealtimeTalkConversationState(), {
+      role: "assistant",
+      text: "Books are available.",
+      final: true,
+      transcriptId: "voice:call:5",
+      consultDelivery: { runId: "library-run", messageId: "library" },
+    });
+    const entries = [
+      ...saved.map((message, index) => ({
+        id: `caption-${index}`,
+        role: index % 2 ? ("assistant" as const) : ("user" as const),
+        text: message.content,
+        isStreaming: false,
+        transcriptId: `voice:call:${index + 1}`,
+        afterMessageId: index ? `voice:call:${index}` : "intro",
+      })),
+      ...linked.entries,
+      {
+        id: "unsaved",
+        role: "user" as const,
+        text: "Is it accessible?",
+        transcriptId: "voice:call:7",
+        isStreaming: false,
+        afterMessageId: "trail",
+      },
+    ];
+    const history = [
+      nativeMessage("assistant", "Welcome", 0, { id: "intro" }),
+      ...saved,
+      earlier,
+      latest,
+    ];
+    const props = createChatProps({
+      transcript,
+      paneId,
+      chatBubbleMode: true,
+      assistantName: "Assistant",
+      realtimeTalkActive: true,
+      messages: history,
+      readRealtimeTalkConversation: () => entries,
+    });
+    const live = () =>
+      [...fixture!.querySelectorAll(".agent-chat__voice-turn-text")].map((row) => row.textContent);
+    renderChatPropsInto(fixture, props);
+    await expect.poll(live).toEqual(["Is it accessible?"]);
+    props.messages = [latest];
+    renderChatPropsInto(fixture, props);
+    transcript.scrollToEnd();
+    await expect.poll(() => fixture!.textContent).not.toContain("The library is open.");
+    await expect.poll(() => fixture!.textContent).toContain("You can hike again this Sunday.");
+    expect(live()).toEqual(["Is it accessible?"]);
+    expect(fixture.textContent).not.toContain("Books are available.");
+    props.messages = history;
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => fixture!.textContent).toContain("The library is open.");
+    expect(live()).toEqual(["Is it accessible?"]);
+    expect(fixture.textContent?.match(/Books are available/g)).toHaveLength(1);
+    const thread = fixture.querySelector(".chat-thread")!;
+    thread.scrollTop = 0;
+    thread.dispatchEvent(new Event("scroll"));
+    await expect.poll(() => fixture!.textContent).toContain("Hi there");
+    expect(fixture.textContent?.match(/Hi there/g)).toHaveLength(1);
+  },
+);
+
 it("restores a comment on rendered Markdown from a saved standalone Talk turn", async () => {
   fixture = createComposerContainer();
   document.body.append(fixture);

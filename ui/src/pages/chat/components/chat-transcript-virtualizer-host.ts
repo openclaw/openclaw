@@ -60,6 +60,7 @@ import { TranscriptViewportRect } from "./chat-transcript-viewport-rect.ts";
 export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   readonly renderer = new ChatTranscriptRenderer();
   readonly offsetState = new TranscriptOffsetState();
+  readonly savedTalkCaptions = new Map<string, number>();
   readonly entryAnimations = new ChatMessageEntryAnimations();
   readonly messageElements = createTranscriptMessageElements(this.entryAnimations.refFor);
   expandedAssistantMessages = new Map<string, AssistantMessageExpansionState>();
