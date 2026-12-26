@@ -2,6 +2,7 @@ import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
@@ -369,7 +370,7 @@ export function createRequestBoundaryCompaction(params: {
           await racePromiseWithAbortSignal(early.done, requestOptions.signal);
           assertActive();
           log.info("Waited for the early compaction summary", {
-            sessionKey,
+            sessionKeyHash: redactIdentifier(sessionKey),
             waitMs: Date.now() - waitedFrom,
           });
         } else {
@@ -504,7 +505,9 @@ export function createRequestBoundaryCompaction(params: {
             ...(active ? { tokensBefore: outgoing.estimatedPromptTokens } : {}),
           });
           if (unapplied) {
-            log.info(`Prepared summary not applied for ${sessionKey}: ${unapplied.message}`);
+            log.info(
+              `Prepared summary not applied for ${redactIdentifier(sessionKey)}: ${unapplied.message}`,
+            );
           }
           await reconcile();
         }

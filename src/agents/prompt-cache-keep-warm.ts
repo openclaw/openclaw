@@ -1491,7 +1491,7 @@ async function writeEarlySummary(
         state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);
       }
       log.warn(
-        `Early compaction summary failed for ${candidate.sessionKey}: ${formatErrorMessage(outcome.error)}`,
+        `Early compaction summary failed for ${redactIdentifier(candidate.sessionKey)}: ${formatErrorMessage(outcome.error)}`,
       );
     }
     return false;
@@ -1529,7 +1529,7 @@ async function writeEarlySummary(
     return false;
   }
   log.info("Early compaction summary ready", {
-    sessionKey: candidate.sessionKey,
+    sessionKeyHash: redactIdentifier(candidate.sessionKey),
     provider: series.route.provider,
     model: series.route.model,
     promptTokens: series.promptTokens,
@@ -1612,7 +1612,7 @@ export async function startEarlySummary(
     .catch((error: unknown) => {
       if (!work.aborted) {
         log.warn(
-          `Early compaction summary skipped for ${candidate.sessionKey}: ${formatErrorMessage(error)}`,
+          `Early compaction summary skipped for ${redactIdentifier(candidate.sessionKey)}: ${formatErrorMessage(error)}`,
         );
       }
       return false;
