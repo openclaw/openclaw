@@ -3,6 +3,7 @@ import type { EmbeddedAgentMeta } from "../types.js";
 import type {
   EmbeddedContextAccountingEvent,
   ReadOverflowSystemPrompt,
+  SummaryFallback,
   SummaryHandOff,
 } from "./internal-params.js";
 
@@ -29,6 +30,7 @@ export function captureOverflowSystemPrompt(
 export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?: boolean) {
   let settledToolEffects = initialSettledToolEffects;
   let summaryHandOff: SummaryHandOff | undefined;
+  let summaryFallbackSpent = false;
   const state = {
     autoCompactionCount: 0,
     // SAFETY: No budget exists until the active physical attempt supplies prepared foreground facts.
@@ -47,11 +49,15 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     repetitiveOutputContinueAttempted: false,
     handOffSummary(next: SummaryHandOff | undefined) {
       summaryHandOff = next;
+      summaryFallbackSpent ||= next !== undefined && "failed" in next;
     },
-    takeSummaryHandOff() {
+    takeSummaryFallback(): SummaryFallback | undefined {
       const handOff = summaryHandOff;
       summaryHandOff = undefined;
-      return handOff;
+      if (handOff) {
+        return { handOff };
+      }
+      return summaryFallbackSpent ? undefined : {};
     },
     observeToolSettlement(settled: boolean | undefined) {
       if (settled !== undefined) {

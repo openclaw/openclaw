@@ -112,6 +112,7 @@ export type SourceReplyRunParams = RunEmbeddedAgentInternalParams & {
 };
 
 export type SummaryHandOff = { retrying: true } | { failed: FailoverError };
+export type SummaryFallback = { handOff?: SummaryHandOff };
 
 export type EmbeddedRunAttemptInternalParams<
   TAttempt extends NativeAwareEmbeddedRunAttemptParams = EmbeddedRunAttemptParams,
@@ -127,7 +128,7 @@ export type EmbeddedRunAttemptInternalParams<
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
     preserveActiveTurn?: true;
-    summaryFallback?: { handOff?: SummaryHandOff };
+    summaryFallback?: SummaryFallback;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;
     bindWatchdogAttempt?: (attempt: SessionControllerWatchdogAttempt) => void;
