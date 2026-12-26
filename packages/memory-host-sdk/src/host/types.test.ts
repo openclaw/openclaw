@@ -36,6 +36,15 @@ describe("memory search staleness", () => {
     });
   });
 
+  it("shows the restart trigger only when the index scope alone changed", () => {
+    const scope = mismatch("index scope changed", "scope", "configuration");
+    const pending = staleness(withIdentity({ ...scope, scopeOnly: true }));
+    expect(pending?.warning).toContain(
+      "After a Gateway restart, the next memory search triggers it.",
+    );
+    expect(staleness(withIdentity(scope))?.warning).not.toContain("next memory search");
+  });
+
   it("reports the latest automatic sync failure", () => {
     expect(staleness({ lastSyncError: "embedding request timed out" }, "main")).toEqual({
       stale: true,
