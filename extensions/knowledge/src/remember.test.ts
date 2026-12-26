@@ -129,6 +129,10 @@ it("keeps independent lessons when a date fails and checkpoints only after repai
     through,
     lessons: [{ ...task, kind }, preference],
   });
+  const { lessons } = contract.operations.finish_conversation.input.properties;
+  expect(lessons.items.properties.due_at).toMatchObject({
+    description: expect.stringContaining("Only for kind commitment"),
+  });
   await expect(
     f.stopAt("after-accept").finishConversation(window("fact"), accessFor(f.owner, true), through),
   ).rejects.toThrow("interrupted");

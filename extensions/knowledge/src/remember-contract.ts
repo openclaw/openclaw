@@ -197,6 +197,12 @@ export const FinishConversationInput = Type.Object(
       Type.Object(
         {
           ...RememberItem.properties,
+          due_at: Type.Optional(
+            Type.String({
+              ...RememberItem.properties.due_at,
+              description: "Only for kind commitment. For any other kind, keep the date in text.",
+            }),
+          ),
           excerpt: Type.String({
             ...RememberInput.properties.excerpt,
             description: excerptGuidance,
