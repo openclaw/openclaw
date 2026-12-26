@@ -37,12 +37,12 @@ const resumedWaitSessions = new Map<string, { session: Readonly<AgentJobSession>
 
 function keepEndedYieldSession(runId: string) {
   const at = Date.now();
+  const kept = getAgentJobSession(runId) ?? resumedWaitSessions.get(runId)?.session;
   for (const [key, entry] of resumedWaitSessions) {
     if (at - entry.at > RESUMED_WAIT_SESSION_TTL_MS) {
       resumedWaitSessions.delete(key);
     }
   }
-  const kept = getAgentJobSession(runId) ?? resumedWaitSessions.get(runId)?.session;
   if (kept) {
     resumedWaitSessions.set(runId, { session: kept, at });
   }
