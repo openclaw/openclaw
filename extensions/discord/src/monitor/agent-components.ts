@@ -2,6 +2,7 @@ import { ComponentType } from "discord-api-types/v10";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
+import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import {
   parseDiscordComponentCustomIdForInteraction,
   parseDiscordModalCustomIdForInteraction,
@@ -282,6 +283,32 @@ export function createDiscordComponentModal(ctx: AgentComponentContext): Modal {
         return;
       }
       const { consumed, ...authorized } = resolved;
+
+      if (consumed.credentialTicket) {
+        await interaction.defer({ ephemeral: true });
+        const secretField = consumed.fields.find((field) => field.type === "text");
+        const value = secretField
+          ? resolveModalFieldValues(secretField, interaction)[0]
+          : undefined;
+        const status = await questionGatewayRuntime
+          .submitDiscordCredentialForm({
+            ticket: consumed.credentialTicket,
+            accountId: ctx.accountId,
+            senderId: interaction.userId,
+            value: value ?? "",
+          })
+          .catch(() => "unknown" as const);
+        const feedback = {
+          stored: "Credential stored securely.",
+          "saved-refresh-failed":
+            "Credential saved, but runtime refresh failed. Retry secrets.reload; do not resubmit.",
+          inactive: "This credential request is no longer active.",
+          denied: "Only the requester can submit a nonempty credential.",
+          unknown: "Storage outcome unconfirmed. Check the trusted client; do not resubmit.",
+        };
+        await interaction.reply({ content: feedback[status], ephemeral: true });
+        return;
+      }
 
       if (consumed.callbackData) {
         const fields = consumed.fields.map((field) => ({

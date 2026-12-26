@@ -117,6 +117,25 @@ describe("discord components", () => {
     });
   });
 
+  it("renders a credential prompt once using the outbound fallback text", () => {
+    const text = "Agent requests credential SERVICE_API_KEY";
+    const result = buildDiscordComponentMessage({
+      fallbackText: text,
+      spec: requireSpec({
+        reusable: true,
+        modal: {
+          title: "Enter credential",
+          credentialTicket: "synthetic-ticket",
+          fields: [{ type: "text", name: "secret", label: "Credential", required: true }],
+        },
+      }),
+    });
+    expect(result.modals[0]?.credentialTicket).toBeUndefined();
+    expect(
+      JSON.stringify(result.components.map((component) => component.serialize())).split(text),
+    ).toHaveLength(2);
+  });
+
   it("builds v2 containers with modal trigger", () => {
     const spec = requireSpec({
       text: "Choose a path",
@@ -302,6 +321,38 @@ describe("discord component registry", () => {
     "./components-registry-state.ts",
     import.meta.url,
   ).href;
+
+  it("keeps reusable credential modal triggers available after opening without submitting", async () => {
+    const result = buildDiscordComponentMessage({
+      spec: {
+        reusable: true,
+        modal: {
+          title: "Enter credential",
+          credentialTicket: "synthetic-ticket",
+          fields: [{ type: "text", name: "secret", label: "Credential", required: true }],
+        },
+      },
+    });
+    expect(result.modals[0]?.credentialTicket).toBe("synthetic-ticket");
+    await registerDiscordComponentEntries({
+      entries: result.entries,
+      modals: result.modals,
+      messageId: "credential_message",
+      ttlMs: 900_000,
+    });
+    const trigger = result.entries.find((entry) => entry.kind === "modal-trigger");
+    assert(trigger);
+    expect(trigger.reusable).toBe(true);
+    // Opening then dismissing emits no modal submission. The same trigger must reopen.
+    for (let i = 0; i < 2; i++) {
+      const opened = await resolveDiscordComponentEntryWithPersistence({
+        id: trigger.id,
+        consume: !trigger.reusable,
+      });
+      expect(opened?.modalId).toBe(result.modals[0]?.id);
+      expect(await lookupModal(opened!.modalId!)).not.toBeNull();
+    }
+  });
 
   it("registers and consumes component entries", async () => {
     await registerDiscordComponentEntries({
