@@ -210,12 +210,12 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.held.isEmpty)
     }
 
-    @Test func `a Gateway receipt overrides the local estimate`() {
+    @Test func `a pending receipt without the queue mark never lets a waiting message into the transcript`() {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }
         let message = OpenClawChatMessage(
             role: "user",
-            content: [.init(type: "text", text: "/steer Use the shorter title")],
+            content: [.init(type: "text", text: "Keep the budget under 600 euros")],
             timestamp: 1,
             idempotencyKey: "b:user")
         model.appendMessage(message)
@@ -223,9 +223,8 @@ struct ChatMessageQueueViewModelTests {
         model.outboxStatesByMessageID = [message.id: .confirming]
         model.outboxSendContextByMessageID[message.id] = (mode: nil, waitsForReply: true)
         model.pendingRuns = ["a", "b"]
+        model.gatewayHeldInputRunIDs = []
         #expect(model.messageQueue.held.map(\.id) == [message.id])
-        model.gatewayObservedInputRunIDs = ["b"]
-        #expect(model.messageQueue.held.isEmpty)
         model.gatewayHeldInputRunIDs = ["b"]
         #expect(model.messageQueue.held.map(\.id) == [message.id])
     }

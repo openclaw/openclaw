@@ -67,7 +67,6 @@ extension OpenClawChatViewModel {
             unsent.insert(id)
         }
         let inFlight = self.messages.filter { self.outboxStatesByMessageID[$0.id].map { !$0.isFailed } ?? false }
-        var releasedByGateway = Set<UUID>()
         for message in inFlight {
             let state = self.outboxStatesByMessageID[message.id]
             let context = self.outboxSendContextByMessageID[message.id]
@@ -83,10 +82,6 @@ extension OpenClawChatViewModel {
                 waiting.insert(message.id)
                 continue
             }
-            if let run = message.workRunID, self.gatewayObservedInputRunIDs.contains(run) {
-                releasedByGateway.insert(message.id)
-                continue
-            }
             if context?.waitsForReply == true || message.workRunID.map({
                 self.sendWaitsForReply(runID: $0, queueMode: context?.mode)
             }) == true {
@@ -98,7 +93,7 @@ extension OpenClawChatViewModel {
         let sessionMode = self.currentSessionEntry()?.effectiveQueueMode
         waiting.formUnion(inFlight.dropFirst().filter {
             let mode = self.outboxSendContextByMessageID[$0.id]?.mode?.rawValue ?? sessionMode
-            return mode != "steer" && mode != "interrupt" && !releasedByGateway.contains($0.id)
+            return mode != "steer" && mode != "interrupt"
         }.map(\.id))
         guard !waiting.isEmpty else { return .empty }
         let rows = self.messages.filter { waiting.contains($0.id) }

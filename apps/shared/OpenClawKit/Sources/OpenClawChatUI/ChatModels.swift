@@ -1447,13 +1447,6 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         return ids
     }
 
-    /// Inputs the Gateway reported on at all; for these its queue mark is authoritative.
-    var observedInputRunIDs: Set<String> {
-        var ids = Set((self.pendingInputs?.items ?? []).compactMap(\.runId))
-        ids.formUnion((self.inputReceipts ?? []).compactMap(\.runId))
-        return ids
-    }
-
     func hasInputReceipt(for runID: String) -> Bool {
         self.inputReceipts?.contains { $0.runId == runID && ($0.state == "pending" || $0.state == "consumed") } == true
     }
