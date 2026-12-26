@@ -264,6 +264,34 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.held.isEmpty)
     }
 
+    @Test(arguments: [nil, OpenClawChatQueueMode.steer])
+    func `a restored send waits until it is dispatched and then follows its queue mode`(
+        mode: OpenClawChatQueueMode?)
+    {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: OutboxTestTransport(healthy: true))
+        model.healthOK = true
+        let message = OpenClawChatMessage(
+            role: "user",
+            content: [OpenClawChatMessageContent(type: "text", text: "Skip the museum")],
+            timestamp: 1,
+            idempotencyKey: "restored:user")
+        model.replaceMessages([message])
+        model.outboxCommandIDsByMessageID[message.id] = "restored"
+        model.outboxMessageIDsByCommandID["restored"] = message.id
+        model.outboxSendContextByMessageID[message.id] = (mode: mode, waitsForReply: true)
+        model.updateActiveSessionRunWithoutChatSnapshot(true)
+
+        model.outboxStatesByMessageID[message.id] = .queued
+        #expect(model.messageQueue.held.map(\.id) == [message.id])
+
+        model.outboxStatesByMessageID[message.id] = .sending
+        model.outboxDispatchedCommandIDs.insert("restored")
+        #expect(model.messageQueue.held.isEmpty == (mode == .steer))
+
+        model.gatewayHeldInputRunIDs = ["restored"]
+        #expect(model.messageQueue.held.map(\.id) == [message.id])
+    }
+
     @Test func `a pending receipt without the queue mark never lets a waiting message into the transcript`() {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }
@@ -521,6 +549,33 @@ struct ChatMessageQueueViewModelTests {
             (row == .offPage ? [] : ["batch"]))
         try await waitForOutboxState { other.outboxStatesByMessageID.isEmpty }
         #expect(other.messages.filter { $0.role == "user" }.isEmpty)
+    }
+
+    @Test func `a taken send settles from its own receipt when its row is on an older page`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        await transport.state.update { $0.staleHistoryRows = [] }
+        model.load()
+        await model.bootstrapTask?.value
+        await waitForObservedState { model.hasRestoredOutboxMessages && model.healthOK }
+        #expect(await store.enqueueCommand(outboxTestCommand(
+            id: "first", text: "Add a day trip", createdAt: Date().timeIntervalSince1970)))
+        model.flushOutboxIfNeeded()
+        await model.outboxFlushTask?.value
+        await model.outboxConfirmationTask?.value
+        #expect(await store.loadCommands().map(\.status) == [.awaitingConfirmation])
+
+        await model.confirmOutboxCommandsNow(in: [], consumedEventIDs: ["first": "batch"])
+        #expect(await store.loadCommands().isEmpty)
+        #expect(model.outboxStatesByMessageID.isEmpty)
+        #expect(model.messageQueue.held.isEmpty)
+        #expect(model.messages.filter { $0.role == "user" }.map(\.idempotencyKey) == ["first:user"])
     }
 
     @Test func `a send behind a running reply waits above the composer until that reply ends`() async throws {

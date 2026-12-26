@@ -927,11 +927,12 @@ extension OpenClawChatViewModel {
             } else if let event = consumedEventIDs[command.id] {
                 // A collect turn carries this send inside another row, which may be off the loaded pages.
                 let isMerged = consumedEventIDs.values.count(where: { $0 == event }) > 1
-                guard isMerged || (messages + self.messages).contains(where: { $0.transcriptMessageID == event })
-                else { continue }
-                // Every view drops its own bubble; a send already seen in history keeps its row.
-                _ = await outbox.confirmCancellation(id: command.id, attemptVersion: command.attemptVersion)
-                continue
+                if isMerged || (messages + self.messages).contains(where: { $0.transcriptMessageID == event }) {
+                    // Every view drops its own bubble; a send already seen in history keeps its row.
+                    _ = await outbox.confirmCancellation(id: command.id, attemptVersion: command.attemptVersion)
+                    continue
+                }
+                // Taken, but nothing here shows it: the send settles and its bubble stays as the only copy.
             } else if !self.canonicalOutboxMessageKeys.contains(Self.outboxUserIdempotencyKey(command.id)) {
                 _ = await outbox.confirmCancellation(id: command.id, attemptVersion: command.attemptVersion)
                 continue
