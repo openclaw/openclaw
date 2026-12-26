@@ -75,7 +75,8 @@ it.each([true, false])(
     const navigation = pane.openReplyMessage(messageId);
     if (found) {
       expect(pane.currentReplyNavigationId(state.sessionKey)).toBe(sourceId);
-      await vi.waitFor(() => expect(revealMessage).toHaveBeenCalledWith(sourceId));
+      await navigation;
+      expect(revealMessage).toHaveBeenCalledWith(sourceId);
       for (const [index, offset] of [2, 4].entries()) {
         expect(request).toHaveBeenNthCalledWith(
           index + 1,
@@ -91,21 +92,25 @@ it.each([true, false])(
         );
       }
     } else {
-      await vi.waitFor(() => expect(state.lastError).toBe("Couldn’t open the original message."));
+      await navigation;
+      expect(state.lastError).toBe("Couldn’t open the original message.");
       expect(revealMessage).not.toHaveBeenCalled();
     }
-    await navigation;
     expect(pane.currentReplyNavigationId(state.sessionKey)).toBeNull();
   },
 );
 
 it("abandons reply navigation when the pane switches sessions", async () => {
   const deferred = createDeferred<ReturnType<typeof page>>();
-  const request = vi.fn(() => deferred.promise);
+  const requested = createDeferred();
+  const request = vi.fn(() => {
+    requested.resolve();
+    return deferred.promise;
+  });
   const { pane, state } = fixture(request);
   const revealMessage = vi.spyOn(pane.transcript, "revealMessage");
   const navigation = pane.openReplyMessage(sourceId);
-  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  await requested.promise;
   state.sessionKey = "agent:main:other";
   pane.resetOlderMessagesViewport();
   deferred.resolve(page([]));
