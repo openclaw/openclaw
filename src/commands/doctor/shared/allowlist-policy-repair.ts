@@ -79,7 +79,7 @@ export async function maybeRepairAllowlistPolicyAllowFrom(cfg: OpenClawConfig): 
       const noun = count === 1 ? "entry" : "entries";
       const telegramNote =
         channelName === "telegram"
-          ? ` Added: ${recovered.join(", ")}. They can now also use native commands in groups, unless your command or group settings block them. To remove someone, delete their ID here, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account ${normalizedAccountId} (needs commands.config: true). Without that command, their saved pairing stays: Doctor can add them again, and private chats with their own dmPolicy "pairing" still let them in.${params.parent ? "" : ' Before you empty this list, restrict accounts with dmPolicy "open" or "*" in their own allowFrom, or they can let everyone in.'}`
+          ? ` Added: ${recovered.join(", ")}. They can now also use native commands in groups, unless your command or group settings block them. To remove someone, delete their ID here, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account ${normalizedAccountId} (needs commands.config: true and configWrites not turned off). Without that command, their saved pairing stays: Doctor can add them again, and private chats with their own dmPolicy "pairing" still let them in.${params.parent ? "" : ' Before you empty this list, restrict accounts with dmPolicy "open" or "*" in their own allowFrom, or they can let everyone in.'}`
           : "";
       setCanonicalDmAllowFrom({
         entry: params.account,
@@ -101,7 +101,7 @@ export async function maybeRepairAllowlistPolicyAllowFrom(cfg: OpenClawConfig): 
         if (needsList && (hasOwn || account.groupAllowFrom !== undefined)) {
           account.groupAllowFrom = hasOwn ? structuredClone(account.allowFrom) : [];
           changes.push(
-            `- ${prefix}.groupAllowFrom: ${hasOwn ? `set from its allowFrom to keep group access. To remove someone later, delete them from both lists, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account ${normalizeAccountId(own.accountId)} (needs commands.config: true), or Doctor can add them again. If that empties this list, everyone in a group listed by ID can write to the bot, unless your group settings limit that. To prevent that, keep at least one ID in it or set ${prefix}.groupPolicy to "disabled".` : "replaced with [] because it was unusable and this account has no allowFrom of its own. Group access stays as it was."}`,
+            `- ${prefix}.groupAllowFrom: ${hasOwn ? `set from its allowFrom to keep group access. To remove someone later, delete them from both lists, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account ${normalizeAccountId(own.accountId)} (needs commands.config: true and configWrites not turned off), or Doctor can add them again. If that empties this list, everyone in a group listed by ID can write to the bot, unless your group settings limit that. To prevent that, keep at least one ID in it.` : "replaced with [] because it was unusable and this account has no allowFrom of its own. Group access stays as it was."}`,
           );
         }
       }
