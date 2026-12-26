@@ -1005,7 +1005,15 @@ describe("worktree Git maintenance", () => {
       [ordinary, promisor].map(({ packs }) => packs.map((stem) => `${stem}.pack`).toSorted()),
     );
     expect(await packNames(repo)).toEqual(original);
-    await maintain({ retryDeferred: true });
+    trackRetirement(repo);
+    // Each group can yield after retiring its first input, then resume on the next pass.
+    for (let pass = 0; pass < original.length; pass++) {
+      const retried = await maintenancePass(maintain, { retryDeferred: true });
+      expect(retried.issues).toEqual([]);
+      if (retried.gitMaintenance?.packsAfter === 2) {
+        break;
+      }
+    }
     expect(await packNames(repo)).toHaveLength(2);
     expect(await objectTypes(repo, [...ordinary.objects, ...promisor.objects])).toBe(
       "blob\nblob\nblob\nblob",
