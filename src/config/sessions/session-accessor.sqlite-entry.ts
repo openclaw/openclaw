@@ -1,4 +1,5 @@
 import { normalizeInternalTurnContext } from "../../auto-reply/internal-turn-source.js";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { isGatewayRestartDraining } from "../../process/gateway-work-admission.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
@@ -420,7 +421,9 @@ async function patchSqliteSessionEntrySnapshot(
         })
       : undefined;
   const chatKeys =
-    useWorker && !canPrepareSessionPredicates(options.workerGuard?.source)
+    useWorker &&
+    getDatabaseEngineInput("agent") &&
+    !canPrepareSessionPredicates(options.workerGuard?.source)
       ? params.selection.kind === "entry"
         ? [sessionKey]
         : [sessionKey, ...params.selection.target.storeKeys]
@@ -501,6 +504,11 @@ async function patchSqliteSessionEntrySnapshot(
           queuedExecution = result.execution;
         }
         const source = await prepareSessionSourceAuthority(sourceAssertion);
+        // A dynamic source may have gained predicates while waiting for this chat.
+        if (chatKeys && (source.checks.length || source.transaction)) {
+          await source.release?.();
+          throw new Error("Session source changed during patch admission");
+        }
         const locality: "same-store" | "cross-store" =
           !source.nativeSource &&
           source.checks.every(

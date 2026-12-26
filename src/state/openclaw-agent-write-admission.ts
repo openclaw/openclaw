@@ -140,6 +140,9 @@ async function withAvailableWriter<T>(
     );
     if (next >= 0) {
       waiting.splice(next, 1)[0]!.grant(index);
+    } else if (available.length === postgresWriterIndices.length - 1) {
+      // Rotate a fully idle pool on demand, but keep slot reuse stable during contention.
+      available.push(index);
     } else {
       available.unshift(index);
     }
