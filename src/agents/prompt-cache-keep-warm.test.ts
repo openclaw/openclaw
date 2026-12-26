@@ -1573,6 +1573,18 @@ describe("keep-warm eligibility", () => {
       keepsHeld: true,
       slot: "ping",
     },
+    {
+      name: "a session whose early summary is still queued",
+      promptTokens: 140_000,
+      early: "queued",
+      slot: "ping",
+    },
+    {
+      name: "a session whose early summary is being written",
+      promptTokens: 140_000,
+      early: "sent",
+      slot: "none",
+    },
     // Its history fits whole, so no switch view reads the other model's summary: it retires and
     // this route takes its own summary slot.
     {
@@ -1679,6 +1691,7 @@ describe("keep-warm eligibility", () => {
       promptCacheKeepWarmState.candidates.clear();
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       promptCacheKeepWarmState.held.clear();
+      promptCacheKeepWarmState.early.clear();
       const sessionKey =
         "historyLimit" in row
           ? "agent:main:telegram:group:slot-group"
@@ -1730,6 +1743,15 @@ describe("keep-warm eligibility", () => {
             { scope: "transcript", sessionKey, agentId: target.agentId, storePath },
             replyTs,
           );
+        }
+        const cancelEarly = vi.fn();
+        if ("early" in row) {
+          promptCacheKeepWarmState.early.set(key, {
+            route: { provider: "openai", model: "gpt-5.6" },
+            ...(row.early === "sent" ? { sentThroughEntryId: anchorEntryId } : {}),
+            cancel: cancelEarly,
+            done: Promise.resolve(false),
+          });
         }
         if ("heldBefore" in row || "heldOther" in row) {
           // The fallback's reply follows the turn the summary was held at.
@@ -2011,6 +2033,9 @@ describe("keep-warm eligibility", () => {
         );
         if ("late" in row) {
           expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+        }
+        if ("early" in row) {
+          expect(cancelEarly).toHaveBeenCalledTimes(row.early === "queued" ? 1 : 0);
         }
         if ("idleView" in row) {
           // The summary reads only the view, so it must not quote the request the view left out,
@@ -2388,6 +2413,7 @@ describe("keep-warm eligibility", () => {
         }
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.held.clear();
+        promptCacheKeepWarmState.early.clear();
         promptCacheKeepWarmState.recovered = recovered;
         vi.restoreAllMocks();
       }

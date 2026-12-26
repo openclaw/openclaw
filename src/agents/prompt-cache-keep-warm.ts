@@ -1142,7 +1142,7 @@ async function processCandidate(
     return undefined;
   }
   const { key, entry, target } = session;
-  if (state.early.has(key)) {
+  if (state.early.get(key)?.sentThroughEntryId) {
     return Date.now() + EARLY_SUMMARY_RECHECK_MS;
   }
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1243,6 +1243,12 @@ async function processCandidate(
   if (!source) {
     return undefined;
   }
+  const early = state.early.get(key);
+  if (early?.sentThroughEntryId) {
+    return now + EARLY_SUMMARY_RECHECK_MS;
+  }
+  // The cache would expire before a queued summary starts.
+  early?.cancel();
   using preparation = summarize ? state.held.prepare(key, target, source.storePath) : undefined;
   const fork = await prepareWarmFork(cfg, candidate, entry, source, series.route, signal);
   const heldNow = state.held.get(key, target);
