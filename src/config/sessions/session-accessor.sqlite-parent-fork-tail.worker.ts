@@ -8,8 +8,8 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contra
 import type { SessionParentForkDecision } from "./session-accessor.sqlite-contract.js";
 import {
   estimateParentForkPromptTokens,
+  isConfirmedForkCompaction,
   planParentForkDecision,
-  readCurrentForkCompactionTokens,
   readParentForkUsage,
 } from "./session-accessor.sqlite-parent-fork.js";
 import { prepareTranscriptEventReadQuery } from "./session-accessor.sqlite-read.js";
@@ -50,7 +50,7 @@ export function needsParentForkIndex(
 export function decideSqliteParentForkFromTail(
   database: Pick<OpenClawAgentDatabase, "db">,
   parentEntry: SessionEntry,
-  { forkFrom, maxTokens }: ParentForkTailOptions = {},
+  { forkFrom, maxTokens, checkSelectedHistory }: ParentForkTailOptions = {},
 ): SessionParentForkDecision | undefined {
   if (readSessionColdTranscript(database.db, parentEntry.sessionId)) {
     return undefined; // Archived: the caller's read checks and restores it.
@@ -88,11 +88,13 @@ export function decideSqliteParentForkFromTail(
     if (usage === null || chars > MAX_TAIL_CHARS) {
       return undefined;
     }
-    if (!forkFrom && tail.length === 0) {
-      const compacted = readCurrentForkCompactionTokens(parentEntry, event);
-      if (compacted !== undefined) {
-        return planParentForkDecision(parentEntry, compacted, { maxTokens });
-      }
+    if (
+      checkSelectedHistory &&
+      !forkFrom &&
+      tail.length === 0 &&
+      isConfirmedForkCompaction(parentEntry, event)
+    ) {
+      return undefined;
     }
     tail.unshift(event);
     expectedId = event.parentId;

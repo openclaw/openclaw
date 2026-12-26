@@ -103,7 +103,11 @@ export async function prepareSessionForkFromParent(
 ) {
   const { commitGuard, ...source } = resolveParentForkParams(params);
   const decision = params.enforceTokenLimit
-    ? await decideParentForkFromTail({ ...source, maxTokens: params.maxTokens })
+    ? await decideParentForkFromTail({
+        ...source,
+        maxTokens: params.maxTokens,
+        checkSelectedHistory: params.contextOnly,
+      })
     : undefined;
   commitGuard?.();
   if (decision?.status === "skip") {

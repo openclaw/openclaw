@@ -20,7 +20,10 @@ import {
   hydrateSqliteParentForkEvent,
   planSqliteParentForkSource,
 } from "./session-accessor.sqlite-parent-plan.js";
-import { resolveSessionParentForkDecision } from "./session-accessor.sqlite-parent-session.js";
+import {
+  forkSessionEntryFromParentTargetWithPatch,
+  resolveSessionParentForkDecision,
+} from "./session-accessor.sqlite-parent-session.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
 import { maintenanceConfig, setTranscriptActivity } from "./session-cold-storage.test-support.js";
@@ -32,12 +35,12 @@ const timestamp = "2026-09-15T00:00:00Z";
 type Row = Record<string, unknown>;
 type ForkFrom = "last-completed" | undefined;
 
-async function seed(sessionId: string, rows: Row[], storePath: string) {
+async function seed(sessionId: string, rows: Row[], storePath: string, entry?: SessionEntry) {
   const sessionKey = `agent:main:${sessionId}`;
   const scope = { agentId: "main", path: storePath };
   await replaceSessionEntry(
     { agentId: "main", sessionKey, storePath },
-    { sessionId, updatedAt: 1 },
+    entry ?? { sessionId, updatedAt: 1 },
   );
   runOpenClawAgentWriteTransaction((database) => {
     appendTranscriptEventsInTransaction(database, { ...scope, sessionKey, sessionId }, [
@@ -84,14 +87,8 @@ function chain() {
   return { rows, add, say, tool, moveTo: (id: string) => (parentId = id) };
 }
 
-it("sizes an idle fork from a confirmed native compaction, not the previous reply", async () => {
+it("rechecks the selected Side Chat history after native compaction but keeps automatic fork limits", async () => {
   const storePath = path.join(dirs.make(), "native.sqlite");
-  const history = chain();
-  history.say("user", 20);
-  history.say("assistant", 20, {
-    stopReason: "stop",
-    usage: { contextUsage: { state: "available", totalTokens: 205_916 } },
-  });
   const id = "codex-context-compaction:thread:turn:item";
   const notice = {
     role: "custom",
@@ -111,6 +108,8 @@ it("sizes an idle fork from a confirmed native compaction, not the previous repl
   };
   for (const [sessionId, message, totalTokens, fresh, expected] of [
     ["confirmed", notice, 70_267, true, 70_267],
+    ["oversized", notice, 70_267, true, "oversized"],
+    ["newer", notice, 70_267, true, "newer"],
     ["stale", notice, 70_267, false, 205_916],
     ["mismatch", notice, 60_000, true, 205_916],
     ["unrelated", { ...notice, customType: "other" }, 70_267, true, 205_916],
@@ -131,6 +130,16 @@ it("sizes an idle fork from a confirmed native compaction, not the previous repl
       205_916,
     ],
   ] as const) {
+    const history = chain();
+    history.say("user", sessionId === "oversized" ? 420_000 : 20);
+    history.say("assistant", 20, {
+      stopReason: "stop",
+      usage: { contextUsage: { state: "available", totalTokens: 205_916 } },
+    });
+    history.add({ type: "message", id, message });
+    if (sessionId === "newer") {
+      history.add({ type: "message", parentId: id, message: { role: "user", content: "next" } });
+    }
     const parentEntry: SessionEntry = {
       sessionId,
       updatedAt: 1,
@@ -139,29 +148,62 @@ it("sizes an idle fork from a confirmed native compaction, not the previous repl
       totalTokensFresh: fresh,
       totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
     };
-    const database = await seed(
-      sessionId,
-      [
-        ...history.rows,
-        { type: "message", id, parentId: history.rows.at(-1)?.id, timestamp, message },
-      ],
-      storePath,
-    );
-    const decision = { status: expected > 100_000 ? "skip" : "fork", parentTokens: expected };
-    expect.soft(decide(database, parentEntry), sessionId).toMatchObject(decision);
-    expect
-      .soft(await resolveSessionParentForkDecision({ storePath, parentEntry }), sessionId)
-      .toMatchObject(decision);
-    if (sessionId === "confirmed") {
-      expect.soft(decide(database, parentEntry, { maxTokens: 70_266 })).toMatchObject({
-        status: "skip",
-        parentTokens: 70_267,
+    const database = await seed(sessionId, history.rows, storePath, parentEntry);
+    const parentSessionKey = `agent:main:${sessionId}`;
+    const sessionKey = `${parentSessionKey}-child`;
+    const prepare = (maxTokens = 100_000, forkFrom?: ForkFrom) =>
+      prepareSessionForkFromParent({
+        agentId: "main",
+        storePath,
+        parentEntry,
+        parentSessionKey,
+        sessionKey,
+        enforceTokenLimit: true,
+        contextOnly: true,
+        maxTokens,
+        forkFrom,
       });
-      expect.soft(decide(database, parentEntry, { forkFrom: "last-completed" })).toMatchObject({
-        status: "skip",
-        parentTokens: 205_916,
-      });
+    const side = await prepare();
+    expect.soft(side.status, sessionId).toBe(expected === 70_267 ? "prepared" : "too-large");
+    if (side.status === "too-large") {
+      if (expected === "oversized") {
+        expect(side.decision.parentTokens).toBeGreaterThan(105_000);
+      } else if (expected === "newer") {
+        expect(side.decision.parentTokens).toBeGreaterThan(205_916);
+      } else {
+        expect.soft(side.decision.parentTokens, sessionId).toBe(expected);
+      }
     }
+    if (sessionId !== "confirmed") {
+      continue;
+    }
+    expect.soft(await prepare(70_266)).toMatchObject({
+      status: "too-large",
+      decision: { parentTokens: 70_267 },
+    });
+    expect.soft(await prepare(100_000, "last-completed")).toMatchObject({
+      status: "too-large",
+      decision: { parentTokens: 205_916 },
+    });
+    const refused = { status: "skip", parentTokens: 205_916 };
+    expect.soft(decide(database, parentEntry)).toMatchObject(refused);
+    expect
+      .soft(await resolveSessionParentForkDecision({ storePath, parentEntry }))
+      .toMatchObject(refused);
+    const automatic = await forkSessionEntryFromParentTargetWithPatch({
+      agentId: "main",
+      storePath,
+      contextOnly: true,
+      parentTarget: { canonicalKey: parentSessionKey, storeKeys: [parentSessionKey] },
+      sessionTarget: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+      fallbackEntry: { sessionId: "isolated", updatedAt: 1 },
+    });
+    expect.soft(automatic).toMatchObject({
+      status: "skipped",
+      reason: "decision-skip",
+      decision: refused,
+      sessionEntry: { sessionId: "isolated" },
+    });
   }
 });
 

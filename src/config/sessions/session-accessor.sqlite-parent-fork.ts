@@ -104,30 +104,27 @@ export function readParentForkUsage(event: { id?: unknown; message?: unknown; us
     : promptTokens + (normalizePositiveTokenCount(usage?.output) ?? 0);
 }
 
-export function readCurrentForkCompactionTokens(
-  parentEntry: SessionEntry,
-  event: unknown,
-  readEvent?: (event: TranscriptEvent) => TranscriptEvent,
-): number | undefined {
+export function isConfirmedForkCompaction(parent: SessionEntry, event: unknown): boolean {
   if (
-    (parentEntry.compactionCount ?? 0) < 1 ||
-    !isIndexedSessionEntry(event) ||
+    (parent.compactionCount ?? 0) < 1 ||
+    !isRecord(event) ||
     event.type !== "message" ||
-    event.message.role !== "custom" ||
-    event.message.customType !== "openclaw.context-compaction" ||
-    event.message.excludeFromContext !== true
+    !isRecord(event.message)
   ) {
-    return undefined;
+    return false;
   }
-  const current = resolveFreshSessionTotalTokens(parentEntry);
-  const entry = readEvent ? readEvent(event) : event;
-  if (!current || !Number.isSafeInteger(current) || !isRecord(entry) || !isRecord(entry.message)) {
-    return undefined;
-  }
-  const message = entry.message;
-  const details = message.details;
+  const { message } = event;
+  const { details } = message;
   const usage = isRecord(message.usage) ? message.usage.contextUsage : undefined;
-  return isRecord(details) &&
+  const current = resolveFreshSessionTotalTokens(parent);
+  return (
+    current !== undefined &&
+    current > 0 &&
+    Number.isSafeInteger(current) &&
+    message.role === "custom" &&
+    message.customType === "openclaw.context-compaction" &&
+    message.excludeFromContext === true &&
+    isRecord(details) &&
     details.kind === "context_compaction" &&
     details.backend === "codex-app-server" &&
     typeof details.threadId === "string" &&
@@ -140,35 +137,13 @@ export function readCurrentForkCompactionTokens(
     usage.state === "available" &&
     usage.promptTokens === current &&
     usage.totalTokens === current
-    ? current
-    : undefined;
-}
-
-export function planParentForkFromSource(
-  parentEntry: SessionEntry,
-  source: ParentForkSourceTranscript | null,
-  options: {
-    forkFrom?: "last-completed";
-    maxTokens?: number;
-    readEvent?: (event: TranscriptEvent) => TranscriptEvent;
-  } = {},
-) {
-  const compacted = options.forkFrom
-    ? undefined
-    : readCurrentForkCompactionTokens(parentEntry, source?.branchEntries.at(-1), options.readEvent);
-  return planParentForkDecision(
-    parentEntry,
-    compacted ?? estimateParentForkPromptTokens(source, options.readEvent),
-    {
-      maxTokens: options.maxTokens,
-      preferTranscriptEstimate: options.forkFrom === "last-completed",
-    },
   );
 }
 
 export function estimateParentForkPromptTokens(
   source: Pick<ParentForkSourceTranscript, "branchEntries"> | null,
   readEvent: (event: TranscriptEvent) => TranscriptEvent = (event) => event,
+  measureSelectedHistory = false,
 ): number | undefined {
   if (!source) {
     return undefined;
@@ -204,7 +179,7 @@ export function estimateParentForkPromptTokens(
     }
     const serializedBytes = Buffer.byteLength(JSON.stringify(contextEvent)) + 1;
     byteEstimate += serializedBytes;
-    if (placed || context !== "current" || !isRecord(event)) {
+    if (measureSelectedHistory || placed || context !== "current" || !isRecord(event)) {
       if (latestUsageEstimate !== undefined) {
         trailingBytes += serializedBytes;
       }
@@ -607,17 +582,24 @@ export function resolveParentForkLimitDecision(
   params: Pick<
     ForkSessionFromParentTranscriptParams,
     "enforceTokenLimit" | "forkFrom" | "maxTokens" | "parentEntry"
-  >,
+  > & { contextOnly?: boolean },
   source: ParentForkSourceTranscript,
   readEvent: (event: TranscriptEvent) => TranscriptEvent = (event) => event,
 ): Extract<SessionParentForkDecision, { status: "skip" }> | undefined {
   if (!params.enforceTokenLimit) {
     return undefined;
   }
-  const decision = planParentForkFromSource(params.parentEntry, source, {
-    maxTokens: params.maxTokens,
-    forkFrom: params.forkFrom,
-    readEvent,
-  });
+  const measureSelectedHistory =
+    params.contextOnly === true &&
+    !params.forkFrom &&
+    isConfirmedForkCompaction(params.parentEntry, source.branchEntries.at(-1));
+  const decision = planParentForkDecision(
+    params.parentEntry,
+    estimateParentForkPromptTokens(source, readEvent, measureSelectedHistory),
+    {
+      maxTokens: params.maxTokens,
+      preferTranscriptEstimate: params.forkFrom === "last-completed",
+    },
+  );
   return decision.status === "skip" ? decision : undefined;
 }

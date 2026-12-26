@@ -288,9 +288,15 @@ export async function decideParentForkFromTail(
   ) {
     return undefined;
   }
-  const { forkFrom, maxTokens } = rest;
+  const { forkFrom, maxTokens, checkSelectedHistory } = rest;
   const result = await withForkWorkers({ source }, undefined, (owner) =>
-    owner.readSource({ sessionId, forkFrom, maxTokens, decideFor: parentEntry }),
+    owner.readSource({
+      sessionId,
+      forkFrom,
+      maxTokens,
+      checkSelectedHistory,
+      decideFor: parentEntry,
+    }),
   );
   return result && "status" in result ? result : undefined;
 }

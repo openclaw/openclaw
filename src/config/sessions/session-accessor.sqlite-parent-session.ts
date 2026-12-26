@@ -8,8 +8,8 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import {
   buildForkedChildTranscriptEvents,
+  estimateParentForkPromptTokens,
   planParentForkDecision,
-  planParentForkFromSource,
   resolveParentForkContextSource,
   resolveParentForkSourceTranscript,
   resolveParentForkLimitDecision,
@@ -271,5 +271,5 @@ export async function resolveSessionParentForkDecision(params: {
           }),
         ),
       );
-  return planParentForkFromSource(parentEntry, source);
+  return planParentForkDecision(parentEntry, estimateParentForkPromptTokens(source));
 }

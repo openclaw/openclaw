@@ -9,7 +9,8 @@ import { formatSqliteSessionFileMarker } from "./legacy-sqlite-marker.js";
 import {
   buildForkedChildTranscriptEvents,
   hasCommittedParentFork,
-  planParentForkFromSource,
+  estimateParentForkPromptTokens,
+  planParentForkDecision,
   resolveParentForkSourceTranscript,
 } from "./session-accessor.sqlite-parent-fork.js";
 import type { ForkSessionEntryFromParentTargetResult } from "./session-accessor.types.js";
@@ -87,7 +88,7 @@ function commitParentFork(
   }
   assertModelSelectionUnlocked(parentEntry, MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
   const source = resolveParentForkSourceTranscript(parent.events.map(({ event }) => event));
-  const decision = planParentForkFromSource(parentEntry, source);
+  const decision = planParentForkDecision(parentEntry, estimateParentForkPromptTokens(source));
   if (decision.status === "skip") {
     return {
       status: "skipped",

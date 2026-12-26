@@ -27,7 +27,8 @@ import {
 import {
   buildForkedChildTranscriptEvents,
   hasCommittedParentFork,
-  planParentForkFromSource,
+  estimateParentForkPromptTokens,
+  planParentForkDecision,
   resolveParentForkLimitDecision,
   resolveParentForkSourceTranscript,
   type ParentForkSourceTranscript,
@@ -267,10 +268,12 @@ function forkSessionEntryInTransaction(
       : planSqliteParentForkSource(writeDatabase, freshParent.sessionId);
   const decision =
     tailDecision ??
-    planParentForkFromSource(freshParent, source, {
-      readEvent: (event) =>
+    planParentForkDecision(
+      freshParent,
+      estimateParentForkPromptTokens(source, (event) =>
         hydrateSqliteParentForkEvent(writeDatabase, freshParent.sessionId, event),
-    });
+      ),
+    );
   if (decision.status === "skip") {
     return { skip: { decision, base: freshBase, parentEntry: freshParent } };
   }
