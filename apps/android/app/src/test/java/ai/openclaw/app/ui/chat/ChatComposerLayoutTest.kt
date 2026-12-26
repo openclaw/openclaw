@@ -1550,7 +1550,7 @@ class ChatComposerLayoutTest {
 
   @Test
   fun helperActivityStaysVisibleAfterTheParentFinishesAndClearsWhenItSettles() {
-    showChat(viewportHeight = { 640.dp })
+    val viewModel = showChat(viewportHeight = { 640.dp })
     val waiting = composeRule.onNodeWithText(nativeString("Waiting for subagents"))
     composeRule.runOnIdle {
       controller.handleGatewayEvent(
@@ -1575,6 +1575,26 @@ class ChatComposerLayoutTest {
     }
     waiting.assertDoesNotExist()
     assertComposerControlsVisible(primaryAction = "Start Talk")
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+    }
+    waiting.assertIsDisplayed()
+    val operatorSession = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
+    val onDisconnected = ReflectionHelpers.getField<(String) -> Unit>(operatorSession, "onDisconnected")
+    composeRule.runOnIdle { onDisconnected("Offline") }
+    composeRule.runOnIdle {
+      assertEquals(AndroidScreenshotFixture.mainSessionKey, viewModel.chatSessionKey.value)
+      assertTrue(
+        viewModel.chatSessions.value
+          .single { it.key == AndroidScreenshotFixture.mainSessionKey }
+          .hasActiveSubagentRun == true,
+      )
+      assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
+    }
+    waiting.assertDoesNotExist()
   }
 
   @Test
