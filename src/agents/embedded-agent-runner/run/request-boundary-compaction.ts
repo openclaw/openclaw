@@ -9,6 +9,7 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
+import { getMemoryProviderRuntime } from "../../../plugins/memory-state.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
@@ -472,7 +473,9 @@ export function createRequestBoundaryCompaction(params: {
           log.debug(`Discarded the idle summary for ${sessionKey}: ${reason}`);
         }
       } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
-        await runBoundaryMemoryCheckpoint();
+        if (atTrigger || getMemoryProviderRuntime()) {
+          await runBoundaryMemoryCheckpoint();
+        }
         idle.applicationAttempted = true;
         await compact(undefined, { precomputed: idle });
         await reconcile();
