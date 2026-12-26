@@ -154,22 +154,29 @@ type ResolvedRedactOptions = {
   patterns: ResolvedRedactPattern[];
 };
 
-const builtInPatternsBySource = new Map<string, ResolvedRedactPattern | null>();
-const builtInRegexesByCompileInput = new Map<string, RegExp>();
+type KeptBuiltInPattern = { pattern: ResolvedRedactPattern | null; compiled: string | null };
+const keptBuiltInPatterns = new Map<string, KeptBuiltInPattern>();
 
-function parsePattern(raw: RedactPattern): ResolvedRedactPattern | null {
-  if (typeof raw !== "string" || !canonicalBuiltInSources.has(raw)) {
-    return preparePattern(raw);
+function describeCompiled(pattern: ResolvedRedactPattern | null): string | null {
+  return pattern instanceof RegExp ? `${pattern.flags}/${pattern.source}` : null;
+}
+
+function reuseBuiltInPattern(
+  raw: string,
+  customCompiled: ReadonlySet<string | null>,
+): ResolvedRedactPattern | null {
+  const kept = keptBuiltInPatterns.get(raw);
+  if (kept && (kept.compiled === null || !customCompiled.has(kept.compiled))) {
+    return kept.pattern;
   }
-  let pattern = builtInPatternsBySource.get(raw);
-  if (pattern === undefined) {
-    pattern = preparePattern(raw);
-    builtInPatternsBySource.set(raw, pattern);
+  const pattern = parsePattern(raw);
+  if (!kept) {
+    keptBuiltInPatterns.set(raw, { pattern, compiled: describeCompiled(pattern) });
   }
   return pattern;
 }
 
-function preparePattern(raw: RedactPattern): ResolvedRedactPattern | null {
+function parsePattern(raw: RedactPattern): ResolvedRedactPattern | null {
   if (raw === PEM_REDACT_PATTERN_SOURCE) {
     return PEM_REDACT_MATCHER;
   }
@@ -187,17 +194,10 @@ function preparePattern(raw: RedactPattern): ResolvedRedactPattern | null {
     }
   } else if (!pattern && raw.trim()) {
     const [source, flags] = parseRedactPatternSource(raw);
-    const isBuiltIn = canonicalBuiltInSources.has(raw);
-    const optimized = isBuiltIn ? rewriteOpenEndedRepeats(source, flags) : source;
-    const compileInput = `${flags}/${optimized.trim()}`;
-    const regex =
-      builtInRegexesByCompileInput.get(compileInput) ??
-      compileConfigRegex(optimized, flags)?.regex ??
-      null;
-    if (isBuiltIn && regex) {
-      builtInRegexesByCompileInput.set(compileInput, regex);
-    }
-    pattern = regex;
+    const optimized = canonicalBuiltInSources.has(raw)
+      ? rewriteOpenEndedRepeats(source, flags)
+      : source;
+    pattern = compileConfigRegex(optimized, flags)?.regex ?? null;
     canPrefilter =
       pattern !== null &&
       pattern.source === optimized &&
@@ -256,8 +256,20 @@ function resolvePatterns(
   }
   const combined = new Set<ResolvedRedactPattern>();
   let invalid = !Array.isArray(value);
-  for (const [index, raw] of (Array.isArray(value) ? value : []).entries()) {
-    const resolved = parsePattern(raw);
+  const entries: readonly RedactPattern[] = Array.isArray(value) ? value : [];
+  const canReuse = value !== backendPatterns.alwaysOnText;
+  const custom = entries.map((raw) =>
+    canReuse && typeof raw === "string" && canonicalBuiltInSources.has(raw)
+      ? undefined
+      : parsePattern(raw),
+  );
+  const customCompiled = new Set(custom.map((pattern) => describeCompiled(pattern ?? null)));
+  for (const [index, raw] of entries.entries()) {
+    const prepared = custom[index];
+    const resolved =
+      prepared === undefined && typeof raw === "string"
+        ? reuseBuiltInPattern(raw, customCompiled)
+        : prepared;
     if (resolved) {
       combined.add(resolved);
       onResolved?.(resolved, index);

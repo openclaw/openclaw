@@ -61,7 +61,7 @@ it("prepares only custom patterns again while they follow the current config", (
   }
 });
 
-it("keeps shell references when a custom pattern repeats a built-in after regex cache eviction", () => {
+it("keeps each output's masking when a custom pattern repeats a built-in after regex cache eviction", () => {
   const assignment = getDefaultRedactPatterns().find(
     (pattern) =>
       typeof pattern === "string" &&
@@ -71,12 +71,18 @@ it("keeps shell references when a custom pattern repeats a built-in after regex 
   expect(assignment).toBeDefined();
   const record = { command: "TOKEN=$TOKEN", assigned: "token=value" };
   const kept = { command: "TOKEN=$TOKEN", assigned: "token=***" };
-  try {
-    applyLoggingConfig({ redactPatterns: [`/${String(assignment)}/gi`] });
-    expect(redactSecrets(record)).toEqual(kept);
+  const evict = () => {
     for (let index = 0; index < 512; index++) {
       compileSafeRegex(`evict-${index}`);
     }
+  };
+  try {
+    applyLoggingConfig({ redactPatterns: [`/${String(assignment)}/gi`] });
+    expect(redactSecrets(record)).toEqual(kept);
+    redactSensitiveText(record.command);
+    evict();
+    expect(redactSensitiveText(record.command)).toBe("TOKEN=***");
+    evict();
     expect(redactSecrets(record)).toEqual(kept);
   } finally {
     resetLogger();
