@@ -34,7 +34,6 @@ import {
   adjustTextareaHeight,
   disconnectTextareaOverflowObserver,
   observeTextareaOverflow,
-  replaceComposerPopoverAnchor,
   scheduleTextareaHeightAdjustment,
 } from "./chat-composer-dom.ts";
 import type { GoalComposer } from "./chat-composer-goal-mode.tsx";
@@ -115,7 +114,7 @@ export function createChatComposerContext(
       ? composition.value
       : (props.getDraft?.() ?? props.draft);
   state.composerInputRef ??= (element?: Element) => {
-    state.composerInput = replaceComposerPopoverAnchor(state.composerInput, element);
+    state.composerInput = element instanceof HTMLElement ? element : null;
   };
   state.textareaRef ??= (element?: Element) => {
     const nextTextarea = element instanceof HTMLTextAreaElement ? element : null;
