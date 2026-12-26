@@ -74,6 +74,15 @@ const clipboardHtml = (page: Page) =>
   page.evaluate(
     async () => await (await (await navigator.clipboard.read())[0]!.getType("text/html")).text(),
   );
+const clipboardLink = (page: Page) =>
+  page.evaluate(async () => {
+    const item = (await navigator.clipboard.read())[0]!;
+    const html = item.types.includes("text/html")
+      ? await (await item.getType("text/html")).text()
+      : "";
+    const content = new DOMParser().parseFromString(html, "text/html");
+    return { text: content.body.textContent, href: content.querySelector("a")?.href };
+  });
 
 suite.define(() => {
   it("keeps an expanded table on append and retires it when the same chat resets", async () => {
@@ -223,35 +232,24 @@ suite.define(() => {
       for (const [target, text, href] of [
         [sentence, fractionSentence, "https://example.com/probability"],
         [linkedFraction, linkedFractionSentence, new URL("#copy-reference", page.url()).href],
+        [
+          linkedFraction.locator("openclaw-markdown-math"),
+          String.raw`\(\frac{3}{4}\)`,
+          new URL("#copy-reference", page.url()).href,
+        ],
       ] as const) {
         await target.evaluate((element) => window.getSelection()?.selectAllChildren(element));
         await page.evaluate(() => navigator.clipboard.writeText("Before keyboard copy."));
         await page.keyboard.press("ControlOrMeta+C");
         await polledClipboard(page).toBe(text);
-        const richCopy = await page.evaluate(async () => {
-          const item = (await navigator.clipboard.read())[0]!;
-          const html = item.types.includes("text/html")
-            ? await (await item.getType("text/html")).text()
-            : "";
-          const content = new DOMParser().parseFromString(html, "text/html");
-          return { text: content.body.textContent, href: content.querySelector("a")?.href };
-        });
-        expect(richCopy).toEqual({ text, href });
+        expect(await clipboardLink(page)).toEqual({ text, href });
       }
       await sentence.evaluate((element) => window.getSelection()?.selectAllChildren(element));
       await page.evaluate(() => navigator.clipboard.writeText("Before menu copy."));
       await fraction.click({ button: "right" });
       await page.getByRole("menuitem", { name: "Copy", exact: true }).click();
       await polledClipboard(page).toBe(fractionSentence);
-      const menuRichCopy = await page.evaluate(async () => {
-        const item = (await navigator.clipboard.read())[0]!;
-        const html = item.types.includes("text/html")
-          ? await (await item.getType("text/html")).text()
-          : "";
-        const content = new DOMParser().parseFromString(html, "text/html");
-        return { text: content.body.textContent, href: content.querySelector("a")?.href };
-      });
-      expect(menuRichCopy).toEqual({
+      expect(await clipboardLink(page)).toEqual({
         text: fractionSentence,
         href: "https://example.com/probability",
       });
@@ -266,6 +264,34 @@ suite.define(() => {
       expect(ordinaryHtml).toContain('href="https://example.com/selection"');
       expect(ordinaryHtml).toMatch(/<td[^>]*>.*One.*<\/td>.*<td[^>]*>.*Two.*<\/td>/s);
       expect(ordinaryHtml).not.toContain("code-block-viewport");
+      const headingPoint = await richSelection.locator("h1").evaluate((element) => {
+        const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
+        window.getSelection()?.setBaseAndExtent(text, 0, text, 9);
+        const bounds = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+        return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+      });
+      await page.mouse.click(headingPoint.x, headingPoint.y, { button: "right" });
+      await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
+      expect(await clipboardHtml(page)).toMatch(/<h1[^>]*>Clipboard<\/h1>/);
+      const tablePoint = await richSelection
+        .locator("tr")
+        .last()
+        .evaluate((row) => {
+          const cells = row.querySelectorAll("td");
+          const first = document.createTreeWalker(cells[0]!, NodeFilter.SHOW_TEXT).nextNode()!;
+          const last = document.createTreeWalker(cells[1]!, NodeFilter.SHOW_TEXT).nextNode()!;
+          window.getSelection()?.setBaseAndExtent(first, 0, last, 3);
+          const range = document.createRange();
+          range.setStart(first, 0);
+          range.setEnd(first, 3);
+          const bounds = range.getBoundingClientRect();
+          return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+        });
+      await page.mouse.click(tablePoint.x, tablePoint.y, { button: "right" });
+      await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
+      expect(await clipboardHtml(page)).toMatch(
+        /<table[^>]*>.*<tr[^>]*>.*<td[^>]*>One.*<\/td>.*<td[^>]*>.*Two.*<\/td>/s,
+      );
       await richSelection.locator("strong").evaluate((element) => {
         const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
         window.getSelection()?.setBaseAndExtent(text, 0, text, 4);

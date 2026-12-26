@@ -46,12 +46,20 @@ export function selectedMathHtml(range: Range, text: string) {
   }
   const ancestor = range.commonAncestorContainer;
   const root = ancestor instanceof Element ? ancestor : ancestor.parentElement;
-  let parent = root;
-  while (parent?.matches("a, strong, em, code, s, del")) {
-    const copy = parent.cloneNode(false);
-    [...html.childNodes].forEach((child) => copy.appendChild(child));
-    html.append(copy);
-    parent = parent.parentElement;
+  for (
+    let parent = root;
+    parent && !parent.classList.contains("chat-text");
+    parent = parent.parentElement
+  ) {
+    if (
+      parent.matches(
+        "a, strong, em, code, s, del, h1, h2, h3, h4, h5, h6, table, thead, tbody, tfoot, tr, th, td",
+      )
+    ) {
+      const copy = parent.cloneNode(false);
+      [...html.childNodes].forEach((child) => copy.appendChild(child));
+      html.append(copy);
+    }
   }
   for (const anchor of html.getElementsByTagName("a")) {
     anchor.setAttribute("href", anchor.href);
