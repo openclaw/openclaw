@@ -12,6 +12,7 @@ import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
+import type { ChatAbortRequestResult } from "../chat-abort-request.ts";
 import { RealtimeTalkInputOwner } from "./capture.ts";
 import type { TalkChimes, TalkChimePreferences } from "./chimes.ts";
 import type {
@@ -66,6 +67,8 @@ export async function switchActiveRealtimeTalkCameras(
   }
 }
 
+const MAX_CONSULT_RUN_IDS = 64;
+
 export class RealtimeTalkSession {
   private transport: RealtimeTalkTransport | null = null;
   private selectedTransport: RealtimeTalkSessionResult["transport"] | undefined;
@@ -84,6 +87,7 @@ export class RealtimeTalkSession {
   private canPlayWake: (() => boolean) | undefined;
   private chimes: TalkChimes | undefined;
   private readonly callbacks: RealtimeTalkCallbacks;
+  private readonly consultRunIds = new Set<string>();
 
   constructor(
     private readonly client: GatewayBrowserClient,
@@ -94,6 +98,16 @@ export class RealtimeTalkSession {
   ) {
     this.callbacks = {
       ...callbacks,
+      onConsultRun: (run) => {
+        this.consultRunIds.add(run.runId);
+        for (const oldest of this.consultRunIds) {
+          if (this.consultRunIds.size <= MAX_CONSULT_RUN_IDS) {
+            break;
+          }
+          this.consultRunIds.delete(oldest);
+        }
+        callbacks.onConsultRun?.(run);
+      },
       onStatus: (status, detail) => {
         if (status === "idle" || status === "error") {
           this.localOptions.playback?.stop();
@@ -414,6 +428,23 @@ export class RealtimeTalkSession {
       this.chimes?.end(playBye);
       this.callbacks.onStatus?.("idle");
     }
+  }
+
+  beginStop(
+    sessionKey: string,
+  ): ((stoppedRunId: string | null, result: ChatAbortRequestResult) => void) | undefined {
+    if (sessionKey !== this.sessionKey) {
+      return undefined;
+    }
+    return (stoppedRunId, result) => {
+      if (
+        result.ok &&
+        !this.closed &&
+        (stoppedRunId === null || (!result.refreshHistory && this.consultRunIds.has(stoppedRunId)))
+      ) {
+        this.transport?.stopAnswer?.();
+      }
+    };
   }
 
   getVoiceSessionId(): string | undefined {

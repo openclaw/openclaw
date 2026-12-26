@@ -1,6 +1,21 @@
+import { deflateSync } from "node:zlib";
 import type { Locator, Page } from "playwright";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.ts";
 import type { DesktopClient } from "../components/desktop/desktop-client.ts";
+
+export function createRfbClipboardProvide(format: "text" | "unsupported", value: string): number[] {
+  const text = Buffer.from(`${value}\0`);
+  const payload = Buffer.alloc(4 + text.length);
+  payload.writeUInt32BE(text.length);
+  text.copy(payload, 4);
+  const compressed = deflateSync(payload);
+  // A negative ServerCutText length includes the Provide flags and compressed payload.
+  const header = Buffer.alloc(12);
+  header[0] = 3;
+  header.writeInt32BE(-(4 + compressed.length), 4);
+  header.writeUInt32BE(0x10000000 | (format === "text" ? 1 : 2), 8);
+  return [...header, ...compressed];
+}
 
 export function createRfbRawFrame(): number[] {
   const width = 96;
