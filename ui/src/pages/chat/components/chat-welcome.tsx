@@ -144,7 +144,10 @@ export function ChatWelcome(
               >
                 <div class="agent-chat__recents">
                   <div class="agent-chat__recents-title">{t("chat.welcome.recentSessions")}</div>
-                  <For each={props.preparedRecents} keyed={(row) => row.key}>
+                  <For
+                    each={props.preparedRecents}
+                    keyed={(row) => JSON.stringify([row.key, row.sessionId])}
+                  >
                     {(row) => (
                       <button
                         type="button"

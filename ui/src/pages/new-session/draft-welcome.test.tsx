@@ -90,6 +90,11 @@ it("prepares recents only for their owner and scope, parks display facts, and re
   flush();
   expect(recentName()).toBe("Visible newest");
   expect(document.activeElement).toBe(recent);
+  oldest.sessionId = "replacement-session";
+  first.publish();
+  flush();
+  expect(recentName()).toBe("Visible newest");
+  expect(recent.isConnected).toBe(false);
 
   const second = roster([row("recent", "Other agent", 1, "other")], 2);
   owner = second;
