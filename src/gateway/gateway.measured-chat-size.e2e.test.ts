@@ -267,7 +267,7 @@ it("uses the measured size after several replies and a restart", async () => {
   const key = "agent:main:several-replies";
   measured = 5_000;
   await send(key, "First");
-  await seedHistory(key, 10, {
+  const olderLength = await seedHistory(key, 10, {
     ...route,
     usage: {
       ...createZeroUsageFixture(),
@@ -280,10 +280,12 @@ it("uses the measured size after several replies and a restart", async () => {
   await send(key, "Second");
   await send(key, "Third");
   await waitForSessionMaintenance(key);
+  expect(requests).toEqual(["answer", "answer", "answer"]);
   await chat.restart();
   requests.length = 0;
   await send(key, "Fourth");
   expect(requests).toEqual(["answer"]);
+  expect(answers.at(-1)!.length).toBeGreaterThan(olderLength * 20);
 }, 180_000);
 
 it("measures the chat again when a restart brings older messages back", async () => {

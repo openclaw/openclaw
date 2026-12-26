@@ -449,7 +449,8 @@ export function installEmbeddedAttemptStreamGuards(
   const replaysWholeHistory =
     (!input.activeContextEngine || input.activeContextEngine.info.id === "legacy") &&
     historyKey !== undefined &&
-    !isHistoryLimitSessionKey(historyKey);
+    !isHistoryLimitSessionKey(historyKey) &&
+    !sessionManager.getHeader()?.inheritedThrough?.length;
   return {
     normalizeToolCallIds,
     measureRequestBoundaryCompaction: async (compact: () => Promise<void>) => {
@@ -506,6 +507,10 @@ export function installEmbeddedAttemptStreamGuards(
             request.requestGapMs === undefined &&
             restoredTools !== undefined &&
             (context.tools ?? []).every(({ name }) => restoredTools.names.has(name)) &&
+            !context.messages.some(
+              ({ content }) =>
+                Array.isArray(content) && content.some(({ type }) => type === "image"),
+            ) &&
             !mayHoldPartialMeasurement(
               sessionManager.buildSessionContext().messages,
               `${model.provider}/${model.id}`,
