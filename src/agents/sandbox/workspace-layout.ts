@@ -340,16 +340,15 @@ export async function runSharedSandboxWorkspaceRepair(params: {
   const progress = captureSharedWorkspaceProgress();
   const deferred =
     params.cursor && repairs.length > 0 && (await pendingSandboxWorkspaceActivation(context));
-  if (!deferred) {
-    if (repairs.length > 0) {
-      params.onPreparation?.();
-    }
-    await progress.plan(
-      repairs.map(({ rootDir }) => resolveSandboxHostPathViaExistingAncestor(rootDir)),
-      completedRoots,
-      recoveryWarnings,
-    );
+  if (!deferred && repairs.length > 0) {
+    params.onPreparation?.();
   }
+  await progress.plan(
+    repairs.map(({ rootDir }) => resolveSandboxHostPathViaExistingAncestor(rootDir)),
+    completedRoots,
+    recoveryWarnings,
+    Boolean(deferred),
+  );
   assertAdmissionCurrent();
   const limit = deferred ? 0 : Math.max(1, params.limit ?? (params.cursor ? 4 : repairs.length));
   const pendingRoots = new Set(repairs.map(({ rootDir }) => rootDir));

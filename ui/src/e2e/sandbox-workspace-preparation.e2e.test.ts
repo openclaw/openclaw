@@ -84,14 +84,25 @@ suite.define(() => {
           const initial = await bounds();
           const shifts = await observeLayoutShifts(page);
           const heading = page.getByRole("heading", { name: "Sandbox workspaces", exact: true });
-          for (const [index, status] of states.entries()) {
+          await gateway.resolveDeferred(
+            "status",
+            {
+              sandboxWorkspacePreparation: {
+                state: "pending",
+                completed: 0,
+                remaining: 0,
+                warnings: [],
+              },
+            },
+            { match: statusParams },
+          );
+          await page.clock.runFor(50);
+          expect(await heading.count()).toBe(0);
+          await timeline.getByText("Up to date", { exact: true }).waitFor();
+          for (const status of states) {
             const response = { sandboxWorkspacePreparation: status };
-            if (index === 0) {
-              await gateway.resolveDeferred("status", response, { match: statusParams });
-            } else {
-              await gateway.setMethodResponse("status", response);
-              await page.clock.fastForward(status.state === "completed" ? 60_001 : 5_001);
-            }
+            await gateway.setMethodResponse("status", response);
+            await page.clock.fastForward(status.state === "completed" ? 60_001 : 5_001);
             if (status.state === "completed") {
               await expect.poll(() => heading.count()).toBe(0);
               await timeline.getByText("Up to date", { exact: true }).waitFor();

@@ -50,7 +50,14 @@ export function SandboxWorkspacePreparationStatus(props: { status?: SandboxWorks
       .filter(Boolean)
       .join("\n");
   return (
-    <Show when={props.status?.state === "completed" ? undefined : props.status}>
+    <Show
+      when={
+        props.status?.state === "completed" ||
+        (props.status?.state === "pending" && !props.status.completed && !props.status.remaining)
+          ? undefined
+          : props.status
+      }
+    >
       {(current) => (
         <SettingsSection title={t("updates.workspacePreparation.title")}>
           <SettingsRow

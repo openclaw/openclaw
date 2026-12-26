@@ -211,11 +211,22 @@ describe("maybePruneSandboxes", () => {
         using owner = acquireSandboxGatewayOwner(stateRoot);
         owner.assertCurrent();
         const { prepareSandboxRegistryClose } = await import("./registry-lifecycle.js");
+        const { readSharedWorkspaceProgress } = await import("./shared-workspace-progress.js");
         const gateway = prepareSandboxRegistryClose();
         try {
+          expect(readSharedWorkspaceProgress()).toMatchObject({
+            state: "pending",
+            completed: 0,
+            remaining: 0,
+          });
           await maybePruneSandboxes();
           expect(trial).toHaveBeenCalledOnce();
           expect(admission).not.toHaveBeenCalled();
+          expect(readSharedWorkspaceProgress()).toMatchObject({
+            state: "pending",
+            completed: 0,
+            remaining: 1,
+          });
           expect(await fs.readFile(original, "utf8")).toBe("shared work");
           expect(
             persistentExecMocks.recoverSandboxPersistentExecOrphans,
@@ -235,6 +246,7 @@ describe("maybePruneSandboxes", () => {
           expect(runtimeMocks.error).toHaveBeenCalledWith(
             expect.stringContaining("test workspace admission reached"),
           );
+          expect(readSharedWorkspaceProgress()).toMatchObject({ state: "blocked", remaining: 1 });
         } finally {
           await gateway.drain();
         }

@@ -19,7 +19,7 @@ const log = createSubsystemLogger("sandbox");
 function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressReporter) {
   const roots = new Map<string, Root>();
   let announced = false;
-  let discovered = false;
+  let discovery: "pending" | "deferred" | "complete" = "pending";
   let published = "";
   let tail = Promise.resolve();
   const root = (key: string) => {
@@ -31,7 +31,7 @@ function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressReporter)
     return value;
   };
   const snapshot = (): SandboxWorkspacePreparation | undefined => {
-    if (!roots.size && !announced) {
+    if (!roots.size && !announced && discovery === "complete") {
       return undefined;
     }
     const entries = [...roots.values()];
@@ -45,7 +45,7 @@ function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressReporter)
     return {
       state: active.length
         ? "running"
-        : remaining || !discovered
+        : remaining || discovery !== "complete"
           ? entries.some((entry) => !entry.ready && entry.warning)
             ? "blocked"
             : "pending"
@@ -57,14 +57,15 @@ function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressReporter)
     };
   };
   const emit = async (force = false) => {
-    const status =
-      snapshot() ??
-      (discovered
-        ? { state: "completed" as const, completed: 0, remaining: 0, warnings: [] }
-        : undefined);
-    if (!status) {
+    if (discovery === "deferred" || (discovery === "pending" && !roots.size)) {
       return;
     }
+    const status = snapshot() ?? {
+      state: "completed" as const,
+      completed: 0,
+      remaining: 0,
+      warnings: [],
+    };
     const key = JSON.stringify(status);
     if (!announced && status.remaining) {
       announced = true;
@@ -91,6 +92,7 @@ function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressReporter)
       pending: readonly string[],
       completed: readonly string[],
       recovery: ReadonlyMap<string, string> = new Map(),
+      deferred = false,
     ) {
       const planned = new Set([...pending, ...completed]);
       for (const [key, entry] of roots) {
@@ -109,10 +111,13 @@ function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressReporter)
         entry.ready = false;
         entry.recovery = recovery.get(key) ?? entry.recovery;
       }
-      discovered = true;
+      discovery = deferred ? "deferred" : "complete";
       await emit();
     },
     async begin(key: string, operation: string) {
+      if (discovery === "deferred") {
+        discovery = "complete";
+      }
       const entry = root(key);
       const token = Symbol(operation);
       entry.active.set(token, operation);
