@@ -100,7 +100,6 @@ describe("ACP replay worker", () => {
     dir,
   }) => {
     const f = await fixture(dir);
-    // Two cacheable inserts admit the statement before the oversized write bypasses it.
     await f.record("prime-0");
     await f.record("prime-1");
     const large = "漢".repeat(32 * 1024);
