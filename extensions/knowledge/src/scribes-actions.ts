@@ -6,6 +6,7 @@ import {
   checkRunMessage,
   defaultOptions,
   rescheduledRunMessage,
+  ongoingPrompt,
   runPrompt,
   SCRIBE_SESSION_TARGET,
   scribeAutomationName,
@@ -153,7 +154,7 @@ export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Pa
     agent,
     {
       schedule: { kind: "cron", expr: options.schedule, tz: setup.timezone },
-      runMessage: runPrompt(setup),
+      runMessage: ongoingPrompt(setup),
       saved: { job: {}, payload: { toolsAllow: ["skills_read", "knowledge_*"] } },
     },
   );

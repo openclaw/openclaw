@@ -4,7 +4,7 @@ import {
   adaptMessagePresentationForChannel,
   type MessagePresentation,
 } from "openclaw/plugin-sdk/interactive-runtime";
-import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
+import { chunkText } from "openclaw/plugin-sdk/reply-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, aroundEach, beforeEach, expect, it, vi } from "vitest";
 import type { PluginRuntime, ReplyPayload } from "../api.js";
@@ -50,7 +50,10 @@ vi.mock("openclaw/plugin-sdk/plugin-config-runtime", () => ({
 }));
 
 // mock-isolation: Pin the loopback account without loading operator accounts.
-vi.mock("./accounts.js", () => ({ resolveLineAccount: vi.fn(() => ({ accountId: "default" })) }));
+vi.mock("./accounts.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./accounts.js")>()),
+  resolveLineAccount: vi.fn(() => ({ accountId: "default" })),
+}));
 
 // mock-isolation: Use the synthetic token without reading stored credentials.
 vi.mock("./channel-access-token.js", () => ({
@@ -113,6 +116,14 @@ aroundEach(async (runTest) => {
           body,
         });
 
+        if (
+          body.to === "UattachmentRecovery" &&
+          body.messages.some(({ type }) => type === "template")
+        ) {
+          respond(400, { message: "invalid rich message" });
+          return;
+        }
+
         if (body.to === "UtestQuoteOnly" && requests.length === 1) {
           respond(400, { message: "Quote token is invalid" });
           return;
@@ -162,7 +173,7 @@ beforeEach(() => {
   };
   vi.stubGlobal("fetch", Object.assign(loopbackFetch, { mock: {} }));
   setLineRuntime({
-    channel: { text: { chunkMarkdownText, resolveTextChunkLimit: () => 5000 } },
+    channel: { text: { chunkText } },
   } as unknown as PluginRuntime);
 });
 
@@ -181,6 +192,86 @@ afterAll(() => {
 });
 
 it.each([
+  { name: "unset", channel: undefined, account: undefined, sizes: [5000, 1] },
+  { name: "inherited", channel: 10, account: undefined, sizes: [10, 1] },
+  { name: "account override", channel: 2, account: 7, sizes: [7, 1] },
+  { name: "channel cap", channel: 6000, account: undefined, sizes: [5000, 1] },
+  { name: "account cap", channel: 3, account: 9000, sizes: [5000, 1] },
+] as const)("applies the $name text limit to push and inbound reply bodies", async (testCase) => {
+  const cfg = {
+    channels: {
+      line: {
+        textChunkLimit: testCase.channel,
+        accounts: { work: { textChunkLimit: testCase.account } },
+      },
+    },
+  };
+  const text = "x".repeat(testCase.sizes[0] + 1);
+  await lineOutboundAdapter.sendPayload!({
+    cfg,
+    accountId: "work",
+    to: "line:user:Ulimit",
+    text,
+    payload: { text },
+  });
+  await deliverLineAutoReply({
+    ...baseDeliveryParams,
+    cfg,
+    accountId: "work",
+    payload: { text },
+    lineData: {},
+  });
+  for (const operation of ["push", "reply"]) {
+    const batches = requests.filter(({ path }) => path === `/v2/bot/message/${operation}`);
+    expect(batches).toHaveLength(1);
+    const parts = batches.flatMap(({ body }) => body.messages.map((message) => message.text));
+    expect(parts.map((part) => part?.length)).toEqual(testCase.sizes);
+    expect(parts.join("")).toBe(text);
+  }
+});
+
+it.each(["push", "reply", "rich push recovery"] as const)(
+  "bounds the generated quick-reply text and puts both controls on the last part for %s",
+  async (route) => {
+    const cfg = { channels: { line: { textChunkLimit: 5 } } };
+    const to = "line:user:UtestAutoReplyRecovery";
+    const line = { quickReplies: ["One", "Two"] };
+    if (route === "reply") {
+      await deliverLineAutoReply({ ...baseDeliveryParams, cfg, to, payload: {}, lineData: line });
+    } else {
+      const text = route === "push" ? "" : "```js\nexample()\n```";
+      const sending = lineOutboundAdapter.sendPayload!({
+        cfg,
+        to,
+        text,
+        payload: { text, channelData: { line } },
+      });
+      if (route === "push") {
+        await sending;
+      } else {
+        await expect(sending).rejects.toMatchObject({ code: "CHANNEL_PARTIAL_DELIVERY" });
+        expect(requests[0]?.body.messages).toMatchObject([{ type: "flex" }]);
+      }
+    }
+    const sent = (route === "rich push recovery" ? requests.slice(1) : requests).flatMap(
+      ({ body }) => body.messages,
+    );
+    expect(sent.map(({ text }) => text).join("")).toBe("Options:\n- One\n- Two");
+    expect(
+      sent.every(
+        ({ type, text }) =>
+          type === "text" && typeof text === "string" && text.length > 0 && text.length <= 5,
+      ),
+    ).toBe(true);
+    expect(sent.filter(({ quickReply }) => quickReply)).toEqual([sent.at(-1)]);
+    expect(sent.at(-1)?.quickReply?.items.map(({ action }) => action.label)).toEqual([
+      "One",
+      "Two",
+    ]);
+  },
+);
+
+it.each([
   { name: "all-space", source: "`   `", value: "   " },
   { name: "oversized", source: `\`  ${"x".repeat(6000)}  \``, value: ` ${"x".repeat(6000)} ` },
   {
@@ -195,7 +286,7 @@ it.each([
     "\n\n",
   );
   await sendPayload("Utable", table);
-  createDeps({ processLineMessage, chunkMarkdownText, pushMessagesLine, replyMessageLine });
+  createDeps({ processLineMessage, chunkText, pushMessagesLine, replyMessageLine });
   await deliverLineAutoReply({
     ...baseDeliveryParams,
     cfg: LINE_TEST_CFG,
@@ -214,6 +305,41 @@ it.each([
     expect(messages.map((message) => message.text).join("")).toBe(expected);
   }
 });
+
+it.each([
+  [2000, "  ", "flex"],
+  [2000, "\n\n", "flex"],
+  [2001, "  \n\n", "text"],
+] as const)(
+  "uses the displayed %i-unit fence body for card eligibility with suffix %j",
+  async (size, suffix, kind) => {
+    const displayed = "x".repeat(size);
+    const literal = displayed + suffix;
+    const text = "```ts\n" + literal + "\n```\n\nAfter";
+    await deliverLineAutoReply({
+      ...baseDeliveryParams,
+      cfg: LINE_TEST_CFG,
+      payload: { text },
+      lineData: {},
+    });
+    expect(requests.map(({ path }) => path)).toEqual(["/v2/bot/message/reply"]);
+    const messages = requests[0]?.body.messages ?? [];
+    if (kind === "flex") {
+      expect(messages).toMatchObject([
+        {
+          type: "flex",
+          contents: {
+            body: { contents: [{ text: "Code (ts)" }, { contents: [{ text: displayed }] }] },
+          },
+        },
+        { type: "text", text: "After" },
+      ]);
+    } else {
+      expect(messages.every((message) => message.type === "text")).toBe(true);
+      expect(messages.map((message) => message.text).join("")).toBe(literal + "\n\nAfter");
+    }
+  },
+);
 
 it("trims a prose push chunk even when a later table retains code spaces", async () => {
   const prose = "p".repeat(4995);
@@ -386,7 +512,7 @@ it.each([
   if (delivery === "reply") {
     createDeps({
       processLineMessage,
-      chunkMarkdownText,
+      chunkText,
       createFlexMessage,
       pushMessagesLine,
       replyMessageLine,
@@ -570,6 +696,214 @@ it.each(["direct", "auto-reply", "location only"] as const)(
   },
 );
 
+it.each(["push", "reply"] as const)(
+  "bounds %s carousel fallback text and preserves its controls",
+  async (route) => {
+    const cfg = { channels: { line: { textChunkLimit: 5 } } };
+    const to = "line:user:Ugenerated";
+    const replyToId = "fallback-source";
+    const quoteToken = "fallback-quote";
+    recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+    const carousel: LineChannelData = {
+      templateMessage: {
+        type: "carousel",
+        columns: [{ title: "First", text: "Missing actions", actions: [] }],
+      },
+    };
+
+    const first = requests.length;
+    const line: LineChannelData = {
+      ...carousel,
+      quickReplies: ["Continue"],
+    };
+    const payload = {
+      text: "",
+      replyToId,
+      channelData: { line },
+    };
+    if (route === "push") {
+      await lineOutboundAdapter.sendPayload!({
+        cfg,
+        to,
+        accountId: "default",
+        text: "",
+        payload,
+        replyToId,
+      });
+    } else {
+      await deliverLineAutoReply({
+        ...baseDeliveryParams,
+        cfg,
+        to,
+        accountId: "default",
+        payload,
+        lineData: line,
+      });
+    }
+    const batches = requests.slice(first);
+    expect(batches[0]?.path).toBe(`/v2/bot/message/${route}`);
+    expect(batches.every(({ body }) => body.messages.length <= 5)).toBe(true);
+    const sent = batches.flatMap(({ body }) => body.messages);
+    expect(sent.map(({ text }) => text).join("")).toBe("First: Missing actions");
+    expect(
+      sent.every(
+        ({ type, text }) =>
+          type === "text" && typeof text === "string" && text.length > 0 && text.length <= 5,
+      ),
+    ).toBe(true);
+    expect(sent.filter((message) => "quoteToken" in message)).toEqual([sent[0]]);
+    expect(sent[0]).toMatchObject({ quoteToken });
+    expect(sent.filter(({ quickReply }) => quickReply)).toEqual([sent.at(-1)]);
+    expect(sent.at(-1)?.quickReply?.items[0]?.action.label).toBe("Continue");
+  },
+);
+
+const fileUrl = "https://example.test/document.pdf";
+function attachmentUrl(length: number) {
+  const prefix = "https://example.test/";
+  return prefix + "a".repeat(length - prefix.length - 4) + ".pdf";
+}
+
+it.each(["push", "reply"] as const)(
+  "preserves each validated attachment target and its controls on %s",
+  async (route) => {
+    const to = "line:user:Uattachment";
+    const replyToId = "attachment-source";
+    const quoteToken = "attachment-quote";
+    recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+    const line = { quickReplies: ["Continue"] };
+    for (const [mediaUrl, limit, kind] of [
+      [fileUrl, fileUrl.length + 1, "text"],
+      [fileUrl, fileUrl.length, "text"],
+      [fileUrl, 5, "button"],
+      ["https://example.test/movie.mp4", 5, "button"],
+      [attachmentUrl(1000), 5, "button"],
+      [attachmentUrl(1001), 5, "text"],
+      [attachmentUrl(2000), 5, "text"],
+    ] as const) {
+      const cfg = { channels: { line: { textChunkLimit: limit } } };
+      const payload = { text: "", mediaUrl, replyToId, channelData: { line } };
+      const first = requests.length;
+      if (route === "reply") {
+        await deliverLineAutoReply({
+          ...baseDeliveryParams,
+          accountId: "default",
+          cfg,
+          to,
+          payload,
+          lineData: line,
+        });
+      } else {
+        await lineOutboundAdapter.sendPayload!({
+          cfg,
+          to,
+          accountId: "default",
+          text: "",
+          replyToId,
+          payload,
+        });
+      }
+      const batch = requests.slice(first);
+      expect(batch.map(({ path }) => path)).toEqual([`/v2/bot/message/${route}`]);
+      expect(batch[0]?.body.messages).toHaveLength(1);
+      const message = batch[0]?.body.messages[0];
+      if (kind === "text") {
+        expect(message).toMatchObject({ type: "text", text: mediaUrl });
+      } else {
+        expect(message).toMatchObject({
+          type: "template",
+          template: { type: "buttons", actions: [{ type: "uri", uri: mediaUrl }] },
+        });
+      }
+      expect(message).not.toHaveProperty("quoteToken");
+      expect(message?.quickReply?.items.map(({ action }) => action.label)).toEqual(["Continue"]);
+    }
+  },
+);
+
+it("does not upgrade ordinary URL text to an attachment action or exempt it from the cap", async () => {
+  await lineOutboundAdapter.sendPayload!({
+    cfg: { channels: { line: { textChunkLimit: 5 } } },
+    to: "line:user:Utext",
+    text: fileUrl,
+    payload: { text: fileUrl },
+  });
+  const messages = requests.flatMap(({ body }) => body.messages);
+  expect(messages.length).toBeGreaterThan(1);
+  expect(
+    messages.every(({ type, text }) => type === "text" && text !== undefined && text.length <= 5),
+  ).toBe(true);
+  expect(messages.map(({ text }) => text).join("")).toBe(fileUrl);
+});
+
+it("recovers an attachment button rejected with a definitive 400 as one complete text link", async () => {
+  const line = { quickReplies: ["Continue"] };
+  await expect(
+    lineOutboundAdapter.sendPayload!({
+      cfg: { channels: { line: { textChunkLimit: 5 } } },
+      to: "line:user:UattachmentRecovery",
+      text: "",
+      payload: { text: "", mediaUrl: fileUrl, channelData: { line } },
+    }),
+  ).rejects.toMatchObject({
+    code: "CHANNEL_PARTIAL_DELIVERY",
+    deliveryResult: { visibleReplySent: true },
+  });
+  expect(requests.map(({ body }) => body.messages)).toMatchObject([
+    [{ type: "template", template: { actions: [{ type: "uri", uri: fileUrl }] } }],
+    [{ type: "text", text: fileUrl, quickReply: { items: [{ action: { label: "Continue" } }] } }],
+  ]);
+});
+
+it.each(["push", "reply"] as const)(
+  "bounds the location fallback without quoting any of its parts on %s",
+  async (route) => {
+    const cfg = { channels: { line: { textChunkLimit: 5 } } };
+    const to = "line:user:Ulocation";
+    const text = "Meet";
+    const replyToId = "location-source";
+    const quoteToken = "location-quote";
+    const line = {
+      location: { title: " ", address: "1 Main Street", latitude: 35.6895, longitude: 139.6917 },
+      quickReplies: ["Continue"],
+    };
+    recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+    if (route === "reply") {
+      await deliverLineAutoReply({
+        ...baseDeliveryParams,
+        accountId: "default",
+        cfg,
+        to,
+        payload: { text, replyToId },
+        lineData: line,
+      });
+    } else {
+      await lineOutboundAdapter.sendPayload!({
+        cfg,
+        to,
+        accountId: "default",
+        text,
+        replyToId,
+        payload: { text, channelData: { line } },
+      });
+    }
+    const messages = requests.flatMap(({ body }) => body.messages);
+    const parts = messages.slice(0, -1);
+    expect(parts.map((part) => part.text).join("")).toBe("1 Main Street\n35.6895, 139.6917");
+    for (const part of parts) {
+      expect(part).toEqual({ type: "text", text: expect.any(String) });
+      expect(part.text?.length).toBeLessThanOrEqual(5);
+    }
+    expect(requests[0]?.path).toBe(`/v2/bot/message/${route}`);
+    expect(messages.at(-1)).toMatchObject({
+      type: "text",
+      text,
+      quoteToken,
+      quickReply: continueReply,
+    });
+  },
+);
+
 it.each(["direct", "auto-reply", "standalone"] as const)(
   "keeps the quote on the caption when a WebP becomes a link on %s",
   async (route) => {
@@ -707,7 +1041,7 @@ it.each(["direct push", "auto-reply"] as const)(
         deliveryResult: { messageIds: ["loopback-0"], visibleReplySent: true },
       });
     } else {
-      createDeps({ processLineMessage, chunkMarkdownText, pushMessagesLine });
+      createDeps({ processLineMessage, chunkText, pushMessagesLine });
       await expect(
         deliverLineAutoReply({
           ...baseDeliveryParams,
@@ -782,3 +1116,25 @@ it.each(["direct push", "reply then push"] as const)(
     expect(recordChannelActivityMock).toHaveBeenCalledOnce();
   },
 );
+
+it("does not synthesize delimiters in rendered text sent with a LINE reply token", async () => {
+  const body = "x".repeat(5100);
+  const escaped = "\\~".repeat(3);
+  await deliverLineAutoReply({
+    ...baseDeliveryParams,
+    cfg: LINE_TEST_CFG,
+    payload: { text: [escaped, body, escaped].join("\n") },
+    lineData: {},
+  });
+  expect(requests.map(({ path }) => path)).toEqual(["/v2/bot/message/reply"]);
+  const messages = requests.flatMap(({ body: batch }) => batch.messages);
+  expect(messages.length).toBeGreaterThan(1);
+  expect(
+    messages.every(
+      ({ type, text }) => type === "text" && text !== undefined && text.length <= 5000,
+    ),
+  ).toBe(true);
+  const lines = messages.flatMap(({ text }) => text!.split("\n"));
+  expect([lines[0], lines.at(-1)]).toEqual(["~~~", "~~~"]);
+  expect(lines.slice(1, -1).join("")).toBe(body);
+});

@@ -30,6 +30,7 @@ import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import { setExecRequestOwnersUnansweredUserReply } from "../../infra/exec-request-context.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
+import { recordResumedAgentRunReply } from "../../infra/resumed-agent-run-replies.js";
 import {
   scheduledNoticePreparations,
   scheduledNoticeStarts,
@@ -214,7 +215,7 @@ export function enqueueSessionEventForHost(
     get changed() {
       return senderPolicyChanged || input.configPolicy.changed;
     },
-    canReadmit: (attempt: number) => input.configPolicy.canReadmit(attempt),
+    canReadmit: (attempt: number) => !staysOwed && input.configPolicy.canReadmit(attempt),
   };
   let readmittedReceipt: SessionEventReceipt | undefined;
   let operation: ReplyOperation | undefined;
@@ -225,9 +226,10 @@ export function enqueueSessionEventForHost(
     staysOwed ||=
       options.execResultStored === true &&
       !recorder?.isPendingInputConsumed?.() &&
-      isQueueClearedWithoutStop(
-        (signal.aborted ? signal : (operation?.abortSignal ?? queuedInputSignal))?.reason,
-      );
+      ((admissionPolicy.changed && !signal.aborted) ||
+        isQueueClearedWithoutStop(
+          (signal.aborted ? signal : (operation?.abortSignal ?? queuedInputSignal))?.reason,
+        ));
     if (staysOwed) {
       recorder?.relinquishPendingInput?.();
       await recorder?.waitForPendingInputSettlement?.();
@@ -855,6 +857,7 @@ export function enqueueSessionEventForHost(
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId
               : undefined,
+          resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           producingRunModel: readSessionEventTargetProducingRunModel(target),
@@ -957,6 +960,9 @@ export function enqueueSessionEventForHost(
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
+            if (options.source === "exec" && options.resumesRunId) {
+              recordResumedAgentRunReply(runId, deliveryEvidence?.payloads ?? []);
+            }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
               buildAgentRunTerminalOutcomeFromLifecycleEvent({

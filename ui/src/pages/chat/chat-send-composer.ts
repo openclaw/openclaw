@@ -34,17 +34,22 @@ export function chatSubmitKey(
   message: string,
   attachments: ChatAttachment[],
   mentions?: readonly HumanMention[],
+  replyToId?: string,
 ): string {
   return JSON.stringify([
     kind,
     host.sessionKey,
     chatAttachmentDraftSignature(message.trim(), attachments, undefined, mentions),
+    replyToId,
   ]);
 }
 
-export type ChatComposerRetention = "none" | "references" | "annotations" | "all";
+export type ChatComposerRetention = "none" | "references" | "annotations" | "all" | "draft";
 
 function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment) {
+  if (retention === "draft") {
+    return true;
+  }
   return retention === "all"
     ? !isPastedTextAttachment(attachment)
     : retention === "annotations"
@@ -61,6 +66,7 @@ export function clearSubmittedComposerState(
   submittedMentions: readonly HumanMention[] | undefined,
   submittedReplyTarget: ChatReplyTarget | null | undefined,
   retainAttachments: ChatComposerRetention = "none",
+  sentReplyTarget = false,
 ) {
   if (
     chatAttachmentDraftSignature(
@@ -81,8 +87,11 @@ export function clearSubmittedComposerState(
     return {};
   }
   const previousRecall = clearSubmittedChatInput(host);
-  host.chatReplyTarget = null;
-  const consumed = host.chatAttachments.filter(isPastedTextAttachment);
+  if (!previousRecall || sentReplyTarget) {
+    host.chatReplyTarget = null;
+  }
+  const consumed =
+    retainAttachments === "draft" ? [] : host.chatAttachments.filter(isPastedTextAttachment);
   host.chatAttachments = host.chatAttachments.filter((attachment) =>
     retainsAttachment(retainAttachments, attachment),
   );
@@ -95,6 +104,7 @@ export function clearSubmittedComposerState(
     previousDraft: submittedDraft,
     previousMentions: submittedMentions,
     previousReplyTarget: submittedReplyTarget,
+    restoredReplyTarget: host.chatReplyTarget,
   };
 }
 
@@ -292,6 +302,7 @@ export type PendingComposerSnapshot = {
   previousDraft?: string;
   previousMentions?: readonly HumanMention[];
   previousReplyTarget?: ChatReplyTarget | null;
+  restoredReplyTarget?: ChatReplyTarget | null;
   previousGoalDraftMode?: ChatGoalDraftMode | null;
 };
 
@@ -302,9 +313,9 @@ function canRestoreComposer(host: ChatHost, snapshot: PendingComposerSnapshot) {
     (restored
       ? !host.chatInputRecall &&
         host.chatMessage === restored.chatMessage &&
-        host.chatMentions === restored.chatMentions
-      : !host.chatMessage.trim()) &&
-    !host.chatReplyTarget &&
+        host.chatMentions === restored.chatMentions &&
+        (host.chatReplyTarget ?? null) === (snapshot.restoredReplyTarget ?? null)
+      : !host.chatMessage.trim() && !host.chatReplyTarget) &&
     (!host.chatGoalDraftMode || host.chatGoalDraftMode === snapshot.previousGoalDraftMode) &&
     (host.chatAttachments.length === 0 ||
       composerRetainsSubmittedAttachments(

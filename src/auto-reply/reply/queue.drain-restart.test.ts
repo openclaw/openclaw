@@ -144,6 +144,45 @@ it.each(
   },
 );
 
+it("restarts a queue that gave up on a new message, but not during a Gateway restart or a later turn", async () => {
+  const refused = createDeferred();
+  const running = createDeferred();
+  const release = createDeferred();
+  const calls: string[] = [];
+  enqueue("first");
+  enqueue("second");
+  scheduleFollowupDrain(key, async (run) => {
+    calls.push(run.prompt);
+    if (calls.length === 1) {
+      refused.resolve();
+      rejectQueuePreparation(run, new GatewayOperatorAccessUnavailableError());
+    }
+    if (calls.length === 2) {
+      running.resolve();
+      await release.promise;
+    }
+  });
+  await refused.promise;
+  await waitForRoots();
+  await vi.waitFor(() => expect(queuedState()?.draining).toBe(false));
+  const signal = beginGatewayRestartSignalAdmission();
+  if (!signal) {
+    throw new Error("expected restart-signal fence");
+  }
+  const arrive = () => reserveSessionControllerSource(key, { policy: defaults });
+  const { mailbox } = arrive();
+  await nextTurn();
+  expect(calls).toEqual(["first"]);
+
+  expect(signal.rollback()).toBe(true);
+  await running.promise;
+  arrive();
+  expect(mailbox.dispatchEnabled).toBe(false);
+
+  release.resolve();
+  await vi.waitFor(() => expect(calls).toEqual(["first", "first", "second"]));
+});
+
 it("parks queued input when database admission closes until a fresh drain is requested", async () => {
   vi.useFakeTimers();
   const target = { agentId: "main", path: "/synthetic/followup-drain/agent.sqlite" };

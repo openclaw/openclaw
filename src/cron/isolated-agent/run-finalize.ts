@@ -6,6 +6,7 @@ import {
   formatMcpCatalogMissMessage,
   isEmbeddedRunTerminalToolFailure,
 } from "../../agents/embedded-agent-runner/terminal-tool-failure.js";
+import { keepsLearning, learningProgress } from "../../agents/knowledge-scribe-scope.js";
 import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
 import { shouldSuppressReasoningPayload } from "../../auto-reply/reply-payload.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions.js";
@@ -20,6 +21,7 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { hasPendingAutomationContinuation } from "../automation-result.js";
+import { learningReportError } from "../conversation-learning.js";
 import {
   createCronRunDiagnosticsFromAgentResult,
   createCronRunDiagnosticsFromError,
@@ -293,6 +295,19 @@ export async function finalizeCronRun(params: {
   const hasTerminalToolFailure = isEmbeddedRunTerminalToolFailure(terminalToolFailure);
   if (hasFatalErrorPayload && hasTerminalToolFailure) {
     summary = embeddedRunError = formatMcpCatalogMissMessage(terminalToolFailure);
+  }
+  if (
+    prepared.deliveryRequested &&
+    !hasFatalErrorPayload &&
+    deliveryDisposition.kind === "visible" &&
+    keepsLearning(prepared.input.job)
+  ) {
+    const error = learningReportError(summary, learningProgress.getStore() ?? {});
+    if (error) {
+      hasFatalErrorPayload = true;
+      embeddedRunError = summary = outputText = synthesizedText = error;
+      deliveryPayloads = [{ text: error }];
+    }
   }
   const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(finalRunResult, {
     finalStatus: hasFatalErrorPayload ? "error" : "ok",

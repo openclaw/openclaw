@@ -1692,6 +1692,17 @@ describe("agent event handler", () => {
       absent: "errorMessage",
     },
     {
+      name: "stalled agent",
+      sessionKey: "session-stalled-agent",
+      data: {
+        aborted: true,
+        stopReason: "aborted",
+        error: "the agent made no progress, so OpenClaw stopped it",
+      },
+      expected: { state: "aborted", stopReason: "aborted" },
+      absent: "errorMessage",
+    },
+    {
       name: "timeout without error text",
       sessionKey: "session-idle",
       data: { aborted: true, stopReason: "timeout", timeoutPhase: "idle" },
