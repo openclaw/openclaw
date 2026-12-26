@@ -41,7 +41,7 @@ succeeds.
 | Update results                                    | Shown in the conversation that started the update                                                                          |
 | Operator terminals                                | End                                                                                                                        |
 
-Queued `openclaw agent` messages run too, except those sent with an option the Gateway does not save, such as `--model`, or with `--deliver` but without admin access. A dropped message, including one queued by an older version, is logged as `was not sent after restart`; send it again.
+Queued `openclaw agent` messages can also resume with their original options, including `--model`, if the sender still has access. If the Gateway logs `was not sent after restart`, send the message again. This can happen with attachments or messages queued by older versions.
 
 ### Crash recovery
 

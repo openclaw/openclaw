@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, expect, it, vi } from "vitest";
+import { loadRunReplyDispatchRuntime } from "../agents/prepared-run-reply-dispatch-runtime.js";
 import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
@@ -66,7 +67,11 @@ import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
 } from "./session-restart-resume.js";
-import { dispatchInboundMessageMock, installGatewayTestHooks } from "./test-helpers.js";
+import {
+  agentCommandMock,
+  dispatchInboundMessageMock,
+  installGatewayTestHooks,
+} from "./test-helpers.js";
 
 installGatewayTestHooks();
 const createBrowserFollowupFixture = useBrowserFollowupFixture();
@@ -145,13 +150,15 @@ async function retireOriginalInputs(fixture: Fixture) {
   };
 }
 
-it.each(["limited", "revoked", "consumed", "routed", "unsupported"] as const)(
+it.each(["limited", "revoked", "consumed", "routed", "unsupported", "legacy"] as const)(
   "recovers only an unconsumed CLI agent input under its accepted source: %s",
   async (mode) => {
     const deliver = mode === "routed";
     const scopes = deliver ? ["operator.admin"] : ["operator.read", "operator.write"];
     const { fixture: created, source } = await createFixture(
-      "agent:main:dashboard:agent-queue",
+      mode === "limited"
+        ? "agent:main:dashboard:".padEnd(513, "a")
+        : "agent:main:dashboard:agent-queue",
       scopes,
     );
     await using fixture = created;
@@ -163,17 +170,20 @@ it.each(["limited", "revoked", "consumed", "routed", "unsupported"] as const)(
       request: {
         message,
         idempotencyKey: runId,
+        sessionKey: fixture.scope.sessionKey,
         deliver,
         thinking: "high",
         timeout: 17,
-        ...(deliver ? { replyChannel: "discord", replyTo: "channel:queued-result" } : {}),
-        ...(mode === "unsupported" ? { model: "test-override" } : {}),
-      },
-      delivery: {
-        deliver,
-        resolvedChannel: "discord",
-        resolvedTo: "channel:queued-result",
-        resolvedAccountId: "queued-account",
+        ...(deliver
+          ? {
+              channel: "telegram",
+              replyChannel: "discord",
+              replyTo: "channel:queued-result",
+              replyAccountId: "queued-account",
+              threadId: "23",
+            }
+          : {}),
+        ...(mode === "unsupported" ? { extraSystemPrompt: "Only this turn" } : {}),
       },
       resolvedThreadId: 23,
       client: fixture.client,
@@ -210,46 +220,68 @@ it.each(["limited", "revoked", "consumed", "routed", "unsupported"] as const)(
     if (mode === "revoked") {
       persistDevices(resolveStateDir(), [], "both");
     }
-    const dispatched: DispatchedInput[] = [];
-    dispatchInboundMessageMock.mockImplementation(async (input) => {
-      dispatched.push(input);
-      await input.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
-      return {};
+    if (mode === "legacy") {
+      openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
+        .db.prepare(
+          "UPDATE session_pending_inputs SET origin_source_json = json_remove(origin_source_json, '$.agentRequest') WHERE run_id = ?",
+        )
+        .run(runId);
+    }
+    using warn = vi.spyOn(fixture.context.logGateway, "warn");
+    fixture.context.loadReplyDispatchRuntime = (params) =>
+      loadRunReplyDispatchRuntime({ ...params, config: getRuntimeConfig() });
+    const send = inProcess.dispatchGatewayRequestInProcess;
+    using dispatch = vi
+      .spyOn(inProcess, "dispatchGatewayRequestInProcess")
+      .mockImplementation((method, request, options) =>
+        send(method, request, { ...options, expectFinal: true }),
+      );
+    agentCommandMock.mockClear().mockImplementationOnce(async (input) => {
+      await input.userTurnTranscriptRecorder?.persistApproved();
     });
     await continueSessionQueuedInputs(fixture.context, retained.target, retained);
     await fixture.finishDispatch();
-    if (mode === "revoked" || mode === "unsupported") {
-      expect(dispatched).toHaveLength(0);
+    if (mode === "revoked" || mode === "unsupported" || mode === "legacy") {
+      expect(dispatch).not.toHaveBeenCalled();
       expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
         { state: "cancelled", endCause: mode === "revoked" ? "revoked" : "restart-unrecoverable" },
       ]);
+      if (mode === "legacy") {
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(
+            `Queued input ${runId} was not sent after restart: Error: Queued input has no saved agent request`,
+          ),
+        );
+      }
       return;
     }
     if (mode === "consumed") {
-      expect(dispatched).toHaveLength(0);
+      expect(dispatch).not.toHaveBeenCalled();
     } else {
-      expect(dispatched).toHaveLength(1);
-      expect(dispatched[0]?.replyOptions).toMatchObject({
-        operatorAuthority: { scopes },
-        thinkingLevelOverride: "high",
-        timeoutOverrideMs: 17_000,
-      });
-      expect(dispatched[0]?.ctx).toMatchObject({
-        BodyForAgent: message,
-        CommandInterpretationSuppressed: true,
-        CommandAuthorized: false,
-      });
-      if (deliver) {
-        expect(dispatched[0]?.ctx).toMatchObject({
-          ExplicitDeliverRoute: true,
-          OriginatingChannel: "discord",
-          OriginatingTo: "channel:queued-result",
-          AccountId: "queued-account",
-          MessageThreadId: "23",
-        });
-      } else {
-        expect(dispatched[0]?.ctx.ExplicitDeliverRoute).not.toBe(true);
-      }
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+        "agent",
+        expect.objectContaining({
+          message,
+          idempotencyKey: runId,
+          thinking: "high",
+          timeout: 17,
+          deliver,
+          ...(deliver
+            ? {
+                channel: "telegram",
+                replyChannel: "discord",
+                replyTo: "channel:queued-result",
+                replyAccountId: "queued-account",
+                threadId: "23",
+              }
+            : {}),
+        }),
+        expect.objectContaining({
+          client: expect.objectContaining({ connect: expect.objectContaining({ scopes }) }),
+        }),
+      );
+      expect(warn).not.toHaveBeenCalled();
+      expect(agentCommandMock).toHaveBeenCalledTimes(1);
     }
     expect(
       fixture

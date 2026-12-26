@@ -24,7 +24,7 @@ const RESULTS = ["one", "two", "three", "after-restart"].map((name) => ({
   output: `COMMAND-${name}-OUTPUT`,
 }));
 
-function savedMessageInstance(baseUrl: string, signal: AbortSignal) {
+function savedMessageInstance(baseUrl: string, signal: AbortSignal, denySends = false) {
   const config = createSubagentModelConfig("", {
     baseUrl: `${baseUrl}/v1`,
     modelId: "saved-message",
@@ -32,6 +32,9 @@ function savedMessageInstance(baseUrl: string, signal: AbortSignal) {
   });
   delete config.agents!.defaults!.workspace;
   config.messages = { queue: { mode: "followup", debounceMsByChannel: { webchat: 0 } } };
+  if (denySends) {
+    config.session = { ...config.session, sendPolicy: { default: "deny" } };
+  }
   return createOpenClawTestInstance({
     name: "saved-message-restart",
     signal,
@@ -199,10 +202,10 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32")(
-  "runs a queued CLI agent message once across two Gateway restarts",
+it.skipIf(process.platform === "win32").for([false, true])(
+  "runs a queued CLI agent message once across two Gateway restarts, sends denied: %s",
   { timeout: 300_000 },
-  async ({ signal }) => {
+  async (denySends, { signal }) => {
     const sessionKey = "agent:main:dashboard:queued-agent";
     const hold = createDeferred();
     const requests: string[] = [];
@@ -226,7 +229,7 @@ it.skipIf(process.platform === "win32")(
         }
       },
     });
-    const instance = await savedMessageInstance(model.baseUrl, signal);
+    const instance = await savedMessageInstance(model.baseUrl, signal, denySends);
     const runId = randomUUID();
     const row = () => {
       const db = openNodeSqliteDatabase(
@@ -263,7 +266,7 @@ it.skipIf(process.platform === "win32")(
         agentId: "main",
         permissionMode: "full",
       });
-      await cli.request("chat.send", {
+      await cli.request("agent", {
         sessionKey,
         message: "Hold this turn.",
         deliver: false,
@@ -272,7 +275,13 @@ it.skipIf(process.platform === "win32")(
       await vi.waitUntil(() => requests.length === 1, { timeout: 90_000 });
       const message = `/help ${SAVED}\nsecond line\n  indented third line`;
       expect(
-        await cli.request("agent", { sessionKey, message, deliver: false, idempotencyKey: runId }),
+        await cli.request("agent", {
+          sessionKey,
+          message,
+          deliver: false,
+          thinking: "off",
+          idempotencyKey: runId,
+        }),
       ).toMatchObject({ runId, status: "accepted" });
       await vi.waitFor(
         () =>
@@ -293,6 +302,11 @@ it.skipIf(process.platform === "win32")(
         pending: undefined,
         outcome: { runId, status: "ok" },
       });
+      const listed = await resumed.request<{ sessions: { key: string; thinkingLevel?: string }[] }>(
+        "sessions.list",
+        {},
+      );
+      expect(listed.sessions.find((s) => s.key === sessionKey)?.thinkingLevel).toBe("off");
       const again = await restart();
       const history = await again.request<{ messages: { role: string }[] }>("chat.history", {
         sessionKey,

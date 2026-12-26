@@ -123,7 +123,7 @@ it.each([
   "sessions_send",
   "subagent",
   "internal",
-  "lane",
+  "attachments",
   "cwd",
   "extraSystemPrompt",
 ])("only saves an ordinary sender's recoverable agent request: %s", async (kind) => {
@@ -152,15 +152,10 @@ it.each([
       idempotencyKey: "admitted-session-run",
       deliver: false,
       ...(kind === "internal" ? { internalEvents: [] } : {}),
-      ...(kind === "lane" ? { lane: "custom" } : {}),
+      ...(kind === "own" ? { lane: "custom", model: "test-override" } : {}),
+      ...(kind === "attachments" ? { attachments: [] } : {}),
       ...(kind === "cwd" ? { cwd: "/workspace/project" } : {}),
       ...(kind === "extraSystemPrompt" ? { extraSystemPrompt: "Use short replies." } : {}),
-    },
-    delivery: {
-      deliver: false,
-      resolvedChannel: "webchat",
-      resolvedAccountId: undefined,
-      resolvedTo: undefined,
     },
   });
   const options = mocks.stageSessionPendingInput.mock.calls[0]![1];
@@ -169,12 +164,14 @@ it.each([
       kind: "gateway",
       snapshot: { profileId, scopes },
     });
-    expect(mocks.persistedMessages).toMatchObject([
-      { __openclaw: { chatSendDelivery: { deliver: false }, suppressCommandInterpretation: true } },
-    ]);
+    expect(options.recoverySource.agentRequest).toEqual({
+      idempotencyKey: "admitted-session-run",
+      deliver: false,
+      lane: "custom",
+      model: "test-override",
+    });
   } else {
     expect(options.recoverySource).toBeUndefined();
-    expect(mocks.persistedMessages[0]).not.toHaveProperty("__openclaw.chatSendDelivery");
   }
 });
 

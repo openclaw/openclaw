@@ -18,7 +18,7 @@ type QueuedChatInputTarget = {
 
 type QueuedChatInputAdmission = {
   target: QueuedChatInputTarget;
-  recoverQueuedInput?: Pick<SessionPendingInputRow, "input_id" | "request_hash" | "message_json">;
+  recoverQueuedInput?: SessionPendingInputRow;
   requestFingerprint: string;
   onAdmitted?: () => void;
   requesterProfile?: PreparedRequesterProfile;

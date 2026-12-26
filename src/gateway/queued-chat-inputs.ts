@@ -453,10 +453,15 @@ export async function continueSessionQueuedInputs(
         throw new Error("Queued input has no original operator source; submit a new request.");
       }
       // A person's message never waits for older command results: each of those can take a turn.
+      const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
+      const agentRequest = "agentRequest" in source ? source.agentRequest : undefined;
+      if (!agentRequest && !row.request_hash.startsWith("request:")) {
+        throw new Error("Queued input has no saved agent request; submit a new request.");
+      }
       admitted = await restoreGatewayQueuedOperatorRecovery({
         agentId: target.agentId,
         context,
-        source: decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json)),
+        source,
         assertCurrent,
       });
       const { authority } = admitted;
@@ -470,6 +475,15 @@ export async function continueSessionQueuedInputs(
         operatorRunAuthority: authority,
         scopes: [...authority.scopes],
       });
+      const agentReplay = agentRequest && {
+        ...agentRequest,
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
+        sessionId: target.sessionId,
+        expectedExistingSessionId: target.sessionId,
+        idempotencyKey: row.run_id,
+        message: extractTextFromChatContent(message.content, { normalizeText: (text) => text }),
+      };
       let execution: Promise<void> | undefined;
       try {
         dispatchAttempted = true;
@@ -482,7 +496,7 @@ export async function continueSessionQueuedInputs(
               message,
               requestHash: row.request_hash,
             },
-            recoverQueuedInput: row.request_hash.startsWith("request:") ? undefined : row,
+            recoverQueuedInput: agentRequest && row,
             onAdmitted: () => {
               awaitingAdmission = false;
             },
@@ -498,8 +512,8 @@ export async function continueSessionQueuedInputs(
           },
           () =>
             dispatchGatewayRequestInProcess(
-              "chat.send",
-              {
+              agentReplay ? "agent" : "chat.send",
+              agentReplay ?? {
                 agentId: target.agentId,
                 sessionKey: target.sessionKey,
                 sessionId: target.sessionId,
@@ -515,10 +529,8 @@ export async function continueSessionQueuedInputs(
                 timeoutMs: message["__openclaw"]?.chatSendRuntime?.timeoutMs,
                 replyToId: normalizeOptionalString(message["__openclaw"]?.replyToId),
                 message:
-                  extractTextFromChatContent(message.content, {
-                    joinWith: "\n",
-                    normalizeText: (value) => value,
-                  }) || MEDIA_ONLY_USER_TEXT,
+                  extractTextFromChatContent(message.content, { joinWith: "\n" }) ||
+                  MEDIA_ONLY_USER_TEXT,
                 ...(message["__openclaw"]?.suppressCommandInterpretation === true
                   ? { suppressCommandInterpretation: true }
                   : {}),
