@@ -596,7 +596,8 @@ export async function runAcpHarnessAttempt(params: {
   let toolStartCount = 0;
   let textPhaseToolStartCount = 0;
   let fallbackPhaseToolStartCount = 0;
-  let segmentToolStartCount = 0;
+  let segmentFirstSubstantiveToolStartCount: number | undefined;
+  let segmentLastSubstantiveToolStartCount = 0;
   let silentSegmentToolStartCount: number | undefined;
   let fallbackBoundary = false;
   let toolBoundaryPending = false;
@@ -632,11 +633,11 @@ export async function runAcpHarnessAttempt(params: {
     if (isSilentReplyText(plainSilentLine(segmentText))) {
       sawSilentSegment = true;
       if (!text.trim() && preToolFallbackText) {
-        silentSegmentToolStartCount = segmentToolStartCount;
+        silentSegmentToolStartCount = segmentFirstSubstantiveToolStartCount;
       }
     } else if (segmentText.trim()) {
       if (!text.trim()) {
-        textPhaseToolStartCount = segmentToolStartCount;
+        textPhaseToolStartCount = segmentLastSubstantiveToolStartCount;
       }
       text = joinedText();
       silentSegmentToolStartCount = undefined;
@@ -644,6 +645,8 @@ export async function runAcpHarnessAttempt(params: {
     segmentText = "";
     segmentMessageId = undefined;
     segmentMayBeSilent = true;
+    segmentFirstSubstantiveToolStartCount = undefined;
+    segmentLastSubstantiveToolStartCount = 0;
   };
   let assistantStarted = false;
   let reasoning = "";
@@ -1852,7 +1855,7 @@ export async function runAcpHarnessAttempt(params: {
             ) {
               finishSegment();
             }
-            if (toolBoundaryPending) {
+            if (toolBoundaryPending && !(sameIdentifiedSegment && !event.text.trim())) {
               toolBoundaryPending = false;
               if (!sameIdentifiedSegment) {
                 preToolEmitted = false;
@@ -1868,8 +1871,9 @@ export async function runAcpHarnessAttempt(params: {
             }
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
-            if (!segmentText) {
-              segmentToolStartCount = toolStartCount;
+            if (event.text.trim()) {
+              segmentFirstSubstantiveToolStartCount ??= toolStartCount;
+              segmentLastSubstantiveToolStartCount = toolStartCount;
             }
             segmentText += event.text;
             if (segmentMayBeSilent) {

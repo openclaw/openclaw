@@ -1791,6 +1791,37 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "Started.",
     },
     {
+      name: "an identified answer continuing after a tool start, then a silent token",
+      events: [chunk("N", "a"), toolStart, chunk("o", "a"), toolDone, chunk("NO_REPLY", "b")],
+      text: "No",
+      visible: "No",
+    },
+    {
+      name: "identified whitespace before a tool call, then a silent token in the same message",
+      events: [
+        chunk("Checking.", "a"),
+        taskDone,
+        chunk(" ", "b"),
+        toolStart,
+        toolDone,
+        chunk("NO_REPLY", "b"),
+      ],
+      text: "NO_REPLY",
+      visible: "Checking.",
+    },
+    {
+      name: "a blank continuation of identified narration after a tool call, then a silent token",
+      events: [
+        chunk("Checking.", "a"),
+        toolStart,
+        toolDone,
+        chunk(" ", "a"),
+        chunk("NO_REPLY", "b"),
+      ],
+      text: "NO_REPLY",
+      visible: "Checking. ",
+    },
+    {
       name: "punctuation after an anonymous interleaved tool update",
       events: [chunk("NO_REPLY"), tool, chunk(".")],
       text: ".",
