@@ -550,6 +550,8 @@ export async function prepareSessionWorkspaceForRun(params: {
       const cloneOptions = {
         signal,
         token: projectToken,
+        offerNativeGitHubSearch:
+          !projectToken && cfg.gateway?.projects?.nativeGitHubSearch !== true,
         assertCurrent: assertProjectCurrent,
         startRun: projectIdentity?.start,
       };

@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import {
@@ -223,3 +225,60 @@ test.each(
     }
   },
 );
+
+test("sessions.create names the shared-identity opt-in when a credentialless checkout finds no repository", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-missing-checkout-"));
+  const server = http.createServer((_request, response) => {
+    response.writeHead(404, { "Content-Type": "text/plain" });
+    response.end("Repository not found.\n");
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = server.address() as { port: number };
+  try {
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    vi.stubEnv("GH_TOKEN", "");
+    vi.stubEnv("GITHUB_TOKEN", "");
+    await createSessionStoreDir();
+    const runCommand = processExec.runCommandWithTimeout;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) =>
+      runCommand(
+        argv.map((arg) =>
+          arg === REPOSITORY_URL ? `http://127.0.0.1:${port}/missing-repository.git` : arg,
+        ),
+        options,
+      ),
+    );
+    const broadcast = vi.fn();
+    const created = await directSessionReq<{ key: string; runId: string }>(
+      "sessions.create",
+      {
+        agentId: "main",
+        label: "Missing repository",
+        message: "Inspect the repository",
+        projectGitUrl: REPOSITORY_URL,
+      },
+      { ...controlUiClient, context: { broadcast } },
+    );
+    expect(created.ok, JSON.stringify(created.error)).toBe(true);
+    const { key, runId } = created.payload!;
+    const target = await loadGatewaySessionEntryReadOnlyAsync(key, { agentId: "main" });
+    await captureSessionControllerSettlement({ scope: target.storePath, identities: [key] });
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    expect(broadcast).toHaveBeenCalledWith(
+      "chat",
+      expect.objectContaining({
+        runId,
+        state: "error",
+        errorMessage: expect.stringContaining(
+          "The repository was not found or is private; check the URL, configure a GitHub token, or enable gateway.projects.nativeGitHubSearch",
+        ),
+      }),
+      expect.anything(),
+    );
+  } finally {
+    server.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
