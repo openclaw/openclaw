@@ -205,8 +205,7 @@ export function finalizeCronRunsInWorker(
                   alertConfig: resolveFailureAlert(state, storedJob, completed.delivery?.resolved),
                   result: { ...completed, hadPotentialSideEffects: true },
                   completionStatus: completed.completionStatus,
-                  previousAlertNotDelivered:
-                    storedJob.state.lastFailureNotificationDeliveryStatus === "not-delivered",
+                  previousAlertStatus: storedJob.state.lastFailureNotificationDeliveryStatus,
                   deferredNotifications: outcome.notifications,
                 });
                 outcome.upsertedJobs.push(storedJob);

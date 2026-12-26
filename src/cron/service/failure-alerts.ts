@@ -41,6 +41,7 @@ import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
   CronAuthRecovery,
   CronCompletionStatus,
+  CronDeliveryStatus,
   CronDeliveryTrace,
   CronFailureNotificationDelivery,
   CronFailureNotificationDetail,
@@ -753,24 +754,27 @@ function startFailureAlertCycle(job: CronJob, incident: FailureAlertSignal, now:
   };
 }
 
+function matchesFailureIncident(job: CronJob, incident: FailureAlertSignal): boolean {
+  return job.state.failureAlertIncident?.signature?.split("~")[0] === incident.signature;
+}
+
 function requestFailureNotification(
   state: CronJobPolicyContext,
   job: CronJob,
   alertConfig: ResolvedFailureAlert,
   incident: FailureAlertSignal,
-  previousAlertNotDelivered = false,
+  previousAlertStatus?: CronDeliveryStatus,
 ): false | "new" | "retry" {
   const now = state.deps.nowMs();
   const lastAlert = job.state.lastFailureAlertAtMs;
   const sinceLastAlert =
     typeof lastAlert === "number" && lastAlert <= now ? now - lastAlert : Infinity;
-  const sameFailure =
-    job.state.failureAlertIncident?.signature?.split("~")[0] === incident.signature;
+  const sameFailure = matchesFailureIncident(job, incident);
   const quietMs = sameFailure
     ? Math.max(SAME_FAILURE_REMINDER_MS, alertConfig.cooldownMs)
     : Math.max(0, alertConfig.cooldownMs);
   if (sinceLastAlert < quietMs) {
-    if (!sameFailure || !previousAlertNotDelivered) {
+    if (!sameFailure || previousAlertStatus !== "not-delivered") {
       return false;
     }
     startFailureNotification(job);
@@ -981,10 +985,11 @@ function maybeEmitFailureAlert(
     runAtMs: number;
     consecutiveCount: number;
     streakCount?: number;
+    pendingTransientRetry?: boolean;
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
-    previousAlertNotDelivered?: boolean;
+    previousAlertStatus?: CronDeliveryStatus;
     deferredNotifications: DeferredCronNotifications;
   },
 ): void {
@@ -1005,6 +1010,7 @@ function maybeEmitFailureAlert(
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
     if (
+      !params.pendingTransientRetry &&
       params.status === "error" &&
       isSignInFailure(params.errorReason) &&
       (terminal || isJobEnabled(params.job)) &&
@@ -1053,9 +1059,6 @@ function maybeEmitFailureAlert(
     }
     return;
   }
-  if (!terminal && params.consecutiveCount < alertConfig.after) {
-    return;
-  }
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
@@ -1075,6 +1078,16 @@ function maybeEmitFailureAlert(
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
     : failureIncident({ ...params, route: alertConfig });
+  if (
+    params.status === "error" &&
+    params.previousAlertStatus === "unknown" &&
+    matchesFailureIncident(params.job, incident)
+  ) {
+    params.job.state.lastFailureNotificationDeliveryStatus = "unknown";
+  }
+  if (params.pendingTransientRetry || (!terminal && params.consecutiveCount < alertConfig.after)) {
+    return;
+  }
   if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
   } else {
@@ -1083,7 +1096,7 @@ function maybeEmitFailureAlert(
       params.job,
       alertConfig,
       incident,
-      params.previousAlertNotDelivered,
+      params.previousAlertStatus,
     );
     if (!notification) {
       return;
@@ -1173,7 +1186,7 @@ export function finalizeCronFailureNotifications(
     completionStatus: CronCompletionStatus;
     terminalOneShot?: boolean;
     pendingTransientRetry?: boolean;
-    previousAlertNotDelivered?: boolean;
+    previousAlertStatus?: CronDeliveryStatus;
     replay?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
@@ -1199,10 +1212,7 @@ export function finalizeCronFailureNotifications(
   if (params.replay) {
     return;
   }
-  if (
-    (params.result.status === "error" || params.result.status === "skipped") &&
-    !params.pendingTransientRetry
-  ) {
+  if (params.result.status === "error" || params.result.status === "skipped") {
     maybeEmitFailureAlert(state, {
       job: params.job,
       alertConfig: params.alertConfig,
@@ -1222,7 +1232,8 @@ export function finalizeCronFailureNotifications(
       ),
       streakCount,
       terminalOneShot: params.terminalOneShot,
-      previousAlertNotDelivered: params.previousAlertNotDelivered,
+      pendingTransientRetry: params.pendingTransientRetry,
+      previousAlertStatus: params.previousAlertStatus,
       deferredNotifications: params.deferredNotifications,
     });
   } else if (
@@ -1241,7 +1252,7 @@ export function finalizeCronFailureNotifications(
         errorReason: params.job.state.lastErrorReason,
         route: params.alertConfig,
       }),
-      params.previousAlertNotDelivered,
+      params.previousAlertStatus,
     );
     if (!notification) {
       return;
