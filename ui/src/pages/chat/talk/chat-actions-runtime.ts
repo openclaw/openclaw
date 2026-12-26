@@ -2,12 +2,13 @@ import type { TalkConfigResult, TalkVoiceChangeEvent } from "@openclaw/gateway-p
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { loadSettings, patchSettings } from "../../../app/settings.ts";
 import { t } from "../../../i18n/index.ts";
-import { readChatThreadMessageIdentity } from "../../../lib/chat/history-message-identity.ts";
 import { formatUiError, formatUiExternalText } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
+import { shouldRenderQueuedSendInThread } from "../chat-progress.ts";
 import type { ChatRealtimeState, stopChatRealtimeTalk } from "../chat-realtime.ts";
 import { displayChatHistory } from "../chat-thread-facts.ts";
-import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { talkPlacementId } from "../chat-thread-item-identity.ts";
+import { queuedSendThreadMessage } from "../chat-thread-items.ts";
 import { createTranscriptMemo } from "../components/chat-transcript-memo.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./capture.ts";
 import type { TalkChimePreferences } from "./chimes.ts";
@@ -24,18 +25,18 @@ import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
 
 const captionHistory = createTranscriptMemo<readonly unknown[]>();
 
-function latestSavedMessageId(history: unknown[]): string | null | undefined {
+function talkCaptionAnchor(state: ChatRealtimeState): string | null | undefined {
+  const pending = state.chatQueue?.findLast(shouldRenderQueuedSendInThread);
+  if (pending) {
+    return talkPlacementId(queuedSendThreadMessage(pending)) ?? undefined;
+  }
+  const history = state.chatMessages;
   // Late activity can save last but display above an existing reply.
   const messages = captionHistory(history, [], () => displayChatHistory({ messages: history }));
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const id = persistedMessageEntryId(messages[index]);
+    const id = talkPlacementId(messages[index]);
     if (id) {
       return id;
-    }
-    // A pending typed turn is already on screen. Leave later speech at the
-    // end instead of placing it after the message above that turn.
-    if (readChatThreadMessageIdentity(messages[index])?.role === "user") {
-      return undefined;
     }
   }
   return messages.length ? undefined : null;
@@ -371,7 +372,7 @@ export async function startChatRealtimeSession(
               itemId,
               order,
               pendingCall,
-              afterMessageId: latestSavedMessageId(state.chatMessages),
+              afterMessageId: talkCaptionAnchor(state),
             }),
           ),
         });
