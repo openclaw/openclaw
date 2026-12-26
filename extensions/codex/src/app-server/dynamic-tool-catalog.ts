@@ -156,18 +156,19 @@ export function projectCodexDynamicTools<T extends CodexToolDescriptor>(
     }
     names.add(name);
   }
-  for (const name of conflicts) {
-    quarantinedTools.push({
-      tool: name,
-      violations: [name + ".ambiguous configured MCP tool name"],
-    });
-  }
-  return {
-    tools: conflicts.size
-      ? projectedTools.filter(({ name }) => !conflicts.has(name))
-      : projectedTools,
-    quarantinedTools,
-  };
+  const retained = conflicts.size
+    ? projectedTools.filter(({ name, tool }) => {
+        if (!conflicts.has(name) || tool.name === name) {
+          return true;
+        }
+        quarantinedTools.push({
+          tool: tool.name,
+          violations: [name + ".configured MCP alias conflicts with an existing tool"],
+        });
+        return false;
+      })
+    : projectedTools;
+  return { tools: retained, quarantinedTools };
 }
 
 type CodexDynamicToolDescriptorRead =

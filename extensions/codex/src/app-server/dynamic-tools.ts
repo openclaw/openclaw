@@ -712,10 +712,18 @@ export function projectCodexExecutableDynamicTools(params: {
   hookContext?: CodexDynamicToolHookContext;
 }): {
   availableTools: AnyAgentTool[];
+  configuredAliases: ReadonlyMap<string, string>;
 } {
   const projected = projectCodexExecutableDynamicToolSurface(params.tools, params.hookContext);
   const finalized = finalizeCodexToolAvailability(projected.tools);
+  const configuredAliases = new Map<string, string>();
+  for (const { name, tool } of finalized.tools) {
+    if (name !== tool.name) {
+      configuredAliases.set(tool.name, name);
+    }
+  }
   return {
+    configuredAliases,
     availableTools: finalized.tools.map((entry) => entry.tool),
   };
 }

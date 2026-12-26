@@ -75,6 +75,24 @@ async function withAdminTool(
   );
 }
 
+it("forwards configured MCP selectors with wildcard defaults on management-only edits", async () => {
+  setRuntimeConfigSnapshot({ cron: { defaultTools: ["*"] } });
+  const name = "mcp__codex_apps__list_sources";
+  const payload = { kind: "script", script: "return {};", toolsAllow: [name] };
+  await withAdminTool(
+    "channel-owner",
+    payload,
+    async (tool, calls) => {
+      await tool.execute("update", { action: "update", jobId, job: { payload } });
+      expect(calls.at(-1)).toMatchObject([
+        "cron.update",
+        { id: jobId, patch: { payload: { toolsAllow: [name, "*"] } } },
+      ]);
+    },
+    { owner: { sessionKey: "agent:main:other" } },
+  );
+});
+
 it("leaves an inherited native read to script validation without a creator lookup", async () => {
   const patch = { payload: { kind: "script", script: "return {};" } };
   await withAdminTool(

@@ -211,3 +211,25 @@ it("still rejects a native wildcard after resolving overlapping configured tools
   ).rejects.toThrow(/wildcard/);
   expect(callGatewayMock).not.toHaveBeenCalled();
 });
+
+it("matches a configured tool glob with wildcard defaults without granting a native selector", async () => {
+  setRuntimeConfigSnapshot({ cron: { defaultTools: ["*"] } });
+  const configured = "mcp__codex_apps__list_sources";
+  const options = { ...creator, creatorToolAllowlist: ["read", configured] };
+  await executeCron({ action: "add", job: job(["mcp__codex_apps__list_*"]) }, options);
+  expect(readGatewayCall().params).toMatchObject({ payload: { toolsAllow: ["*"] } });
+  await expect(
+    executeCron({ action: "add", job: job(["mcp__codex_apps__calendar_*"]) }, options),
+  ).rejects.toThrow(/wildcard/);
+});
+
+it("stores the policy name for a configured dispatch alias only with a verified mapping", async () => {
+  const name = "mcp__codex_apps__list_sources";
+  const aliasName = "configured_" + name;
+  const input = { action: "add", job: job([aliasName]) };
+  await expect(executeCron(input, { ...creator, creatorToolAllowlist: [name] })).rejects.toThrow(
+    /cannot be carried/,
+  );
+  await executeCron(input, { ...creator, creatorToolAllowlist: [{ name, aliasName }] });
+  expect(readGatewayCall().params).toMatchObject({ payload: { toolsAllow: [name] } });
+});

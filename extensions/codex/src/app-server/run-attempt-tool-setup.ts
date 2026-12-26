@@ -172,7 +172,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   };
   const computerContextEpoch: CodexComputerContextEpoch = { value: 0 };
   const runCleanups: Array<(reason: string) => Promise<void>> = [];
-  const cronCreatorToolAllowlist: Array<string | { name: string; pluginId?: string }> = [];
+  const cronCreatorToolAllowlist: Array<
+    string | { name: string; pluginId?: string; aliasName?: string }
+  > = [];
   const cronCreatorToolAllowlistCaptureRef: {
     value?: { version: 1; source: "final-executable-surface" };
   } = {};
@@ -716,14 +718,14 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
             ? projectCodexExecutableDynamicTools({
                 tools: filterCodexDynamicTools(materialized.tools, pluginConfig),
                 hookContext,
-              }).availableTools
-            : [];
+              })
+            : undefined;
           const authorityTools: typeof cronCreatorToolAllowlist = [];
           const captureRef: typeof cronCreatorToolAllowlistCaptureRef = {};
           await captureFinalCodexCronCreatorToolAllowlist(
             authorityTools,
             captureRef,
-            [...toolBridge.availableTools, ...configuredTools],
+            [...toolBridge.availableTools, ...(configuredTools?.availableTools ?? [])],
             { nativeToolSurfaceEnabled },
           );
           if (!captureRef.value) {
@@ -732,6 +734,17 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           const resolved = new Set(
             authorityTools.map((entry) => (typeof entry === "string" ? entry : entry.name)),
           );
+          if (configuredTools?.configuredAliases.size) {
+            for (const entry of authorityTools) {
+              if (typeof entry === "string" || entry.aliasName) {
+                continue;
+              }
+              const aliasName = configuredTools.configuredAliases.get(entry.name);
+              if (aliasName && !resolved.has(aliasName)) {
+                entry.aliasName = aliasName;
+              }
+            }
+          }
           const appSource = scheduledAppAuthoritySourceRef.current;
           const runtimeAuthority =
             canResolveScheduledCodexAppAuthority && scheduledCodexAppAuth

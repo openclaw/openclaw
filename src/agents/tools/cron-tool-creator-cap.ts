@@ -280,13 +280,16 @@ function assertCronWildcardSelection(
   if (!selected?.some((name) => name.includes("*")) || !hasCronNativeAppSelector(selected)) {
     return;
   }
-  const configured = new Set(
-    creatorTools.flatMap((tool) => (tool.aliasName ? [tool.name, tool.aliasName] : [tool.name])),
-  );
   if (
-    hasCronNativeAppSelector(
-      selected.filter((name) => !configured.has(normalizeToolPolicyName(name))),
-    )
+    selected.some((name) => {
+      if (!hasCronNativeAppSelector([name])) {
+        return false;
+      }
+      const matches = createToolPolicyMatcher({ allow: [name] });
+      return !creatorTools.some(
+        (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
+      );
+    })
   ) {
     throw new Error(
       'Native app reads cannot be combined with wildcard tools. Set toolsAllowMode to "exact" and list only the required tools. No automation changes were saved.',
@@ -314,10 +317,10 @@ export function applyCronToolDefaults(
     toolsAllow.every((entry) => typeof entry === "string")
   ) {
     const selected = resolveCronToolDefaults({ toolsAllow, defaultTools, mode });
-    if (!creator?.resolveCreatorToolAuthority) {
+    if (creator?.creatorToolAllowlist && !creator.resolveCreatorToolAuthority) {
       assertCronWildcardSelection(
         selected ?? undefined,
-        normalizeCronCreatorToolsAllow(creator?.creatorToolAllowlist ?? []),
+        normalizeCronCreatorToolsAllow(creator.creatorToolAllowlist),
       );
     }
     payload.toolsAllow = selected;

@@ -478,9 +478,40 @@ describe("createCodexDynamicToolBridge", () => {
     expectInputText(await callTool(bridge, wireName), "configured read");
     expect((await callTool(bridge, name)).executionStarted).toBe(false);
     expect(createSingleToolBridge(createTool(name)).availableTools).toEqual([]);
-    const collision = createBridge([createTool(wireName), tool]);
-    expect(collision.availableTools).toEqual([]);
-    expect((await callTool(collision, wireName)).executionStarted).toBe(false);
+    const ordinary = createTool(wireName, {
+      execute: vi.fn(async () => textToolResult("original")),
+    });
+    for (const entries of [
+      [ordinary, tool],
+      [tool, ordinary],
+    ]) {
+      const collision = createBridge(entries);
+      expect(collision.availableTools.map((entry) => entry.name)).toEqual([wireName]);
+      expect(specNames(collision.availableSpecs)).toEqual([wireName]);
+      expectInputText(await callTool(collision, wireName), "original");
+    }
+  });
+
+  it("reports the verified dispatch alias to automation capture without shadowing a literal", () => {
+    const name = "mcp__codex_apps__list_sources";
+    const wireName = "configured_" + name;
+    const tool = createOwnerBackedContractTool({
+      pluginId: "bundle-mcp",
+      name,
+      result: textToolResult("configured"),
+    });
+    Object.assign(getPluginToolMeta(tool) ?? {}, {
+      mcp: {
+        serverName: "mcp__codex_apps",
+        safeServerName: "mcp__codex_apps",
+        toolName: "list_sources",
+        operation: "tool",
+      },
+    });
+    const captured = projectCodexExecutableDynamicTools({ tools: [tool] });
+    expect(captured.configuredAliases?.get(name)).toBe(wireName);
+    const collision = projectCodexExecutableDynamicTools({ tools: [createTool(wireName), tool] });
+    expect(collision.configuredAliases?.has(name)).not.toBe(true);
   });
 
   it("leaves external MCP tool argument validation to the MCP bridge", async () => {
