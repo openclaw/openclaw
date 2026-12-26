@@ -18,7 +18,10 @@ import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.
 import { sortPluginEntriesForAutoDetect } from "../plugins/plugin-entry-order.js";
 import { resolveManifestContractOwnerPluginId } from "../plugins/plugin-registry-contributions.js";
 import type { PluginWebSearchProviderEntry } from "../plugins/types.js";
-import { resolvePluginWebSearchProviders } from "../plugins/web-search-providers.runtime.js";
+import {
+  resolvePluginWebSearchProviders,
+  resolvePluginWebSearchProvidersAsync,
+} from "../plugins/web-search-providers.runtime.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
 import type { RuntimeWebSearchMetadata } from "../secrets/runtime-web-tools.types.js";
 import {
@@ -107,22 +110,29 @@ export function isWebSearchProviderConfigured(params: {
   return hasEntryCredential(params.provider, config, params.authStore);
 }
 
-export function listWebSearchProviders(params?: {
+type ListWebSearchProvidersParams = {
   config?: OpenClawConfig;
   includeUnloadedCandidates?: boolean;
-}): PluginWebSearchProviderEntry[] {
+};
+
+function webSearchListOptions(params?: ListWebSearchProvidersParams) {
   const config = resolveWebSearchRuntimeConfig({ config: params?.config });
-  return resolvePluginWebSearchProviders(
-    params?.includeUnloadedCandidates ? { config, includeUnloadedCandidates: true } : { config },
-  );
+  return params?.includeUnloadedCandidates
+    ? { config, includeUnloadedCandidates: true }
+    : { config };
 }
 
-export async function listWebSearchProvidersAsync(params?: {
-  config?: OpenClawConfig;
-  includeUnloadedCandidates?: boolean;
-}): Promise<PluginWebSearchProviderEntry[]> {
+export function listWebSearchProviders(
+  params?: ListWebSearchProvidersParams,
+): PluginWebSearchProviderEntry[] {
+  return resolvePluginWebSearchProviders(webSearchListOptions(params));
+}
+
+export async function listWebSearchProvidersAsync(
+  params?: ListWebSearchProvidersParams,
+): Promise<PluginWebSearchProviderEntry[]> {
   await prepareBundledDiscoveryMode();
-  return listWebSearchProviders(params);
+  return resolvePluginWebSearchProvidersAsync(webSearchListOptions(params));
 }
 
 export function resolveWebSearchProviderId(params: {
@@ -194,9 +204,7 @@ function resolveWebSearchRequestContext(
   };
 }
 
-function loadSortedWebSearchProviders(
-  params: WebSearchRequestContext & { providerId?: string },
-): PluginWebSearchProviderEntry[] {
+function webSearchProviderOptions(params: WebSearchRequestContext & { providerId?: string }) {
   const providerId =
     normalizeOptionalLowercaseString(params.providerId) ??
     normalizeOptionalLowercaseString(params.search?.provider);
@@ -207,16 +215,14 @@ function loadSortedWebSearchProviders(
         value: providerId,
       })
     : undefined;
-  return sortPluginEntriesForAutoDetect(
-    resolvePluginWebSearchProviders({
-      config: params.config,
-      ...(pluginId ? { onlyPluginIds: [pluginId], providerId } : {}),
-    }),
-  );
+  return {
+    config: params.config,
+    ...(pluginId ? { onlyPluginIds: [pluginId], providerId } : {}),
+  };
 }
 
 async function resolveWebSearchCandidates(
-  options?: ResolveWebSearchDefinitionParams,
+  options?: ResolveWebSearchDefinitionParams & Pick<RunWebSearchParams, "signal" | "assertCurrent">,
   context = resolveWebSearchRequestContext(options),
 ): Promise<PluginWebSearchProviderEntry[]> {
   const { config, search } = context;
@@ -225,7 +231,12 @@ async function resolveWebSearchCandidates(
   }
 
   await prepareBundledDiscoveryMode();
-  const providers = loadSortedWebSearchProviders({ ...context, providerId: options?.providerId });
+  const entries = await resolvePluginWebSearchProvidersAsync(
+    webSearchProviderOptions({ ...context, providerId: options?.providerId }),
+  );
+  options?.signal?.throwIfAborted();
+  options?.assertCurrent?.();
+  const providers = sortPluginEntriesForAutoDetect(entries);
   if (providers.length === 0) {
     return [];
   }
@@ -340,28 +351,51 @@ type WebSearchConfigurationParams = ResolveWebSearchDefinitionParams & {
   onAuthStoreNeeded?: () => void;
 };
 
-export function hasConfiguredWebSearchProvider(
-  options: WebSearchConfigurationParams = {},
-): boolean {
-  const context = resolveWebSearchRequestContext(options);
-  const { config, search, runtimeWebSearch } = context;
-  if (
+function hasWebSearchSelection({ search, runtimeWebSearch }: WebSearchRequestContext): boolean {
+  return Boolean(
     search?.provider?.trim() ||
     runtimeWebSearch?.selectedProvider ||
     runtimeWebSearch?.providerConfigured ||
     runtimeWebSearch?.diagnostics.some(
       (diagnostic) => diagnostic.code === "WEB_SEARCH_KEY_UNRESOLVED_NO_FALLBACK",
-    )
-  ) {
-    return true;
-  }
-  return loadSortedWebSearchProviders(context).some(
+    ),
+  );
+}
+
+function hasConfiguredCredential(
+  { config }: WebSearchRequestContext,
+  options: WebSearchConfigurationParams,
+  providers: PluginWebSearchProviderEntry[],
+): boolean {
+  return sortPluginEntriesForAutoDetect(providers).some(
     (provider) =>
       providerRequiresCredential(provider) &&
       (Boolean(coerceSecretRef(provider.getConfiguredCredentialValue?.(config))) ||
         Boolean(coerceSecretRef(provider.getConfiguredCredentialFallback?.(config)?.value)) ||
         hasEntryCredential(provider, config, options.authStore, options.onAuthStoreNeeded)),
   );
+}
+
+export function hasConfiguredWebSearchProvider(
+  options: WebSearchConfigurationParams = {},
+): boolean {
+  const context = resolveWebSearchRequestContext(options);
+  if (hasWebSearchSelection(context)) {
+    return true;
+  }
+  const providers = resolvePluginWebSearchProviders(webSearchProviderOptions(context));
+  return hasConfiguredCredential(context, options, providers);
+}
+
+async function hasConfiguredWebSearchProviderAsync(
+  options: WebSearchConfigurationParams,
+): Promise<boolean> {
+  const context = resolveWebSearchRequestContext(options);
+  if (hasWebSearchSelection(context)) {
+    return true;
+  }
+  const providers = await resolvePluginWebSearchProvidersAsync(webSearchProviderOptions(context));
+  return hasConfiguredCredential(context, options, providers);
 }
 
 export async function prepareWebSearchConfiguration(
@@ -372,17 +406,17 @@ export async function prepareWebSearchConfiguration(
 ): Promise<boolean> {
   await prepareBundledDiscoveryMode();
   if (options.authStore) {
-    return hasConfiguredWebSearchProvider(options);
+    return hasConfiguredWebSearchProviderAsync(options);
   }
   const agentDir = options.agentDir?.trim() || resolveDefaultAgentDir(options.config ?? {});
   const authStore = authProfileRuntimeMode.getStore()
     ? undefined
     : getRuntimeAuthProfileStoreSnapshotCore(agentDir);
   if (authStore) {
-    return hasConfiguredWebSearchProvider({ ...options, agentDir, authStore });
+    return hasConfiguredWebSearchProviderAsync({ ...options, agentDir, authStore });
   }
   let needsAuthSource = false;
-  const configured = hasConfiguredWebSearchProvider({
+  const configured = await hasConfiguredWebSearchProviderAsync({
     ...options,
     onAuthStoreNeeded: () => {
       needsAuthSource = true;
@@ -392,7 +426,7 @@ export async function prepareWebSearchConfiguration(
     return configured;
   }
   const preparedAuthStore = await prepareAuthStore(agentDir);
-  return hasConfiguredWebSearchProvider({
+  return hasConfiguredWebSearchProviderAsync({
     ...options,
     agentDir,
     authStore: preparedAuthStore,

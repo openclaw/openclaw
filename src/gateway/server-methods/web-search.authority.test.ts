@@ -10,6 +10,8 @@ const { preparedWebSearchCatalog: preparedCatalog, webSearchRuntimeMocks: runtim
 
 const mocks = vi.hoisted(() => ({
   providers: [] as PluginWebSearchProviderEntry[],
+  beforeListing: vi.fn<() => Promise<void>>(),
+  beforeDiscovery: vi.fn<() => Promise<void>>(),
   beforeImport: vi.fn<() => Promise<void>>(),
 }));
 // mock-isolation: Fix the admitted requester without querying a live identity database.
@@ -26,6 +28,11 @@ vi.mock("../../plugins/plugin-registry-contributions.js", () => ({
 // mock-isolation: Fixed providers keep installed plugin discovery out of authority checks.
 vi.mock("../../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: () => mocks.providers,
+  resolvePluginWebSearchProvidersAsync: async ({ providerId }: { providerId?: string }) => {
+    // Status lists all providers before webSearch.test discovers the selected one.
+    await (providerId ? mocks.beforeDiscovery() : mocks.beforeListing());
+    return mocks.providers;
+  },
 }));
 vi.mock("openclaw/plugin-sdk/lazy-runtime", () => ({
   createLazyRuntimeModule: (importer: () => Promise<unknown>) => async () => {
@@ -46,6 +53,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.beforeListing.mockResolvedValue(undefined);
+  mocks.beforeDiscovery.mockResolvedValue(undefined);
   mocks.beforeImport.mockResolvedValue(undefined);
   config = {
     tools: { web: { search: { provider: "parallel", cacheTtlMinutes: 0 } } },
@@ -57,7 +66,48 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it.each(["none", "client", "config"] as const)(
+  "checks read authority after async search status listing with %s revocation",
+  async (loss) => {
+    const boundary = holdAsyncBoundary();
+    mocks.beforeListing.mockImplementationOnce(() => boundary.wait());
+    const options = {
+      req: { type: "req", id: "search-status", method: "webSearch.status" },
+      params: {},
+      client: { connect: { scopes: ["operator.read"] } },
+      context: { getRuntimeConfig: () => config },
+      respond: vi.fn(),
+    } as unknown as GatewayRequestHandlerOptions;
+    const pending = webSearchHandlers["webSearch.status"]!(options);
+    await boundary.settle(Promise.resolve(pending), () => {
+      expect(options.respond).not.toHaveBeenCalled();
+      if (loss === "client") {
+        options.client!.invalidated = true;
+      } else if (loss === "config") {
+        config = { tools: { web: { search: { enabled: false } } } };
+      }
+    });
+    const succeeded = loss === "none";
+    expect(options.respond).toHaveBeenCalledExactlyOnceWith(
+      succeeded,
+      succeeded
+        ? expect.objectContaining({
+            route: expect.objectContaining({
+              kind: "managed",
+              provider: "parallel",
+              testable: true,
+            }),
+          })
+        : undefined,
+      succeeded ? undefined : expect.objectContaining({ code: "UNAVAILABLE" }),
+    );
+    expect(mocks.beforeDiscovery).not.toHaveBeenCalled();
+  },
+);
+
 it.each([
+  ["discovery", "client"],
+  ["discovery", "config"],
   ["lazy import", "client"],
   ["redirect", "config"],
   ["redirect", "none"],
@@ -68,7 +118,9 @@ it.each([
       results: [{ title: "Source", url: "https://example.com", excerpts: ["text"] }],
     }),
   );
-  if (stage === "lazy import") {
+  if (stage === "discovery") {
+    mocks.beforeDiscovery.mockImplementationOnce(() => boundary.wait());
+  } else if (stage === "lazy import") {
     mocks.beforeImport.mockImplementationOnce(() => boundary.wait());
   } else {
     fetch.mockImplementationOnce(async () => {
@@ -96,7 +148,7 @@ it.each([
     }
   });
   const succeeded = loss === "none";
-  expect(fetch).toHaveBeenCalledTimes(stage === "lazy import" ? 0 : succeeded ? 2 : 1);
+  expect(fetch).toHaveBeenCalledTimes(stage !== "redirect" ? 0 : succeeded ? 2 : 1);
   expect(options.respond).toHaveBeenCalledWith(
     succeeded,
     succeeded ? expect.objectContaining({ status: "ok", provider: "parallel" }) : undefined,

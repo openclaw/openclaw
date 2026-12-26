@@ -7,7 +7,11 @@ import { createEmptyPluginRegistry } from "./registry-empty.js";
 import type { PluginRecord, PluginRegistry } from "./registry.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationRegistryScope } from "./runtime/generation-state.js";
-import { setPluginRuntimeLoadContext } from "./runtime/load-context.js";
+import {
+  getPluginRuntimeLoadContext,
+  setPluginRuntimeLoadContext,
+} from "./runtime/load-context.js";
+import { createPluginToolInspection } from "./tool-inspection-state.js";
 import type { WebProviderRuntimeResolution } from "./web-provider-runtime-shared.js";
 
 const mocks = vi.hoisted(() => ({
@@ -201,6 +205,45 @@ describe("web-provider-runtime-shared", () => {
       expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
     },
   );
+
+  it("discards supplemental providers when their inspection is released during discovery", async () => {
+    const registry = createEmptyPluginRegistry();
+    const config = commitGeneration(registry, { brave: true });
+    const env = getPluginRuntimeLoadContext(registry)!.env;
+    const release = vi.fn(async () => {});
+    const inspection = createPluginToolInspection({ registry, release }, new Map());
+    const loaded = Promise.withResolvers<PluginRegistry>();
+    const extra = createEmptyPluginRegistry();
+    extra.webSearchProviders.push(searchEntry("brave"));
+    mocks.loadOpenClawPluginsAsync.mockReturnValueOnce(loaded.promise);
+    const mapRegistryProviders = vi.fn(listEntries);
+    const pending = withPluginRuntimeGenerationRegistryScope(registry, () =>
+      resolvePluginWebProvidersAsync({ config, env }, resolution({ mapRegistryProviders })),
+    );
+
+    expect(mocks.loadOpenClawPluginsAsync).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ onlyPluginIds: ["brave"], activate: false, cache: true }),
+    );
+    await inspection.release();
+    loaded.resolve(extra);
+    await expect(pending).rejects.toThrow("Plugin tool inspection has been released");
+    expect(release).toHaveBeenCalledOnce();
+    expect(mapRegistryProviders).not.toHaveBeenCalled();
+  });
+
+  it("skips setup preparation for async discovery pinned to the turn's generation", async () => {
+    const registry = createEmptyPluginRegistry();
+    registry.webSearchProviders.push(searchEntry("brave"));
+    const providers = resolution({ mapRegistryProviders: listEntries });
+    const activation = vi.spyOn(providers, "resolveBundledResolutionConfig");
+    const result = await withPluginRuntimeGenerationRegistryScope(registry, () =>
+      resolvePluginWebProvidersAsync({ config: { acp: { enabled: true } } }, providers),
+    );
+
+    expect(result).toEqual(["brave:brave"]);
+    expect(activation).not.toHaveBeenCalled();
+    expect(mocks.loadOpenClawPluginsAsync).not.toHaveBeenCalled();
+  });
 
   it.each<[string, PluginRecord[], { plugins?: { allow?: string[] } }]>([
     ["loaded", [pluginRecord("brave", "loaded")], {}],

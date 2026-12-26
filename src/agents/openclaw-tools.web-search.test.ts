@@ -23,12 +23,14 @@ import {
 
 // mock-isolation: Exercise real assembly without loading external plugins or credentials.
 vi.mock("./openclaw-plugin-tools.js", () => ({ resolveOpenClawPluginToolsForOptions: () => [] }));
-const { resolveProviders } = vi.hoisted(() => ({
-  resolveProviders: vi.fn<() => ReturnType<typeof createWebSearchTestProvider>[]>(() => []),
-}));
+const { resolveProviders, resolveProvidersAsync } = vi.hoisted(() => {
+  const sync = vi.fn<() => ReturnType<typeof createWebSearchTestProvider>[]>(() => []);
+  return { resolveProviders: sync, resolveProvidersAsync: vi.fn(async () => sync()) };
+});
 // mock-isolation: Only fixture providers participate in tool availability, not host credentials.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: resolveProviders,
+  resolvePluginWebSearchProvidersAsync: resolveProvidersAsync,
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -61,6 +63,7 @@ async function expectSearch(
 }
 beforeEach(() => {
   resolveProviders.mockReset().mockReturnValue([]);
+  resolveProvidersAsync.mockReset();
   vi.spyOn(authStore, "ensureAuthProfileStoreWithoutExternalProfilesAsync").mockImplementation(
     async (agentDir) =>
       getRuntimeAuthProfileStoreSnapshotCore(agentDir) ?? { version: 1, profiles: {} },
@@ -110,51 +113,71 @@ it.each([
   },
 );
 
-it("carries invocation authority through assembled search preparation", async () => {
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const effect = vi.fn();
-  let allowed = true;
-  const assertInvocationCurrent = () => {
-    if (!allowed) {
-      throw new Error("Search invocation retired");
-    }
-  };
-  resolveProviders.mockReturnValue([
-    createWebSearchTestProvider({
-      pluginId: "test-search",
-      id: "test-search",
-      requiresCredential: false,
-      credentialPath: "plugins.entries.test-search.config.apiKey",
-      createTool: () => ({
-        description: "Fixture search",
-        parameters: {},
-        async execute(_args, context?: WebSearchProviderToolExecutionContext) {
+it.each(["discovery", "execution"] as const)(
+  "stops an assembled search retired during provider %s",
+  async (stage) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const effect = vi.fn();
+    let allowed = true;
+    const assertInvocationCurrent = () => {
+      if (!allowed) {
+        throw new Error("Search invocation retired");
+      }
+    };
+    const createTool = vi.fn(() => ({
+      description: "Fixture search",
+      parameters: {},
+      async execute(_args: unknown, context?: WebSearchProviderToolExecutionContext) {
+        if (stage === "execution") {
           entered.resolve();
           await release.promise;
-          context?.assertCurrent?.();
-          effect();
-          return { results: [] };
-        },
+        }
+        context?.assertCurrent?.();
+        effect();
+        return { results: [] };
+      },
+    }));
+    const providers = [
+      createWebSearchTestProvider({
+        pluginId: "test-search",
+        id: "test-search",
+        requiresCredential: false,
+        credentialPath: "plugins.entries.test-search.config.apiKey",
+        createTool,
       }),
-    }),
-  ]);
-  const tools = await createOpenClawToolsAsync({
-    config: { tools: { web: { search: { provider: "test-search" } } } },
-    assertInvocationCurrent,
-    disableMessageTool: true,
-    disablePluginTools: true,
-    wrapBeforeToolCallHook: false,
-  });
-  const search = tools.find((tool) => tool.name === "web_search");
-  expect(search).toBeDefined();
-  const pending = search!.execute("retired-search", { query: "synthetic query" });
-  await entered.promise;
-  allowed = false;
-  release.resolve();
-  await expect(pending).rejects.toThrow("Search invocation retired");
-  expect(effect).not.toHaveBeenCalled();
-});
+    ];
+    resolveProviders.mockReturnValue(providers);
+    const tools = await createOpenClawToolsAsync({
+      config: { tools: { web: { search: { provider: "test-search" } } } },
+      assertInvocationCurrent,
+      disableMessageTool: true,
+      disablePluginTools: true,
+      wrapBeforeToolCallHook: false,
+    });
+    const search = tools.find((tool) => tool.name === "web_search");
+    expect(search).toBeDefined();
+    createTool.mockClear();
+    if (stage === "discovery") {
+      resolveProviders.mockImplementation(() => {
+        throw new Error("Search execution used synchronous discovery");
+      });
+      resolveProvidersAsync.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        return providers;
+      });
+    }
+    const pending = search!.execute("retired-search", { query: "synthetic query" });
+    // Surface an early failure or completion instead of waiting for a gate it never reached.
+    await expect(Promise.race([entered.promise, pending])).resolves.toBeUndefined();
+    allowed = false;
+    release.resolve();
+    await expect(pending).rejects.toThrow("Search invocation retired");
+    expect(createTool).toHaveBeenCalledTimes(stage === "discovery" ? 0 : 1);
+    expect(effect).not.toHaveBeenCalled();
+  },
+);
 
 it.each([
   ["unconfigured", undefined, false, false],
