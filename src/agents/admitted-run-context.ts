@@ -18,7 +18,6 @@ import {
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readScheduledRequesterAccess } from "../cron/execution-context-registry.js";
 import { snapshotTunnelPrincipal } from "../gateway/openclaw-id/tunnel-principal.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "../gateway/operator-run-recovery-source.codec.js";
 import {
@@ -46,6 +45,7 @@ import {
   isOperatorAccessProgramAllowed,
   type OperatorAccessProgramPolicy,
 } from "./operator-access-program.js";
+import { readScheduledRunAccessPolicy } from "./scheduled-run-access-policy.js";
 import { resolveSenderPermissionCeiling } from "./session-permission-mode.js";
 
 type OperatorModelSelection = ModelRef & {
@@ -337,7 +337,7 @@ export function readRunAccessProgramPolicy(
 ): OperatorAccessProgramPolicy | undefined {
   return (
     readRunOperatorAuthority(params) ??
-    readScheduledRequesterAccess(params.admittedRunContext ?? params.preparedRunAdmission)
+    readScheduledRunAccessPolicy(params.admittedRunContext ?? params.preparedRunAdmission)
   );
 }
 

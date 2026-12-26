@@ -38,7 +38,10 @@ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
-import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
+import {
+  resolveScheduledRunMemoryReceipt,
+  resolveScheduledRunOwner,
+} from "../execution-context-registry.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
@@ -197,8 +200,6 @@ export function createCronPromptExecutor(
       executionSessionDelivery: deliveryContextFromSession(params.cronSession.sessionEntry),
       toolsAllow: params.agentPayload?.toolsAllow,
     });
-    const { result: scheduled } = scheduledExecution;
-    const senderIsOwner = scheduled.status === "ready" && scheduled.facts.authority.owner;
     const cronAdmission = prepareCronRunAdmission({
       storeAdmission: params.preRunSessionPersisted ? params.cronSession : undefined,
       scheduledExecution,
@@ -654,7 +655,7 @@ export function createCronPromptExecutor(
     });
     const completed = {
       runResult: fallbackResult.result,
-      senderIsOwner,
+      ...resolveScheduledRunOwner(scheduledExecution.result),
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,
       fallbackModel: fallbackResult.model,

@@ -1108,3 +1108,42 @@ export async function admitScheduledRequesterGrant(
     return undefined;
   }
 }
+
+export async function admitScheduledHostRequester(params: {
+  config: OpenClawConfig;
+  agentId: string | undefined;
+  requester: Parameters<typeof admitScheduledRequesterGrant>[2];
+  sandboxed?: boolean;
+  assertCurrent: () => void;
+}) {
+  const action = "run this automation";
+  if (!params.agentId) {
+    throw new OperatorRefusalError("agent-not-in-role", { action });
+  }
+  const admission = await admitScheduledRequesterGrant(
+    params.config,
+    params.agentId,
+    params.requester,
+  );
+  params.assertCurrent();
+  if (!admission) {
+    throw new OperatorRefusalError("requester-access-ended", { action });
+  }
+  const scopes = admission.ceiling?.scopes ?? ["operator.admin"];
+  if (!operatorScopeSatisfied("operator.write", scopes)) {
+    throw new OperatorRefusalError("role-denies", { action });
+  }
+  if (admission.sandboxRequired && !params.sandboxed) {
+    throw new OperatorRefusalError("automation-host-sandbox-required", { action });
+  }
+  const profileId =
+    admission.principal.kind === "profile" ? admission.principal.profileId : undefined;
+  const authority = createAdmittedRunOperatorAuthority({
+    profileId: profileId ?? GATEWAY_OWNER_PROFILE_ID,
+    canonicalIdentity: profileId ? { profileId } : null,
+    scopes,
+    grant: admission.grant,
+    gatewayAccessGrant: admission.gatewayAccessGrant,
+  });
+  return { ...admission, authority, scopes, profileId };
+}

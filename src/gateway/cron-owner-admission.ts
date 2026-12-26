@@ -10,8 +10,7 @@ import type { CronStoredJob } from "../cron/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
-import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
-import { admitScheduledRequesterGrant, assertProfileSignInRemains } from "./operator-admission.js";
+import { admitScheduledHostRequester, assertProfileSignInRemains } from "./operator-admission.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -31,7 +30,6 @@ export async function admitCronHostRun(params: {
   if (requester.kind === "unknown") {
     return undefined;
   }
-  const action = "run this automation";
   try {
     if (!context) {
       throw new Error("Automation host access requires its live Gateway.");
@@ -39,27 +37,16 @@ export async function admitCronHostRun(params: {
     assertCurrent();
     await assertCronOccurrenceHumanOwner(job);
     await assertCronOwnerSignIn(job, context);
-    const agentId = tryResolveCronJobEffectiveAgentId(job, context.cron.getDefaultAgentId());
-    if (!agentId) {
-      throw new OperatorRefusalError("agent-not-in-role", { action });
-    }
     const config = (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)();
-    const admission = await admitScheduledRequesterGrant(config, agentId, requester);
-    assertCurrent();
-    if (!admission) {
-      throw new OperatorRefusalError("requester-access-ended", { action });
-    }
-    const scopes = admission.ceiling?.scopes ?? ["operator.admin"];
-    if (!operatorScopeSatisfied("operator.write", scopes)) {
-      throw new OperatorRefusalError("role-denies", { action });
-    }
-    if (admission.sandboxRequired && !params.sandboxed) {
-      throw new OperatorRefusalError("automation-host-sandbox-required", { action });
-    }
-    const profileId =
-      admission.principal.kind === "profile" ? admission.principal.profileId : undefined;
-    noteActiveCronJobOperator(job.id, profileId);
-    return { ...admission, config, scopes, profileId };
+    const admission = await admitScheduledHostRequester({
+      config,
+      agentId: tryResolveCronJobEffectiveAgentId(job, context.cron.getDefaultAgentId()),
+      requester,
+      sandboxed: params.sandboxed,
+      assertCurrent,
+    });
+    noteActiveCronJobOperator(job.id, admission.profileId);
+    return { ...admission, config };
   } catch (error) {
     if (
       isOperatorAuthorityUnavailable(error) ||

@@ -1,4 +1,5 @@
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import { setScheduledRunAccessPolicy } from "../agents/scheduled-run-access-policy.js";
 import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { ScheduledMemoryParent } from "../plugins/memory-audience.js";
 import type {
@@ -14,9 +15,11 @@ export function bindScheduledExecutionContext(
   context: ScheduledExecutionContext,
 ): () => void {
   contextsByRun.set(run, context);
+  setScheduledRunAccessPolicy(run, context.requesterAccess);
   return () => {
     if (contextsByRun.get(run) === context) {
       contextsByRun.delete(run);
+      setScheduledRunAccessPolicy(run, undefined);
     }
   };
 }
@@ -155,6 +158,12 @@ export function resolveScheduledSenderBit(
   result: ScheduledExecutionContextResult,
 ): Readonly<{ senderIsOwner?: false }> | undefined {
   return result.status === "ready" ? senderBitOf(result.facts) : undefined;
+}
+
+export function resolveScheduledRunOwner(
+  result: ScheduledExecutionContextResult,
+): Readonly<{ senderIsOwner: boolean }> {
+  return { senderIsOwner: result.status === "ready" && result.facts.authority.owner };
 }
 
 export function readScheduledSenderBit(

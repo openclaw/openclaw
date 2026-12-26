@@ -1,4 +1,3 @@
-import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { runCronCommandJob } from "../cron/command-runner.js";
 import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence.js";
 import type { CronStoredJob } from "../cron/types.js";
@@ -23,17 +22,7 @@ export async function withCronHostProcess<T>(
   });
   const identity = {
     runId: `cron:${params.job.id}`,
-    ...(admission?.profileId
-      ? {
-          initiatingPersonalOperator: createAdmittedRunOperatorAuthority({
-            profileId: admission.profileId,
-            canonicalIdentity: { profileId: admission.profileId },
-            scopes: admission.scopes,
-            grant: admission.grant,
-            gatewayAccessGrant: admission.gatewayAccessGrant,
-          }),
-        }
-      : {}),
+    ...(admission?.profileId ? { initiatingPersonalOperator: admission.authority } : {}),
   };
   return await withExecRequestTurn({ identity, abortSignal: params.abortSignal }, async () => {
     const owners = captureExecRequestOwners(identity);
