@@ -103,6 +103,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
   const occupiedKeys = sharedState?.occupiedKeys ?? new Set<string>();
   let hasPostgresAgent = agentEngineInput() !== undefined;
   let inspectionFailed = false;
+  const heldKeys = new Set<string>();
   const inspect = async ({ target, databaseOptions }: (typeof targets)[number]) => {
     const operation = await runDoctorAgentDatabaseOperationAsync({
       agentId: target.agentId,
@@ -111,7 +112,13 @@ export async function repairReservedIncognitoSessionKeys(params: {
         await prepareArtifactPreservingSqliteRead(target.sqlitePath, signal);
         return withOpenClawAgentDatabaseReadOnly((database) => {
           hasPostgresAgent ||= isPostgresSqlConnection(database.db);
-          return collectOccupiedSessionKeys(database.db);
+          const held = executeSqliteQuerySync(
+            database.db,
+            getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+              .selectFrom("session_nodes")
+              .select("session_key"),
+          ).rows.map((row) => row.session_key);
+          return { held, keys: collectOccupiedSessionKeys(database.db) };
         }, databaseOptions);
       },
     });
@@ -123,18 +130,25 @@ export async function repairReservedIncognitoSessionKeys(params: {
     if (!operation.value.found) {
       return undefined;
     }
-    for (const key of operation.value.value) {
+    for (const key of operation.value.value.keys) {
       occupiedKeys.add(key);
     }
     return operation.value.value;
   };
+  const holdKeys = (read: Awaited<ReturnType<typeof inspect>>) => {
+    for (const key of read?.held ?? []) {
+      heldKeys.add(key);
+    }
+  };
   for (const target of targets) {
-    await inspect(target);
+    holdKeys(await inspect(target));
   }
   let skippedFormer = false;
-  if (!isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS)) {
+  const isUpdate = isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS);
+  if (!isUpdate) {
     for (const target of listFormerAgentDatabaseTargets(params.cfg, params.env).map(withOptions)) {
-      const keys = await inspect(target);
+      const read = await inspect(target);
+      const keys = read?.keys;
       if (journalRenames.some((rename) => keys?.has(rename.from) && keys.has(rename.to))) {
         skippedFormer = true;
         note(
@@ -142,6 +156,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
           "Doctor warnings",
         );
       } else {
+        holdKeys(read);
         targets.push(target);
       }
     }
@@ -170,11 +185,24 @@ export async function repairReservedIncognitoSessionKeys(params: {
     occupiedKeys.add(rename.to);
   }
   const journalSources = new Set(journalRenames.map((rename) => rename.from));
-  const newRenames = planReservedIncognitoKeyRenames(
-    [...reservedKeys].filter((key) => !journalSources.has(key)).toSorted(),
-    occupiedKeys,
-  );
+  const unconfirmed = listUnconfirmedFormerDatabaseTargets(params.cfg, params.env);
+  const formerExcluded =
+    skippedFormer ||
+    unconfirmed.length > 0 ||
+    (isUpdate && listFormerAgentDatabaseTargets(params.cfg, params.env).length > 0);
+  const unplanned = [...reservedKeys].filter((key) => !journalSources.has(key));
+  const planned = formerExcluded ? unplanned.filter((key) => heldKeys.has(key)) : unplanned;
+  if (planned.length < unplanned.length) {
+    note(
+      "Kept reserved session keys that only a former agent database may hold, and the references to them.",
+      "Doctor warnings",
+    );
+  }
+  const newRenames = planReservedIncognitoKeyRenames(planned.toSorted(), occupiedKeys);
   const renames = [...journalRenames, ...newRenames];
+  if (renames.length === 0) {
+    return { found: pendingKeys.size, repaired: 0 };
+  }
   const renameMap = new Map(renames.map((item) => [item.from, item.to]));
   runOpenClawStateWriteTransaction(
     (database) => writeRepairJournal(database.db, renames),
@@ -225,23 +253,20 @@ export async function repairReservedIncognitoSessionKeys(params: {
       }
     }
   }
-  const isUpdate = isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS);
-  const unsettled = listUnconfirmedFormerDatabaseTargets(params.cfg, params.env).some(
-    ({ agentId, sqlitePath }) => {
-      if (isUpdate) {
-        return true;
-      }
-      try {
-        const read = withOpenClawAgentDatabaseReadOnly(
-          (database) => collectOccupiedSessionKeys(database.db),
-          { agentId, env: params.env, path: sqlitePath },
-        );
-        return read.found && renames.some((rename) => read.value.has(rename.from));
-      } catch {
-        return true;
-      }
-    },
-  );
+  const unsettled = unconfirmed.some(({ agentId, sqlitePath }) => {
+    if (isUpdate) {
+      return true;
+    }
+    try {
+      const read = withOpenClawAgentDatabaseReadOnly(
+        (database) => collectOccupiedSessionKeys(database.db),
+        { agentId, env: params.env, path: sqlitePath },
+      );
+      return read.found && renames.some((rename) => read.value.has(rename.from));
+    } catch {
+      return true;
+    }
+  });
   if (
     unsettled ||
     skippedFormer ||

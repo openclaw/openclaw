@@ -263,6 +263,11 @@ describe("doctor reserved incognito session key repair", () => {
         openAgentDatabase({ agentId, env, path: pathname }).db,
       )`SELECT session_key FROM session_nodes ORDER BY session_key`.all();
     expect(keysOf("scribe", former)).toEqual([{ session_key: oldKey }]);
+    expect(
+      sessionSqlFixture(
+        openAgentDatabase({ agentId: "main", env }).db,
+      )`SELECT parent_session_key FROM session_nodes WHERE session_key = ${childKey}`.get(),
+    ).toEqual({ parent_session_key: oldKey });
     expect(keysOf("main")).toContainEqual({
       session_key: "agent:main:dashboard:legacy-incognito-current",
     });

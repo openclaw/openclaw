@@ -523,7 +523,7 @@ export async function noteSessionTranscriptHealth(options?: {
       "Session titles",
     );
   }
-  noteRepair(reservedKeyReport.found, "Session SQLite", () =>
+  noteRepair(reservedKeyReport[params.shouldRepair ? "repaired" : "found"], "Session SQLite", () =>
     params.shouldRepair
       ? `- Renamed ${reservedKeyReport.repaired} durable session key(s) that collided with the reserved incognito namespace.`
       : `- Found ${reservedKeyReport.found} durable session key(s) that collide with the reserved incognito namespace. Run "openclaw doctor --fix" to rename them.`,
