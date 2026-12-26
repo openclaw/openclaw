@@ -12,10 +12,9 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
 import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
-import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
-import { logWhatsAppVerbose } from "../auto-reply/loggers.js";
+import { logWhatsAppVerbose, whatsappInboundLog } from "../auto-reply/loggers.js";
 import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-registry-warning.js";
 import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
@@ -91,7 +90,6 @@ type WhatsAppMessageDeliveryOptions = {
 
 export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessageDeliveryOptions) {
   const inboundLogger = getChildLogger({ module: "web-inbound" });
-  const inboundConsoleLog = createSubsystemLogger("gateway/channels/whatsapp").child("inbound");
   const sock = options.sock;
   const socketSession = options.socketSession;
   const groupMetadata = options.groupMetadata;
@@ -195,7 +193,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     onPendingWorkChanged: publishPendingWorkState,
     onError: (error) => {
       inboundLogger.error({ error: String(error) }, "failed handling inbound web message");
-      inboundConsoleLog.error(`Failed handling inbound web message: ${String(error)}`);
+      whatsappInboundLog.error(`Failed handling inbound web message: ${String(error)}`);
     },
   });
 
@@ -289,6 +287,19 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const readReceipt = buildReadReceiptTarget(inbound);
     const deliveryReadReceipt = inbound.access.isSelfChat ? undefined : readReceipt;
     if (context.skipStaleAppend === true) {
+      if (socketSession.hasSyncedHistory && !inbound.group) {
+        whatsappInboundLog.info(
+          inbound.messageTimestampMs === undefined
+            ? "Skipped WhatsApp DM without a valid timestamp"
+            : "Skipped WhatsApp DM outside the catch-up window",
+          {
+            messageId: inbound.id,
+            timestamp: inbound.messageTimestampMs,
+            receivedAt: context.receivedAt,
+            consoleMessage: false,
+          },
+        );
+      }
       await maybeMarkNonSelfChatReadReceipt(inbound, readReceipt);
       return "completed";
     }
@@ -550,7 +561,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
           { error: formattedError },
           "failed persisting durable WhatsApp inbound after retries; message dropped",
         );
-        inboundConsoleLog.error(
+        whatsappInboundLog.error(
           `Failed persisting durable WhatsApp inbound after retries; message dropped: ${formattedError}`,
         );
         continue;
@@ -589,7 +600,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
   const handleMessagesUpsertEvent = (upsert: { type?: string; messages?: Array<WAMessage> }) => {
     const task = handleMessagesUpsert(upsert).catch((err: unknown) => {
       inboundLogger.error({ error: String(err) }, "messages.upsert handler error");
-      inboundConsoleLog.error(`Messages upsert handler error: ${String(err)}`);
+      whatsappInboundLog.error(`Messages upsert handler error: ${String(err)}`);
     });
     pendingMessageHandlers.add(task);
     publishPendingWorkState();
