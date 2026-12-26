@@ -149,7 +149,7 @@ export function chunkByNewline(
 export function chunkByParagraph(
   text: string,
   limit: number,
-  opts?: { splitLongParagraphs?: boolean },
+  opts?: { splitLongParagraphs?: boolean; keepMarkdownListFences?: boolean },
 ): string[] {
   if (!text) {
     return [];
@@ -187,6 +187,15 @@ export function chunkByParagraph(
     normalized === paragraphNormalized && normalizationCodeRegions
       ? normalizationCodeRegions
       : findCodeRegions(normalized);
+  const listFenceRegions =
+    opts?.keepMarkdownListFences && /`{3}|~{3}/.test(normalized)
+      ? findMarkdownSplitSpans(normalized).fences.flatMap((fence) => {
+          const itemStart = fence.containers?.find(
+            (container) => container.itemStart !== undefined,
+          )?.itemStart;
+          return itemStart === undefined ? [] : [{ start: itemStart, end: fence.end }];
+        })
+      : [];
 
   const parts: string[] = [];
   const separators: string[] = [];
@@ -195,7 +204,7 @@ export function chunkByParagraph(
   for (const match of normalized.matchAll(re)) {
     const idx = match.index;
 
-    if (isInsideCode(idx, codeRegions)) {
+    if (isInsideCode(idx, codeRegions) || findFenceSpanAt(listFenceRegions, idx)) {
       continue;
     }
 
@@ -248,6 +257,7 @@ export function chunkMarkdownTextWithMode(text: string, limit: number, mode: Chu
   if (mode === "newline") {
     const paragraphChunks = chunkByParagraph(text, normalizedLimit, {
       splitLongParagraphs: false,
+      keepMarkdownListFences: true,
     });
     return paragraphChunks.flatMap((chunk) => chunkMarkdownText(chunk, normalizedLimit));
   }

@@ -299,19 +299,35 @@ describe("chunkMarkdownText", () => {
     expect(chunkMarkdownText(text, 34)).toEqual(expected);
   });
 
-  it("closes a detached list fence at the chunk boundary before the next step", () => {
-    const codeLine = "echo hello";
+  it.each([
+    ["", 361, "\n11. Next step after the list item.\n"],
+    ["  ", 306, "\n11. Next step after the list item.\n"],
+    ["\u00a0", 330, ""],
+    ["", 361, ""],
+  ])("closes a detached list fence (%j suffix, %s lines)", (suffix, lineCount, nextStep) => {
+    const codeLine = `echo hello${suffix}`;
+    const code = Array<string>(lineCount).fill(codeLine);
     const text =
       "10. First run this:\n\n    ```sh\n" +
-      `    ${codeLine}\n`.repeat(361) +
-      "11. Next step after the list item.\n";
+      code.map((line) => `    ${line}`).join("\n") +
+      nextStep;
     const chunks = chunkMarkdownText(text, 4_000);
 
     expect(chunks).toEqual([
       "10. First run this:\n",
-      `\`\`\`sh\n${`${codeLine}\n`.repeat(361)}\`\`\``,
-      "11. Next step after the list item.\n",
+      `\`\`\`sh\n${code.join("\n")}\n\`\`\``,
+      ...(nextStep ? [nextStep.slice(1)] : []),
     ]);
+    expectFencesBalanced(chunks, 4_000);
+  });
+
+  it("keeps dedented prose and a later fenced block outside a detached list fence", () => {
+    const prose = "After the list.";
+    const tail = `${prose}\n\n\`\`\`\nother code\n\`\`\``;
+    const text = `- Run:\n  \`\`\`sh\n  ${"x".repeat(4_100)}\n${tail}`;
+    const chunks = chunkMarkdownText(text, 4_000);
+
+    expect(chunks.at(-1)).toContain(`\n\`\`\`\n${tail}`);
     expectFencesBalanced(chunks, 4_000);
   });
 
@@ -430,15 +446,15 @@ describe("chunkMarkdownTextWithMode", () => {
     ]);
   });
 
-  it("keeps a fence in a list item valid when newline mode splits a long paragraph", () => {
-    const text = "- Run:\n    ```sh\n    echo one\n\n    echo two\n    ```\n- Done\n\nBye";
-    expect(chunkMarkdownTextWithMode(text, 34, "newline")).toEqual([
-      "- Run:",
-      "```sh\necho one\n\necho two\n```",
-      "- Done",
-      "Bye",
-    ]);
-  });
+  it.each(["\n", "\n\n"])(
+    "keeps a list fence across a %j separator in newline mode",
+    (separator) => {
+      const text = `10. Run:${separator}    \`\`\`sh\n    echo one\n\n    echo two\n    \`\`\`\n11. Done\n\nBye`;
+      const [step, ...rest] = chunkMarkdownTextWithMode(text, 34, "newline");
+      expect(step?.trimEnd()).toBe("10. Run:");
+      expect(rest).toEqual(["```sh\necho one\n\necho two\n```", "11. Done", "Bye"]);
+    },
+  );
 
   it("keeps an astral character whole when a positive hard limit starts on its pair", () => {
     expect(chunkMarkdownTextWithMode("A😀B", 1, "length")).toEqual(["A", "😀", "B"]);

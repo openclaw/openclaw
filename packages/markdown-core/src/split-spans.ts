@@ -32,7 +32,6 @@ const FENCE_OPENING_RE = /^(`{3,}|~{3,}).*/;
 const FENCE_CLOSING_RE = /^(`{3,}|~{3,})\s*$/;
 const TOP_LEVEL_INDENT_RE = /^ {0,3}$/;
 const NEXT_FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/m;
-const NEXT_LINE_HAS_TEXT_RE = /^[^\S\n]*\n[^\S\n]*\S/;
 const JOINS_PRECEDING_PARAGRAPH_RE =
   /^((?: {0,3}> ?)*) {0,3}(?:(?!1[.)])\d+[.)](?=\s|$)|[-=]+\s*$)/;
 
@@ -145,6 +144,9 @@ function readNestedFence(
   ) {
     return undefined;
   }
+  const trailingCodeSpace = endsWithContainer
+    ? (markdown.slice(contentEnd).match(/^[^\r\n]*/)?.[0].length ?? 0)
+    : 0;
   const indent = blankMarkers(line.containers) + " ".repeat(line.ownIndent);
   // Moved out of a list, code keeps the indent of its fence if one of its lines
   // would close the fence without it.
@@ -160,7 +162,7 @@ function readNestedFence(
   }
   return {
     start: line.start,
-    end: contentEnd,
+    end: contentEnd + trailingCodeSpace,
     openLine: indent + opening,
     marker,
     indent,
@@ -172,13 +174,18 @@ function readNestedFence(
 
 /**
  * Replies often leave the list's indent out for the closing line, or for the code too.
- * The line scan still pairs that line with its fence. If the scan leaves a fence open,
- * it counts here only when the text goes on right after the list item.
+ * The line scan still pairs that line with its fence when the rest of the
+ * fences balance or no content comes between the list and the closer.
  */
 function closesOutsideList(rest: string, marker: string, allFencesClose: boolean): boolean {
-  const [, nextMarker = "", info = ""] = NEXT_FENCE_LINE_RE.exec(rest) ?? [];
-  const isClosingLine = nextMarker.startsWith(marker) && !info.trim();
-  return isClosingLine && (allFencesClose || NEXT_LINE_HAS_TEXT_RE.test(rest));
+  const match = NEXT_FENCE_LINE_RE.exec(rest);
+  const [, nextMarker = "", info = ""] = match ?? [];
+  return (
+    match !== null &&
+    nextMarker.startsWith(marker) &&
+    !info.trim() &&
+    (allFencesClose || !rest.slice(0, match.index).trim())
+  );
 }
 
 export function continueMarkdownFence(
@@ -223,9 +230,6 @@ export function findListContinuationEdits(
     openItems.map((item) => [markdown.indexOf("\n", item.end) + 1, item]),
   );
   for (const [nextLine, item] of itemByNextLine) {
-    if (nextLine <= start) {
-      continue;
-    }
     const fence = findFenceSpanAt(fences, item.end - 1);
     const closeFence = resolveOpenFenceEnd(fence, start);
     if (fence && closeFence !== undefined && fence.end > start) {
@@ -237,7 +241,7 @@ export function findListContinuationEdits(
       });
       continue;
     }
-    if (nextLine >= end) {
+    if (nextLine <= start || nextLine >= end) {
       continue;
     }
     const edit = edits.find((candidate) => candidate.start === nextLine) ?? {
