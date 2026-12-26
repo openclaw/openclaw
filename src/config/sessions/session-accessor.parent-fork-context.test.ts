@@ -437,16 +437,17 @@ it.each([
 });
 
 it.each([
-  { name: "shortens a thread with 17 MiB of recent text", size: 17 * 1024 * 1024, short: true },
-  { name: "copies the whole chat above 64 MiB", size: 65 * 1024 * 1024, short: false },
-  { name: "copies the whole chat above 100,000 rows", size: 1, count: 100_000, short: false },
-])("$name", async ({ size, count = 1, short }) => {
-  const recentRow = { type: "custom", customType: "note", data: { text: "x".repeat(size) } };
+  { name: "shortens a thread with 17 MiB of recent text", mebibytes: 17, short: true },
+  { name: "copies the whole chat above 32 MiB", mebibytes: 33, short: false },
+])("$name", async ({ mebibytes, short }) => {
+  const text = "x".repeat(mebibytes * 1024 * 1024);
   const older = { type: "message", message: { role: "user", content: "older" } };
-  const { full, recent } = await fork([older], [], true, Array<Row>(count).fill(recentRow));
+  const { full, recent } = await fork([older], [], true, [
+    { type: "custom", customType: "note", data: { text } },
+  ]);
   expect(full.some((entry) => entry.id === "e1")).toBe(true);
   expect(recent.some((entry) => entry.id === "e1")).toBe(!short);
-  expect(recent.filter((entry) => entry.type === "custom")).toHaveLength(count);
+  expect(recent.filter((entry) => entry.type === "custom")).toHaveLength(1);
 });
 
 it("copies a chat that was never compacted exactly as before", async () => {

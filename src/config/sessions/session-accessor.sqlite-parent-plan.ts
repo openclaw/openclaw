@@ -23,10 +23,7 @@ import { transcriptEventJsonSql } from "./transcript-payload.js";
 import { relinkSelectedTranscriptEntry } from "./transcript-tree.js";
 
 const MAX_CONTEXT_FORK_BYTES = 16 * 1024 * 1024;
-const THREAD_FORK_LIMITS = {
-  maxMaterializedBytes: 64 * 1024 * 1024,
-  maxMaterializedRows: 100_000,
-};
+const MAX_THREAD_FORK_BYTES = 32 * 1024 * 1024;
 const sourceSeq = Symbol("parent-fork-source-seq");
 type PlannedRecord = Record<string, unknown> & { [sourceSeq]?: number };
 
@@ -166,9 +163,9 @@ export function readSqliteParentForkContextSource(
         carryCustomEntries: options.carryCustomEntries,
         forkFrom: options.forkFrom ?? "current",
         ignoreReadFence: true,
-        ...(options.carryCustomEntries
-          ? THREAD_FORK_LIMITS
-          : { maxMaterializedBytes: MAX_CONTEXT_FORK_BYTES }),
+        maxMaterializedBytes: options.carryCustomEntries
+          ? MAX_THREAD_FORK_BYTES
+          : MAX_CONTEXT_FORK_BYTES,
       },
       true,
     );
