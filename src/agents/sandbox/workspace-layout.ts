@@ -16,6 +16,7 @@ import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
+import type { SandboxContainerEngineTarget } from "./container-engine.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import {
@@ -448,7 +449,18 @@ export function createSharedSandboxWorkspacePruneAdmission(params: {
   assertCurrent: () => void;
   signal?: AbortSignal;
 }) {
-  return async (runtime: SharedWorkspaceRuntime) => {
+  return async (
+    runtime: SharedWorkspaceRuntime,
+    selectedBrowserTarget?: SandboxContainerEngineTarget,
+  ) => {
+    if (
+      selectedBrowserTarget &&
+      (await inspectSharedSandboxWorkspaceRepair(params.config)).length
+    ) {
+      throw new Error(
+        "The original browser engine is unverified while workspace preparation is pending",
+      );
+    }
     const inventory = createSharedWorkspaceMigrationInventory();
     let runtimeId: string | undefined;
     const cfg = resolveSandboxConfigForAgent(
@@ -461,7 +473,7 @@ export function createSharedSandboxWorkspacePruneAdmission(params: {
           ...sharedWorkspaceRepair(cfg, rootDir),
           config: params.config,
           scopeKey: "shared",
-          pruneRuntime: runtime,
+          pruneRuntime: { ...runtime, selectedBrowserTarget },
           guard: params.guard,
           assertCurrent: params.assertCurrent,
           signal: params.signal,

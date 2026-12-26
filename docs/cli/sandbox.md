@@ -119,7 +119,10 @@ engine and container ID. Confirm the exact runtime to retire it, or use `--force
 to supply that confirmation. If it is absent, the command removes its stale registry
 entry. A changed identity still blocks cleanup. Bulk, agent, and session selectors
 can recreate verified legacy runtimes whose mounts are separate and show recovery
-commands for unresolved runtimes.
+commands for unresolved runtimes. Older browser entries lack an original engine
+record. Group recreation can remove a verified browser on the selected Docker
+engine after workspace preparation finishes. While preparation is pending, use
+the named browser recovery command.
 
 Discovery checks the configured sandbox backend and recorded runtime targets,
 including browser runtimes. An unavailable unrelated engine or legacy record does

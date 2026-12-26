@@ -1096,6 +1096,57 @@ it.each([
   expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
 
+it.each(["verified", "pending", "overlap", "owner"] as const)(
+  "recreates a legacy browser on the selected Docker engine only when ordinary cleanup is ready: %s",
+  async (scenario) => {
+    const privateWorkspace = path.join(root, "private-browser-workspace");
+    await fs.mkdir(privateWorkspace);
+    await fs.writeFile(path.join(privateWorkspace, "private.txt"), "browser workspace");
+    await updateBrowserRegistry({
+      containerName: "legacy-shared",
+      sessionKey: "agent:private:main",
+      workspaceDir: privateWorkspace,
+      image: "test-browser-image",
+      cdpPort: 9222,
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+    });
+    runtimeSessionKey = scenario === "owner" ? "agent:other:main" : "agent:private:main";
+    mounts[0]!.Source = scenario === "overlap" ? root : privateWorkspace;
+    if (scenario === "pending") {
+      config.agents!.defaults!.sandbox!.scope = "shared";
+    }
+    const remove = createDisjointLegacySandboxRecreation({
+      browser: true,
+      assertCurrent: owner.assertCurrent,
+    });
+    if (scenario !== "verified") {
+      await expect(remove("legacy-shared")).rejects.toThrow(
+        scenario === "pending" ? "workspace preparation is pending" : "Select its original engine",
+      );
+      expect(legacyExists).toBe(true);
+      expect((await readBrowserRegistry()).entries).toHaveLength(1);
+      return;
+    }
+    await remove("legacy-shared");
+    expect(legacyExists).toBe(false);
+    expect((await readBrowserRegistry()).entries).toEqual([]);
+    expect(vi.mocked(execContainer).mock.calls).toContainEqual([
+      expect.objectContaining({ id: "docker" }),
+      ["rm", "-f", legacyId],
+      expect.anything(),
+    ]);
+    config.agents!.defaults!.sandbox!.scope = "shared";
+    const prepared = await prepare();
+    await expect(
+      fs.lstat(path.join(prepared!.workspaceDir, "private-browser-workspace")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(path.join(privateWorkspace, "private.txt"), "utf8")).toBe(
+      "browser workspace",
+    );
+  },
+);
+
 it("retires an unmarked read-only root regardless of its historical scope name", async () => {
   mounts[0]!.RW = false;
   await registerLegacy("agent:former:main");
