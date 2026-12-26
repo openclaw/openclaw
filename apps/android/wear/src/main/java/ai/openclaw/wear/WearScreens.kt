@@ -787,7 +787,7 @@ private fun ThreadVoiceMode(
   val liveVoiceDescription = stringResource(R.string.talk)
   val liveClickLabel = stringResource(if (realtimeActive) R.string.stop_speaking else R.string.speak_to_agent)
   val visibleConversation = voice.realtimeTalk.conversation.takeLast(VISIBLE_REALTIME_ENTRY_COUNT)
-  val startFailure = voice.startFailureText
+  val startFailure = if (voice.hasStartFailure) voice.liveErrorLabel() else null
   val contentRevision = wearThreadContentRevision(visibleConversation, thinking)
   val latestAnchorIndex = wearThreadLatestAnchorIndex(visibleConversation.size, thinking)
   val followState =

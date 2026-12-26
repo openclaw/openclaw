@@ -104,6 +104,7 @@ class WearVoiceLayoutTest {
         conversation = List(6) { WearRealtimeTalkEntry("reply-$it", WearRealtimeTalkRole.ASSISTANT, "Earlier reply $it") },
       ),
       Scenario("phone-unavailable", status = WearRealtimeTalkStatus.ERROR, remoteError = RuntimeEnvironment.getApplication().getString(R.string.phone_unavailable)),
+      Scenario("start-error", status = WearRealtimeTalkStatus.ERROR, remoteError = "", label = R.string.real_time_audio_failed),
     )
 
   @Test
@@ -131,7 +132,7 @@ class WearVoiceLayoutTest {
         }
         val key = "en-192-1.0-thread-${failure.name}"
         capture(key)
-        val label = checkNotNull(failure.remoteError)
+        val label = failure.label?.let { app.getString(it) } ?: checkNotNull(failure.remoteError)
         val errors = textErrors(key, label)
         assertTrue(errors.joinToString("; "), errors.isEmpty())
         val feedback = compose.onNodeWithText(label).fetchSemanticsNode().boundsInRoot
@@ -422,7 +423,7 @@ class WearVoiceLayoutTest {
           assertEquals(resources.configuration.screenWidthDp, root.size.width)
           assertEquals(root.size.width, root.size.height)
           assertTrue(resources.configuration.isScreenRound)
-          val label = next.remoteError ?: next.label?.let { resources.getString(it) }
+          val label = next.label?.let { resources.getString(it) } ?: next.remoteError
           val status = label?.let { if (next.active) "$it · 0:00" else it }
           val texts =
             if (next.permissionRequired) {

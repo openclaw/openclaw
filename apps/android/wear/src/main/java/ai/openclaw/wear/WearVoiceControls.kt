@@ -102,8 +102,14 @@ internal data class WearVoiceState(
   val microphonePermissionRequired: Boolean,
   val microphoneSettingsRequired: Boolean,
 ) {
-  val startFailureText: String?
-    get() = realtimeTalk.statusText.takeIf { realtimeTalk.status == WearRealtimeTalkStatus.ERROR && realtimeTalk.attemptId != null && it.isNotBlank() }
+  val hasStartFailure: Boolean
+    get() = realtimeTalk.status == WearRealtimeTalkStatus.ERROR && realtimeTalk.attemptId != null
+}
+
+@Composable
+internal fun WearVoiceState.liveErrorLabel(): String {
+  if (hasStartFailure && realtimeTalk.statusText.isNotBlank()) return realtimeTalk.statusText
+  return stringResource(if (realtimePlaybackFailure == WearTalkAudioFailure.INTERRUPTED) R.string.live_interrupted else R.string.real_time_audio_failed)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -148,7 +154,6 @@ internal fun VoiceHomeMode(
       }
     }
   }
-  val audioError = if (voice.realtimePlaybackFailure == WearTalkAudioFailure.INTERRUPTED) R.string.live_interrupted else R.string.real_time_audio_failed
   val label =
     when (state) {
       RealtimeVoiceButtonState.IDLE -> null
@@ -156,7 +161,7 @@ internal fun VoiceHomeMode(
       RealtimeVoiceButtonState.LISTENING -> stringResource(R.string.listening)
       RealtimeVoiceButtonState.THINKING -> stringResource(R.string.thinking)
       RealtimeVoiceButtonState.SPEAKING -> stringResource(R.string.speaking)
-      RealtimeVoiceButtonState.ERROR -> voice.startFailureText ?: stringResource(audioError)
+      RealtimeVoiceButtonState.ERROR -> voice.liveErrorLabel()
     }
   val statusText =
     when {
