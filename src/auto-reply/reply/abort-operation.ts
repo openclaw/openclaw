@@ -428,6 +428,7 @@ export async function stopSubagentsForRequester(params: {
       requesterAgentId: controllerAgentId,
       killed: result.killed,
       labels: result.labels,
+      unaddedResults: result.unaddedResults,
     });
   }
   return {
