@@ -535,6 +535,11 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
             loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey })?.goal?.status,
           ).toBe("active");
           await expect.poll(describeGoal).toBe("waiting");
+          const { session } = await client.request<{ session: GatewaySessionRow }>(
+            "sessions.describe",
+            { key: scenario.sessionKey, agentId: "main" },
+          );
+          expect(session.goalWaitingChildren).toBe(1);
           if (scenario.gate === "dispatch") {
             await expect.poll(() => scenario.goalUpdates, { timeout: 5_000 }).toContain("waiting");
             scenario.goalUpdates.length = 0;

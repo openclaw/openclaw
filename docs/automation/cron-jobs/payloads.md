@@ -79,8 +79,8 @@ Jobs created from a Discord account can use `channel-edit` only after an authent
 
 A signed-in operator can ask the agent to schedule an `agentTurn` back into the same conversation with `sessionTarget: "session:<same session key>"`, or link a new `isolated` or `current` job to it. The job can then finish authorized work, such as merging that conversation's PR, without another message from you. It never exceeds your original scopes, tool limits, or sandbox.
 
-- Your access is checked again on each run. If it was revoked, the job is disabled and asks you to recreate it from a signed-in turn.
-- Rotating a shared Gateway token or password disables jobs created through it. Jobs created through [trusted-proxy authentication](/gateway/trusted-proxy-auth) are refused if you remove the user from `allowUsers`, change its identity scopes, or leave trusted-proxy mode.
+- Each run checks your access and disables the job if revoked; recreate it from a signed-in turn.
+- In token or password mode, changing the shared secret disables jobs created through it. After signing in with the new one, check and re-enable them. Jobs created through [trusted-proxy authentication](/gateway/trusted-proxy-auth) are refused if you remove the user from `allowUsers`, change its identity scopes, or leave trusted-proxy mode.
 - Changing what the job runs from an unauthenticated context removes this access. Renaming, pausing, and enabling keep it.
 - Jobs created by guests, scripts, or `cron.add` from the CLI, and jobs for another conversation, do not get this access. To bind an older job, see [Binding older jobs](/cli/cron#binding-older-jobs-to-their-conversation).
 - Resets keep the conversation link. Removing or archiving the conversation pauses the job.
@@ -181,9 +181,9 @@ openclaw automations create "*/15 * * * *" \
 
 On `automations edit`, `--command-env` replaces all stored overrides; repeat every variable to keep.
 
-Delivery sends stdout, or stderr if stdout is empty, or a labeled block if both are present. Output of only `NO_REPLY` posts nothing. Exit code `0` records `ok`; a non-zero exit, signal, or timeout records `error` and can trigger failure alerts.
+Delivery sends stdout, stderr if stdout is empty, or a labeled block for both. Stdout of only `NO_REPLY` posts nothing to chat, even on failure or with stderr. History keeps stderr, as do completion webhooks for successful runs. Exit code `0` records `ok`; a non-zero exit, signal, or timeout records `error` and can trigger failure alerts.
 
-On Linux, child processes left behind by the command are stopped after it exits (a service started with `setsid` keeps running). If the Gateway crashes mid-command, the command is not run again. Scheduled backups on Linux require the full Gateway install; see [Install the full OpenClaw Gateway on Linux](/platforms/linux#cli-and-ssh-alternative).
+On Linux, leftover child processes are stopped after the command exits (services started with `setsid` keep running). If the Gateway crashes mid-command, the command is not rerun. Scheduled Linux backups need the [full Gateway install](/platforms/linux#cli-and-ssh-alternative).
 
 ### Script payloads
 
@@ -250,11 +250,11 @@ Automations created in Codex can keep the app access of the thread that created 
   <Accordion title="Main session vs current vs isolated vs custom">
     **Main session** jobs use the owning agent’s main session and its context. They do not delay daily or idle resets. Agent turns can announce to a chat, including the owner's DM; system-event and script jobs cannot. Webhook delivery works for all.
 
-    **Current-session** jobs run in their own `cron:<jobId>` session but can read recent messages from the creating conversation. They use its memory, workspace, working directory, and required sandbox. Model and credentials follow the scheduled agent. A removed or archived conversation, or a missing worktree, pauses the job. Resetting the conversation during a run ends the run.
+    **Current-session** jobs run in their own `cron:<jobId>` session but can read recent messages from the creating conversation. They use its memory, workspace, working directory, and required sandbox. Model and credentials follow the scheduled agent. A removed or archived conversation pauses the job. A removed worktree is [restored](/concepts/managed-worktrees#restore-a-removed-workspace) before the agent runs; if it cannot be, the run fails. Resetting the conversation during a run ends the run.
 
     **Isolated** jobs run a fresh agent turn each time.
 
-    **Custom sessions** (`session:xxx`) retain context and wait for active work. [Web chat messages wait](/concepts/queue-steering) during scheduled turns. Jobs reuse the saved workspace and worktree; a missing worktree stops the run. New sessions start in the agent workspace. Use `delivery: { mode: "none" }` for quiet work.
+    **Custom sessions** (`session:xxx`) retain context and wait for active work. [Web chat messages wait](/concepts/queue-steering) during scheduled turns. Jobs reuse the saved workspace and worktree; a removed worktree is restored the same way. New sessions start in the agent workspace. Use `delivery: { mode: "none" }` for quiet work.
 
     To return to the current conversation later (for example, to recheck CI), add a one-shot `at` job with `payload: { kind: "agentTurn", message: "Instructions for your next turn" }` and `sessionTarget: "session:<your session key from Runtime>"`.
 

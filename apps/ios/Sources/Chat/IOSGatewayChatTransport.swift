@@ -6,7 +6,7 @@ import OpenClawProtocol
 import OSLog
 
 struct IOSGatewayChatTransport: OpenClawChatGatewayTransport, OpenClawChatGoalTransport, OpenClawChildStopTransport,
-OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
+OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     func prepareChildStop(_ target: OpenClawChildStopTarget) async -> OpenClawChildStopAction? {
         guard let route = await self.currentSessionMutationRoute(),
               let scopes = await self.gateway.currentOperatorScopes(ifCurrentRoute: route),
@@ -19,24 +19,13 @@ OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
     }
 
     func prepareComposerReplacement(_ row: OpenClawChatSessionEntry) async -> OpenClawComposerReplacementAccess {
-        let none = OpenClawComposerReplacementAccess(canUnarchive: false, restore: nil)
         guard let route = await self.currentSessionMutationRoute(),
               let scopes = await self.gateway.currentOperatorScopes(ifCurrentRoute: route)
-        else { return none }
+        else { return OpenClawComposerReplacementAccess(canUnarchive: false) }
         let patchAdvertised = await self.gateway.supportsServerMethod("sessions.patch", ifCurrentRoute: route) == true
-        let canUnarchive = row.isArchived && patchAdvertised &&
-            OpenClawComposerReplacementAccess.allowsUnarchive(row, scopes: scopes)
-        guard let target = OpenClawWorktreeRestoreTarget(row),
-              target.allows(scopes: scopes),
-              await self.gateway.supportsServerMethod(
-                  OpenClawWorktreeRestoreTarget.method,
-                  ifCurrentRoute: route) == true
-        else { return OpenClawComposerReplacementAccess(canUnarchive: canUnarchive, restore: nil) }
         return OpenClawComposerReplacementAccess(
-            canUnarchive: canUnarchive,
-            restore: OpenClawWorktreeRestoreAction(target: target) {
-                try await self.requestSessionMutation(target.request, ifCurrentRoute: route)
-            })
+            canUnarchive: row.isArchived && patchAdvertised &&
+                OpenClawComposerReplacementAccess.allowsUnarchive(row, scopes: scopes))
     }
 
     func canReadPullRequest(url: String) async -> Bool {

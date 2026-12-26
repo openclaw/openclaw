@@ -16,6 +16,7 @@ import {
   resolveLegacyGatewayProfileUnit,
 } from "./constants.js";
 import { formatLine, writeFormattedLines } from "./output.js";
+import { mergeGatewayServiceEnv } from "./service-env-merge.js";
 import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
 import {
   hasEnvironmentFileSource,
@@ -725,6 +726,15 @@ export async function uninstallSystemdService({
       ? fragmentPath
       : (legacy?.unitPath ??
         (installed?.unitName === unitName ? installed.unitPath : resolveSystemdUnitPath(env)));
+  const command =
+    installed && isNodeSystemdEnvironment(env)
+      ? await readSystemdServiceExecStart(env, { systemdReadTarget: installed }).catch(
+          (error: unknown) => {
+            assertServiceInspectionFallbackAllowed(error);
+            return null;
+          },
+        )
+      : null;
   await disableSystemdUserUnitForRemoval(env, unitName);
 
   let removed = false;
@@ -738,9 +748,13 @@ export async function uninstallSystemdService({
   }
   await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
   await removeNodeSystemdManagedEnvironmentKeys(env);
+  if (command) {
+    await removeNodeSystemdManagedEnvironmentKeys(mergeGatewayServiceEnv(env, command));
+  }
   if (removed) {
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     await reloadSystemdUserManager(env);
+    await execSystemctlUser(env, ["reset-failed", unitName]);
   } else {
     warn(`Systemd service not found at ${unitPath}. Other services were left unchanged.`);
   }

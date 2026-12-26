@@ -369,7 +369,11 @@ function UserFooterActions(props: { frame: MessageGroupFrame }) {
         </Show>
         <MessageActions
           details={frame().footerActionDetails}
-          options={messageReactionOptions(frame().group, options())}
+          options={{
+            ...messageReactionOptions(frame().group, options()),
+            sessionKey: options().sessionKey,
+            agentId: options().agentId,
+          }}
           actionOwner={() => owner}
           messageKey={frame().footerActionMessageKey}
         />

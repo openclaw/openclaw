@@ -1,5 +1,6 @@
 import { resolveOpenAIResponsesPromptCacheLifetimeMs } from "@openclaw/ai/transports";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { isAnthropicFamilyCacheTtlEligible } from "../../llm/providers/stream-wrappers/anthropic-family-cache-semantics.js";
 import type { Model } from "../../llm/types.js";
@@ -73,7 +74,7 @@ export function readObservedPromptCacheTtlMs(
     if (entry.type === "compaction" || entry.type === "reset" || entry.type === "model_change") {
       return undefined;
     }
-    if (entry.type !== "message" || entry.message.role !== "assistant") {
+    if (entry.type !== "message" || !isModelReply(entry.message)) {
       continue;
     }
     const observed = observeReplyCacheTtl(entry.message, route);
@@ -82,6 +83,13 @@ export function readObservedPromptCacheTtlMs(
     }
   }
   return undefined;
+}
+
+/** OpenClaw's own rows, such as the copy of a message-tool reply, never touched a provider's cache. */
+function isModelReply(
+  message: AgentMessage,
+): message is Extract<AgentMessage, { role: "assistant" }> {
+  return message.role === "assistant" && !isTranscriptArtifactProvider(message.provider);
 }
 
 /** A reply's written cache tier; 5m wins over 1h, another route ends the search. */
@@ -161,7 +169,7 @@ export function resolveReplayCacheLifetimeMs(params: {
     if (message.role === "compactionSummary") {
       break;
     }
-    if (message.role !== "assistant") {
+    if (!isModelReply(message)) {
       continue;
     }
     const observed = observeReplyCacheTtl(message, params.route);
