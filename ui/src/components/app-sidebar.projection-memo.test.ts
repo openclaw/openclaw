@@ -1050,6 +1050,49 @@ describe("sidebar projection memo", () => {
     await vi.waitFor(() => expect(shown()).toHaveLength(20));
   });
 
+  it("does not load more after showing less in a reopened snapshot group", async () => {
+    const rows = Array.from({ length: 20 }, (_, index) =>
+      session(`alpha-${index}`, { category: "Alpha" }),
+    );
+    const { sidebar, sessions } = await mount(rows);
+    const result = sessions.sessions.state.result!;
+    sessions.publishList({ result: { ...result, hasMore: true, nextOffset: 20 } });
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const navigation = sidebar.getSessionNavigationState();
+    vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+    owner.restoreSidebarSnapshot({
+      ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
+      mode: "chip",
+      grouping: "category",
+      sections: [
+        {
+          id: "category:Alpha",
+          category: "Alpha",
+          rows: snapshotSessions(rows.map((row) => navigation.toSidebarSession(row))),
+          totalRowCount: 20,
+          visibleRowCount: 0,
+          visibleLimit: 30,
+          collapsedVisibleRowCount: 15,
+          renderHeader: true,
+        },
+      ],
+    });
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    const showLess = await vi.waitFor(() => {
+      const button = sidebar.querySelector<HTMLButtonElement>(
+        '[data-session-section="category:Alpha"] .sidebar-session-pagination__button',
+      );
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    const loadMore = vi.spyOn(owner, "loadMoreSidebarSessions");
+    showLess.click();
+    owner.releaseSidebarSnapshot();
+    expect(owner.sidebarSnapshot).toBeNull();
+    expect(loadMore).not.toHaveBeenCalled();
+  });
+
   it("reuses a held roster without enumerating it for each navigation read", async () => {
     const first = session("first");
     const { sidebar } = await mount([first]);

@@ -140,8 +140,8 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const savedGrouping = snapshot.grouping;
     const requestedSections = new Set(
       snapshot.mode === "chip" && savedGrouping
-        ? snapshot.sections
-            .filter(({ id, visibleRowCount }) => {
+        ? this.zonedVisibleSections([])
+            .sections.filter(({ id, visibleRowCount }) => {
               const key = sidebarSessionPagination(savedGrouping, id).key;
               return (this.sessionData.visibleSessionLimits.get(key) ?? 0) > visibleRowCount;
             })
