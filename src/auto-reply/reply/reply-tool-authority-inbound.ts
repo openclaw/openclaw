@@ -226,6 +226,7 @@ export function projectReplyToolAuthorityInput(
   requesterPrincipalKey: string | undefined,
   preserveIncumbentAuthority = false,
   hasWakeRequesterOrigin = false,
+  restoredConversation = false,
 ): ReplyToolAuthorityInput {
   const continuation = caller && "kind" in caller ? caller : undefined;
   const participant: ReplyToolAuthorityOverlay | ReplyToolAuthorityRequester | undefined =
@@ -248,6 +249,7 @@ export function projectReplyToolAuthorityInput(
     participant.allowCollaborativeSteering &&
     !isSubagentCompletionTurn(snapshot) &&
     !hasWakeRequesterOrigin &&
+    !restoredConversation &&
     requesterPrincipalKey &&
     incomingRequester &&
     incomingRequester !== requesterPrincipalKey &&
@@ -278,7 +280,11 @@ export function projectReplyToolAuthorityInput(
   ) {
     throw new MessageInjectionRequesterMismatchError();
   }
-  if (continuation && isSameReplyToolAuthorityConversation(snapshot, continuation.caller)) {
+  if (
+    continuation &&
+    !restoredConversation &&
+    isSameReplyToolAuthorityConversation(snapshot, continuation.caller)
+  ) {
     return snapshot;
   }
   return continuation

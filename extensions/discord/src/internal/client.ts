@@ -8,6 +8,7 @@ import {
 } from "discord-api-types/v10";
 import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
 import { asOptionalObjectRecord, asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { recordDiscordChannelName } from "../channel-policy-state.js";
 import type { DiscordCommandDeployHashStore } from "../command-deploy-store.js";
 import { getGuild, getGuildMember } from "./api.guild.js";
 import { getChannel } from "./api.messages.js";
@@ -30,6 +31,9 @@ const DEFAULT_REST_CACHE_TTL_MS = 30_000;
 const DEFAULT_MAX_ENTRIES = 5_000;
 
 const DEFAULT_SWEEP_INTERVAL_MS = 30_000;
+
+const CHANNEL_UPDATE_EVENT: string = GatewayDispatchEvents.ChannelUpdate;
+const GUILD_CREATE_EVENT: string = GatewayDispatchEvents.GuildCreate;
 
 const CACHE_KIND_BY_EVENT = new Map<string, "channel" | "guild" | "guild-emojis" | "member">([
   [GatewayDispatchEvents.ChannelUpdate, "channel"],
@@ -315,6 +319,16 @@ export class Client {
   }
 
   private invalidateEntityCacheForGatewayEvent(type: string, data: unknown): void {
+    if (type === GUILD_CREATE_EVENT) {
+      // A fresh identify replays no missed renames; the guild snapshot carries the current names.
+      const { channels } = asRecord(data);
+      for (const channel of Array.isArray(channels) ? channels.map(asRecord) : []) {
+        if (typeof channel.id === "string" && typeof channel.name === "string") {
+          recordDiscordChannelName(channel.id, channel.name);
+        }
+      }
+      return;
+    }
     const kind = CACHE_KIND_BY_EVENT.get(type);
     if (!kind) {
       return;
@@ -331,6 +345,10 @@ export class Client {
       const id = kind === "guild-emojis" ? raw.guild_id : raw.id;
       if (typeof id === "string") {
         this.entityEntries.delete(`${kind}:${id}`);
+        // A rename applies to tool policy at once: a background completion may follow no new message.
+        if (type === CHANNEL_UPDATE_EVENT && typeof raw.name === "string") {
+          recordDiscordChannelName(id, raw.name);
+        }
       }
     }
   }

@@ -144,9 +144,17 @@ it.skipIf(process.platform === "win32").each([
     restriction: "group" as const,
     expectJoin: false,
   },
+  {
+    name: "another participant waits for their own ordinary turn",
+    sender: "alice",
+    followupSender: "bob",
+    kind: "group" as const,
+    restriction: "none" as const,
+    expectJoin: false,
+  },
 ])(
   "$name",
-  async ({ sender, kind, restriction, expectJoin }) => {
+  async ({ sender, followupSender = sender, kind, restriction, expectJoin }) => {
     const state = createQaBusState();
     const transport = createQaChannelTransport(state);
     const bus = await startQaBusServer({ state });
@@ -215,7 +223,7 @@ it.skipIf(process.platform === "win32").each([
       25,
     );
     await hold.reached;
-    await transport.sendInbound({ ...inbound, text: FOLLOWUP });
+    await transport.sendInbound({ ...inbound, senderId: followupSender, text: FOLLOWUP });
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 3_000);
     });

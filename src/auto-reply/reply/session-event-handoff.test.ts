@@ -684,23 +684,103 @@ describe("session event target custody", () => {
       channels: { telegram: {} },
       commands: { ownerAllowFrom: ["456", "457"] },
     });
-    const capture = (senderId: string) =>
+    const capture = (
+      senderId: string,
+      conversationId = senderId,
+      senderUsername = "alice",
+      groupSpace = "200001",
+      senderAliases?: string[],
+      groupParentId?: string,
+      turnSourceThreadId?: string,
+    ) =>
       withGatewayToolCallerIdentity(
-        { ...eventScope, requesterOrigin: { sessionKey, messageProvider: "telegram", senderId } },
+        {
+          ...eventScope,
+          requesterOrigin: {
+            sessionKey,
+            messageProvider: "telegram",
+            conversationId,
+            senderId,
+            senderAliases,
+            senderUsername,
+            groupSpace,
+            groupParentId,
+          },
+          turnSourceChannel: "telegram",
+          turnSourceTo: `telegram:${conversationId}`,
+          turnSourceThreadId,
+        },
         () => captureTarget("main", sessionKey, { env, retainRequesterOwner: true }),
       );
-    const owner = await capture("456");
-    const [sameOwner, guest, otherOwner] = await Promise.all([
+    const [
+      owner,
+      sameOwner,
+      guest,
+      otherOwner,
+      ownerElsewhere,
+      sameGuest,
+      otherGuest,
+      renamed,
+      otherGuild,
+      aliased,
+      sameAliased,
+      threaded,
+      sameThread,
+      inTopic,
+    ] = await Promise.all([
+      capture("456"),
       capture("456"),
       capture("789"),
       capture("457"),
+      capture("456", "-100001"),
+      capture("789"),
+      capture("790"),
+      capture("789", "789", "bob"),
+      capture("789", "789", "alice", "200002"),
+      capture("789", "789", "alice", "200001", ["uuid:789"]),
+      capture("789", "789", "alice", "200001", ["uuid:789"]),
+      capture("789", "789", "alice", "200001", undefined, "300001"),
+      capture("789", "789", "alice", "200001", undefined, "300001"),
+      capture("789", "789", "alice", "200001", undefined, undefined, "7"),
     ]);
-    expect(combineSessionEventTargetsForHost([owner, sameOwner])).toBeDefined();
-    for (const other of [guest, otherOwner]) {
-      expect(() => combineSessionEventTargetsForHost([owner, other])).toThrow(
-        "requester authority",
-      );
-    }
+    const combines = (targets: Awaited<ReturnType<typeof capture>>[]) => {
+      try {
+        return Boolean(combineSessionEventTargetsForHost(targets));
+      } catch (error) {
+        return String(error).includes("requester authority") ? false : String(error);
+      }
+    };
+    // A requester allowed only by toolsBySender holds no owner authority, yet the combined turn
+    // restores only the first requester, so another requester's revocation cannot ride along.
+    expect({
+      sameOwner: combines([owner, sameOwner]),
+      guest: combines([owner, guest]),
+      otherOwner: combines([owner, otherOwner]),
+      ownerElsewhere: combines([owner, ownerElsewhere]),
+      sameGuest: combines([guest, sameGuest]),
+      otherGuest: combines([guest, otherGuest]),
+      renamed: combines([guest, renamed]),
+      otherGuild: combines([guest, otherGuild]),
+      aliased: combines([guest, aliased]),
+      sameAliases: combines([aliased, sameAliased]),
+      threadParent: combines([guest, threaded]),
+      sameThreadParent: combines([threaded, sameThread]),
+      otherTurnRoute: combines([guest, inTopic]),
+    }).toEqual({
+      sameOwner: true,
+      guest: false,
+      otherOwner: false,
+      ownerElsewhere: false,
+      sameGuest: true,
+      otherGuest: false,
+      renamed: false,
+      otherGuild: false,
+      aliased: false,
+      sameAliases: true,
+      threadParent: false,
+      sameThreadParent: true,
+      otherTurnRoute: false,
+    });
   });
 
   it.for([

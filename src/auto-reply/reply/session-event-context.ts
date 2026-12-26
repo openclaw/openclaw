@@ -1,5 +1,6 @@
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -24,7 +25,10 @@ import {
   claimSystemEventTurn,
   enqueueRequiredSystemEventEntry,
 } from "../../infra/system-events.js";
-import { channelRouteTargetsMatchExact } from "../../plugin-sdk/channel-route.js";
+import {
+  channelRouteTargetsMatchExact,
+  channelRouteTargetsShareConversation,
+} from "../../plugin-sdk/channel-route.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
@@ -43,6 +47,7 @@ import {
   readSessionEventTargetCommandOwner,
   readSessionEventTargetEnvironment,
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetRetainedRequester,
   readSessionEventTargetRuntimePolicySessionKey,
   readSessionEventTargetScheduledRequester,
   resolveSessionEventKey,
@@ -440,12 +445,48 @@ export function buildSessionEventContext(params: {
           },
         },
       });
+      // Owner authority goes wherever the turn goes, so the owner's own sender entry goes with it.
+      // Outside their conversation only the raw ID and number identify them, not a mutable name.
       if (
         deliveryContext?.channel === requester.channel &&
         normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId)
       ) {
         ctx.SenderId = requester.senderId;
         ctx.SenderE164 = requester.senderE164;
+      }
+    }
+    // A completion continues its requester's own work, owner or not. Restore the requester
+    // and the conversation they spoke in so the turn resolves their current sender, DM and
+    // group policy; this grants nothing itself, and owner-checked effects (for example
+    // Gateway maintenance) still recheck the sender at use. Restore them only on the
+    // requester's own channel account, where the raw ID names them, only on a route to the
+    // conversation they spoke in (a shared session's stored route can name another chat), and
+    // only on a turn of their conversation's type, since a DM restriction applies only to a
+    // direct turn. Otherwise a requester who is not a command owner stays senderless and gets the
+    // unknown-sender policy.
+    const requester = readSessionEventTargetRetainedRequester(target);
+    if (
+      requester &&
+      deliveryContext?.channel === requester.channel &&
+      normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId) &&
+      channelRouteTargetsShareConversation({ left: deliveryContext, right: requester.route })
+    ) {
+      // The route reaches the requester's conversation even where it is not the session's
+      // stored route (a Slack DM stores no thread when replyToMode is "off", and a shared
+      // session stores whichever chat spoke last), so the turn takes that conversation's type.
+      if (ctx.ChatType === undefined) {
+        ctx.ChatType = requester.chatType;
+      }
+      if (normalizeChatType(ctx.ChatType) === requester.chatType) {
+        ctx.SenderId = requester.senderId;
+        ctx.SenderAliases = requester.senderAliases ? [...requester.senderAliases] : undefined;
+        ctx.SenderE164 = requester.senderE164;
+        ctx.SenderName = requester.senderName;
+        ctx.SenderUsername = requester.senderUsername;
+        ctx.GroupSpace = requester.groupSpace;
+        ctx.ThreadParentId = requester.groupParentId;
+        ctx.GroupChannel = requester.groupChannel;
+        ctx.ChatId = requester.conversationId;
       }
     }
   }

@@ -1,3 +1,4 @@
+import { GatewayDispatchEvents } from "discord-api-types/v10";
 import type {
   DiscordGuildChannelConfig,
   DiscordGuildEntry,
@@ -8,7 +9,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { setDiscordPolicyBindings } from "../channel-policy-state.js";
 import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { ChannelType } from "../internal/discord.js";
+import { createInternalTestClient } from "../internal/test-builders.test-support.js";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
+import { clearDiscordChannelInfoCacheForTest } from "./message-channel-info.test-support.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import { preflightDiscordMessage } from "./message-handler.preflight.js";
 import {
@@ -21,7 +24,10 @@ import {
 
 installDiscordIngressTestRuntime();
 
-afterEach(() => setDiscordPolicyBindings("default", []));
+afterEach(() => {
+  setDiscordPolicyBindings("default", []);
+  clearDiscordChannelInfoCacheForTest();
+});
 
 it.each([
   { name: "text-channel thread", parentType: ChannelType.GuildText },
@@ -110,6 +116,89 @@ it.each([
         });
       expect(policy).toEqual(expected);
     }
+  });
+});
+
+// A background completion resolves the thread from its recorded facts, without the snapshot.
+it.each([
+  // Each case has its own parent, so it depends only on what its own events reported.
+  { name: "with the parent's info cached", parentId: "2461", denied: "exec" },
+  {
+    name: "after the parent's info left the cache",
+    parentId: "2462",
+    evict: true,
+    denied: "exec",
+  },
+  { name: "after the parent is renamed", parentId: "2463", rename: "renamed", denied: "write" },
+  {
+    name: "after the parent is renamed while disconnected",
+    parentId: "2464",
+    rename: "renamed",
+    reconnect: true,
+    denied: "write",
+  },
+])("applies an unresolved parent name entry to a thread's later turns: $name", async (row) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const channels = {
+      general: { tools: { deny: ["exec"] } },
+      renamed: { tools: { deny: ["write"] } },
+      // Named like the thread's title, which any member can choose.
+      focus: { tools: { allow: ["exec"] } },
+    };
+    const cfg: OpenClawConfig = {
+      session: { store: state.path("sessions.json") },
+      channels: { discord: { guilds: { "145": { requireMention: false, channels } } } },
+    };
+    const message = createDiscordMessage({
+      id: "1002",
+      channelId: "357",
+      content: "Please run this.",
+      author: { id: "111", username: "member", bot: false },
+    });
+    const preflight = await preflightDiscordMessage({
+      ...createDiscordPreflightArgs({
+        cfg,
+        discordConfig: cfg.channels?.discord,
+        client: createThreadClient({ threadId: "357", parentId: row.parentId }),
+        data: createGuildEvent({
+          channelId: "357",
+          guildId: "145",
+          author: message.author,
+          message,
+        }),
+      }),
+      guildEntries: cfg.channels?.discord?.guilds,
+      groupPolicy: "allowlist",
+    });
+    expect(preflight).not.toBeNull();
+    const result = await buildDiscordMessageProcessContext({
+      ctx: preflight!,
+      text: preflight!.messageText,
+      mediaList: [],
+    });
+    const payload = result!.ctxPayload;
+    expect(payload).toMatchObject({ ThreadParentId: row.parentId, GroupChannel: "#focus" });
+    if (row.evict) {
+      clearDiscordChannelInfoCacheForTest();
+    }
+    if (row.rename) {
+      const parent = { id: row.parentId, type: ChannelType.GuildText, name: row.rename };
+      await createInternalTestClient().dispatchGatewayEvent(
+        row.reconnect ? GatewayDispatchEvents.GuildCreate : GatewayDispatchEvents.ChannelUpdate,
+        row.reconnect ? { id: "145", channels: [parent] } : parent,
+      );
+    }
+    expect(
+      resolveDiscordGroupToolPolicy({
+        cfg,
+        accountId: payload.AccountId,
+        groupId: "357",
+        groupParentId: payload.ThreadParentId,
+        groupChannel: payload.GroupChannel,
+        groupSpace: payload.GroupSpace,
+        senderId: payload.SenderId,
+      }),
+    ).toEqual({ deny: [row.denied] });
   });
 });
 

@@ -1,6 +1,8 @@
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalStringifiedId } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { recordDiscordChannelName } from "../channel-policy-state.js";
+import { isDiscordThreadChannelType } from "../channel-type.js";
 import type { ChannelType, Message } from "../internal/discord.js";
 import { resolveDiscordChannelInfoSafe } from "./channel-access.js";
 import {
@@ -71,6 +73,9 @@ export async function resolveDiscordChannelInfo(
       return null;
     }
     cacheDiscordChannelInfo(channelId, payload, DISCORD_CHANNEL_INFO_CACHE_TTL_MS, now);
+    if (!isDiscordThreadChannelType(payload.type)) {
+      recordDiscordChannelName(channelId, payload.name);
+    }
     return payload;
   } catch (err) {
     logVerbose(`discord: failed to fetch channel ${channelId}: ${String(err)}`);

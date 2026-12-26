@@ -48,3 +48,21 @@ export function findDiscordChannelPolicyKey(
     ?.channels.find((binding) => binding.guildKey === guildKey && binding.channelId === channelId)
     ?.channelKey;
 }
+
+// A thread's later turns name its parent only by ID, so name keys need the parent's name. Unlike the
+// channel info cache, this never evicts or expires: the guild's channels bound it, and a background
+// completion can need a name long after the message that reported it.
+const channelNames = resolveGlobalMap<string, string>(
+  Symbol.for("openclaw.discord.channel-names"),
+  "close-only",
+);
+
+export function recordDiscordChannelName(channelId?: string, name?: string): void {
+  if (channelId && name) {
+    channelNames.set(channelId, name);
+  }
+}
+
+export function getDiscordChannelName(channelId: string): string | undefined {
+  return channelNames.get(channelId);
+}
