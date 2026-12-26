@@ -499,9 +499,13 @@ export async function prepareModelsListResult({
                   runtimeId: selectedRuntime.id,
                 })
               : undefined;
+          const nativeThinkingVariant = thinkingSelection?.variants.find(
+            (variant) => variant.nativeRuntime === selectedRuntime.id,
+          );
           const selectedThinkingEntry =
-            thinkingSelection && thinkingSelection.variants.length > 0
-              ? thinkingSelection.entry
+            nativeThinkingVariant && nativeThinkingVariant !== entry
+              ? thinkingRouteView.readProjection(nativeThinkingVariant, { kind: "unmanaged" })
+                  .runtimeEntry
               : entry;
           const useSelectedThinkingEntry = selectedThinkingEntry !== entry;
           const thinkingProfile =
