@@ -150,6 +150,8 @@ export function registerWebCapabilityCommands(capability: Command): void {
           config: cfg,
           providerId: provider,
         });
+        // Discovery can outlive the CLI. A provider may ignore its optional signal.
+        signal?.throwIfAborted();
         if (!resolved) {
           throwExpectedCliError(
             cfg.tools?.web?.fetch?.enabled === false

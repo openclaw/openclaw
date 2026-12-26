@@ -86,9 +86,9 @@ Rules for plugin authors:
 
 ### Web provider ownership
 
-If several plugins declare the same web provider ID, the first permitted plugin in manifest order owns it. If that plugin fails or omits the provider, explicit requests fail; no other plugin takes over. Disabled plugins do not claim the ID.
+The first enabled, permitted plugin in manifest order owns each web provider ID. If it fails or omits the provider, explicit requests fail.
 
-Web-fetch execution awaits necessary cold provider discovery through the asynchronous loader, which prepares external plugin sources in the existing worker. Provider selection and undeclared-provider discovery stay the same; plugin evaluation and registration still run in their original owner.
+The Gateway can serve other requests while a web fetch waits for provider discovery.
 
 ### Plugin metadata snapshot and lookup table
 
