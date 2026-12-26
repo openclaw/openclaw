@@ -64,12 +64,15 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         allowFinalSymlinkForUnlink: false,
       });
     } catch (err) {
-      const cause = isOptionalReadAbsentError(err)
-        ? new FsSafeError("not-found", "file not found", { cause: err })
-        : err;
+      if (isOptionalReadAbsentError(err)) {
+        throw new Error(
+          `Sandbox boundary checks failed; cannot read files: ${target.containerPath}`,
+          { cause: new FsSafeError("not-found", "file not found", { cause: err }) },
+        );
+      }
       throw new Error(
         `Sandbox boundary checks failed; cannot read files: ${target.containerPath}`,
-        { cause },
+        { cause: err },
       );
     }
     try {
