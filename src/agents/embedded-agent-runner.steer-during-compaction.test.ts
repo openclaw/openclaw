@@ -7,6 +7,7 @@ import { isCompactionSummaryRequest } from "../../test/helpers/compaction-summar
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { steerPluginActiveRun } from "../plugins/host-hook-steering.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
@@ -77,12 +78,18 @@ function reply(id: string, blocks: Block[], inputTokens: number): Response {
 
 it.each([
   { name: "during a compaction that continues the turn", compacts: true, recorded: false },
+  {
+    name: "while a plugin unloads during compaction",
+    compacts: true,
+    recorded: false,
+    unload: true,
+  },
   { name: "during a compaction that replays the saved turn", compacts: true, recorded: true },
   { name: "between the last tool result and the final answer", compacts: false, recorded: false },
 ])(
-  "keeps accepted sessions_send messages that arrive $name",
+  "keeps accepted steering messages that arrive $name",
   { timeout: TEST_TIMEOUT_MS },
-  async ({ compacts, recorded }) => {
+  async ({ compacts, recorded, unload }) => {
     await withOpenClawTestState({ label: "steer-compaction" }, async (state) => {
       const pluginDir = state.path("probe-plugin");
       await fs.mkdir(pluginDir, { recursive: true });
@@ -189,6 +196,25 @@ it.each([
       let mainRequests = 0;
       const corrections = ["Use the South warehouse figures.", "Round to whole units."];
       const sent: Array<Awaited<ReturnType<typeof trySessionsSendActiveRunDelivery>>> = [];
+      const guidance = {
+        sessionKey,
+        text: "Check units again.",
+        displayText: "Check units",
+        idempotencyKey: "review-1",
+      };
+      const receipts: Awaited<ReturnType<typeof steerPluginActiveRun>>[] = [];
+      let loaded = true;
+      const steer = (pluginId: string) =>
+        steerPluginActiveRun({
+          cfg: { ...config, session: { store: target.storePath } },
+          pluginId,
+          input: pluginId === "example" ? guidance : { sessionKey, text: "Discard this note." },
+          assertCurrent: () => {
+            if (!loaded && pluginId === "retiring") {
+              throw new Error("Plugin is no longer loaded");
+            }
+          },
+        });
       const send = async () => {
         for (const [index, message] of corrections.entries()) {
           sent.push(
@@ -221,6 +247,10 @@ it.each([
             ),
           );
         }
+        if (unload) {
+          receipts.push(await steer("retiring"), await steer("example"));
+          loaded = false;
+        }
       };
       configureAiTransportHost({
         ...host,
@@ -247,6 +277,9 @@ it.each([
               ],
               compacts ? CONTEXT_WINDOW - 4_000 : 8_000,
             );
+          }
+          if (mainRequests === 2 && unload) {
+            receipts.push(await steer("example"));
           }
           if (mainRequests === 2 && !compacts) {
             await send();
@@ -315,7 +348,8 @@ it.each([
         }
       };
       try {
-        await run("run-1", "Check the record, then answer.");
+        const first = await run("run-1", "Check the record, then answer.");
+        expect(first.meta.error).toBeUndefined();
         const answered = JSON.stringify(requests.at(-1)?.payload);
         await run("run-2", "And now?");
         expect(sent).toMatchObject(
@@ -325,6 +359,25 @@ it.each([
         const messages = (await SessionManager.openAsync(target, state.workspaceDir))
           .getBranch()
           .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+        if (unload) {
+          expect(answered).not.toContain("Discard this note.");
+          expect(JSON.stringify(messages)).not.toContain("Discard this note.");
+          expect(receipts).toMatchObject([{ steered: true }, { steered: true }, { steered: true }]);
+          const resumed = requests.find(({ label }) => label === "main-2");
+          expect(JSON.stringify(resumed?.payload).split(guidance.text)).toHaveLength(2);
+          expect(answered.split(guidance.text)).toHaveLength(2);
+          expect(
+            messages.filter(
+              (m) => m.role === "user" && JSON.stringify(m.content).includes(guidance.text),
+            ),
+          ).toMatchObject([
+            {
+              display: false,
+              idempotencyKey: guidance.idempotencyKey,
+              __openclaw: { pluginSteering: { displayText: guidance.displayText } },
+            },
+          ]);
+        }
         const saved = messages.filter(
           (message) =>
             message.role === "user" &&

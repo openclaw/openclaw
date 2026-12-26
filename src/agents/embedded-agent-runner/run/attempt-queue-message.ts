@@ -183,10 +183,7 @@ async function steerWithTranscriptLifecycle(
       acceptanceOpen = false;
       // The sender already has its receipt; a yield or compaction restart saves this mail.
       const mail =
-        runtimeReason === "steering_closed" &&
-        accepted &&
-        waitForTranscriptCommit === false &&
-        userTurnTranscriptRecorder?.message?.provenance?.sourceTool === "sessions_send"
+        runtimeReason === "steering_closed" && accepted && waitForTranscriptCommit === false
           ? admission?.withdrawnMail
           : undefined;
       cancellation ??= cancelQueuedSteeringMessage(activeSession, queueIdentity, mail).then(

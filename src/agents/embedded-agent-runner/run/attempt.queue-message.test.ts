@@ -259,43 +259,49 @@ it.each([
   expect(f.listeners).toHaveLength(0);
 });
 
-it("collects accepted session mail before closing returns and refuses a send still in flight", async () => {
-  const { session } = await createTestSession();
-  const closed = new AbortController();
-  const withdrawnMail: UserMessage[] = [];
-  const send = (text: string) =>
-    steerActiveSessionWithOptionalDeliveryWait(
-      session,
-      text,
-      {
-        waitForTranscriptCommit: false,
-        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-          input: { text, provenance: { kind: "inter_session", sourceTool: "sessions_send" } },
-          target: createTestUserTurnTranscriptTarget(),
-        }),
-      },
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      { closedSignal: closed.signal, withdrawnMail },
-    );
-  await send("first");
-  await send("second");
-  const inFlight = observe(send("in flight"));
+it.each([
+  { kind: "inter_session", sourceTool: "sessions_send" },
+  { kind: "internal_system", sourceTool: "plugin:example" },
+] as const)(
+  "collects accepted $sourceTool mail synchronously and rejects in-flight sends",
+  async (provenance) => {
+    const { session } = await createTestSession();
+    const closed = new AbortController();
+    const withdrawnMail: UserMessage[] = [];
+    const send = (text: string) =>
+      steerActiveSessionWithOptionalDeliveryWait(
+        session,
+        text,
+        {
+          waitForTranscriptCommit: false,
+          userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+            input: { text, provenance },
+            target: createTestUserTurnTranscriptTarget(),
+          }),
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { closedSignal: closed.signal, withdrawnMail },
+      );
+    await send("first");
+    await send("second");
+    const inFlight = observe(send("in flight"));
 
-  closed.abort();
-  // No await in between: the attempt saves this list once, right after closing.
-  expect(withdrawnMail.map((entry) => JSON.stringify(entry.content))).toEqual([
-    expect.stringContaining("first"),
-    expect.stringContaining("second"),
-  ]);
-  await inFlight.done;
-  expect(inFlight.result.error).toBeInstanceOf(Error);
-  expect(withdrawnMail).toHaveLength(2);
-  expect(session.getSteeringMessages()).toEqual([]);
-});
+    closed.abort();
+    // No await in between: the attempt saves this list once, right after closing.
+    expect(withdrawnMail.map((entry) => JSON.stringify(entry.content))).toEqual([
+      expect.stringContaining("first"),
+      expect.stringContaining("second"),
+    ]);
+    await inFlight.done;
+    expect(inFlight.result.error).toBeInstanceOf(Error);
+    expect(withdrawnMail).toHaveLength(2);
+    expect(session.getSteeringMessages()).toEqual([]);
+  },
+);
 
 it("retains real enqueued input when admission cleanup fails", async () => {
   const f = await admittedFixture(async (consume) => {

@@ -13,6 +13,7 @@ import {
 } from "../../../sessions/input-provenance.js";
 import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
+import { isSteeredTurnInput } from "../../../sessions/user-turn-transcript.metadata.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-settings.js";
 import { isAgentToolRepeatGuardEnabled } from "../../agent-scope.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
@@ -349,7 +350,8 @@ export async function prepareEmbeddedAttemptSessionBoundary(
         // An internal continuation reads saved session mail in place; merging would repeat it.
         const savedMail =
           attempt.skipPreparedUserTurnMessage === true &&
-          orphanProvenance?.sourceTool === "sessions_send";
+          (orphanProvenance?.sourceTool === "sessions_send" ||
+            (candidate && isSteeredTurnInput(candidate.messageEntry.message)));
         if (
           reconciledCurrentUser ||
           preserveUnansweredUser ||

@@ -532,7 +532,12 @@ export async function saveWithdrawnMail(
 ): Promise<void> {
   for (const message of mail) {
     signal?.throwIfAborted();
-    if (await session.sessionManager.appendMessageAsync(message)) {
+    const id = await session.sessionManager.appendMessageAsync(message).catch((error: unknown) => {
+      if (!(error instanceof Error && error.name === "MessageInjectionAuthorityError")) {
+        throw error;
+      }
+    });
+    if (id) {
       session.messages.push(message);
     }
   }
