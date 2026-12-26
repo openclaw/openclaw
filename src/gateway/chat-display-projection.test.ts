@@ -652,6 +652,7 @@ const execStatus = {
   cwd: "/workspace",
   ok: false,
   timedOut: true,
+  code: "SYSTEM_RUN_DENIED",
   bridgeDispatchStarted: true,
 };
 it.each([
@@ -666,6 +667,7 @@ it.each([
       sessionKey: "s".repeat(33),
       ok: 1,
       timedOut: "true",
+      code: "EACCES",
       bridgeDispatchStarted: "true",
     },
   ],

@@ -35,7 +35,18 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(success.contains("Done · 21s"), success)
         let untimed = app.buttons["chat-tool-step-tests"].label
         XCTAssertTrue(untimed.hasSuffix("Done"), untimed)
-        app.buttons["chat-tool-step-prices"].tap()
+        let launch = app.buttons["chat-tool-step-prices"]
+        launch.press(forDuration: 1)
+        let details = app.buttons["Details"]
+        guard details.waitForExistence(timeout: 5) else { return XCTFail("Missing launch details action") }
+        self.attachScreenshot(named: "launch-menu")
+        details.tap()
+        XCTAssertTrue(app.buttons["Copy output"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Open chat"].exists)
+        self.attachScreenshot(named: "launch-details")
+        app.navigationBars.buttons["BackButton"].tap()
+        XCTAssertTrue(launch.waitForExistence(timeout: 5))
+        launch.tap()
         XCTAssertTrue(app.staticTexts["The nonstop fare is $340."].waitForExistence(timeout: 8))
     }
 

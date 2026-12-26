@@ -114,6 +114,9 @@ export function projectToolResultDetails(
       projected[key] = record[key];
     }
   }
+  if (record.code === "SYSTEM_RUN_DENIED") {
+    projected.code = record.code;
+  }
   if (typeof record.diff === "string" && record.diff.trim()) {
     const diff = truncateChatHistoryText(record.diff, maxChars);
     projected.diff = diff.text;

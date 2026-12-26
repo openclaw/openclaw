@@ -332,6 +332,10 @@ struct ChatToolGroupSheet: View {
                 if let key = tool.childKey {
                     Button { self.openChat(key) } label: { self.toolRow(tool, first: first, last: last) }
                         .accessibilityHint("Opens the child’s chat")
+                        .contextMenu {
+                            Button { self.path.append(id) } label: { Label("Details", systemImage: "info.circle") }
+                        }
+                        .accessibilityAction(named: Text("Details")) { self.path.append(id) }
                 } else {
                     NavigationLink(value: id) { self.toolRow(tool, first: first, last: last) }
                 }
@@ -468,9 +472,11 @@ struct ToolSheetStep {
             return review.outcome.map { "\(title) · \(String(localized: $0))" } ?? title
         }
         let details = self.recordedDetails
-        if details?["timedOut"]?.boolValue == true || details?["status"]?.stringValue == "timeout" {
-            return String(localized: "Timed out")
+        let timedOut = details?["timedOut"]?.boolValue == true || details?["status"]?.stringValue == "timeout"
+        if details?["code"]?.stringValue == "SYSTEM_RUN_DENIED" {
+            return timedOut ? String(localized: "Approval expired") : String(localized: "Denied")
         }
+        if timedOut { return String(localized: "Timed out") }
         if self.item.isError, let code = self.item.exitCode, code != 0 {
             return String(format: String(localized: "Exit %lld"), Int64(code))
         }

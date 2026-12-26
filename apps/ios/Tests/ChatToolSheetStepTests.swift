@@ -90,6 +90,21 @@ struct ChatToolSheetStepTests {
         #expect(Self.step(item).status == status)
     }
 
+    @Test(arguments: [(true, "Approval expired"), (false, "Denied")])
+    func `a command that never ran names its approval`(expired: Bool, status: String) {
+        let item = ChatToolActivityItem(
+            id: "exec",
+            name: "exec",
+            arguments: Self.json(["command": "git push"]),
+            details: Self.json(["code": "SYSTEM_RUN_DENIED", "timedOut": expired, "durationMs": 0]),
+            resultText: nil,
+            state: .failed,
+            liveDiffStat: nil)
+        let step = Self.step(item)
+        #expect(step.status == status)
+        #expect(step.duration(now: .now) == nil)
+    }
+
     @Test func `a file step keeps the path its title leaves out`() {
         let item = ChatToolActivityItem(
             id: "read",
