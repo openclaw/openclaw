@@ -4,6 +4,7 @@ import { normalizeChatType } from "../../channels/chat-type.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseSessionDeliveryRoute } from "../../routing/session-key.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
+import type { ConversationRef } from "./session-binding.types.js";
 
 export type OutboundSessionContext = {
   key?: string;
@@ -20,6 +21,8 @@ export type OutboundSessionContext = {
 
 export type HistoryDestinationSessionContext = OutboundSessionContext & {
   historySessionKey: string;
+  /** Conversation the source arrived in, and the session its binding selected at send time. */
+  historySource?: { conversation: ConversationRef; boundSessionKey?: string };
 };
 
 export function isHistoryDestinationSessionContext(

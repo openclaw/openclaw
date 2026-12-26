@@ -11,6 +11,10 @@ import {
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { installDeliveryQueueTmpDirHooks } from "../infra/outbound/delivery-queue.test-helpers.js";
+import {
+  registerSessionBindingAdapterV2,
+  testing as sessionBindingTesting,
+} from "../infra/outbound/session-binding-service.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
@@ -56,6 +60,7 @@ describe("Telegram transcript echo durable ownership", () => {
 
   afterEach(() => {
     clearRuntimeConfigSnapshot();
+    sessionBindingTesting.resetSessionBindingAdaptersForTests();
     resetPluginRuntimeStateForTest();
     setActivePluginRegistry(createEmptyPluginRegistry());
     vi.unstubAllEnvs();
@@ -162,6 +167,58 @@ describe("Telegram transcript echo durable ownership", () => {
     expect([...actors]).toEqual(["gateway"]);
     expect(await recordedEchoes(cfg)).toEqual([sessionKey]);
   });
+
+  it.each([
+    { name: "keeps a binding", before: "bound", after: "bound", recorded: true },
+    { name: "keeps an unused binding", before: "other", after: "other", recorded: true },
+    { name: "is unbound", before: "bound", after: undefined, recorded: false },
+    { name: "gains a binding elsewhere", before: undefined, after: "other", recorded: false },
+  ])(
+    "follows the conversation that $name while the echo is being sent",
+    async ({ before, after, recorded }) => {
+      const cfg = multiAgentConfig();
+      const keys = { bound: "agent:alpha:fork", other: "agent:alpha:elsewhere" };
+      const sessionKey = before === "bound" ? keys.bound : "agent:alpha:direct:123";
+      const select = (name?: string) => (name ? keys[name as keyof typeof keys] : undefined);
+      let target = select(before);
+      registerSessionBindingAdapterV2({
+        version: 2,
+        channel: "telegram",
+        accountId: "account-fixture",
+        listBySession: () => [],
+        listBySessionAsync: async () => [],
+        inspectByConversationAsync: async () => null,
+        touchAsync: async () => {},
+        inspectByConversationsAsync: async () => ({
+          bindings: [],
+          inspect: () => [],
+          assertCurrent: () => {},
+          dispose: () => {},
+        }),
+        resolveByConversation: () => null,
+        resolveByConversationAsync: async (conversation) =>
+          target
+            ? {
+                bindingId: "binding-fixture",
+                targetSessionKey: target,
+                targetKind: "session",
+                conversation,
+                status: "active",
+                boundAt: 1,
+              }
+            : null,
+        assertCurrent: () => {},
+      });
+      sendText.mockImplementationOnce(async () => {
+        target = select(after);
+        return { channel: "telegram", messageId: "echo-fixture" };
+      });
+      await echo({ OriginatingTo: "telegram:123", SessionKey: sessionKey }, cfg);
+
+      expect(sendText).toHaveBeenCalledOnce();
+      expect(await recordedEchoes(cfg)).toEqual(recorded ? [sessionKey] : []);
+    },
+  );
 
   it("does not record an echo whose topic changes agents while it is being sent", async () => {
     const cfg = multiAgentConfig();

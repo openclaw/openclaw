@@ -16,8 +16,10 @@ import {
   resolveOutboundSessionRoute,
   type OutboundSessionRoute,
 } from "../infra/outbound/outbound-session.js";
+import { getSessionBindingService } from "../infra/outbound/session-binding-service.js";
 import {
   isHistoryDestinationSessionContext,
+  type HistoryDestinationSessionContext,
   type OutboundSessionContext,
 } from "../infra/outbound/session-context.js";
 import { isSharedMainDirectAlias } from "../infra/outbound/shared-main-direct-alias.js";
@@ -87,9 +89,8 @@ export async function commitConfirmedVisibleMessage(
   }
   const scope = pluginActionScope.getStore();
   const producer = scope?.producer ?? params.producer;
-  const historySessionKey = isHistoryDestinationSessionContext(producer)
-    ? producer.historySessionKey
-    : undefined;
+  const history = isHistoryDestinationSessionContext(producer) ? producer : undefined;
+  const historySessionKey = history?.historySessionKey;
   const agentId =
     producer?.agentId ??
     parseAgentSessionKey(historySessionKey)?.agentId ??
@@ -113,7 +114,10 @@ export async function commitConfirmedVisibleMessage(
   if (producerKey === destinationKey) {
     return { ok: true };
   }
-  if (historySessionKey) {
+  if (history) {
+    if (!(await hasSameBindingSelection(history))) {
+      return skipped("Conversation context skipped: the conversation now uses another session.");
+    }
     const ownership = await readConversationOwnership(params, destination, agentId);
     if (ownership === "unavailable") {
       return skipped("Conversation context skipped: the destination's agent is not known yet.");
@@ -342,6 +346,16 @@ function belongsToAgent(
       }).agentId,
     ) === normalizeAgentId(agentId)
   );
+}
+
+async function hasSameBindingSelection({ historySource }: HistoryDestinationSessionContext) {
+  if (!historySource) {
+    return true;
+  }
+  const binding = await getSessionBindingService().resolveByConversationAsync(
+    historySource.conversation,
+  );
+  return binding?.targetSessionKey === historySource.boundSessionKey;
 }
 
 async function readConversationOwnership(

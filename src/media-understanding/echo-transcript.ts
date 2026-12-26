@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveConversationBindingContextFromMessage } from "../auto-reply/reply/conversation-binding-input.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
+import { getSessionBindingService } from "../infra/outbound/session-binding-service.js";
 import type { HistoryDestinationSessionContext } from "../infra/outbound/session-context.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isAcpSessionKey } from "../sessions/session-key-utils.js";
@@ -21,6 +23,36 @@ const TELEGRAM_TRANSCRIPT_ECHO_COMPLETION_RETENTION = {
   maxAgeMs: 24 * 60 * 60_000,
   maxEntries: 2_000,
 } as const;
+
+/** Names the session that received the source, so the echo is recorded there. */
+async function resolveEchoHistorySession(
+  cfg: OpenClawConfig,
+  ctx: MsgContext,
+): Promise<HistoryDestinationSessionContext | undefined> {
+  const historySessionKey = ctx.SessionKey;
+  if (
+    !historySessionKey ||
+    !parseAgentSessionKey(historySessionKey) ||
+    isAcpSessionKey(historySessionKey)
+  ) {
+    return undefined;
+  }
+  const conversation = resolveConversationBindingContextFromMessage({ cfg, ctx });
+  if (!conversation) {
+    return { historySessionKey };
+  }
+  try {
+    const binding = await getSessionBindingService().resolveByConversationAsync(conversation);
+    return {
+      historySessionKey,
+      historySource: { conversation, boundSessionKey: binding?.targetSessionKey },
+    };
+  } catch (err) {
+    // The echo still goes out. Without a binding answer its history session is not known.
+    logVerbose(`media: echo-transcript history session unknown: ${String(err)}`);
+    return undefined;
+  }
+}
 
 export async function sendTranscriptEcho(params: {
   ctx: MsgContext;
@@ -75,13 +107,8 @@ export async function sendTranscriptEcho(params: {
     }
   }
 
-  const historySessionKey = normalizedChannel === "telegram" ? ctx.SessionKey : undefined;
-  const session: HistoryDestinationSessionContext | undefined =
-    historySessionKey &&
-    parseAgentSessionKey(historySessionKey) &&
-    !isAcpSessionKey(historySessionKey)
-      ? { historySessionKey }
-      : undefined;
+  const session =
+    normalizedChannel === "telegram" ? await resolveEchoHistorySession(cfg, ctx) : undefined;
 
   try {
     const { sendDurableMessageBatchCore } = await loadMessageRuntime();
