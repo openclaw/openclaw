@@ -29,6 +29,8 @@ OpenClaw connects plugin hooks to Codex's `PreToolUse`, `PostToolUse`, `Permissi
 | `before_agent_finalize`                                            | Runs on Codex `Stop`. `revise` asks for one more model pass.                                                                               |
 | `before_compaction`, `after_compaction`, `llm_input`, `llm_output` | Observe only. Payloads are not exact copies of Codex's requests.                                                                           |
 
+Once Codex has compacted a chat at least twice, hook `messages` start at the second-newest Codex compaction instead of the start of the chat. This applies to `before_prompt_build` while the chat keeps its Codex thread, to `before_compaction` and `after_compaction`, and to `agent_end` when a turn fails to start. When the chat has no Codex thread yet, or OpenClaw replaces one that is nearly full, `before_prompt_build` gets the whole chat.
+
 Codex's own `hook/started` and `hook/completed` notifications appear as `codex_app_server.hook` agent events for debugging. They don't run plugin hooks.
 
 ### Tool names
