@@ -94,7 +94,7 @@ An account needs `baseUrl`, a token source, and `workspace`.
 | `commandMenu`                | `true`              | Publish native commands to ClickClack composer autocomplete.                                                             |
 | `nativeProgress`             | `false`             | Show ephemeral progress while a turn runs. See [Native progress](#native-progress-and-agent-activity-rows).              |
 | `agentActivity`              | `false`             | Persist agent activity rows. See [Native progress](#native-progress-and-agent-activity-rows).                            |
-| `mediaMaxMb`                 | agent default       | Per-attachment outbound limit in MiB (64 MiB ceiling). See [Targets](#targets).                                          |
+| `mediaMaxMb`                 | agent default       | Per-attachment inbound and outbound limit in MiB (64 MiB ceiling). See [Targets](#targets).                              |
 | `reconnectMs`                | `1500`              | Realtime reconnect delay (100 to 60000).                                                                                 |
 | `discussions`                | disabled            | Managed per-session channel settings; see [Session discussions](#session-discussions).                                   |
 | `requireMention`             | `false`             | Require a direct mention before dispatching group messages. See [Group mention gating](#group-mention-gating).           |
@@ -209,7 +209,7 @@ channel create and update.
 ## Reply modes
 
 - `replyMode: "agent"` (default) runs inbound messages through the normal agent pipeline, including session recording and tool policy.
-- `replyMode: "model"` skips the agent pipeline and sends direct model completions, optionally shaped by `model` and `systemPrompt`. It requires this trust bit, which you should leave off for `agent` mode:
+- `replyMode: "model"` skips the agent pipeline and sends direct text-only model completions, optionally shaped by `model` and `systemPrompt`. Attachments receive a notice instead of going to the model. It requires this trust bit, which you should leave off for `agent` mode:
 
 ```json5
 {
@@ -356,6 +356,11 @@ openclaw message send --channel clickclack --target thread:msg_123 --message "fo
 `accounts.<id>.mediaMaxMb` overrides it, and `agents.defaults.mediaMaxMb` is the
 fallback. The 64 MiB upload ceiling always applies. Images may be optimized
 before sending.
+
+In agent mode, the bot downloads inbound attachments before starting the agent
+turn. The same size limit applies. If a file is too large, reduce or split it.
+If it is no longer available, upload it again. The bot retries temporary
+download failures.
 
 ## Permissions
 
