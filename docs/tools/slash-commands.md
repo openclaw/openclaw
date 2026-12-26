@@ -30,7 +30,8 @@ In a conversation bound to an ACP session, normal text goes to the ACP harness, 
   </Card>
   <Card title="Inline shortcuts" icon="bolt">
     `/help`, `/commands`, `/status`, `/whoami`. They run immediately, and the
-    model sees only the remaining text. Authorized senders only.
+    model sees only the remaining text. Text after a leading `/commands` is a
+    search instead and does not reach the model. Authorized senders only.
   </Card>
 </CardGroup>
 
@@ -148,13 +149,12 @@ owner checkbox for pairing.
 Some channel plugins allow commands from owners only, whatever your allowlists say.
 
 <ParamField path="commands.allowFrom" type="object">
-  Who can use commands and directives, per provider. When set, it is the **only**
-  authorization source, except for Gateway clients with `operator.admin`. Use
-  `"*"` for a default. Provider keys override it. Discord entries accept bare
-  user IDs, `user:<id>`, or `discord:<id>`.
+  Who can use commands and directives, per provider. A provider entry overrides
+  `"*"`. When either supplies a list for the current provider, that list controls
+  command authorization, except for Gateway clients with `operator.admin`. If
+  neither supplies a list, the channel's allowlists and pairing apply. Discord
+  entries accept bare user IDs, `user:<id>`, or `discord:<id>`.
 </ParamField>
-
-Without `commands.allowFrom`, the channel's allowlists and pairing decide who can use commands.
 
 Gateway clients are matched like this:
 
@@ -229,7 +229,7 @@ The commands you see depend on your config, channel, plugins, and skills.
     | Command | Description |
     | --- | --- |
     | `/help` | Show the short help summary |
-    | `/commands` | Show the generated command catalog |
+    | `/commands [words]` | Show the generated command catalog, or search it |
     | `/tools [compact\|verbose]` | Show what the current agent can use right now |
     | `/status` | Show execution/runtime status, Gateway and system uptime, plugin health, plus provider usage/quota |
     | `/status plugins` | Show plugin load errors, dependency issues, and compatibility notices. Requires `commands.plugins: true` |

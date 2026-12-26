@@ -294,6 +294,13 @@ export function createAgentLifecycleTerminalBackstop(params: {
     if (!workspaceFailure) {
       Object.assign(data, extraData);
       if (
+        restartAbort &&
+        (data.stopReason === "error" || data.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON)
+      ) {
+        data.stopReason = AGENT_RUN_RESTART_ABORT_STOP_REASON;
+        delete data.livenessState;
+      }
+      if (
         terminalPhase === "error" &&
         isFailoverError(terminalValue) &&
         terminalValue.attempts?.length &&

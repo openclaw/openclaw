@@ -65,8 +65,8 @@ Crabbox configuration on the host:
 | `idleTimeout` | How long an unused machine is kept. Crabbox defaults to 30 minutes.                                                           |
 | `binary`      | The Crabbox executable to use. By default, OpenClaw looks for one, including on `PATH`.                                       |
 
-`agents.defaults.sandbox.ssh.workspaceRoot` sets the remote directory. Other SSH settings and
-`sandbox.docker.binds` have no effect, and the sandboxed browser is not supported.
+`agents.defaults.sandbox.ssh.workspaceRoot` sets the remote directory. Other SSH settings have
+no effect. Nonempty `sandbox.docker.binds` is refused, and the sandboxed browser is not supported.
 
 ### Files and lifetime
 

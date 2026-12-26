@@ -1,4 +1,5 @@
 import { formatRecoveryCommand } from "../cli/command-format.js";
+import { assertNpxSetupReady } from "../cli/install-completeness.js";
 import { requestExitAfterOneShotOutput } from "../cli/one-shot-exit.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
@@ -100,6 +101,7 @@ export async function runSystemAgentWithInference(
     return;
   }
 
+  await assertNpxSetupReady(import.meta.url);
   runtime.log("OpenClaw requires working inference. Starting guided AI setup…");
   const { runGuidedOnboarding } = await import("./onboard-guided.js");
   await runGuidedOnboarding(onboardingOptions, runtime, { handoffMode: "chat" });

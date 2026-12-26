@@ -2,6 +2,7 @@ import path from "node:path";
 import {
   applyArtifactSummaryWorkerSync,
   isCacheableArtifactSummaryListQuery,
+  lookupCachedArtifactDownloadHint,
   prepareArtifactSummaryWorkerSeed,
 } from "../../gateway/session-artifact-read.js";
 import type { PreparedSessionHistoryReadTarget } from "../../gateway/session-history-read.types.js";
@@ -59,7 +60,7 @@ type ForegroundHistoryResult = SessionHistoryWorkerResult | SessionColdMetadataW
 type QueuedHistoryRead = {
   promise: Promise<ForegroundHistoryResult>;
   remainingReaders: number;
-  timed: boolean;
+  observer?: ReturnType<typeof observeSessionHistoryRead>;
   timing?: SessionHistoryReadTiming;
 };
 type AdmittedSessionHistoryDelta = SessionHistoryDelta & { assertCurrent: () => void };
@@ -75,7 +76,7 @@ function receivePage(
   queued.remainingReaders++;
   return queued.promise.then(
     (page) => {
-      observation?.finish("ok", queued.timing);
+      observation?.finish("ok", queued.timing, observation === queued.observer);
       queued.remainingReaders--;
       signal?.throwIfAborted();
       if (queued.remainingReaders === 0) {
@@ -107,7 +108,7 @@ function receivePage(
       return structuredClone(page);
     },
     (error: unknown) => {
-      observation?.finish("error", queued.timing);
+      observation?.finish("error", queued.timing, observation === queued.observer);
       queued.remainingReaders--;
       if (error instanceof SessionHistoryDeltaPreparationError) {
         signal?.throwIfAborted();
@@ -128,16 +129,11 @@ function readQueuedHistory(
 ): Promise<ForegroundHistoryResult> {
   signal?.throwIfAborted();
   const observation =
-    input.kind === "history-page" &&
-    (input.request.kind === "rpc" ||
-      input.request.kind === "delta" ||
-      input.request.kind === "transcript-binding")
-      ? observeSessionHistoryRead(input.request.kind)
-      : undefined;
+    input.kind === "history-page" ? observeSessionHistoryRead(input.request.kind) : undefined;
   const existing = queuedHistoryReads.get(key);
   if (existing) {
-    if (observation) {
-      existing.timed = true;
+    if (observation && !existing.observer?.postgresTrace) {
+      existing.observer = observation;
     }
     return receivePage(existing, signal, observation);
   }
@@ -145,7 +141,7 @@ function readQueuedHistory(
   const queued: QueuedHistoryRead = {
     promise: pending.promise,
     remainingReaders: 0,
-    timed: observation !== undefined,
+    observer: observation,
   };
   queuedHistoryReads.set(key, queued);
   const forget = () => {
@@ -159,7 +155,9 @@ function readQueuedHistory(
       : owner.run(
           () => {
             forget();
-            return queued.timed ? { ...input, timed: true } : input;
+            return queued.observer
+              ? { ...input, timed: true, postgresTrace: queued.observer.postgresTrace }
+              : input;
           },
           key.length * 2,
           (timing) => {
@@ -360,6 +358,21 @@ export async function readSessionHistoryPageInWorker(
       if (preparedArtifactSeed.derivedFromFiles) {
         capturedRequest.params.assistantFallback = true;
       }
+    } else if (
+      capturedRequest.kind === "artifacts" &&
+      !admission &&
+      (capturedRequest.params.query.kind === "download-grant" ||
+        capturedRequest.params.query.kind === "download-response") &&
+      !capturedRequest.params.query.hint
+    ) {
+      capturedRequest.params.query.hint = lookupCachedArtifactDownloadHint(
+        {
+          databasePath: currentSource.path,
+          agentId: preparedTarget.agentId,
+          sessionId: preparedTarget.sessionId,
+        },
+        capturedRequest.params.query,
+      );
     }
     const acquired = await withSessionHistoryWorkerDatabase(databaseOptions, async (owner) => {
       const sourceReads =

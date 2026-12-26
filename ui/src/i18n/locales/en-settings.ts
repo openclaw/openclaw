@@ -202,7 +202,6 @@ const enSettings = {
       empty: "No skills found.",
       missing: "Missing: {items}",
       reason: "Reason: {items}",
-      learnedAlwaysOn: "Learned skill — archive in Workshop to hide",
       updateError: "Couldn’t confirm the reset to default skills.",
     },
     channels: {
@@ -298,6 +297,36 @@ const enSettings = {
       adminRequired: "You can view channels, but only admins can change them.",
       adminRequiredTooltip: "Admin access required to change channels.",
       saveBeforeSetup: "Save or discard your settings changes before starting setup.",
+    },
+    reef: {
+      title: "Reef friends",
+      input: "Friend’s handle or invite link",
+      invite: "Create invite link",
+      copy: "Copy invite link",
+      share: "Share with @{peer}",
+      expires: "Expires at {time}",
+      from: "Connect with @{peer}?",
+      permission: "Your assistants can chat once you both approve.",
+      decline: "Decline",
+      compare: "Check this fingerprint with your friend.",
+      declineTitle: "Decline @{peer}?",
+      declineDetail: "Reef will block this request and future requests from this friend.",
+      accept: "Approve invite",
+      open: "Open chat",
+      waiting: "Waiting for @{peer}",
+      deny: "Deny",
+      viewMessage: "View message",
+      reloadMessage: "Try loading the message again",
+      unavailable: "This message is no longer available to send. Choose Deny to close the review.",
+      unconfirmed: "Couldn’t confirm your choice. Reload the page to check the review.",
+      alreadyHandled: "Someone already reviewed this message.",
+      handle: "Enter a friend’s Reef handle or a full invite link.",
+      recipient: "This invite is for a different Reef account.",
+      relay: "Ask your friend for a link on your Reef relay.",
+      upgrade: "This relay needs an update. Use a friend code for now.",
+      invalid: "This invite is no longer valid. Ask for a new link.",
+      failed: "Couldn’t reach Reef. Check your connection and try again.",
+      chatFailed: "Couldn’t open this chat. Refresh Channels and try again.",
     },
     pairing: {
       title: "DM access requests",
@@ -2596,9 +2625,10 @@ const enSettings = {
 
 export const registerSettingsEnglish = Object.assign(
   () => {
-    const { overview, ...agents } = enSettings.agents;
+    const { overview, skillsPanel, ...agents } = enSettings.agents;
     Object.assign(en.agents, agents);
     Object.assign(en.agents.overview, overview);
+    Object.assign(en.agents.skillsPanel, skillsPanel);
     Object.assign(en.channels, enSettings.channels);
     Object.assign(en.agentTools, enSettings.agentTools);
     Object.assign(en.talkPage, enSettings.talkPage);

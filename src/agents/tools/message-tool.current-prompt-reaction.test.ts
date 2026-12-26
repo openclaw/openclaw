@@ -13,6 +13,7 @@ import {
 import { deriveSessionMetaPatch } from "../../config/sessions/metadata.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { listSessionReactions } from "../../config/sessions/session-reaction-store.test-support.js";
+import { markSessionTranscriptIndexDirtyInTransaction } from "../../config/sessions/session-transcript-index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createCurrentPromptReaction } from "../../gateway/current-prompt-reaction.js";
 import {
@@ -31,6 +32,7 @@ import {
 } from "../../sessions/user-turn-transcript-admission.js";
 import { attachRuntimeUserTurnTranscriptContext } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission as prepareRun } from "../admitted-run-context.js";
 import { isDeliveredMessageToolOnlySourceReplyResult } from "../embedded-agent-message-tool-source-reply.js";
@@ -509,6 +511,10 @@ it("moves a retained tool to a prompt steered while the transcript index is rebu
   await expect(
     repairRejectedThinkingReplayInSessionManager({ sessionManager: manager }),
   ).resolves.toMatchObject({ repaired: true });
+  runOpenClawAgentWriteTransaction(
+    ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, target.sessionId),
+    { agentId: target.agentId, path: target.storePath },
+  );
   await manager.appendMessageAsync(
     attachRuntimeUserTurnTranscriptContext(makeUserMessage("Steered prompt", Date.now()), {
       message: prepared,

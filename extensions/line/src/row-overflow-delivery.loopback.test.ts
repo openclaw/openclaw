@@ -13,6 +13,7 @@ import { baseDeliveryParams, createDeps } from "./auto-reply-delivery.test-helpe
 import { createImageCard } from "./flex-templates/basic-cards.js";
 import { processLineMessage } from "./markdown-to-line.js";
 import { lineOutboundAdapter } from "./outbound.js";
+import { recordLineQuoteToken } from "./quote-tokens.js";
 import { LINE_PRESENTATION_CAPABILITIES, prepareLineReplyPayload } from "./rich-messages.js";
 import { setLineRuntime } from "./runtime.js";
 import { pushMessagesLine, replyMessageLine } from "./send.js";
@@ -34,6 +35,7 @@ type RecordedLineApiRequest = {
   authorization: string;
   body: {
     to?: string;
+    replyToken?: string;
     messages: WireMessage[];
   };
 };
@@ -111,9 +113,15 @@ aroundEach(async (runTest) => {
           body,
         });
 
+        if (body.to === "UtestQuoteOnly" && requests.length === 1) {
+          respond(400, { message: "Quote token is invalid" });
+          return;
+        }
+
         if (
-          url.pathname === "/v2/bot/message/push" &&
-          body.to === "UtestAutoReplyRecovery" &&
+          ((url.pathname === "/v2/bot/message/push" && body.to === "UtestAutoReplyRecovery") ||
+            (url.pathname === "/v2/bot/message/reply" &&
+              body.replyToken === "rejected-rich-reply")) &&
           body.messages.some((message) => message.type === "flex")
         ) {
           respond(400, { message: "invalid rich message" });
@@ -476,6 +484,31 @@ it("delivers every line of an oversized code block through the production outbou
   expect(allMessages.some((message) => message.altText === "Code")).toBe(false);
 });
 
+it("pushes a card, caption and image in one request with all three provider IDs", async () => {
+  const result = await sendPayload("Ubatch", "Caption", {
+    channelData: { line: { flexMessage: { altText: "Card", contents: { type: "bubble" } } } },
+    mediaUrl: "https://example.test/image.jpg",
+  });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({
+    path: "/v2/bot/message/push",
+    body: {
+      to: "Ubatch",
+      messages: [
+        { type: "flex", altText: "Card" },
+        { type: "text", text: "Caption" },
+        { type: "image", originalContentUrl: "https://example.test/image.jpg" },
+      ],
+    },
+  });
+  expect(result.receipt?.platformMessageIds).toEqual(["loopback-0", "loopback-1", "loopback-2"]);
+  expect(result.receipt?.parts).toMatchObject([
+    { platformMessageId: "loopback-0", index: 0, kind: "card" },
+    { platformMessageId: "loopback-1", index: 1, kind: "text" },
+    { platformMessageId: "loopback-2", index: 2, kind: "media" },
+  ]);
+});
+
 it("keeps rendered-code quick replies on final media on the actual LINE HTTP wire", async () => {
   const markdown = "```js\nfirst()\n```";
 
@@ -495,30 +528,257 @@ it("keeps rendered-code quick replies on final media on the actual LINE HTTP wir
   ]);
 });
 
-it("preserves quick replies when LINE rejects the final Markdown card", async () => {
-  createDeps({ processLineMessage, chunkMarkdownText, pushMessagesLine });
+it.each(["direct", "auto-reply", "location only"] as const)(
+  "does not let location text take the quote on %s",
+  async (route) => {
+    const to = "line:user:Ulocation";
+    const text = route === "location only" ? "" : "Meet me there.";
+    const replyToId = "location-source";
+    const quoteToken = "location-quote";
+    const line = {
+      location: { title: " ", address: "1 Main Street", latitude: 35.6895, longitude: 139.6917 },
+      ...(route === "auto-reply" ? { quickReplies: ["Continue"] } : {}),
+    };
+    recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+    if (route === "auto-reply") {
+      await deliverLineAutoReply({
+        ...baseDeliveryParams,
+        cfg: LINE_TEST_CFG,
+        accountId: "default",
+        to,
+        replyToken: undefined,
+        payload: { text, replyToId },
+        lineData: line,
+      });
+    } else {
+      await lineOutboundAdapter.sendPayload!({
+        cfg: LINE_TEST_CFG,
+        accountId: "default",
+        to,
+        text,
+        replyToId,
+        payload: { text, channelData: { line } },
+      });
+    }
+    expect(requests).toHaveLength(1);
+    const messages = requests[0]?.body.messages;
+    expect(messages?.[0]).toEqual({ type: "text", text: "1 Main Street\n35.6895, 139.6917" });
+    expect(messages).toHaveLength(text ? 2 : 1);
+    if (text) {
+      expect(messages?.[1]).toMatchObject({ type: "text", text, quoteToken });
+    }
+  },
+);
 
-  const result = await deliverLineAutoReply({
-    ...baseDeliveryParams,
+it.each(["direct", "auto-reply", "standalone"] as const)(
+  "keeps the quote on the caption when a WebP becomes a link on %s",
+  async (route) => {
+    const to = "line:user:Uwebp";
+    const text = "Here you go";
+    const mediaUrl = "https://example.test/image.webp";
+    const replyToId = "webp-source";
+    const quoteToken = "webp-quote";
+    const line = { quickReplies: ["Continue"] };
+    const context = { cfg: LINE_TEST_CFG, accountId: "default", to, text, replyToId };
+    recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+    if (route === "direct") {
+      await lineOutboundAdapter.sendPayload!({
+        ...context,
+        payload: { text, mediaUrl, channelData: { line } },
+      });
+    } else if (route === "auto-reply") {
+      await deliverLineAutoReply({
+        ...baseDeliveryParams,
+        ...context,
+        replyToken: undefined,
+        payload: { text, mediaUrl, replyToId },
+        lineData: line,
+      });
+    } else {
+      await lineOutboundAdapter.sendMedia!({ ...context, mediaUrl });
+    }
+    expect(requests).toHaveLength(1);
+    const messages = requests[0]?.body.messages;
+    expect(messages).toMatchObject([
+      { type: "text", text: mediaUrl },
+      {
+        type: "text",
+        text,
+        quoteToken,
+        ...(route === "standalone" ? {} : { quickReply: continueReply }),
+      },
+    ]);
+    expect(messages?.[0]).not.toHaveProperty("quoteToken");
+  },
+);
+
+it("keeps the JPEG and caption when LINE refuses only the quote token", async () => {
+  const to = "line:user:UtestQuoteOnly";
+  const mediaUrl = "https://example.test/valid.jpg";
+  const text = "Here you go";
+  const quoteToken = "rejected-quote";
+  const replyToId = "quoted-source";
+  recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+  const result = await lineOutboundAdapter.sendMedia!({
     cfg: LINE_TEST_CFG,
     accountId: "default",
-    to: "line:user:UtestAutoReplyRecovery",
-    replyToken: undefined,
-    payload: { text: "Choose one\n\n```js\nfirst()\n```" },
-    lineData: { quickReplies: ["Continue"] },
+    to,
+    text,
+    mediaUrl,
+    replyToId,
   });
-
-  const pushed = (messages: unknown[]) => ({
-    path: "/v2/bot/message/push",
-    body: { to: "UtestAutoReplyRecovery", messages },
-  });
-  expect(requests).toMatchObject([
-    pushed([
-      { type: "text", text: "Choose one" },
-      { type: "flex", altText: "Code", quickReply: continueReply },
-    ]),
-    pushed([{ type: "text", text: "Choose one", quickReply: continueReply }]),
+  const image = { type: "image", originalContentUrl: mediaUrl, previewImageUrl: mediaUrl };
+  const caption = { type: "text", text };
+  expect(requests.map((request) => request.body.messages)).toEqual([
+    [image, { ...caption, quoteToken }],
+    [image, caption],
+  ]);
+  expect(result.receipt?.parts).toMatchObject([
+    { platformMessageId: "loopback-0", kind: "media" },
+    { platformMessageId: "loopback-1", kind: "text" },
   ]);
   expect(recordChannelActivityMock).toHaveBeenCalledOnce();
-  expect(result).toMatchObject({ status: "partial", visibleReplySent: true });
 });
+
+it("recovers a rejected card with the bounded postback label sent to LINE", async () => {
+  const label = "x".repeat(5001);
+  const button = { type: "postback", label: "x".repeat(20), data: "pick" };
+  await expect(
+    sendPayload("UtestAutoReplyRecovery", "", {
+      channelData: {
+        line: {
+          flexMessage: { altText: "Card", contents: { type: "bubble" } },
+          quickReplyItems: [{ label, action: { type: "callback", value: "pick" } }],
+        },
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "CHANNEL_PARTIAL_DELIVERY",
+    deliveryResult: { messageIds: ["loopback-0"], visibleReplySent: true },
+  });
+  const quickReply = { items: [{ action: button }] };
+  expect(requests.map((request) => request.body.messages)).toMatchObject([
+    [{ type: "flex", quickReply }],
+    [{ type: "text", text: "Options:\n- " + button.label, quickReply }],
+  ]);
+});
+
+it("does not push a placeholder when the rejected card had no usable buttons", async () => {
+  await expect(
+    sendPayload("UtestAutoReplyRecovery", "", {
+      channelData: {
+        line: {
+          flexMessage: { altText: "Card", contents: { type: "bubble" } },
+          quickReplies: [" "],
+        },
+      },
+    }),
+  ).rejects.toMatchObject({ name: "PlatformMessageNotDispatchedError", retryable: false });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.body.messages).toMatchObject([{ type: "flex" }]);
+  expect(requests[0]?.body.messages[0]).not.toHaveProperty("quickReply");
+});
+
+it.each(["direct push", "auto-reply"] as const)(
+  "recovers quick replies from a rejected final Markdown card on %s",
+  async (route) => {
+    const to = "line:user:UtestAutoReplyRecovery";
+    const text = "Choose one\n\n```js\nfirst()\n```";
+    const line = { quickReplies: ["Continue"] };
+    const quoted = route === "direct push";
+    if (quoted) {
+      recordLineQuoteToken({
+        accountId: "default",
+        chatId: to,
+        messageId: "source",
+        quoteToken: "old-quote",
+      });
+      await expect(
+        lineOutboundAdapter.sendPayload!({
+          to,
+          text,
+          cfg: LINE_TEST_CFG,
+          accountId: "default",
+          replyToId: "source",
+          payload: { text, channelData: { line } },
+        }),
+      ).rejects.toMatchObject({
+        code: "CHANNEL_PARTIAL_DELIVERY",
+        deliveryResult: { messageIds: ["loopback-0"], visibleReplySent: true },
+      });
+    } else {
+      createDeps({ processLineMessage, chunkMarkdownText, pushMessagesLine });
+      await expect(
+        deliverLineAutoReply({
+          ...baseDeliveryParams,
+          cfg: LINE_TEST_CFG,
+          accountId: "default",
+          to,
+          replyToken: undefined,
+          payload: { text },
+          lineData: line,
+        }),
+      ).resolves.toMatchObject({ status: "partial", visibleReplySent: true });
+    }
+    const caption = { type: "text", text: "Choose one" };
+    const quickReply = {
+      items: [{ type: "action", action: { type: "message", label: "Continue", text: "Continue" } }],
+    };
+    const card = expect.objectContaining({ type: "flex", altText: "Code", quickReply });
+    expect(requests.map((request) => request.body.messages)).toEqual([
+      [quoted ? { ...caption, quoteToken: "old-quote" } : caption, card],
+      [{ ...caption, quickReply }],
+    ]);
+    expect(recordChannelActivityMock).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["direct push", "reply then push"] as const)(
+  "keeps the untouched tail quote after five rejected cards on %s",
+  async (route) => {
+    const to = "line:user:UtestAutoReplyRecovery";
+    const replyToId = "card-overflow-source";
+    const quoteToken = "tail-quote";
+    const tail = "After the cards";
+    const text = [...Array(5).fill("```js\ncard()\n```"), tail].join("\n\n");
+    recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+    if (route === "direct push") {
+      await expect(
+        lineOutboundAdapter.sendPayload!({
+          cfg: LINE_TEST_CFG,
+          accountId: "default",
+          to,
+          text,
+          replyToId,
+          payload: { text },
+        }),
+      ).rejects.toMatchObject({
+        code: "CHANNEL_PARTIAL_DELIVERY",
+        deliveryResult: { messageIds: ["loopback-0"], visibleReplySent: true },
+      });
+    } else {
+      await expect(
+        deliverLineAutoReply({
+          ...baseDeliveryParams,
+          cfg: LINE_TEST_CFG,
+          accountId: "default",
+          to,
+          replyToken: "rejected-rich-reply",
+          payload: { text, replyToId },
+          lineData: {},
+        }),
+      ).resolves.toMatchObject({ status: "partial", replyTokenUsed: true, visibleReplySent: true });
+    }
+    expect(requests.map(({ path }) => path)).toEqual([
+      ...(route === "direct push" ? [] : ["/v2/bot/message/reply"]),
+      "/v2/bot/message/push",
+      "/v2/bot/message/push",
+    ]);
+    for (const request of requests.slice(0, -1)) {
+      expect(request.body.messages.map((message) => message.type)).toEqual(Array(5).fill("flex"));
+      expect(request.body.messages.some((message) => "quoteToken" in message)).toBe(false);
+    }
+    expect(requests.at(-1)?.body.messages).toEqual([{ type: "text", text: tail, quoteToken }]);
+    expect(recordChannelActivityMock).toHaveBeenCalledOnce();
+  },
+);
