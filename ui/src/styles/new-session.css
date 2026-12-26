@@ -240,7 +240,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 .agent-chat__recents {
   display: flex;
   flex-direction: column;
-  gap: 2px;
   width: min(100%, 520px);
   margin-top: 12px;
   text-align: left;
@@ -256,18 +255,40 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 }
 
 .agent-chat__recent {
+  position: relative;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
-  min-height: 40px;
-  padding: 8px 12px;
+  min-height: 61px;
+  padding: 11px 12px;
   border-radius: var(--radius-md);
   border: none;
   background: transparent;
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 20px;
   text-align: left;
   transition: background 0.15s;
+}
+
+.agent-chat__recent.is-unread {
+  color: var(--text-strong);
+}
+
+.agent-chat__recent-unread {
+  position: absolute;
+  top: 18px;
+  inset-inline-start: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+}
+
+.agent-chat__recent-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
 }
 
 .agent-chat__recent:hover,
@@ -291,6 +312,10 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 .agent-chat__recent-time {
   color: var(--muted);
   font-size: 12px;
+}
+
+.agent-chat__recent-sub {
+  line-height: 16px;
 }
 
 .agent-chat__recent-time {

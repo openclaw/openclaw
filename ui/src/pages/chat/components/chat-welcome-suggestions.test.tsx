@@ -115,6 +115,7 @@ it("uses selected-agent starters only without recents and sends only a clicked s
       sessionId: "recent-session",
       name: "Recent work",
       subtitle: undefined,
+      unread: false,
       updatedAt: 0,
     },
   ]);
@@ -149,6 +150,7 @@ it.each(["incognito", "model setup"])("preserves %s behavior with agent metadata
           sessionId: "recent-session",
           name: "Private recent chat",
           subtitle: undefined,
+          unread: false,
           updatedAt: 0,
         },
       ]}
