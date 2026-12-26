@@ -1777,10 +1777,9 @@ class MainViewModel internal constructor(
     expectedGatewayStableId: String?,
   ) {
     if (activeGatewayStableId.value != expectedGatewayStableId) return
-    val stored = prefs.sessionCustomGroups.value
-    // Web semantics: replace a stored name in place, otherwise remember the new name.
-    prefs.setSessionCustomGroups(if (from in stored) stored.map { if (it == from) to else it } else stored + to)
-    ensureRuntime().chat.renameSessionGroup(from = from, to = to, expectedGatewayId = expectedGatewayStableId)
+    val runtime = ensureRuntime()
+    prefs.updateSessionCustomGroup(expectedGatewayStableId, runtime.sidebarAgentId, from, to)
+    runtime.chat.renameSessionGroup(from = from, to = to, expectedGatewayId = expectedGatewayStableId)
   }
 
   suspend fun deleteChatSessionGroup(
@@ -1788,9 +1787,13 @@ class MainViewModel internal constructor(
     expectedGatewayStableId: String?,
   ) {
     if (activeGatewayStableId.value != expectedGatewayStableId) return
-    prefs.setSessionCustomGroups(prefs.sessionCustomGroups.value.filterNot { it == group })
-    ensureRuntime().chat.dissolveSessionGroup(group, expectedGatewayId = expectedGatewayStableId)
+    val runtime = ensureRuntime()
+    prefs.updateSessionCustomGroup(expectedGatewayStableId, runtime.sidebarAgentId, group, to = null)
+    runtime.chat.dissolveSessionGroup(group, expectedGatewayId = expectedGatewayStableId)
   }
+
+  private val NodeRuntime.sidebarAgentId: String?
+    get() = chat.sessionOwnerAgentId.value ?: gatewayDefaultAgentId.value
 
   suspend fun forkChatSession(
     parentKey: String,
@@ -1922,10 +1925,10 @@ class MainViewModel internal constructor(
     viewModelScope.launch { ensureRuntime().createSessionCatalogEntry(catalogId) }
   }
 
-  internal fun loadCollapsedSidebarGroups(
+  internal fun collapsedSidebarGroups(
     gatewayStableId: String?,
     agentId: String?,
-  ): List<String> = prefs.loadCollapsedSidebarGroups(gatewayStableId, agentId)
+  ): StateFlow<List<String>>? = prefs.collapsedSidebarGroups(gatewayStableId, agentId)
 
   internal fun setCollapsedSidebarGroups(
     gatewayStableId: String?,

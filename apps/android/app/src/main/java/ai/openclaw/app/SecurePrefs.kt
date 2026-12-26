@@ -318,6 +318,7 @@ class SecurePrefs(
   // persist server-side via the session category field (mirrors web localStorage).
   private val _sessionCustomGroups = MutableStateFlow(loadStringList(sessionCustomGroupsKey))
   val sessionCustomGroups: StateFlow<List<String>> = _sessionCustomGroups
+  private val collapsedGroupStates = mutableMapOf<String, MutableStateFlow<List<String>>>()
 
   private val _sidebarPageOrder = MutableStateFlow(sanitizeSidebarPageOrder(loadStringList(sidebarPageOrderKey)))
   val sidebarPageOrder: StateFlow<List<String>> = _sidebarPageOrder
@@ -1292,11 +1293,16 @@ class SecurePrefs(
     return collapsedSidebarGroupsPrefix(gatewayStableId) + agentId
   }
 
-  internal fun loadCollapsedSidebarGroups(
+  @Synchronized
+  internal fun collapsedSidebarGroups(
     gatewayStableId: String?,
     agentId: String?,
-  ): List<String> = collapsedSidebarGroupsKey(gatewayStableId, agentId)?.let(::loadStringList).orEmpty()
+  ): StateFlow<List<String>>? {
+    val key = collapsedSidebarGroupsKey(gatewayStableId, agentId) ?: return null
+    return collapsedGroupStates.getOrPut(key) { MutableStateFlow(loadStringList(key)) }
+  }
 
+  @Synchronized
   internal fun setCollapsedSidebarGroups(
     gatewayStableId: String?,
     agentId: String?,
@@ -1304,12 +1310,30 @@ class SecurePrefs(
   ) {
     val key = collapsedSidebarGroupsKey(gatewayStableId, agentId) ?: return
     if (groups.isEmpty()) plainPrefs.edit { remove(key) } else persistStringList(key, groups)
+    collapsedGroupStates[key]?.value = groups
   }
 
+  @Synchronized
+  internal fun updateSessionCustomGroup(
+    gatewayStableId: String?,
+    agentId: String?,
+    from: String,
+    to: String?,
+  ) {
+    fun List<String>.replaceGroup() = mapNotNull { if (it == from) to else it }
+
+    val stored = sessionCustomGroups.value
+    setSessionCustomGroups(if (to != null && from !in stored) stored + to else stored.replaceGroup())
+    val groups = collapsedSidebarGroups(gatewayStableId, agentId)?.value ?: return
+    if (from in groups) setCollapsedSidebarGroups(gatewayStableId, agentId, groups.replaceGroup().distinct())
+  }
+
+  @Synchronized
   internal fun clearCollapsedSidebarGroups(gatewayStableId: String) {
     val prefix = collapsedSidebarGroupsPrefix(gatewayStableId)
     val keys = plainPrefs.all.keys.filter { it.startsWith(prefix) }
     plainPrefs.edit { keys.forEach { remove(it) } }
+    collapsedGroupStates.keys.filter { it.startsWith(prefix) }.forEach { collapsedGroupStates.remove(it)?.value = emptyList() }
   }
 
   fun setSidebarPageOrder(pageIds: List<String>) = _sidebarPageOrder.persistStringList(sidebarPageOrderKey, sanitizeSidebarPageOrder(pageIds))

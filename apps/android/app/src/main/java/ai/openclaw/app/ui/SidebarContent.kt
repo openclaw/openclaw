@@ -622,9 +622,9 @@ internal fun OpenClawSidebar(
   var pagesExpanded by rememberSaveable { mutableStateOf(true) }
   var pagesMenuMode by rememberSaveable { mutableStateOf(SidebarPagesMenuMode.Closed) }
   val visibleLimits = remember(gatewayStableId, selectedAgentId) { mutableStateMapOf<String, Int>() }
-  var collapsedGroups by remember(viewModel, gatewayStableId, selectedAgentId) {
-    mutableStateOf(viewModel.loadCollapsedSidebarGroups(gatewayStableId, selectedAgentId))
-  }
+  val savedGroups = remember(viewModel, gatewayStableId, selectedAgentId) { viewModel.collapsedSidebarGroups(gatewayStableId, selectedAgentId) }
+  var localCollapsedGroups by rememberSaveable(gatewayStableId, selectedAgentId) { mutableStateOf(emptyList<String>()) }
+  val collapsedGroups = key(savedGroups) { savedGroups?.collectAsState()?.value } ?: localCollapsedGroups
   var expandedParentKeys by rememberSaveable(gatewayStableId, selectedAgentId) { mutableStateOf(emptyList<String>()) }
   var collapsedParentKeys by rememberSaveable(gatewayStableId, selectedAgentId) { mutableStateOf(emptyList<String>()) }
   var chatGroupsExpanded by rememberSaveable(gatewayStableId, selectedAgentId) { mutableStateOf(true) }
@@ -1113,8 +1113,11 @@ internal fun OpenClawSidebar(
                   iconContent = { Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(18.dp)) },
                   hiddenActivity = if (expanded) null else recentPresentation.collapsedSectionChildActivity(group.entries),
                   onClick = {
-                    collapsedGroups = toggleSidebarExpansion(collapsedGroups, group.name)
-                    viewModel.setCollapsedSidebarGroups(gatewayStableId, selectedAgentId, collapsedGroups)
+                    if (savedGroups == null) {
+                      localCollapsedGroups = toggleSidebarExpansion(localCollapsedGroups, group.name)
+                    } else {
+                      viewModel.setCollapsedSidebarGroups(gatewayStableId, selectedAgentId, toggleSidebarExpansion(savedGroups.value, group.name))
+                    }
                   },
                 )
                 if (expanded) sectionRows(token, group.entries)

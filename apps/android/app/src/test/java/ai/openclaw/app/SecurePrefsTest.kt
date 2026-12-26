@@ -168,15 +168,17 @@ class SecurePrefsTest {
     prefs.setCollapsedSidebarGroups("home.work", "main", listOf("Delta"))
 
     val restored = testPrefs(context)
-    assertEquals(listOf("Alpha", "Beta"), restored.loadCollapsedSidebarGroups("home", "work.main"))
-    assertEquals(listOf("Gamma"), restored.loadCollapsedSidebarGroups("home", "main"))
-    assertEquals(listOf("Delta"), restored.loadCollapsedSidebarGroups("home.work", "main"))
+    val workGroups = restored.collapsedSidebarGroups("home", "work.main")
+    assertEquals(listOf("Alpha", "Beta"), workGroups?.value)
+    assertEquals(listOf("Gamma"), restored.collapsedSidebarGroups("home", "main")?.value)
+    assertEquals(listOf("Delta"), restored.collapsedSidebarGroups("home.work", "main")?.value)
 
     restored.clearCollapsedSidebarGroups("home")
+    assertEquals(emptyList<String>(), workGroups?.value)
     val cleared = testPrefs(context)
-    assertTrue(cleared.loadCollapsedSidebarGroups("home", "work.main").isEmpty())
-    assertTrue(cleared.loadCollapsedSidebarGroups("home", "main").isEmpty())
-    assertEquals(listOf("Delta"), cleared.loadCollapsedSidebarGroups("home.work", "main"))
+    assertEquals(emptyList<String>(), cleared.collapsedSidebarGroups("home", "work.main")?.value)
+    assertEquals(emptyList<String>(), cleared.collapsedSidebarGroups("home", "main")?.value)
+    assertEquals(listOf("Delta"), cleared.collapsedSidebarGroups("home.work", "main")?.value)
   }
 
   @Test
