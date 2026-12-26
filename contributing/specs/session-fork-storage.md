@@ -26,7 +26,7 @@ Side Chat inherits completed history. Forking at a user message excludes it and 
 | `transcript_v2_ranges` | Maps a stretch of a fork's history to the chat that stores it. Always points at the storing chat, never at another range |
 | `transcript_v2_gaps`   | Positions a fork skips because the original rewound past them                                                            |
 
-**Reads.** `getTranscriptKysely` rewrites queries on the four transcript tables so that each one sees a chat's full history. The query lint rejects readers that bypass it. A coverage check fails a read rather than returning a shorter history.
+**Reads.** `getTranscriptKysely` rewrites queries on the four transcript tables so that each one sees a chat's full history. A query limited to chats that borrow no rows, such as V1 chats, runs unchanged. The query lint rejects readers that bypass it. A coverage check fails a read rather than returning a shorter history.
 
 **Writes.** A new message goes straight to the chat's own rows. Editing, rewinding, archiving or restoring first gives that chat its own copy of the affected rows. Deleting a chat hands the rows that others still use to one of those forks.
 
