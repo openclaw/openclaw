@@ -407,7 +407,7 @@ export type OpenClawPluginService = {
   id: string;
   validateCronEventOptions?: (options: Readonly<Record<string, unknown>>) => undefined;
   catalogExports?: { allowlistPath: readonly string[] };
-  reload?: { configPrefixes: readonly string[]; memoryTranscriptReaders?: boolean };
+  reload?: { configPrefixes: readonly string[] };
   start: (ctx: OpenClawPluginServiceContext) => void | Promise<void>;
   stop?: (ctx: OpenClawPluginServiceContext) => void | Promise<void>;
 };
