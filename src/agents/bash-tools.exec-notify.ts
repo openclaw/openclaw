@@ -161,7 +161,11 @@ export async function awaitExecsForYield(
     if (session.independentService && runId) {
       session.wakeOwners = wakeOwners;
     }
-    if (runId && (!session.resumeOwnerRunId || getAgentRunContext(runId)?.resumesRunId)) {
+    const continues = runId ? getAgentRunContext(runId)?.resumesRunId : undefined;
+    if (
+      runId &&
+      (!session.resumeOwnerRunId || (continues && [session.resumeOwnerRunId].includes(continues)))
+    ) {
       session.resumeOwnerRunId = runId;
     }
     const write = markProcessAwaitedByYield(session, runId);
